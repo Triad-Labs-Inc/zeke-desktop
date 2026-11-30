@@ -9,6 +9,7 @@ import {
   describeCacheError,
   openCacheDatabase,
 } from "./cacheDatabase.ts";
+import { isChangedParent } from "./cacheMessages.ts";
 import {
   accountFileNamesIn,
   cacheFileExists,
@@ -27,6 +28,7 @@ import { maxKeptFileTries, reduceToQueue } from "./queueFiles.ts";
 import { makePendingRemovals } from "./pendingRemovals.ts";
 import { makeQueueKeeper, type SettleReport } from "./queueKeeper.ts";
 import {
+  hasOlderExcerpt,
   isSavedIn,
   isUnsentIn,
   ownClientIds,
@@ -36,10 +38,24 @@ import {
   withChannelList,
   withGone,
   withoutUnsent,
+  queuedParentTexts,
+  withParentTexts,
   withStatus,
   withUnsent,
   withWorkspaceList,
 } from "./unsentMessages.ts";
+
+/** `texts` (by id) as the parents' list `updateQueuedExcerpts` takes. */
+const asParents = (texts: ReadonlyMap<string, string>) =>
+  [...texts].map(([id, text]) => ({ id, text }));
+
+/** The texts of `messages` of channel `key`, by id, as read. */
+const textsAsRead = (key: ChannelKey, messages: ReadonlyArray<Message>) =>
+  new Map(
+    messages
+      .filter((message) => message.channelId === key.channelId)
+      .map((message) => [message.id, message.text] as const),
+  );
 
 /**
  * The local cache: what the server last answered each signed-in account
@@ -660,13 +676,14 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
      * ends.
      *
      * A write that put a newer text over an older one
-     * (`takeTextOverwritten`: an edit, an edited parent's excerpt) only
-     * marks the truncation due, for a timer of its own (`truncateSoon`,
-     * about half a second): a truncation syncs the whole file with
-     * `checkpoint_fullfsync`, about 8 milliseconds on a Mac's disk, on the
-     * main process, and a burst of edits by others would pay that once per
-     * edit. The timer truncates once for the burst, and quitting truncates
-     * whatever is still due (`truncateDueLogs`).
+     * (`takeTextOverwritten`: an edit, a delete, an edited or deleted
+     * parent's excerpt) only marks the truncation due, for a timer of its
+     * own (`truncateSoon`, about half a second): a truncation syncs the
+     * whole file with `checkpoint_fullfsync`, about 8 milliseconds on a
+     * Mac's disk, on the main process, and a burst of edits by others
+     * would pay that once per edit. The timer truncates once for the
+     * burst, and quitting truncates whatever is still due
+     * (`truncateDueLogs`).
      */
     const write = (
       accountId: string,
@@ -993,6 +1010,111 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
         );
       });
 
+    /**
+     * After parents of `key` were edited or deleted (`parents`, copies whose
+     * text is the one now: see `saveChanges` in `cacheDatabase.ts`), the
+     * queued replies to them take the excerpt of that text, empty for a
+     * deleted one, in memory and on the file in one durable write
+     * (`changeQueue`), so the parent's earlier text is kept nowhere on this
+     * computer; the write-ahead log is then truncated a moment later, as
+     * after an edit (`truncateSoon`). Nothing is written when no queued
+     * reply of the channel needs it, unless the file's queue is not read
+     * yet (its rows may). The statement looks only at the channel's queued
+     * messages (`unsent_messages_channel_idx`): at most
+     * `maxUnsentPerChannel` that count toward the caps, plus any marked
+     * gone.
+     */
+    const updateQueuedExcerpts = (
+      key: ChannelKey,
+      parents: ReadonlyArray<{ readonly id: string; readonly text: string }>,
+    ) =>
+      Effect.gen(function* () {
+        if (parents.length === 0 || forgotten.has(key.accountId)) {
+          return;
+        }
+        const texts: ReadonlyMap<string, string> = new Map(
+          parents.map((parent) => [parent.id, parent.text] as const),
+        );
+        if (
+          keeper.isWhole(key.accountId) &&
+          !keeper.queueOf(key.accountId).some((entry) => hasOlderExcerpt(entry, key, texts))
+        ) {
+          return;
+        }
+        yield* changeQueue(
+          key.accountId,
+          { create: false },
+          (queue) => withParentTexts(queue, key, texts),
+          (database) => {
+            database.setUnsentExcerpts(
+              key.workspaceId,
+              key.channelId,
+              parents.map((parent) => ({ id: parent.id, text: parent.text })),
+            );
+            return false;
+          },
+        );
+      });
+
+    /**
+     * The messages of `messages` in channel `key` that a reply in the
+     * account's queue (as memory holds it) answers: those whose excerpt a
+     * read may give back.
+     */
+    const queuedParentsIn = (key: ChannelKey, messages: ReadonlyArray<Message>) => {
+      const parentIds = new Set(
+        keeper
+          .queueOf(key.accountId)
+          .flatMap((entry) =>
+            entry.reply !== null &&
+            entry.accountId === key.accountId &&
+            isUnsentIn(entry, key.workspaceId, key.channelId)
+              ? [entry.reply.parentMessageId]
+              : [],
+          ),
+      );
+      return parentIds.size === 0
+        ? []
+        : messages.filter(
+            (message) => message.channelId === key.channelId && parentIds.has(message.id),
+          );
+    };
+
+    /**
+     * The app no longer knows which parents of `key` were deleted: its
+     * saved run was emptied, or replaced (by a fresh newest page, or a
+     * page that reaches past it or lies past it), so the tombstones of the
+     * part dropped were never read. Every queued reply of the channel
+     * takes the excerpt of its parent's text in `knownTexts` (by id: as
+     * the run holds it after the read, or as read when the file said
+     * nothing), else none, as for a deleted parent, in memory and on the file
+     * in one durable write, with the write-ahead log truncated after, as in
+     * {@link updateQueuedExcerpts}. Nothing is written when no queued reply
+     * changes, unless the file's queue is not read yet.
+     */
+    const resetQueuedExcerpts = (key: ChannelKey, knownTexts: ReadonlyMap<string, string>) =>
+      Effect.gen(function* () {
+        if (forgotten.has(key.accountId)) {
+          return;
+        }
+        const update = (queue: ReadonlyArray<UnsentMessage>) =>
+          withParentTexts(queue, key, queuedParentTexts(queue, key, knownTexts));
+        if (
+          keeper.isWhole(key.accountId) &&
+          update(keeper.queueOf(key.accountId)) === keeper.queueOf(key.accountId)
+        ) {
+          return;
+        }
+        yield* changeQueue(key.accountId, { create: false }, update, (database) => {
+          database.resetUnsentExcerpts(
+            key.workspaceId,
+            key.channelId,
+            [...knownTexts].map(([id, text]) => ({ id, text })),
+          );
+          return false;
+        });
+      });
+
     return Cache.of({
       workspaces: (accountId) =>
         withFile(accountId, { ...read, fallback: [] }, (database) => database.workspaces()).pipe(
@@ -1072,27 +1194,105 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           database.threadPage(key.workspaceId, key.channelId, parent, before, limit),
         ),
       saveMessages: (key, stretch) =>
-        writeSaved(
-          key,
-          stretch.messages,
-          (database) =>
-            database.saveMessages(key.workspaceId, key.channelId, stretch) === "replaced",
-        ),
+        Effect.gen(function* () {
+          let replaced = false;
+          // The texts the run now holds of the queued replies' parents the
+          // stretch carries: the newer copy by `change`, never a stale read's.
+          let held: ReadonlyMap<string, string> | undefined;
+          yield* writeSaved(key, stretch.messages, (database) => {
+            replaced =
+              database.saveMessages(key.workspaceId, key.channelId, stretch) === "replaced";
+            held = database.heldTexts(
+              key.workspaceId,
+              key.channelId,
+              queuedParentsIn(key, stretch.messages),
+            );
+            return replaced;
+          });
+          // A run replaced (a fresh page, or any page reaching past it or
+          // lying past it) takes the tombstones of the part dropped with
+          // it, never read. A fresh stretch resets even when the write was
+          // skipped (no file, a busy or full disk): the app's own run was
+          // replaced all the same.
+          if (replaced || stretch.fresh === true) {
+            yield* resetQueuedExcerpts(key, held ?? textsAsRead(key, stretch.messages));
+            return;
+          }
+          // A parent the stretch carries gives its queued replies its
+          // excerpt back (one a reset blanked only for being older than the
+          // page that replaced the run).
+          if (held !== undefined) {
+            yield* updateQueuedExcerpts(key, asParents(held));
+          }
+        }),
       saveThreadPage: (key, page) =>
-        writeSaved(key, [page.parent, ...page.replies], (database) => {
-          database.saveThreadPage(key.workspaceId, key.channelId, page);
-          return false;
+        Effect.gen(function* () {
+          let held: ReadonlyMap<string, string> | undefined;
+          yield* writeSaved(key, [page.parent, ...page.replies], (database) => {
+            database.saveThreadPage(key.workspaceId, key.channelId, page);
+            held = database.heldTexts(
+              key.workspaceId,
+              key.channelId,
+              queuedParentsIn(key, [page.parent]),
+            );
+            return false;
+          });
+          // The thread's parent gives its queued replies its excerpt back,
+          // as the run now holds it (never a stale read's text).
+          if (held !== undefined) {
+            yield* updateQueuedExcerpts(key, asParents(held));
+          }
         }),
       saveSummaries: (key, messages) =>
         write(key.accountId, false, (database) => {
           database.saveSummaries(key.workspaceId, key.channelId, messages);
           return false;
         }),
-      saveChanges: (key, messages, covered) =>
-        write(key.accountId, false, (database) => {
-          database.saveChanges(key.workspaceId, key.channelId, messages, covered);
-          return false;
+      saveChanges: (key, messages, covered, deletedBefore) =>
+        Effect.gen(function* () {
+          // Every edited or deleted parent, when the file did not say which:
+          // no file, or a write that was skipped (busy, locked, a full
+          // disk), so the queued replies' excerpts follow all the same.
+          let current: ReadonlyArray<Message> = messages.filter(
+            (message) => message.channelId === key.channelId && isChangedParent(message),
+          );
+          yield* write(key.accountId, false, (database) => {
+            current = database.saveChanges(
+              key.workspaceId,
+              key.channelId,
+              messages,
+              covered,
+              deletedBefore,
+            );
+            return false;
+          });
+          yield* updateQueuedExcerpts(key, current);
         }),
+      changesKnownOfRuns: (accountId, workspaceId) =>
+        withFile(
+          accountId,
+          { ...read, fallback: new Map<string, number>() },
+          (database): ReadonlyMap<string, number> => {
+            const known = database.changesKnownOfRuns(workspaceId);
+            // A channel whose removal waits is not there to catch up.
+            return new Map(
+              [...known].filter(
+                ([channelId]) => !pending.isHidden(accountId, workspaceId, channelId),
+              ),
+            );
+          },
+        ),
+      emptyRun: (key) =>
+        Effect.gen(function* () {
+          yield* write(key.accountId, false, (database) => {
+            database.emptyRun(key.workspaceId, key.channelId);
+            // Its rows are deleted with the dropped runs, which truncates after.
+            return false;
+          });
+          yield* resetQueuedExcerpts(key, new Map());
+        }),
+      parentGone: (key, parentMessageId) =>
+        updateQueuedExcerpts(key, [{ id: parentMessageId, text: "" }]),
       saveThreadSeen: (key, parentMessageId, sequence) =>
         write(key.accountId, false, (database) => {
           database.saveThreadSeen(key.workspaceId, key.channelId, parentMessageId, sequence);
@@ -1423,13 +1623,18 @@ export class Cache extends Context.Service<
      * same `clientMessageId`, written by the account) leaves the queue, so
      * one whose send's answer was lost leaves it at the next load. A send's
      * answer is saved here too (`sentStretch`), and leaves the queue the same way.
+     * The queued replies of the channel take their parents' excerpts as
+     * the run then holds them: every one when the run was replaced (none
+     * for a parent the stretch does not carry, since a delete in the part
+     * dropped is never read), else those whose parent the stretch carries.
      */
     saveMessages(key: ChannelKey, stretch: MessageStretch): Effect.Effect<void>;
     /**
      * Adds a page of a thread the server answered to the saved run, its
      * parent with it, by the rule of `messageRuns.ts`
      * (`knowledgeAfterThreadPage`); like `saveMessages`, the person's
-     * replies it shows saved leave the queue in the same write.
+     * replies it shows saved leave the queue in the same write; the queued
+     * replies to its parent take its excerpt as the run then holds it.
      */
     saveThreadPage(key: ChannelKey, page: ThreadStretch): Effect.Effect<void>;
     /**
@@ -1450,19 +1655,50 @@ export class Cache extends Context.Service<
      */
     saveSummaries(key: ChannelKey, messages: ReadonlyArray<Message>): Effect.Effect<void>;
     /**
-     * Messages of channel `key` read again after a change (an edit's
-     * answer, a page of the catch-up of changes): each row of the saved run
-     * takes the newer copy by `change`, a changed parent's replies their
-     * new excerpt, and, with `covered` (every change after `from` up to
-     * `reached`), what the run knows of its changes moves forward by the
-     * rule of `messageRuns.ts`. Nothing is added: a message the run does
-     * not hold is left out.
+     * Messages of channel `key` read again after a change (an edit's or a
+     * delete's answer, a page of the catch-up of changes): each row of the
+     * saved run takes the newer copy by `change` (a deleted one keeps no
+     * text, and the write-ahead log is truncated after it, so the text
+     * leaves the files), a changed parent's replies their new excerpt (its
+     * queued replies in the send queue too, `updateQueuedExcerpts`),
+     * and, with `covered` (every change after `from` up to `reached`), what
+     * the run knows of its changes moves forward by the rule of
+     * `messageRuns.ts`. Nothing is added, but a tombstone for a dropped
+     * message inside the run's span (`cacheMessages.ts`). `deletedBefore`
+     * are sequences of the channel read deleted earlier in the same
+     * catch-up: a page can end between a deleted reply and its parent's
+     * copy, and a reply outside the span leaves no tombstone to tell the
+     * parent's summary is out of date.
      */
     saveChanges(
       key: ChannelKey,
       messages: ReadonlyArray<Message>,
       covered: { readonly from: number; readonly reached: number } | undefined,
+      deletedBefore?: ReadonlySet<number>,
     ): Effect.Effect<void>;
+    /**
+     * How far the changes are known of each saved channel of the
+     * workspace whose run holds messages, by channel id (none when the file
+     * cannot be read): for the catch-up of changes of the channels not on
+     * screen, so a delete's text leaves the file there too.
+     */
+    changesKnownOfRuns(
+      accountId: string,
+      workspaceId: string,
+    ): Effect.Effect<ReadonlyMap<string, number>>;
+    /**
+     * Drops the saved run of channel `key` for an empty one, its rows
+     * deleted in the background with the write-ahead log truncated after:
+     * its changes are too far behind to catch up, so the next open loads it
+     * from the server.
+     */
+    emptyRun(key: ChannelKey): Effect.Effect<void>;
+    /**
+     * Message `parentMessageId` of `key` is gone (its thread answered
+     * `MessageNotFound`): the queued replies to it keep no excerpt of it,
+     * as for a deleted parent (`updateQueuedExcerpts`).
+     */
+    parentGone(key: ChannelKey, parentMessageId: string): Effect.Effect<void>;
     /**
      * The account's unsent messages, in the order written. The first call
      * for an account reads them from its file; later calls answer from
@@ -1619,6 +1855,12 @@ export class Cache extends Context.Service<
         saveThreadSeen: () => Effect.void,
         saveSummaries: () => Effect.void,
         saveChanges: () => Effect.void,
+        changesKnownOfRuns: () => Effect.succeed(new Map<string, number>()),
+        emptyRun: () => Effect.void,
+        parentGone: (key, parentMessageId) =>
+          change(key.accountId, (queue) =>
+            withParentTexts(queue, key, new Map([[parentMessageId, ""]])),
+          ),
         unsentMessages: (accountId) => Effect.sync(() => keeper.queueOf(accountId)),
         allUnsent: Effect.sync(() => keeper.all()),
         queueUnread: () => Effect.succeed(false),

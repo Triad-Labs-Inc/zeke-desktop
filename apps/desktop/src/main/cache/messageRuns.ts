@@ -13,9 +13,11 @@ import type { Message, MessagePage, ThreadPage } from "@zeke/shared";
  * Sequences start at 1 and grow by one with each message, replies
  * included, with no gaps (the server gives them out under a lock; see
  * `sendMessage` in `packages/db/src/messages.ts`). The main list leaves
- * the plain replies out, so its messages have gaps in their sequences:
- * that is why a run's span is stored, not read off its messages, and why
- * `last` can be past the last main-list message. Sequence 1 is always a
+ * the plain replies out, so its messages have gaps in their sequences,
+ * and every page leaves out the deleted messages it hides
+ * (`isDroppedMessage`), so even a feed page has gaps: that is why a run's
+ * span is stored, not read off its messages, and why `last` can be past
+ * the last message it holds. Sequence 1 is always a
  * main-list message (a reply needs a parent before it), so older
  * main-list messages exist before a run exactly when its `first` is past 1.
  *
@@ -38,8 +40,10 @@ export interface SequenceSpan {
  * - `page`: every main-list message in the span, and no plain reply. The
  *   newest page (`[its first message, latestSequence]`), a `before X` page
  *   (`[its first message, X - 1]`), and a page of the cache.
- * - `feed`: every message in the span, replies included. A feed page
- *   `after A` (`[A + 1, its last message]`).
+ * - `feed`: every message in the span, replies included, but the deleted
+ *   ones hidden. A feed page `after A`: `[A + 1, its last message]` while
+ *   more follow, and `[A + 1, latestSequence]` once none do
+ *   ({@link feedPageStretch}).
  * - `sent`: the answer to a send (`[s, s]`), the one message saved, so
  *   every message in its span too; but it says nothing of the messages
  *   around it, so it never stands for the channel's history alone (see
@@ -99,13 +103,27 @@ export const beforePageStretch = (page: MessagePage, before: number): MessageStr
   latestChange: page.latestChange ?? 0,
 });
 
-/** The stretch of a feed page read after sequence `after`: from `after + 1` to its last message. */
-export const feedPageStretch = (page: MessagePage, after: number): MessageStretch => ({
-  span: { first: after + 1, last: page.messages.at(-1)?.sequence ?? after },
-  kind: "feed",
-  messages: page.messages,
-  latestChange: page.latestChange ?? 0,
-});
+/**
+ * The stretch of a feed page read after sequence `after`: from `after + 1`
+ * to its last message while more follow (`hasMore`), else to the
+ * channel's `latestSequence`, read before its rows, since it holds every
+ * message shown up to there. So messages hidden at the channel's end
+ * (deleted, with no reply left) still bring the run to the latest
+ * sequence, and the next look, and the person's next send, start from
+ * there.
+ */
+export const feedPageStretch = (page: MessagePage, after: number): MessageStretch => {
+  const lastHeld = page.messages.at(-1)?.sequence ?? after;
+  return {
+    span: {
+      first: after + 1,
+      last: page.hasMore ? lastHeld : Math.max(lastHeld, page.latestSequence),
+    },
+    kind: "feed",
+    messages: page.messages,
+    latestChange: page.latestChange ?? 0,
+  };
+};
 
 /** The stretch of the answer to a send: the one message saved. */
 export const sentStretch = (message: Message): MessageStretch => ({
@@ -240,6 +258,54 @@ export const changesKnownAfter = (
  */
 export const changesKnownAfterFeed = (known: number, from: number, reached: number): number =>
   known >= from ? Math.max(known, reached) : known;
+
+/**
+ * Thread summaries: a parent's summary (its reply count, last reply and
+ * recent repliers) moves forward only, to a larger `lastReplySequence`,
+ * so a late answer never puts an older count back. A parent's `change`
+ * does not count replies (an edit or a delete of the parent, or a delete
+ * of one of its replies, stamps it; a new reply does not), so a copy with
+ * a larger `change` may still be older than a reply read since. A summary
+ * goes back only when a reply was deleted, which the app sees from the
+ * last reply it holds being deleted ({@link summaryGoesWhole}). The state
+ * (`newerMessage` in `messageViews.ts`) and the cache (`applyChange` and
+ * `insert` in `cacheMessages.ts`) decide it with the same rule.
+ */
+
+/** What a parent's copy says of its thread: its `change` (0 for never) and its last reply, if any. */
+export interface SummaryStamp {
+  readonly change: number;
+  readonly lastReply: number | undefined;
+}
+
+/**
+ * Whether a parent's `copy` brings its thread's summary whole, back as
+ * much as forward, over the one `held`:
+ *
+ * - when the reply `held` names last is known to be deleted
+ *   (`heldLastReplyDeleted`: dropped in the state, a tombstone in the
+ *   cache), from any copy that names another last reply, whatever its
+ *   change, but one never changed: a parent whose reply was deleted has a
+ *   change, so a copy with none was read before any such delete;
+ * - otherwise only from a newer copy (a larger `change`) that names no
+ *   earlier last reply: the same one, with a count a delete of another
+ *   reply lowered, or a later one.
+ *
+ * Every other copy only moves the summary held forward.
+ */
+export const summaryGoesWhole = (
+  held: SummaryStamp,
+  copy: SummaryStamp,
+  heldLastReplyDeleted: boolean,
+): boolean => {
+  if (held.lastReply !== undefined && heldLastReplyDeleted) {
+    return copy.change > 0 && copy.lastReply !== held.lastReply;
+  }
+  return (
+    copy.change > held.change &&
+    (held.lastReply === undefined || (copy.lastReply ?? 0) >= held.lastReply)
+  );
+};
 
 /** The messages of `stretch` in its channel and inside its span, by sequence, each once. */
 export const messagesInSpan = (

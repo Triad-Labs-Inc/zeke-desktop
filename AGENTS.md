@@ -124,8 +124,8 @@ A pnpm workspace run by Turborepo.
   state's shape; `messageLists.ts` the main
   list; `openThread.ts`, `threadLists.ts` and `threadLoads.ts` the open
   thread; `threadSeen.ts` marking the open thread seen;
-  `messageEdits.ts` editing the person's messages; `changeCatchUp.ts`
-  catching up changes to messages;
+  `messageEdits.ts` editing the person's messages; `messageDeletes.ts`
+  deleting messages; `changeCatchUp.ts` catching up changes to messages;
   `messageViews.ts` messages as the window gets them;
   `latestKnown.ts` how far each channel has got; `loadFailures.ts` what a
   failed call says is gone),
@@ -201,7 +201,9 @@ A pnpm workspace run by Turborepo.
   (shown on one row at a time, and kept out of sight on a row whose bar
   holds the focus: `lib/messageBar.ts` says which), and
   `message-edit.tsx`, editing a message in its place (its rules in
-  `lib/messageEdits.ts`, the open edit box in `lib/useMessageEditing.ts`);
+  `lib/messageEdits.ts`, the open edit box in `lib/useMessageEditing.ts`),
+  and `message-delete.tsx`, deleting one (the confirmation and the failed
+  line; its words in `lib/messageDeletes.ts`);
   `lib/useListScroll.ts` is how both scroll, and `lib/threads.ts` the
   words about threads. `lib/mentions.ts` holds the rules of mentions in
   the window (how a token shows, what the text box sends, who the
@@ -738,19 +740,19 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   either must keep the backfill's promise: nothing shows "New" because
   of a deploy.
 - A parent that is not a message of this channel (another channel's,
-  another workspace's, none, and for the thread route a reply or a
-  history line too) is one 404 `MessageNotFound` with one body
-  (`messageNotFound` in `Messages.ts`). Never tell them apart. A reply
+  another workspace's, none, a hidden tombstone, and for the thread
+  route a reply or a history line too) is one 404 `MessageNotFound` with
+  one body (`messageNotFound` in `Messages.ts`). Never tell them apart. A reply
   to a reply or a history line is 403 `ReplyNotAllowed`, checked after
   the "join first" 403 for someone only viewing the channel.
 - The newest and `before` pages hold main-list rows only (no plain
   replies), through the partial index `messages_main_list_idx`: every
   such query must repeat its condition through `isMainListRow` in
   `schema.ts`, or Postgres cannot use it. The `after` page holds every
-  row. A page chooses its rows from `messages` alone, bounded there, and
-  joins authors and parents to those rows only (`selectMessages` in
-  `messageRows.ts`), so the limit applies before the joins whatever
-  Postgres guesses about them.
+  row but the hidden tombstones (below). A page chooses its rows from
+  `messages` alone, bounded there, and joins authors and parents to
+  those rows only (`selectMessages` in `messageRows.ts`), so the limit
+  applies before the joins whatever Postgres guesses about them.
 - Each page reads the channel's latest sequence first, then the rows at
   or below it, so the newest page's `latestSequence` is exact (the
   desktop app takes it as known up to there). Do not read it after the
@@ -801,21 +803,43 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   `packages/db/src/messageEdits.ts`) is the author's alone, asked of
   `canEditMessage` under the send's locks; it keeps nothing of the
   earlier text and moves no sequence, parent or summary. A not-found is
-  the one `MessageNotFound` body. The author's own message that already
-  holds the text sent is answered before the "in the channel" checks, as
-  a send's retry is, never before not-found and not-author. Every change to an existing message
-  (an edit today; delete and reactions later) takes the channel's next
+  the one `MessageNotFound` body, also for a deleted message. The
+  author's own message that already holds the text sent is answered
+  before the "in the channel" checks, as a send's retry is, never before
+  not-found (a deleted message included) and not-author. Every change to
+  an existing message (an edit, a delete; reactions later) takes the
+  channel's next
   `change` under the channel lock (`latestChangeOf`, beside
   `latestSequenceOf`) and stamps the row; every query of changed rows
   repeats `isChangedRow` so `messages_channel_id_change_idx` serves it.
   Pages read `latestChange` before their rows (a thread page before its
   parent), and `?changedAfter=` reads the rows changed since, bounded by
   `messageChangesMaxLimit`.
-- Deleting a message runs the parent foreign key's cascade, one query
-  per row, which scans the whole channel when Postgres' statistics are
-  older than the channel: an operation that deletes many messages must
+- Deleting a message (`DELETE …/messages/<messageId>`, `deleteMessage`
+  in `packages/db/src/messageDeletes.ts`, whose header lists what goes,
+  what stays and so what a tombstone holds) keeps its row as a
+  tombstone, so its sequence is never given out again and its `change`
+  carries the delete; for a reply it works its parent's summary out
+  again and stamps the parent too (`uncountReply`), under the send's
+  locks. Who may is `canDeleteMessage`: the author always (even without
+  the right to post), owners and admins in a channel, never in a
+  conversation. A tombstone with no reply, and every deleted reply, is
+  hidden: every page, a thread's parent, a new reply's parent and
+  `markThreadRead` repeat `isShownRow` (`schema.ts`), and the unread
+  count `isNotDeleted`, as filters beside `isMainListRow`, never in
+  `messages_main_list_idx`'s condition; a page's limit then walks past
+  hidden rows. Every read answers a tombstone with no author, text,
+  mentions or edit, whatever its row holds (`toChannelMessages`); only
+  `?changedAfter=` and the delete's answer carry hidden ones, which is
+  how an app learns to drop them (`isDroppedMessage`). Tombstones are
+  kept for ever, so an app offline for any time still learns of every
+  delete. A copy of a conversation's history made earlier by Add people
+  is its own message: deleting the original leaves the copy.
+- Removing a `messages` row runs the parent foreign key's cascade, one
+  query per row, which scans the whole channel when Postgres' statistics
+  are older than the channel: an operation that removes many rows must
   plan for it (the tests' clean-up, `deleteWorkspacesOfUserForTests`,
-  runs `analyze messages` first). No shipped operation deletes them.
+  runs `analyze messages` first). No shipped operation removes one.
 
 ### Conversations on the server
 
@@ -973,7 +997,13 @@ touching either side.
   edit retried: its request's `editId` (made per request by the desktop
   app, kept for Try again) is the row's `edit_id`. A same text with no id
   or another, and a message never edited, tell nothing: each telling
-  makes apps ask for counts and can notify again.
+  makes apps ask for counts and can notify again. A deleted message is
+  the one `MessageNotFound` to any edit, its retry too, told to nobody.
+  A delete tells the same notice, never an id, with `countsChanged` (and
+  `mentionsRemoved` when it counted as a mention) and the deleted
+  message's sequence (`deletedSequence`), so only apps whose read
+  position is before it ask for fresh counts; the author of a message an
+  owner or admin deleted hears nothing more than anyone.
 - The room answers who is online (`onlineUsers`, `onlineUserIds` in
   `roomRouting.ts`) for a message's `<!here>`: the people with a live
   connection whose presence is `online`. It changes nothing in the room.
@@ -1361,12 +1391,18 @@ explained in the file named:
 - Of two copies of a message, the one with the larger `change` (0 for
   never) is the newer, wherever it comes from (`newerMessage` in
   `messageViews.ts`, the cache's `insert`): never take a row because it
-  arrived later. A plain reply, whose excerpt is drawn nowhere, holds
-  none (state and cache); after an edit of a parent, every reply of it
-  shown in the main list takes its new excerpt, and a reply read again
-  takes the excerpt read, so no cached server row keeps a parent's
-  earlier text (a queued reply keeps the excerpt it was written under,
-  until it is sent or deleted).
+  arrived later. A thread's summary moves forward only (a larger
+  `lastReplySequence`), never to a last reply known deleted, and goes
+  back only once the last reply it names is known deleted (the state's
+  `dropped`, the cache's tombstone rows): a parent's `change` counts
+  edits and deletes, not replies, so a copy with a larger one can be
+  older than a reply read since. One rule, `summaryGoesWhole` in
+  `messageRuns.ts`, decides for both. A plain reply, whose excerpt is
+  drawn nowhere, holds none (state and cache); after an edit or a delete
+  of a parent, every reply of it shown in the main list takes its new
+  excerpt (none for a deleted parent), and a reply read again takes the
+  excerpt read, and a queued reply follows too (see "Sending offline in
+  the desktop app"), so no row keeps a parent's earlier text.
 - Editing (`messageEdits.ts` says the rules) needs the server: it is
   never queued, fails `offline` with Try again and Cancel, one request is
   out per message, and a newer text waits behind it and goes whatever
@@ -1378,6 +1414,17 @@ explained in the file named:
   the edit can arrive a frame after the answer), so the old text never
   shows for a frame. An answer applies wherever the window is meanwhile
   (cache, and state if on screen).
+- Deleting (`messageDeletes.ts` says the rules) needs the server like
+  editing (`editAvailability` covers both): never queued, `failed` with
+  Try again and Cancel, and never beside an edit's request (it waits
+  behind one out, and no edit starts after it). A dropped message
+  (`isDroppedMessage`) leaves the lists and is remembered for the
+  channel's stay on screen (`ChannelMessages.dropped`), so a stale page
+  never brings it back. Whether the person may delete others' messages
+  is one fact of the view (`moderates`, from the role `Workspaces` holds
+  and the channel's kind, no request); `deleteAsOf` turns it and
+  `canEdit` into how a message may be deleted, for the window and for
+  the main process's own check.
 - In the window, each list (the main list, the thread panel) has one
   edit box at a time (`useMessageEditing`), window state that a channel
   change forgets, with drafts of its own, never the message box's
@@ -1390,7 +1437,30 @@ explained in the file named:
   text back, as a send does: the box opens again with it, or waits as
   the message's draft while another box is open (`notSaved`). The E key
   is one shortcut per list that reads the row under the pointer from the
-  list's bar store (`lib/messageBar.ts`), never per-row state.
+  list's bar store (`lib/messageBar.ts`), never per-row state; so are
+  Backspace and Delete, which open the delete confirmation, and only
+  with the focus in that list or nowhere (`rowUnderKey` in
+  `lib/rowKeys.ts`, the guards of all three: never the row being edited).
+  A box closes once its message is known deleted (a deleted row, or in
+  the view's `droppedIds`) or being deleted, never for a row merely
+  missing a moment (a page replacing the run), and with its row gone
+  the focus goes to the list's text box or the list,
+  never the page, where a Backspace would ask to delete. A failed line
+  is announced (`role="alert"`) only when it appears on a row already
+  drawn (`useAnnouncedLine`), so opening a channel announces none.
+- In the window, each list has one delete confirmation
+  (`DeleteMessageDialog`, opened through its ref by `useListDeleting`):
+  a row only asks for it, so opening it renders the dialog and no row.
+  It shows the message as the list's view does now, closes for good if
+  it is deleted elsewhere (`droppedIds` too) or stops being the person's
+  to delete, only hides while its row is merely missing, and
+  stays open saying so when the main process does
+  not take the delete (`deleteNotTaken`). It closes when the main process
+  answers (at once), and the focus then
+  goes to the list's text box (`listTextBox`), or to the row's More when
+  the delete failed at once: the row is on its way out. A message with a
+  delete out or failed offers no Edit (`offersEdit`, the one rule for E,
+  Up arrow and the menu); Cancel brings it back.
 - "Changes known through N" (`changesKnown`, the cache's
   `changes_known`) is decided the same in state and cache by the rules in
   `messageRuns.ts`; a wrong rule silently loses edits of rows a page did
@@ -1398,10 +1468,30 @@ explained in the file named:
 - `changeCatchUp.ts` reads `?changedAfter=` for the channel on screen
   while the latest change heard (`latestChanges`: notices, every page's
   and the catch-up's `latestChange`) is past it, one load at a time,
-  never while an edit of the person's is out there (its answer moves the
-  number instead, so its own notice costs nothing), and loads a fresh
-  newest page instead past `maxChangeCatchUpDistance`. Another channel
-  is caught up when opened. No request while nothing changed.
+  never while an edit or delete of the person's is out there (its answer
+  moves the number instead, so its own notice costs nothing), and loads
+  a fresh newest page instead past `maxChangeCatchUpDistance`. A saved
+  channel not on screen is caught up into the cache alone, so a delete's
+  text leaves the file there too: a random `cachedPassDelayMillis` after
+  its `MessagesChanged` (every app hears it at once; notices meanwhile
+  join that pass), and at once after each live open and passed check, for
+  every channel of the workspace whose cached `changes_known` is behind,
+  one channel at a time, at most `maxCachedChannelsPerPass` a pass, each
+  pass starting after the last channel the one before handled, a pass
+  that left channels behind and moved one forward starting the next
+  `cachedPassSpacingMillis` later (`cachedPassMovedForward`: one that
+  moved none waits for the next notice or live check, or skipped writes
+  would ask the same for ever), the workspace's pass coalesced (a
+  failure of the channel's own moves on to the next, `endsCachedPass`);
+  past `maxChangeCatchUpDistance` its cached run is dropped with no
+  request. A thread whose load answers `MessageNotFound` for a parent
+  the app held turns `deleted`, as its deleted copy would make it. A
+  page can end between a deleted reply and its parent's restamp, so
+  each catch-up hands the cache the sequences it read deleted on
+  earlier pages (`deletedBefore` of `Cache.saveChanges`). What it
+  costs: no request while nothing changed; one `?changedAfter=` request
+  per changed channel that has a cached run, per
+  `messageChangesMaxLimit` changes.
 
 ### Sending offline in the desktop app
 
@@ -1464,7 +1554,16 @@ account with an explicit state). The traps that cross files:
 - A reply is a queued message with `reply` (its parent, the parent's
   excerpt, "also send to"), in the same queue, order, caps and statuses
   as the channel's messages; it is queued only while its thread is open,
-  but sends, and is tried again, with the thread closed.
+  but sends, and is tried again, with the thread closed. Its excerpt
+  follows the parent's edits and delete (`updateQueuedExcerpts` in
+  `Cache.ts`), so the parent's earlier text stays in no queue row. Once
+  a run is emptied or replaced (a fresh page, or any page that reaches
+  past it or lies past it), the channel's queued replies keep only the
+  excerpts of parents that page holds (`resetQueuedExcerpts`), since a
+  delete in the part dropped is never read; a later page or thread page
+  that carries a parent gives its replies the excerpt back. Excerpts
+  are taken from the parent as the saved run then holds it, the newer
+  copy by `change`, never a stale read's.
 - The queue is the person's own writing and outlives a lost token: a
   401, a token for someone else, a token that cannot be decrypted, an
   unreadable accounts file and Linux's one-run sign-ins delete the server
@@ -1514,9 +1613,14 @@ of them depends on it. The traps:
   `newestLoadedIn`, `newestPostsIn`), never its view: the local cache
   sits behind it.
 - `MessagesChanged` goes to `Messages.messagesChanged` (the catch-up of
-  changes), to `Unread`, which asks the workspace's counts again when it
-  added a mention that may be the person's or took one away (never
-  counted here), and to `Notifications`, which shows a mention the edit
+  changes, into the cache alone for a channel not on screen), to
+  `Unread`, which asks the workspace's counts again when it
+  added a mention that may be the person's, took one away, or a delete
+  may have changed a count (`countsChanged`, unless the person has read
+  past its `deletedSequence`; `changeTouchesCounts`, never counted here;
+  the answer to the person's own delete asks nothing, so one delete costs
+  at most one answer), and to `Notifications`,
+  which shows a mention the edit
   added through `notifyDecision`, only as a mention (`onlyAsMention`),
   noted by change number so a repeat notifies once.
 - Calls into other services run in their own fiber (`runApart`), and each
@@ -1633,7 +1737,10 @@ Each file's header has the details; the traps:
   file of layout 7 gets layout 8's columns and index, then loses its
   runs: the first open after the update loads each channel from the
   server, the old rows go a chunk at a time in the background, and the
-  send queue stays as it was.
+  send queue stays as it was. Layout 10 adds `deleted_at`, keeping every
+  run: a deleted message stays a tombstone row with no text (top of
+  `cacheMessages.ts`), so a stale copy cannot bring it back, and every
+  read filters it (`shownRow` after the index).
 - A run's span is on its channel row (`run_first`, `run_last`, layout
   5); reads stay inside it, and a stretch writes only its rows inside the
   span it claims. A run's gaps are legitimate, so a row deleted behind the
@@ -1662,7 +1769,8 @@ Each file's header has the details; the traps:
   `Cache.ts` runs it when the chunked deletion ends, or right after a
   removal that left nothing to delete, and reads its `busy` column: it
   does not throw when it could not truncate. Text written over (an
-  edit, an edited parent's excerpt, a layout step) leaves the same way:
+  edit, a delete's tombstone, an edited or deleted parent's excerpt, a
+  queued reply's among them, a layout step) leaves the same way:
   a write that does it says so (`takeTextOverwritten`), and `Cache.ts`
   truncates a moment later, once for a burst, on a short timer of its
   own (`truncateSoon`; the retry timer's pause may have grown to a
@@ -1684,10 +1792,10 @@ Each file's header has the details; the traps:
   may roll a transaction back by
   itself on such errors, so `inTransaction` rolls back only one still
   open and always rethrows the first error: a failed `ROLLBACK` reads as
-  SQLITE_ERROR, which would throw the file away. A page of messages read
-  with a hole in its run is an unusable file too (`continuousPage`). A `ROLLBACK` that fails closes
-  the connection, and the next call opens the file again. Raise `cacheLayoutVersion` and add a
-  step to `migrations` for any table change. `unsent_messages`, the send
+  SQLITE_ERROR, which would throw the file away. A `ROLLBACK` that fails
+  closes the connection, and the next call opens the file again. Raise
+  `cacheLayoutVersion` and add a step to `migrations` for any table
+  change. `unsent_messages`, the send
   queue, is the table only this computer has: a step migrates it, never
   drops it, and no recovery path deletes it while it can be read (see
   "Sending offline in the desktop app"). The layout is read through a
@@ -2003,8 +2111,8 @@ traps:
   (`test/formattingWork.test.ts` counts the parser's calls).
 - An edit box is the message box itself (`MessageComposer` with `edit`),
   drawn in the row in place of the text, never a second box to keep in
-  step, with the same keys, except that Enter saves (nothing while the
-  box is empty or blank, when Save is off), Escape cancels once the
+  step, with the same keys, except that Enter saves (empty or blank, it
+  asks to delete the message, which the hint says), Escape cancels once the
   picker and the popovers had it, and Up arrow in an empty message box
   edits the person's last message (`onEditLast`). `@channel` or `@here`
   the saved text did not count (`mentionClaimsOf`) asks first, in the
@@ -2363,6 +2471,27 @@ benchmark's file of two million messages with its pages in memory,
 where layout 5's `messages_main_list_idx` took 1.6 s), layout 9 drops every run, whose rows are then deleted in the
 background, and the first open after them loads each channel from the
 server.
+
+Deleting a message has run in tests (the server against the local
+Postgres, the desktop main process with the fake server, the fake room
+and real SQLite files under Node, and the window in jsdom), and was seen
+in the development app's real window on macOS on 2026-11-30 with two
+accounts, an owner and a member, in light and dark: "Delete message…"
+and its dialog (in the person's own words and a moderator's),
+Backspace, a parent with replies becoming "This message was deleted."
+with its thread still open, deleting replies and the last reply of a
+deleted parent, saving an edit empty, the mention badge following a
+delete, the focus after a delete, the text leaving both accounts' cache
+files (rows and bytes), the account whose channel was off screen
+included, and Postgres holding no text. Not seen there yet: a failed
+delete (Try again, and no Edit while it is failed), a delete offline, a
+delete from a second computer, and a system notification skipped for a
+deleted message (a signed build), nor the one-time step of a large
+cache file to layout 10 (one `ALTER TABLE`). Since then, and only in
+jsdom: the scroll position kept when a row leaves (`useListScroll`,
+from measured row positions), the dialog following the list and saying
+a delete was not taken, and the focus after Try again, Cancel and a
+thread's parent deleted elsewhere.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

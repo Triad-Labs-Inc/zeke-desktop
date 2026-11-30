@@ -203,6 +203,9 @@ type MessagesCall =
   | "editMessage"
   | "retryMessageEdit"
   | "cancelMessageEdit"
+  | "deleteMessage"
+  | "retryMessageDelete"
+  | "cancelMessageDelete"
   | "openMessageLink";
 
 type JoinCall = "pasteInviteCode" | "retryInvite" | "joinWorkspace" | "dismissInvite";
@@ -670,6 +673,28 @@ export function stubZeke(
       respondMessages("retryMessageEdit", accountId, workspaceId, channelId, messageId),
     cancelMessageEdit: (accountId, workspaceId, channelId, messageId) =>
       respondMessages("cancelMessageEdit", accountId, workspaceId, channelId, messageId),
+    deleteMessage: (accountId, workspaceId, channelId, messageId) => {
+      // As the real main process does: the delete is in the answer's view,
+      // deleting (it never finishes here), unless the test gives the answer.
+      const channel = currentMessages.channel;
+      if (options.answerMessages?.deleteMessage === undefined && channel !== null) {
+        currentMessages = {
+          ...currentMessages,
+          channel: {
+            ...channel,
+            deletes: [
+              ...channel.deletes.filter((entry) => entry.messageId !== messageId),
+              { messageId, status: "deleting", problem: null },
+            ],
+          },
+        };
+      }
+      return respondMessages("deleteMessage", accountId, workspaceId, channelId, messageId);
+    },
+    retryMessageDelete: (accountId, workspaceId, channelId, messageId) =>
+      respondMessages("retryMessageDelete", accountId, workspaceId, channelId, messageId),
+    cancelMessageDelete: (accountId, workspaceId, channelId, messageId) =>
+      respondMessages("cancelMessageDelete", accountId, workspaceId, channelId, messageId),
     openMessageLink: (url) => respondMessages("openMessageLink", url),
     onMessagesChanged: (listener) => {
       messageListeners.add(listener);

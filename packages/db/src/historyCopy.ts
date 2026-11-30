@@ -25,7 +25,10 @@ import type { ChannelAccess } from "./channels.ts";
  * (their recent repliers too) and `also_in_channel` are copied as they
  * are: the copy holds the same replies. So is `mentions`, so the copied
  * text shows its mentions, but no `message_mentions` row: a copy counts as
- * a mention for nobody.
+ * a mention for nobody. A tombstone is copied as a tombstone, with its
+ * `deleted_at`: its text and mentions are already gone, so nothing comes
+ * back, a hidden one stays hidden in the copy as in the original, a shown
+ * one keeps its thread, and the copy's sequences keep no gap.
  *
  * A second statement copies what each person had seen of the copied
  * threads (`thread_reads`), onto the copied parents: everyone who had a
@@ -44,7 +47,7 @@ const copyEntries = (tx: Transaction, access: ChannelAccess, channelId: string) 
       sql`insert into messages (
         id, workspace_id, channel_id, sequence, author_user_id, client_message_id, text,
         created_at, kind, event, parent_message_id, also_in_channel, reply_count,
-        last_reply_at, last_reply_sequence, mentions, recent_replier_ids
+        last_reply_at, last_reply_sequence, mentions, recent_replier_ids, deleted_at
       )
       select
         ${copyIdOf(channelId, sql`original.id`)}, original.workspace_id, ${channelId}::uuid,
@@ -52,7 +55,8 @@ const copyEntries = (tx: Transaction, access: ChannelAccess, channelId: string) 
         original.created_at, original.kind, original.event,
         ${copyIdOf(channelId, sql`original.parent_message_id`)},
         original.also_in_channel, original.reply_count, original.last_reply_at,
-        original.last_reply_sequence, original.mentions, original.recent_replier_ids
+        original.last_reply_sequence, original.mentions, original.recent_replier_ids,
+        original.deleted_at
       from messages as original
       where original.workspace_id = ${access.workspaceId}::uuid
         and original.channel_id = ${access.channelId}::uuid`,

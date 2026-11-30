@@ -41,7 +41,9 @@ const channelView = (
   queueFull: null,
   savedOnComputer: true,
   edits: [],
+  deletes: [],
   editAvailability: "available",
+  moderates: false,
 });
 
 const count = (channelId: string, waiting: number, notSent = 0, accountId = "ada") => ({

@@ -143,7 +143,9 @@ const messages: MessagesViewEncoded = {
     queueFull: null,
     savedOnComputer: true,
     edits: [],
+    deletes: [],
     editAvailability: "available",
+    moderates: false,
   },
 };
 

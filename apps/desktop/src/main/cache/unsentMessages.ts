@@ -1,4 +1,4 @@
-import type { Message } from "@zeke/shared";
+import { excerptOf, type Message } from "@zeke/shared";
 import type { ChannelKey } from "../channelKey.ts";
 
 /**
@@ -72,9 +72,10 @@ export const unsentProblems: ReadonlyArray<UnsentProblem> = [
 
 /**
  * What makes a queued message a reply: the thread it was written in, the
- * start of the parent's text then (`parentExcerpt`, for the window to
- * show a queued reply in the main list; empty when the parent was not on
- * this computer) and whether that cut the text (`parentExcerptCut`, as
+ * start of the parent's text (`parentExcerpt`, for the window to show a
+ * queued reply in the main list; empty when the parent was not on this
+ * computer, and once it is deleted; an edit of the parent rewrites it:
+ * {@link withParentTexts}) and whether that cut the text (`parentExcerptCut`, as
  * `excerptOf` cuts it), and whether it is to show in the main list too
  * ("Also send to"). Kept on the disk with the message, so it survives a
  * restart.
@@ -158,6 +159,77 @@ export const withStatus = (
         entry.clientMessageId === clientMessageId ? { ...entry, status, problem } : entry,
       )
     : queue;
+
+/**
+ * Whether `entry` is a queued reply in the channel `key`, of the account
+ * `key.accountId`, to one of the parents `texts` names (by id) whose
+ * excerpt is not yet the one of that parent's text now.
+ */
+export const hasOlderExcerpt = (
+  entry: UnsentMessage,
+  key: ChannelKey,
+  texts: ReadonlyMap<string, string>,
+): boolean => {
+  if (
+    entry.reply === null ||
+    entry.accountId !== key.accountId ||
+    !isUnsentIn(entry, key.workspaceId, key.channelId)
+  ) {
+    return false;
+  }
+  const text = texts.get(entry.reply.parentMessageId);
+  if (text === undefined) {
+    return false;
+  }
+  const { excerpt, cut } = excerptOf(text);
+  return entry.reply.parentExcerpt !== excerpt || entry.reply.parentExcerptCut !== cut;
+};
+
+/**
+ * `queue` after parents of the channel `key` were edited or deleted
+ * (`texts`, each parent's text now by its id, empty for a deleted one):
+ * each queued reply to one of them shows the excerpt of that text, so a
+ * parent's earlier text stays nowhere. The same list when nothing changes.
+ */
+export const withParentTexts = (
+  queue: ReadonlyArray<UnsentMessage>,
+  key: ChannelKey,
+  texts: ReadonlyMap<string, string>,
+): ReadonlyArray<UnsentMessage> =>
+  queue.some((entry) => hasOlderExcerpt(entry, key, texts))
+    ? queue.map((entry) => {
+        if (entry.reply === null || !hasOlderExcerpt(entry, key, texts)) {
+          return entry;
+        }
+        const { excerpt, cut } = excerptOf(texts.get(entry.reply.parentMessageId) ?? "");
+        return {
+          ...entry,
+          reply: { ...entry.reply, parentExcerpt: excerpt, parentExcerptCut: cut },
+        };
+      })
+    : queue;
+
+/**
+ * The text each queued reply of the channel `key` in `queue` should take
+ * its parent's excerpt from, by parent id, once the app no longer knows
+ * which of the channel's parents were deleted (a saved run emptied, or
+ * replaced): the text in `known` (messages just
+ * read), else empty, as for a deleted parent. For {@link withParentTexts}.
+ */
+export const queuedParentTexts = (
+  queue: ReadonlyArray<UnsentMessage>,
+  key: ChannelKey,
+  known: ReadonlyMap<string, string>,
+): ReadonlyMap<string, string> =>
+  new Map(
+    queue.flatMap((entry) =>
+      entry.reply !== null &&
+      entry.accountId === key.accountId &&
+      isUnsentIn(entry, key.workspaceId, key.channelId)
+        ? [[entry.reply.parentMessageId, known.get(entry.reply.parentMessageId) ?? ""] as const]
+        : [],
+    ),
+  );
 
 /** `queue` without the messages that `remove` picks; the same list when it picks none. */
 export const withoutUnsent = (

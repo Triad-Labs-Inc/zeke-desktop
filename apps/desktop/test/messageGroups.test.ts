@@ -33,6 +33,7 @@ const message = (
     editedAt: null,
     change: 0,
     canEdit: false,
+    deleted: false,
   };
 };
 
@@ -198,5 +199,27 @@ describe("the NEW line", () => {
       [true, true],
     ]);
     expect(layoutMessages([first, second], now).some((row) => row.startsNew)).toBe(false);
+  });
+
+  it("never sits above a deleted message, which stands apart as another author would", () => {
+    const first = message("2026-11-25T17:00:00.000Z", grace);
+    const deleted = {
+      ...message("2026-11-25T17:01:00.000Z", null),
+      text: "",
+      deleted: true,
+      thread: {
+        replyCount: 2,
+        lastReplyAt: "2026-11-25T17:05:00.000Z",
+        lastReplySequence: 9,
+        recentRepliers: [],
+        following: false,
+        lastSeenSequence: 0,
+        hasNew: false,
+      },
+    };
+    const next = message("2026-11-25T17:02:00.000Z", grace);
+    const rows = layoutMessages([first, deleted, next], now, "lines", first.sequence);
+    expect(rows.map((row) => row.startsNew)).toEqual([false, false, true]);
+    expect(rows.map((row) => row.startsGroup)).toEqual([true, true, true]);
   });
 });

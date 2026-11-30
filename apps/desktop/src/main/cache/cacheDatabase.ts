@@ -1,8 +1,14 @@
-import { ChannelView, ConversationView, type Message, WorkspaceView } from "@zeke/shared";
+import {
+  ChannelView,
+  ConversationView,
+  excerptOf,
+  type Message,
+  WorkspaceView,
+} from "@zeke/shared";
 import { Schema } from "effect";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { makeMessageRows } from "./cacheMessages.ts";
+import { isChangedParent, makeMessageRows } from "./cacheMessages.ts";
 import { cacheLayoutVersion, migrations } from "./cacheMigrations.ts";
 import {
   CacheFileUnusable,
@@ -338,6 +344,15 @@ export const openCacheDatabase = (
   }
 };
 
+/**
+ * The channels of a workspace whose run holds messages, and how far their
+ * changes are known: through `channels_workspace_id_idx`, so only that
+ * workspace's channel rows are looked at (`test/cacheMessages.test.ts`
+ * checks the plan).
+ */
+export const changesKnownOfRunsSql = `SELECT channel_id AS id, changes_known AS changesKnown
+  FROM channels WHERE workspace_id = ? AND run_first IS NOT NULL`;
+
 /** `stretch`, read from a run, as fresh as the run's changes are known. */
 const asFreshAs = <A extends { readonly latestChange?: number | undefined }>(
   stretch: A | undefined,
@@ -373,6 +388,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     runsOf: database.prepare(
       "SELECT channel_id AS id, run_id AS runId FROM channels WHERE workspace_id = ?",
     ),
+    changesKnownOfRuns: database.prepare(changesKnownOfRunsSql),
     runOf: database.prepare(
       `SELECT run_id AS runId, run_first AS first, run_last AS last, changes_known AS changesKnown
        FROM channels WHERE channel_id = ? AND workspace_id = ?`,
@@ -432,6 +448,23 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     ),
     setUnsentStatus: database.prepare(
       "UPDATE unsent_messages SET status = ?, problem = ? WHERE client_message_id = ?",
+    ),
+    // The parent's excerpt on a channel's queued replies to it, after the
+    // parent was edited or deleted: through `unsent_messages_channel_idx`,
+    // so only that channel's queued messages are looked at (at most
+    // `maxUnsentPerChannel` that count, see `Cache.ts`).
+    setUnsentExcerpts: database.prepare(
+      `UPDATE unsent_messages SET parent_excerpt = ?, parent_excerpt_cut = ?
+       WHERE workspace_id = ? AND channel_id = ? AND parent_message_id = ?
+         AND (parent_excerpt <> ? OR parent_excerpt_cut <> ?)`,
+    ),
+    // Every queued reply of a channel without its parent's excerpt, once
+    // the app no longer knows which parents were deleted: through
+    // `unsent_messages_channel_idx`, as above.
+    blankUnsentExcerpts: database.prepare(
+      `UPDATE unsent_messages SET parent_excerpt = '', parent_excerpt_cut = 0
+       WHERE workspace_id = ? AND channel_id = ? AND parent_message_id IS NOT NULL
+         AND (parent_excerpt <> '' OR parent_excerpt_cut <> 0)`,
     ),
     deleteUnsent: database.prepare("DELETE FROM unsent_messages WHERE client_message_id = ?"),
     deleteUnsentOfChannel: database.prepare(
@@ -555,8 +588,9 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
 
     /**
      * Whether a write since the last call put a newer text over an older
-     * one: an edit of a message, an excerpt of an edited parent, or a step
-     * that brought the layout up to date. The older text is still in the
+     * one: an edit or a delete of a message, an excerpt of an edited or
+     * deleted parent (a queued reply's too), or a step that brought the
+     * layout up to date. The older text is still in the
      * write-ahead log, and in the main file's pages it replaced until the
      * log is copied back, so the caller truncates the log as after a
      * removal ({@link openCacheDatabase} says why that is enough). Resets.
@@ -748,6 +782,26 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     },
 
     /**
+     * The text each of `messages` of the channel has in its cached run, by
+     * id (`textsHeld` in `cacheMessages.ts`: the newer copy by `change`);
+     * `undefined` when the channel has no run, so the caller knows the
+     * file said nothing. For the send queue's replies (`Cache.ts`).
+     */
+    heldTexts: (
+      workspaceId: string,
+      channelId: string,
+      messages: ReadonlyArray<Message>,
+    ): ReadonlyMap<string, string> | undefined => {
+      const run = runOf(workspaceId, channelId);
+      return run === undefined
+        ? undefined
+        : rows.textsHeld(
+            run.runId,
+            messages.filter((message) => message.channelId === channelId),
+          );
+    },
+
+    /**
      * Adds a page of a thread that the server answered to the channel's
      * cached run, its parent with it (see `writeThreadPage` in
      * `cacheMessages.ts`).
@@ -765,28 +819,35 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
       }),
 
     /**
-     * Copies of messages of the channel read after a change (an edit's
-     * answer, a page of the catch-up of changes): each row the run holds
-     * takes the newer one by `change` (see `applyChanges` in
-     * `cacheMessages.ts`); one it does not hold is left out. The thread
+     * Copies of messages of the channel read after a change (an edit's or
+     * a delete's answer, a page of the catch-up of changes): each row the
+     * run holds takes the newer one by `change` (see `applyChanges` in
+     * `cacheMessages.ts`); one it does not hold is left out, but for a
+     * dropped one inside the run's span, kept as a tombstone. The thread
      * summaries they tell of move forward on the parents the run holds,
      * as from any read (`moveSummariesForward`). With
      * `covered`, the copies hold every change after `from` up to
      * `reached`, and what the run knows moves by `changesKnownAfterFeed`.
+     * Returns the edited or deleted copies whose text is the one the
+     * replies of each take (`applyChanges`; every such copy when the
+     * channel has no run), for the send queue's replies (`Cache.ts`).
+     * `deletedBefore`: sequences of the channel read deleted before, on
+     * the earlier pages of the same catch-up (see `applyChanges`).
      */
     saveChanges: (
       workspaceId: string,
       channelId: string,
       messages: ReadonlyArray<Message>,
       covered: { readonly from: number; readonly reached: number } | undefined,
-    ) =>
+      deletedBefore: ReadonlySet<number> = new Set(),
+    ): ReadonlyArray<Message> =>
       inTransaction(database, () => {
+        const ofChannel = messages.filter((message) => message.channelId === channelId);
         const run = runOf(workspaceId, channelId);
         if (run === undefined) {
-          return;
+          return ofChannel.filter(isChangedParent);
         }
-        const ofChannel = messages.filter((message) => message.channelId === channelId);
-        rows.applyChanges(run.runId, ofChannel);
+        const current = rows.applyChanges(run.runId, run.span, ofChannel, deletedBefore);
         // The summaries they tell of move forward too: a reply an edit made
         // name someone tells, in its parent's summary, that they follow it.
         rows.moveSummariesForward(run.runId, ofChannel);
@@ -800,6 +861,37 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
             statements.setChangesKnown.run(changesKnown, channelId);
           }
         }
+        return current;
+      }),
+
+    /**
+     * How far the changes are known (`changes_known`) of each channel of
+     * `workspaceId` whose run holds messages, by channel id: one small
+     * statement over the workspace's channel rows, for the catch-up of
+     * changes of the channels not on screen (`changeCatchUp.ts`).
+     */
+    changesKnownOfRuns: (workspaceId: string): ReadonlyMap<string, number> =>
+      new Map(
+        statements.changesKnownOfRuns
+          .all(workspaceId)
+          .map((row) => [textOf(row["id"]), numberOf(row["changesKnown"])] as const),
+      ),
+
+    /**
+     * Drops the channel's run, if it holds messages, for an empty one that
+     * knows nothing: its rows are deleted in the background (`dropped_runs`),
+     * and the next open loads the channel from the server. For a run whose
+     * changes are too far behind to catch up. Returns whether it dropped one.
+     */
+    emptyRun: (workspaceId: string, channelId: string) =>
+      inTransaction(database, () => {
+        const run = runOf(workspaceId, channelId);
+        if (run?.span === undefined) {
+          return false;
+        }
+        statements.setRun.run(randomUUID(), null, null, 0, channelId);
+        statements.dropRun.run(run.runId);
+        return true;
       }),
 
     /**
@@ -905,6 +997,74 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
             }
           }
           return allThere;
+        }),
+      ),
+
+    /**
+     * Gives the channel's queued replies to each of `parents` (by id) the
+     * excerpt of its text now, empty for a deleted one, in one transaction:
+     * the parent's earlier text stays in no row. A row it changes is a text
+     * written over ({@link takeTextOverwritten}): its earlier excerpt may
+     * still be in the write-ahead log, which `Cache.ts` then truncates a
+     * moment later, as after an edit.
+     */
+    setUnsentExcerpts: (
+      workspaceId: string,
+      channelId: string,
+      parents: ReadonlyArray<{ readonly id: string; readonly text: string }>,
+    ): void =>
+      durably(database, () =>
+        inTransaction(database, () => {
+          for (const parent of parents) {
+            const { excerpt, cut } = excerptOf(parent.text);
+            const cutColumn = cut ? 1 : 0;
+            const { changes } = statements.setUnsentExcerpts.run(
+              excerpt,
+              cutColumn,
+              workspaceId,
+              channelId,
+              parent.id,
+              excerpt,
+              cutColumn,
+            );
+            if (Number(changes) > 0) {
+              textOverwritten = true;
+            }
+          }
+        }),
+      ),
+
+    /**
+     * Gives every queued reply of the channel the excerpt of its parent's
+     * text in `known` (messages just read), else none, in one transaction:
+     * for when the app no longer knows which of the channel's parents were
+     * deleted (`Cache.ts`). A row it changes is a text written over, as for
+     * {@link setUnsentExcerpts}.
+     */
+    resetUnsentExcerpts: (
+      workspaceId: string,
+      channelId: string,
+      known: ReadonlyArray<{ readonly id: string; readonly text: string }>,
+    ): void =>
+      durably(database, () =>
+        inTransaction(database, () => {
+          const { changes } = statements.blankUnsentExcerpts.run(workspaceId, channelId);
+          if (Number(changes) > 0) {
+            textOverwritten = true;
+          }
+          for (const parent of known) {
+            const { excerpt, cut } = excerptOf(parent.text);
+            const cutColumn = cut ? 1 : 0;
+            statements.setUnsentExcerpts.run(
+              excerpt,
+              cutColumn,
+              workspaceId,
+              channelId,
+              parent.id,
+              excerpt,
+              cutColumn,
+            );
+          }
         }),
       ),
 

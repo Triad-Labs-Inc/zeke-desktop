@@ -105,6 +105,12 @@ export interface ComposerEdit {
   readonly takesFocus: boolean;
   /** Cancel, Escape, or Save with the text unchanged: the box closes. */
   readonly onCancel: () => void;
+  /**
+   * Save with the text empty or only spaces: asks to delete the message,
+   * the person's own, which they may always delete (`textBox`, the box's
+   * text, takes the focus back if they do not).
+   */
+  readonly onSaveEmpty: (textBox: HTMLTextAreaElement | null) => void;
 }
 
 /**
@@ -184,8 +190,9 @@ export interface ComposerEdit {
  * any open popup, `isInsidePopup`, since that Escape is the popup's,
  * wherever it renders). Save sends what the box shows after the
  * mention conversion, as Send does; unchanged since it opened, it only
- * closes. While the box is empty or only spaces, Save is off and Enter
- * does nothing. `@channel` or `@here` the saved text did not count
+ * closes. Empty or only spaces, Save asks to delete the message
+ * (`edit.onSaveEmpty`: only their own is edited, which they may always
+ * delete), and the hint says so. `@channel` or `@here` the saved text did not count
  * (`mentionClaimsOf`) asks first, as a send does, in the words of saving. It reports no typing, and under it is a hint of
  * the keys in place of the quiet line.
  */
@@ -421,8 +428,10 @@ export function MessageComposer({
   const tooLongBy = sentText.length - messageMaxLength;
   const tooManyPeople = mentionsTooMany(sentText);
   const canSend = !sending && problem === undefined && !tooManyPeople && cap === null;
-  // An edit is never sending or capped: only the text decides.
-  const canSave = problem === undefined && !tooManyPeople;
+  // An edit is never sending or capped: only the text decides. Empty, it
+  // asks to delete the message.
+  const savesEmpty = problem === "empty" && edit !== undefined;
+  const canSave = (problem === undefined || savesEmpty) && !tooManyPeople;
 
   /**
    * Sends what the box holds, after the broadcast warning when it needs
@@ -489,12 +498,15 @@ export function MessageComposer({
 
   /**
    * Saves what the edit box holds as the message's new text: empty, it
-   * does nothing (Save is off); unchanged, it only closes; with a
-   * broadcast the saved text did not count, after the warning when it
-   * needs one.
+   * asks to delete the message; unchanged, it only closes; with a broadcast
+   * the saved text did not count, after the warning when it needs one.
    */
   const save = (confirmed = false) => {
     if (edit === undefined || !canSave) {
+      return;
+    }
+    if (savesEmpty) {
+      edit.onSaveEmpty(textarea.current);
       return;
     }
     // Nothing changed in the box: it only closes (an edit not saved yet
@@ -698,6 +710,9 @@ export function MessageComposer({
             render={
               <Textarea
                 ref={textarea}
+                // The list's own text box, where the focus goes after a
+                // delete takes a row away (`listTextBox`); never an edit box.
+                data-list-text-box={edit === undefined ? "" : undefined}
                 aria-label={label}
                 placeholder={placeholder}
                 autoFocus={autoFocus}

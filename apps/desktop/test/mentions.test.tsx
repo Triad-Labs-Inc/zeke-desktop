@@ -196,6 +196,7 @@ const message = (
   editedAt: null,
   change: 0,
   canEdit: false,
+  deleted: false,
 });
 
 const messagesView = (
@@ -218,7 +219,9 @@ const messagesView = (
     queueFull: null,
     savedOnComputer: true,
     edits: [],
+    deletes: [],
     editAvailability: "available",
+    moderates: false,
     ...extra,
   },
 });

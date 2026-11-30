@@ -1,16 +1,34 @@
-import { type Message, type MessageChanges, messageChangesMaxLimit } from "@zeke/shared";
+import {
+  isDroppedMessage,
+  type Message,
+  type MessageChanges,
+  messageChangesMaxLimit,
+  type MessageViewEncoded,
+  NotSignedIn,
+  WorkspaceNotFound,
+} from "@zeke/shared";
 import { changesKnownAfterFeed } from "../cache/messageRuns.ts";
 import type { ChannelKey } from "../channelKey.ts";
 import { isSameChannel } from "../channelKey.ts";
 import { latestChangeOf, raiseLatestChange } from "./latestKnown.ts";
+import { hasDeleteOut, withoutMessagesGone } from "./messageDeletes.ts";
 import { hasEditOut } from "./messageEdits.ts";
 import { type StartedMessagesLoad, startNewestLoad, withSummariesFrom } from "./messageLists.ts";
-import type { MessagesState } from "./messagesState.ts";
-import { newerMessage, toMessageView, withChangedMessages } from "./messageViews.ts";
+import { heldMessage, type MessagesState } from "./messagesState.ts";
+import {
+  type DroppedMessages,
+  newerMessage,
+  toMessageView,
+  withChangedMessages,
+  withDropped,
+  withoutMessages,
+} from "./messageViews.ts";
+import { type OpenThread, threadWithout } from "./openThread.ts";
+import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
 
 /**
- * The catch-up of changes to messages the app holds (edits today; delete
- * and reactions will use the same numbers), as pure functions over the
+ * The catch-up of changes to messages the app holds (edits and deletes;
+ * reactions will use the same numbers), as pure functions over the
  * messages' state. A live notice can be lost, so whatever one could change
  * is caught up too, without a request per message:
  *
@@ -28,21 +46,47 @@ import { newerMessage, toMessageView, withChangedMessages } from "./messageViews
  *   not hold is left out, but the number moves all the same
  *   ({@link finishChangeCatchUp}). Another channel is caught up when it
  *   is opened, from what it knows in the cache against what the app heard
- *   since: nothing is fetched for a channel not on screen.
+ *   since.
+ * - A channel not on screen whose cached run is behind the latest change
+ *   heard is caught up into the cache alone, so a delete's text leaves the
+ *   file there too, and a channel opened offline shows the tombstone:
+ *   after a `MessagesChanged` for it, a random
+ *   {@link cachedPassDelayMillis} later (every app hearing the channel
+ *   hears the notice in the same instant: spread over that window, their
+ *   reads never arrive together, and the notices heard meanwhile join the
+ *   one pass waiting), and at once after each live open or passed check,
+ *   for every channel of the workspace (its `channel-sequences`). One
+ *   channel at a time, at most {@link maxCachedChannelsPerPass} a pass,
+ *   each from its cached `changes_known` ({@link cachedChannelsBehind}); a
+ *   pass that left channels behind starts the next
+ *   {@link cachedPassSpacingMillis} later, until none is, but only when it
+ *   moved one forward ({@link cachedPassMovedForward}; a pass a failure
+ *   ended, or one that moved none, does not: the next notice or live check
+ *   starts one), and each pass starts after the last channel the one
+ *   before handled; past
+ *   {@link maxChangeCatchUpDistance} its cached run is dropped with no
+ *   request, and the next open loads it ({@link cachedChangeStep}). A
+ *   workspace's pass is coalesced (`makeCoalesced`): a storm of notices
+ *   starts at most one more.
  * - More than {@link maxChangeCatchUpDistance} behind (an old cache file,
  *   or a long sleep), one newest page replaces the run instead (`fresh`),
  *   as `maxCatchUpDistance` does for messages: older messages then load on
  *   scrolling up, as fresh as that page says.
- * - Nothing starts while one of the person's edits is out in the channel:
- *   its answer moves the number with no request when nothing else changed
- *   between (`changesKnownAfterFeed`), and `Messages` catches up after it
- *   otherwise. So the notice of the person's own edit, before or after its
- *   answer, costs nothing.
+ * - Nothing starts while one of the person's edits or deletes is out in
+ *   the channel: its answer moves the number with no request when nothing
+ *   else changed between (`changesKnownAfterFeed`), and `Messages` catches
+ *   up after it otherwise. So the notice of the person's own edit or
+ *   delete, before or after its answer, costs nothing.
+ * - A deleted message the app drops (`isDroppedMessage`) leaves the main
+ *   list, the open thread and the edits and deletes with nothing out, and
+ *   is remembered for the channel's stay on screen (`dropped`), so a page
+ *   read before the delete never brings it back. The open thread whose
+ *   parent is dropped turns `deleted` ({@link withChangedMessagesIn}).
  *
  * What it costs: no request while nothing changed (the numbers come with
- * answers the app asks for anyway); otherwise one request per channel on
- * screen or opened that changed, per {@link messageChangesMaxLimit}
- * changes.
+ * answers the app asks for anyway); otherwise one request per changed
+ * channel on screen, opened, or holding a cached run, per
+ * {@link messageChangesMaxLimit} changes.
  */
 
 /**
@@ -50,6 +94,114 @@ import { newerMessage, toMessageView, withChangedMessages } from "./messageViews
  * page; past this one newest page replaces the run (see the top).
  */
 export const maxChangeCatchUpDistance = messageChangesMaxLimit * 5;
+
+/** How many channels not on screen one pass catches up at most; the rest wait for the next. */
+export const maxCachedChannelsPerPass = 10;
+
+/**
+ * The window, in milliseconds, within which the pass a `MessagesChanged`
+ * asks for starts, at random (see the top).
+ */
+export const cachedPassDelayMillis = { min: 1_000, max: 30_000 } as const;
+
+/** How long after a pass that left channels behind the next starts (see the top). */
+export const cachedPassSpacingMillis = 5_000;
+
+/**
+ * The channels of a workspace not on screen whose cached run knows fewer
+ * changes than the app heard of, with what each knows (`cached`, from
+ * `Cache.changesKnownOfRuns`), at most {@link maxCachedChannelsPerPass},
+ * and whether more are behind than that (`more`). They come in the order
+ * of their ids, starting after `startAfter` (the last channel the
+ * previous pass handled) and going round, so channels that keep changing
+ * cannot keep the rest waiting.
+ */
+export const cachedChannelsBehind = (
+  state: MessagesState,
+  accountId: string,
+  workspaceId: string,
+  cached: ReadonlyMap<string, number>,
+  startAfter?: string,
+): {
+  readonly channels: ReadonlyArray<{ readonly key: ChannelKey; readonly known: number }>;
+  readonly more: boolean;
+} => {
+  const onScreen = state.channel?.target;
+  const behind: Array<{ readonly key: ChannelKey; readonly known: number }> = [];
+  for (const [channelId, known] of cached) {
+    const key = { accountId, workspaceId, channelId };
+    if (onScreen !== undefined && isSameChannel(onScreen, key)) {
+      continue;
+    }
+    if (latestChangeOf(state, key) > known) {
+      behind.push({ key, known });
+    }
+  }
+  behind.sort((a, b) => (a.key.channelId < b.key.channelId ? -1 : 1));
+  const first =
+    startAfter === undefined
+      ? 0
+      : Math.max(
+          0,
+          behind.findIndex(({ key }) => key.channelId > startAfter),
+        );
+  const ordered = [...behind.slice(first), ...behind.slice(0, first)];
+  return {
+    channels: ordered.slice(0, maxCachedChannelsPerPass),
+    more: ordered.length > maxCachedChannelsPerPass,
+  };
+};
+
+/**
+ * Whether a pass of cached channels moved any forward: a channel it
+ * handled (`handled`, with what each knew before) whose cached run now
+ * (`after`, read again from `Cache.changesKnownOfRuns`) knows more, or is
+ * gone (dropped). A pass that left channels behind starts the next only
+ * then: one that moved none (its writes skipped, on a busy, locked or full
+ * disk; channels that each keep answering what the app did not expect)
+ * would only ask the same again, so the next notice or live check starts
+ * one instead. An empty `after` is a read that failed, not every run
+ * gone: channels were left behind, so some run is there.
+ */
+export const cachedPassMovedForward = (
+  handled: ReadonlyArray<{ readonly key: ChannelKey; readonly known: number }>,
+  after: ReadonlyMap<string, number>,
+): boolean =>
+  after.size > 0 &&
+  handled.some(({ key, known }) => {
+    const now = after.get(key.channelId);
+    return now === undefined || now > known;
+  });
+
+/**
+ * What catching up a cached channel not on screen does next, from the
+ * changes its run knows and the latest it heard of: nothing when it is up
+ * to date, a page of changes after `from`, or, past
+ * {@link maxChangeCatchUpDistance}, dropping its run with no request.
+ */
+export const cachedChangeStep = (
+  known: number,
+  heard: number,
+): { readonly kind: "changes"; readonly from: number } | { readonly kind: "drop" } | undefined =>
+  heard <= known
+    ? undefined
+    : heard - known > maxChangeCatchUpDistance
+      ? { kind: "drop" }
+      : { kind: "changes", from: known };
+
+/**
+ * Whether a failed page of changes of a cached channel not on screen ends
+ * the whole pass, rather than moving on to the next channel: no
+ * connection, a server that asks to come back later, a refused token (the
+ * other channels would ask with it too, and `Accounts` checks it again),
+ * or the workspace gone. Anything else is the channel's own (an answer the
+ * app did not expect, the channel gone), so the pass goes on with the
+ * others, and the next pass tries it again.
+ */
+export const endsCachedPass = (failure: ChannelsCallFailure): boolean =>
+  (failure instanceof ServerUnreachable && failure.reason !== "unexpected-answer") ||
+  failure instanceof NotSignedIn ||
+  failure instanceof WorkspaceNotFound;
 
 /** A catch-up of changes: the changes after `from`, to run with `token`. */
 export interface StartedChangeLoad extends StartedMessagesLoad {
@@ -85,7 +237,8 @@ export const startChangeCatchUp = (
     channel.changeLoad !== undefined ||
     channel.run === undefined ||
     channel.changesKnown === undefined ||
-    hasEditOut(state.edits, channel.target)
+    hasEditOut(state.edits, channel.target) ||
+    hasDeleteOut(state.deletes, channel.target)
   ) {
     return [undefined, state];
   }
@@ -115,17 +268,20 @@ export const reachedBy = (answer: MessageChanges) =>
   answer.hasMore ? (answer.messages.at(-1)?.change ?? answer.latestChange) : answer.latestChange;
 
 /**
- * Messages of `key` read again after a change (the answer to an edit, a
- * page of changes): each the state holds, in the main list or the open
- * thread, takes the newer copy by `change` (`newerMessage`), and a reply
- * whose parent is among them shows the parent's newer text. The thread
- * summaries they carry move forward too (`withSummariesFrom`): an edit
- * that names someone in a reply makes them follow its thread, which the
- * reply's copy of its parent's summary says. With
- * `covered`, the answer holds every change after `from` up to `reached`,
- * and what the run knows moves by `changesKnownAfterFeed`. The latest
- * change heard is raised to `reached`. Nothing but that while `key` is not
- * the channel on screen.
+ * Messages of `key` read again after a change (the answer to an edit or a
+ * delete, a page of changes): each the state holds, in the main list or
+ * the open thread, takes the newer copy by `change` (`newerMessage`), and a
+ * reply whose parent is among them shows the parent's newer text (none,
+ * for a deleted parent). A dropped one (`isDroppedMessage`) leaves the
+ * lists, is remembered in `dropped`, and ends the edits and deletes of it
+ * with nothing out; the open thread whose parent it is turns `deleted`.
+ * The thread summaries they carry move forward too (`withSummariesFrom`):
+ * an edit that names someone in a reply makes them follow its thread,
+ * which the reply's copy of its parent's summary says. With `covered`, the
+ * answer holds every change after `from` up to `reached`, and what the run
+ * knows moves by `changesKnownAfterFeed`. The latest change heard is
+ * raised to `reached`. Nothing but that while `key` is not the channel on
+ * screen.
  */
 export const withChangedMessagesIn = (
   state: MessagesState,
@@ -153,33 +309,104 @@ const withChangedCopies = (
   if (channel === undefined) {
     return heard;
   }
+  const droppedNow = messages.filter(isDroppedMessage);
+  const droppedIds = new Set(droppedNow.map((message) => message.id));
+  const dropped = withDropped(channel.dropped, droppedNow);
   const changed = new Map(
-    messages.map((message) => [message.id, toMessageView(message, key.accountId)] as const),
+    messages
+      .filter((message) => !droppedIds.has(message.id))
+      .map((message) => [message.id, toMessageView(message, key.accountId)] as const),
   );
-  const listed = withChangedMessages(channel.messages, changed, key.accountId);
+  const listed = withoutMessages(
+    withChangedMessages(channel.messages, changed, key.accountId, dropped),
+    droppedIds,
+  );
   const changesKnown =
     covered === undefined || channel.changesKnown === undefined
       ? channel.changesKnown
       : changesKnownAfterFeed(channel.changesKnown, covered.from, covered.reached);
-  const parentCopy = thread?.parent === undefined ? undefined : changed.get(thread.parent.id);
-  const parent =
-    thread?.parent === undefined || parentCopy === undefined
-      ? thread?.parent
-      : newerMessage(thread.parent, parentCopy, key.accountId);
-  const replies =
-    thread === undefined ? undefined : withChangedMessages(thread.replies, changed, key.accountId);
-  const threadChanged =
-    thread !== undefined && (parent !== thread.parent || replies !== thread.replies);
-  if (listed === channel.messages && changesKnown === channel.changesKnown && !threadChanged) {
+  const nextThread = threadWithout(
+    thread === undefined ? undefined : threadWithCopies(thread, changed, key.accountId, dropped),
+    droppedIds,
+  );
+  const gone = withoutMessagesGone(heard, key, droppedIds);
+  if (
+    listed === channel.messages &&
+    changesKnown === channel.changesKnown &&
+    dropped === channel.dropped &&
+    nextThread === thread &&
+    gone.edits === heard.edits &&
+    gone.deletes === heard.deletes
+  ) {
     return heard;
   }
   return {
     ...heard,
-    channel: { ...channel, messages: listed, changesKnown },
-    thread:
-      threadChanged && thread !== undefined && replies !== undefined
-        ? { ...thread, parent, replies }
-        : thread,
+    edits: gone.edits,
+    deletes: gone.deletes,
+    channel: { ...channel, messages: listed, changesKnown, dropped },
+    thread: nextThread,
+  };
+};
+
+/**
+ * The open thread with the newer copies `changed` holds (by id), its
+ * parent's and its replies', each by `newerMessage`; the very same thread
+ * when none is newer.
+ */
+const threadWithCopies = (
+  thread: OpenThread,
+  changed: ReadonlyMap<string, MessageViewEncoded>,
+  accountId: string,
+  dropped: DroppedMessages,
+): OpenThread => {
+  const parentCopy = thread.parent === undefined ? undefined : changed.get(thread.parent.id);
+  const parent =
+    thread.parent === undefined || parentCopy === undefined
+      ? thread.parent
+      : newerMessage(thread.parent, parentCopy, accountId, dropped);
+  const replies = withChangedMessages(thread.replies, changed, accountId, dropped);
+  return parent === thread.parent && replies === thread.replies
+    ? thread
+    : { ...thread, parent, replies };
+};
+
+/**
+ * The server answered that message `messageId` of `key` is gone (404 to
+ * the person's own delete: deleted meanwhile, maybe on another computer)
+ * before the app read how. A message with no thread, or a reply, leaves
+ * the views now, as its deleted copy would make it (see
+ * {@link withChangedMessagesIn}); one with replies stays until that copy
+ * says how it shows. Either way the channel has a change the app has not
+ * read, past what the run knows: the latest change heard is raised past
+ * it, so the catch-up of changes reads it (and the cache takes it then).
+ */
+export const withMessageGone = (
+  state: MessagesState,
+  key: ChannelKey,
+  messageId: string,
+): MessagesState => {
+  const { channel, thread } = state;
+  if (channel === undefined || !isSameChannel(channel.target, key)) {
+    return state;
+  }
+  const heard = raiseLatestChange(state, key, (channel.changesKnown ?? 0) + 1);
+  const held = heldMessage(state, messageId);
+  if (held === undefined || (held.thread !== null && held.reply === null)) {
+    return heard;
+  }
+  const ids = new Set([messageId]);
+  const gone = withoutMessagesGone(heard, key, ids);
+  return {
+    ...heard,
+    edits: gone.edits,
+    deletes: gone.deletes,
+    channel: {
+      ...channel,
+      messages: withoutMessages(channel.messages, ids),
+      dropped: withDropped(channel.dropped, [held]),
+    },
+    thread: threadWithout(thread, ids),
   };
 };
 

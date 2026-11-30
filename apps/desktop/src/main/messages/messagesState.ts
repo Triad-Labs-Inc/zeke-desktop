@@ -8,6 +8,7 @@ import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import type { ChannelOnScreen } from "../channels/channelLists.ts";
 import type { SequenceSpan } from "../cache/messageRuns.ts";
 import type { LatestKnown } from "./latestKnown.ts";
+import { type MessageDeletes, noDeletes } from "./messageDeletes.ts";
 import { type MessageEdits, noEdits } from "./messageEdits.ts";
 import type { OpenThread } from "./openThread.ts";
 import type { ThreadMark } from "./threadSeen.ts";
@@ -54,6 +55,16 @@ export interface ChannelMessages {
   /** The number of the catch-up of changes still out, if any (`changeCatchUp.ts`). */
   readonly changeLoad: number | undefined;
   /**
+   * The messages of this channel found deleted and dropped while it is on
+   * screen (`isDroppedMessage`), by sequence: their id. A deleted message
+   * never comes back, so a page read before the delete brings none of them
+   * back, nor a thread summary whose last reply is one of them
+   * (`summariesIn`). Only for this stay of the channel on screen: a load
+   * of an earlier stay is dropped by its number, and the cache keeps its
+   * own tombstones.
+   */
+  readonly dropped: ReadonlyMap<number, string>;
+  /**
    * What a notification's click asks the window to do once
    * (`revealMessage` in `messageLists.ts`); it goes with the channel.
    */
@@ -88,6 +99,8 @@ export interface MessagesState {
   readonly latestChanges: LatestKnown;
   /** The person's edits not saved yet, in any channel (`messageEdits.ts`). */
   readonly edits: MessageEdits;
+  /** The person's deletes not done yet, in any channel (`messageDeletes.ts`). */
+  readonly deletes: MessageDeletes;
   /**
    * The tokens the server answered 401 for, which `followChannel` does not
    * load with and `Messages` does not send with by itself, each until the
@@ -119,6 +132,7 @@ export const noMessages: MessagesState = {
   latestKnown: new Map(),
   latestChanges: new Map(),
   edits: noEdits,
+  deletes: noDeletes,
   refusedTokens: new Set(),
   threadMarks: new Map(),
   blockedThreadMarks: new Map(),
@@ -146,9 +160,34 @@ export const confirmToken = (state: MessagesState, token: string | undefined): M
   return { ...state, refusedTokens };
 };
 
+/**
+ * Message `messageId` as the state holds it for the channel on screen: in
+ * the main list, else as the open thread's parent, else among its replies;
+ * `undefined` when it holds none.
+ */
+export const heldMessage = (state: MessagesState, messageId: string) => {
+  const { channel, thread } = state;
+  return (
+    channel?.messages.find((message) => message.id === messageId) ??
+    (thread?.parent?.id === messageId ? thread.parent : undefined) ??
+    thread?.replies.find((message) => message.id === messageId)
+  );
+};
+
 /** Whether `key` is the channel on screen, whatever token it is loaded with. */
 export const isOnScreen = (state: MessagesState, key: ChannelKey) =>
   state.channel !== undefined && isSameChannel(state.channel.target, key);
+
+/**
+ * The sequences of `key`'s messages the state found deleted (`dropped`),
+ * while it is the channel on screen; none otherwise. A delete is final, so
+ * the cache may count them as deleted in any later write of the channel
+ * (`Cache.saveChanges`).
+ */
+export const droppedSequencesOf = (state: MessagesState, key: ChannelKey): ReadonlySet<number> =>
+  state.channel !== undefined && isOnScreen(state, key)
+    ? new Set(state.channel.dropped.keys())
+    : new Set();
 
 /**
  * Whether `key` is still the channel on screen, loaded with `token`: an

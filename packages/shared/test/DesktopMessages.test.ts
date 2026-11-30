@@ -34,6 +34,7 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       editedAt: "2026-11-27T12:10:00.000Z",
       change: 1,
       canEdit: true,
+      deleted: false,
     },
     {
       id: "30000000-0000-4000-8000-000000000002",
@@ -56,6 +57,7 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       editedAt: null,
       change: 0,
       canEdit: false,
+      deleted: false,
     },
     {
       id: "30000000-0000-4000-8000-000000000003",
@@ -72,6 +74,32 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       editedAt: null,
       change: 0,
       canEdit: false,
+      deleted: false,
+    },
+    {
+      id: "30000000-0000-4000-8000-000000000004",
+      sequence: 4,
+      author: null,
+      isOwn: false,
+      text: "",
+      sentAt: "2026-11-27T12:03:00.000Z",
+      event: null,
+      thread: {
+        replyCount: 1,
+        lastReplyAt: "2026-11-27T12:06:00.000Z",
+        lastReplySequence: 6,
+        recentRepliers: [],
+        following: false,
+        lastSeenSequence: 0,
+        hasNew: false,
+      },
+      reply: null,
+      mentions: null,
+      mentionsReader: false,
+      editedAt: null,
+      change: 3,
+      canEdit: false,
+      deleted: true,
     },
   ],
   hasOlder: false,
@@ -117,7 +145,12 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
   queueFull: { scope: "channel", count: 100 },
   savedOnComputer: false,
   edits: [{ messageId: "m-1", text: "Fixed", status: "failed", problem: "offline" }],
+  deletes: [
+    { messageId: "m-2", status: "deleting", problem: null },
+    { messageId: "m-3", status: "failed", problem: "not-allowed" },
+  ],
   editAvailability: "offline",
+  moderates: true,
 };
 
 const view: MessagesViewEncoded = {
@@ -187,6 +220,10 @@ describe("MessagesView", () => {
       { ...channel, sendQueueStatus: "sending" },
       { ...channel, queueFull: { scope: "workspace", count: 1 } },
       { ...channel, messages: [{ ...channel.messages[0], sentAt: "yesterday" }] },
+      { ...channel, moderates: "admin" },
+      { ...channel, deletes: [{ messageId: "m-2", status: "queued", problem: null }] },
+      { ...channel, deletes: [{ messageId: "m-2", status: "failed", problem: "invalid" }] },
+      { ...channel, thread: { ...channel.thread, status: "gone" } },
     ]) {
       assert.isTrue(Option.isNone(decode({ ...view, channel: changed })));
     }

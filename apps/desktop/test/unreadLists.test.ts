@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import type { LiveMentionNotice, LiveMessagesChanged } from "@zeke/shared";
 import type { ChannelKey } from "../src/main/channelKey.ts";
 import {
-  changeTouchesMentionCount,
+  changeTouchesCounts,
   emptyUnread,
   markTrailingAfter,
   heldNotifyOf,
@@ -623,25 +623,63 @@ const mentioned = (mentions: LiveMentionNotice) =>
     mentions,
   });
 
-describe("Whether an edit's notice asks for the counts again", () => {
+/** Whether `notice` asks for general's counts; general is read up to 3 of 5. */
+const touches = (notice: LiveMessagesChanged, state: UnreadState = known()) =>
+  changeTouchesCounts(state, general, notice, ada);
+const deleting = (deletedSequence: number) =>
+  change({ countsChanged: true, mentionsRemoved: true, deletedSequence });
+
+describe("Whether a notice of changed messages asks for the counts again", () => {
   it("yes when it may have added a mention of the person, or took one away", () => {
-    assert.isTrue(
-      changeTouchesMentionCount(mentioned({ userIds: [ada], channel: false, here: false }), ada),
-    );
-    assert.isTrue(
-      changeTouchesMentionCount(mentioned({ userIds: [], channel: true, here: false }), ada),
-    );
-    assert.isTrue(
-      changeTouchesMentionCount(mentioned({ userIds: [], channel: false, here: true }), ada),
-    );
-    assert.isTrue(changeTouchesMentionCount(change({ mentionsRemoved: true }), ada));
+    assert.isTrue(touches(mentioned({ userIds: [ada], channel: false, here: false })));
+    assert.isTrue(touches(mentioned({ userIds: [], channel: true, here: false })));
+    assert.isTrue(touches(mentioned({ userIds: [], channel: false, here: true })));
+    assert.isTrue(touches(change({ mentionsRemoved: true })));
+  });
+
+  it("yes for a delete that may have changed a count, whoever's", () => {
+    assert.isTrue(touches(change({ countsChanged: true })));
+    assert.isTrue(touches(change({ countsChanged: true, mentionsRemoved: true })));
+  });
+
+  it("for a delete that names its sequence, only when it is past the read position held", () => {
+    assert.isTrue(touches(deleting(4)));
+    assert.isTrue(touches(deleting(5)));
+    assert.isFalse(touches(deleting(3)));
+    assert.isFalse(touches(deleting(1)));
+    // Muted: mentions still count past the position only, so the same.
+    const muted = known([
+      {
+        channelId: "general",
+        latestSequence: 5,
+        lastReadSequence: 3,
+        unreadCount: 2,
+        notifySetting: "nothing",
+      },
+    ]);
+    assert.isFalse(touches(deleting(3), muted));
+    assert.isTrue(touches(deleting(4), muted));
+    // A mark not yet confirmed does not count: a failed one gives its counts back.
+    const marking = settleVisit(watching(known(), general)).state;
+    assert.strictEqual(readStateOf(marking, general)?.lastReadSequence, 5);
+    assert.isTrue(touches(deleting(4), marking));
+  });
+
+  it("for a delete in a channel with no read state, as a new message of it would", () => {
+    const first = deleting(1);
+    const other = { ...general, channelId: "joined-since" };
+    assert.isTrue(changeTouchesCounts(known(), other, first, ada));
+    // Only viewed, on screen: it counts nothing.
+    assert.isFalse(changeTouchesCounts(withChannelOnScreen(known(), other), other, first, ada));
+    // A workspace with no read state yet: its first answer brings the counts.
+    assert.isFalse(changeTouchesCounts(emptyUnread, general, first, ada));
   });
 
   it("no for a mention of someone else only, or a change with no mention", () => {
-    assert.isFalse(
-      changeTouchesMentionCount(mentioned({ userIds: [grace], channel: false, here: false }), ada),
-    );
-    assert.isFalse(changeTouchesMentionCount(change(), ada));
-    assert.isFalse(changeTouchesMentionCount(change({ mentionsRemoved: false }), ada));
+    assert.isFalse(touches(mentioned({ userIds: [grace], channel: false, here: false })));
+    assert.isFalse(touches(change()));
+    assert.isFalse(touches(change({ mentionsRemoved: false })));
+    // A delete of a plain reply that named nobody.
+    assert.isFalse(touches(change({ countsChanged: false })));
   });
 });

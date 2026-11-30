@@ -51,6 +51,15 @@ describe("readLiveNotice", () => {
       { _tag: "ChannelMessage", channelId, sequence: 9, authorUserId: null, inMainList: false },
       { _tag: "MessagesChanged", channelId, change: 1 },
       { _tag: "MessagesChanged", channelId, change: 2, mentionsRemoved: true },
+      { _tag: "MessagesChanged", channelId, change: 5, countsChanged: true },
+      {
+        _tag: "MessagesChanged",
+        channelId,
+        change: 6,
+        mentionsRemoved: true,
+        countsChanged: true,
+        deletedSequence: 12,
+      },
       {
         _tag: "MessagesChanged",
         channelId,

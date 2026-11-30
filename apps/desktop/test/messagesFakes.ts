@@ -1,7 +1,9 @@
 import {
+  canDeleteMessage,
   canPostInChannel,
   canPostInConversation,
   canEditMessage,
+  deleteRefusals,
   canReadChannel,
   type ChannelNotify,
   EditMessageRequest,
@@ -85,6 +87,15 @@ import { type AccountsOptions, serverAddressOf, type WorkspacesWorld } from "./w
  * writes nothing for anyone else), and every summary
  * says whether its reader follows the thread (wrote its parent, or has a
  * position) and what they have seen (`seenPositions`).
+ *
+ * Deleting as the real server does (`messageDeletes.ts` in `@zeke/db`):
+ * `DELETE …/messages/<id>` (or `remove`, as another computer would) keeps
+ * a tombstone that reads with no text or author, gives it the channel's
+ * next change and, for a reply, its parent the one after with the summary
+ * of the replies left; a tombstone with no reply left, and every deleted
+ * reply, is in no page and no count, only in `?changedAfter=` and the
+ * delete's answer; a send retried after its message was deleted answers
+ * the tombstone.
  */
 
 /** A message on the fake server. */
@@ -113,6 +124,8 @@ export interface FakeMessage {
   readonly parent: FakeMessage | null;
   /** Whether a reply shows in the main list too. */
   readonly alsoInChannel: boolean;
+  /** When it was deleted (`remove`), `null` while it is not. */
+  deletedAt: string | null;
 }
 
 /** Whether a message shows in the main list: every one but the plain replies. */
@@ -165,6 +178,7 @@ export const installMessageRoutes = (
         (message) =>
           isMainList(message) &&
           message.event === null &&
+          message.deletedAt === null &&
           message.sequence > readPositionOf(channelId, userId) &&
           message.author?.id !== userId,
       ).length,
@@ -181,6 +195,7 @@ export const installMessageRoutes = (
     Math.min(
       messagesOf(channelId).filter(
         (message) =>
+          message.deletedAt === null &&
           message.sequence > readPositionOf(channelId, userId) &&
           message.author?.id !== userId &&
           (message.text.includes(personToken(userId)) ||
@@ -249,8 +264,36 @@ export const installMessageRoutes = (
     return change;
   };
 
+  /** The replies of `parent` not deleted. */
   const repliesOf = (parent: FakeMessage) =>
-    messages.filter((message) => message.parent?.id === parent.id);
+    messages.filter((message) => message.parent?.id === parent.id && message.deletedAt === null);
+
+  /**
+   * Whether a page leaves `message` out (`isDroppedMessage`): deleted, and
+   * a reply or with no reply left.
+   */
+  const isDropped = (message: FakeMessage) =>
+    message.deletedAt !== null && (message.parent !== null || repliesOf(message).length === 0);
+
+  /**
+   * Deletes `message` as the server does: the channel's next change, and
+   * for a reply its parent the one after. Returns the rows it changed, in
+   * change order.
+   */
+  const remove = (message: FakeMessage): ReadonlyArray<FakeMessage> => {
+    const change = latestChangeOf(message.channelId) + 1;
+    message.deletedAt = new Date(Date.UTC(2026, 10, 29, 12, 0, change)).toISOString();
+    message.change = change;
+    message.editedAt = null;
+    for (const person of [ada, grace]) {
+      mentionChanges.delete(readKey(message.id, person.id));
+    }
+    if (message.parent === null) {
+      return [message];
+    }
+    message.parent.change = change + 1;
+    return [message, message.parent];
+  };
 
   /** Each person's seen position in each thread, by `readKey` of the parent's id and the person. */
   const seenPositions = new Map<string, number>();
@@ -326,7 +369,24 @@ export const installMessageRoutes = (
     );
   };
 
-  const messageJson = (message: FakeMessage, readerId?: string) => ({
+  const messageJson = (message: FakeMessage, readerId?: string) =>
+    message.deletedAt === null ? liveJson(message, readerId) : tombstoneJson(message, readerId);
+
+  /** A deleted message as every read answers it: no text, author, mentions or reply. */
+  const tombstoneJson = (message: FakeMessage, readerId?: string) => ({
+    ...liveJson(message, readerId),
+    mentions: null,
+    mentionsReader: false,
+    mentionChange: null,
+    author: null,
+    text: "",
+    editedAt: null,
+    reply: null,
+    thread: message.parent === null ? summaryOf(message, readerId) : null,
+    deletedAt: message.deletedAt,
+  });
+
+  const liveJson = (message: FakeMessage, readerId?: string) => ({
     _tag: "Message",
     mentions: mentionsOf(message),
     mentionsReader: readerId === undefined ? false : mentionsReaderOf(message, readerId),
@@ -362,8 +422,10 @@ export const installMessageRoutes = (
         : {
             parentMessageId: message.parent.id,
             parentSequence: message.parent.sequence,
-            parentExcerpt: excerptOf(message.parent.text).excerpt,
-            parentExcerptCut: excerptOf(message.parent.text).cut,
+            parentExcerpt:
+              message.parent.deletedAt === null ? excerptOf(message.parent.text).excerpt : "",
+            parentExcerptCut:
+              message.parent.deletedAt === null && excerptOf(message.parent.text).cut,
             alsoInChannel: message.alsoInChannel,
             thread: summaryOf(message.parent, readerId),
           },
@@ -394,6 +456,7 @@ export const installMessageRoutes = (
       event,
       parent,
       alsoInChannel,
+      deletedAt: null,
     };
     messages.push(message);
     postedAt.set(channel.id, routes.hooks.tick());
@@ -695,8 +758,11 @@ export const installMessageRoutes = (
     });
   };
 
-  /** `PATCH …/messages/<messageId>`, as the real server answers it (`messageRoutes.ts`). */
-  const answerEdit = (
+  /**
+   * `PATCH` and `DELETE …/messages/<messageId>`, as the real server answers
+   * them (`messageRoutes.ts`).
+   */
+  const answerMessage = (
     workspaceId: string,
     channelId: string,
     messageId: string,
@@ -731,13 +797,41 @@ export const installMessageRoutes = (
     ) {
       return notFound("ChannelNotFound");
     }
+    if (method === "DELETE") {
+      if (headers["content-type"] !== "application/json") {
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+      }
+      const found = messagesOf(channel.id).find(
+        (candidate) => candidate.id === messageId && candidate.deletedAt === null,
+      );
+      if (found === undefined) {
+        return json(404, { _tag: "MessageNotFound", message: "No such message." });
+      }
+      if (found.event !== null) {
+        return json(403, { _tag: "WorkspaceActionNotAllowed", message: deleteRefusals.notText });
+      }
+      if (!canDeleteMessage({ isAuthor: found.author?.id === user.id, role, kind: channel.kind })) {
+        return json(403, {
+          _tag: "WorkspaceActionNotAllowed",
+          message: deleteRefusals.notAllowed,
+        });
+      }
+      const changed = remove(found);
+      return json(200, {
+        _tag: "MessageDeleted",
+        messages: changed.map((entry) => messageJson(entry, user.id)),
+        change: latestChangeOf(channel.id),
+      });
+    }
     if (method !== "PATCH") return new Response("Not found", { status: 404 });
     const request =
       headers["content-type"] === "application/json" ? decodeEdit(body) : Option.none();
     if (Option.isNone(request)) {
       return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
     }
-    const message = messagesOf(channel.id).find((candidate) => candidate.id === messageId);
+    const message = messagesOf(channel.id).find(
+      (candidate) => candidate.id === messageId && candidate.deletedAt === null,
+    );
     if (message === undefined) {
       return json(404, { _tag: "MessageNotFound", message: "No such message." });
     }
@@ -801,7 +895,7 @@ export const installMessageRoutes = (
       url.pathname,
     );
     if (edited !== null) {
-      return answerEdit(
+      return answerMessage(
         edited[1] ?? "",
         decodeURIComponent(edited[2] ?? ""),
         decodeURIComponent(edited[3] ?? ""),
@@ -865,7 +959,8 @@ export const installMessageRoutes = (
         (message) =>
           message.id === decodeURIComponent(threadOf) &&
           message.parent === null &&
-          message.event === null,
+          message.event === null &&
+          !isDropped(message),
       );
       if (parent === undefined) {
         return json(404, { _tag: "MessageNotFound", message: "No such message." });
@@ -921,7 +1016,9 @@ export const installMessageRoutes = (
         return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
       }
       if (after !== undefined) {
-        const newer = messagesOf(channel.id).filter((message) => message.sequence > after);
+        const newer = messagesOf(channel.id).filter(
+          (message) => message.sequence > after && !isDropped(message),
+        );
         const page = newer.slice(0, limit);
         return json(200, {
           _tag: "MessagePage",
@@ -936,6 +1033,7 @@ export const installMessageRoutes = (
       const older = messagesOf(channel.id).filter(
         (message) =>
           isMainList(message) &&
+          !isDropped(message) &&
           message.sequence <= latestSequence &&
           (before === undefined || message.sequence < before),
       );
@@ -981,7 +1079,9 @@ export const installMessageRoutes = (
       const parent =
         parentMessageId === undefined
           ? null
-          : messagesOf(channel.id).find((message) => message.id === parentMessageId);
+          : messagesOf(channel.id).find(
+              (message) => message.id === parentMessageId && !isDropped(message),
+            );
       if (parent === undefined) {
         return json(404, { _tag: "MessageNotFound", message: "No such message." });
       }
@@ -1013,6 +1113,7 @@ export const installMessageRoutes = (
     post,
     postMany,
     edit,
+    remove,
     latestChangeOf,
     messagesOf,
     reply,

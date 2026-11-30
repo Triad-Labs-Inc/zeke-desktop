@@ -127,6 +127,7 @@ const message = (sequence: number, text: string): MessageEncoded => ({
   editedAt: null,
   change: 0,
   canEdit: false,
+  deleted: false,
 });
 
 const messagesView = (messages: ReadonlyArray<MessageEncoded>): MessagesViewEncoded => ({
@@ -146,7 +147,9 @@ const messagesView = (messages: ReadonlyArray<MessageEncoded>): MessagesViewEnco
     queueFull: null,
     savedOnComputer: true,
     edits: [],
+    deletes: [],
     editAvailability: "available",
+    moderates: false,
   },
 });
 

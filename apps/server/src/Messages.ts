@@ -4,6 +4,8 @@ import {
   type ChannelMessagePage,
   type ChannelSequenceOfMember,
   type Database,
+  type DeletedMessage,
+  deleteMessage,
   type EditedMessage,
   editMessage,
   listChannelSequences,
@@ -23,6 +25,7 @@ import {
 import {
   type ChannelNotFound,
   ConversationPersonGone,
+  deleteRefusals,
   editRefusals,
   InvalidWorkspaceRequest,
   MessageNotFound,
@@ -54,9 +57,10 @@ const personGone = new ConversationPersonGone({
 
 /**
  * The one answer for a thread's parent that is not a message of this
- * channel, when replying, reading the thread or editing a message: an unknown id, an id that
- * is not a uuid, another channel's or another workspace's message, and,
- * when reading, a reply or a history line. Every such answer is this
+ * channel, when replying, reading the thread, or editing or deleting a
+ * message: an unknown id, an id that is not a uuid, another channel's or
+ * another workspace's message, a deleted message (one whose thread is gone,
+ * when replying or reading), and, when reading, a reply or a history line. Every such answer is this
  * value, so the bodies are identical byte for byte, and nobody learns of a
  * message in a channel they may not see.
  */
@@ -87,6 +91,13 @@ const tooManyMentions = new InvalidWorkspaceRequest({ message: tooManyMentionsMe
  */
 const notYourMessage = new WorkspaceActionNotAllowed({ message: editRefusals.notAuthor });
 const notEditable = new WorkspaceActionNotAllowed({ message: editRefusals.notText });
+
+/**
+ * The answers to deleting a message one may not delete: someone else's
+ * (for anyone but an owner or admin in a channel), or a history line.
+ */
+const notYoursToDelete = new WorkspaceActionNotAllowed({ message: deleteRefusals.notAllowed });
+const notDeletable = new WorkspaceActionNotAllowed({ message: deleteRefusals.notText });
 
 /** The answer to a reply whose parent is itself a reply, or a history line. */
 const cannotReply = new ReplyNotAllowed({
@@ -160,6 +171,18 @@ export class Messages extends Context.Service<
       EditedMessage,
       ChannelWriteFailure | ConversationPersonGone | MessageNotFound | InvalidWorkspaceRequest
     >;
+
+    /**
+     * Deletes message `messageId`: its author, and in a channel an owner
+     * or admin. A message that is not a message of this channel, or that
+     * is already deleted, gets 404 {@link messageNotFound}; one the person
+     * may not delete, or a history line, 403 `WorkspaceActionNotAllowed`
+     * with one of `deleteRefusals`' sentences.
+     */
+    readonly remove: (
+      access: ChannelAccess,
+      input: { readonly messageId: string },
+    ) => Effect.Effect<DeletedMessage, ChannelWriteFailure | MessageNotFound>;
 
     /** The messages changed after change `changedAfter`, at most `limit`. */
     readonly listChangedAfter: (
@@ -238,6 +261,7 @@ export class Messages extends Context.Service<
   static readonly unavailable = Messages.of({
     send: () => Effect.fail(workspacesUnavailable),
     edit: () => Effect.fail(workspacesUnavailable),
+    remove: () => Effect.fail(workspacesUnavailable),
     listChangedAfter: () => Effect.fail(workspacesUnavailable),
     listBefore: () => Effect.fail(workspacesUnavailable),
     listAfter: () => Effect.fail(workspacesUnavailable),
@@ -278,6 +302,18 @@ export class Messages extends Context.Service<
             MessageNotEditable: (refusal) =>
               Effect.fail(refusal.reason === "not-author" ? notYourMessage : notEditable),
             TooManyMentions: () => Effect.fail(tooManyMentions),
+          }),
+        ),
+
+      remove: (access, input) =>
+        run(deleteMessage(access, input)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            NotAWorkspaceMember: channelFailures.NotAWorkspaceMember,
+            NoChannelAccess: channelFailures.NoChannelAccess,
+            DeletedMessageNotFound: () => Effect.fail(messageNotFound),
+            MessageNotDeletable: (refusal) =>
+              Effect.fail(refusal.reason === "not-allowed" ? notYoursToDelete : notDeletable),
           }),
         ),
 

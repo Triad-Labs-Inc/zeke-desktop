@@ -56,6 +56,7 @@ const manyMessages = (count: number): MessageEncoded[] =>
       editedAt: index % 5 === 0 ? new Date(Date.UTC(2026, 9, 2)).toISOString() : null,
       change: index % 5 === 0 ? index + 1 : 0,
       canEdit: person === 0,
+      deleted: false,
     };
   });
 
@@ -116,7 +117,9 @@ async function timeMount(count: number) {
         queueFull: null,
         savedOnComputer: true,
         edits: [],
+        deletes: [],
         editAvailability: "available",
+        moderates: false,
       },
     },
   });

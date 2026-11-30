@@ -86,13 +86,15 @@ import { makeOwnSignals } from "./ownSignals.ts";
  *   workspace, and to `Notifications.channelMessage`, which may show a
  *   desktop notification for it: only a live notice does, never what the
  *   catch-up finds.
- * - `MessagesChanged` (messages a channel had changed: an edit) →
- *   `Messages.messagesChanged`, which notes the channel's latest change
- *   and catches up the changes of the channel on screen; `Unread`, which
- *   asks for the workspace's counts again when the change added or took
- *   away a mention; and `Notifications`, which may show a mention the edit
- *   added, as for a new message. The catch-up's `channel-sequences`
- *   answer carries every channel's latest change too.
+ * - `MessagesChanged` (messages a channel had changed: an edit or a
+ *   delete) → `Messages.messagesChanged`, which notes the channel's latest
+ *   change and catches up the changes of the channel on screen (a deleted
+ *   message leaves it there); `Unread`, which asks for the workspace's
+ *   counts again when the change added or took away a mention, or a delete
+ *   may have changed a count (`countsChanged`); and `Notifications`, which
+ *   may show a mention an edit added, as for a new message. The
+ *   catch-up's `channel-sequences` answer carries every channel's latest
+ *   change too.
  * - `ChannelRead` (the person read a channel, maybe on another computer)
  *   → `Unread.channelRead`. The catch-up's `channel-sequences` answer
  *   goes to `Unread.sequencesRead`, the read state of every channel, and
@@ -506,7 +508,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
       ).pipe(Effect.asVoid);
     };
 
-    /** Messages of a channel changed (an edit): in the background, as above. */
+    /** Messages of a channel changed (an edit, a delete): in the background, as above. */
     const messagesChanged = (running: RunningConnection, notice: LiveMessagesChanged) => {
       const key = channelOf(running, notice.channelId);
       return Effect.forkIn(

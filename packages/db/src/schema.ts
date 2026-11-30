@@ -576,7 +576,8 @@ const mainListCondition = (parentMessageId: AnyPgColumn, alsoInChannel: AnyPgCol
  * The messages of a channel. Deleting the channel (through its workspace)
  * deletes its messages. Its author can edit a written message's text
  * (`editMessage` in `messageEdits.ts`); nothing else about a row changes
- * but its thread summary, and nothing keeps the earlier text.
+ * but its thread summary, and nothing keeps the earlier text. Deleting a
+ * message keeps its row as a tombstone (`messageDeletes.ts`).
  *
  * `sequence` is the message's place in its channel, 1, 2, 3 with no gaps:
  * `sendMessage` in `messages.ts` says how it is given out, and why it is
@@ -644,6 +645,14 @@ const mainListCondition = (parentMessageId: AnyPgColumn, alsoInChannel: AnyPgCol
  * that edit tried again, and only it tells the room the change again
  * (`editMessage` in `messageEdits.ts`). Nullable for the same reason; a
  * Worker from before it leaves it as it was.
+ *
+ * `deleted_at` is when the message was deleted, null until then. A deleted
+ * row stays, as a tombstone, so its sequence is never given out again and
+ * the change it took carries the delete to apps catching up; its text,
+ * mentions, `edited_at` and `edit_id` are cleared (`deleteMessage` in
+ * `messageDeletes.ts`). A tombstone with no reply, and every deleted reply,
+ * is hidden: read only as a change ({@link isShownRow}). Nullable, like
+ * `edited_at`.
  */
 export const messages = pgTable(
   "messages",
@@ -671,6 +680,7 @@ export const messages = pgTable(
     editedAt: timestamp("edited_at", { withTimezone: true }),
     change: bigint("change", { mode: "number" }),
     editId: uuid("edit_id"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (table) => [
     // Like `channel_members`: the channel and the row always belong to the
@@ -746,6 +756,26 @@ export const messages = pgTable(
 
 /** {@link mainListCondition} over `messages`, for every main-list query. */
 export const isMainListRow = mainListCondition(messages.parentMessageId, messages.alsoInChannel);
+
+/** A row that is not deleted: the unread count's, an edit's and a delete's. */
+export const isNotDeleted = sql`${messages.deletedAt} is null`;
+
+/**
+ * A row that pages show: not deleted, or a deleted main-list message
+ * with replies (its thread lives on, so it shows as "This message was
+ * deleted."). Every page, the parent of a thread or a new reply, and the
+ * main list repeat it, beside {@link isMainListRow} where they read the main
+ * list; the changed rows (`isChangedRow`) do not, since they are how an
+ * app learns to drop a hidden one.
+ *
+ * It is a filter, not part of `messages_main_list_idx`'s condition: a page
+ * still walks that index and passes over hidden tombstones, so a limit
+ * bounds the rows shown, not the hidden ones walked past (as the unread
+ * count walks past the person's own messages). Changing the index's
+ * condition would mean building it again, and a Worker from before this
+ * column must keep using it.
+ */
+export const isShownRow = sql`(${messages.deletedAt} is null or (${messages.parentMessageId} is null and ${messages.replyCount} > 0))`;
 
 /**
  * The condition of `messages_channel_id_change_idx`, word for word, for

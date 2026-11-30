@@ -132,6 +132,7 @@ const message = (
   editedAt: null,
   change: 0,
   canEdit: false,
+  deleted: false,
 });
 
 /** `count` messages from Grace, a minute apart, ending an hour ago. */
@@ -165,7 +166,9 @@ const messagesView = (
     queueFull: null,
     savedOnComputer: true,
     edits: [],
+    deletes: [],
     editAvailability: "available",
+    moderates: false,
     ...extra,
   },
   notice,
@@ -324,6 +327,38 @@ async function showListAgain(user: ReturnType<typeof userEvent.setup>) {
   fakeLayout.clientHeight = 400;
   act(() => resizeAll());
 }
+
+/**
+ * Each message row of `list` 50 pixels tall, one under the other in the
+ * list's order, with the scroller at the top of the window: what
+ * `getBoundingClientRect` answers, which jsdom leaves at 0.
+ */
+function installRowPositions(list: HTMLElement) {
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const index = [...list.querySelectorAll("[data-message-id]")].indexOf(this);
+    const top = index === -1 ? 0 : index * 50 - list.scrollTop;
+    return DOMRect.fromRect({ x: 0, y: top, width: 0, height: index === -1 ? 0 : 50 });
+  });
+}
+
+/** `messages` without message `id`, as a delete leaves them. */
+const without = (messages: ReadonlyArray<MessageEncoded>, id: string) =>
+  messages.filter((entry) => entry.id !== id);
+
+/** 20 messages from Grace, 50 pixels each, in a 400 pixels tall list. */
+const showTwenty = async (messages = manyMessages(20)) => {
+  installFakeLayout(1000, 400);
+  const zeke = stubZeke({
+    view: oneAccount,
+    workspaces: workspacesAs("member"),
+    channels: channelsView(),
+    messages: messagesView({ messages }),
+  });
+  render(<App />);
+  const list = await messageList();
+  installRowPositions(list);
+  return { zeke, list, messages };
+};
 
 /** Scrolls the list to `top`, as the person would. */
 function scrollTo(list: HTMLElement, top: number) {
@@ -745,6 +780,43 @@ describe("Scrolling the messages", () => {
     expect(list.scrollTop).toBe(550);
     expect(within(list).getAllByRole("listitem")).toHaveLength(70);
     expect(list.textContent).toContain("This is the start of #general.");
+  });
+
+  describe("when a row leaves", () => {
+    it("keeps what is being read in place when the first loaded row leaves", async () => {
+      const { zeke, list, messages } = await showTwenty();
+      scrollTo(list, 300);
+      fakeLayout.scrollHeight = 950;
+      act(() => zeke.pushMessages(messagesView({ messages: without(messages, "m-1") })));
+      // Row 2 moved up by 50 into the first row's place: so did the view.
+      expect(list.scrollTop).toBe(250);
+    });
+
+    it("moves nothing when a row leaves within or below the view", async () => {
+      const { zeke, list, messages } = await showTwenty();
+      scrollTo(list, 300);
+      fakeLayout.scrollHeight = 950;
+      act(() => zeke.pushMessages(messagesView({ messages: without(messages, "m-10") })));
+      expect(list.scrollTop).toBe(300);
+    });
+
+    it("never goes to the bottom for the last row leaving under someone reading above, even after their own", async () => {
+      const mine = message(19, now.toISOString(), ada, "Mine");
+      const rows = [...manyMessages(18), mine, message(20, now.toISOString())];
+      const { zeke, list } = await showTwenty(rows);
+      scrollTo(list, 300);
+      fakeLayout.scrollHeight = 950;
+      act(() => zeke.pushMessages(messagesView({ messages: without(rows, "m-20") })));
+      expect(list.scrollTop).toBe(300);
+    });
+
+    it("stays at the bottom for someone who was there", async () => {
+      const { zeke, list, messages } = await showTwenty();
+      expect(list.scrollTop).toBe(600);
+      fakeLayout.scrollHeight = 950;
+      act(() => zeke.pushMessages(messagesView({ messages: without(messages, "m-20") })));
+      expect(list.scrollTop).toBe(550);
+    });
   });
 
   describe("while Settings hides the list", () => {

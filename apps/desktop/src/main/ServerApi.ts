@@ -46,6 +46,7 @@ import {
   MemberList,
   MemberNotFound,
   MessageChanges,
+  MessageDeleted,
   MessageEdited,
   MessageNotFound,
   messagePath,
@@ -195,6 +196,7 @@ const decodeChannelNotifySaved = Schema.decodeUnknownEffect(ChannelNotifySaved);
 const encodeSetChannelNotify = Schema.encodeEffect(SetChannelNotifyRequest);
 const decodeMessageSent = Schema.decodeUnknownEffect(MessageSent);
 const decodeMessageEdited = Schema.decodeUnknownEffect(MessageEdited);
+const decodeMessageDeleted = Schema.decodeUnknownEffect(MessageDeleted);
 const encodeEditMessage = Schema.encodeEffect(EditMessageRequest);
 const decodeMessageChanges = Schema.decodeUnknownEffect(MessageChanges);
 const encodeSendMessage = Schema.encodeEffect(SendMessageRequest);
@@ -255,6 +257,13 @@ export type SendMessageFailure =
  * left, and a message that is not a message of the channel.
  */
 export type EditMessageFailure = ChannelsCallFailure | ConversationPersonGone | MessageNotFound;
+
+/**
+ * Every way deleting a message can fail: a channel call's failures, and a
+ * message that is not a message of the channel (any more: one already
+ * deleted answers the same).
+ */
+export type DeleteMessageFailure = ChannelsCallFailure | MessageNotFound;
 
 /**
  * Every way reading a thread can fail: a channel call's failures, and a
@@ -469,6 +478,19 @@ export class ServerApi extends Context.Service<
       text: string,
       editId: string,
     ): Effect.Effect<MessageEdited, EditMessageFailure>;
+
+    /**
+     * Deletes message `messageId` of the channel, with `DELETE
+     * …/messages/<id>` and no body, answered with the rows the delete
+     * changed (`MessageDeleted`). A message already deleted answers 404
+     * `MessageNotFound`, as one that never was.
+     */
+    deleteMessage(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+    ): Effect.Effect<MessageDeleted, DeleteMessageFailure>;
 
     /**
      * The messages of a channel changed after change `changedAfter`, from
@@ -1168,6 +1190,14 @@ const makeServerApi = ({
           decodeMessageEdited,
         );
       }),
+
+    deleteMessage: (token, workspaceId, channelId, messageId) =>
+      sendReadingRefusals(
+        messagePath(workspaceId, channelId, messageId),
+        bodylessJsonRequest("DELETE", bearer(token)),
+        [noSuchWorkspace, noSuchChannel, noSuchMessage],
+        decodeMessageDeleted,
+      ),
 
     listMessagesChangedAfter: (token, workspaceId, channelId, options) =>
       sendReadingRefusals(

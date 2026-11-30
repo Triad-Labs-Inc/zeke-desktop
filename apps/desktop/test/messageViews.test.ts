@@ -56,6 +56,9 @@ const reply = (sequence: number, parent: number, thread: ThreadSummary): Message
   },
 });
 
+/** No message known deleted. */
+const none = new Map<number, string>();
+
 const views = (messages: ReadonlyArray<Message>) =>
   messages.map((entry) => toMessageView(entry, "ada"));
 
@@ -101,9 +104,9 @@ describe("withSummariesKeptFrom", () => {
   it("keeps a newer summary the replaced list held, by sequence, and the page's when newer", () => {
     const known = views([message(1), message(2, summary(3, 9)), message(4, summary(1, 5))]);
     const incoming = views([message(2, summary(2, 8)), message(4, summary(2, 6)), message(10)]);
-    expect(countsOf(withSummariesKeptFrom(incoming, known, "ada"))).toEqual([3, 2, 0]);
+    expect(countsOf(withSummariesKeptFrom(incoming, known, "ada", none))).toEqual([3, 2, 0]);
     const same = views([message(4, summary(1, 5)), message(10)]);
-    expect(withSummariesKeptFrom(same, known, "ada")).toBe(same);
+    expect(withSummariesKeptFrom(same, known, "ada", none)).toBe(same);
   });
 });
 
@@ -199,20 +202,71 @@ describe("edited messages", () => {
     expect(toMessageView(line, "ada").canEdit).toBe(false);
   });
 
-  it("keep the copy with the larger change, whichever arrived later, with the newer summary", () => {
-    const older = toMessageView({ ...message(1), thread: summary(3, 9) }, "ada");
-    const newer = toMessageView(edited(1, 4, "Fixed"), "ada");
-    const taken = newerMessage(older, newer, "ada");
+  it("keep the copy with the larger change, whichever arrived later, its summary whole after a delete", () => {
+    const older = toMessageView(
+      { ...message(1), thread: { ...summary(3, 9), following: true, lastSeenSequence: 9 } },
+      "ada",
+    );
+    // Read after reply 9 was deleted: fewer replies, an earlier last reply.
+    const newer = toMessageView({ ...edited(1, 4, "Fixed"), thread: summary(2, 8) }, "ada");
+    const deletedNine = new Map([[9, uuid(9)]]);
+    const taken = newerMessage(older, newer, "ada", deletedNine);
     expect(taken.text).toBe("Fixed");
-    expect(taken.thread?.replyCount).toBe(3);
-    expect(newerMessage(taken, older, "ada")).toBe(taken);
-    expect(newerMessage(newer, newer, "ada")).toBe(newer);
+    expect(taken.thread?.replyCount).toBe(2);
+    expect(taken.thread?.lastReplySequence).toBe(8);
+    // What the person has seen still moves forward on its own.
+    expect(taken.thread?.lastSeenSequence).toBe(9);
+    expect(taken.thread?.following).toBe(true);
+    expect(newerMessage(taken, older, "ada", deletedNine)).toBe(taken);
+    expect(newerMessage(newer, newer, "ada", none)).toBe(newer);
+    // The last reply deleted: no thread left.
+    const noThread = toMessageView(edited(1, 5, "Fixed"), "ada");
+    expect(newerMessage(taken, noThread, "ada", new Map([[8, uuid(8)]])).thread).toBeNull();
+  });
+
+  it("keep a summary a reply read since moved forward, over a copy with a larger change", () => {
+    // The parent at change 0 with reply 100 counted from the feed; an
+    // edit's copy (change 5) read before reply 100.
+    const held = toMessageView({ ...message(1), thread: summary(4, 100) }, "ada");
+    const editedCopy = toMessageView({ ...edited(1, 5, "Fixed"), thread: summary(3, 90) }, "ada");
+    const taken = newerMessage(held, editedCopy, "ada", none);
+    expect(taken.text).toBe("Fixed");
+    expect([taken.thread?.replyCount, taken.thread?.lastReplySequence]).toEqual([4, 100]);
+    // A newer copy naming the same last reply brings its count whole: a
+    // delete of another reply lowered it.
+    const fewer = toMessageView({ ...edited(1, 7, "Fixed"), thread: summary(3, 100) }, "ada");
+    expect(newerMessage(taken, fewer, "ada", none).thread?.replyCount).toBe(3);
+    // A copy of the same change, read after reply 100 was deleted, brings
+    // its summary whole once the state knows of that delete, and nothing
+    // else of it.
+    const sameChange = toMessageView({ ...edited(1, 5, "Other"), thread: summary(3, 90) }, "ada");
+    expect(newerMessage(taken, sameChange, "ada", none)).toBe(taken);
+    const afterDelete = newerMessage(taken, sameChange, "ada", new Map([[100, uuid(100)]]));
+    expect(afterDelete.text).toBe("Fixed");
+    expect([afterDelete.thread?.replyCount, afterDelete.thread?.lastReplySequence]).toEqual([
+      3, 90,
+    ]);
+  });
+
+  it("take an older copy's summary, never its text, once the last reply held is known deleted", () => {
+    // The parent's edit (change 3) was answered before the delete of reply
+    // 9 (changes 1 and 2) that it already counted.
+    const held = toMessageView({ ...edited(1, 3, "Newest"), thread: summary(2, 9) }, "ada");
+    const deleteCopy = toMessageView({ ...edited(1, 2, "Older"), thread: summary(1, 8) }, "ada");
+    expect(newerMessage(held, deleteCopy, "ada", none)).toBe(held);
+    const taken = newerMessage(held, deleteCopy, "ada", new Map([[9, uuid(9)]]));
+    expect(taken.text).toBe("Newest");
+    expect(taken.change).toBe(3);
+    expect([taken.thread?.replyCount, taken.thread?.lastReplySequence]).toEqual([1, 8]);
+    // A copy never changed was read before any delete: it brings nothing back.
+    const unchanged = toMessageView({ ...message(1), thread: summary(1, 8) }, "ada");
+    expect(newerMessage(held, unchanged, "ada", new Map([[9, uuid(9)]]))).toBe(held);
   });
 
   it("merge by change, and a page read before an edit never puts the older text back", () => {
     const loaded = views([message(1), edited(2, 1, "Fixed"), message(3)]);
     const page = views([message(2), message(3), edited(4, 2, "Also fixed")]);
-    const merged = mergeBySequence(loaded, page, "ada");
+    const merged = mergeBySequence(loaded, page, "ada", none);
     expect(merged.map((entry) => entry.text)).toEqual([
       "Message 1",
       "Fixed",
@@ -221,7 +275,7 @@ describe("edited messages", () => {
     ]);
     expect(merged[0]).toBe(loaded[0]);
     // Replacing the run keeps the newer copy too.
-    const replaced = withSummariesKeptFrom(views([message(2), message(3)]), loaded, "ada");
+    const replaced = withSummariesKeptFrom(views([message(2), message(3)]), loaded, "ada", none);
     expect(replaced.map((entry) => entry.text)).toEqual(["Fixed", "Message 3"]);
   });
 
@@ -235,14 +289,14 @@ describe("edited messages", () => {
       message(3),
     ]);
     const changed = new Map([[uuid(1), toMessageView(edited(1, 1, "Parent, fixed"), "ada")]]);
-    const next = withChangedMessages(list, changed, "ada");
+    const next = withChangedMessages(list, changed, "ada", none);
     expect(next[0]?.text).toBe("Parent, fixed");
     expect(next[1]?.reply?.parentExcerpt).toBe("Parent, fixed");
     expect(next[2]).toBe(list[2]);
     // An older copy changes nothing, its text included.
     const older = new Map([[uuid(1), toMessageView(message(1), "ada")]]);
-    expect(withChangedMessages(next, older, "ada")).toBe(next);
-    expect(withChangedMessages(list, new Map(), "ada")).toBe(list);
+    expect(withChangedMessages(next, older, "ada", none)).toBe(next);
+    expect(withChangedMessages(list, new Map(), "ada", none)).toBe(list);
   });
 
   it("hold no excerpt on a plain reply, and take a reply's newer excerpt when it is read again", () => {
@@ -261,12 +315,40 @@ describe("edited messages", () => {
     const held = toMessageView(alsoSent("Before"), "ada");
     expect(held.reply?.parentExcerpt).toBe("Before");
     // The same change read again, with the parent's newer text.
-    const reread = newerMessage(held, toMessageView(alsoSent("After"), "ada"), "ada");
+    const reread = newerMessage(held, toMessageView(alsoSent("After"), "ada"), "ada", none);
     expect(reread.reply?.parentExcerpt).toBe("After");
     expect(reread.text).toBe(held.text);
     // Nothing new: the very same object.
-    expect(newerMessage(held, toMessageView(alsoSent("Before"), "ada"), "ada")).toBe(held);
-    const merged = mergeBySequence([held], [toMessageView(alsoSent("After"), "ada")], "ada");
+    expect(newerMessage(held, toMessageView(alsoSent("Before"), "ada"), "ada", none)).toBe(held);
+    const merged = mergeBySequence([held], [toMessageView(alsoSent("After"), "ada")], "ada", none);
     expect(merged[0]?.reply?.parentExcerpt).toBe("After");
+  });
+});
+
+describe("deleted messages", () => {
+  it("never take a summary whose last reply is known deleted", () => {
+    const list = views([message(1, summary(1, 2))]);
+    const stale = summariesIn([reply(3, 1, summary(2, 3))], "ada", new Map([[3, uuid(3)]]));
+    expect(withNewerSummaries(list, stale, "ada")).toBe(list);
+    const fresh = summariesIn([reply(4, 1, summary(2, 4))], "ada", new Map([[3, uuid(3)]]));
+    expect(withNewerSummaries(list, fresh, "ada")[0]?.thread?.replyCount).toBe(2);
+  });
+
+  it("show deleted with no author or text, offer nothing, and empty every reply's excerpt", () => {
+    const deletedParent: Message = {
+      ...message(1, summary(1, 2)),
+      text: "",
+      author: null,
+      change: 3,
+      deletedAt: at(3),
+    };
+    const view = toMessageView(deletedParent, "ada");
+    expect(view).toMatchObject({
+      deleted: true,
+      canEdit: false,
+    });
+    const plain = views([reply(2, 1, summary(1, 2))]);
+    const next = withChangedMessages(plain, new Map([[uuid(1), view]]), "ada", none);
+    expect(next[0]?.reply?.parentExcerpt).toBe("");
   });
 });

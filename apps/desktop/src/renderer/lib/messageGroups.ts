@@ -10,6 +10,9 @@ import { windowLocale } from "./days.ts";
  * (`windowLocale` in `days.ts` says why).
  */
 
+/** The name a message shows for an author whose account no longer exists. */
+export const deletedAccountName = "Deleted account";
+
 /** A message more than this long after the one before it starts a new group. */
 export const groupWindowMs = 5 * 60 * 1000;
 
@@ -54,8 +57,11 @@ const dayNumber = (date: Date) =>
  * group when it is the first of its day, when its author differs from the
  * one before, when more than {@link groupWindowMs} passed since the one
  * before, when either has no author (two deleted accounts may be two
- * different people), or when either is a history line ("Ada added
- * Linus…"), which the list draws apart from the messages around it.
+ * different people), when either is a history line ("Ada added
+ * Linus…"), which the list draws apart from the messages around it, or
+ * when either is a deleted message ("This message was deleted.", which
+ * keeps its place for its replies): it stands apart as a different
+ * author would.
  *
  * `days` says where the day is written ({@link DayStyle}). Either way the
  * first message of a day starts a group, so with `in-times` every day's
@@ -64,8 +70,8 @@ const dayNumber = (date: Date) =>
  * With `newAfterSequence`, the first written message with a larger
  * sequence that the person did not write starts the "NEW" line, and a
  * group, so the first unread message shows its author. The person's own
- * messages and history lines never count as unread, so they never carry
- * it.
+ * messages, history lines and deleted messages never count as unread, so
+ * they never carry it: a deleted message is not new.
  */
 export function layoutMessages(
   messages: ReadonlyArray<MessageViewEncoded>,
@@ -86,7 +92,8 @@ export function layoutMessages(
       newAfterSequence !== null &&
       message.sequence > newAfterSequence &&
       !message.isOwn &&
-      message.event === null;
+      message.event === null &&
+      !message.deleted;
     if (startsNew) {
       newLineDrawn = true;
     }
@@ -96,6 +103,8 @@ export function layoutMessages(
       previous === undefined ||
       message.event !== null ||
       previous.message.event !== null ||
+      message.deleted ||
+      previous.message.deleted ||
       message.author === null ||
       previous.message.author === null ||
       message.author.userId !== previous.message.author.userId ||

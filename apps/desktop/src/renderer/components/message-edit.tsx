@@ -10,13 +10,9 @@ import {
   useState,
 } from "react";
 import { useMentionPeople } from "../lib/mentionPeople.ts";
-import { focusRowActions, useMessageBarStore } from "../lib/messageBar.ts";
-import {
-  draftNotSavedLine,
-  editProblemLine,
-  isShownByView,
-  type JustSavedEdit,
-} from "../lib/messageEdits.ts";
+import { focusRowActions, type MessageBarStore } from "../lib/messageBar.ts";
+import { rowUnderKey } from "../lib/rowKeys.ts";
+import { draftNotSavedLine, isShownByView, type JustSavedEdit } from "../lib/messageEdits.ts";
 import { dayAndTime } from "../lib/messageGroups.ts";
 import { mentionNamesOf, pendingEditMentionNames, toTypedText } from "../lib/mentions.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
@@ -24,6 +20,7 @@ import type { MessageEditing, TypedDraft } from "../lib/useMessageEditing.ts";
 import type { MessageActions, MessagesController } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import type { ComposerMentions } from "./mention-picker.tsx";
+import { type DeleteRequest, listScroller, listTextBox } from "./message-delete.tsx";
 import { MessageComposer } from "./message-composer.tsx";
 import { MessageText } from "./message-text.tsx";
 import { Button } from "./ui/button.tsx";
@@ -82,6 +79,8 @@ export interface EditBoxPlace {
     savedText: string,
     typed: TypedDraft,
   ) => void;
+  /** Opens the list's delete confirmation: the edit box saved empty (`message-delete.tsx`). */
+  readonly askDelete: (request: DeleteRequest) => void;
 }
 
 export const EditBoxContext = createContext<EditBoxPlace | null>(null);
@@ -93,7 +92,14 @@ export const EditBoxContext = createContext<EditBoxPlace | null>(null);
  * as names from the message's own mentions, then the people at hand
  * (`toTypedText`). When it closes and nothing else took the focus, the
  * focus goes back to what had it when the edit started, else to the row's
- * More in its bar (`focusRowActions`, which brings the bar).
+ * More in its bar (`focusRowActions`, which brings the bar), else, the row
+ * gone, to the list's text box or the list (`listTextBox`, `listScroller`).
+ *
+ * Saving it empty opens the list's delete confirmation (only the person's
+ * own messages are edited, which they may always delete), the box staying
+ * open behind it: Cancel gives the box's text the focus back, and Delete
+ * closes the box, forgetting what was typed, as the row turns to
+ * "Deleting…".
  */
 export function MessageEditBox({
   messageId,
@@ -140,6 +146,9 @@ export function MessageEditBox({
   );
   useEffect(() => {
     const row = wrapper.current?.closest("li");
+    // Found now: once the row has left (its message deleted elsewhere), it
+    // leads nowhere.
+    const scroller = listScroller(wrapper.current);
     return () => {
       // After the box has gone and whatever comes next has taken the focus.
       queueMicrotask(() => {
@@ -147,10 +156,14 @@ export function MessageEditBox({
         if (active !== null && active !== document.body && active.isConnected) {
           return;
         }
-        if (opener instanceof HTMLElement && opener.isConnected) {
+        if (opener instanceof HTMLElement && opener !== document.body && opener.isConnected) {
           opener.focus();
-        } else if (row?.isConnected === true) {
-          focusRowActions(row, "More");
+        } else if (row?.isConnected === true && focusRowActions(row, "More")) {
+          return;
+        } else if (scroller?.isConnected === true) {
+          // Never the page's body, where a Backspace meant for the text
+          // would ask to delete the row under the pointer.
+          (listTextBox(scroller) ?? scroller).focus();
         }
       });
     };
@@ -179,6 +192,15 @@ export function MessageEditBox({
           onCancel: place.editing.close,
           notSaved: place.editing.notSaved.has(messageId),
           takesFocus,
+          onSaveEmpty: (textBox) =>
+            place.askDelete({
+              messageId,
+              returnFocus: textBox,
+              onConfirmed: () => {
+                place.editing.drafts.setDraft(messageId, "");
+                place.editing.close();
+              },
+            }),
         }}
       />
     </div>
@@ -190,18 +212,19 @@ export function MessageEditBox({
  * the main process shows it from the save on (`edits`), and the window
  * until a view of the main process takes over (`shownEditOf`). Its tokens show by
  * the message's own mentions, then the people at hand, since the server
- * has not said yet what it mentions. While it is on its way, a quiet
- * "Saving…" follows it where "(edited)" goes.
+ * has not said yet what it mentions. A quiet `label` follows it where
+ * "(edited)" goes: "Saving…" while it is on its way, or "Deleting…" while
+ * the message is being deleted.
  */
 export function PendingEditText({
   text,
-  saving,
+  label,
   mentionsKey,
   readerId,
   onOpenLink,
 }: {
   text: string;
-  saving: boolean;
+  label: string | null;
   mentionsKey: string | null;
   readerId: string;
   onOpenLink: (url: string) => void;
@@ -212,8 +235,8 @@ export function PendingEditText({
     [people, inChannel, mentionsKey, readerId],
   );
   const after = useMemo(
-    () => (saving ? <span className="text-xs text-muted-foreground">Saving…</span> : null),
-    [saving],
+    () => (label === null ? null : <span className="text-xs text-muted-foreground">{label}</span>),
+    [label],
   );
   return <MessageText text={text} onOpenLink={onOpenLink} mentions={mentions} after={after} />;
 }
@@ -265,54 +288,117 @@ export function EditedMark({ editedAt }: { editedAt: string }) {
 }
 
 /**
- * Under a message whose edit was not saved, where an unsent message says
- * why it was not sent: the reason, Try again (sends the same text again),
- * Edit (back into the box with the text not saved, so nothing typed is
- * lost) and Cancel (back to the saved text). The buttons are described by
- * the reason.
+ * Whether a line under a message is to be announced when it shows
+ * (`shown`): only one that appears on a row already drawn, a failure that
+ * happens while the person looks at the list. A line there since its row
+ * was first drawn (a channel opened on failures already there, a row
+ * loaded later) is read with its row, not announced, or opening a channel
+ * would announce every one. Once such a line goes, the next one announces.
+ * Set during render, React's way to adjust state from what it renders.
  */
-export function FailedEditLine({
+export const useAnnouncedLine = (shown: boolean): boolean => {
+  const [sinceFirstDraw, setSinceFirstDraw] = useState(shown);
+  if (sinceFirstDraw && !shown) {
+    setSinceFirstDraw(false);
+  }
+  return shown && !sinceFirstDraw;
+};
+
+/**
+ * Under a message whose edit or delete was not done, where an unsent
+ * message says why it was not sent: `line`, the reason, announced when it
+ * comes while the list is shown (`role="alert"`, with `announce`, from
+ * {@link useAnnouncedLine}); Try again (asks again: the same text, or the
+ * delete), with `retrying` announced while it is out; for an edit, Edit
+ * (`onEdit`: back into the box with the text not saved, so nothing typed
+ * is lost); and Cancel (the message stays as it is saved). The buttons are
+ * described by the reason.
+ *
+ * Try again and Cancel make the line go. The focus they held then goes
+ * back to the row's actions (its More, `focusRowActions`, which brings the
+ * bar), or, for a row that offers none (being deleted), to the list's text
+ * box, else the list (`listTextBox`, `listScroller`): never to the page's
+ * body. Only when the focus did fall there: whatever took it meanwhile
+ * keeps it.
+ */
+export function FailedChangeLine({
   messageId,
-  problem,
+  line,
+  announce,
+  retrying,
   onRetry,
   onEdit,
   onCancel,
 }: {
   messageId: string;
-  problem: MessageEditViewEncoded["problem"];
+  line: string;
+  announce: boolean;
+  retrying: string;
   onRetry: (messageId: string) => Promise<unknown>;
-  onEdit: (messageId: string) => void;
+  onEdit?: ((messageId: string) => void) | undefined;
   onCancel: (messageId: string) => Promise<unknown>;
 }) {
   const reasonId = useId();
+  const wrapper = useRef<HTMLDivElement>(null);
+  // Try again or Cancel was pressed: the line may go with the focus in it.
+  const pressed = useRef(false);
+  useEffect(() => {
+    const row = wrapper.current?.closest("li") ?? null;
+    return () => {
+      if (!pressed.current || row === null) {
+        return;
+      }
+      // After the line has gone and whatever comes next has taken the focus.
+      queueMicrotask(() => {
+        const active = document.activeElement;
+        if (active !== null && active !== document.body && active.isConnected) {
+          return;
+        }
+        if (row.isConnected && focusRowActions(row, "More")) {
+          return;
+        }
+        (listTextBox(row) ?? listScroller(row))?.focus();
+      });
+    };
+  }, []);
+  const press = (call: (messageId: string) => Promise<unknown>) => () => {
+    pressed.current = true;
+    return call(messageId);
+  };
   return (
-    <div className="flex flex-wrap items-center gap-2 pt-0.5">
-      <p id={reasonId} className="text-xs/[18px] text-destructive">
-        {editProblemLine(problem)}
+    <div ref={wrapper} className="flex flex-wrap items-center gap-2 pt-0.5">
+      <p
+        id={reasonId}
+        role={announce ? "alert" : undefined}
+        className="text-xs/[18px] text-destructive"
+      >
+        {line}
       </p>
       <Button
         variant="outline"
         className="px-2 py-0.5"
         aria-describedby={reasonId}
-        pendingAnnouncement="Saving"
-        onClick={() => onRetry(messageId)}
+        pendingAnnouncement={retrying}
+        onClick={press(onRetry)}
       >
         Try again
       </Button>
-      <Button
-        variant="ghost"
-        className="px-2 py-0.5"
-        aria-describedby={reasonId}
-        onClick={() => onEdit(messageId)}
-      >
-        Edit
-      </Button>
+      {onEdit === undefined ? null : (
+        <Button
+          variant="ghost"
+          className="px-2 py-0.5"
+          aria-describedby={reasonId}
+          onClick={() => onEdit(messageId)}
+        >
+          Edit
+        </Button>
+      )}
       <Button
         variant="ghost"
         className="px-2 py-0.5"
         aria-describedby={reasonId}
         pendingAnnouncement="Cancelling"
-        onClick={() => onCancel(messageId)}
+        onClick={press(onCancel)}
       >
         Cancel
       </Button>
@@ -324,19 +410,25 @@ export function FailedEditLine({
  * Under a message whose save the main process did not take while the
  * person had moved on to another edit box in the list: what they typed is
  * kept as the message's draft, and Edit opens the box on it, which says
- * "Not saved. Try again." too.
+ * "Not saved. Try again." too. Announced as {@link FailedChangeLine} is.
  */
 export function DraftNotSavedLine({
   messageId,
+  announce,
   onEdit,
 }: {
   messageId: string;
+  announce: boolean;
   onEdit: (messageId: string) => void;
 }) {
   const reasonId = useId();
   return (
     <div className="flex flex-wrap items-center gap-2 pt-0.5">
-      <p id={reasonId} role="alert" className="text-xs/[18px] text-destructive">
+      <p
+        id={reasonId}
+        role={announce ? "alert" : undefined}
+        className="text-xs/[18px] text-destructive"
+      >
         {draftNotSavedLine}
       </p>
       <Button
@@ -352,24 +444,16 @@ export function DraftNotSavedLine({
 }
 
 /**
- * Whether the E key may start an edit now: no menu or dialog open, and
- * the focus not inside one (a text field is UI SDK's own check: a key
- * typed there is text).
- */
-const nothingOnTop = () => {
-  const active = document.activeElement;
-  return (
-    active?.closest('[role="menu"], [role="dialog"], [role="alertdialog"], dialog') == null &&
-    document.querySelector('[role="menu"]') === null
-  );
-};
-
-/**
  * What a list of messages (`content`, the element holding its rows) needs
- * for editing: the rows' {@link ListEditing}, its edit box's
- * {@link EditBoxPlace} for {@link EditBoxContext}, and the list's bar
- * store (`lib/messageBar.ts`, for `MessageBarContext`) with the pointer
- * and focus handlers to put on `content`, which the E key reads too.
+ * for editing: the rows' {@link ListEditing} and its edit box's
+ * {@link EditBoxPlace} for {@link EditBoxContext}. The E key reads the
+ * list's bar store (`bar`, `lib/messageBar.ts`), whose handlers the list
+ * puts on `content`.
+ *
+ * The box closes by itself once its message is known deleted (here or
+ * elsewhere: a deleted row, or among `droppedIds`) or being deleted. A row
+ * merely missing for a moment (a page that replaced the run) keeps it:
+ * the box comes back with its row, its text kept.
  *
  * E starts editing the person's own message whose row has the focus (the
  * row, its bar or anything in it), else the row under the pointer, in this
@@ -389,8 +473,12 @@ export function useListEditing({
   blocked,
   edits,
   rows,
+  deletes,
+  droppedIds,
   actions,
   content,
+  bar,
+  askDelete,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -403,15 +491,36 @@ export function useListEditing({
    * The list's messages as the view gives them, the same array until the
    * next view: a new one tells that a view arrived.
    */
-  rows: ReadonlyArray<{ readonly id: string; readonly text: string }>;
+  rows: ReadonlyArray<{ readonly id: string; readonly text: string; readonly deleted: boolean }>;
+  /** The person's deletes not done yet (`ChannelMessagesView.deletes`). */
+  deletes: ReadonlyArray<{ readonly messageId: string; readonly status: string }>;
+  /** The messages known deleted and dropped from the lists (`ChannelMessagesView.droppedIds`). */
+  droppedIds: ReadonlyArray<string> | undefined;
   actions: Pick<MessageActions, "saveEdit" | "retryEdit" | "cancelEdit">;
   content: RefObject<HTMLElement | null>;
+  bar: MessageBarStore;
+  /** Opens the list's delete confirmation (`useListDeleting`). */
+  askDelete: (request: DeleteRequest) => void;
 }) {
-  const { start, save, viewArrived, editingId, justSaved, notSaved } = editing;
+  const { start, save, viewArrived, editingId, justSaved, notSaved, close } = editing;
   const { saveEdit, retryEdit, cancelEdit } = actions;
   useEffect(() => {
     viewArrived((saved) => isShownByView(saved, rows, edits));
   }, [viewArrived, rows, edits]);
+  // The box closes once its message is not there to edit: deleted
+  // (elsewhere too: a deleted row, or dropped from the lists), or being
+  // deleted (a delete confirmed). A row merely missing keeps it.
+  const edited = editingId === null ? undefined : rows.find((row) => row.id === editingId);
+  const editedGone =
+    editingId !== null &&
+    (droppedIds?.includes(editingId) === true ||
+      edited?.deleted === true ||
+      deletes.some((pending) => pending.messageId === editingId && pending.status === "deleting"));
+  useEffect(() => {
+    if (editedGone) {
+      close();
+    }
+  }, [editedGone, close]);
   const listEditing = useMemo<ListEditing>(
     () => ({
       editingId,
@@ -434,32 +543,13 @@ export function useListEditing({
       editing,
       save: (messageId, sentText, savedText, typed) =>
         save({ messageId, text: sentText, savedText }, () => saveEdit(messageId, sentText), typed),
+      askDelete,
     }),
-    [entry, channel, messages, mentions, editing, save, saveEdit],
+    [entry, channel, messages, mentions, editing, save, saveEdit, askDelete],
   );
 
-  const bar = useMessageBarStore();
-  const rowToEdit = () => {
-    const inner = content.current;
-    if (
-      blocked !== null ||
-      inner === null ||
-      inner.closest("[hidden]") !== null ||
-      !nothingOnTop()
-    ) {
-      return undefined;
-    }
-    const focused = document.activeElement?.closest("[data-message-id]");
-    const row = focused ?? bar.pointedRow();
-    if (
-      !(row instanceof HTMLElement) ||
-      !inner.contains(row) ||
-      row.dataset["canEdit"] !== "true"
-    ) {
-      return undefined;
-    }
-    return row.dataset["messageId"];
-  };
+  const rowToEdit = () =>
+    blocked === null ? rowUnderKey(content.current, bar, "canEdit") : undefined;
   useShortcut(
     "e",
     () => {
@@ -470,5 +560,5 @@ export function useListEditing({
     },
     { when: () => rowToEdit() !== undefined },
   );
-  return { listEditing, place, bar, pointer: bar.handlers };
+  return { listEditing, place };
 }

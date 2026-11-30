@@ -134,6 +134,7 @@ const message = (
     editedAt: null,
     change: 0,
     canEdit: own,
+    deleted: false,
     ...extra,
   };
 };
@@ -182,7 +183,9 @@ const messagesView = (extra: Partial<ChannelMessages> = {}): MessagesViewEncoded
     queueFull: null,
     savedOnComputer: true,
     edits: [],
+    deletes: [],
     editAvailability: "available",
+    moderates: false,
     ...extra,
   },
 });
@@ -255,7 +258,11 @@ describe("Edit message in More", () => {
     const user = userEvent.setup();
     const menu = await openMore(user, rowOf(list, "Ask"));
     const items = within(menu).getAllByRole("menuitem");
-    expect(items.map((item) => item.textContent)).toEqual(["Edit messageE", "Copy text"]);
+    expect(items.map((item) => item.textContent?.replace(/[\u2066-\u2069]/g, ""))).toEqual([
+      "Edit messageE",
+      "Copy text",
+      "Delete message…Backspace",
+    ]);
     expect(items[0]?.getAttribute("aria-keyshortcuts")).toBe("E");
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
@@ -285,7 +292,9 @@ describe("Edit message in More", () => {
     expect(within(row).getByRole("button", { name: "Cancel" })).toBeTruthy();
     expect(within(row).getByRole("button", { name: "Save" })).toBeTruthy();
     expect(within(row).queryByRole("button", { name: "Send" })).toBeNull();
-    expect(within(row).getByText("Enter saves. Esc cancels.")).toBeTruthy();
+    expect(
+      within(row).getByText("Enter saves. Esc cancels. Saving it empty asks to delete it."),
+    ).toBeTruthy();
     // The channel's text box stays as it was.
     expect(mainBox().value).toBe("");
   });
@@ -538,25 +547,6 @@ describe("Saving and cancelling", () => {
     expect(callsNamed(zeke, "editMessage")).toEqual([]);
     await user.keyboard("{Meta>}{Enter}{/Meta}");
     expect(callsNamed(zeke, "editMessage")).toEqual([[...at, code.id, "```\nlet x = 1\n"]]);
-  });
-
-  it("turns Save off while the text is empty or only spaces, where Enter does nothing", async () => {
-    const zeke = renderEdits();
-    const row = rowOf(await mainList(), "Ask");
-    const user = userEvent.setup();
-    const box = await editFromMenu(user, row);
-    const save = () => within(row).getByRole("button", { name: "Save" });
-    expect(save().hasAttribute("disabled")).toBe(false);
-    await user.clear(box);
-    expect(save().hasAttribute("disabled")).toBe(true);
-    await user.type(box, "   ");
-    expect(save().hasAttribute("disabled")).toBe(true);
-    await user.keyboard("{Enter}");
-    expect(callsNamed(zeke, "editMessage")).toEqual([]);
-    expect(editBox(row)).toBeTruthy();
-    expect(row.textContent).toContain("Enter saves. Esc cancels.");
-    await user.type(box, "x", { skipClick: true });
-    expect(save().hasAttribute("disabled")).toBe(false);
   });
 
   it("moves to a second message at once, keeping what was typed in the first", async () => {
@@ -1099,6 +1089,49 @@ describe("In the thread panel", () => {
     await user.type(box, "!", { skipClick: true });
     await user.keyboard("{Enter}");
     expect(callsNamed(zeke, "editMessage")).toEqual([[...at, parent.id, "Plan for today!"]]);
+  });
+
+  it("keeps the box and its text while a page replaces the run, closing only for a delete", async () => {
+    const zeke = renderEdits({ messages: withThread });
+    const shown = await panel();
+    const user = userEvent.setup();
+    const box = await editFromMenu(user, rowOf(shown, "On it"));
+    await user.type(box, " now", { skipClick: true });
+    // A fresh newest page replaced the run: the thread loads its replies
+    // again, so the reply is missing for a moment.
+    const thread = withThread.channel!.thread!;
+    act(() =>
+      zeke.pushMessages(
+        messagesView({
+          messages: [parent],
+          thread: { ...thread, replies: [], status: "loading" },
+        }),
+      ),
+    );
+    await waitFor(() => expect(queryEditBox()).toBeNull());
+    act(() => zeke.pushMessages(withThread));
+    const back = await within(rowOf(await panel(), "On it")).findByRole<HTMLTextAreaElement>(
+      "textbox",
+      { name: "Edit message" },
+    );
+    expect(back.value).toBe("On it now");
+    // Deleted on Ada's other computer: the box closes for good.
+    act(() =>
+      zeke.pushMessages(
+        messagesView({
+          messages: [fromGrace, parent],
+          thread: { ...thread, replies: [] },
+          droppedIds: [myReply.id],
+        }),
+      ),
+    );
+    await waitFor(() => expect(queryEditBox()).toBeNull());
+    act(() => zeke.pushMessages(withThread));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(queryEditBox()).toBeNull();
+    expect(callsNamed(zeke, "editMessage")).toEqual([]);
   });
 
   it("cancels with Escape without closing the panel", async () => {

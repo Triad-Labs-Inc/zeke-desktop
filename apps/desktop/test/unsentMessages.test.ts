@@ -46,6 +46,7 @@ import {
   toLayout4,
   toLayout6,
   toLayout7,
+  toLayout9,
 } from "./cacheFakes.ts";
 
 /**
@@ -119,6 +120,21 @@ const textsOf = (queue: ReadonlyArray<UnsentMessage>) => queue.map((entry) => en
 
 const statusesOf = (queue: ReadonlyArray<UnsentMessage>) =>
   queue.map((entry) => `${entry.status} ${entry.problem}`);
+
+/** The parent's excerpt of each queued message, `null` for one that is not a reply. */
+const excerptsOf = (queue: ReadonlyArray<UnsentMessage>) =>
+  queue.map((entry) => entry.reply?.parentExcerpt ?? null);
+
+/** Unsent message `sequence` of "general", a reply to `parent` with its excerpt. */
+const queuedReplyTo = (sequence: number, parent: Message): UnsentMessage => ({
+  ...unsent(sequence),
+  reply: {
+    parentMessageId: parent.id,
+    parentExcerpt: parent.text,
+    parentExcerptCut: false,
+    alsoInChannel: false,
+  },
+});
 
 /** The cache files in the folder, side files and files moved to deletion left out. */
 const liveFilesOf = (folder: string) =>
@@ -776,6 +792,395 @@ describe("the queue and the account's files", () => {
     }),
   );
 
+  it.effect(
+    "gives queued replies their parent's new excerpt after an edit and none after a delete, in memory and on every file",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const earlier = "zq-earlier-parent-of-unsent-52207";
+        const edited = "zq-edited-parent-of-unsent-52208";
+        const filePath = path.join(folder, cacheFileName(ada));
+        const key = { accountId: ada, workspaceId: engine, channelId: generalId };
+        const parent: Message = {
+          ...savedCopy(unsent(1), 1, grace),
+          text: `${earlier} parent`,
+        };
+        /** Ada's queued reply number `sequence` to `parent`, in `channelId`. */
+        const replyOf = (sequence: number, channelId = generalId): UnsentMessage => ({
+          ...unsent(sequence, channelId),
+          reply: {
+            parentMessageId: parent.id,
+            parentExcerpt: parent.text,
+            parentExcerptCut: false,
+            alsoInChannel: sequence % 2 === 0,
+          },
+        });
+        /** The excerpts of the queued replies on the disk, in order. */
+        const excerptsOnDisk = () => {
+          const database = new DatabaseSync(filePath);
+          try {
+            return database
+              .prepare("SELECT parent_excerpt FROM unsent_messages ORDER BY position")
+              .all()
+              .map((row) => row["parent_excerpt"]);
+          } finally {
+            database.close();
+          }
+        };
+        /** Whether `marker` is in the file or its write-ahead log. */
+        const onDisk = (marker: string) =>
+          [filePath, `${filePath}-wal`].some(
+            (file) => existsSync(file) && readFileSync(file).includes(marker),
+          );
+        const result = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(key, stretchOf([parent]));
+            yield* cache.queueUnsent(replyOf(2));
+            yield* cache.queueUnsent(replyOf(3));
+            yield* cache.queueUnsent(unsent(4));
+            // Another channel's message that names the same id is not touched.
+            yield* cache.queueUnsent(replyOf(5, designId));
+            const raw = new DatabaseSync(filePath);
+            raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+            raw.close();
+            const before = onDisk(earlier);
+            // The edit's answer, or the catch-up of changes.
+            yield* cache.saveChanges(key, [{ ...parent, text: `${edited} parent`, change: 2 }], {
+              from: 0,
+              reached: 2,
+            });
+            const afterEdit = excerptsOf(yield* cache.unsentMessages(ada));
+            const diskAfterEdit = excerptsOnDisk();
+            const earlierAfterEdit = onDisk(earlier);
+            // A copy read before that edit takes nothing back.
+            yield* cache.saveChanges(key, [{ ...parent, text: "Stale", change: 1 }], undefined);
+            const afterStale = excerptsOf(yield* cache.unsentMessages(ada));
+            // The delete's answer: no excerpt is left.
+            yield* cache.saveChanges(
+              key,
+              [
+                {
+                  ...parent,
+                  text: "",
+                  author: null,
+                  change: 3,
+                  deletedAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 30)),
+                },
+              ],
+              { from: 2, reached: 3 },
+            );
+            // The log is truncated a moment later, as after an edit.
+            yield* TestClock.adjust("1 second");
+            return {
+              before,
+              afterEdit,
+              diskAfterEdit,
+              earlierAfterEdit,
+              afterStale,
+              afterDelete: excerptsOf(yield* cache.unsentMessages(ada)),
+              diskAfterDelete: excerptsOnDisk(),
+              editedAfterDelete: onDisk(edited),
+            };
+          }),
+        );
+        assert.isTrue(result.before);
+        const editedExcerpt = `${edited} parent`;
+        assert.deepStrictEqual(result.afterEdit, [editedExcerpt, editedExcerpt, null, parent.text]);
+        assert.deepStrictEqual(result.diskAfterEdit, [
+          editedExcerpt,
+          editedExcerpt,
+          "",
+          parent.text,
+        ]);
+        assert.deepStrictEqual(result.afterStale, result.afterEdit);
+        assert.deepStrictEqual(result.afterDelete, ["", "", null, parent.text]);
+        assert.deepStrictEqual(result.diskAfterDelete, ["", "", "", parent.text]);
+        assert.isFalse(result.editedAfterDelete);
+        // The design channel's reply still holds the earlier text, so it is
+        // on the disk: only the general channel's replies took the change.
+        assert.isTrue(result.earlierAfterEdit);
+      }),
+  );
+
+  it.effect(
+    "forgets queued replies' excerpts once a run is emptied or replaced fresh, but a parent the page holds, and a thread's parent gone",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const marker = "zq-parent-of-unsent-52210";
+        const filePath = path.join(folder, cacheFileName(ada));
+        const key = { accountId: ada, workspaceId: engine, channelId: generalId };
+        const parents = [1, 2].map((sequence): Message => ({
+          ...savedCopy(unsent(sequence), sequence, grace),
+          text: `${marker} ${sequence}`,
+        }));
+        const replyTo = (sequence: number, parent: Message, channelId = generalId) => ({
+          ...unsent(sequence, channelId),
+          reply: {
+            parentMessageId: parent.id,
+            parentExcerpt: parent.text,
+            parentExcerptCut: false,
+            alsoInChannel: false,
+          },
+        });
+        const [one, two] = parents;
+        if (one === undefined || two === undefined) throw new Error("No parents");
+        const excerptsOnDisk = () => {
+          const database = new DatabaseSync(filePath);
+          try {
+            return database
+              .prepare("SELECT parent_excerpt FROM unsent_messages ORDER BY position")
+              .all()
+              .map((row) => row["parent_excerpt"]);
+          } finally {
+            database.close();
+          }
+        };
+        const onDisk = () =>
+          [filePath, `${filePath}-wal`].some(
+            (file) => existsSync(file) && readFileSync(file).includes(`${marker} 1`),
+          );
+        const result = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(key, stretchOf(parents));
+            const queue = () => cache.unsentMessages(ada).pipe(Effect.map(excerptsOf));
+            const fill = Effect.gen(function* () {
+              yield* cache.queueUnsent(replyTo(3, one));
+              yield* cache.queueUnsent(replyTo(4, two));
+              // Another channel's reply is not touched.
+              yield* cache.queueUnsent(replyTo(5, one, designId));
+            });
+            yield* fill;
+            // A fresh newest page holding only the second parent.
+            yield* cache.saveMessages(key, { ...stretchOf([two]), fresh: true });
+            const afterFresh = yield* queue();
+            const diskAfterFresh = excerptsOnDisk();
+            // A run emptied: no parent is known any more.
+            yield* cache.emptyRun(key);
+            const afterEmpty = yield* queue();
+            const diskAfterEmpty = excerptsOnDisk();
+            const keptBefore = onDisk();
+            // A thread whose parent answered not found, in the other channel.
+            yield* cache.parentGone({ ...key, channelId: designId }, one.id);
+            const afterGone = yield* queue();
+            // The log is truncated a moment later, as after an edit.
+            yield* TestClock.adjust("1 second");
+            return {
+              afterFresh,
+              diskAfterFresh,
+              afterEmpty,
+              diskAfterEmpty,
+              keptBefore,
+              afterGone,
+              diskAfterGone: excerptsOnDisk(),
+              keptAfter: onDisk(),
+            };
+          }),
+        );
+        assert.deepStrictEqual(result.afterFresh, ["", two.text, one.text]);
+        assert.deepStrictEqual(result.diskAfterFresh, ["", two.text, one.text]);
+        assert.deepStrictEqual(result.afterEmpty, ["", "", one.text]);
+        assert.deepStrictEqual(result.diskAfterEmpty, ["", "", one.text]);
+        // Only the other channel's reply kept the first parent's text.
+        assert.isTrue(result.keptBefore);
+        assert.deepStrictEqual(result.afterGone, ["", "", ""]);
+        assert.deepStrictEqual(result.diskAfterGone, ["", "", ""]);
+        assert.isFalse(result.keptAfter);
+      }),
+  );
+
+  it.effect(
+    "forgets queued replies' excerpts once an ordinary page replaces the run, reaching past it or lying past it",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const filePath = path.join(folder, cacheFileName(ada));
+        const key = { accountId: ada, workspaceId: engine, channelId: generalId };
+        const [one, two, ten, twenty] = [1, 2, 10, 20].map((sequence): Message => ({
+          ...savedCopy(unsent(sequence), sequence, grace),
+          text: `zq-parent ${sequence}`,
+        }));
+        if (one === undefined || two === undefined || ten === undefined || twenty === undefined) {
+          throw new Error("No parents");
+        }
+        const excerptsOnDisk = () => {
+          const database = new DatabaseSync(filePath);
+          try {
+            return database
+              .prepare("SELECT parent_excerpt FROM unsent_messages ORDER BY position")
+              .all()
+              .map((row) => row["parent_excerpt"]);
+          } finally {
+            database.close();
+          }
+        };
+        const result = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(key, stretchOf([one, two]));
+            yield* cache.queueUnsent(queuedReplyTo(3, one));
+            yield* cache.queueUnsent(queuedReplyTo(4, two));
+            const queue = () => cache.unsentMessages(ada).pipe(Effect.map(excerptsOf));
+            // A newest page reaching past the run, not fresh: the run is
+            // replaced, and only the second parent is on it.
+            yield* cache.saveMessages(key, {
+              ...stretchOf([two, ten]),
+              kind: "page",
+              span: { first: 2, last: 10 },
+            });
+            const afterReaching = yield* queue();
+            const diskAfterReaching = excerptsOnDisk();
+            // A catch-up's newest page lying past the run, with a gap.
+            yield* cache.saveMessages(key, { ...stretchOf([twenty]), kind: "page" });
+            return {
+              afterReaching,
+              diskAfterReaching,
+              afterPast: yield* queue(),
+              diskAfterPast: excerptsOnDisk(),
+            };
+          }),
+        );
+        assert.deepStrictEqual(result.afterReaching, ["", two.text]);
+        assert.deepStrictEqual(result.diskAfterReaching, ["", two.text]);
+        assert.deepStrictEqual(result.afterPast, ["", ""]);
+        assert.deepStrictEqual(result.diskAfterPast, ["", ""]);
+      }),
+  );
+
+  it.effect(
+    "gives a queued reply its parent's excerpt back once a thread page or a page carries the parent, as the run holds it",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const filePath = path.join(folder, cacheFileName(ada));
+        const key = { accountId: ada, workspaceId: engine, channelId: generalId };
+        const [one, two, ten] = [1, 2, 10].map((sequence): Message => ({
+          ...savedCopy(unsent(sequence), sequence, grace),
+          text: `zq-parent ${sequence}`,
+        }));
+        if (one === undefined || two === undefined || ten === undefined) {
+          throw new Error("No parents");
+        }
+        const excerptsOnDisk = () => {
+          const database = new DatabaseSync(filePath);
+          try {
+            return database
+              .prepare("SELECT parent_excerpt FROM unsent_messages ORDER BY position")
+              .all()
+              .map((row) => row["parent_excerpt"]);
+          } finally {
+            database.close();
+          }
+        };
+        const result = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(key, stretchOf([one, two]));
+            yield* cache.queueUnsent(queuedReplyTo(3, one));
+            yield* cache.queueUnsent(queuedReplyTo(4, two));
+            const queue = () => cache.unsentMessages(ada).pipe(Effect.map(excerptsOf));
+            // A fresh newest page holding neither parent: both forgotten.
+            yield* cache.saveMessages(key, { ...stretchOf([ten]), kind: "page", fresh: true });
+            const afterFresh = yield* queue();
+            // The first parent's thread opened: its page carries the parent.
+            yield* cache.saveThreadPage(key, { parent: one, replies: [], claim: undefined });
+            const afterThread = yield* queue();
+            const diskAfterThread = excerptsOnDisk();
+            // Scrolling up: a page before the run carries the second parent.
+            yield* cache.saveMessages(key, {
+              ...stretchOf([two]),
+              kind: "page",
+              span: { first: 2, last: 9 },
+            });
+            const afterBefore = yield* queue();
+            const diskAfterBefore = excerptsOnDisk();
+            // The first parent deleted, then a thread page read before the
+            // delete: the run keeps the tombstone, and so does the reply.
+            yield* cache.saveChanges(
+              key,
+              [
+                {
+                  ...one,
+                  text: "",
+                  author: null,
+                  change: 3,
+                  deletedAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 30)),
+                },
+              ],
+              undefined,
+            );
+            yield* cache.saveThreadPage(key, { parent: one, replies: [], claim: undefined });
+            return {
+              afterFresh,
+              afterThread,
+              diskAfterThread,
+              afterBefore,
+              diskAfterBefore,
+              afterStale: yield* queue(),
+              diskAfterStale: excerptsOnDisk(),
+            };
+          }),
+        );
+        assert.deepStrictEqual(result.afterFresh, ["", ""]);
+        assert.deepStrictEqual(result.afterThread, [one.text, ""]);
+        assert.deepStrictEqual(result.diskAfterThread, [one.text, ""]);
+        assert.deepStrictEqual(result.afterBefore, [one.text, two.text]);
+        assert.deepStrictEqual(result.diskAfterBefore, [one.text, two.text]);
+        assert.deepStrictEqual(result.afterStale, ["", two.text]);
+        assert.deepStrictEqual(result.diskAfterStale, ["", two.text]);
+      }),
+  );
+
+  it.effect(
+    "leaves no earlier text of an edited parent in any queue file once its replies take the new excerpt",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const earlier = "zq-earlier-parent-of-unsent-52209";
+        const filePath = path.join(folder, cacheFileName(ada));
+        const key = { accountId: ada, workspaceId: engine, channelId: generalId };
+        const parent: Message = { ...savedCopy(unsent(1), 1, grace), text: `${earlier} parent` };
+        const onDisk = () =>
+          [filePath, `${filePath}-wal`].some(
+            (file) => existsSync(file) && readFileSync(file).includes(earlier),
+          );
+        const [before, overwritten, after] = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            // The parent is not in the cache: only the queue holds its text.
+            yield* cache.queueUnsent({
+              ...unsent(2),
+              reply: {
+                parentMessageId: parent.id,
+                parentExcerpt: parent.text,
+                parentExcerptCut: false,
+                alsoInChannel: false,
+              },
+            });
+            const raw = new DatabaseSync(filePath);
+            raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+            raw.close();
+            const found = onDisk();
+            yield* cache.saveChanges(key, [{ ...parent, text: "Rewritten", change: 1 }], {
+              from: 0,
+              reached: 1,
+            });
+            // Written over, still in the log until it is truncated a moment
+            // later, as after an edit.
+            const beforeTimer = onDisk();
+            yield* TestClock.adjust("1 second");
+            return [found, beforeTimer, onDisk()] as const;
+          }),
+        );
+        assert.isTrue(before);
+        assert.isTrue(overwritten);
+        assert.isFalse(after);
+        assert.isFalse(onDisk());
+      }),
+  );
+
   it.effect("reads, and brings up to date, the queue of a file of layout 2", () =>
     Effect.gen(function* () {
       const folder = makeCacheFolder();
@@ -923,6 +1328,52 @@ describe("the queue and the account's files", () => {
           [{ run_first: null, run_last: null, changes_known: 0 }],
         );
         database.prepare("SELECT edited_at, change FROM messages LIMIT 1").all();
+        database.close();
+        assert.strictEqual(version, cacheLayoutVersion);
+      }),
+  );
+
+  it.effect(
+    "brings a file of layout 9 up to date: runs and rows kept, none deleted, queue kept",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const key = { accountId: ada, workspaceId: engine, channelId: generalId };
+        yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(
+              key,
+              stretchOf(
+                [1, 2].map((sequence) => savedCopy(unsent(10 + sequence), sequence, "someone")),
+              ),
+            );
+            yield* cache.queueUnsent(unsent(1));
+          }),
+        );
+        const filePath = path.join(folder, cacheFileName(ada));
+        toLayout9(filePath);
+        const [newest, queue] = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            return [
+              yield* cache.newestMessages(key, 10),
+              yield* cache.unsentMessages(ada),
+            ] as const;
+          }),
+        );
+        assert.deepStrictEqual(
+          newest?.messages.map((message) => [message.sequence, message.deletedAt ?? null]),
+          [
+            [1, null],
+            [2, null],
+          ],
+        );
+        assert.deepStrictEqual(
+          queue.map((entry) => entry.text),
+          ["Unsent 1"],
+        );
+        const database = new DatabaseSync(filePath);
+        const version = database.prepare("PRAGMA user_version").get()?.["user_version"];
         database.close();
         assert.strictEqual(version, cacheLayoutVersion);
       }),

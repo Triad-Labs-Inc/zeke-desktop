@@ -15,11 +15,13 @@ import {
   type ThreadStretch,
 } from "../cache/messageRuns.ts";
 import {
+  type DroppedMessages,
   mergeBySequence,
   newerMessage,
   type ThreadSummaries,
   toMessageView,
   withNewerSummary,
+  withoutMessages,
 } from "./messageViews.ts";
 
 /**
@@ -115,6 +117,50 @@ const forgotten = (thread: OpenThread): OpenThread => ({
 });
 
 /**
+ * `thread` once its parent was deleted with no reply left (dropped): the
+ * thread is gone, so it shows `deleted`, with no parent and no reply, and
+ * no load of it counts any more (its numbers are forgotten, and nothing
+ * starts one again: `stale` is false, and `threads.retry` skips it). It
+ * stays open until the person closes it, so the window can say why it
+ * emptied.
+ */
+export const withParentDeleted = (thread: OpenThread): OpenThread =>
+  thread.status === "deleted"
+    ? thread
+    : {
+        ...thread,
+        parent: undefined,
+        replies: [],
+        knownFrom: undefined,
+        status: "deleted",
+        olderStatus: "idle",
+        load: undefined,
+        olderLoad: undefined,
+        stale: false,
+      };
+
+/** `thread` without the replies `ids` names (deleted); the very same thread when it holds none. */
+const withoutReplies = (thread: OpenThread, ids: ReadonlySet<string>): OpenThread => {
+  const replies = withoutMessages(thread.replies, ids);
+  return replies === thread.replies ? thread : { ...thread, replies };
+};
+
+/**
+ * `thread` without the messages `ids` names (dropped): `deleted` when its
+ * parent is one ({@link withParentDeleted}), else without those replies;
+ * the very same thread when it holds none.
+ */
+export const threadWithout = (
+  thread: OpenThread | undefined,
+  ids: ReadonlySet<string>,
+): OpenThread | undefined =>
+  thread === undefined || ids.size === 0
+    ? thread
+    : ids.has(thread.parentMessageId)
+      ? withParentDeleted(thread)
+      : withoutReplies(thread, ids);
+
+/**
  * What a stretch that entered the main list (see `addMessages`) does to
  * the open thread: its parent takes the newest summary any message told
  * of (and the parent itself, if the thread lacked it); a run replaced
@@ -138,20 +184,22 @@ export const threadAfterStretch = (
     /** The run after the stretch joined it. */
     readonly run: SequenceSpan | undefined;
     readonly summaries: ThreadSummaries;
+    /** The messages the channel knows were deleted (`ChannelMessages.dropped`). */
+    readonly dropped: DroppedMessages;
   },
   accountId: string,
 ): OpenThread | undefined => {
-  if (thread === undefined) {
-    return undefined;
+  if (thread === undefined || thread.status === "deleted") {
+    return thread;
   }
-  const { stretch, messages, change, run, summaries } = entered;
+  const { stretch, messages, change, run, summaries, dropped } = entered;
   const arrived = messages.find((message) => message.id === thread.parentMessageId);
   const arrivedView = arrived === undefined ? undefined : toMessageView(arrived, accountId);
   // The parent the thread holds, unless the one that arrived was edited since.
   const known =
     thread.parent === undefined || arrivedView === undefined
       ? (thread.parent ?? arrivedView)
-      : newerMessage(thread.parent, arrivedView, accountId);
+      : newerMessage(thread.parent, arrivedView, accountId, dropped);
   const parent = known === undefined ? undefined : withNewerSummary(known, summaries, accountId);
   const parentSequence =
     thread.parentSequence ??
@@ -179,7 +227,7 @@ export const threadAfterStretch = (
   return {
     ...updated,
     knownFrom,
-    replies: mergeBySequence(updated.replies, replies, accountId),
+    replies: mergeBySequence(updated.replies, replies, accountId, dropped),
   };
 };
 
@@ -199,10 +247,14 @@ export const threadAfterPage = (
   /** The summaries the page tells of (`summariesIn`), its parent's own among them. */
   summaries: ThreadSummaries,
   accountId: string,
+  /** The messages the channel knows were deleted (`ChannelMessages.dropped`). */
+  dropped: DroppedMessages,
 ): OpenThread => {
   const pageParent = toMessageView(page.parent, accountId);
   const parent = withNewerSummary(
-    thread.parent === undefined ? pageParent : newerMessage(thread.parent, pageParent, accountId),
+    thread.parent === undefined
+      ? pageParent
+      : newerMessage(thread.parent, pageParent, accountId, dropped),
     summaries,
     accountId,
   );
@@ -224,6 +276,7 @@ export const threadAfterPage = (
       thread.replies,
       repliesIn(withParent, page.replies, { first: knownFrom, last: run.last }, accountId),
       accountId,
+      dropped,
     ),
   };
 };

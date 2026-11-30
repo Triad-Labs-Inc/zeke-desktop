@@ -1,5 +1,6 @@
 import type {
   ChannelAccess,
+  DeletedMessage,
   EditedMessage,
   PeopleAddedToConversation,
   SentMessage,
@@ -109,8 +110,9 @@ const tellFirstEntry = (
  */
 export const tellMessageSent = (access: ChannelAccess, sent: SentMessage) =>
   Effect.gen(function* () {
+    // A retry answered with a message deleted since says nothing of it either.
     const sentMessage: RoomSentMessage | null =
-      sent.message.sequence === sent.latestSequence
+      sent.message.sequence === sent.latestSequence && sent.message.deletedAt === null
         ? {
             authorUserId: sent.message.author?.userId ?? null,
             inMainList: sent.message.reply === null || sent.message.reply.alsoInChannel,
@@ -172,6 +174,36 @@ export const tellMessageEdited = (access: ChannelAccess, edited: EditedMessage) 
               mentions: edited.mentionRows,
             },
       mentionsRemoved: edited.mentionsRemoved,
+      countsChanged: false,
+      deletedSequence: null,
+    });
+  });
+
+/**
+ * A message was deleted: the channel's latest change is now the delete's
+ * last (`change`; a reply's delete also stamps its parent), routed as an
+ * edit's notice is, never any text or id. `countsChanged` when the message
+ * showed in the main list or counted as a mention, so apps ask for fresh
+ * unread and mention counts; `mentionsRemoved` when it counted as a
+ * mention, which an app from before deleting already reads. With
+ * `countsChanged` goes the deleted message's sequence (`deletedSequence`),
+ * so an app whose read position is at or past it, whose counts it cannot
+ * have been in, asks for nothing: a sequence names no person and holds no
+ * text, and everyone who hears the channel reads its sequences anyway. The
+ * author of a message an owner or admin deleted hears the same notice as
+ * everyone.
+ */
+export const tellMessageDeleted = (access: ChannelAccess, deleted: DeletedMessage) =>
+  Effect.gen(function* () {
+    yield* (yield* Rooms).tell(access.workspaceId, {
+      kind: "MessagesChanged",
+      channelId: access.channelId,
+      change: deleted.change,
+      isPublic: access.visibility === "public",
+      mentioned: null,
+      mentionsRemoved: deleted.mentionsRemoved,
+      countsChanged: deleted.countsChanged,
+      deletedSequence: deleted.countsChanged ? deleted.sequence : null,
     });
   });
 

@@ -442,22 +442,50 @@ export const withChannelMessage = (
 };
 
 /**
- * Whether a `MessagesChanged` notice may have changed the mention count
- * of the person `ownUserId`: the change added a mention that may be
- * theirs (their id, `channel` or `here`), or took one away from someone.
- * Only the server can count it again (a new mention of a message already
- * read past counts in none), so the workspace's answer is asked again;
- * nothing is added here.
+ * Whether a `MessagesChanged` notice may have changed the unread or
+ * mention count of the person `ownUserId` in channel `key`: the change
+ * added a mention that may be theirs (their id, `channel` or `here`), took
+ * one away from someone, or deleted a message the counts may have counted
+ * (`countsChanged`: one in the main list, or a mention). Only the server
+ * can count it again (a new mention of a message already read past counts
+ * in none, and a delete says nothing of whose counts it touched), so the
+ * workspace's answer is asked again, coalesced; nothing is added or taken
+ * here. Only the room's notice asks: the answer to the person's own delete
+ * asks nothing, so a delete costs one answer whichever of the two comes
+ * first (the room tells every connection of the deleter too).
+ *
+ * A delete that names its message's sequence (`deletedSequence`) asks only
+ * when it is past the read position the server holds: both counts count
+ * only past it (the unread messages and the `message_mentions` rows), so a
+ * message read past was in neither, muted or not. A pending mark does not
+ * count, since a failed one gives its counts back. A channel with no read
+ * state asks as a new message of it would (`withChannelMessage`): only
+ * when its workspace is known and it is not the channel on screen, which
+ * then is only viewed and counts nothing. So in a busy channel only the
+ * apps that had not read the message yet ask.
  */
-export const changeTouchesMentionCount = (
+export const changeTouchesCounts = (
+  state: UnreadState,
+  key: ChannelKey,
   notice: LiveMessagesChanged,
   ownUserId: string,
-): boolean =>
-  notice.mentionsRemoved === true ||
-  (notice.mentions !== undefined &&
-    (notice.mentions.userIds.includes(ownUserId) ||
-      notice.mentions.channel ||
-      notice.mentions.here));
+): boolean => {
+  if (
+    notice.mentions !== undefined &&
+    (notice.mentions.userIds.includes(ownUserId) || notice.mentions.channel || notice.mentions.here)
+  ) {
+    return true;
+  }
+  if (notice.countsChanged === true && notice.deletedSequence !== undefined) {
+    const channel = readStateOf(state, key);
+    if (channel !== undefined) {
+      return notice.deletedSequence > channel.confirmedReadSequence;
+    }
+    const onScreen = state.visit !== undefined && isSameChannel(state.visit.key, key);
+    return state.workspaces.has(keyOfChannel(key)) && !onScreen;
+  }
+  return notice.countsChanged === true || notice.mentionsRemoved === true;
+};
 
 /**
  * Takes a read position the server holds for channel `key`: a

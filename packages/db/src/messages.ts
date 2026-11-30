@@ -43,6 +43,7 @@ import {
   conversationPeople,
   isChangedRow,
   isMainListRow,
+  isShownRow,
   messages,
   workspaceMembers,
 } from "./schema.ts";
@@ -76,11 +77,12 @@ import {
  * is decided by `canReadChannel` and `canPostInChannel` in
  * `@zeke/shared/workspacePermissions`.
  *
- * Nothing here edits or deletes a message (an edit is `messageEdits.ts`),
- * and a message stays when its author leaves the channel or the
- * workspace: its author's name comes from `users`, which they keep. The
- * pages carry the channel's latest change beside its latest sequence, and
- * {@link listMessagesChangedAfter} reads the rows changed since a number.
+ * Nothing here edits or deletes a message (an edit is `messageEdits.ts`,
+ * a delete `messageDeletes.ts`), and a message stays when its author
+ * leaves the channel or the workspace: its author's name comes from
+ * `users`, which they keep. The pages carry the channel's latest change
+ * beside its latest sequence, and {@link listMessagesChangedAfter} reads
+ * the rows changed since a number.
  *
  * A conversation is a channel row too (`conversations.ts`), so all of this
  * serves it unchanged. Its history lines (`people-added` entries, written
@@ -275,6 +277,7 @@ export const sendMessage = (
           // before you post in it."
           return yield* new WorkspaceRoleNotAllowed();
         }
+        // A deleted message is found too, so a retry never saves its text again.
         const [saved] = yield* selectMessages(
           tx,
           access,
@@ -355,9 +358,9 @@ export const sendMessage = (
 
 /**
  * The rows of a main-list page: every row but the plain replies
- * ({@link isMainListRow}, which lets `messages_main_list_idx` serve it), at
- * or below the channel's `latestSequence` and, for an older page, before
- * `before`.
+ * ({@link isMainListRow}, which lets `messages_main_list_idx` serve it) and
+ * the hidden tombstones ({@link isShownRow}), at or below the channel's
+ * `latestSequence` and, for an older page, before `before`.
  */
 export const mainListPageFilter = (input: {
   readonly before: number | undefined;
@@ -365,6 +368,7 @@ export const mainListPageFilter = (input: {
 }) =>
   and(
     isMainListRow,
+    isShownRow,
     lte(messages.sequence, input.latestSequence),
     input.before === undefined ? undefined : lt(messages.sequence, input.before),
   );
@@ -405,8 +409,9 @@ export const listMessagesBefore = (
 
 /**
  * The page of at most `limit` messages just after sequence `after`, in
- * ascending order: every message, replies included, with no sequence
- * missing, each reply with its parent's summary now. `hasMore` says
+ * ascending order: every message, replies included, each reply with its
+ * parent's summary now. Only the hidden tombstones are left out
+ * ({@link isShownRow}): their sequences are the page's only gaps. `hasMore` says
  * whether more messages exist after the page's last, so a caller catching
  * up asks again from there until it is false.
  *
@@ -422,7 +427,11 @@ export const listMessagesAfter = (
     const drizzle = drizzleOf(yield* Database);
     const { latestSequence, latestChange } = yield* readLatestPositions(drizzle, access);
     return yield* readPage(drizzle, access, {
-      filter: and(gt(messages.sequence, input.after), lte(messages.sequence, latestSequence)),
+      filter: and(
+        gt(messages.sequence, input.after),
+        lte(messages.sequence, latestSequence),
+        isShownRow,
+      ),
       order: "ascending",
       limit: input.limit,
       latestSequence,
@@ -457,10 +466,11 @@ export interface ChangedMessagesPage {
 
 /**
  * The messages of the channel changed after change number `changedAfter`
- * (edited since, today), in ascending order of their `change`, at most
+ * (edited or deleted since), in ascending order of their `change`, at most
  * `limit` of them: what an app asks to catch up with the changes to
- * messages it already holds. Replies included. A row changed twice since
- * is read once, as it is now, at its latest change.
+ * messages it already holds. Replies included, and every tombstone, the
+ * hidden ones too: it is how an app learns to drop one. A row changed
+ * twice since is read once, as it is now, at its latest change.
  *
  * The channel's latest change is read first, then the rows up to it, so
  * when `hasMore` is false the app has every change up to `latestChange`

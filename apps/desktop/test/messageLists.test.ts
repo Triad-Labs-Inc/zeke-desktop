@@ -1,12 +1,29 @@
-import type { Message, MessagePage } from "@zeke/shared";
+import {
+  ChannelNotFound,
+  type Message,
+  type MessagePage,
+  NotSignedIn,
+  WorkspaceNotFound,
+} from "@zeke/shared";
 import { DateTime } from "effect";
 import { describe, expect, it } from "vitest";
 import type { MessageStretch } from "../src/main/cache/messageRuns.ts";
+import { ServerUnreachable } from "../src/main/ServerApi.ts";
+import {
+  cachedChangeStep,
+  cachedChannelsBehind,
+  cachedPassMovedForward,
+  endsCachedPass,
+  maxCachedChannelsPerPass,
+  maxChangeCatchUpDistance,
+  withChangedMessagesIn,
+} from "../src/main/messages/changeCatchUp.ts";
 import {
   forgetChannel,
   forgetWorkspace,
   keepLatestKnownOf,
   latestKnownOf,
+  raiseLatestChange,
   raiseLatestKnown,
   raiseLatestKnownOfWorkspace,
 } from "../src/main/messages/latestKnown.ts";
@@ -442,6 +459,7 @@ describe("addMessages", () => {
         editedAt: null,
         change: 0,
         canEdit: true,
+        deleted: false,
       },
       {
         id: uuid(2),
@@ -458,6 +476,7 @@ describe("addMessages", () => {
         editedAt: null,
         change: 0,
         canEdit: false,
+        deleted: false,
       },
     ]);
   });
@@ -721,6 +740,7 @@ const idleSending = {
   queueFull: null,
   savedOnComputer: true,
   editAvailability: "available",
+  moderates: false,
 } as const;
 
 describe("messagesForView", () => {
@@ -730,6 +750,14 @@ describe("messagesForView", () => {
     expect(view).not.toHaveProperty("load");
     expect(view?.sendQueueStatus).toBe("idle");
     expect(messagesForView(noMessages, idleSending)).toBeNull();
+  });
+
+  it("names the messages found deleted and dropped while the channel is on screen, if any", () => {
+    const loaded = loadedWith(page(range(1, 2), 2, false));
+    expect(messagesForView(loaded, idleSending)).not.toHaveProperty("droppedIds");
+    const channel = loaded.channel!;
+    const dropped = { ...loaded, channel: { ...channel, dropped: new Map([[2, "m-gone"]]) } };
+    expect(messagesForView(dropped, idleSending)?.droppedIds).toEqual(["m-gone"]);
   });
 });
 
@@ -749,5 +777,177 @@ describe("keepLatestKnownOf", () => {
     expect([...forgetWorkspace(noted, "ada", general.workspaceId).latestKnown.values()]).toEqual([
       9,
     ]);
+  });
+});
+
+/** Message `sequence` deleted, taking change `change`. */
+const deletedCopy = (sequence: number, change: number): Message => ({
+  ...message(sequence),
+  text: "",
+  author: null,
+  change,
+  deletedAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 29) + change * 1000),
+});
+
+describe("a deleted message", () => {
+  it("leaves the main list by its change, and a page read before the delete never brings it back", () => {
+    const loaded = loadedWith(page(range(1, 3), 3, false));
+    const deleted = withChangedMessagesIn(loaded, general, [deletedCopy(2, 1)], {
+      from: 0,
+      reached: 1,
+    });
+    expect(sequencesOf(deleted)).toEqual([1, 3]);
+    expect(deleted.channel?.dropped).toEqual(new Map([[2, uuid(2)]]));
+    // The newest page read before the delete, merged or in place of the run.
+    expect(sequencesOf(addMessages(deleted, general, feed(range(1, 3))))).toEqual([1, 3]);
+    const [started, loading] = startNewestLoad(deleted);
+    const replaced = stateOf(
+      finishNewestLoad(loading, started?.load ?? 0, {
+        kind: "loaded",
+        page: page(range(1, 3), 3, false),
+        fresh: true,
+      }),
+    );
+    expect(sequencesOf(replaced)).toEqual([1, 3]);
+    // Another channel starts with nothing dropped.
+    expect(followChannel(deleted, design, undefined)[1].channel?.dropped.size).toBe(0);
+  });
+
+  it("is dropped when a send's answer brings it deleted", () => {
+    const loaded = loadedWith(page(range(1, 3), 3, false));
+    const added = addMessages(loaded, general, feed([deletedCopy(3, 2)]));
+    expect(sequencesOf(added)).toEqual([1, 2]);
+  });
+});
+
+/** A reply at `sequence` to the parent at `parent`, carrying its summary of `count` replies. */
+const replyCounting = (sequence: number, parent: number, count: number): Message => {
+  const base = replyAt(sequence, parent, false);
+  return base.reply === null
+    ? base
+    : {
+        ...base,
+        reply: { ...base.reply, thread: { ...base.reply.thread, replyCount: count } },
+      };
+};
+
+describe("a thread's summary", () => {
+  it("never goes back to an edit's copy read before a reply the feed brought first", () => {
+    // The parent at 1 has three replies, the last at 4; it was edited
+    // while away (change 5), and reply 6 came since.
+    const loaded = loadedWith(page([parentWith(1, 3, 4), message(5)], 5, false));
+    const fed = addMessages(loaded, general, feed([replyCounting(6, 1, 4)]));
+    expect(fed.channel?.messages[0]?.thread?.replyCount).toBe(4);
+    // The catch-up of changes then reads the edit's copy, read before reply 6.
+    const editedCopy: Message = { ...parentWith(1, 3, 4), text: "Fixed", change: 5 };
+    const changed = withChangedMessagesIn(fed, general, [editedCopy], { from: 0, reached: 5 });
+    expect(changed.channel?.messages[0]?.text).toBe("Fixed");
+    expect(changed.channel?.messages[0]?.thread?.replyCount).toBe(4);
+    expect(changed.channel?.messages[0]?.thread?.lastReplySequence).toBe(6);
+  });
+
+  it("goes back when its last reply is deleted, and a stale page never brings the count back", () => {
+    const loaded = loadedWith(page([parentWith(1, 2, 3), message(4)], 4, false));
+    const fed = addMessages(loaded, general, feed([replyCounting(5, 1, 3)]));
+    expect(fed.channel?.messages[0]?.thread?.replyCount).toBe(3);
+    // Reply 5 deleted: its tombstone (change 1), then the parent (change 2).
+    const deletedReply: Message = { ...deletedCopy(5, 1), reply: replyCounting(5, 1, 3).reply };
+    const parentAfter: Message = { ...parentWith(1, 2, 3), change: 2 };
+    const deleted = withChangedMessagesIn(fed, general, [deletedReply, parentAfter], {
+      from: 0,
+      reached: 2,
+    });
+    expect(deleted.channel?.messages[0]?.thread?.replyCount).toBe(2);
+    // A feed page read before the delete brings reply 5 and its count.
+    const stale = addMessages(deleted, general, feed([replyCounting(5, 1, 3)]));
+    expect(stale.channel?.messages[0]?.thread?.replyCount).toBe(2);
+  });
+});
+
+describe("the cached channels not on screen", () => {
+  it("are caught up when behind what was heard, never the one on screen, a bounded number a pass", () => {
+    const loaded = loadedWith(page(range(1, 2), 2, false));
+    const channelIds = Array.from(
+      { length: maxCachedChannelsPerPass + 3 },
+      (_, index) => `20000000-0000-4000-8000-${String(100 + index).padStart(12, "0")}`,
+    );
+    const heard = [general.channelId, ...channelIds].reduce(
+      (state, channelId) => raiseLatestChange(state, { ...general, channelId }, 4),
+      loaded,
+    );
+    const saved = new Map([
+      [general.channelId, 0],
+      ...channelIds.map((channelId) => [channelId, 0] as const),
+      [design.channelId, 0],
+    ]);
+    const behind = cachedChannelsBehind(heard, "ada", general.workspaceId, saved);
+    expect(behind.channels).toHaveLength(maxCachedChannelsPerPass);
+    expect(behind.more).toBe(true);
+    expect(behind.channels.some(({ key }) => key.channelId === general.channelId)).toBe(false);
+    // Nothing heard past what it knows: nothing to do.
+    expect(behind.channels.some(({ key }) => key.channelId === design.channelId)).toBe(false);
+    // Exactly as many as a pass takes: none left for another.
+    const exactly = new Map(
+      channelIds.slice(0, maxCachedChannelsPerPass).map((channelId) => [channelId, 0] as const),
+    );
+    const all = cachedChannelsBehind(heard, "ada", general.workspaceId, exactly);
+    expect(all.channels).toHaveLength(maxCachedChannelsPerPass);
+    expect(all.more).toBe(false);
+    expect(cachedChangeStep(4, 4)).toBeUndefined();
+    expect(cachedChangeStep(1, 4)).toEqual({ kind: "changes", from: 1 });
+    expect(cachedChangeStep(0, maxChangeCatchUpDistance + 1)).toEqual({ kind: "drop" });
+  });
+
+  it("start each pass after the last channel the one before handled, going round", () => {
+    const loaded = loadedWith(page(range(1, 2), 2, false));
+    const channelIds = Array.from(
+      { length: maxCachedChannelsPerPass + 3 },
+      (_, index) => `20000000-0000-4000-8000-${String(100 + index).padStart(12, "0")}`,
+    );
+    const heard = channelIds.reduce(
+      (state, channelId) => raiseLatestChange(state, { ...general, channelId }, 4),
+      loaded,
+    );
+    // Saved in another order: the pass goes by id all the same.
+    const saved = new Map(channelIds.toReversed().map((channelId) => [channelId, 0] as const));
+    const ids = (startAfter?: string) =>
+      cachedChannelsBehind(heard, "ada", general.workspaceId, saved, startAfter).channels.map(
+        ({ key }) => key.channelId,
+      );
+    expect(ids()).toEqual(channelIds.slice(0, maxCachedChannelsPerPass));
+    // After the tenth: the three left, then round to the first ones.
+    const next = ids(channelIds[maxCachedChannelsPerPass - 1]);
+    expect(next).toEqual([
+      ...channelIds.slice(maxCachedChannelsPerPass),
+      ...channelIds.slice(0, maxCachedChannelsPerPass - 3),
+    ]);
+    // After the last, or a channel no longer there past every id: from the first.
+    expect(ids(channelIds.at(-1))).toEqual(channelIds.slice(0, maxCachedChannelsPerPass));
+    expect(ids("ffffffff")).toEqual(channelIds.slice(0, maxCachedChannelsPerPass));
+  });
+
+  it("move forward only when a channel's saved run knows more, or is gone", () => {
+    const handled = [
+      { key: { ...general, channelId: "a" }, known: 2 },
+      { key: { ...general, channelId: "b" }, known: 5 },
+    ];
+    const others = [["c", 0] as const];
+    // Nothing written (a busy disk, answers it did not expect): no progress.
+    expect(cachedPassMovedForward(handled, new Map([["a", 2], ["b", 5], ...others]))).toBe(false);
+    expect(cachedPassMovedForward(handled, new Map([["a", 3], ["b", 5], ...others]))).toBe(true);
+    // A run dropped, too far behind.
+    expect(cachedPassMovedForward(handled, new Map([["a", 2], ...others]))).toBe(true);
+    // A read of the runs that failed says nothing moved.
+    expect(cachedPassMovedForward(handled, new Map())).toBe(false);
+  });
+
+  it("end their pass only on a failure the other channels would meet too", () => {
+    for (const reason of ["no-server", "network", "timeout", "unavailable"] as const) {
+      expect(endsCachedPass(new ServerUnreachable({ reason }))).toBe(true);
+    }
+    expect(endsCachedPass(new NotSignedIn({ message: "No." }))).toBe(true);
+    expect(endsCachedPass(new WorkspaceNotFound({ message: "No." }))).toBe(true);
+    expect(endsCachedPass(new ServerUnreachable({ reason: "unexpected-answer" }))).toBe(false);
+    expect(endsCachedPass(new ChannelNotFound({ message: "No." }))).toBe(false);
   });
 });

@@ -117,6 +117,10 @@ export const makeThreadLoads = (deps: {
       if (failure instanceof MessageNotFound) {
         yield* Effect.logWarning("Loading a thread failed: MessageNotFound");
         yield* finish((current) => finishThreadLoad(current, started, { kind: "not-found" }));
+        // Gone, if it was ever there: its queued replies keep no excerpt of
+        // it, and the catch-up of changes reads how it went.
+        yield* cache.parentGone(started, parentMessageId);
+        yield* catchUp();
         return;
       }
       yield* loadFailed(
@@ -181,10 +185,13 @@ export const makeThreadLoads = (deps: {
     /**
      * Loads the open thread's newest page again when its last load did not
      * work: for the window's focus, and when the live connection opens or
-     * passes a check (the server can be reached again).
+     * passes a check (the server can be reached again). Never a thread
+     * whose parent was deleted: it is gone.
      */
     retry: runStarted((current) =>
-      current.thread !== undefined && current.thread.status !== "loaded"
+      current.thread !== undefined &&
+      current.thread.status !== "loaded" &&
+      current.thread.status !== "deleted"
         ? startThreadLoad(current)
         : ([undefined, current] as const),
     ),

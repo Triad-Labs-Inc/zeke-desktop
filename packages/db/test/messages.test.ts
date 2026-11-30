@@ -164,6 +164,7 @@ describe("sendMessage", () => {
               mentionChange: null,
               editedAt: null,
               change: null,
+              deletedAt: null,
             },
           );
           assert.instanceOf(first.message.createdAt, Date);

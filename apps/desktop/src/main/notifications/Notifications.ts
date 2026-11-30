@@ -265,8 +265,16 @@ const makeNotifications = Effect.gen(function* () {
       };
     }).pipe(Semaphore.withPermit(placesLock));
 
-  /** Reads message `sequence` of `key`, with the account's `signed-in` token; `undefined` if it cannot. */
-  const readMessage = (key: ChannelKey, sequence: number) =>
+  /**
+   * Reads message `sequence` of `key` (the one `messageId` names, when the
+   * notice named it), with the account's `signed-in` token; `undefined` if
+   * it cannot, or if that message is deleted. The `after` page skips the
+   * messages deleted and dropped, so its one row can be the next message:
+   * one at another sequence, or another id, is not the message asked for,
+   * which is gone, and nothing notifies. A notification already shown for
+   * a message deleted since is left as it is.
+   */
+  const readMessage = (key: ChannelKey, sequence: number, messageId: string | undefined) =>
     Effect.gen(function* () {
       const token = yield* tokenOf(key.accountId);
       if (token === undefined) {
@@ -282,7 +290,12 @@ const makeNotifications = Effect.gen(function* () {
         yield* callFailed("Reading a message for a notification failed", answer.failure);
         return undefined;
       }
-      return answer.success.messages.find((message) => message.sequence === sequence);
+      return answer.success.messages.find(
+        (message) =>
+          message.sequence === sequence &&
+          (messageId === undefined || message.id === messageId) &&
+          (message.deletedAt === undefined || message.deletedAt === null),
+      );
     });
 
   const isWatched = (key: ChannelKey) =>
@@ -412,6 +425,8 @@ const makeNotifications = Effect.gen(function* () {
     key: ChannelKey,
     notice: {
       readonly sequence: number;
+      /** The message's id, when the notice names it (an edit's). */
+      readonly messageId: string | undefined;
       readonly authorUserId: string | null | undefined;
       readonly mentions: LiveChannelMessage["mentions"];
       readonly inMainList: boolean | undefined;
@@ -469,7 +484,7 @@ const makeNotifications = Effect.gen(function* () {
             break;
           }
           case "read-it": {
-            const message = yield* readMessage(key, sequence);
+            const message = yield* readMessage(key, sequence, notice.messageId);
             if (message === undefined) {
               return;
             }
@@ -492,6 +507,7 @@ const makeNotifications = Effect.gen(function* () {
       key,
       {
         sequence: notice.sequence,
+        messageId: undefined,
         authorUserId: notice.authorUserId,
         mentions: notice.mentions,
         inMainList: notice.inMainList,
@@ -515,6 +531,7 @@ const makeNotifications = Effect.gen(function* () {
           key,
           {
             sequence: notice.message.sequence,
+            messageId: notice.message.messageId,
             authorUserId: notice.message.authorUserId,
             mentions: notice.mentions,
             inMainList: notice.message.inMainList,

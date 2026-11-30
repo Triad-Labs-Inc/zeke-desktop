@@ -255,7 +255,7 @@ export const LiveChangedMessage = Schema.Struct({
 export type LiveChangedMessage = typeof LiveChangedMessage.Type;
 
 /**
- * Messages a channel already had changed (an edit, today): the channel's
+ * Messages a channel already had changed (an edit or a delete): the channel's
  * latest change is now at least `change`. If that is past the latest
  * change the app knows, read `messagesChangedAfterPath` from there. Sent
  * to exactly the people a {@link LiveChannelMessage} of the channel would
@@ -274,6 +274,18 @@ export type LiveChangedMessage = typeof LiveChangedMessage.Type;
  * `channel-sequences` again. A new mention of a message the person has
  * already read past counts in no mention count either, so ask for those
  * counts again rather than adding one.
+ *
+ * `countsChanged` is `true` when the change may have changed someone's
+ * unread or mention count in ways only the server can count again (a
+ * delete of a main-list message, or of one that counted as a mention):
+ * ask for `channel-sequences` again. A delete that took a mention away
+ * sets `mentionsRemoved` too, so an app that knows only that field still
+ * asks for the mention counts. Missing otherwise. With it goes
+ * `deletedSequence`, the deleted message's sequence: an app whose read
+ * position is at or past it need not ask, since a message read past counts
+ * in neither count. A sequence names no person and holds no text, and
+ * everyone who hears the channel reads its sequences. An app that does not
+ * know the field asks, as before.
  */
 export const LiveMessagesChanged = Schema.TaggedStruct("MessagesChanged", {
   channelId: ChannelId,
@@ -281,6 +293,8 @@ export const LiveMessagesChanged = Schema.TaggedStruct("MessagesChanged", {
   message: Schema.optionalKey(LiveChangedMessage),
   mentions: Schema.optionalKey(LiveMentionNotice),
   mentionsRemoved: Schema.optionalKey(Schema.Boolean),
+  countsChanged: Schema.optionalKey(Schema.Boolean),
+  deletedSequence: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
 });
 
 export type LiveMessagesChanged = typeof LiveMessagesChanged.Type;

@@ -260,13 +260,28 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
     // `Cache.ts` deletes the rows a chunk at a time after start-up, and
     // truncates the log once that ends, and the next load fills each
     // channel again from the server, with no excerpt on a plain reply. The
-    // send queue is not touched (a queued reply keeps the excerpt the
-    // person saw while writing it, until it is sent or deleted).
+    // send queue is not touched (a queued reply shows its parent's excerpt
+    // in the main list; it follows the parent's edits and delete through
+    // `updateQueuedExcerpts` in `Cache.ts`).
     database.exec(`
       INSERT OR IGNORE INTO dropped_runs (run_id) SELECT run_id FROM channels;
       UPDATE channels SET run_id = lower(hex(randomblob(16))), run_first = NULL, run_last = NULL,
         changes_known = 0;
     `);
+  },
+  (database) => {
+    // Deletes. `deleted_at` is when a message was deleted (NULL while it is
+    // not). A deleted row is kept as a tombstone: its text, mentions,
+    // `edited_at` and author are emptied, and it takes the delete's
+    // `change`, so a copy read before the delete (a smaller `change`) never
+    // brings it back. One that still has replies (a parent with
+    // `reply_count > 0`) shows as deleted; every other one is read by no
+    // statement (`shownRow` in `cacheMessages.ts`).
+    //
+    // Runs are kept: a row of layout 9 is not deleted (no released server
+    // deleted messages before this layout), and the app of that layout
+    // read no delete.
+    database.exec("ALTER TABLE messages ADD COLUMN deleted_at TEXT;");
   },
 ];
 

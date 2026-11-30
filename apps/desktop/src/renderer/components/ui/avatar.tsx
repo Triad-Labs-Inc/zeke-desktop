@@ -22,6 +22,8 @@ const avatarVariants = cva(
         default: "size-8 text-[13px]",
         // An account in the rail.
         sm: "size-7 text-xs",
+        // A message's author, quoted in a dialog (the delete confirmation).
+        quote: "size-6 text-[11px]",
         // The channel header's people.
         xs: "size-5 text-[10px]",
         // A direct message in the sidebar.

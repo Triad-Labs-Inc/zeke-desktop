@@ -15,7 +15,7 @@ import { makeCoalesced } from "../coalesced.ts";
 import { ServerApi } from "../ServerApi.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import {
-  changeTouchesMentionCount,
+  changeTouchesCounts,
   emptyUnread,
   heldNotifyOf,
   isNotifySettled,
@@ -453,11 +453,13 @@ const makeUnread = Effect.gen(function* () {
     channelMessage: (key, notice) =>
       changeAndReload(key, (current) => withChannelMessage(current, key, notice, key.accountId)),
     // The workspace's answer is asked again, coalesced, when the change
-    // may have changed a mention count (`changeTouchesMentionCount`).
+    // may have changed an unread or mention count (`changeTouchesCounts`).
     messagesChanged: (key, notice) =>
-      changeTouchesMentionCount(notice, key.accountId)
-        ? reload(key.accountId, key.workspaceId)
-        : Effect.void,
+      Effect.gen(function* () {
+        if (changeTouchesCounts(yield* Ref.get(state), key, notice, key.accountId)) {
+          yield* reload(key.accountId, key.workspaceId);
+        }
+      }),
     channelRead: (key, lastReadSequence) =>
       changeAndReload(key, (current) => withReadPosition(current, key, lastReadSequence)),
     channelNotifyChanged: (key, setting) =>
@@ -540,9 +542,10 @@ export class Unread extends Context.Service<
     /** For `Live`: the room said channel `key` has a new message. */
     channelMessage(key: ChannelKey, notice: LiveChannelMessage): Effect.Effect<void>;
     /**
-     * For `Live`: messages of channel `key` changed (an edit). When the
-     * change added a mention that may be the person's, or took one away,
-     * the workspace's counts are asked again.
+     * For `Live`: messages of channel `key` changed (an edit or a delete).
+     * When the change added a mention that may be the person's, took one
+     * away, or deleted a message a count may have counted, the workspace's
+     * counts are asked again (`changeTouchesCounts`).
      */
     messagesChanged(key: ChannelKey, notice: LiveMessagesChanged): Effect.Effect<void>;
     /** For `Live`: the person read channel `key` up to `lastReadSequence`, maybe elsewhere. */
