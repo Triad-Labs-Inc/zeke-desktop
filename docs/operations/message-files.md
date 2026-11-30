@@ -19,8 +19,10 @@ headers), `packages/shared/src/MessageFiles.ts` (the steps an app takes) and
   in `apps/server/src/files/messageFilesBucket.ts` for a Worker with a
   database. No public access, no custom domain, no CORS, no S3 credential:
   the Worker's binding is the only way in. A file is
-  `files/<workspace>/<file id>` and its preview
-  `files/<workspace>/<file id>/preview`: ids only, never the name.
+  `files/<workspace>/<file id>`, and each write of its preview has a key
+  of its own, `files/<workspace>/<file id>/preview/<n>` (`n` from 1 to 5,
+  the row naming the one shown), so a preview sent again never replaces
+  bytes a row names: ids only, never the name.
 - **Under `alchemy dev`**: Alchemy's local stand-in, a simulated bucket on
   this machine's disk (under `.alchemy`), with no Cloudflare call. The sweep's
   cron runs on a local timer, and `/cdn-cgi/handler/scheduled` on the local
@@ -40,6 +42,22 @@ past it 429 `TooManyUploads`) and 20 open at once (`maxOpenUploads`, past it
 until it is sent or removed, complete ones waiting to be sent included.
 Both limits are checked and the row inserted under a lock of the person's
 own, so starts at the same moment cannot pass them together.
+
+Each upload's writes are counted on its row before their bytes are stored:
+at most 5 writes for each of its pieces, all told (`fileWritesPerPiece`), and
+5 previews (`maxPreviewWrites`); past either, 409 `TooManyFileWrites`. So the
+bytes one upload makes the server write stay a few times its size.
+
+Downloads are not throttled: each is a read, checked on every request, of
+bytes the person may read anyway, and Cloudflare's own protections stand in
+front of the Worker. A throttle there would only slow honest apps scrolling
+a channel.
+
+An app that crashed with uploads open would hold their places for a day:
+`POST /api/me/unsent-uploads/remove` (`unsentUploadsRemovePath`) with the
+ids its queued messages and drafts still need removes every other unsent
+upload of the person, in every workspace. The desktop app calls it at its
+start and at each sign-in.
 
 There is no storage cap, for a workspace or a person, and that has a plain
 consequence: the open limit bounds only what waits unsent (20 × 100 MiB,
@@ -74,26 +92,61 @@ Every object in the bucket has a row:
 2. Nothing writes bytes for a row that is not `uploading`, and a writer that
    finds its row removed meanwhile deletes what it wrote.
 3. A row is deleted only after its bytes: a removal marks it `removing`,
-   deletes the file and preview and aborts its unfinished upload, then
-   deletes the row. The row of an unsent upload waits an hour first, longer
-   than any request that checked it before could still be writing.
+   deletes every key the file can have, then deletes the row. The row of an
+   unsent upload waits an hour first, longer than any request that checked
+   it before could still be writing; a sent file's row waits until a minute
+   after its start, so the start rate keeps counting it. The removal also
+   aborts the file's unfinished upload, but the bytes of the upload's
+   pieces rely on more than that: an abort that fails is ignored whatever
+   the cause, and an upload whose id the Worker never recorded (it stopped
+   between starting it in R2 and recording it) is never aborted by us at
+   all. Both are left to the bucket's lifecycle rule, which aborts
+   unfinished uploads after a day; the local stand-in under `alchemy dev`
+   has no lifecycle rule, so there they stay.
 4. **The sweep**, a Workers Cron Trigger every hour at :23
    (`apps/server/src/files/fileRemoval.ts`), finishes what any of that left
-   half done, 100 rows a step, oldest first: uploads never sent a day after
-   they started, rows `removing` for over an hour (a failed or lost
-   background removal), and the files of messages deleted by a Worker from
-   before files. It logs one sentence with counts.
+   half done, oldest first: uploads never sent a day after they started,
+   rows `removing` for over an hour (a failed or lost background removal),
+   and the files of messages deleted by a Worker from before files. Each
+   step takes batches of 100 until one comes back short, its 10 seconds
+   have passed, or the run's 800 store calls could not hold another batch
+   (a run lasts about 30 seconds at most, far inside a scheduled run's
+   limits); a step that fails is logged and the others still run. It logs
+   "The message files sweep ran." with counts, and "The message files
+   sweep stopped with work left; the next run goes on." when a step ran
+   out of time or store calls. Its `unsentRemoved` counts rows marked
+   `removing`, not bytes deleted.
 5. **Across a rollback.** A Worker from before files deletes a message
    without touching its files: no download serves them (a deleted message
    shows none), but their bytes would stay. This Worker's delete sets the
    message's `file_count` to 0, so a deleted message whose count is still
    above 0 is one an older Worker deleted; the sweep finds those through an
-   index that holds only them (100 a run), marks their files `removing` and
+   index that holds only them, marks their files `removing` and
    removes them like the rest. That step is what keeps every stored byte
    under a shown message across a rollback.
 6. A multipart upload the store started but the Worker never recorded (it
    stopped between the two) is the one thing no row names: the bucket's
    lifecycle rule aborts unfinished uploads after a day.
+
+Nothing compares the bucket's listing with the rows: the guarantee rests on
+the order above, not on a reconciliation. To look for orphans by hand, on
+the database:
+
+```sql
+-- Removals the sweep has not finished (it takes those past an hour).
+select count(*), min(removing_at) from message_files
+  where status = 'removing' and removing_at < now() - interval '2 hours';
+
+-- Deleted messages whose files nobody marked: an older Worker's deletes
+-- the sweep has not reached yet.
+select count(*) from messages where deleted_at is not null and file_count > 0;
+```
+
+Both should be 0, or falling from one run to the next. In the Worker's logs,
+"A message file's row named bytes the store did not have." means a download
+found a row whose bytes were gone (a removal racing the download, or bytes
+lost from the bucket), and "The message files sweep stopped with work left"
+in run after run means the sweep is not keeping up.
 
 Adding people to a conversation with its history copies no file: the files
 stay with the original conversation, and no row is shared. Every message is
@@ -105,7 +158,21 @@ or preview is copied (`packages/db/src/historyCopy.ts`).
 
 Deleting a message marks its files `removing` in the delete's transaction (no
 download serves them from then on) and removes their bytes and rows in the
-background after the commit.
+background after the commit (a row started less than a minute before stays,
+`removing`, for the sweep to forget).
+
+## Across a rollback of the Worker
+
+A Cron Trigger is a setting of the Worker script, not of a version: Alchemy
+rejects one on a version (`Worker.ts` in `@alchemy.run/cloudflare`: "Script-level
+settings (routes, domains, crons, …) belong to the parent"). So the
+dashboard's **Rollback** to a version from before files (production-deploy.md
+§ 9.1) changes the code and bindings but keeps the trigger: it was not
+confirmed offline what Cloudflare does then, so assume the worst. The older
+code has no scheduled handler, so each hourly run fails with an error in the
+Worker's logs, and no sweep runs until the next deploy. Nothing is lost
+meanwhile (the rows stay, and the sweep catches up, step 5 above included),
+but expect those errors and do not read them as a new fault.
 
 ## What a production deploy adds
 

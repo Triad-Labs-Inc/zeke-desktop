@@ -924,10 +924,20 @@ of `packages/shared/src/MessageFiles.ts`. The traps:
 - Never log a file's name, bytes or id.
 - A file's kind comes only from its first bytes (`detectFileKind`), and
   only PNG, JPEG, GIF and WebP are ever served inline; every download keeps
-  `nosniff`, the sandbox policy and `private, no-store, no-transform`. Object
-  keys are
-  made from ids only (`fileKeys`). An unsent upload stays `removing` for
-  `removalGraceMinutes` before its row goes.
+  `nosniff`, the sandbox policy and `private, no-store, no-transform`.
+- Object keys are made from ids only (`fileKeys`), and each preview write
+  has a key of its own: never write over bytes a row names. A removal
+  deletes every key a file can have (`fileKeys(...).all`).
+- A step that finds its row moved on reads the row again before deleting
+  anything (`settleCompleted` in `fileRoutes.ts`), and a database failure
+  deletes nothing: the update may have committed. A complete sent again
+  answers the file while it is unsent.
+- An unsent upload stays `removing` for `removalGraceMinutes` before its
+  row goes, and a sent file's row until a minute after its start: the start
+  rate counts rows.
+- Upload limits are counted under the person's advisory lock
+  (`lockUploadsOf`), and piece and preview writes are counted on the row
+  before their bytes are stored: keep both when adding a write path.
 
 ### Conversations on the server
 
@@ -2731,7 +2741,9 @@ signed build on a Mac, on each release ("Check a release" in
 
 Message files have run only in tests: the rows, attaching, reads and the
 sweep's statements with their plans against the local Postgres, and the
-routes with an in-memory store in place of R2. R2's multipart uploads and
+routes (`POST /api/me/unsent-uploads/remove` included) with an in-memory
+store in place of R2. The sweep's time budget and R2's `NoSuchUpload` code
+on an abort have not run against Cloudflare. R2's multipart uploads and
 range reads through the binding, the bucket's lifecycle rule, Alchemy's
 local stand-in for the bucket under `alchemy dev`, the Cron Trigger (in a
 deployed Worker or on `alchemy dev`'s timer, and the database connection
