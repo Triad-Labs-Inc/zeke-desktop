@@ -16,8 +16,10 @@ import {
 } from "@zeke/shared";
 import {
   addNotice,
+  type Attachment,
   attachmentsViewOf,
   type AttachmentsState,
+  canSendChosen,
   canSendDraft,
   classifyUploadFailure,
   draftKeyOf,
@@ -33,6 +35,8 @@ import {
   withAttachment,
   withDraft,
   withoutAttachment,
+  withQueuedNow,
+  withReread,
   withSendEnded,
 } from "../src/main/attachments/attachmentLists.ts";
 import { RequestNotEncoded, ServerUnreachable } from "../src/main/ServerApi.ts";
@@ -248,6 +252,25 @@ describe("sending", () => {
     });
   });
 
+  it("checks only the files a send names, and takes them out of the tray once queued", () => {
+    const { state } = added(2);
+    const failed = withAttachment(state, draftKeyOf(place), "attachment-0", (attachment) => ({
+      ...attachment,
+      status: "failed",
+      problem: "upload-failed",
+    }));
+    const draft = draftOf(failed, place);
+    // The failed file is left out of the send: it does not hold it up.
+    expect(canSendChosen(draft, ["attachment-1"])).toBe(true);
+    expect(canSendChosen(draft, ["attachment-0", "attachment-1"])).toBe(false);
+    const queued = withQueuedNow(
+      { ...draft, lastSend: { clientMessageId: "before", queued: false } },
+      ["attachment-1"],
+    );
+    expect(queued.attachments.map((attachment) => attachment.id)).toEqual(["attachment-0"]);
+    expect(queued.lastSend).toBeNull();
+  });
+
   it("blocks Send for a file too large or failed, and for a send waiting already", () => {
     const { state } = added(1);
     expect(canSendDraft(draftOf(state, place))).toBe(true);
@@ -322,5 +345,54 @@ describe("the server's answer to a start", () => {
     expect(isUsableStart(size, { pieceSize: filePieceSize + 1, pieces: 3 })).toBe(false);
     expect(isUsableStart(size, { pieceSize: filePieceSize, pieces: 2 })).toBe(false);
     expect(isUsableStart(size, { pieceSize: filePieceSize, pieces: 4 })).toBe(false);
+  });
+});
+
+/** An attachment whose file changed during its upload, failed with one piece on the server. */
+const changed = (): Attachment => {
+  const [attachment] = draftOf(added(1).state, place).attachments;
+  if (attachment === undefined) throw new Error("No attachment");
+  return {
+    ...attachment,
+    status: "failed",
+    problem: "upload-failed",
+    sourceStale: true,
+    fileId: "old-upload",
+    piecesStored: 1,
+  };
+};
+
+describe("Try again on a file that changed", () => {
+  it("starts a new upload of what the file holds now", () => {
+    const source = { kind: "bytes", bytes: new Uint8Array(500) } as const;
+    expect(withReread(changed(), { size: 500, source })).toMatchObject({
+      status: "waiting",
+      waitingFor: "turn",
+      problem: null,
+      size: 500,
+      source,
+      sourceStale: false,
+      fileId: null,
+      piecesStored: 0,
+    });
+  });
+
+  it("is too large now when the file grew past the limit", () => {
+    expect(withReread(changed(), { size: maxFileSize + 1, source: null })).toMatchObject({
+      status: "too-large",
+      problem: "too-large",
+      size: maxFileSize + 1,
+      source: null,
+      fileId: null,
+    });
+  });
+
+  it("stays failed, with nothing on the server, when no usable file is there", () => {
+    expect(withReread(changed(), null)).toMatchObject({
+      status: "failed",
+      problem: "upload-failed",
+      sourceStale: false,
+      fileId: null,
+    });
   });
 });

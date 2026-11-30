@@ -28,7 +28,7 @@ import {
   attachmentIn,
   attachmentsViewOf,
   type AttachmentsState,
-  canSendDraft,
+  canSendChosen,
   classifyUploadFailure,
   draftKeyOf,
   draftOf,
@@ -52,6 +52,8 @@ import {
   withDraft,
   withoutAttachment,
   withoutDrafts,
+  withQueuedNow,
+  withReread,
   withSendEnded,
 } from "./attachmentLists.ts";
 import {
@@ -873,12 +875,7 @@ const makeAttachments = Effect.gen(function* () {
       if (chosen.length === 0 && text.trim().length === 0) {
         return sendResult("nothing-to-send", null);
       }
-      if (
-        !canSendDraft({
-          ...draft,
-          attachments: draft.attachments.filter(({ id }) => chosen.includes(id)),
-        })
-      ) {
+      if (!canSendChosen(draft, chosen)) {
         return sendResult("has-problems", null);
       }
       const prepared = yield* messages.prepareSend(
@@ -902,15 +899,7 @@ const makeAttachments = Effect.gen(function* () {
           readiness.files,
         );
         if (outcome === "queued") {
-          const taken = new Set(chosen);
-          yield* update((now) => {
-            const held = draftOf(now, place);
-            return withDraft(now, key, {
-              ...held,
-              attachments: held.attachments.filter((attachment) => !taken.has(attachment.id)),
-              lastSend: null,
-            });
-          });
+          yield* update((now) => withDraft(now, key, withQueuedNow(draftOf(now, place), chosen)));
         }
         return sendResult(outcome, outcome === "queued" ? clientMessageId : null);
       }
@@ -955,24 +944,11 @@ const makeAttachments = Effect.gen(function* () {
           yield* removeFromServer(place, held.fileId);
         }
         yield* update((now) =>
-          withAttachment(now, key, id, (one) => {
-            const restarted = { ...startedOver(one), sourceStale: false };
-            if (checked.kind !== "file") {
-              return restarted;
-            }
-            return checked.source === null
-              ? {
-                  ...restarted,
-                  size: checked.size,
-                  source: null,
-                  status: "too-large",
-                  waitingFor: null,
-                  problem: "too-large",
-                }
-              : waitingFor({ ...restarted, size: checked.size, source: checked.source }, "turn");
-          }),
+          withAttachment(now, key, id, (one) =>
+            withReread(one, checked.kind === "file" ? checked : null),
+          ),
         );
-        if (checked.kind !== "file") {
+        if (checked.kind !== "file" || checked.source === null) {
           return;
         }
       } else {

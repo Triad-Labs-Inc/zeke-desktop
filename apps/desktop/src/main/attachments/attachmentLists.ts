@@ -432,6 +432,36 @@ export const canSendDraft = <Prepared>(draft: Draft<Prepared>) =>
   );
 
 /**
+ * Whether the attachments of `draft` named by `chosen` (`sendableIds`) may
+ * be sent or waited for, as {@link canSendDraft} says of the draft: a
+ * file left out of the send does not hold it up.
+ */
+export const canSendChosen = <Prepared>(draft: Draft<Prepared>, chosen: ReadonlyArray<string>) => {
+  const sent = new Set(chosen);
+  return canSendDraft({
+    ...draft,
+    attachments: draft.attachments.filter((attachment) => sent.has(attachment.id)),
+  });
+};
+
+/**
+ * The draft after a send of `chosen` was queued at once (every file
+ * ready): those files are the message's now and leave the tray; the rest
+ * stay for the next send.
+ */
+export const withQueuedNow = <Prepared>(
+  draft: Draft<Prepared>,
+  chosen: ReadonlyArray<string>,
+): Draft<Prepared> => {
+  const taken = new Set(chosen);
+  return {
+    ...draft,
+    attachments: draft.attachments.filter((attachment) => !taken.has(attachment.id)),
+    lastSend: null,
+  };
+};
+
+/**
  * The ids of the attachments of `draft` among `shown` (what the window
  * showed when the person pressed Send), in the draft's order: one removed
  * since is left out, one added since waits for the next send.
@@ -587,6 +617,35 @@ export const waitingFor = (attachment: Attachment, reason: WaitReason): Attachme
   waitingFor: reason,
   problem: null,
 });
+
+/**
+ * `attachment`, whose file changed or went away during its upload, after
+ * Try again read its path again: `reread` is what it found, `null` for no
+ * usable file. A new upload of what the file holds now starts from
+ * nothing (`waiting` its turn), or it is `too-large` now (`source`
+ * `null`); with no usable file it stays as it was, failed, with nothing
+ * on the server.
+ */
+export const withReread = (
+  attachment: Attachment,
+  reread: { readonly size: number; readonly source: AttachmentSource | null } | null,
+): Attachment => {
+  const restarted = { ...startedOver(attachment), sourceStale: false };
+  if (reread === null) {
+    return restarted;
+  }
+  if (reread.source === null) {
+    return {
+      ...restarted,
+      size: reread.size,
+      source: null,
+      status: "too-large",
+      waitingFor: null,
+      problem: "too-large",
+    };
+  }
+  return waitingFor({ ...restarted, size: reread.size, source: reread.source }, "turn");
+};
 
 /** `attachment` with nothing on the server: its next upload starts from nothing. */
 export const startedOver = (attachment: Attachment): Attachment => ({
