@@ -148,26 +148,28 @@ import {
   canDeleteUnsent,
   channelsWaiting,
   classifySendFailure,
-  followRefusals,
   goneNotice,
   goneRowsOf,
   maxUnexpectedAnswers,
   nextToSend,
   notGoneCountIn,
   notSentListingOf,
-  noTokenDoubts,
   probeChannel,
   queueFull,
-  refusedOnSend,
   sendQueueStatusOf,
   sendRetryPause,
   succeededRecently,
-  type TokenDoubts,
-  tokenWorked,
   unexpectedAnswerCounts,
   unsentCountsOf,
   unsentRowsFor,
 } from "./sendQueue.ts";
+import {
+  followRefusals,
+  noTokenDoubts,
+  refusedOnSend,
+  type TokenDoubts,
+  tokenWorked,
+} from "../tokenDoubts.ts";
 import { isThreadOpen, type OpenThreadPlace, parentExcerptOf } from "./threadLists.ts";
 import { makeThreadLoads } from "./threadLoads.ts";
 import {

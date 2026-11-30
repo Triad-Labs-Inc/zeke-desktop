@@ -28,7 +28,15 @@ import { Messages } from "../src/main/messages/Messages.ts";
 import { firstSendRetryPause, problemSentences } from "../src/main/messages/sendQueue.ts";
 import type { Unread } from "../src/main/unread/Unread.ts";
 import type { Workspaces } from "../src/main/workspaces/Workspaces.ts";
-import { ada, grace, makeWorld, sealForTest, settle, waitForView } from "./accountsFakes.ts";
+import {
+  ada,
+  grace,
+  makeWorld,
+  requestUrl,
+  sealForTest,
+  settle,
+  waitForView,
+} from "./accountsFakes.ts";
 import {
   attachmentsLayer,
   installFileRoutes,
@@ -659,6 +667,43 @@ describe("an attachment's upload", () => {
         yield* settleALot;
         assert.strictEqual(fileRequests(world, "PUT", "").length, 0);
         assert.strictEqual(fileRequests(world, "DELETE", fileId).length, 1);
+      }),
+    );
+  });
+
+  it.effect("waits on a 401 for Accounts to confirm the token, then goes on by itself", () => {
+    const world = adaWorld();
+    world.files.faults.push({
+      method: "POST",
+      pathEnd: "/files",
+      answer: { status: 401, body: { _tag: "NotSignedIn", message: "Sign in." } },
+    });
+    const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        // The check of the token waits until released, so it is seen.
+        const answering = world.world.server.answer;
+        const release = Promise.withResolvers<void>();
+        const seen = { checks: 0 };
+        world.world.server.answer = async (input, init) => {
+          const response = await answering(input, init);
+          if (requestUrl(input).pathname === "/api/me") {
+            seen.checks += 1;
+            await release.promise;
+          }
+          return response;
+        };
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+        yield* Effect.promise(async () => {
+          while (seen.checks === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+        });
+        yield* settleALot;
+        assert.deepStrictEqual(statusesIn(yield* attachments.view, world.draft), ["waiting"]);
+        assert.strictEqual(fileRequests(world, "POST", "/files").length, 1);
+        // `Accounts` confirms the token: the upload goes on by itself.
+        release.resolve();
+        yield* waitForAll(world.draft, "ready", 1);
+        assert.strictEqual(fileRequests(world, "POST", "/files").length, 2);
       }),
     );
   });

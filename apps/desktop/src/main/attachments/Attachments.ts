@@ -15,6 +15,13 @@ import { Channels } from "../channels/Channels.ts";
 import { Messages, type PreparedSend } from "../messages/Messages.ts";
 import { sendRetryPause } from "../messages/sendQueue.ts";
 import { type FileCallFailure, ServerApi } from "../ServerApi.ts";
+import {
+  followRefusals,
+  noTokenDoubts,
+  refusedOnSend,
+  type TokenDoubts,
+  tokenWorked,
+} from "../tokenDoubts.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import {
   type Attachment,
@@ -159,11 +166,10 @@ const makeAttachments = Effect.gen(function* () {
   // The window's preview of each image whose upload waits for it.
   const previewAnswers = new Map<string, Deferred.Deferred<void>>();
   // Tokens the server answered 401 for: not used again by itself until
-  // `Accounts` confirms them again, once (`resumed`); refused again after
-  // that, only the person's Try again uses them.
+  // `Accounts` confirms them again, once; refused again after that, only
+  // the person's Try again uses them (the rule is `tokenDoubts.ts`).
   const refusedTokens = new Set<string>();
-  const beingChecked = new Set<string>();
-  const resumedTokens = new Set<string>();
+  const tokenDoubts = yield* Ref.make<TokenDoubts>(noTokenDoubts);
   // Whether a push of the progress is due on the timer (`publishSoon`).
   let progressPushDue = false;
 
@@ -569,7 +575,10 @@ const makeAttachments = Effect.gen(function* () {
             yield* scheduleAfterTooMany(place.accountId);
           } else {
             // `Accounts` decides what the 401 means; the upload waits for it.
-            const doubted = resumedTokens.has(session.token);
+            const doubted = yield* Ref.modify(tokenDoubts, (doubts) => {
+              const refusal = refusedOnSend(doubts, session.token);
+              return [refusal.doubted, refusal.doubts] as const;
+            });
             refusedTokens.add(session.token);
             if (!doubted) {
               yield* Effect.forkIn(accounts.checkAccounts, scope);
@@ -635,10 +644,8 @@ const makeAttachments = Effect.gen(function* () {
       );
       const result = yield* attempt(key, id, place, session).pipe(Effect.result);
       if (Result.isSuccess(result)) {
-        if (refusedTokens.delete(session.token)) {
-          beingChecked.delete(session.token);
-          resumedTokens.delete(session.token);
-        }
+        refusedTokens.delete(session.token);
+        yield* Ref.update(tokenDoubts, (doubts) => tokenWorked(doubts, session.token));
         yield* serverAnswered(place.accountId);
         return;
       }
@@ -806,14 +813,12 @@ const makeAttachments = Effect.gen(function* () {
     yield* dropDrafts((place) => !shown.has(place.accountId));
     const sessions = yield* accounts.signedInSessions;
     const signedIn = new Set(sessions.map((session) => session.token));
-    for (const token of refusedTokens) {
-      if (!signedIn.has(token)) {
-        beingChecked.add(token);
-      } else if (beingChecked.has(token) && !resumedTokens.has(token)) {
-        refusedTokens.delete(token);
-        beingChecked.delete(token);
-        resumedTokens.add(token);
-      }
+    const confirmed = yield* Ref.modify(tokenDoubts, (doubts) => {
+      const followed = followRefusals(doubts, refusedTokens, signedIn);
+      return [followed.confirmed, followed.doubts] as const;
+    });
+    for (const token of confirmed) {
+      refusedTokens.delete(token);
     }
     for (const session of sessions) {
       if (!refusedTokens.has(session.token)) {
