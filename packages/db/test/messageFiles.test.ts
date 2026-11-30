@@ -22,6 +22,7 @@ import {
   listMessagesChangedAfter,
   listThreadReplies,
   markFileReady,
+  markFilesOfDeletedRemoving,
   markUnsentFilesRemoving,
   MessageFileNotFound,
   MessageFileNotReady,
@@ -36,14 +37,15 @@ import {
   WorkspaceRoleNotAllowed,
 } from "../src/index.ts";
 import {
+  filesOfDeletedStatement,
   filesToForgetQuery,
   unsentFilesQuery,
   uploadCountsStatement,
 } from "../src/messageFiles.ts";
 import { pageQuery } from "../src/messageRows.ts";
 import { mainListPageFilter } from "../src/messages.ts";
-import { messageFiles, type WorkspaceRole } from "../src/schema.ts";
-import { addWorkspaceMemberForTests } from "../src/testing.ts";
+import { messageFiles, messages, type WorkspaceRole } from "../src/schema.ts";
+import { addWorkspaceMemberForTests, deleteMessageAsBeforeFilesForTests } from "../src/testing.ts";
 import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 
 /**
@@ -562,6 +564,63 @@ describe("removing and the sweep", () => {
   );
 });
 
+describe("the sweep after a rollback", () => {
+  it.live(
+    "removes the files of a message a Worker from before files deleted, once",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const access = yield* team.accessOf(team.ada, team.generalId);
+          const drizzle = drizzleOf(yield* Database);
+          const fileCountOf = (messageId: string) =>
+            Effect.map(
+              drizzle
+                .select({ fileCount: messages.fileCount })
+                .from(messages)
+                .where(eq(messages.id, messageId)),
+              ([row]) => row?.fileCount,
+            );
+          // A Worker from before files deletes as it always did: the row
+          // only, leaving the count and the files `ready`.
+          const oldFile = yield* team.upload(team.ada, team.generalId);
+          const oldDelete = yield* team.send(team.ada, team.generalId, "", [oldFile]);
+          yield* deleteMessageAsBeforeFilesForTests(oldDelete.message.id);
+          // This Worker's delete marks its files and clears the count.
+          const newFile = yield* team.upload(team.ada, team.generalId);
+          const newDelete = yield* team.send(team.ada, team.generalId, "", [newFile]);
+          yield* deleteMessage(access, { messageId: newDelete.message.id });
+          assert.strictEqual(yield* fileCountOf(newDelete.message.id), 0);
+          // A message still shown keeps its files.
+          const keptFile = yield* team.upload(team.ada, team.generalId);
+          yield* team.send(team.ada, team.generalId, "kept", [keptFile]);
+
+          const marked = yield* markFilesOfDeletedRemoving(100);
+          const markedIds = marked.map((file) => file.fileId);
+          assert.include(markedIds, oldFile);
+          assert.notInclude(markedIds, newFile);
+          assert.notInclude(markedIds, keptFile);
+          assert.deepInclude(marked, {
+            workspaceId: team.workspaceId,
+            fileId: oldFile,
+            uploadId: null,
+          });
+          assert.strictEqual((yield* rowOf(oldFile))?.status, "removing");
+          assert.strictEqual((yield* rowOf(keptFile))?.status, "ready");
+          assert.strictEqual(yield* fileCountOf(oldDelete.message.id), 0);
+          // Done once: the next run finds it no more.
+          assert.notInclude(
+            (yield* markFilesOfDeletedRemoving(100)).map((file) => file.fileId),
+            oldFile,
+          );
+          // A sent file's row is forgotten as soon as its bytes are gone.
+          assert.strictEqual(yield* forgetFiles([oldFile]), 1);
+        }),
+      ),
+    timeout,
+  );
+});
+
 describe("the plans", () => {
   it.live(
     "use the files' indexes",
@@ -596,6 +655,7 @@ describe("the plans", () => {
                 ),
                 counts: yield* explain(uploadCountsStatement(team.ada)),
                 unsent: yield* plan(unsentFilesQuery(tx, 100)),
+                ofDeleted: yield* explain(filesOfDeletedStatement(100)),
                 forget: yield* plan(filesToForgetQuery(tx, 100)),
               };
             }).pipe(Effect.mapError(toDatabaseError)),
@@ -604,6 +664,8 @@ describe("the plans", () => {
           assert.include(plans.counts, `"Index Name":"message_files_uploader_idx"`);
           assert.include(plans.counts, `"Index Name":"message_files_open_idx"`);
           assert.include(plans.unsent, `"Index Name":"message_files_unsent_idx"`);
+          assert.include(plans.ofDeleted, `"Index Name":"messages_deleted_with_files_idx"`);
+          assert.include(plans.ofDeleted, `"Index Name":"message_files_message_idx"`);
           assert.include(plans.forget, `"Index Name":"message_files_removing_idx"`);
         }),
       ),

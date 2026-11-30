@@ -32,7 +32,8 @@ import { uuidShape, WorkspaceRoleNotAllowed } from "./workspaces.ts";
  * `findChannelAccess` builds and is scoped by its workspace and channel:
  * an upload is started for one channel and can be read, sent or removed
  * only there. The sweep's operations ({@link markUnsentFilesRemoving},
- * {@link listFilesToForget}, {@link forgetFiles}) are the one exception:
+ * {@link markFilesOfDeletedRemoving}, {@link listFilesToForget},
+ * {@link forgetFiles}) are the one exception:
  * they act for nobody, only on rows past a fixed age, and answer ids only,
  * like `findInviteByCodeHash`, whose code is its capability.
  *
@@ -56,8 +57,10 @@ import { uuidShape, WorkspaceRoleNotAllowed } from "./workspaces.ts";
  *    before forgetting it. A sent file is `ready`, which nothing writes, so
  *    its row goes as soon as its bytes have.
  * 4. The sweep finds what any step above left half done: unsent uploads a
- *    day old, and `removing` rows a failed or lost background removal
- *    left. A store upload created but never recorded (the Worker stopped
+ *    day old, `removing` rows a failed or lost background removal left,
+ *    and the `ready` files of a message a Worker from before files deleted
+ *    after a rollback ({@link markFilesOfDeletedRemoving}), which is what
+ *    keeps this true across a rollback. A store upload created but never recorded (the Worker stopped
  *    between the two) is the one thing no row names: the store's own rule
  *    aborts unfinished uploads after a day.
  *
@@ -753,6 +756,54 @@ export const unsentFilesQuery = (db: EffectPgDatabase | Transaction, limit: numb
     .orderBy(asc(messageFiles.createdAt))
     .limit(limit)
     .for("update", { skipLocked: true });
+
+/**
+ * The sweep's rollback step: the files of messages deleted by a Worker
+ * from before files (brought back by a rollback), which marked nothing
+ * `removing`. Such a message is deleted but keeps a `file_count` above 0,
+ * since this Worker's delete sets it to 0 (see `file_count` in
+ * `schema.ts`). For at most `limit` of them, oldest deletion first through
+ * `messages_deleted_with_files_idx` (which holds only them), it marks
+ * their `ready` files `removing` through `message_files_message_idx`, sets
+ * the count to 0, and answers what the store holds for those files, for
+ * the sweep to delete and then forget at once (they are sent files). One
+ * statement; rows another statement holds are skipped. Without it such
+ * files would stay stored for ever, though no download serves them.
+ */
+export const markFilesOfDeletedRemoving = (
+  limit: number,
+): Effect.Effect<ReadonlyArray<FileObjects>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* drizzle
+      .execute<{
+        readonly workspaceId: string;
+        readonly fileId: string;
+        readonly uploadId: string | null;
+      }>(filesOfDeletedStatement(limit), "objects")
+      .pipe(Effect.mapError(toDatabaseError));
+  }).pipe(Effect.withSpan("markFilesOfDeletedRemoving"));
+
+/** The statement of {@link markFilesOfDeletedRemoving}, for a test to `EXPLAIN`. */
+export const filesOfDeletedStatement = (limit: number) =>
+  sql`with deleted as (
+    select ${messages.id} as id, ${messages.channelId} as channel_id from ${messages}
+    where ${messages.deletedAt} is not null and ${messages.fileCount} > 0
+    order by ${messages.deletedAt}
+    limit ${limit}
+    for update skip locked
+  ), cleared as (
+    update ${messages} set file_count = 0 from deleted where ${messages.id} = deleted.id
+  ), marked as (
+    update ${messageFiles} set status = 'removing', removing_at = now()
+    from deleted
+    where ${messageFiles.messageId} = deleted.id
+      and ${messageFiles.channelId} = deleted.channel_id
+      and ${messageFiles.status} = 'ready'
+    returning ${messageFiles.workspaceId} as workspace_id, ${messageFiles.id} as id,
+      ${messageFiles.uploadId} as upload_id
+  )
+  select workspace_id as "workspaceId", id as "fileId", upload_id as "uploadId" from marked`;
 
 /**
  * The sweep's second step: at most `limit` rows `removing` for longer than

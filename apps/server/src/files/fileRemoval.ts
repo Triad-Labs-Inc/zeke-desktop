@@ -90,8 +90,12 @@ export const removeFilesInBackground = (objects: ReadonlyArray<FileObjects>) =>
  *
  * 1. Uploads never sent, a day old: marked `removing`, their unfinished
  *    uploads aborted and their bytes deleted. Their rows stay through the
- *    removal grace (step 2 of a later run forgets them).
- * 2. Rows `removing` for longer than the grace: their bytes deleted once
+ *    removal grace (step 3 of a later run forgets them).
+ * 2. The files of messages a Worker from before files deleted (after a
+ *    rollback), which it left `ready`: marked `removing`, their bytes
+ *    deleted and their rows forgotten at once, as for a delete now. This
+ *    keeps every stored byte under a shown message's row across a rollback.
+ * 3. Rows `removing` for longer than the grace: their bytes deleted once
  *    more (a writer that checked the row before it was marked may have
  *    stored something since), then the rows forgotten. This also finishes
  *    a sent file whose background removal failed or was lost.
@@ -103,17 +107,22 @@ export const sweepFiles = (store: FileStore["Service"], files: MessageFiles["Ser
   Effect.gen(function* () {
     const marked = yield* files.markUnsentRemoving(sweepBatchSize);
     yield* deleteFileObjects(store, marked);
+    const ofDeleted = yield* files.markOfDeletedRemoving(sweepBatchSize);
+    const ofDeletedForgotten = yield* files.forget(yield* deleteFileObjects(store, ofDeleted));
     const toForget = yield* files.listToForget(sweepBatchSize);
     const deleted = yield* deleteFileObjects(store, toForget);
-    const forgotten = yield* files.forget(deleted);
-    yield* Effect.logInfo("The message files sweep ran.").pipe(
-      Effect.annotateLogs({ unsentRemoved: marked.length, forgotten }),
-    );
-    return { unsentRemoved: marked.length, forgotten };
+    const forgotten = ofDeletedForgotten + (yield* files.forget(deleted));
+    const counts = {
+      unsentRemoved: marked.length,
+      ofDeletedRemoved: ofDeleted.length,
+      forgotten,
+    };
+    yield* Effect.logInfo("The message files sweep ran.").pipe(Effect.annotateLogs(counts));
+    return counts;
   }).pipe(
     Effect.catchCause(() =>
       Effect.logWarning("The message files sweep failed; the next run tries again.").pipe(
-        Effect.as({ unsentRemoved: 0, forgotten: 0 }),
+        Effect.as({ unsentRemoved: 0, ofDeletedRemoved: 0, forgotten: 0 }),
       ),
     ),
   );

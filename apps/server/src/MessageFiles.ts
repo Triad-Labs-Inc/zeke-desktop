@@ -7,6 +7,7 @@ import {
   forgetFiles,
   listFilesToForget,
   markFileReady,
+  markFilesOfDeletedRemoving,
   markUnsentFilesRemoving,
   type MessageFileDetails,
   type OwnUpload,
@@ -148,7 +149,12 @@ export class MessageFiles extends Context.Service<
       limit: number,
     ) => Effect.Effect<ReadonlyArray<FileObjects>, WorkspacesUnavailable>;
 
-    /** The sweep's second step (`listFilesToForget`). */
+    /** The sweep's rollback step (`markFilesOfDeletedRemoving`). */
+    readonly markOfDeletedRemoving: (
+      limit: number,
+    ) => Effect.Effect<ReadonlyArray<FileObjects>, WorkspacesUnavailable>;
+
+    /** The sweep's last step (`listFilesToForget`). */
     readonly listToForget: (
       limit: number,
     ) => Effect.Effect<ReadonlyArray<FileObjects>, WorkspacesUnavailable>;
@@ -166,6 +172,7 @@ export class MessageFiles extends Context.Service<
     findReadable: () => Effect.fail(workspacesUnavailable),
     forget: () => Effect.fail(workspacesUnavailable),
     markUnsentRemoving: () => Effect.fail(workspacesUnavailable),
+    markOfDeletedRemoving: () => Effect.fail(workspacesUnavailable),
     listToForget: () => Effect.fail(workspacesUnavailable),
   });
 
@@ -231,6 +238,8 @@ export class MessageFiles extends Context.Service<
       forget: (fileIds) => run(forgetFiles(fileIds)).pipe(Effect.catchTags(databaseFailures)),
       markUnsentRemoving: (limit) =>
         run(markUnsentFilesRemoving(limit)).pipe(Effect.catchTags(databaseFailures)),
+      markOfDeletedRemoving: (limit) =>
+        run(markFilesOfDeletedRemoving(limit)).pipe(Effect.catchTags(databaseFailures)),
       listToForget: (limit) =>
         run(listFilesToForget(limit)).pipe(Effect.catchTags(databaseFailures)),
     });

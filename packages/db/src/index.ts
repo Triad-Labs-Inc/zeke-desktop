@@ -144,6 +144,7 @@ export {
   forgetFiles,
   listFilesToForget,
   markFileReady,
+  markFilesOfDeletedRemoving,
   markUnsentFilesRemoving,
   MessageFileNotFound,
   MessageFileNotReady,

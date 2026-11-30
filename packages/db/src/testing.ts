@@ -278,3 +278,20 @@ export const messageFileStatusesForTests = (
       .pipe(Effect.mapError(toDatabaseError));
     return new Map(rows.map((row) => [row.id, row.status]));
   });
+
+/**
+ * Deletes message `messageId` as a Worker from before files did, after a
+ * rollback: the row only, leaving its `file_count` and its files `ready`,
+ * so a test can run the sweep's rollback step on it. For tests only.
+ */
+export const deleteMessageAsBeforeFilesForTests = (
+  messageId: string,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(messages)
+      .set({ text: "", mentions: null, deletedAt: sql`now()` })
+      .where(eq(messages.id, messageId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });

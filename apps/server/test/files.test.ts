@@ -1,5 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
-import { ageMessageFilesForTests, messageFileStatusesForTests } from "@zeke/db/testing";
+import {
+  ageMessageFilesForTests,
+  deleteMessageAsBeforeFilesForTests,
+  messageFileStatusesForTests,
+} from "@zeke/db/testing";
 import {
   Channel,
   ChannelList,
@@ -913,6 +917,47 @@ describe("nothing is orphaned", () => {
           // Idempotent: another run finds nothing of theirs.
           yield* sweepFiles(store, team.messageFiles);
           assert.isTrue(team.memoryFiles.objects.has(fileKeys(team.workspaceId, fresh.id).file));
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a message a Worker from before files deleted after a rollback loses its files at the next sweep",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const file = yield* upload(team, team.linus, generalId, pngBytes);
+          const kept = yield* upload(team, team.linus, generalId, bytesOf("kept"));
+          const sent = yield* expectJson(
+            yield* send(team, team.linus, generalId, { fileIds: [file.id] }),
+            200,
+            MessageSent,
+          );
+          yield* expectJson(
+            yield* send(team, team.linus, generalId, { text: "kept", fileIds: [kept.id] }),
+            200,
+            MessageSent,
+          );
+          yield* onDatabase(team.database, deleteMessageAsBeforeFilesForTests(sent.message.id));
+          // No download serves it, but its bytes are still stored.
+          yield* expectJson(
+            yield* download(team, team.grace, generalId, file.id),
+            404,
+            FileNotFound,
+          );
+          assert.isTrue(team.memoryFiles.objects.has(fileKeys(team.workspaceId, file.id).file));
+          const run = yield* sweepFiles(team.memoryFiles.store, team.messageFiles);
+          assert.isAtLeast(run.ofDeletedRemoved, 1);
+          assert.isFalse(team.memoryFiles.objects.has(fileKeys(team.workspaceId, file.id).file));
+          const rows = yield* onDatabase(
+            team.database,
+            messageFileStatusesForTests([file.id, kept.id]),
+          );
+          assert.isFalse(rows.has(file.id));
+          assert.strictEqual(rows.get(kept.id), "ready");
+          assert.isTrue(team.memoryFiles.objects.has(fileKeys(team.workspaceId, kept.id).file));
         }),
       ),
     timeout,

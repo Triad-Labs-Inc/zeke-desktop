@@ -71,9 +71,18 @@ Every object in the bucket has a row:
 4. **The sweep**, a Workers Cron Trigger every hour at :23
    (`apps/server/src/files/fileRemoval.ts`), finishes what any of that left
    half done, 100 rows a step, oldest first: uploads never sent a day after
-   they started, and rows `removing` for over an hour (a failed or lost
-   background removal). It logs one sentence with counts.
-5. A multipart upload the store started but the Worker never recorded (it
+   they started, rows `removing` for over an hour (a failed or lost
+   background removal), and the files of messages deleted by a Worker from
+   before files. It logs one sentence with counts.
+5. **Across a rollback.** A Worker from before files deletes a message
+   without touching its files: no download serves them (a deleted message
+   shows none), but their bytes would stay. This Worker's delete sets the
+   message's `file_count` to 0, so a deleted message whose count is still
+   above 0 is one an older Worker deleted; the sweep finds those through an
+   index that holds only them (100 a run), marks their files `removing` and
+   removes them like the rest. That step is what keeps every stored byte
+   under a shown message across a rollback.
+6. A multipart upload the store started but the Worker never recorded (it
    stopped between the two) is the one thing no row names: the bucket's
    lifecycle rule aborts unfinished uploads after a day.
 

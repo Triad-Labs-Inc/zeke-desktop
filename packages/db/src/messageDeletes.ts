@@ -42,7 +42,8 @@ import { type NotAWorkspaceMember, uuidShape } from "./workspaces.ts";
  * - its files (`message_files`): marked `removing`, so no download serves
  *   them from now on, and answered (`removedFiles`) for the server to
  *   delete their bytes and then their rows after the commit
- *   (`messageFiles.ts`); the sweep finishes a removal that did not.
+ *   (`messageFiles.ts`); the sweep finishes a removal that did not. Its
+ *   `file_count` becomes 0.
  *
  * What stays: its id, sequence, `client_message_id` (so a retry of its
  * send finds it and saves nothing again), its author (read by nobody:
@@ -202,6 +203,9 @@ export const deleteMessage = (
           .delete(messageReactions)
           .where(eq(messageReactions.messageId, row.id))
           .pipe(Effect.mapError(toDatabaseError));
+        // Only a message sent with files has any to remove: no statement for the rest.
+        const removedFiles =
+          row.fileCount > 0 ? yield* startRemovingFilesOf(tx, access, row.id) : [];
         const deleted = yield* tx
           .update(messages)
           .set({
@@ -209,6 +213,9 @@ export const deleteMessage = (
             mentions: null,
             editedAt: null,
             editId: null,
+            // Its files are `removing` now: a count left above 0 on a deleted
+            // row is what the sweep looks for (`file_count` in `schema.ts`).
+            fileCount: 0,
             deletedAt: sql`now()`,
             change: sql`${latestChangeOf(access.workspaceId, access.channelId)} + 1`,
           })
@@ -221,9 +228,6 @@ export const deleteMessage = (
           )
           .returning({ change: messages.change })
           .pipe(Effect.mapError(toDatabaseError));
-        // Only a message sent with files has any to remove: no statement for the rest.
-        const removedFiles =
-          row.fileCount > 0 ? yield* startRemovingFilesOf(tx, access, row.id) : [];
         let change = deleted[0]?.change ?? null;
         if (deleted.length !== 1 || change === null) {
           // The row was read under the channel's lock, and nothing removes a row.
