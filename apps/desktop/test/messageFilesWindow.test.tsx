@@ -1,0 +1,625 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import type { MessageFilesViewEncoded, MessagesViewEncoded } from "@zeke/shared";
+import { messageFileUrl } from "@zeke/shared/messageFileUrls";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { App } from "../src/renderer/App.tsx";
+import { formatTime } from "../src/renderer/lib/messageGroups.ts";
+import {
+  adaAccount,
+  emptyChannels,
+  emptyMessages,
+  emptyView,
+  installDialogShims,
+  noMessageFilesView,
+  stubZeke,
+} from "./fakeZeke.tsx";
+
+/**
+ * The files of saved messages in the window (`message-files.tsx`, the
+ * large view in `image-viewer.tsx`, the cards in `file-tile.tsx`), against
+ * the fake main process.
+ */
+
+installDialogShims();
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const engineId = "w-engine";
+const generalId = "c-general";
+type ChannelView = NonNullable<MessagesViewEncoded["channel"]>;
+type MessageEncoded = ChannelView["messages"][number];
+type FileEncoded = NonNullable<MessageEncoded["files"]>[number];
+type OpenThread = NonNullable<ChannelView["thread"]>;
+
+const sentToday = new Date(new Date().setHours(10, 12, 0, 0)).toISOString();
+
+const photo = (id: string, name: string, extra: Partial<FileEncoded> = {}): FileEncoded => ({
+  id,
+  name,
+  size: 120_000,
+  kind: "jpeg",
+  width: 1200,
+  height: 800,
+  hasPreview: true,
+  ...extra,
+});
+
+const report: FileEncoded = {
+  id: "f-report",
+  name: "report.pdf",
+  size: 2_516_582,
+  kind: null,
+  width: null,
+  height: null,
+  hasPreview: false,
+};
+
+const message = (
+  id: string,
+  text: string,
+  extra: Partial<MessageEncoded> = {},
+): MessageEncoded => ({
+  id,
+  sequence: Number(id.replace(/\D/g, "")) || 1,
+  author: { userId: "u-grace", name: "Grace Hopper" },
+  isOwn: false,
+  text,
+  sentAt: sentToday,
+  event: null,
+  thread: null,
+  reply: null,
+  mentions: null,
+  mentionsReader: false,
+  editedAt: null,
+  change: 0,
+  canEdit: false,
+  deleted: false,
+  reactions: [],
+  ...extra,
+});
+
+const messagesView = (
+  messages: ReadonlyArray<MessageEncoded>,
+  thread: OpenThread | null = null,
+): MessagesViewEncoded => ({
+  ...emptyMessages,
+  channel: {
+    accountId: adaAccount.id,
+    workspaceId: engineId,
+    channelId: generalId,
+    status: "loaded",
+    messages: [...messages],
+    hasOlder: false,
+    olderStatus: "idle",
+    unsent: [],
+    unsentReplies: [],
+    thread,
+    sendQueueStatus: "idle",
+    queueFull: null,
+    savedOnComputer: true,
+    edits: [],
+    deletes: [],
+    editAvailability: "available",
+    moderates: false,
+    reactionFailures: [],
+  },
+});
+
+function renderFiles(
+  messages: ReadonlyArray<MessageEncoded>,
+  options: { thread?: OpenThread; messageFiles?: MessageFilesViewEncoded } = {},
+) {
+  const zeke = stubZeke({
+    view: { ...emptyView, accounts: [adaAccount] },
+    workspaces: {
+      _tag: "WorkspacesView",
+      accounts: [
+        {
+          accountId: adaAccount.id,
+          status: "loaded",
+          workspaces: [{ id: engineId, name: "Analytical Engine", role: "member" }],
+        },
+      ],
+      selected: { accountId: adaAccount.id, workspaceId: engineId },
+      notice: null,
+    },
+    channels: {
+      ...emptyChannels,
+      workspace: {
+        accountId: adaAccount.id,
+        workspaceId: engineId,
+        status: "loaded",
+        channels: [
+          {
+            id: generalId,
+            name: "general",
+            visibility: "public",
+            isGeneral: true,
+            isInChannel: true,
+            isCreator: false,
+            memberCount: 3,
+            conversation: null,
+          },
+        ],
+        selectedChannelId: generalId,
+        viewedChannel: null,
+        people: null,
+        browse: null,
+        candidates: null,
+      },
+    },
+    messages: messagesView(messages, options.thread ?? null),
+    ...(options.messageFiles === undefined ? {} : { messageFiles: options.messageFiles }),
+  });
+  render(<App />);
+  return zeke;
+}
+
+const mainList = () => screen.findByRole("region", { name: "Messages in #general" });
+const rowOf = (list: HTMLElement, messageId: string) =>
+  list.querySelector<HTMLElement>(`li[data-message-id="${messageId}"]`)!;
+
+const placeOf = (messageId: string, fileId: string) => ({
+  accountId: adaAccount.id,
+  workspaceId: engineId,
+  channelId: generalId,
+  messageId,
+  fileId,
+});
+
+const filesView = (extra: Partial<MessageFilesViewEncoded>): MessageFilesViewEncoded => ({
+  ...noMessageFilesView,
+  ...extra,
+});
+
+describe("pictures in a saved message", () => {
+  it("shows one picture in a box of its own shape, reserved before it loads", async () => {
+    renderFiles([message("m-1", "The new sign is up.", { files: [photo("f-1", "sign.jpg")] })]);
+    const list = await mainList();
+    const open = within(list).getByRole("button", { name: "Open sign.jpg" });
+    // 1200 by 800 within 360 by 280: 360 by 240.
+    expect(open.style.width).toBe("360px");
+    expect(open.style.height).toBe("240px");
+    const image = within(open).getByRole<HTMLImageElement>("img", { name: "sign.jpg" });
+    expect(image.getAttribute("src")).toBe(messageFileUrl(placeOf("m-1", "f-1"), "preview"));
+    expect(image.getAttribute("loading")).toBe("lazy");
+    expect(image.getAttribute("decoding")).toBe("async");
+    expect(image.getAttribute("draggable")).toBe("false");
+  });
+
+  it("gives a picture of no known size a fixed box, and never enlarges a small one", async () => {
+    renderFiles([
+      message("m-1", "Unknown", { files: [photo("f-1", "a.jpg", { width: null, height: null })] }),
+      message("m-2", "Small", { files: [photo("f-2", "b.jpg", { width: 100, height: 50 })] }),
+    ]);
+    const list = await mainList();
+    const unknown = within(list).getByRole("button", { name: "Open a.jpg" });
+    expect([unknown.style.width, unknown.style.height]).toEqual(["320px", "200px"]);
+    const small = within(list).getByRole("button", { name: "Open b.jpg" });
+    expect([small.style.width, small.style.height]).toEqual(["100px", "50px"]);
+  });
+
+  it("shows several pictures as 150 by 110 tiles", async () => {
+    renderFiles([
+      message("m-1", "", {
+        files: [photo("f-1", "one.jpg"), photo("f-2", "two.jpg"), photo("f-3", "three.jpg")],
+      }),
+    ]);
+    const list = await mainList();
+    const tiles = within(within(list).getByRole("list", { name: "Pictures" })).getAllByRole(
+      "button",
+    );
+    expect(tiles.map((tile) => tile.getAttribute("aria-label"))).toEqual([
+      "Open one.jpg",
+      "Open two.jpg",
+      "Open three.jpg",
+    ]);
+    for (const tile of tiles) {
+      expect([tile.style.width, tile.style.height]).toEqual(["150px", "110px"]);
+    }
+  });
+
+  it("draws a placeholder, asking for nothing, for a picture too large to show whole with no preview", async () => {
+    renderFiles([
+      message("m-1", "Huge", {
+        files: [photo("f-1", "huge.png", { kind: "png", hasPreview: false, size: 9_000_000 })],
+      }),
+    ]);
+    const list = await mainList();
+    const open = within(list).getByRole("button", { name: "Open huge.png" });
+    expect(open.querySelector("img")).toBeNull();
+  });
+
+  it("shows a small picture with no preview whole", async () => {
+    renderFiles([
+      message("m-1", "Gif", {
+        files: [photo("f-1", "wave.gif", { kind: "gif", hasPreview: false, size: 40_000 })],
+      }),
+    ]);
+    const list = await mainList();
+    expect(
+      within(list).getByRole<HTMLImageElement>("img", { name: "wave.gif" }).getAttribute("src"),
+    ).toBe(messageFileUrl(placeOf("m-1", "f-1"), "image"));
+  });
+
+  it("says a file the server no longer has is gone, and loads nothing", async () => {
+    renderFiles([message("m-1", "Gone", { files: [photo("f-1", "gone.jpg")] })], {
+      messageFiles: filesView({ unavailable: [{ accountId: adaAccount.id, fileId: "f-1" }] }),
+    });
+    const list = await mainList();
+    expect(within(list).getByText("This file is no longer available.")).toBeTruthy();
+    expect(within(list).queryByRole("button", { name: "Open gone.jpg" })).toBeNull();
+    expect(list.querySelector("img")).toBeNull();
+  });
+
+  it("offers Try again for a picture waiting for the connection, and shows it once the server answers", async () => {
+    const zeke = renderFiles([message("m-1", "Wait", { files: [photo("f-1", "wait.jpg")] })], {
+      messageFiles: filesView({ waiting: [{ accountId: adaAccount.id, fileId: "f-1" }] }),
+    });
+    const list = await mainList();
+    expect(within(list).getByText("Could not load.")).toBeTruthy();
+    await userEvent
+      .setup()
+      .click(within(list).getByRole("button", { name: "Try again: wait.jpg" }));
+    expect(zeke.messageFileCalls).toContainEqual({
+      name: "retryMessageFile",
+      accountId: adaAccount.id,
+      fileId: "f-1",
+    });
+    act(() => zeke.pushMessageFiles(filesView({ attempt: 1 })));
+    expect(within(list).getByRole("button", { name: "Open wait.jpg" })).toBeTruthy();
+  });
+
+  it("loads a picture that failed again with a new address when the attempt grows", async () => {
+    const zeke = renderFiles([message("m-1", "Fail", { files: [photo("f-1", "fail.jpg")] })]);
+    const list = await mainList();
+    fireEvent.error(within(list).getByRole("img", { name: "fail.jpg" }));
+    expect(within(list).getByText("Could not load.")).toBeTruthy();
+    act(() => zeke.pushMessageFiles(filesView({ attempt: 1 })));
+    expect(within(list).getByRole("img", { name: "fail.jpg" }).getAttribute("src")).toBe(
+      `${messageFileUrl(placeOf("m-1", "f-1"), "preview")}?attempt=1`,
+    );
+  });
+});
+
+describe("the large view", () => {
+  const three = message("m-1", "", {
+    files: [photo("f-1", "one.jpg"), photo("f-2", "site-front.jpg"), photo("f-3", "three.jpg")],
+  });
+  const time = formatTime(sentToday);
+
+  it("opens at the picture pressed, with its name and the line under it", async () => {
+    const user = userEvent.setup();
+    renderFiles([three]);
+    const list = await mainList();
+    await user.click(within(list).getByRole("button", { name: "Open site-front.jpg" }));
+    const viewer = await screen.findByRole("dialog", { name: "site-front.jpg" });
+    expect(
+      within(viewer).getByText(`Grace Hopper in #general · today at ${time} · 2 of 3`),
+    ).toBeTruthy();
+    const large = within(viewer).getByRole<HTMLImageElement>("img", { name: "site-front.jpg" });
+    expect(large.getAttribute("src")).toBe(messageFileUrl(placeOf("m-1", "f-2"), "image"));
+    expect(large.getAttribute("draggable")).toBe("false");
+    // Its preview shows scaled up while it loads.
+    expect(
+      viewer.querySelector(`img[src="${messageFileUrl(placeOf("m-1", "f-2"), "preview")}"]`),
+    ).not.toBeNull();
+    fireEvent.load(large);
+    expect(
+      viewer.querySelector(`img[src="${messageFileUrl(placeOf("m-1", "f-2"), "preview")}"]`),
+    ).toBeNull();
+  });
+
+  it("moves through the message's pictures with the arrows and the arrow keys", async () => {
+    const user = userEvent.setup();
+    renderFiles([three]);
+    const list = await mainList();
+    await user.click(within(list).getByRole("button", { name: "Open site-front.jpg" }));
+    await screen.findByRole("dialog", { name: "site-front.jpg" });
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("dialog", { name: "three.jpg" })).toBeTruthy();
+    expect(screen.getByText(`Grace Hopper in #general · today at ${time} · 3 of 3`)).toBeTruthy();
+    // From the last back to the first.
+    await user.click(screen.getByRole("button", { name: "Next picture" }));
+    expect(screen.getByRole("dialog", { name: "one.jpg" })).toBeTruthy();
+    await user.keyboard("{ArrowLeft}");
+    expect(screen.getByRole("dialog", { name: "three.jpg" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Previous picture" }));
+    expect(screen.getByRole("dialog", { name: "site-front.jpg" })).toBeTruthy();
+  });
+
+  it("says no 'N of M' and offers no arrows for a message of one picture", async () => {
+    const user = userEvent.setup();
+    renderFiles([message("m-1", "One", { files: [photo("f-1", "only.jpg")] })]);
+    await user.click(within(await mainList()).getByRole("button", { name: "Open only.jpg" }));
+    const viewer = await screen.findByRole("dialog", { name: "only.jpg" });
+    expect(within(viewer).getByText(`Grace Hopper in #general · today at ${time}`)).toBeTruthy();
+    expect(within(viewer).queryByRole("button", { name: "Next picture" })).toBeNull();
+  });
+
+  it("closes on Escape and gives the focus back to the picture pressed", async () => {
+    const user = userEvent.setup();
+    renderFiles([three]);
+    const opener = within(await mainList()).getByRole("button", { name: "Open three.jpg" });
+    await user.click(opener);
+    await screen.findByRole("dialog", { name: "three.jpg" });
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("closes on a press outside the picture, and with its close button", async () => {
+    const user = userEvent.setup();
+    renderFiles([three]);
+    const list = await mainList();
+    await user.click(within(list).getByRole("button", { name: "Open one.jpg" }));
+    const viewer = await screen.findByRole("dialog", { name: "one.jpg" });
+    // A press on the picture itself keeps it open.
+    await user.click(within(viewer).getByRole("img", { name: "one.jpg" }));
+    expect(screen.getByRole("dialog", { name: "one.jpg" })).toBeTruthy();
+    await user.click(viewer);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    await user.click(within(list).getByRole("button", { name: "Open one.jpg" }));
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "one.jpg" })).getByRole("button", {
+        name: "Close",
+      }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("downloads the picture shown", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([three]);
+    await user.click(within(await mainList()).getByRole("button", { name: "Open one.jpg" }));
+    const viewer = await screen.findByRole("dialog", { name: "one.jpg" });
+    await user.click(within(viewer).getByRole("button", { name: "Download" }));
+    expect(zeke.messageFileCalls).toContainEqual({
+      name: "downloadMessageFile",
+      place: placeOf("m-1", "f-1"),
+    });
+  });
+
+  it("says a picture that did not load could not be loaded, with Try again", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([three]);
+    await user.click(within(await mainList()).getByRole("button", { name: "Open one.jpg" }));
+    const viewer = await screen.findByRole("dialog", { name: "one.jpg" });
+    fireEvent.error(within(viewer).getByRole("img", { name: "one.jpg" }));
+    expect(within(viewer).getByText("This picture could not be loaded.")).toBeTruthy();
+    await user.click(within(viewer).getByRole("button", { name: "Try again" }));
+    expect(zeke.messageFileCalls).toContainEqual({
+      name: "retryMessageFile",
+      accountId: adaAccount.id,
+      fileId: "f-1",
+    });
+    expect(within(viewer).getByRole("img", { name: "one.jpg" }).getAttribute("src")).toBe(
+      `${messageFileUrl(placeOf("m-1", "f-1"), "image")}?attempt=1`,
+    );
+  });
+
+  it("says a file no longer available is gone in the large view too", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([three]);
+    await user.click(within(await mainList()).getByRole("button", { name: "Open one.jpg" }));
+    const viewer = await screen.findByRole("dialog", { name: "one.jpg" });
+    act(() =>
+      zeke.pushMessageFiles(
+        filesView({ unavailable: [{ accountId: adaAccount.id, fileId: "f-1" }] }),
+      ),
+    );
+    expect(within(viewer).getByText("This file is no longer available.")).toBeTruthy();
+    expect(within(viewer).queryByRole("button", { name: "Download" })).toBeNull();
+  });
+});
+
+/** The file card's report on its way, done, failed or gone. */
+const download = (status: "downloading" | "done" | "failed" | "gone", received = 0) =>
+  filesView({
+    downloads: [{ accountId: adaAccount.id, fileId: report.id, status, received, size: 1000 }],
+  });
+
+describe("file cards", () => {
+  it("names the file with its type and size, and downloads it on a press", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([message("m-1", "Signed copy.", { files: [report] })]);
+    const list = await mainList();
+    expect(within(list).getByText("report.pdf")).toBeTruthy();
+    expect(within(list).getByText("PDF · 2.4 MB")).toBeTruthy();
+    const card = within(list).getByRole("button", { name: "Download report.pdf" });
+    // Pointed at or focused, the card takes the strong border and the paper background.
+    const frame = card.closest<HTMLElement>("[data-file-card]")!;
+    expect(frame.className).toContain("hover:border-border-strong");
+    expect(frame.className).toContain("has-focus-visible:bg-sidebar");
+    await user.click(card);
+    expect(zeke.messageFileCalls).toEqual([
+      { name: "downloadMessageFile", place: placeOf("m-1", report.id) },
+    ]);
+  });
+
+  it("cuts a long name in the middle so its ending stays", async () => {
+    renderFiles([
+      message("m-1", "Export", {
+        files: [{ ...report, name: "accounts-export-november-final-final-v3.csv" }],
+      }),
+    ]);
+    const list = await mainList();
+    const name = within(list).getByTitle("accounts-export-november-final-final-v3.csv");
+    expect(name.textContent).toMatch(/^accounts-export-.+….+-v3\.csv$/);
+  });
+
+  it("shows a download's progress, then Show in Finder, then Try again after a failure", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([message("m-1", "Signed copy.", { files: [report] })]);
+    const list = await mainList();
+
+    act(() => zeke.pushMessageFiles(download("downloading", 420)));
+    expect(within(list).getByText("Downloading… 42%")).toBeTruthy();
+    expect(
+      within(list)
+        .getByRole("progressbar", { name: "Downloading report.pdf" })
+        .getAttribute("aria-valuenow"),
+    ).toBe("42");
+
+    act(() => zeke.pushMessageFiles(download("done", 1000)));
+    await user.click(within(list).getByRole("button", { name: "Show report.pdf in Finder" }));
+    expect(zeke.messageFileCalls).toContainEqual({
+      name: "showDownloadedFile",
+      accountId: adaAccount.id,
+      fileId: report.id,
+    });
+    // Another press saves another copy.
+    await user.click(within(list).getByRole("button", { name: "Download report.pdf again" }));
+    expect(
+      zeke.messageFileCalls.filter((call) => call.name === "downloadMessageFile"),
+    ).toHaveLength(1);
+
+    act(() => zeke.pushMessageFiles(download("failed")));
+    expect(within(list).getByText("Download failed. Try again")).toBeTruthy();
+    await user.click(within(list).getByRole("button", { name: "Try again: download report.pdf" }));
+    expect(
+      zeke.messageFileCalls.filter((call) => call.name === "downloadMessageFile"),
+    ).toHaveLength(2);
+  });
+
+  it("says a file the server no longer has is gone, with no action", async () => {
+    const zeke = renderFiles([message("m-1", "Signed copy.", { files: [report] })]);
+    const list = await mainList();
+    act(() => zeke.pushMessageFiles(download("gone")));
+    expect(within(list).getByText("This file is no longer available.")).toBeTruthy();
+    expect(within(list).queryByRole("button", { name: /report\.pdf/ })).toBeNull();
+  });
+
+  it("shows an SVG as a card, never as a picture", async () => {
+    renderFiles([
+      message("m-1", "Logo", { files: [{ ...report, id: "f-svg", name: "logo.svg" }] }),
+    ]);
+    const list = await mainList();
+    expect(within(list).getByRole("button", { name: "Download logo.svg" })).toBeTruthy();
+    expect(within(list).getByText("SVG · 2.4 MB")).toBeTruthy();
+    expect(list.querySelector("img")).toBeNull();
+  });
+});
+
+describe("where files show", () => {
+  it("shows a message's files in the thread panel, the parent's and the replies'", async () => {
+    const parent = message("m-1", "Ship it?", {
+      files: [photo("f-1", "parent.jpg")],
+      thread: {
+        replyCount: 1,
+        lastReplyAt: sentToday,
+        lastReplySequence: 2,
+        recentRepliers: [],
+        following: true,
+        lastSeenSequence: 2,
+        hasNew: false,
+      },
+    });
+    const reply = message("m-2", "Here", {
+      files: [report],
+      reply: {
+        parentMessageId: "m-1",
+        parentSequence: 1,
+        parentExcerpt: "Ship it?",
+        parentExcerptCut: false,
+        alsoInChannel: false,
+      },
+    });
+    renderFiles([parent], {
+      thread: {
+        parentMessageId: "m-1",
+        parent,
+        replies: [reply],
+        status: "loaded",
+        hasOlder: false,
+        olderStatus: "idle",
+        unsent: [],
+      },
+    });
+    const panel = await screen.findByRole("complementary", { name: "Thread" });
+    expect(within(panel).getByRole("button", { name: "Open parent.jpg" })).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "Download report.pdf" })).toBeTruthy();
+  });
+
+  it("shows just the files of a message with no text, and files under an edited one", async () => {
+    renderFiles([
+      message("m-1", "", { files: [photo("f-1", "alone.jpg")] }),
+      message("m-2", "Fixed the typo", {
+        files: [report],
+        editedAt: sentToday,
+        change: 1,
+        author: { userId: "u-alan", name: "Alan Turing" },
+      }),
+    ]);
+    const list = await mainList();
+    const alone = rowOf(list, "m-1");
+    expect(within(alone).getByText("Grace Hopper")).toBeTruthy();
+    expect(within(alone).getByRole("button", { name: "Open alone.jpg" })).toBeTruthy();
+    // No empty line of text.
+    expect(alone.querySelector(".wrap-anywhere")).toBeNull();
+    const edited = rowOf(list, "m-2");
+    expect(within(edited).getByText("(edited)")).toBeTruthy();
+    expect(within(edited).getByRole("button", { name: "Download report.pdf" })).toBeTruthy();
+  });
+
+  it("shows no files on a deleted row", async () => {
+    renderFiles([
+      message("m-1", "", {
+        deleted: true,
+        author: null,
+        files: [photo("f-1", "deleted.jpg")],
+        thread: {
+          replyCount: 1,
+          lastReplyAt: sentToday,
+          lastReplySequence: 2,
+          recentRepliers: [],
+          following: false,
+          lastSeenSequence: 0,
+          hasNew: false,
+        },
+      }),
+    ]);
+    const list = await mainList();
+    expect(within(list).getByText("This message was deleted.")).toBeTruthy();
+    expect(within(list).queryByRole("button", { name: "Open deleted.jpg" })).toBeNull();
+  });
+
+  it("counts the files in the row's estimated height", async () => {
+    renderFiles([
+      message("m-1", "Text", { files: [photo("f-1", "a.jpg")] }),
+      message("m-2", "", {
+        author: { userId: "u-alan", name: "Alan Turing" },
+        files: [photo("f-2", "b.jpg"), photo("f-3", "c.jpg"), report],
+      }),
+    ]);
+    const list = await mainList();
+    // A first message under its day (102), its picture's 240 and the gap of 6.
+    expect(rowOf(list, "m-1").style.containIntrinsicSize).toBe("auto 348px");
+    // No line of text (64 less 22), a row of tiles (110), a card (56), two gaps.
+    expect(rowOf(list, "m-2").style.containIntrinsicSize).toBe(
+      `auto ${64 - 22 + 6 + 110 + 6 + 56}px`,
+    );
+  });
+
+  it("says how many files a copied history left behind, even with no text", async () => {
+    renderFiles([
+      message("m-1", "", { filesNotCopied: 3 }),
+      message("m-2", "Kept", {
+        filesNotCopied: 1,
+        author: { userId: "u-alan", name: "Alan Turing" },
+      }),
+    ]);
+    const list = await mainList();
+    const onlyLine = rowOf(list, "m-1");
+    expect(within(onlyLine).getByText("Grace Hopper")).toBeTruthy();
+    expect(within(onlyLine).getByText("3 files were not carried over.")).toBeTruthy();
+    expect(within(rowOf(list, "m-2")).getByText("1 file was not carried over.")).toBeTruthy();
+  });
+});

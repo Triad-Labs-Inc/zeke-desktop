@@ -225,6 +225,56 @@ const progress = (uploadedBytes: number) => ({
   ],
 });
 
+/** A picture of a message, named after its id. */
+const picture = (id: string) => ({
+  id,
+  name: `${id}.jpg`,
+  size: 100_000,
+  kind: "jpeg" as const,
+  width: 800,
+  height: 600,
+  hasPreview: true,
+});
+
+/** The loaded messages, the last two carrying three pictures and a file. */
+const withFiles = (): MessageEncoded[] => {
+  const messages = manyMessages(loaded);
+  messages[loaded - 2] = {
+    ...messages[loaded - 2]!,
+    files: [picture("f-1"), picture("f-2"), picture("f-3")],
+  };
+  messages[loaded - 1] = {
+    ...messages[loaded - 1]!,
+    files: [
+      {
+        id: "f-report",
+        name: "report.pdf",
+        size: 1000,
+        kind: null,
+        width: null,
+        height: null,
+        hasPreview: false,
+      },
+    ],
+  };
+  return messages;
+};
+
+const downloading = (received: number) => ({
+  unavailable: [],
+  waiting: [{ accountId: adaAccount.id, fileId: "f-2" }],
+  attempt: received,
+  downloads: [
+    {
+      accountId: adaAccount.id,
+      fileId: "f-report",
+      status: "downloading" as const,
+      received,
+      size: 1000,
+    },
+  ],
+});
+
 describe("Adding a message to the list", () => {
   it("renders only the new row when a push adds one message", async () => {
     const zeke = renderList(manyMessages(loaded));
@@ -447,5 +497,44 @@ describe("Adding a message to the list", () => {
     expect(list.querySelector("[data-reacting-blocked]")).not.toBeNull();
     // The one bar, with its three quick reactions.
     expect(bars).toHaveBeenCalledTimes(3);
+  });
+
+  it("renders no row when a download moves on or a file's state changes", async () => {
+    const zeke = renderList(withFiles());
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    act(() => zeke.pushMessageFiles(downloading(100)));
+    expect(within(list).getByText("Downloading… 10%")).toBeTruthy();
+    const renders = vi.mocked(formatTime);
+    renders.mockClear();
+    act(() => zeke.pushMessageFiles(downloading(400)));
+    act(() =>
+      zeke.pushMessageFiles({
+        ...downloading(700),
+        waiting: [],
+        unavailable: [{ accountId: adaAccount.id, fileId: "f-3" }],
+      }),
+    );
+    expect(within(list).getByText("Downloading… 70%")).toBeTruthy();
+    expect(within(list).getByText("This file is no longer available.")).toBeTruthy();
+    // Only the tiles and the card drew the changes; no row rendered.
+    expect(renders).not.toHaveBeenCalled();
+  });
+
+  it("renders no row when a picture opens large, moves on or closes", async () => {
+    renderList(withFiles());
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const user = userEvent.setup();
+    const opener = within(list).getByRole("button", { name: "Open f-1.jpg" });
+    // The pointer over the picture shows its row's bar first, which renders that row.
+    await user.hover(opener);
+    const renders = vi.mocked(formatTime);
+    renders.mockClear();
+    await user.click(opener);
+    expect(await screen.findByRole("dialog", { name: "f-1.jpg" })).toBeTruthy();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("dialog", { name: "f-2.jpg" })).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(renders).not.toHaveBeenCalled();
   });
 });

@@ -14,6 +14,8 @@ import type {
   ComposerChoicesViewEncoded,
   MembersViewEncoded,
   MessageSendOutcome,
+  MessageFilePlaceView,
+  MessageFilesViewEncoded,
   MessagesViewEncoded,
   NotificationSettingsViewEncoded,
   ReleaseNotesViewEncoded,
@@ -315,7 +317,22 @@ export interface AttachmentsCallRecord {
   readonly args: ReadonlyArray<unknown>;
 }
 
-const noMessageFilesView = { unavailable: [], waiting: [], attempt: 0, downloads: [] };
+/** Nothing known of any file beyond its message. */
+export const noMessageFilesView: MessageFilesViewEncoded = {
+  unavailable: [],
+  waiting: [],
+  attempt: 0,
+  downloads: [],
+};
+
+/** One call about the files of saved messages, as the window made it. */
+export type MessageFileCallRecord =
+  | { readonly name: "downloadMessageFile"; readonly place: MessageFilePlaceView }
+  | {
+      readonly name: "showDownloadedFile" | "retryMessageFile";
+      readonly accountId: string;
+      readonly fileId: string;
+    };
 
 export function stubZeke(
   options: {
@@ -391,6 +408,8 @@ export function stubZeke(
     attachmentImage?: Uint8Array | null;
     /** The names of the files `fileHasPath` says are on the disk; none by default. */
     filesWithPaths?: ReadonlyArray<string>;
+    /** The files of saved messages, as the main process knows them; nothing known by default. */
+    messageFiles?: MessageFilesViewEncoded;
     titleBar?: TitleBar;
     /** Answers the ask whether the window is full screen; defaults to not. */
     isFullScreen?: ZekeApi["isFullScreen"];
@@ -541,6 +560,9 @@ export function stubZeke(
   };
 
   let currentAttachments = options.attachments ?? noAttachmentsView;
+  let currentMessageFiles = options.messageFiles ?? noMessageFilesView;
+  const messageFileListeners = new Set<(view: MessageFilesViewEncoded) => void>();
+  const messageFileCalls: Array<MessageFileCallRecord> = [];
   const attachmentListeners = new Set<(view: AttachmentsViewEncoded) => void>();
   const attachmentCalls: Array<AttachmentsCallRecord> = [];
   const respondAttachments = (
@@ -917,11 +939,23 @@ export function stubZeke(
       attachmentListeners.add(listener);
       return () => attachmentListeners.delete(listener);
     },
-    getMessageFiles: () => Promise.resolve(noMessageFilesView),
-    downloadMessageFile: () => Promise.resolve(noMessageFilesView),
-    showDownloadedFile: () => Promise.resolve(noMessageFilesView),
-    retryMessageFile: () => Promise.resolve(noMessageFilesView),
-    onMessageFilesChanged: () => () => undefined,
+    getMessageFiles: () => Promise.resolve(currentMessageFiles),
+    downloadMessageFile: (place) => {
+      messageFileCalls.push({ name: "downloadMessageFile", place });
+      return Promise.resolve(currentMessageFiles);
+    },
+    showDownloadedFile: (accountId, fileId) => {
+      messageFileCalls.push({ name: "showDownloadedFile", accountId, fileId });
+      return Promise.resolve(currentMessageFiles);
+    },
+    retryMessageFile: (accountId, fileId) => {
+      messageFileCalls.push({ name: "retryMessageFile", accountId, fileId });
+      return Promise.resolve(currentMessageFiles);
+    },
+    onMessageFilesChanged: (listener) => {
+      messageFileListeners.add(listener);
+      return () => messageFileListeners.delete(listener);
+    },
     titleBar: options.titleBar ?? "native",
     isFullScreen: options.isFullScreen ?? (() => Promise.resolve(false)),
     onFullScreenChanged: (listener) => {
@@ -1015,6 +1049,11 @@ export function stubZeke(
     pushAttachments(view: AttachmentsViewEncoded) {
       currentAttachments = view;
       for (const listener of attachmentListeners) listener(view);
+    },
+    messageFileCalls,
+    pushMessageFiles(view: MessageFilesViewEncoded) {
+      currentMessageFiles = view;
+      for (const listener of messageFileListeners) listener(view);
     },
     pushFullScreen(fullScreen: boolean) {
       for (const listener of fullScreenListeners) listener(fullScreen);

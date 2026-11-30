@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { filesKeyOf, filesOfKey } from "../src/renderer/lib/messageFiles.ts";
+import {
+  fileStateOf,
+  filesHeightOf,
+  filesKeyOf,
+  filesNotCarriedOverWords,
+  filesOfKey,
+  largeViewLine,
+  singleImageBox,
+  splitFiles,
+} from "../src/renderer/lib/messageFiles.ts";
+import { formatTime } from "../src/renderer/lib/messageGroups.ts";
 
 /** A message's files as one string for a memoised row, and read back (`lib/messageFiles.ts`). */
 
@@ -38,5 +48,81 @@ describe("a message's files as one string", () => {
   it("reads as none when it is not what it writes", () => {
     expect(filesOfKey('{"id":1}')).toEqual([]);
     expect(filesOfKey('[["id","name",1,"svg",null,null,false]]')).toEqual([]);
+  });
+});
+
+describe("how a saved message lays its files out", () => {
+  it("shows image kinds as pictures and every other file as a card, each in order", () => {
+    const second = { ...photo, id: "33333333-3333-4333-8333-333333333333" };
+    expect(splitFiles([notes, photo, second])).toEqual({
+      images: [photo, second],
+      others: [notes],
+    });
+  });
+
+  it("gives one picture its own shape within 360 by 280, never larger, and a fixed box with no size", () => {
+    expect(singleImageBox(1200, 800)).toEqual({ width: 360, height: 240 });
+    expect(singleImageBox(800, 1600)).toEqual({ width: 140, height: 280 });
+    expect(singleImageBox(100, 50)).toEqual({ width: 100, height: 50 });
+    expect(singleImageBox(4000, 10)).toEqual({ width: 360, height: 40 });
+    expect(singleImageBox(null, 100)).toEqual({ width: 320, height: 200 });
+    expect(singleImageBox(0, 0)).toEqual({ width: 320, height: 200 });
+  });
+
+  it("counts the files' height for the row's estimate", () => {
+    expect(filesHeightOf([])).toBe(0);
+    expect(filesHeightOf([photo])).toBe(6 + 270);
+    const tiles = Array.from({ length: 5 }, (_, index) => ({ ...photo, id: `p-${index}` }));
+    // Two rows of tiles, then two cards.
+    expect(filesHeightOf([...tiles, notes, { ...notes, id: "n-2" }])).toBe(
+      6 + (110 * 2 + 6) + 6 + (56 * 2 + 6),
+    );
+  });
+
+  it("says how many files a copied history left behind", () => {
+    expect(filesNotCarriedOverWords(1)).toBe("1 file was not carried over.");
+    expect(filesNotCarriedOverWords(3)).toBe("3 files were not carried over.");
+  });
+});
+
+describe("the large view's line", () => {
+  const now = new Date(2026, 10, 30, 15, 0);
+  const base = { authorName: "Ada Lovelace", placeName: "#general", index: 1, count: 3, now };
+
+  it("says who, where, when and which picture, in lower case mid-sentence", () => {
+    const sentAt = new Date(2026, 10, 30, 10, 12).toISOString();
+    expect(largeViewLine({ ...base, sentAt })).toBe(
+      `Ada Lovelace in #general · today at ${formatTime(sentAt)} · 2 of 3`,
+    );
+    const yesterday = new Date(2026, 10, 29, 9, 5).toISOString();
+    expect(largeViewLine({ ...base, sentAt: yesterday, count: 1, index: 0 })).toBe(
+      `Ada Lovelace in #general · yesterday at ${formatTime(yesterday)}`,
+    );
+  });
+});
+
+describe("what the window knows of a file", () => {
+  it("reads gone, waiting and the download of a file through its account only", () => {
+    const view = {
+      unavailable: [{ accountId: "a-1", fileId: "f-1" }],
+      waiting: [{ accountId: "a-1", fileId: "f-2" }],
+      attempt: 2,
+      downloads: [
+        { accountId: "a-2", fileId: "f-1", status: "done" as const, received: 1, size: 1 },
+      ],
+    };
+    expect(fileStateOf(view, "a-1", "f-1")).toMatchObject({
+      unavailable: true,
+      waiting: false,
+      download: undefined,
+    });
+    expect(fileStateOf(view, "a-1", "f-2")).toMatchObject({ waiting: true, attempt: 2 });
+    expect(fileStateOf(view, "a-2", "f-1").download?.status).toBe("done");
+    expect(fileStateOf(undefined, "a-1", "f-1")).toEqual({
+      unavailable: false,
+      waiting: false,
+      attempt: 0,
+      download: undefined,
+    });
   });
 });
