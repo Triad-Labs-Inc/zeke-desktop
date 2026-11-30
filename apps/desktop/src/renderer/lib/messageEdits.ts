@@ -115,6 +115,18 @@ export const lastEditable = <Message extends { readonly id: string; readonly can
 export const editHint = "Enter saves. Esc cancels.";
 
 /**
+ * Before the hint, when the main process did not take the last save of
+ * the message (`MessageEditing.notSaved`): the box holds what was typed.
+ */
+export const editNotSavedLine = "Not saved. Try again.";
+
+/**
+ * Under a message whose save was not taken while another edit box was open
+ * in the list: what was typed waits as its draft, which Edit opens.
+ */
+export const draftNotSavedLine = "Edit not saved. Your text is kept.";
+
+/**
  * The Up arrow in an empty text box: opens the edit box (`start`) on the
  * last of `messages` the person may edit, unless editing is off now
  * (`blocked`, from {@link editBlockedReason}) or there is none. Nor while

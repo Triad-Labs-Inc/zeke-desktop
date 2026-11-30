@@ -1380,8 +1380,11 @@ explained in the file named:
   rows stay memoised plain values and opening a box renders that row
   alone (`test/messageListMemo.test.tsx`). A token whose person is not
   at hand stays written out in the box (`toTypedText`), so an unchanged
-  save gives it back. The E key is one shortcut per list that reads the
-  row under the pointer from a ref, never per-row state.
+  save gives it back. A save the main process does not take puts the
+  text back, as a send does: the box opens again with it, or waits as
+  the message's draft while another box is open (`notSaved`). The E key
+  is one shortcut per list that reads the row under the pointer from the
+  list's bar store (`lib/messageBar.ts`), never per-row state.
 - "Changes known through N" (`changesKnown`, the cache's
   `changes_known`) is decided the same in state and cache by the rules in
   `messageRuns.ts`; a wrong rule silently loses edits of rows a page did

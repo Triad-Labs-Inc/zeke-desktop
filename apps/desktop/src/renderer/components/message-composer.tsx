@@ -52,9 +52,9 @@ import { answered, handOver, shownText, startComposer, typeText } from "../lib/c
 import { queueFullLine, type SendQueueLine } from "../lib/sendQueueLine.ts";
 import { isConversation } from "../lib/conversations.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
-import { editHint } from "../lib/messageEdits.ts";
+import { editHint, editNotSavedLine } from "../lib/messageEdits.ts";
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
-import type { DraftStore } from "../lib/useMessageEditing.ts";
+import type { DraftStore, TypedDraft } from "../lib/useMessageEditing.ts";
 import { draftKeyOf, type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { cn } from "../lib/utils.ts";
@@ -91,8 +91,15 @@ export interface ComposerEdit {
   readonly isPlainReply: boolean;
   /** Where the box keeps what was typed, by message id (`MessageEditing.drafts`). */
   readonly drafts: DraftStore;
-  /** Save with a changed text: `sentText` is the text to save, names as tokens. */
-  readonly onSave: (sentText: string) => void;
+  /**
+   * Save with a changed text: `sentText` is the text to save, names as
+   * tokens; `typed`, what the box held, comes back if it is not saved.
+   */
+  readonly onSave: (sentText: string, typed: TypedDraft) => void;
+  /** The last save of this message was not taken: the box says so under it. */
+  readonly notSaved: boolean;
+  /** Whether the box takes the focus as it opens. */
+  readonly takesFocus: boolean;
   /** Cancel, Escape, or Save with the text unchanged: the box closes. */
   readonly onCancel: () => void;
 }
@@ -269,14 +276,19 @@ export function MessageComposer({
   const [opened] = useState(() =>
     edit === undefined
       ? undefined
-      : { drafts, key: draftKey, unchanged: [edit.start.text, edit.savedTypedText] },
+      : {
+          drafts,
+          key: draftKey,
+          unchanged: [edit.start.text, edit.savedTypedText],
+          takesFocus: edit.takesFocus,
+        },
   );
   useEffect(() => {
     if (opened === undefined) {
       return undefined;
     }
     const element = textarea.current;
-    if (element !== null) {
+    if (element !== null && opened.takesFocus) {
       element.focus({ preventScroll: true });
       element.setSelectionRange(element.value.length, element.value.length);
       element.closest("[data-message-edit]")?.scrollIntoView({ block: "nearest" });
@@ -489,9 +501,9 @@ export function MessageComposer({
       setWarning(broadcast);
       return;
     }
-    // Saved: no longer a draft of this message.
+    // Saved: no longer a draft of this message (it comes back if not saved).
     drafts.setDraft(draftKey, "");
-    edit.onSave(sentText);
+    edit.onSave(sentText, { text, picked });
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -830,6 +842,13 @@ export function MessageComposer({
             ) : null}
           </div>
         </>
+      ) : edit.notSaved ? (
+        <p className="text-xs/4 text-muted-foreground">
+          <span role="alert" className="text-destructive">
+            {editNotSavedLine}
+          </span>{" "}
+          {editHint}
+        </p>
       ) : (
         <p className="text-xs/4 text-muted-foreground">{editHint}</p>
       )}

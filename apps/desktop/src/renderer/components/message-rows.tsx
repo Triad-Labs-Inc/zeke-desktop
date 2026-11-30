@@ -34,6 +34,7 @@ import {
   MessageMoreMenu,
 } from "./message-actions.tsx";
 import {
+  DraftNotSavedLine,
   EditedMark,
   FailedEditLine,
   type ListEditing,
@@ -168,6 +169,7 @@ export function MessageRows({
         pendingText={edit?.text ?? null}
         editStatus={edit?.status ?? null}
         editProblem={edit?.problem ?? null}
+        draftNotSaved={editing.notSaved.has(message.id)}
         isPlainReply={message.reply !== null && !message.reply.alsoInChannel}
         onEdit={editing.onEdit}
         onRetryEdit={editing.onRetry}
@@ -379,7 +381,9 @@ function DayHeading({ label }: { label: string }) {
  * the name line and the text, on the same band, 8 pixels above and below,
  * with no bar. An edit not saved yet (`pendingText`) shows in place of the
  * saved text, "Saving…" after it while it is on its way, and once it
- * failed the line under it with Try again, Edit and Cancel. An edited
+ * failed the line under it with Try again, Edit and Cancel. A save the
+ * main process did not take while another edit box was open in the list
+ * (`draftNotSaved`) says so under the message, with Edit. An edited
  * message ends with "(edited)" (`editedAt`).
  *
  * With `startsNew`, the "NEW" line sits above it (under its day, if it has
@@ -427,6 +431,7 @@ const MessageRow = memo(function MessageRow({
   pendingText,
   editStatus,
   editProblem,
+  draftNotSaved,
   isPlainReply,
   onEdit,
   onRetryEdit,
@@ -464,6 +469,8 @@ const MessageRow = memo(function MessageRow({
   pendingText: string | null;
   editStatus: "saving" | "failed" | null;
   editProblem: ListEditing["edits"][number]["problem"];
+  /** Its last save was not taken and what was typed waits as its draft (`ListEditing.notSaved`). */
+  draftNotSaved: boolean;
   /** A reply shown only in its thread, for the edit box's broadcast warning. */
   isPlainReply: boolean;
   onEdit: (messageId: string) => void;
@@ -593,6 +600,8 @@ const MessageRow = memo(function MessageRow({
               onEdit={onEdit}
               onCancel={onCancelEdit}
             />
+          ) : draftNotSaved && !isEditing ? (
+            <DraftNotSavedLine messageId={messageId} onEdit={onEdit} />
           ) : null}
           {openThreadId === null ? null : (
             <ThreadLine

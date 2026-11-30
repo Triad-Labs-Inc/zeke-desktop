@@ -11,11 +11,16 @@ import {
 } from "react";
 import { useMentionPeople } from "../lib/mentionPeople.ts";
 import { focusRowActions, useMessageBarStore } from "../lib/messageBar.ts";
-import { editProblemLine, isShownByView, type JustSavedEdit } from "../lib/messageEdits.ts";
+import {
+  draftNotSavedLine,
+  editProblemLine,
+  isShownByView,
+  type JustSavedEdit,
+} from "../lib/messageEdits.ts";
 import { dayAndTime } from "../lib/messageGroups.ts";
 import { mentionNamesOf, pendingEditMentionNames, toTypedText } from "../lib/mentions.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
-import type { MessageEditing } from "../lib/useMessageEditing.ts";
+import type { MessageEditing, TypedDraft } from "../lib/useMessageEditing.ts";
 import type { MessageActions, MessagesController } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import type { ComposerMentions } from "./mention-picker.tsx";
@@ -48,6 +53,8 @@ export interface ListEditing {
   readonly edits: ReadonlyArray<MessageEditViewEncoded>;
   /** Edits saved in this list that no view speaks for yet (`MessageEditing.justSaved`). */
   readonly justSaved: ReadonlyMap<string, JustSavedEdit>;
+  /** Messages whose last save was not taken (`MessageEditing.notSaved`). */
+  readonly notSaved: ReadonlySet<string>;
   readonly onEdit: (messageId: string) => void;
   readonly onRetry: (messageId: string) => Promise<unknown>;
   readonly onCancel: (messageId: string) => Promise<unknown>;
@@ -66,9 +73,15 @@ export interface EditBoxPlace {
   readonly editing: MessageEditing;
   /**
    * Saves `sentText` as the new text of `messageId`, edited from
-   * `savedText`, and closes the box, showing `sentText` from then on.
+   * `savedText`, and closes the box, showing `sentText` from then on;
+   * `typed`, what the box held, comes back if the save is not taken.
    */
-  readonly save: (messageId: string, sentText: string, savedText: string) => void;
+  readonly save: (
+    messageId: string,
+    sentText: string,
+    savedText: string,
+    typed: TypedDraft,
+  ) => void;
 }
 
 export const EditBoxContext = createContext<EditBoxPlace | null>(null);
@@ -113,6 +126,9 @@ export function MessageEditBox({
     };
   });
   const [opener] = useState(() => place?.editing.opener() ?? null);
+  // Opened again by a refused save, it may leave the focus where the
+  // person is writing (`takesFocusOnOpen`).
+  const [takesFocus] = useState(() => place?.editing.takesFocusOnOpen(messageId) ?? true);
   const wrapper = useRef<HTMLDivElement>(null);
   const boxMounted = place?.editing.boxMounted;
   useEffect(
@@ -159,8 +175,10 @@ export function MessageEditBox({
           start: texts.start,
           isPlainReply,
           drafts: place.editing.drafts,
-          onSave: (sentText) => place.save(messageId, sentText, savedText),
+          onSave: (sentText, typed) => place.save(messageId, sentText, savedText, typed),
           onCancel: place.editing.close,
+          notSaved: place.editing.notSaved.has(messageId),
+          takesFocus,
         }}
       />
     </div>
@@ -303,6 +321,37 @@ export function FailedEditLine({
 }
 
 /**
+ * Under a message whose save the main process did not take while the
+ * person had moved on to another edit box in the list: what they typed is
+ * kept as the message's draft, and Edit opens the box on it, which says
+ * "Not saved. Try again." too.
+ */
+export function DraftNotSavedLine({
+  messageId,
+  onEdit,
+}: {
+  messageId: string;
+  onEdit: (messageId: string) => void;
+}) {
+  const reasonId = useId();
+  return (
+    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+      <p id={reasonId} role="alert" className="text-xs/[18px] text-destructive">
+        {draftNotSavedLine}
+      </p>
+      <Button
+        variant="ghost"
+        className="px-2 py-0.5"
+        aria-describedby={reasonId}
+        onClick={() => onEdit(messageId)}
+      >
+        Edit
+      </Button>
+    </div>
+  );
+}
+
+/**
  * Whether the E key may start an edit now: no menu or dialog open, and
  * the focus not inside one (a text field is UI SDK's own check: a key
  * typed there is text).
@@ -358,7 +407,7 @@ export function useListEditing({
   actions: Pick<MessageActions, "saveEdit" | "retryEdit" | "cancelEdit">;
   content: RefObject<HTMLElement | null>;
 }) {
-  const { start, save, viewArrived, editingId, justSaved } = editing;
+  const { start, save, viewArrived, editingId, justSaved, notSaved } = editing;
   const { saveEdit, retryEdit, cancelEdit } = actions;
   useEffect(() => {
     viewArrived((saved) => isShownByView(saved, rows, edits));
@@ -369,11 +418,12 @@ export function useListEditing({
       blocked,
       edits,
       justSaved,
+      notSaved,
       onEdit: start,
       onRetry: retryEdit,
       onCancel: cancelEdit,
     }),
-    [editingId, blocked, edits, justSaved, start, retryEdit, cancelEdit],
+    [editingId, blocked, edits, justSaved, notSaved, start, retryEdit, cancelEdit],
   );
   const place = useMemo<EditBoxPlace>(
     () => ({
@@ -382,8 +432,8 @@ export function useListEditing({
       messages,
       mentions,
       editing,
-      save: (messageId, sentText, savedText) =>
-        save({ messageId, text: sentText, savedText }, () => saveEdit(messageId, sentText)),
+      save: (messageId, sentText, savedText, typed) =>
+        save({ messageId, text: sentText, savedText }, () => saveEdit(messageId, sentText), typed),
     }),
     [entry, channel, messages, mentions, editing, save, saveEdit],
   );

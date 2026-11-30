@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { NamedPerson } from "./mentions.ts";
 import type { JustSavedEdit } from "./messageEdits.ts";
 
@@ -31,18 +31,38 @@ export interface DraftStore {
  *   saved ({@link justSaved}) until a view of the main process takes
  *   over ({@link viewArrived}): the box never gives way to the old text
  *   for a frame. Another place forgets it too.
+ * - A save the main process did not take (its call answers `false`, or
+ *   fails) puts what was typed back, as a send does: the box opens again
+ *   with it as its draft and says it was not saved ({@link notSaved}).
+ *   When the person has opened another box in the list meanwhile, the
+ *   text waits as the message's draft instead, and the message's row says
+ *   it was not saved, with Edit, which opens the box on it.
  */
 export interface MessageEditing {
   /** The message whose edit box is open, or `null`. */
   readonly editingId: string | null;
+  /**
+   * The messages whose last save the main process did not take, until
+   * their box closes again (saved or cancelled).
+   */
+  readonly notSaved: ReadonlySet<string>;
   readonly start: (messageId: string) => void;
   readonly close: () => void;
   /**
    * Closes the box, shows `edit` as just saved and runs `call`, the save,
    * which says whether the main process took it (its answer's view names
-   * the edit). One it did not take stops showing at once.
+   * the edit). One it did not take stops showing at once, and `typed`,
+   * what the box held, comes back.
    */
-  readonly save: (edit: JustSavedEdit, call: () => Promise<boolean>) => void;
+  readonly save: (edit: JustSavedEdit, call: () => Promise<boolean>, typed: TypedDraft) => void;
+  /**
+   * Whether the box of `messageId`, opening, takes the focus: always when
+   * the person opened it; opened again by a refused save, only if the
+   * focus was then nowhere or on the message's own row (where the box put
+   * it back when it closed), never if the person was writing elsewhere.
+   * Answers once for a box opened again.
+   */
+  readonly takesFocusOnOpen: (messageId: string) => boolean;
   /**
    * For each view of the main process the list draws: forgets the edits
    * just saved that the view now speaks for. That is one the view shows
@@ -63,6 +83,12 @@ export interface MessageEditing {
    * arrow of a message box whose list already has one. Says whether it did.
    */
   readonly focusOpenBox: () => boolean;
+}
+
+/** What an edit box held: its text, names and all, and who was picked in it. */
+export interface TypedDraft {
+  readonly text: string;
+  readonly picked: ReadonlyArray<NamedPerson>;
 }
 
 /** Drafts in memory, keyed by message id. */
@@ -100,10 +126,7 @@ const nothingSaved: ReadonlyMap<string, JustSavedEdit> = new Map();
  * because of them.
  */
 export function useMessageEditing(placeKey: string): MessageEditing {
-  const [open, setOpen] = useState<{ placeKey: string; messageId: string | null }>({
-    placeKey,
-    messageId: null,
-  });
+  const [open, setOpen] = useState<OpenBox>({ placeKey, messageId: null, notSaved: noneNotSaved });
   const [saved, setSaved] = useState<{
     placeKey: string;
     edits: ReadonlyMap<string, JustSavedEdit>;
@@ -113,6 +136,10 @@ export function useMessageEditing(placeKey: string): MessageEditing {
   // The edits just saved whose save has answered. By identity, so a later
   // save of the same message is not taken for the earlier one.
   const answered = useRef(new WeakSet<JustSavedEdit>());
+  // What is on screen now, for a save that answers later.
+  const shown = useRef({ placeKey, editingId: null as string | null });
+  // The box a refused save opened again, until the box reads it.
+  const reopened = useRef<{ messageId: string; takesFocus: boolean } | null>(null);
   const editing = useMemo(() => {
     const forget = (isOver: (edit: JustSavedEdit) => boolean) =>
       setSaved((current) => {
@@ -122,15 +149,63 @@ export function useMessageEditing(placeKey: string): MessageEditing {
         const edits = new Map([...current.edits].filter(([, edit]) => !isOver(edit)));
         return edits.size === current.edits.size ? current : { placeKey, edits };
       });
+    /** The box closes, on a message no longer waiting to be saved again. */
+    const closeOn = (messageId: string | null) =>
+      setOpen((current) => ({
+        placeKey,
+        messageId: null,
+        notSaved:
+          current.placeKey === placeKey ? without(current.notSaved, messageId) : noneNotSaved,
+      }));
+    const drafts = draftsInMemory();
+    /**
+     * The main process did not take the save of `edit`: back to the box
+     * with what was typed, unless the person has opened another box in
+     * this list meanwhile; then it waits as that message's draft.
+     */
+    const refused = (edit: JustSavedEdit, typed: TypedDraft) => {
+      forget((other) => other === edit);
+      if (shown.current.placeKey !== placeKey) {
+        return;
+      }
+      const openNow = shown.current.editingId;
+      if (openNow !== edit.messageId) {
+        drafts.setDraft(edit.messageId, typed.text);
+        drafts.setPicked(edit.messageId, typed.picked);
+      }
+      if (openNow === null) {
+        const active = document.activeElement;
+        opener.current = active;
+        const onOwnRow =
+          active?.closest("[data-message-id]")?.getAttribute("data-message-id") === edit.messageId;
+        reopened.current = {
+          messageId: edit.messageId,
+          takesFocus: active === null || active === document.body || onOwnRow,
+        };
+      }
+      setOpen((current) =>
+        current.placeKey !== placeKey
+          ? current
+          : {
+              placeKey,
+              messageId: current.messageId ?? edit.messageId,
+              notSaved: new Set(current.notSaved).add(edit.messageId),
+            },
+      );
+    };
     return {
-      drafts: draftsInMemory(),
+      drafts,
       start: (messageId: string) => {
         opener.current = document.activeElement;
-        setOpen({ placeKey, messageId });
+        setOpen((current) => ({
+          placeKey,
+          messageId,
+          notSaved: current.placeKey === placeKey ? current.notSaved : noneNotSaved,
+        }));
       },
-      close: () => setOpen({ placeKey, messageId: null }),
-      save: (edit: JustSavedEdit, call: () => Promise<boolean>) => {
-        setOpen({ placeKey, messageId: null });
+      close: () => closeOn(shown.current.editingId),
+      save: (edit: JustSavedEdit, call: () => Promise<boolean>, typed: TypedDraft) => {
+        closeOn(edit.messageId);
         setSaved((current) => ({
           placeKey,
           edits: new Map(current.placeKey === placeKey ? current.edits : []).set(
@@ -143,11 +218,19 @@ export function useMessageEditing(placeKey: string): MessageEditing {
             if (taken) {
               answered.current.add(edit);
             } else {
-              forget((other) => other === edit);
+              refused(edit, typed);
             }
           },
-          () => forget((other) => other === edit),
+          () => refused(edit, typed),
         );
+      },
+      takesFocusOnOpen: (messageId: string) => {
+        const again = reopened.current;
+        if (again?.messageId !== messageId) {
+          return true;
+        }
+        reopened.current = null;
+        return again.takesFocus;
       },
       viewArrived: (isShownByView: (edit: JustSavedEdit) => boolean) =>
         forget((edit) => answered.current.has(edit) || isShownByView(edit)),
@@ -174,6 +257,31 @@ export function useMessageEditing(placeKey: string): MessageEditing {
     };
   }, [placeKey]);
   const editingId = open.placeKey === placeKey ? open.messageId : null;
+  const notSaved = open.placeKey === placeKey ? open.notSaved : noneNotSaved;
   const justSaved = saved.placeKey === placeKey ? saved.edits : nothingSaved;
-  return useMemo(() => ({ ...editing, editingId, justSaved }), [editing, editingId, justSaved]);
+  useLayoutEffect(() => {
+    shown.current = { placeKey, editingId };
+  }, [placeKey, editingId]);
+  return useMemo(
+    () => ({ ...editing, editingId, notSaved, justSaved }),
+    [editing, editingId, notSaved, justSaved],
+  );
 }
+
+/** The open box of a place, and the messages whose save it did not take. */
+interface OpenBox {
+  readonly placeKey: string;
+  readonly messageId: string | null;
+  readonly notSaved: ReadonlySet<string>;
+}
+
+const noneNotSaved: ReadonlySet<string> = new Set();
+
+const without = (ids: ReadonlySet<string>, id: string | null): ReadonlySet<string> => {
+  if (id === null || !ids.has(id)) {
+    return ids;
+  }
+  const rest = new Set(ids);
+  rest.delete(id);
+  return rest;
+};

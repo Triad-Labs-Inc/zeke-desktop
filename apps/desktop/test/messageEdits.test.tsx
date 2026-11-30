@@ -733,12 +733,81 @@ describe("An edit not saved yet", () => {
       expect(await lunchRowText()).not.toContain("today");
     });
 
-    it("shows the saved text again when the main process did not take the save", async () => {
+    it("opens the box again with what was typed when the main process did not take the save", async () => {
       const { answer } = await saveUnanswered();
       await answer(messagesView({ messages: [fromGrace, lunchAt] }));
       const row = rowOf(await mainList(), "Lunch");
-      expect(row.textContent).not.toContain("today");
       expect(within(row).queryByText("Saving…")).toBeNull();
+      const box = editBox(row);
+      expect(box.value).toBe("Lunch at noon today");
+      expect(within(row).getByRole("alert").textContent).toBe("Not saved. Try again.");
+      // The focus was on the row, where the closing box put it: the box takes it.
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      // Cancelled, the message is as saved and nothing waits.
+      await userEvent.setup().keyboard("{Escape}");
+      expect(queryEditBox()).toBeNull();
+      expect(rowOf(await mainList(), "Lunch").textContent).not.toContain("today");
+      expect(rowOf(await mainList(), "Lunch").textContent).not.toContain("Not saved");
+    });
+
+    it("opens the box again without taking the focus from the message box", async () => {
+      renderEdits({ messages: messagesView({ messages: [fromGrace, lunchAt] }) });
+      const answer = Promise.withResolvers<MessagesViewEncoded>();
+      window.zeke.editMessage = () => answer.promise;
+      const user = userEvent.setup();
+      await mainList();
+      await user.click(mainBox());
+      await user.keyboard("{ArrowUp}");
+      await user.type(editBox(rowOf(await mainList(), "Lunch")), " today", { skipClick: true });
+      await user.keyboard("{Enter}");
+      // Back in the message box it came from, where the person writes on.
+      await waitFor(() => expect(document.activeElement).toBe(mainBox()));
+      await user.type(mainBox(), "Next", { skipClick: true });
+      await act(async () => {
+        answer.resolve(messagesView({ messages: [fromGrace, lunchAt] }));
+        await answer.promise;
+      });
+      expect(editBox(rowOf(await mainList(), "Lunch")).value).toBe("Lunch at noon today");
+      expect(document.activeElement).toBe(mainBox());
+      expect(mainBox().value).toBe("Next");
+    });
+
+    it("opens the box again when the save's call fails", async () => {
+      renderEdits({ messages: messagesView({ messages: [fromGrace, lunchAt] }) });
+      window.zeke.editMessage = () => Promise.reject(new Error("gone"));
+      const user = userEvent.setup();
+      const box = await editFromMenu(user, rowOf(await mainList(), "Lunch"));
+      await user.type(box, " today", { skipClick: true });
+      await user.keyboard("{Enter}");
+      const row = rowOf(await mainList(), "Lunch");
+      await waitFor(() => expect(editBox(row).value).toBe("Lunch at noon today"));
+      expect(within(row).getByRole("alert").textContent).toBe("Not saved. Try again.");
+    });
+
+    it("keeps what was typed as the draft when another box was opened meanwhile", async () => {
+      const other = message(5, "Other one", {}, ada);
+      renderEdits({ messages: messagesView({ messages: [fromGrace, lunchAt, other] }) });
+      const answer = Promise.withResolvers<MessagesViewEncoded>();
+      window.zeke.editMessage = () => answer.promise;
+      const user = userEvent.setup();
+      const box = await editFromMenu(user, rowOf(await mainList(), "Lunch"));
+      await user.type(box, " today", { skipClick: true });
+      await user.keyboard("{Enter}");
+      const otherBox = await editFromMenu(user, rowOf(await mainList(), "Other one"));
+      await act(async () => {
+        answer.resolve(messagesView({ messages: [fromGrace, lunchAt, other] }));
+        await answer.promise;
+      });
+      // The open box stays, with the focus.
+      expect(editBox(rowOf(await mainList(), "Other one"))).toBe(otherBox);
+      expect(document.activeElement).toBe(otherBox);
+      const row = rowOf(await mainList(), "Lunch");
+      expect(queryEditBox(row)).toBeNull();
+      expect(row.textContent).not.toContain("today");
+      expect(within(row).getByRole("alert").textContent).toBe("Edit not saved. Your text is kept.");
+      await user.click(within(row).getByRole("button", { name: "Edit" }));
+      expect(editBox(row).value).toBe("Lunch at noon today");
+      expect(within(row).getByRole("alert").textContent).toBe("Not saved. Try again.");
     });
 
     it("gives way to the answer: an edit that failed says so", async () => {
@@ -762,12 +831,17 @@ describe("An edit not saved yet", () => {
       expect(within(row).queryByText("Saving…")).toBeNull();
     });
 
-    it("gives way to the answer: a text saved elsewhere meanwhile shows", async () => {
-      const { answer } = await saveUnanswered();
-      await answer(
-        messagesView({
-          messages: [fromGrace, { ...lunchAt, text: "Lunch at one", editedAt: now.toISOString() }],
-        }),
+    it("gives way to a view: a text saved elsewhere meanwhile shows", async () => {
+      const { zeke } = await saveUnanswered();
+      act(() =>
+        zeke.pushMessages(
+          messagesView({
+            messages: [
+              fromGrace,
+              { ...lunchAt, text: "Lunch at one", editedAt: now.toISOString() },
+            ],
+          }),
+        ),
       );
       const row = rowOf(await mainList(), "Lunch");
       expect(row.textContent).toContain("Lunch at one");

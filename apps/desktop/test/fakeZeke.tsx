@@ -648,8 +648,24 @@ export function stubZeke(
       respondMessages("deleteUnsentMessage", accountId, workspaceId, channelId, clientMessageId),
     deleteGoneUnsent: (accountId, clientMessageIds) =>
       respondMessages("deleteGoneUnsent", accountId, clientMessageIds),
-    editMessage: (accountId, workspaceId, channelId, messageId, text) =>
-      respondMessages("editMessage", accountId, workspaceId, channelId, messageId, text),
+    editMessage: (accountId, workspaceId, channelId, messageId, text) => {
+      // As the real main process does: the edit is in the answer's view,
+      // saving (it never finishes here), unless the test gives the answer.
+      const channel = currentMessages.channel;
+      if (options.answerMessages?.editMessage === undefined && channel !== null) {
+        currentMessages = {
+          ...currentMessages,
+          channel: {
+            ...channel,
+            edits: [
+              ...channel.edits.filter((edit) => edit.messageId !== messageId),
+              { messageId, text, status: "saving", problem: null },
+            ],
+          },
+        };
+      }
+      return respondMessages("editMessage", accountId, workspaceId, channelId, messageId, text);
+    },
     retryMessageEdit: (accountId, workspaceId, channelId, messageId) =>
       respondMessages("retryMessageEdit", accountId, workspaceId, channelId, messageId),
     cancelMessageEdit: (accountId, workspaceId, channelId, messageId) =>
