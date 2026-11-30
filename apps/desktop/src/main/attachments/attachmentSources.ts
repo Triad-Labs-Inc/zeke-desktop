@@ -162,6 +162,40 @@ export const checkPasted = (name: string, size: number, bytes: Uint8Array | null
   };
 };
 
+/** A file on the disk as an attachment holds it. */
+type PathSource = Extract<AttachmentSource, { readonly kind: "path" }>;
+
+/**
+ * `length` bytes of the file of `source` from `offset`, opened for this
+ * read alone; `undefined` when it is no longer the size and age it had
+ * when it was added, or ends early. Throws when it cannot be opened.
+ */
+const readUnchanged = async (
+  source: PathSource,
+  offset: number,
+  length: number,
+): Promise<Uint8Array | undefined> => {
+  const handle = await openRegularFile(source.path);
+  try {
+    const now = await handle.stat();
+    if (now.size !== source.size || now.mtimeMs !== source.modifiedAt) {
+      return undefined;
+    }
+    const buffer = new Uint8Array(length);
+    let read = 0;
+    while (read < length) {
+      const { bytesRead } = await handle.read(buffer, read, length - read, offset + read);
+      if (bytesRead === 0) {
+        return undefined;
+      }
+      read += bytesRead;
+    }
+    return buffer;
+  } finally {
+    await handle.close();
+  }
+};
+
 /**
  * Piece `piece` (from 1) of `source`, a file of `size` bytes sent in
  * pieces of `pieceSize`: exactly its length (`pieceLengthOf`). A file on
@@ -181,25 +215,11 @@ export const readPiece = (
   }
   return Effect.tryPromise({
     try: async () => {
-      const handle = await openRegularFile(source.path);
-      try {
-        const now = await handle.stat();
-        if (now.size !== source.size || now.mtimeMs !== source.modifiedAt) {
-          throw new Error("changed");
-        }
-        const buffer = new Uint8Array(length);
-        let read = 0;
-        while (read < length) {
-          const { bytesRead } = await handle.read(buffer, read, length - read, offset + read);
-          if (bytesRead === 0) {
-            throw new Error("shorter");
-          }
-          read += bytesRead;
-        }
-        return buffer;
-      } finally {
-        await handle.close();
+      const bytes = await readUnchanged(source, offset, length);
+      if (bytes === undefined) {
+        throw new Error("changed");
       }
+      return bytes;
     },
     catch: () => new SourceUnreadable(),
   });
@@ -220,29 +240,5 @@ export const readWhole = (
   if (source.size > maxSize) {
     return Effect.succeed(undefined);
   }
-  return Effect.promise(async () => {
-    try {
-      const handle = await openRegularFile(source.path);
-      try {
-        const now = await handle.stat();
-        if (now.size !== source.size || now.mtimeMs !== source.modifiedAt) {
-          return undefined;
-        }
-        const buffer = new Uint8Array(source.size);
-        let read = 0;
-        while (read < source.size) {
-          const { bytesRead } = await handle.read(buffer, read, source.size - read, read);
-          if (bytesRead === 0) {
-            return undefined;
-          }
-          read += bytesRead;
-        }
-        return buffer;
-      } finally {
-        await handle.close();
-      }
-    } catch {
-      return undefined;
-    }
-  });
+  return Effect.promise(() => readUnchanged(source, 0, source.size).catch(() => undefined));
 };
