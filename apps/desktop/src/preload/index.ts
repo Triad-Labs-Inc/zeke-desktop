@@ -15,33 +15,10 @@ import type {
   UpdatesViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
-import { maxFileSize, maxFilesPerMessage } from "@zeke/shared/messageFileRules";
 import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from "electron";
 import { handedFilesMaxCount, IpcChannel, type ZekeApi } from "../ipc.ts";
 import { titleBarFromArguments } from "../titleBar.ts";
-
-/**
- * A dropped or pasted `File` as the main process takes it, `index` its
- * place in the drop: its path, read here from the object itself, so the
- * page never passes a path of its own; or, for one with no file behind it
- * (an image pasted from the clipboard), its bytes, read only when within
- * the limit. One past the cap of `maxFilesPerMessage` is never read (up
- * to 100 MB each for nothing): it goes as `pastCap`, only counted.
- */
-const handedFileOf = async (file: File, index: number) => {
-  const path = webUtils.getPathForFile(file);
-  if (path !== "") {
-    return { path };
-  }
-  if (index >= maxFilesPerMessage) {
-    return { pastCap: true } as const;
-  }
-  return {
-    name: file.name,
-    size: file.size,
-    bytes: file.size <= maxFileSize ? new Uint8Array(await file.arrayBuffer()) : null,
-  };
-};
+import { handedFilesOf } from "./handedFiles.ts";
 
 // The window is sandboxed and isolated: this object is all it can reach.
 const api: ZekeApi = {
@@ -383,9 +360,9 @@ const api: ZekeApi = {
   getAttachments: () => ipcRenderer.invoke(IpcChannel.getAttachments),
   chooseFiles: (draft) => ipcRenderer.invoke(IpcChannel.chooseFiles, { draft }),
   addDroppedFiles: (draft, files) =>
-    Promise.all(files.slice(0, handedFilesMaxCount).map(handedFileOf)).then((handed) =>
-      ipcRenderer.invoke(IpcChannel.addFiles, { draft, files: handed }),
-    ),
+    handedFilesOf(files.slice(0, handedFilesMaxCount), (file) =>
+      webUtils.getPathForFile(file),
+    ).then((handed) => ipcRenderer.invoke(IpcChannel.addFiles, { draft, files: handed })),
   setAttachmentPreview: (draft, attachmentId, preview, width, height) =>
     ipcRenderer.invoke(IpcChannel.setAttachmentPreview, {
       draft,
