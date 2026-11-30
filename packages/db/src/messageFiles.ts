@@ -158,8 +158,12 @@ export interface ReadableFile {
   readonly name: string;
   readonly size: number;
   readonly kind: FileKind | null;
-  /** The preview's size and kind, `null` with none. */
-  readonly preview: { readonly size: number; readonly kind: PreviewKind } | null;
+  /** The preview's size, kind and which write of it is stored, `null` with none. */
+  readonly preview: {
+    readonly size: number;
+    readonly kind: PreviewKind;
+    readonly number: number;
+  } | null;
 }
 
 /** The columns of {@link FileObjects}: what a removal needs of a row. */
@@ -437,7 +441,9 @@ export const startPieceWrite = (
 
 /**
  * Counts one more preview write of the person's upload `fileId`, before
- * the server stores the preview's bytes: one statement, only for their
+ * the server stores the preview's bytes, and answers its number (1 to
+ * `maxPreviewWrites`): the server stores this write under a key of that
+ * number, which no other write ever uses. One statement, only for their
  * own unsent upload still `uploading` whose first piece showed an image,
  * and only below `maxPreviewWrites`. Otherwise nothing is counted, and a
  * second read says why: {@link WorkspaceRoleNotAllowed},
@@ -449,7 +455,7 @@ export const startPreviewWrite = (
   access: ChannelAccess,
   fileId: string,
 ): Effect.Effect<
-  void,
+  number,
   | WorkspaceRoleNotAllowed
   | MessageFileNotFound
   | MessageFileNotReady
@@ -461,7 +467,7 @@ export const startPreviewWrite = (
     yield* checkCanPost(access);
     yield* checkFileId(fileId);
     const drizzle = drizzleOf(yield* Database);
-    const rows = yield* drizzle
+    const [row] = yield* drizzle
       .update(messageFiles)
       .set({ previewWrites: sql`${messageFiles.previewWrites} + 1` })
       .where(
@@ -473,10 +479,10 @@ export const startPreviewWrite = (
           lt(messageFiles.previewWrites, maxPreviewWrites),
         ),
       )
-      .returning({ id: messageFiles.id })
+      .returning({ number: messageFiles.previewWrites })
       .pipe(Effect.mapError(toDatabaseError));
-    if (rows.length > 0) {
-      return yield* Effect.void;
+    if (row !== undefined) {
+      return row.number;
     }
     const upload = yield* findOwnUpload(access, fileId);
     if (upload.status !== "uploading" || upload.kind === null) {
@@ -525,7 +531,13 @@ export const recordPiece = (
           ? {
               kind: input.kind,
               ...(input.kind === null
-                ? { width: null, height: null, previewSize: null, previewKind: null }
+                ? {
+                    width: null,
+                    height: null,
+                    previewSize: null,
+                    previewKind: null,
+                    previewNumber: null,
+                  }
                 : {}),
             }
           : {}),
@@ -547,22 +559,28 @@ export const recordPiece = (
   }).pipe(Effect.withSpan("recordPiece"));
 
 /**
- * Records that the person's upload `fileId` has a preview of `size`
- * bytes, of the kind its bytes showed, while it is still `uploading` and its first piece showed an
- * image; otherwise nothing changes and the server deletes the preview it
- * stored: {@link MessageFileNotReady} (`not-uploading`). The server
- * refuses a file with no image kind before it stores anything, from
- * what {@link findOwnUpload} answered.
+ * Records that the person's upload `fileId` has as its preview the write
+ * `number` ({@link startPreviewWrite}), of `size` bytes and the kind its
+ * bytes showed, while it is still `uploading` and its first piece showed
+ * an image; otherwise nothing changes: {@link MessageFileNotReady}
+ * (`not-uploading`). Since only this statement ever names a write's
+ * number, a write it did not record is named by no row, and the server
+ * deletes its bytes.
  */
 export const recordPreview = (
   access: ChannelAccess,
-  input: { readonly fileId: string; readonly size: number; readonly kind: PreviewKind },
+  input: {
+    readonly fileId: string;
+    readonly number: number;
+    readonly size: number;
+    readonly kind: PreviewKind;
+  },
 ): Effect.Effect<void, MessageFileNotReady | DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     const rows = yield* drizzle
       .update(messageFiles)
-      .set({ previewSize: input.size, previewKind: input.kind })
+      .set({ previewSize: input.size, previewKind: input.kind, previewNumber: input.number })
       .where(
         and(
           ownFile(access, input.fileId),
@@ -741,6 +759,7 @@ export const findReadableFile = (
         kind: messageFiles.kind,
         previewSize: messageFiles.previewSize,
         previewKind: messageFiles.previewKind,
+        previewNumber: messageFiles.previewNumber,
         messageId: messageFiles.messageId,
         uploaderUserId: messageFiles.uploaderUserId,
         messageDeletedAt: messages.deletedAt,
@@ -772,9 +791,9 @@ export const findReadableFile = (
       size: row.size,
       kind: row.kind,
       preview:
-        row.previewSize === null || row.previewKind === null
+        row.previewSize === null || row.previewKind === null || row.previewNumber === null
           ? null
-          : { size: row.previewSize, kind: row.previewKind },
+          : { size: row.previewSize, kind: row.previewKind, number: row.previewNumber },
     };
   }).pipe(Effect.withSpan("findReadableFile"));
 

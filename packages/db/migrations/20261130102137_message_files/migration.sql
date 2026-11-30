@@ -10,6 +10,7 @@ CREATE TABLE "message_files" (
 	"height" integer,
 	"preview_size" integer,
 	"preview_kind" text,
+	"preview_number" smallint,
 	"status" text DEFAULT 'uploading' NOT NULL,
 	"upload_id" text,
 	"pieces" jsonb DEFAULT '{}' NOT NULL,
@@ -25,7 +26,7 @@ CREATE TABLE "message_files" (
 	CONSTRAINT "message_files_status_check" CHECK ("status" in ('uploading', 'ready', 'removing')),
 	CONSTRAINT "message_files_image_check" CHECK (("width" is null) = ("height" is null) and ("width" is null or ("width" between 1 and 65535 and "height" between 1 and 65535))),
 	CONSTRAINT "message_files_dimensions_check" CHECK ("status" <> 'ready' or "kind" is not null or "width" is null),
-	CONSTRAINT "message_files_preview_check" CHECK (("preview_size" is null) = ("preview_kind" is null) and ("preview_size" is null or ("kind" is not null and "preview_size" between 1 and 262144 and "preview_kind" in ('png', 'jpeg', 'webp')))),
+	CONSTRAINT "message_files_preview_check" CHECK (("preview_size" is null) = ("preview_kind" is null) and ("preview_size" is null) = ("preview_number" is null) and ("preview_size" is null or ("kind" is not null and "preview_size" between 1 and 262144 and "preview_kind" in ('png', 'jpeg', 'webp') and "preview_number" between 1 and "preview_writes"))),
 	CONSTRAINT "message_files_attached_check" CHECK (("message_id" is null) = ("position" is null) and ("message_id" is null) = ("attached_at" is null) and ("position" is null or "position" between 0 and 9) and ("message_id" is null or "status" <> 'uploading')),
 	CONSTRAINT "message_files_writes_check" CHECK ("piece_writes" >= 0 and "preview_writes" between 0 and 5),
 	CONSTRAINT "message_files_removing_check" CHECK (("status" = 'removing') = ("removing_at" is not null))

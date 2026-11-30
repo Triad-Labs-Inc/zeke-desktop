@@ -42,10 +42,7 @@ export const deleteFileObjects = (
       concurrency: 10,
       discard: true,
     });
-    const keys = objects.flatMap((object) => {
-      const { file, preview } = fileKeys(object.workspaceId, object.fileId);
-      return [file, preview];
-    });
+    const keys = objects.flatMap((object) => fileKeys(object.workspaceId, object.fileId).all);
     return yield* store.remove(keys).pipe(
       Effect.as(objects.map((object) => object.fileId)),
       Effect.catchTag("FileStoreUnavailable", () => Effect.succeed([])),

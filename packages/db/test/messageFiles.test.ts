@@ -307,7 +307,7 @@ describe("pieces, the preview and completing", () => {
           assert.strictEqual(row?.width, null);
           assert.strictEqual(row?.height, null);
           const noPreview = yield* Effect.result(
-            recordPreview(access, { fileId, size: 100, kind: "png" }),
+            recordPreview(access, { fileId, number: 1, size: 100, kind: "png" }),
           );
           assert.isTrue(Result.isFailure(noPreview));
 
@@ -335,7 +335,17 @@ describe("pieces, the preview and completing", () => {
 
           // An image takes its preview while uploading.
           const image = yield* team.upload(team.ada, team.generalId, { ready: false });
-          yield* recordPreview(access, { fileId: image, size: 1_000, kind: "webp" });
+          // Each write has its number; the one recorded is the one shown.
+          const firstPreview = yield* startPreviewWrite(access, image);
+          const secondPreview = yield* startPreviewWrite(access, image);
+          assert.deepStrictEqual([firstPreview, secondPreview], [1, 2]);
+          yield* recordPreview(access, {
+            fileId: image,
+            number: secondPreview,
+            size: 1_000,
+            kind: "webp",
+          });
+          assert.strictEqual((yield* rowOf(image))?.previewNumber, 2);
           const ready = yield* markFileReady(access, image);
           assert.deepStrictEqual(
             {
@@ -350,13 +360,24 @@ describe("pieces, the preview and completing", () => {
           // A first piece sent again that is not an image, after a preview:
           // the kind, the dimensions and the preview are cleared together.
           const changed = yield* team.upload(team.ada, team.generalId, { ready: false });
-          yield* recordPreview(access, { fileId: changed, size: 1_000, kind: "webp" });
+          yield* recordPreview(access, {
+            fileId: changed,
+            number: yield* startPreviewWrite(access, changed),
+            size: 1_000,
+            kind: "webp",
+          });
           assert.isTrue((yield* findOwnUpload(access, changed)).hasPreview);
           yield* recordPiece(access, { fileId: changed, piece: 1, tag: "tag-1b", kind: null });
           const cleared = yield* rowOf(changed);
           assert.deepStrictEqual(
-            [cleared?.kind, cleared?.width, cleared?.previewSize, cleared?.previewKind],
-            [null, null, null, null],
+            [
+              cleared?.kind,
+              cleared?.width,
+              cleared?.previewSize,
+              cleared?.previewKind,
+              cleared?.previewNumber,
+            ],
+            [null, null, null, null, null],
           );
           assert.isFalse((yield* findOwnUpload(access, changed)).hasPreview);
         }),

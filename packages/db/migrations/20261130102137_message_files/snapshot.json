@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "3869c1c9-f830-4177-9f04-34038234cb55",
+  "id": "4aedb723-fb12-411f-a2c8-9175da02fc42",
   "prevIds": [
     "f137a2d4-31fd-4936-8b30-4928a19740a8"
   ],
@@ -448,6 +448,22 @@
         "table": "message_files",
         "name": "preview_kind",
         "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "preview_number",
+        "type": "smallint",
         "typeSchema": null,
         "notNull": false,
         "dimensions": 0,
@@ -918,7 +934,7 @@
         "schema": "public",
         "table": "message_files",
         "name": "message_files_preview_check",
-        "value": "(\"preview_size\" is null) = (\"preview_kind\" is null) and (\"preview_size\" is null or (\"kind\" is not null and \"preview_size\" between 1 and 262144 and \"preview_kind\" in ('png', 'jpeg', 'webp')))",
+        "value": "(\"preview_size\" is null) = (\"preview_kind\" is null) and (\"preview_size\" is null) = (\"preview_number\" is null) and (\"preview_size\" is null or (\"kind\" is not null and \"preview_size\" between 1 and 262144 and \"preview_kind\" in ('png', 'jpeg', 'webp') and \"preview_number\" between 1 and \"preview_writes\"))",
         "entityType": "checks"
       }
     },

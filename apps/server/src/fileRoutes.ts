@@ -270,9 +270,7 @@ const storePiece = (
       // was read: its bytes go too, whether or not there were any (a
       // delete of a missing key costs nothing). Should this fail, they
       // stay under the row, whose removal deletes them.
-      yield* store
-        .remove([fileKeys(access.workspaceId, upload.fileId).preview])
-        .pipe(Effect.ignore);
+      yield* store.remove(fileKeys(access.workspaceId, upload.fileId).previews).pipe(Effect.ignore);
     }
     return yield* encodePieceStored(
       { _tag: "FilePieceStored", piece, kind: recorded.kind },
@@ -311,14 +309,18 @@ const storePreview = (rawWorkspaceId: string, rawChannelId: string, rawFileId: s
     // is checked again, and the write counted, before anything is written,
     // so a preview is not stored for an upload removed or completed
     // meanwhile.
-    yield* files.startPreviewWrite(access, upload.fileId);
-    const key = fileKeys(access.workspaceId, upload.fileId).preview;
+    const number = yield* files.startPreviewWrite(access, upload.fileId);
+    // This write's own key: nothing a row names is ever written over.
+    const key = fileKeys(access.workspaceId, upload.fileId).preview(number);
     yield* store.put(key, bytes.value).pipe(Effect.catchTags(storeFailure));
-    // And after the write, in the statement that records it: should the
-    // row have moved on meanwhile, the preview is not left behind.
+    // And after the write, in the statement that records it. Should the
+    // row have moved on meanwhile (removed, completed, or no longer an
+    // image), no row names this write, so its bytes go. A database
+    // failure deletes nothing: the update may have committed, and the key
+    // stays under the row, whose removal deletes it.
     yield* files
-      .recordPreview(access, { fileId: upload.fileId, size: bytes.value.length, kind })
-      .pipe(Effect.tapError(() => store.remove([key]).pipe(Effect.ignore)));
+      .recordPreview(access, { fileId: upload.fileId, number, size: bytes.value.length, kind })
+      .pipe(Effect.tapErrorTag("FileNotReady", () => store.remove([key]).pipe(Effect.ignore)));
     return yield* encodePreviewStored(
       { _tag: "FilePreviewStored", fileId: upload.fileId },
       privateResponse,
@@ -345,8 +347,7 @@ const settleCompleted = (access: ChannelAccess, fileId: string) =>
     if (state.status === "uploading") {
       return yield* filesUnavailable;
     }
-    const keys = fileKeys(access.workspaceId, fileId);
-    yield* (yield* FileStore).remove([keys.file, keys.preview]).pipe(Effect.ignore);
+    yield* (yield* FileStore).remove(fileKeys(access.workspaceId, fileId).all).pipe(Effect.ignore);
     return yield* fileNotFound;
   });
 
@@ -448,7 +449,11 @@ const readFile = (
         ? { key: keys.file, size: file.size, kind: file.kind }
         : file.preview === null
           ? undefined
-          : { key: keys.preview, size: file.preview.size, kind: file.preview.kind };
+          : {
+              key: keys.preview(file.preview.number),
+              size: file.preview.size,
+              kind: file.preview.kind,
+            };
     if (served === undefined) {
       return yield* fileNotFound;
     }

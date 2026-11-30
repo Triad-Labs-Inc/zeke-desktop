@@ -177,15 +177,16 @@ export class MessageFiles extends Context.Service<
     >;
 
     /**
-     * Counts a preview write before its bytes are stored: 403 or the one
-     * 404, 409 `FileNotReady` for a file not uploading or not an image,
-     * 409 `TooManyFileWrites` past its writes.
+     * Counts a preview write before its bytes are stored, and answers its
+     * number (its key's): 403 or the one 404, 409 `FileNotReady` for a
+     * file not uploading or not an image, 409 `TooManyFileWrites` past
+     * its writes.
      */
     readonly startPreviewWrite: (
       access: ChannelAccess,
       fileId: string,
     ) => Effect.Effect<
-      void,
+      number,
       | WorkspaceActionNotAllowed
       | FileNotFound
       | FileNotReady
@@ -207,7 +208,12 @@ export class MessageFiles extends Context.Service<
     /** Records a stored preview: 409 once not uploading. */
     readonly recordPreview: (
       access: ChannelAccess,
-      input: { readonly fileId: string; readonly size: number; readonly kind: PreviewKind },
+      input: {
+        readonly fileId: string;
+        readonly number: number;
+        readonly size: number;
+        readonly kind: PreviewKind;
+      },
     ) => Effect.Effect<void, FileNotReady | WorkspacesUnavailable>;
 
     /** Marks an upload complete: 409 once not uploading. */

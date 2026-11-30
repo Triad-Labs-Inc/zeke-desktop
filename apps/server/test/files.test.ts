@@ -58,7 +58,7 @@ import { fileKeys, FileStore } from "../src/FileStore.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
 import { Members } from "../src/Members.ts";
-import { MessageFiles } from "../src/MessageFiles.ts";
+import { MessageFiles, uploadNotOpen } from "../src/MessageFiles.ts";
 import { Messages } from "../src/Messages.ts";
 import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { Rooms } from "../src/Rooms.ts";
@@ -519,7 +519,7 @@ describe("uploading and sending a file", () => {
             200,
             FilePreviewStored,
           );
-          const previewKey = fileKeys(team.workspaceId, image.fileId).preview;
+          const previewKey = fileKeys(team.workspaceId, image.fileId).preview(1);
           assert.isTrue(team.memoryFiles.objects.has(previewKey));
           const notImage = new Uint8Array(pngBytes.length).fill(0x41);
           const replaced = yield* expectJson(
@@ -1025,7 +1025,7 @@ describe("nothing is orphaned", () => {
           );
           yield* expectJson(answer, 404, FileNotFound);
           assert.isFalse(
-            team.memoryFiles.objects.has(fileKeys(team.workspaceId, image.fileId).preview),
+            team.memoryFiles.objects.has(fileKeys(team.workspaceId, image.fileId).preview(1)),
           );
         }),
       ),
@@ -1044,7 +1044,7 @@ describe("nothing is orphaned", () => {
             FileUploadStarted,
           );
           yield* putPiece(team, team.linus, generalId, image.fileId, 1, pngBytes);
-          const previewKey = fileKeys(team.workspaceId, image.fileId).preview;
+          const previewKey = fileKeys(team.workspaceId, image.fileId).preview(1);
           // The first piece is sent again with bytes that are not an image.
           // Its row has no preview when the request reads it; while its body
           // arrives, a preview is stored and recorded.
@@ -1213,6 +1213,92 @@ describe("bounded writes", () => {
           );
           assert.isTrue(done.file.hasPreview);
           assert.isTrue(team.memoryFiles.objects.has(fileKey));
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("a preview sent again", () => {
+  it.live(
+    "goes to a key of its own, so a failed record never breaks the preview a row names",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const started = yield* expectJson(
+            yield* start(team, team.linus, generalId, { name: "a.png", size: pngBytes.length }),
+            200,
+            FileUploadStarted,
+          );
+          const fileId = started.fileId;
+          yield* putPiece(team, team.linus, generalId, fileId, 1, pngBytes);
+          yield* expectJson(
+            yield* putPreview(team, team.linus, generalId, fileId, webpBytes),
+            200,
+            FilePreviewStored,
+          );
+          const keys = fileKeys(team.workspaceId, fileId);
+          const otherPreview = bytesOf("RIFF", 4, 0, 0, 0, "WEBPVP8 another, longer preview");
+          const putWith = (messageFiles: MessageFiles["Service"]) =>
+            fetchWithFiles(team, messageFiles)(
+              filePreviewPath(team.workspaceId, generalId, fileId),
+              {
+                method: "PUT",
+                headers: octetHeaders(team.linus.token),
+                body: otherPreview,
+              },
+            );
+          // The record fails in the database: the update may have
+          // committed, so nothing is deleted, and the row still names the
+          // first preview, whose bytes nothing wrote over.
+          const failed = yield* putWith({
+            ...team.messageFiles,
+            recordPreview: () => Effect.fail(workspacesUnavailable),
+          });
+          assert.strictEqual(failed.status, 503);
+          assert.deepStrictEqual(team.memoryFiles.objects.get(keys.preview(1)), webpBytes);
+          assert.deepStrictEqual(team.memoryFiles.objects.get(keys.preview(2)), otherPreview);
+          // The row moved on (here: told so): no row names that write, and
+          // its bytes go; the first preview stays.
+          const moved = yield* putWith({
+            ...team.messageFiles,
+            recordPreview: () => Effect.fail(uploadNotOpen),
+          });
+          yield* expectJson(moved, 409, FileNotReady);
+          assert.isFalse(team.memoryFiles.objects.has(keys.preview(3)));
+          assert.deepStrictEqual(team.memoryFiles.objects.get(keys.preview(1)), webpBytes);
+          // Sent, the preview served is the one the row names, whole.
+          yield* expectJson(
+            yield* complete(team, team.linus, generalId, fileId),
+            200,
+            FileUploadCompleted,
+          );
+          yield* expectJson(
+            yield* send(team, team.linus, generalId, { fileIds: [fileId] }),
+            200,
+            MessageSent,
+          );
+          const preview = yield* team.fetch(filePreviewPath(team.workspaceId, generalId, fileId), {
+            headers: bearer(team.grace.token),
+          });
+          assert.strictEqual(preview.status, 200);
+          assert.strictEqual(preview.headers.get("content-length"), String(webpBytes.length));
+          assert.deepStrictEqual(yield* bytesOfResponse(preview), webpBytes);
+          // Deleting the message deletes every preview key it may have.
+          const page = yield* expectJson(
+            yield* team.fetch(messagesBeforePath(team.workspaceId, generalId), {
+              headers: bearer(team.linus.token),
+            }),
+            200,
+            MessagePage,
+          );
+          const messageId = page.messages.at(-1)?.id ?? "";
+          yield* team.fetch(messagePath(team.workspaceId, generalId, messageId), {
+            method: "DELETE",
+            headers: jsonHeaders(team.linus.token),
+          });
+          assert.isFalse(keys.all.some((key) => team.memoryFiles.objects.has(key)));
         }),
       ),
     timeout,

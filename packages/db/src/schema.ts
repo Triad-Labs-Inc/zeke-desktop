@@ -995,7 +995,7 @@ export type MessageFileStatus = (typeof messageFileStatuses)[number];
  * The files sent with messages, and the uploads not sent yet
  * (`messageFiles.ts` says the rules). The bytes are in the server's file
  * store under keys made from ids only (`files/<workspace_id>/<id>` and
- * `…/preview`, `fileKeys` in the server's `FileStore.ts`), never from the name.
+ * `…/preview/<n>`, `fileKeys` in the server's `FileStore.ts`), never from the name.
  *
  * - `workspace_id` and `channel_id` are the channel the upload was started
  *   for, copied from the same `ChannelAccess`; a file can be sent only
@@ -1009,7 +1009,10 @@ export type MessageFileStatus = (typeof messageFileStatuses)[number];
  *   one of `fileKinds`; `width` and `height` are what the app said at the
  *   start, cleared by the first piece when its bytes are not an image;
  *   `preview_size` and `preview_kind` are the preview's size and kind
- *   (read from its own bytes), both null with none.
+ *   (read from its own bytes), and `preview_number` which write of the
+ *   preview they are (each write is stored under a key of its own,
+ *   `…/preview/<number>`, so a write never replaces bytes a row names), all
+ *   three null with none.
  * - `status`: `uploading` from the start until the store completes the
  *   upload, then `ready`; `removing` once its removal began (the uploader
  *   removed it, its message was deleted, or the sweep found it unsent
@@ -1050,6 +1053,7 @@ export const messageFiles = pgTable(
     height: integer("height"),
     previewSize: integer("preview_size"),
     previewKind: text("preview_kind", { enum: previewKinds }),
+    previewNumber: smallint("preview_number"),
     status: text("status", { enum: messageFileStatuses }).default("uploading").notNull(),
     uploadId: text("upload_id"),
     pieces: jsonb("pieces")
@@ -1111,7 +1115,7 @@ export const messageFiles = pgTable(
     ),
     check(
       "message_files_preview_check",
-      sql`(${table.previewSize} is null) = (${table.previewKind} is null) and (${table.previewSize} is null or (${table.kind} is not null and ${table.previewSize} between 1 and ${sql.raw(String(filePreviewMaxSize))} and ${table.previewKind} in ${valueList(previewKinds)}))`,
+      sql`(${table.previewSize} is null) = (${table.previewKind} is null) and (${table.previewSize} is null) = (${table.previewNumber} is null) and (${table.previewSize} is null or (${table.kind} is not null and ${table.previewSize} between 1 and ${sql.raw(String(filePreviewMaxSize))} and ${table.previewKind} in ${valueList(previewKinds)} and ${table.previewNumber} between 1 and ${table.previewWrites}))`,
     ),
     check(
       "message_files_attached_check",

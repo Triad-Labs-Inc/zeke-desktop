@@ -1,3 +1,4 @@
+import { maxPreviewWrites } from "@zeke/shared/messageFileRules";
 import { Context, Effect, type Option, Schema } from "effect";
 import type { ByteSpan } from "./byteSpans.ts";
 
@@ -31,11 +32,18 @@ export interface StoredPiece {
   readonly tag: string;
 }
 
-/** The keys of a file and of its preview. */
-export const fileKeys = (workspaceId: string, fileId: string) => ({
-  file: `files/${workspaceId}/${fileId}`,
-  preview: `files/${workspaceId}/${fileId}/preview`,
-});
+/**
+ * The keys of a file and of its previews. Each write of a preview has a
+ * key of its own, by its number (1 to `maxPreviewWrites`, counted on the
+ * row before it is stored), so a preview sent again never replaces bytes
+ * a row names. `all` is every key a file can have, which a removal deletes.
+ */
+export const fileKeys = (workspaceId: string, fileId: string) => {
+  const file = `files/${workspaceId}/${fileId}`;
+  const preview = (number: number) => `${file}/preview/${number}`;
+  const previews = Array.from({ length: maxPreviewWrites }, (_, index) => preview(index + 1));
+  return { file, preview, previews, all: [file, ...previews] };
+};
 
 export class FileStore extends Context.Service<
   FileStore,
