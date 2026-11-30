@@ -14,9 +14,17 @@ import { randomUUID } from "node:crypto";
  * at its first start. The development app marks its downloads too.
  */
 
-/** The attribute's value: flags, the time in hex seconds, the app, an id. */
-const quarantineValue = (now: number) =>
-  `0081;${Math.floor(now / 1000).toString(16)};Zeke;${randomUUID().toUpperCase()}`;
+/** The extended attribute macOS reads for a downloaded file. */
+export const quarantineAttribute = "com.apple.quarantine";
+
+/**
+ * The attribute's value, in the format macOS's own downloads carry,
+ * fields split by `;`: the flags in four hex digits (`0081`, as browsers
+ * write for a download not yet opened), the time in hex seconds, the
+ * agent's name, and an id of the event, a UUID in upper case.
+ */
+export const quarantineValue = (now: number, id: string = randomUUID()) =>
+  `0081;${Math.floor(now / 1000).toString(16)};Zeke;${id.toUpperCase()}`;
 
 /** Marks `filePath` quarantined; whether that worked. Elsewhere than macOS it does nothing. */
 export const markQuarantined = (filePath: string, now = Date.now()): Promise<boolean> =>
@@ -25,7 +33,7 @@ export const markQuarantined = (filePath: string, now = Date.now()): Promise<boo
     : new Promise((resolve) => {
         execFile(
           "/usr/bin/xattr",
-          ["-w", "com.apple.quarantine", quarantineValue(now), filePath],
+          ["-w", quarantineAttribute, quarantineValue(now), filePath],
           { timeout: 10_000 },
           (error) => resolve(error === null),
         );
