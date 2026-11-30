@@ -184,12 +184,14 @@ export const withoutAccounts = (
 /**
  * Characters a download's name never keeps: the path separators (and `:`,
  * which Finder shows as `/`), the C0 and C1 controls and DEL, the line and
- * paragraph separators, and the text direction controls, which could make
- * a name read as another (`photo<RLO>gpj.exe`).
+ * paragraph separators, the text direction controls (the Arabic letter
+ * mark too), which could make a name read as another
+ * (`photo<RLO>gpj.exe`), and the invisible zero-width characters and byte
+ * order mark, which could hide in one.
  */
 const unsafeNameCharacters =
   // oxlint-disable-next-line no-control-regex -- matching controls is the point
-  /[/\\:\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+  /[/\\:\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/gu;
 
 /** Names Windows keeps for devices, refused there whatever their extension. */
 const reservedNames = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;

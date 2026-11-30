@@ -72,6 +72,14 @@ describe("safeDownloadName", () => {
     expect(safeDownloadName("line break")).toBe("line_break");
   });
 
+  it("takes out the invisible characters that could hide in a name", () => {
+    // The Arabic letter mark, the zero-width space, non-joiner and joiner,
+    // and the byte order mark.
+    for (const hidden of ["\u061c", "\u200b", "\u200c", "\u200d", "\ufeff"]) {
+      expect(safeDownloadName(`report${hidden}.exe`)).toBe("report_.exe");
+    }
+  });
+
   it("makes no hidden file, and no device name", () => {
     expect(safeDownloadName(".bashrc")).toBe("bashrc");
     expect(safeDownloadName("  . notes.txt . ")).toBe("notes.txt");
