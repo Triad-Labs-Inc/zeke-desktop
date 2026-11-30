@@ -16,10 +16,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
  * The name of every emoji the picker knows (`emojiNames`), once loaded: a
  * recently used one shows only if it is one of them, named by it.
  */
-function useEmojiNames(open: boolean) {
+function useEmojiNames() {
   const [names, setNames] = useState<ReadonlyMap<string, string> | null>(null);
   useEffect(() => {
-    if (!open || names !== null) {
+    if (names !== null) {
       return undefined;
     }
     let active = true;
@@ -34,17 +34,63 @@ function useEmojiNames(open: boolean) {
     return () => {
       active = false;
     };
-  }, [open, names]);
+  }, [names]);
   return names;
 }
 
 /**
- * The message box's emoji button (`Smile`) and its picker, above the box
- * (`anchor`): the search field (focused on open), "Recently used" while
- * nothing is searched (`recent`, kept per computer by the main process),
- * then every emoji by category. A click, or Enter on the one the arrow
- * keys or the search reached, inserts it at the caret (`onPick`); Escape
- * or a press outside closes it and puts the focus back in the text.
+ * The picker's panel, for a popover that is open: the search field
+ * (focused on open), "Recently used" while nothing is searched
+ * (`recent`, shown only once the emoji's names are loaded, each named by
+ * it), then every emoji by category, with the active one's name under
+ * them. A click, or Enter on the one the arrow keys or the search
+ * reached, picks it (`onPick`). Its data loads when it first mounts
+ * (`loadEmojiData`). The message box's emoji button and the reactions'
+ * picker (`message-reactions.tsx`) both draw it, so they stay the same.
+ */
+export function EmojiPickerPanel({
+  recent,
+  onPick,
+}: {
+  recent: ReadonlyArray<string>;
+  onPick: (emoji: string) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const names = useEmojiNames();
+  const shownRecent = recent.flatMap((emoji) => {
+    const name = names?.get(emoji);
+    return name === undefined ? [] : [{ emoji, name }];
+  });
+  return (
+    <EmojiPicker
+      columns={9}
+      resolveEmojiData={loadEmojiData}
+      onEmojiSelect={({ emoji }) => onPick(emoji)}
+      className="h-full w-full"
+    >
+      <EmojiPickerSearch
+        aria-label="Search emoji"
+        autoFocus
+        value={search}
+        onChange={(event) => setSearch(event.target.value)}
+      />
+      {search === "" && shownRecent.length > 0 ? (
+        <EmojiPickerRecent emojis={shownRecent} onPick={onPick} />
+      ) : null}
+      <EmojiPickerContent />
+      <EmojiPickerFooter />
+    </EmojiPicker>
+  );
+}
+
+/** The size of the picker's popover, wherever it opens. */
+export const emojiPopoverClass = "h-90 w-79 overflow-hidden p-0";
+
+/**
+ * The message box's emoji button (`Smile`) and its picker
+ * ({@link EmojiPickerPanel}), above the box (`anchor`). A pick inserts the
+ * emoji at the caret (`onPick`); Escape or a press outside closes it and
+ * puts the focus back in the text.
  */
 export function EmojiButton({
   anchor,
@@ -60,29 +106,14 @@ export function EmojiButton({
   onPick: (emoji: string) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [search, setSearch] = useState("");
-  const names = useEmojiNames(open);
-  const shownRecent = recent.flatMap((emoji) => {
-    const name = names?.get(emoji);
-    return name === undefined ? [] : [{ emoji, name }];
-  });
 
   const pick = (emoji: string) => {
     setOpen(false);
-    setSearch("");
     onPick(emoji);
   };
 
   return (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (!next) {
-          setSearch("");
-        }
-      }}
-    >
+    <Popover open={open} onOpenChange={setOpen}>
       <Tooltip>
         <TooltipTrigger
           render={
@@ -109,28 +140,10 @@ export function EmojiButton({
         side="top"
         align="start"
         finalFocus={() => textarea.current}
-        className="h-90 w-79 overflow-hidden p-0"
+        className={emojiPopoverClass}
       >
-        {open ? (
-          <EmojiPicker
-            columns={9}
-            resolveEmojiData={loadEmojiData}
-            onEmojiSelect={({ emoji }) => pick(emoji)}
-            className="h-full w-full"
-          >
-            <EmojiPickerSearch
-              aria-label="Search emoji"
-              autoFocus
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-            />
-            {search === "" && shownRecent.length > 0 ? (
-              <EmojiPickerRecent emojis={shownRecent} onPick={pick} />
-            ) : null}
-            <EmojiPickerContent />
-            <EmojiPickerFooter />
-          </EmojiPicker>
-        ) : null}
+        {/* Mounted only while open: the search starts empty each time. */}
+        {open ? <EmojiPickerPanel recent={recent} onPick={pick} /> : null}
       </PopoverContent>
     </Popover>
   );

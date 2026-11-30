@@ -53,6 +53,8 @@ const buttonVariants = cva(
         "icon-row": "h-7 w-8",
         // A 28-pixel square icon button, such as those of the bar over a message.
         "icon-sm": "size-7",
+        // A round 34-by-26 icon button beside reactions' pills (Add reaction).
+        pill: "h-6.5 w-8.5 rounded-full [&_svg]:size-[15px]",
         // A `row` with 4 pixels inside its border.
         row: "rounded-md p-1",
         // No padding: `inline` takes the room of its text only.

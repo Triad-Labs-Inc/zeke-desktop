@@ -18,13 +18,38 @@ const toggleVariants = cva(
   ],
   {
     variants: {
+      variant: {
+        default: "",
+        // A reaction under a message: a 26-pixel pill on the muted colour,
+        // its emoji then its count in 12px medium. Pressed (the person's
+        // own), a 1px clay outline on a light clay tint, the count in the
+        // mention ink, semibold. The emoji is text, drawn by the system's
+        // font. Its focus outline is drawn inside its border, so a row that
+        // clips what is drawn outside it (`content-visibility`) shows all of it.
+        pill: [
+          "rounded-full border border-muted bg-muted font-medium text-foreground",
+          "focus-visible:-outline-offset-2",
+          "hover:border-border hover:bg-muted hover:text-foreground",
+          "data-pressed:border-clay data-pressed:bg-clay/10 data-pressed:font-semibold data-pressed:text-mention",
+          "data-pressed:hover:bg-clay/15 data-pressed:hover:text-mention",
+          "data-disabled:pointer-events-auto",
+        ],
+        // A quick reaction in the bar over a message: an emoji on a 28-pixel
+        // square, outlined in clay while the person has reacted with it.
+        emoji: [
+          "rounded-sm text-[15px]/[18px] font-normal",
+          "data-pressed:bg-clay/10 data-pressed:inset-ring data-pressed:inset-ring-clay",
+        ],
+      },
       size: {
         default: "h-8 rounded-sm px-2",
         // A 28-pixel icon toggle, as in the message box's formatting row.
         icon: "size-7 rounded-sm",
+        // A reaction's pill: 26 high, 9 pixels each side, 5 between its parts.
+        pill: "h-6.5 gap-1.25 px-2.25 text-xs/4",
       },
     },
-    defaultVariants: { size: "default" },
+    defaultVariants: { variant: "default", size: "default" },
   },
 );
 
@@ -34,11 +59,12 @@ type ToggleProps = Omit<ComponentProps<typeof TogglePrimitive>, "className"> &
   };
 
 /** A button that stays pressed. One with only an icon needs an `aria-label`. */
-function Toggle({ className, size, ...props }: ToggleProps) {
+function Toggle({ className, variant, size, ...props }: ToggleProps) {
   return (
     <TogglePrimitive
+      data-variant={variant ?? "default"}
       data-size={size ?? "default"}
-      className={cn(toggleVariants({ size }), className)}
+      className={cn(toggleVariants({ variant, size }), className)}
       {...props}
     />
   );
