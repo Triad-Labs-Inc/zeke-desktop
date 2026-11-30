@@ -44,6 +44,11 @@ import {
  *   a read position, a mention row or a sequence.
  * - Deleting a message deletes its reactions (`messageDeletes.ts`); a
  *   deleted message, also one still shown for its thread, takes none.
+ * - A deleted account's reactions go through the user's foreign key
+ *   cascade, which stamps no change number: apps that hold the message
+ *   keep the old counts and names until they read it again for another
+ *   reason (a newer change, a fresh page). Accepted: deleting an account
+ *   is rare, and nothing else is wrong meanwhile.
  *
  * Reads carry each message's reactions in the page's one statement
  * (`reactionsOf` in `messageRows.ts`), naming ten people per emoji at
