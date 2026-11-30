@@ -288,7 +288,9 @@ A pnpm workspace run by Turborepo.
   schema, the committed migrations that drizzle-kit generates from it, and
   the database connection, and the routing notes of live delivery
   (`routingNotes.ts`), and what each person has seen of a thread
-  (`threadReads.ts`), and message files' rows (`messageFiles.ts`). It
+  (`threadReads.ts`), and message files' rows (`messageFiles.ts`, which
+  says the rules and re-exports `messageFileUploads.ts`,
+  `messageFileReads.ts` and `messageFileRemoval.ts`). It
   exports operations and keeps its tables private, so the checks of design
   decision 1 live in one place. Better
   Auth's tables live here too, and reach Better Auth only through
@@ -371,7 +373,7 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    `POST /api/me/unsent-uploads/remove`) is keyed the same way: only the
    session's user id, only that person's uploads not sent. The last is the message
    files sweep (`markUnsentFilesRemoving`, `markFilesOfDeletedRemoving`,
-   `listFilesToForget`, `forgetFiles` in `packages/db/src/messageFiles.ts`):
+   `listFilesToForget`, `forgetFiles` in `packages/db/src/messageFileRemoval.ts`):
    it acts for nobody, only on rows past a fixed age or of deleted
    messages, and answers ids only.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
