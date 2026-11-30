@@ -217,22 +217,34 @@ export const heldFileIn = (
   if (state.channel === undefined || !isOnScreen(state, key)) {
     return undefined;
   }
-  const thread = state.thread;
-  const candidates = [
-    ...state.channel.messages,
-    ...(thread === undefined
-      ? []
-      : thread.parent === undefined
-        ? thread.replies
-        : [thread.parent, ...thread.replies]),
-  ];
-  for (const message of candidates) {
+  // The channel's messages, then the open thread's, with no copy of either.
+  const heldBy = (message: MessageViewEncoded): HeldFile | undefined => {
     if (message.id !== messageId || message.deleted) {
-      continue;
+      return undefined;
     }
     const file = message.files?.find((candidate) => candidate.id === fileId);
-    if (file !== undefined) {
-      return { file, message: { id: message.id, sequence: message.sequence } };
+    return file === undefined
+      ? undefined
+      : { file, message: { id: message.id, sequence: message.sequence } };
+  };
+  for (const message of state.channel.messages) {
+    const held = heldBy(message);
+    if (held !== undefined) {
+      return held;
+    }
+  }
+  const thread = state.thread;
+  if (thread === undefined) {
+    return undefined;
+  }
+  const inParent = thread.parent === undefined ? undefined : heldBy(thread.parent);
+  if (inParent !== undefined) {
+    return inParent;
+  }
+  for (const message of thread.replies) {
+    const held = heldBy(message);
+    if (held !== undefined) {
+      return held;
     }
   }
   return undefined;
