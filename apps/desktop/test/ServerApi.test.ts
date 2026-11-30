@@ -1336,6 +1336,20 @@ describe("ServerApi message calls", () => {
     }),
   );
 
+  // A 429 refusal of another route is not one a send lists: the send waits.
+  it.effect.each(["TooManyUploads", "ReactingTooFast"] as const)(
+    "read a 429 with the tag %s to a send as come back later",
+    (tag) =>
+      Effect.gen(function* () {
+        const failure = yield* withFetch(answering(429, { _tag: tag, message: "No." }), (api) =>
+          api
+            .sendMessage("token", workspaceId, workspaceId, { clientMessageId, text: "Hi" })
+            .pipe(Effect.flip),
+        );
+        assert.deepInclude(failure, { _tag: "ServerUnreachable", reason: "unavailable" });
+      }),
+  );
+
   it.effect.each([
     [403, "WorkspaceActionNotAllowed"],
     [400, "InvalidWorkspaceRequest"],
