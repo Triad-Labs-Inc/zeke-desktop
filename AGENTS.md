@@ -1000,9 +1000,10 @@ touching either side.
   makes apps ask for counts and can notify again. A deleted message is
   the one `MessageNotFound` to any edit, its retry too, told to nobody.
   A delete tells the same notice, never an id, with `countsChanged` (and
-  `mentionsRemoved` when it counted as a mention) so apps ask for fresh
-  counts; the author of a message an owner or admin deleted hears
-  nothing more than anyone.
+  `mentionsRemoved` when it counted as a mention) and the deleted
+  message's sequence (`deletedSequence`), so only apps whose read
+  position is before it ask for fresh counts; the author of a message an
+  owner or admin deleted hears nothing more than anyone.
 - The room answers who is online (`onlineUsers`, `onlineUserIds` in
   `roomRouting.ts`) for a message's `<!here>`: the people with a live
   connection whose presence is `online`. It changes nothing in the room.
@@ -1437,12 +1438,17 @@ explained in the file named:
   the message's draft while another box is open (`notSaved`). The E key
   is one shortcut per list that reads the row under the pointer from the
   list's bar store (`lib/messageBar.ts`), never per-row state; so are
-  Backspace and Delete, which open the delete confirmation
-  (`rowUnderKey`, the guards of both).
+  Backspace and Delete, which open the delete confirmation, and only
+  with the focus in that list or nowhere (`rowUnderKey` in
+  `lib/rowKeys.ts`, the guards of all three: never the row being edited).
+  A box closes once its message is gone, deleted or being deleted.
 - In the window, each list has one delete confirmation
   (`DeleteMessageDialog`, opened through its ref by `useListDeleting`):
   a row only asks for it, so opening it renders the dialog and no row.
-  It closes when the main process answers (at once), and the focus then
+  It shows the message as the list's view does now, closes if it is
+  deleted elsewhere, and stays open saying so when the main process does
+  not take the delete (`deleteNotTaken`). It closes when the main process
+  answers (at once), and the focus then
   goes to the list's text box (`listTextBox`), or to the row's More when
   the delete failed at once: the row is on its way out. A message with a
   delete out or failed offers no Edit (`offersEdit`, the one rule for E,
@@ -1458,13 +1464,17 @@ explained in the file named:
   moves the number instead, so its own notice costs nothing), and loads
   a fresh newest page instead past `maxChangeCatchUpDistance`. A saved
   channel not on screen is caught up into the cache alone, so a delete's
-  text leaves the file there too: after its `MessagesChanged`, and after
-  each live open and passed check for every channel of the workspace
-  whose cached `changes_known` is behind, one channel at a time, at most
-  `maxCachedChannelsPerPass` a pass, the workspace's pass coalesced (a
-  failure of the channel's own moves on to the next, `endsCachedPass`);
-  past `maxChangeCatchUpDistance` its cached run is dropped with no
-  request. A page can end between a deleted reply and its parent's
+  text leaves the file there too: a random `cachedPassDelayMillis` after
+  its `MessagesChanged` (every app hears it at once; notices meanwhile
+  join that pass), and at once after each live open and passed check, for
+  every channel of the workspace whose cached `changes_known` is behind,
+  one channel at a time, at most `maxCachedChannelsPerPass` a pass, a pass
+  that left channels behind starting the next `cachedPassSpacingMillis`
+  later, the workspace's pass coalesced (a failure of the channel's own
+  moves on to the next, `endsCachedPass`); past
+  `maxChangeCatchUpDistance` its cached run is dropped with no request.
+  A thread whose load answers `MessageNotFound` for a parent the app
+  held turns `deleted`, as its deleted copy would make it. A page can end between a deleted reply and its parent's
   restamp, so each catch-up hands the cache the sequences it read
   deleted on earlier pages (`deletedBefore` of `Cache.saveChanges`). What
   it costs: no request while nothing changed; one `?changedAfter=`
@@ -1534,7 +1544,9 @@ account with an explicit state). The traps that cross files:
   as the channel's messages; it is queued only while its thread is open,
   but sends, and is tried again, with the thread closed. Its excerpt
   follows the parent's edits and delete (`updateQueuedExcerpts` in
-  `Cache.ts`), so the parent's earlier text stays in no queue row.
+  `Cache.ts`), so the parent's earlier text stays in no queue row; once
+  a run is emptied or replaced fresh, the channel's queued replies keep
+  only the excerpts of parents that page holds (`resetQueuedExcerpts`).
 - The queue is the person's own writing and outlives a lost token: a
   401, a token for someone else, a token that cannot be decrypted, an
   unreadable accounts file and Linux's one-run sign-ins delete the server
@@ -1587,9 +1599,10 @@ of them depends on it. The traps:
   changes, into the cache alone for a channel not on screen), to
   `Unread`, which asks the workspace's counts again when it
   added a mention that may be the person's, took one away, or a delete
-  may have changed a count (`countsChanged`; `changeTouchesCounts`,
-  never counted here; the answer to the person's own delete asks
-  nothing, so one delete costs one answer), and to `Notifications`,
+  may have changed a count (`countsChanged`, unless the person has read
+  past its `deletedSequence`; `changeTouchesCounts`, never counted here;
+  the answer to the person's own delete asks nothing, so one delete costs
+  at most one answer), and to `Notifications`,
   which shows a mention the edit
   added through `notifyDecision`, only as a mention (`onlyAsMention`),
   noted by change number so a repeat notifies once.
@@ -2457,7 +2470,11 @@ included, and Postgres holding no text. Not seen there yet: a failed
 delete (Try again, and no Edit while it is failed), a delete offline, a
 delete from a second computer, and a system notification skipped for a
 deleted message (a signed build), nor the one-time step of a large
-cache file to layout 10 (one `ALTER TABLE`).
+cache file to layout 10 (one `ALTER TABLE`). Since then, and only in
+jsdom: the scroll position kept when a row leaves (`useListScroll`,
+from measured row positions), the dialog following the list and saying
+a delete was not taken, and the focus after Try again, Cancel and a
+thread's parent deleted elsewhere.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
