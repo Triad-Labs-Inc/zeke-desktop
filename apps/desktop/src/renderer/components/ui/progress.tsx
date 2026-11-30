@@ -13,6 +13,12 @@ import { cn } from "../../lib/utils.ts";
 
 type ProgressProps = Omit<ComponentProps<typeof ProgressPrimitive>, "className" | "children"> & {
   className?: string;
+  /**
+   * `overlay` for a bar drawn over a picture, such as an upload's along the
+   * bottom of a file tile: its track is the surface colour, so it stays
+   * visible on any image.
+   */
+  tone?: "default" | "overlay";
 };
 
 /**
@@ -20,10 +26,15 @@ type ProgressProps = Omit<ComponentProps<typeof ProgressPrimitive>, "className" 
  * it a name (`aria-label` or `aria-labelledby`), and, when the percentage
  * says too little, `getValueLabel` for what screen readers hear.
  */
-function Progress({ className, ...props }: ProgressProps) {
+function Progress({ className, tone = "default", ...props }: ProgressProps) {
   return (
     <ProgressPrimitive className={cn("w-full", className)} {...props}>
-      <ProgressTrackPrimitive className="relative h-1 w-full overflow-hidden rounded-full bg-primary/15">
+      <ProgressTrackPrimitive
+        className={cn(
+          "relative h-1 w-full overflow-hidden rounded-full",
+          tone === "overlay" ? "bg-background" : "bg-primary/15",
+        )}
+      >
         <ProgressIndicatorPrimitive className="absolute inset-y-0 rounded-full bg-primary transition-[width] motion-reduce:transition-none" />
       </ProgressTrackPrimitive>
     </ProgressPrimitive>
