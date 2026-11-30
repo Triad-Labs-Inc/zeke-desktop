@@ -835,6 +835,14 @@ const makeMessages = Effect.gen(function* () {
     yield* threads.retry;
   });
 
+  /**
+   * An older page can lower what the run knows of its changes (it was read
+   * before one) or raise the latest change heard (its `latestChange`), so
+   * the changes are caught up after it, as after every other load. In the
+   * background: the window's "Load older" waits for nothing more.
+   */
+  const catchUpChangesAfterOlder = Effect.forkIn(catchUpChanges, scope).pipe(Effect.asVoid);
+
   const loadOlder = (accountId: string, workspaceId: string, channelId: string) =>
     Effect.gen(function* () {
       yield* setNotice(null);
@@ -854,6 +862,7 @@ const makeMessages = Effect.gen(function* () {
             finishOlderLoad(current, started, { kind: "cached", stretch: cached }),
           ),
         );
+        yield* catchUpChangesAfterOlder;
         return;
       }
       const { token } = started;
@@ -877,6 +886,7 @@ const makeMessages = Effect.gen(function* () {
           ),
         );
         yield* noteSuccess(started.accountId, token);
+        yield* catchUpChangesAfterOlder;
         return;
       }
       yield* loadFailed(

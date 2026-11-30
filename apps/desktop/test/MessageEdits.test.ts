@@ -512,4 +512,30 @@ describe("Changes from elsewhere", () => {
         );
       }),
   );
+
+  it.effect("are caught up after an older page says a change was missed", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, messageRoutes, engine, general } = setup;
+      // More than a page, so there are older messages to load.
+      messageRoutes.postMany(general, grace, 60);
+      const newest = messageRoutes.messagesOf(general.id).at(-1);
+      if (newest === undefined) throw new Error("No message");
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const messages = yield* Messages;
+          // A shown message edited while its notice was lost: the older
+          // page's latest change is the first to say so.
+          messageRoutes.edit(newest, "Newest, fixed");
+          assert.deepStrictEqual(changeReads(world), []);
+          yield* messages.loadOlder(ada.id, engine, general.id);
+          const caught = yield* waitForMessages((view) => textOf(view, newest) === "Newest, fixed");
+          assert.strictEqual(rowOf(caught, newest)?.change, 1);
+          assert.deepStrictEqual(changeReads(world), ["?changedAfter=0&limit=100"]);
+        }),
+      );
+    }),
+  );
 });
