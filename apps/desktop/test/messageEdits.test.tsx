@@ -569,6 +569,71 @@ describe("An edit not saved yet", () => {
     expect(editBox(row).value).toBe("Ask @Grace Hopper later");
   });
 
+  describe("from the render that closes the box", () => {
+    const lunchAt = message(4, "Lunch at noon", {}, ada);
+
+    /** Edits `lunchAt` to "Lunch at noon today" while `editMessage` waits for `answer`. */
+    async function saveUnanswered() {
+      renderEdits({ messages: messagesView({ messages: [fromGrace, lunchAt] }) });
+      const answer = Promise.withResolvers<MessagesViewEncoded>();
+      window.zeke.editMessage = () => answer.promise;
+      const user = userEvent.setup();
+      const box = await editFromMenu(user, rowOf(await mainList(), "Lunch"));
+      await user.type(box, " today", { skipClick: true });
+      await user.keyboard("{Enter}");
+      return {
+        answer: async (view: MessagesViewEncoded) => {
+          await act(async () => {
+            answer.resolve(view);
+            await answer.promise;
+          });
+        },
+      };
+    }
+
+    it("shows the new text, never the old, before the main process answers", async () => {
+      await saveUnanswered();
+      const row = rowOf(await mainList(), "Lunch");
+      expect(queryEditBox()).toBeNull();
+      expect(row.textContent).toContain("Lunch at noon today");
+      expect(within(row).getByText("Saving…")).toBeTruthy();
+    });
+
+    it("gives way to the answer: an edit that failed says so", async () => {
+      const { answer } = await saveUnanswered();
+      await answer(
+        messagesView({
+          messages: [fromGrace, lunchAt],
+          edits: [
+            {
+              messageId: lunchAt.id,
+              text: "Lunch at noon today",
+              status: "failed",
+              problem: "offline",
+            },
+          ],
+        }),
+      );
+      const row = rowOf(await mainList(), "Lunch");
+      expect(row.textContent).toContain("Lunch at noon today");
+      expect(within(row).getByText("Not saved. You are offline.")).toBeTruthy();
+      expect(within(row).queryByText("Saving…")).toBeNull();
+    });
+
+    it("gives way to the answer: a text saved elsewhere meanwhile shows", async () => {
+      const { answer } = await saveUnanswered();
+      await answer(
+        messagesView({
+          messages: [fromGrace, { ...lunchAt, text: "Lunch at one", editedAt: now.toISOString() }],
+        }),
+      );
+      const row = rowOf(await mainList(), "Lunch");
+      expect(row.textContent).toContain("Lunch at one");
+      expect(row.textContent).not.toContain("today");
+      expect(within(row).queryByText("Saving…")).toBeNull();
+    });
+  });
+
   it("says each reason in its own words", async () => {
     renderEdits({ messages: messagesView({ edits: [edit("failed", "not-allowed")] }) });
     expect(

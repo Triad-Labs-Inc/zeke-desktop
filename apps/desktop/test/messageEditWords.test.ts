@@ -3,7 +3,9 @@ import {
   editBlockedReason,
   editLastOf,
   editProblemLine,
+  editsById,
   lastEditable,
+  shownEditOf,
 } from "../src/renderer/lib/messageEdits.ts";
 
 /** The window's rules of editing (`lib/messageEdits.ts`), run directly. */
@@ -48,5 +50,35 @@ describe("editLastOf", () => {
     assert.isFalse(editLastOf(messages, "You are offline", start));
     assert.isFalse(editLastOf([{ id: "b", canEdit: false }], null, start));
     assert.deepStrictEqual(started, ["a"]);
+  });
+});
+
+describe("shownEditOf", () => {
+  const message = { id: "m-1", text: "Lunch at noon" };
+  const justSaved = new Map([
+    ["m-1", { messageId: "m-1", text: "Lunch at noon today", savedText: "Lunch at noon" }],
+  ]);
+
+  it("shows an edit just saved as saving, while nothing newer says otherwise", () => {
+    assert.deepStrictEqual(shownEditOf(message, editsById([]), justSaved), {
+      text: "Lunch at noon today",
+      status: "saving",
+      problem: null,
+    });
+    assert.strictEqual(shownEditOf(message, editsById([]), new Map()), undefined);
+  });
+
+  it("takes the view's edit first, and a newer saved text over the edit just saved", () => {
+    const failed = {
+      messageId: "m-1",
+      text: "Lunch at noon today",
+      status: "failed",
+      problem: "offline",
+    } as const;
+    assert.strictEqual(shownEditOf(message, editsById([failed]), justSaved), failed);
+    assert.strictEqual(
+      shownEditOf({ ...message, text: "Lunch at one" }, editsById([]), justSaved),
+      undefined,
+    );
   });
 });

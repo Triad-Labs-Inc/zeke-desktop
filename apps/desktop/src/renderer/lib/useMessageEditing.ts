@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import type { NamedPerson } from "./mentions.ts";
+import type { JustSavedEdit } from "./messageEdits.ts";
 
 /**
  * What the text box keeps of a draft and the people picked in it, by key:
@@ -26,12 +27,23 @@ export interface DraftStore {
  *   and forgets them, and the saved message stays as it was.
  * - {@link opener} is what had the focus when the box opened, for the
  *   focus to go back to once it closes.
+ * - {@link save} closes the box and, in the same render, shows the text
+ *   saved ({@link justSaved}) until the main process answers the save,
+ *   which brings that edit in its view: the box never gives way to the
+ *   old text for a frame. Another place forgets it too.
  */
 export interface MessageEditing {
   /** The message whose edit box is open, or `null`. */
   readonly editingId: string | null;
   readonly start: (messageId: string) => void;
   readonly close: () => void;
+  /**
+   * Closes the box, shows `edit` as just saved and runs `call`, the save;
+   * `edit` stops showing once `call` settles, whatever its answer.
+   */
+  readonly save: (edit: JustSavedEdit, call: () => Promise<unknown>) => void;
+  /** The edits saved here whose save has not answered yet, by message id. */
+  readonly justSaved: ReadonlyMap<string, JustSavedEdit>;
   readonly drafts: DraftStore;
   readonly opener: () => Element | null;
 }
@@ -61,17 +73,24 @@ function draftsInMemory(): DraftStore {
   };
 }
 
+const nothingSaved: ReadonlyMap<string, JustSavedEdit> = new Map();
+
 /**
  * The edit box of a list (see {@link MessageEditing}), for the place
- * `placeKey` names (the channel on screen); a new place starts with no box
- * and no drafts. `start` and `close` keep their identity while the place
- * does, so the memoised rows do not render again because of them.
+ * `placeKey` names (the channel on screen); a new place starts with no box,
+ * no drafts and nothing just saved. `start`, `close` and `save` keep their
+ * identity while the place does, so the memoised rows do not render again
+ * because of them.
  */
 export function useMessageEditing(placeKey: string): MessageEditing {
   const [open, setOpen] = useState<{ placeKey: string; messageId: string | null }>({
     placeKey,
     messageId: null,
   });
+  const [saved, setSaved] = useState<{
+    placeKey: string;
+    edits: ReadonlyMap<string, JustSavedEdit>;
+  }>({ placeKey, edits: nothingSaved });
   const opener = useRef<Element | null>(null);
   const editing = useMemo(
     () => ({
@@ -81,10 +100,32 @@ export function useMessageEditing(placeKey: string): MessageEditing {
         setOpen({ placeKey, messageId });
       },
       close: () => setOpen({ placeKey, messageId: null }),
+      save: (edit: JustSavedEdit, call: () => Promise<unknown>) => {
+        setOpen({ placeKey, messageId: null });
+        setSaved((current) => ({
+          placeKey,
+          edits: new Map(current.placeKey === placeKey ? current.edits : []).set(
+            edit.messageId,
+            edit,
+          ),
+        }));
+        const forget = () =>
+          setSaved((current) => {
+            // Only this save's own entry: a later save of the message replaced it.
+            if (current.placeKey !== placeKey || current.edits.get(edit.messageId) !== edit) {
+              return current;
+            }
+            const edits = new Map(current.edits);
+            edits.delete(edit.messageId);
+            return { placeKey, edits };
+          });
+        void call().then(forget, forget);
+      },
       opener: () => opener.current,
     }),
     [placeKey],
   );
   const editingId = open.placeKey === placeKey ? open.messageId : null;
-  return useMemo(() => ({ ...editing, editingId }), [editing, editingId]);
+  const justSaved = saved.placeKey === placeKey ? saved.edits : nothingSaved;
+  return useMemo(() => ({ ...editing, editingId, justSaved }), [editing, editingId, justSaved]);
 }

@@ -11,7 +11,7 @@ import {
   useState,
 } from "react";
 import { useMentionPeople } from "../lib/mentionPeople.ts";
-import { editProblemLine } from "../lib/messageEdits.ts";
+import { editProblemLine, type JustSavedEdit } from "../lib/messageEdits.ts";
 import { dayAndTime } from "../lib/messageGroups.ts";
 import { mentionNamesOf, toTypedText, unsentMentionNames } from "../lib/mentions.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
@@ -46,6 +46,8 @@ export interface ListEditing {
   readonly blocked: string | null;
   /** The person's edits not saved yet (`ChannelMessagesView.edits`). */
   readonly edits: ReadonlyArray<MessageEditViewEncoded>;
+  /** Edits saved in this list whose save has not answered yet (`MessageEditing.justSaved`). */
+  readonly justSaved: ReadonlyMap<string, JustSavedEdit>;
   readonly onEdit: (messageId: string) => void;
   readonly onRetry: (messageId: string) => Promise<unknown>;
   readonly onCancel: (messageId: string) => Promise<unknown>;
@@ -62,8 +64,11 @@ export interface EditBoxPlace {
   readonly messages: MessagesController;
   readonly mentions: ComposerMentions;
   readonly editing: MessageEditing;
-  /** Saves `sentText` as the new text of `messageId`, and closes the box. */
-  readonly save: (messageId: string, sentText: string) => void;
+  /**
+   * Saves `sentText` as the new text of `messageId`, edited from
+   * `savedText`, and closes the box, showing `sentText` from then on.
+   */
+  readonly save: (messageId: string, sentText: string, savedText: string) => void;
 }
 
 export const EditBoxContext = createContext<EditBoxPlace | null>(null);
@@ -146,7 +151,7 @@ export function MessageEditBox({
           start: texts.start,
           isPlainReply,
           drafts: place.editing.drafts,
-          onSave: (sentText) => place.save(messageId, sentText),
+          onSave: (sentText) => place.save(messageId, sentText, savedText),
           onCancel: place.editing.close,
         }}
       />
@@ -156,7 +161,8 @@ export function MessageEditBox({
 
 /**
  * The text of an edit not saved yet, drawn in place of the saved text:
- * the main process shows it from the save on (`edits`). Its tokens show by
+ * the main process shows it from the save on (`edits`), and the window
+ * until the save's call answers (`shownEditOf`). Its tokens show by
  * the message's own mentions, then the people at hand, since the server
  * has not said yet what it mentions. While it is on its way, a quiet
  * "Saving…" follows it where "(edited)" goes.
@@ -324,11 +330,19 @@ export function useListEditing({
   actions: Pick<MessageActions, "saveEdit" | "retryEdit" | "cancelEdit">;
   content: RefObject<HTMLElement | null>;
 }) {
-  const { start, close, editingId } = editing;
+  const { start, save, editingId, justSaved } = editing;
   const { saveEdit, retryEdit, cancelEdit } = actions;
   const listEditing = useMemo<ListEditing>(
-    () => ({ editingId, blocked, edits, onEdit: start, onRetry: retryEdit, onCancel: cancelEdit }),
-    [editingId, blocked, edits, start, retryEdit, cancelEdit],
+    () => ({
+      editingId,
+      blocked,
+      edits,
+      justSaved,
+      onEdit: start,
+      onRetry: retryEdit,
+      onCancel: cancelEdit,
+    }),
+    [editingId, blocked, edits, justSaved, start, retryEdit, cancelEdit],
   );
   const place = useMemo<EditBoxPlace>(
     () => ({
@@ -337,12 +351,10 @@ export function useListEditing({
       messages,
       mentions,
       editing,
-      save: (messageId, sentText) => {
-        close();
-        void saveEdit(messageId, sentText);
-      },
+      save: (messageId, sentText, savedText) =>
+        save({ messageId, text: sentText, savedText }, () => saveEdit(messageId, sentText)),
     }),
-    [entry, channel, messages, mentions, editing, close, saveEdit],
+    [entry, channel, messages, mentions, editing, save, saveEdit],
   );
 
   const hovered = useRef<Element | null>(null);

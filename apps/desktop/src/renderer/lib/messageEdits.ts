@@ -54,6 +54,42 @@ export const editsById = (
   new Map(edits.map((edit) => [edit.messageId, edit]));
 
 /**
+ * An edit the window has just saved and the main process has not answered
+ * yet: the edit box closes at Save, and the main process's view, with
+ * that edit in `edits`, arrives a frame or two later, so the window shows
+ * `text` meanwhile, in place of the saved text it was edited from
+ * (`savedText`), rather than flash the old text. It lasts only until the
+ * call answers (`useListEditing`), whatever the answer; from then on the
+ * view alone says what shows.
+ */
+export interface JustSavedEdit {
+  readonly messageId: string;
+  readonly text: string;
+  readonly savedText: string;
+}
+
+/**
+ * The edit a message shows: the view's (`edits`), else one the window has
+ * just saved, while the message's saved text is still the one it was
+ * edited from (a newer saved text is the view's word, so it shows), as
+ * "saving".
+ */
+export const shownEditOf = (
+  message: { readonly id: string; readonly text: string },
+  edits: ReadonlyMap<string, MessageEditViewEncoded>,
+  justSaved: ReadonlyMap<string, JustSavedEdit>,
+): Pick<MessageEditViewEncoded, "text" | "status" | "problem"> | undefined => {
+  const edit = edits.get(message.id);
+  if (edit !== undefined) {
+    return edit;
+  }
+  const saved = justSaved.get(message.id);
+  return saved === undefined || saved.savedText !== message.text
+    ? undefined
+    : { text: saved.text, status: "saving", problem: null };
+};
+
+/**
  * The message the Up arrow in an empty text box edits: the last of
  * `messages` the person may edit, or `undefined` for none.
  */

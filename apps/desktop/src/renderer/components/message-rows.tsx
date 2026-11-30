@@ -6,7 +6,7 @@ import type {
 import { ChevronRightIcon, MessageSquareIcon } from "lucide-react";
 import { memo, type ReactNode, useId, useMemo } from "react";
 import { historyLineText } from "../lib/conversations.ts";
-import { editsById } from "../lib/messageEdits.ts";
+import { editsById, shownEditOf } from "../lib/messageEdits.ts";
 import { type DayStyle, formatTime, layoutMessages } from "../lib/messageGroups.ts";
 import { useMentionPeople } from "../lib/mentionPeople.ts";
 import {
@@ -137,7 +137,7 @@ export function MessageRows({
     [messages, days, newAfterSequence],
   );
   return layout.map(({ message, startsGroup, dayLabel, startsNew, when }) => {
-    const edit = edits.get(message.id);
+    const edit = shownEditOf(message, edits, editing.justSaved);
     return message.event === null ? (
       <MessageRow
         key={message.id}
