@@ -62,7 +62,7 @@ export interface MessageBarStore {
   readonly subscribe: (messageId: string, listener: () => void) => () => void;
   /** The row under the pointer, for the E key (`useListEditing`). */
   readonly pointedRow: () => HTMLElement | null;
-  /** The More menu of `messageId` opened or closed. */
+  /** The More menu of `messageId` opened or closed (or went with its bar). */
   readonly menuOpenChanged: (messageId: string, open: boolean) => void;
   /**
    * Whether the bar of `messageId`, just mounted, should take the focus
@@ -195,6 +195,15 @@ export function createMessageBarStore(): MessageBarStore {
   const settle = () => {
     const nextShown = shownRow(pointed?.dataset["messageId"] ?? null);
     const nextHidden = barFocus !== null && barFocus !== nextShown ? barFocus : null;
+    // A request for a bar that is not mounting is not taken later, when
+    // the pointer brings that bar: it would pull the focus.
+    if (
+      focusRequest !== null &&
+      focusRequest.messageId !== nextShown &&
+      focusRequest.messageId !== nextHidden
+    ) {
+      focusRequest = null;
+    }
     if (nextShown === shown && nextHidden === hidden) {
       return;
     }
@@ -307,8 +316,12 @@ export function createMessageBarStore(): MessageBarStore {
           return;
         }
         if (isStandIn(event.target)) {
-          // The stand-in gives way to the bar, which takes the focus next.
-          return;
+          if (next === null) {
+            // The stand-in gives way to the bar, which takes the focus next.
+            return;
+          }
+          // The focus went elsewhere before the bar came for it.
+          focusRequest = null;
         }
         if (next === null) {
           // The window lost the focus, which stays on the element and comes

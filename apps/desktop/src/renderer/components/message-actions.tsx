@@ -1,5 +1,5 @@
 import { EllipsisIcon, type LucideIcon } from "lucide-react";
-import { type ReactNode, useContext, useLayoutEffect, useRef } from "react";
+import { type ReactNode, useContext, useEffect, useLayoutEffect, useRef } from "react";
 import {
   barAttribute,
   barStandInAttribute,
@@ -139,6 +139,8 @@ export function MessageMoreMenu({
   children: ReactNode;
 }) {
   const store = useContext(MessageBarContext);
+  // A menu that goes with its bar (its row edited, or gone) sends no close.
+  useEffect(() => () => store?.menuOpenChanged(messageId, false), [store, messageId]);
   return (
     <DropdownMenu onOpenChange={(open) => store?.menuOpenChanged(messageId, open)}>
       <Tooltip>

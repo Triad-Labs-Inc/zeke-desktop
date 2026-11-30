@@ -172,3 +172,36 @@ describe("The row whose bar holds the focus", () => {
     expect(told.toSorted()).toEqual(["b", "c"]);
   });
 });
+
+describe("The More menu", () => {
+  it("lets the bar follow the pointer again once it goes with its row", async () => {
+    const store = createMessageBarStore();
+    const { rerender } = render(<List store={store} ids={["a", "b"]} />);
+    const user = userEvent.setup();
+    await user.hover(rowOf("a"));
+    await user.click(within(barIn("a")!).getByRole("button", { name: "More" }));
+    await screen.findByRole("menu");
+    // The row goes with its menu open: no close is sent.
+    rerender(<List store={store} ids={["b"]} />);
+    await user.hover(rowOf("b"));
+    expect(store.barOf("b")).toBe("shown");
+  });
+});
+
+describe("A request for the focus", () => {
+  it("is dropped when the row it was for does not get the bar, so a later hover never pulls the focus", async () => {
+    const store = createMessageBarStore();
+    render(<List store={store} ids={["a", "b"]} />);
+    const user = userEvent.setup();
+    // Row a's menu holds the bar while row b's stand-in is focused.
+    act(() => store.menuOpenChanged("a", true));
+    const standIn = within(rowOf("b")).getByRole("button", { name: "Message actions" });
+    act(() => standIn.focus());
+    expect(store.barOf("b")).toBeNull();
+    act(() => screen.getByRole("button", { name: "After the list" }).focus());
+    act(() => store.menuOpenChanged("a", false));
+    await user.hover(rowOf("b"));
+    expect(store.barOf("b")).toBe("shown");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "After the list" }));
+  });
+});
