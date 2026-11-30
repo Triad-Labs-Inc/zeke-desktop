@@ -243,7 +243,8 @@ A pnpm workspace run by Turborepo.
   message's files are `message-files.tsx` (its pictures and file
   cards), `image-viewer.tsx` (the large view), `message-files-provider.tsx`
   (the main process's files view and the window's one large view) and
-  `lib/useMessageFiles.ts` (their contexts); see "Files in messages in
+  `lib/useMessageFiles.ts` (the files view's store, read per file, and
+  their contexts); see "Files in messages in
   the desktop app" below. `lib/titleBar.ts` marks `<html>` with the
   title bar; see "The title bar on macOS" below. The message box is
   `message-composer.tsx`, with `composer-formatting.tsx` (its formatting
@@ -1931,28 +1932,46 @@ messages and downloads their files; the rules are at the top of
   never a whole image or a download: `cache/previewFiles.ts`, beside the
   account's cache file, ids only in its paths. A preview belongs to a
   message of a cached run and goes with it: the delete of its message
-  (any read of a deleted message, `dropDeletedPreviews`), its run once
+  (any read of a deleted message, before and after its write, and none
+  is kept for a message read deleted this run: `dropDeletedPreviews`),
+  its run once
   no channel names it (swept after the dropped runs' rows are deleted,
   and at the first use in a run), and the account's server copies (the
   table at the top of `cache/cacheFiles.ts`). A channel only viewed keeps
   none. The rename into place is checked in the same synchronous step as
   the run (`Cache.savePreview`), so a sign-out or a delete in between
-  never leaves one behind.
+  never leaves one behind. Two leftovers are accepted: a message deleted
+  while the app was closed, in a channel not opened again, keeps its
+  preview until that channel is next caught up, exactly as its cached
+  row does; and a cache file found damaged and built again after the
+  run's sweep leaves old run folders until the next sweep or start.
 - A 404 `FileNotFound` is remembered for the run (`unavailable`: "This
   file is no longer available."); a failure of the connection makes the
   picture wait, and it loads again only when the server answers the
   account again (`Messages.followReachable`), no sooner than
   `fileRetryPause` after it failed, or at Try again. A 401 refuses the
-  token for files until `Accounts` confirms it, once per token. One
-  preview fetch per file at a time, shared by every tile asking.
+  token for files by the rule of `tokenDoubts.ts`, as the send queue
+  and uploads do. One preview fetch per file at a time, shared by every
+  tile asking.
+- Every read asks for the bytes as they are (`accept-encoding:
+identity`), and an answer with no exact `content-length` (a proxy
+  dropped it, or compressed the body) is read all the same, against what
+  is known: a preview up to `filePreviewMaxSize`, a whole image or a
+  download exactly the file's `size` from its message, or it fails and
+  leaves nothing.
 - A whole image streams from the server to the `<img>` and is kept
-  nowhere; closing the large view cancels its request.
+  nowhere; closing the large view cancels its request. At most
+  `wholeImagesAtOnce` stream at a time, and one the server or the window
+  leaves silent for `bodyStallMillis` breaks and gives its slot back.
 - A download streams to a hidden temporary name in the Downloads folder,
   is marked quarantined (`quarantine.ts`, on each download, not
   `LSFileQuarantineEnabled`, which would mark the update archive too),
   then is linked under a safe name that is never one that exists
   (`safeDownloadName`, "name (1).ext"), and shown in Finder, never
-  opened. One per file at a time.
+  opened. One per file at a time. On macOS a download that cannot be
+  marked fails and nothing is saved, and one whose account signed out
+  meanwhile never takes its name. The run's first download deletes the
+  temporary files a crash left (`removeStaleDownloads`).
 - Per-file state (gone, waiting, downloads) is its own view
   (`MessageFilesView`), so a download's progress never redraws the
   message rows.
@@ -1962,11 +1981,16 @@ messages and downloads their files; the rules are at the top of
 In the window (`message-files.tsx`, `image-viewer.tsx`,
 `message-files-provider.tsx`):
 
-- A row takes its files as one string (`filesKey`) and never reads the
-  files view: only the picture tiles, the cards and the large view do
-  (`useFileState`), and the place comes from the list's
-  `MessagePlaceContext`, so a download's progress, a file gone and the
-  large view render no row (`test/messageListMemo.test.tsx`).
+- A row never reads the files view: only the picture tiles, the cards
+  and the large view do, each its own file's state through the store
+  (`useFileState`), which keeps that state the same object while nothing
+  about the file changes, and the place comes from the list's
+  `MessagePlaceContext`. So a download's progress renders its card
+  alone, and a file gone or the large view render no row
+  (`test/messageListMemo.test.tsx`).
+- A tile and a card are `PlainButton`s, with no ui-sdk part behind
+  them: a channel of them mounts one per file
+  (`test/messageListBenchmark.test.tsx`).
 - A picture's box is reserved from the file's `width` and `height`
   before it loads (`singleImageBox`, tiles of 150 by 110), and the row's
   estimate counts it (`filesHeightOf`): that is what keeps the list on
@@ -1981,8 +2005,6 @@ In the window (`message-files.tsx`, `image-viewer.tsx`,
   both themes, never a colour of its own. It keeps the strip under
   macOS's lights clear (`inset-title-bar:`), and gives the focus back to
   the picture pressed.
-- An SVG or an HTML file is a card like any other, never an `<img>`:
-  only the server's image kinds show (`isShownAsImage`).
 
 ### Live delivery in the desktop app
 
@@ -3056,7 +3078,9 @@ lights, the arrows and keys, a whole picture loading over its preview),
 cancelling a whole image by closing the view, `app.getPath("downloads")`
 and Finder, the cards' hover in both themes, and the quarantine mark on
 a download (in a development and a packaged build) are for a maintainer
-to confirm on a Mac.
+to confirm on a Mac. The main process does not carry a message's
+`filesNotCopied` to the window yet: its line under a copied message has
+run only with views made in tests.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
