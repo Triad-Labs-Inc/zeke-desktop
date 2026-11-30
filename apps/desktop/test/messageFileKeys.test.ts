@@ -8,11 +8,11 @@ import {
   isTooLargeToShow,
   largeViewLine,
   largeViewMaxBytes,
-  largeViewMaxPixels,
   singleImageBox,
   splitFiles,
 } from "../src/renderer/lib/messageFiles.ts";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
+import { largeViewMaxPixels } from "@zeke/shared/messageFileUrls";
 
 /** A message's files as one string for a memoised row, and read back (`lib/messageFiles.ts`). */
 
@@ -139,6 +139,10 @@ describe("what the window knows of a file", () => {
       downloads: [
         { accountId: "a-2", fileId: "f-1", status: "done" as const, received: 1, size: 1 },
       ],
+      refused: [
+        { accountId: "a-1", fileId: "f-3", rendition: "preview" as const },
+        { accountId: "a-2", fileId: "f-3", rendition: "image" as const },
+      ],
     };
     expect(fileStateOf(view, "a-1", "f-1")).toMatchObject({
       unavailable: true,
@@ -147,11 +151,21 @@ describe("what the window knows of a file", () => {
     });
     expect(fileStateOf(view, "a-1", "f-2")).toMatchObject({ waiting: true, attempt: 2 });
     expect(fileStateOf(view, "a-2", "f-1").download?.status).toBe("done");
+    expect(fileStateOf(view, "a-1", "f-3")).toMatchObject({
+      tileRefused: true,
+      wholeRefused: false,
+    });
+    expect(fileStateOf(view, "a-2", "f-3")).toMatchObject({
+      tileRefused: false,
+      wholeRefused: true,
+    });
     expect(fileStateOf(undefined, "a-1", "f-1")).toEqual({
       unavailable: false,
       waiting: false,
       attempt: 0,
       download: undefined,
+      tileRefused: false,
+      wholeRefused: false,
     });
   });
 });

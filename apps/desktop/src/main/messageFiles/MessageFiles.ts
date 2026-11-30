@@ -5,6 +5,7 @@ import {
   NotSignedIn,
   previewSourceOf,
   wholeImageAsPreviewMaxSize,
+  wholeImageMaxPixels,
 } from "@zeke/shared";
 import {
   type FileKind,
@@ -13,7 +14,7 @@ import {
   type PreviewKind,
 } from "@zeke/shared/messageFileRules";
 import { Clock, Context, Deferred, Effect, FiberMap, Layer, Ref, Result, Semaphore } from "effect";
-import { imageSizeOf } from "@zeke/shared/imageSizes";
+import { imageHeaderBytes, type ImageSize, imageSizeOf } from "@zeke/shared/imageSizes";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
@@ -36,6 +37,7 @@ import {
   filesViewOf,
   fileKeyOf,
   fileRetryPause,
+  refusedKeyOf,
   noFiles,
   isDrawablePreview,
   previewBodyTimeout,
@@ -44,6 +46,7 @@ import {
   withDownload,
   withLoaded,
   withoutAccounts,
+  withRefused,
   withRetried,
   withUnavailable,
   withWaiting,
@@ -78,6 +81,13 @@ import {
  * - The large view's whole image streams from the server to the window as
  *   it arrives, kept nowhere: memory holds it only while the window shows
  *   it, and closing the view cancels the request.
+ * - A whole image (a tile's or the large view's) reaches the window only
+ *   once its own header, read from the stream's first bytes
+ *   ({@link readImageHead}), says a size within the rendition's bound
+ *   (`wholeImageMaxPixels`): the uploader's width and height are claims,
+ *   and may be missing. One that says none or more is `refused` for the
+ *   run, and the stream goes on from the bytes read, with no second
+ *   request.
  * - A download streams to the Downloads folder (`downloadFiles.ts`), one
  *   per file at a time, then shows in Finder; it is never opened. On
  *   macOS one that cannot be marked quarantined fails, and nothing is
@@ -280,6 +290,76 @@ export const exactBody = (
   });
 };
 
+/** What {@link readImageHead} read of a whole image's stream before it answers. */
+interface ImageHead {
+  /** The size the image's own header says, or `null` for none in what was read. */
+  readonly imageSize: ImageSize | null;
+  /** The bytes read, in order: the stream goes on after them. */
+  readonly chunks: ReadonlyArray<Uint8Array>;
+  /** Whether the stream ended within them. */
+  readonly done: boolean;
+  /** Reads on after them. */
+  readonly reader: ReadableStreamDefaultReader<Uint8Array>;
+}
+
+/**
+ * Reads the first bytes of a whole image's body until its header says a
+ * size (`imageSizeOf`), at most `imageHeaderBytes` (or the file's `size`,
+ * when smaller) or the stream's end, each chunk within `stallMillis`.
+ * Fails as the connection when the stream breaks or stalls; the body is
+ * then cancelled.
+ */
+export const readImageHead = (body: FileBody, size: number, stallMillis = bodyStallMillis) =>
+  Effect.tryPromise({
+    try: async (): Promise<ImageHead> => {
+      const reader = body.body.getReader();
+      const chunks: Array<Uint8Array> = [];
+      const enough = Math.min(imageHeaderBytes, size);
+      let head = new Uint8Array(0);
+      while (true) {
+        const imageSize = imageSizeOf(head);
+        if (imageSize !== null || head.length >= enough) {
+          return { imageSize, chunks, done: false, reader };
+        }
+        const chunk = await nextChunk(reader, stallMillis);
+        if (chunk.done) {
+          return { imageSize: null, chunks, done: true, reader };
+        }
+        chunks.push(chunk.value);
+        // Only up to the header's bound is joined, so this stays small.
+        const joined = new Uint8Array(Math.min(head.length + chunk.value.length, enough));
+        joined.set(head);
+        joined.set(chunk.value.subarray(0, joined.length - head.length), head.length);
+        head = joined;
+      }
+    },
+    catch: () => new ServerUnreachable({ reason: "network" }),
+  }).pipe(Effect.onError(() => Effect.sync(body.cancel)));
+
+/** The body `head` came from, whole again: the bytes read, then the rest of the stream. */
+const resumedBody = (body: FileBody, head: ImageHead): FileBody => ({
+  ...body,
+  body: new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of head.chunks) {
+        controller.enqueue(chunk);
+      }
+      if (head.done) {
+        controller.close();
+      }
+    },
+    async pull(controller) {
+      const chunk = await head.reader.read();
+      if (chunk.done) {
+        controller.close();
+      } else {
+        controller.enqueue(chunk.value);
+      }
+    },
+    cancel: () => head.reader.cancel(),
+  }),
+});
+
 const makeMessageFiles = Effect.gen(function* () {
   const accounts = yield* Accounts;
   const messages = yield* Messages;
@@ -390,7 +470,9 @@ const makeMessageFiles = Effect.gen(function* () {
   /**
    * The whole image `held` from the server, streamed as it arrives; with
    * `maxSize`, only when it is at most that many bytes (a tile's picture
-   * for an image with no preview).
+   * for an image with no preview, refused as its `preview` rendition),
+   * else for the large view (its `image` rendition). Only once its header
+   * says a size within the rendition's bound (`wholeImageMaxPixels`).
    */
   const serveWhole = (place: MessageFilePlace, held: HeldFile, maxSize: number | undefined) =>
     Effect.gen(function* () {
@@ -430,6 +512,7 @@ const makeMessageFiles = Effect.gen(function* () {
       yield* worked(session);
       const body = opened.success;
       const size = held.file.size;
+      const rendition: FileRendition = maxSize === undefined ? "image" : "preview";
       // Served only as the kind the server detected, which the message and
       // the answer must both say, and with the file's length, which the
       // answer's must be when it says one.
@@ -442,9 +525,30 @@ const makeMessageFiles = Effect.gen(function* () {
         body.cancel();
         return notFound;
       }
+      // Never decoded here: its own header must say a size the window may
+      // decode, whatever the uploader said.
+      const head = yield* readImageHead(body, size).pipe(Effect.result);
+      if (Result.isFailure(head)) {
+        const failed = yield* readFailed(session, place.fileId, head.failure);
+        return failed === "gone" ? notFound : unavailable;
+      }
+      const imageSize = head.success.imageSize;
+      if (
+        imageSize === null ||
+        imageSize.width * imageSize.height > wholeImageMaxPixels(rendition)
+      ) {
+        body.cancel();
+        head.success.reader.cancel().catch(() => {});
+        yield* update((current) =>
+          withRefused(current, { accountId: place.accountId, fileId: place.fileId, rendition }),
+        );
+        return notFound;
+      }
       yield* update((current) => withLoaded(current, place.accountId, place.fileId));
       streams();
-      const stream = exactBody(body, size, () => runForkHere(Semaphore.release(wholeSlots, 1)));
+      const stream = exactBody(resumedBody(body, head.success), size, () =>
+        runForkHere(Semaphore.release(wholeSlots, 1)),
+      );
       return { status: "ok", kind: body.kind, size, body: stream } as const;
     });
 
@@ -542,10 +646,12 @@ const makeMessageFiles = Effect.gen(function* () {
         return notFound;
       }
       const current = yield* Ref.get(state);
-      // Never a file of no image kind, and never one known gone.
+      // Never a file of no image kind, never one known gone, and never a
+      // picture refused for its header.
       if (
         held.file.kind === null ||
-        current.unavailable.has(fileKeyOf(place.accountId, place.fileId))
+        current.unavailable.has(fileKeyOf(place.accountId, place.fileId)) ||
+        current.refused.has(refusedKeyOf(place.accountId, place.fileId, rendition))
       ) {
         return notFound;
       }

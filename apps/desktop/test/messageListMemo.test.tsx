@@ -282,6 +282,7 @@ const downloading = (received: number) => ({
       size: 1000,
     },
   ],
+  refused: [],
 });
 
 /** A download's progress alone: no picture's state changes with it. */

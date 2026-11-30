@@ -223,7 +223,10 @@ function ViewerDownload({ request, file }: { request: LargeViewRequest; file: Me
  * "This picture could not be loaded." with Try again, which asks again
  * with a new `?attempt=`; a file no longer available, the gone sentence;
  * one too large to load whole, its preview (only a kept preview, never the
- * whole picture standing in for one) and the sentence that says so.
+ * whole picture standing in for one) and the sentence that says so: by the
+ * size the uploader said (`isTooLargeToShow`), or once the main process
+ * refused it for what its own header says (`wholeRefused`), whatever its
+ * `<img>` said meanwhile.
  */
 function LargePicture({ request, file }: { request: LargeViewRequest; file: MessageFileValues }) {
   const state = useFileState(request.place.accountId, file.id);
@@ -235,6 +238,26 @@ function LargePicture({ request, file }: { request: LargeViewRequest; file: Mess
     return (
       <div className="flex min-w-0 flex-1 items-center justify-center">
         <p className="text-muted-foreground">{fileGoneSentence}</p>
+      </div>
+    );
+  }
+  // A preview the main process refused shows nowhere.
+  const preview = state.tileRefused ? "none" : previewSourceOf(file);
+  if (isTooLargeToShow(file) || state.wholeRefused) {
+    // Its preview at most, never the whole picture; the top bar's Download saves it.
+    return (
+      <div className="flex size-full min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-3">
+        {preview === "preview" ? (
+          <img
+            src={messageFileUrl(place, preview)}
+            alt={file.name}
+            draggable={false}
+            className="min-h-0 max-w-full flex-1 rounded-md object-contain"
+          />
+        ) : null}
+        <p role="status" className="text-muted-foreground">
+          {pictureTooLargeSentence}
+        </p>
       </div>
     );
   }
@@ -257,25 +280,6 @@ function LargePicture({ request, file }: { request: LargeViewRequest; file: Mess
       </div>
     );
   }
-  const preview = previewSourceOf(file);
-  if (isTooLargeToShow(file)) {
-    // Its preview at most, never the whole picture; the top bar's Download saves it.
-    return (
-      <div className="flex size-full min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-3">
-        {preview === "preview" ? (
-          <img
-            src={messageFileUrl(place, preview)}
-            alt={file.name}
-            draggable={false}
-            className="min-h-0 max-w-full flex-1 rounded-md object-contain"
-          />
-        ) : null}
-        <p role="status" className="text-muted-foreground">
-          {pictureTooLargeSentence}
-        </p>
-      </div>
-    );
-  }
   const address = tries.addressOf(messageFileUrl(place, "image"));
   return (
     <div className="relative flex size-full min-h-0 min-w-0 flex-1 items-center justify-center">
@@ -287,7 +291,7 @@ function LargePicture({ request, file }: { request: LargeViewRequest; file: Mess
         />
       ) : (
         <img
-          src={messageFileUrl(place, preview)}
+          src={messageFileUrl(place, "preview")}
           alt=""
           aria-hidden="true"
           draggable={false}

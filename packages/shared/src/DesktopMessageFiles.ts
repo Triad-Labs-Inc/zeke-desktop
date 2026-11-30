@@ -3,6 +3,7 @@ import { ChannelId } from "./Channels.ts";
 import { AccountId } from "./DesktopAccounts.ts";
 import { FileId } from "./MessageFiles.ts";
 import { MessageId } from "./Messages.ts";
+import { fileRenditions } from "./messageFileUrls.ts";
 import { WorkspaceId } from "./Workspaces.ts";
 
 /**
@@ -82,12 +83,25 @@ export type FileDownloadView = typeof FileDownloadView.Type;
  *   window adds it to the address (`?attempt=<n>`) of a picture that
  *   failed, so the `<img>` asks again.
  * - `downloads`: this run's downloads (see {@link FileDownloadStatus}).
+ * - `refused`: pictures the main process will not hand the window this
+ *   run, for what their own header says (no size, or one past the
+ *   rendition's bound, `wholeImageMaxPixels`): nothing asks for them
+ *   again. A tile's (`preview`)
+ *   shows a placeholder; the large view's (`image`) says the picture is
+ *   too large to show, with Download.
  */
 export const MessageFilesView = Schema.Struct({
   unavailable: Schema.Array(FileOfAccount),
   waiting: Schema.Array(FileOfAccount),
   attempt: Schema.Int,
   downloads: Schema.Array(FileDownloadView),
+  refused: Schema.Array(
+    Schema.Struct({
+      accountId: AccountId,
+      fileId: FileId,
+      rendition: Schema.Literals(fileRenditions),
+    }),
+  ),
 });
 
 export type MessageFilesView = typeof MessageFilesView.Type;

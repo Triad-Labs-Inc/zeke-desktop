@@ -1,5 +1,6 @@
 import type { MessageFilePlaceView, MessageFilesViewEncoded } from "@zeke/shared";
 import { fileKinds, type FileKind, maxImageSide } from "@zeke/shared/messageFileRules";
+import { largeViewMaxPixels } from "@zeke/shared/messageFileUrls";
 import { dayAndTime } from "./messageGroups.ts";
 
 /**
@@ -99,21 +100,19 @@ export const imageTile = { width: 150, height: 110 } as const;
 /** Whether `side` can be a real image's width or height: a whole number from 1 to `maxImageSide`. */
 const isImageSide = (side: number) => Number.isInteger(side) && side >= 1 && side <= maxImageSide;
 
-/**
- * The most pixels (width times height, as the uploader said them) of a
- * picture the large view loads whole: 100 megapixels, 400 MB once decoded.
- */
-export const largeViewMaxPixels = 100_000_000;
-
 /** The largest picture, in bytes, the large view loads whole: 50 MiB. */
 export const largeViewMaxBytes = 50 * 1024 * 1024;
 
 /**
  * Whether the large view shows `file`'s preview only, never loading the
- * whole picture: past {@link largeViewMaxBytes}, or a size said past
- * {@link largeViewMaxPixels}. The browser decodes what it loads, so this
- * bounds what the window asks it to; a picture whose size is a lie stays
- * the browser's to survive, within those bytes.
+ * whole picture: past {@link largeViewMaxBytes}, or a size the uploader
+ * said past `largeViewMaxPixels`. That saves asking for what would be
+ * refused; the bound itself is the main process's, which reads the
+ * image's own header before it hands the window a byte and refuses one
+ * that says no size or a larger one (`wholeImageMaxPixels`, then
+ * `FileState.wholeRefused`). A header that lies about the real decode
+ * (a GIF's logical screen size bounds its frames only weakly) stays the
+ * browser's to survive, within those bytes.
  */
 export const isTooLargeToShow = (file: Pick<MessageFileValues, "size" | "width" | "height">) =>
   file.size > largeViewMaxBytes ||
@@ -215,6 +214,17 @@ export interface FileState {
   readonly attempt: number;
   /** This run's download of it, if any. */
   readonly download: FileDownloadEncoded | undefined;
+  /**
+   * The main process refused its tile's picture for what the picture's own
+   * header says (`refused`, `preview`): the tile is a placeholder, and
+   * nothing asks again.
+   */
+  readonly tileRefused: boolean;
+  /**
+   * The main process refused its whole picture for the large view
+   * (`refused`, `image`): the large view says it is too large to show.
+   */
+  readonly wholeRefused: boolean;
 }
 
 const isFile =
@@ -234,6 +244,10 @@ export const fileStateOf = (
     waiting: view?.waiting.some(matches) ?? false,
     attempt: view?.attempt ?? 0,
     download: view?.downloads.find(matches),
+    tileRefused:
+      view?.refused.some((entry) => matches(entry) && entry.rendition === "preview") ?? false,
+    wholeRefused:
+      view?.refused.some((entry) => matches(entry) && entry.rendition === "image") ?? false,
   };
 };
 
@@ -253,6 +267,8 @@ export const sameFileState = (left: FileState, right: FileState): boolean =>
   left.unavailable === right.unavailable &&
   left.waiting === right.waiting &&
   left.attempt === right.attempt &&
+  left.tileRefused === right.tileRefused &&
+  left.wholeRefused === right.wholeRefused &&
   sameDownload(left.download, right.download);
 
 /** The ids `messageFileUrl` and `downloadMessageFile` take for a file of a message. */

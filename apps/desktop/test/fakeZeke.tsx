@@ -323,6 +323,7 @@ export const noMessageFilesView: MessageFilesViewEncoded = {
   waiting: [],
   attempt: 0,
   downloads: [],
+  refused: [],
 };
 
 /** One call about the files of saved messages, as the window made it. */

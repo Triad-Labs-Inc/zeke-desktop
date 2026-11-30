@@ -285,6 +285,7 @@ export {
   previewSourceOf,
   readMessageFileUrl,
   wholeImageAsPreviewMaxSize,
+  wholeImageMaxPixels,
 } from "./messageFileUrls.ts";
 export {
   ComposerChoicesView,

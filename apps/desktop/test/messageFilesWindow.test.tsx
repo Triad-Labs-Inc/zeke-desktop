@@ -245,7 +245,7 @@ describe("pictures in a saved message", () => {
     const list = await mainList();
     expect(
       within(list).getByRole<HTMLImageElement>("img", { name: "wave.gif" }).getAttribute("src"),
-    ).toBe(messageFileUrl(placeOf("m-1", "f-1"), "image"));
+    ).toBe(messageFileUrl(placeOf("m-1", "f-1"), "preview"));
   });
 
   it("says a file the server no longer has is gone, and loads nothing", async () => {
@@ -274,6 +274,22 @@ describe("pictures in a saved message", () => {
     });
     act(() => zeke.pushMessageFiles(filesView({ attempt: 1 })));
     expect(within(list).getByRole("button", { name: "Open wait.jpg" })).toBeTruthy();
+  });
+
+  it("draws a placeholder, asking nothing again, for a tile's picture the main process refused", async () => {
+    const zeke = renderFiles([message("m-1", "Huge", { files: [photo("f-1", "huge.png")] })]);
+    const list = await mainList();
+    // The `<img>` fails first, then the view says why.
+    fireEvent.error(within(list).getByRole("img", { name: "huge.png" }));
+    act(() =>
+      zeke.pushMessageFiles(
+        filesView({ refused: [{ accountId: adaAccount.id, fileId: "f-1", rendition: "preview" }] }),
+      ),
+    );
+    const open = within(list).getByRole("button", { name: "Open huge.png" });
+    expect(open.querySelector("img")).toBeNull();
+    expect(within(list).queryByText("Could not load.")).toBeNull();
+    expect(within(list).queryByRole("button", { name: "Try again: huge.png" })).toBeNull();
   });
 
   it("loads a picture that failed again with a new address when the attempt grows", async () => {
@@ -436,6 +452,25 @@ describe("the large view", () => {
     await user.keyboard("{ArrowRight}");
     // A picture of a usual size loads whole.
     expect(shown()).toContain(messageFileUrl(placeOf("m-1", "f-3"), "image"));
+  });
+
+  it("says a picture the main process refused for its header is too large to show", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([three]);
+    await user.click(within(await mainList()).getByRole("button", { name: "Open one.jpg" }));
+    const viewer = await screen.findByRole("dialog", { name: "one.jpg" });
+    // The `<img>` fails first, then the view says why: no Try again.
+    fireEvent.error(within(viewer).getByRole("img", { name: "one.jpg" }));
+    act(() =>
+      zeke.pushMessageFiles(
+        filesView({ refused: [{ accountId: adaAccount.id, fileId: "f-1", rendition: "image" }] }),
+      ),
+    );
+    expect(
+      within(viewer).getByText("This picture is too large to show. Download it instead."),
+    ).toBeTruthy();
+    expect(within(viewer).queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(within(viewer).getByRole("button", { name: "Download" })).toBeTruthy();
   });
 
   it("says a file no longer available is gone in the large view too", async () => {

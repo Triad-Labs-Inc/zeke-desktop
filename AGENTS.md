@@ -1963,15 +1963,24 @@ identity`), and an answer with no exact `content-length` (a proxy
   server checks a preview only by its first bytes and size, and `width`
   and `height` are the uploader's claim. A preview reaches the window
   only once its own header (`imageSizeOf` in `@zeke/shared/imageSizes`)
-  says at most `previewMaxPixels` (`isDrawablePreview`); a tile shows a
-  whole image only up to `wholeImageAsPreviewMaxSize` and
-  `wholeImageAsPreviewMaxPixels` said (`previewSourceOf`); the large
-  view loads a picture whole only up to `largeViewMaxPixels` said and
-  `largeViewMaxBytes` (`isTooLargeToShow`, else its preview and "Download
-  it instead."); and the window's own preview maker decodes the person's
-  file only when its header says at most `previewDecodeMaxPixels`
-  (`lib/imagePreviews.ts`). A lie
-  in a whole image's header within those bytes is the browser's to
+  says at most `previewMaxPixels` (`isDrawablePreview`). A whole image
+  reaches the window only once the main process has read its own header
+  from the stream's first bytes (`readImageHead`, up to
+  `imageHeaderBytes`) and it says a size within the rendition's bound
+  (`wholeImageMaxPixels`: `wholeImageAsPreviewMaxPixels` for a tile,
+  which asks the `preview` address whichever bytes it shows, and
+  `largeViewMaxPixels` for the large view), whatever the uploader said or
+  left out; one with no size there or a larger one is `refused` for the
+  run (the tile a placeholder, the large view "Download it instead."),
+  and the stream goes on from the bytes read. The window also skips
+  asking by the sizes said: a tile shows a whole image only up to
+  `wholeImageAsPreviewMaxSize` (`previewSourceOf`), the large view only
+  up to `largeViewMaxBytes` and `largeViewMaxPixels` said
+  (`isTooLargeToShow`). The window's own preview maker decodes the
+  person's file only when its header says at most
+  `previewDecodeMaxPixels` (`lib/imagePreviews.ts`). What is left: a
+  header that lies about the real decode within those bytes (a GIF's
+  logical screen size bounds its frames only weakly) is the browser's to
   survive.
 - A whole image streams from the server to the `<img>` and is kept
   nowhere; closing the large view cancels its request. At most

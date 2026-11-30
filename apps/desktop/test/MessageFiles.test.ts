@@ -321,6 +321,9 @@ const askScheme = (address: string, init: { method?: string; referrer?: string }
 
 const bytesOf = (answer: { readonly bytes: Uint8Array }) => Array.from(answer.bytes);
 
+/** A rendition of Ada's file refused for its header, as the files view lists it. */
+const refused = (fileId: string, rendition: string) => ({ accountId: ada.id, fileId, rendition });
+
 afterEach(() => {
   removeCacheFolders();
   removeFileFolders();
@@ -651,6 +654,101 @@ describe("Message pictures through the app's scheme", () => {
       assert.deepStrictEqual(view.waiting, [{ accountId: ada.id, fileId: setup.photo.id }]);
       assert.deepStrictEqual(keptPreviews(setup), []);
     }),
+  );
+
+  it.effect(
+    "refuses a whole image whose own header says more than a tile or the large view may decode",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const posted = setup.messageRoutes.post(setup.general, grace, "Huge, said small or not");
+        // Small in bytes, with no preview: a tile would show it whole. Its
+        // header says 20,000 pixels square; the uploader said nothing.
+        const unsaid = setup.files.sendFile(posted, {
+          name: "unsaid.png",
+          bytes: pngBytes(3000, 20_000, 20_000),
+        });
+        // The uploader said 64 by 48: a lie the header gives away.
+        const lying = setup.files.sendFile(posted, {
+          name: "lying.png",
+          bytes: pngBytes(3000, 20_000, 20_000),
+          width: 64,
+          height: 48,
+        });
+        // 5,000 by 5,000: past a tile's 16 megapixels, within the large view's 100.
+        const middling = setup.files.sendFile(posted, {
+          name: "middling.png",
+          bytes: pngBytes(3000, 5_000, 5_000),
+        });
+        const [answers, again, view] = yield* run(setup, (files) =>
+          Effect.gen(function* () {
+            yield* waitForMessages((current) => (current.channel?.messages.length ?? 0) >= 3);
+            const ask = (fileId: string, rendition: "preview" | "image") =>
+              askScheme(messageFileUrl(setup.placeOf(posted, fileId), rendition));
+            const asked = [
+              yield* ask(unsaid.id, "preview"),
+              yield* ask(unsaid.id, "image"),
+              yield* ask(lying.id, "preview"),
+              yield* ask(lying.id, "image"),
+              yield* ask(middling.id, "preview"),
+              yield* ask(middling.id, "image"),
+            ];
+            // Refused for the run: asked again, nothing reaches the server.
+            const before = fileRequests(setup, "GET", unsaid.id).length;
+            yield* ask(unsaid.id, "preview");
+            yield* ask(unsaid.id, "image");
+            const after = fileRequests(setup, "GET", unsaid.id).length - before;
+            return [asked, after, yield* files.view] as const;
+          }),
+        );
+        assert.deepStrictEqual(
+          answers.map((answer) => answer.status),
+          [404, 404, 404, 404, 404, 200],
+        );
+        assert.deepStrictEqual(
+          Array.from(answers[5]?.bytes ?? []),
+          Array.from(pngBytes(3000, 5_000, 5_000)),
+        );
+        assert.strictEqual(again, 0);
+        assert.sameDeepMembers(
+          [...view.refused],
+          [
+            refused(unsaid.id, "preview"),
+            refused(unsaid.id, "image"),
+            refused(lying.id, "preview"),
+            refused(lying.id, "image"),
+            refused(middling.id, "preview"),
+          ],
+        );
+        assert.deepStrictEqual(view.waiting, []);
+        assertQuietLogs(setup);
+      }),
+  );
+
+  it.effect(
+    "serves a whole image whose header says a small size, said by the uploader or not",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const posted = setup.messageRoutes.post(setup.general, grace, "Small");
+        const bytes = pngBytes(3000, 640, 480);
+        const unsaid = setup.files.sendFile(posted, { name: "small.png", bytes });
+        const [tile, large] = yield* run(setup, () =>
+          Effect.gen(function* () {
+            yield* waitForMessages((current) => (current.channel?.messages.length ?? 0) >= 3);
+            return [
+              yield* askScheme(messageFileUrl(setup.placeOf(posted, unsaid.id), "preview")),
+              yield* askScheme(messageFileUrl(setup.placeOf(posted, unsaid.id), "image")),
+            ] as const;
+          }),
+        );
+        assert.strictEqual(tile.status, 200);
+        assert.deepStrictEqual(bytesOf(tile), Array.from(bytes));
+        assert.strictEqual(large.status, 200);
+        assert.deepStrictEqual(bytesOf(large), Array.from(bytes));
+        // One request each: the header was read from the stream, not asked for again.
+        assert.strictEqual(fileRequests(setup, "GET", unsaid.id).length, 2);
+      }),
   );
 
   it.effect("loads again at the person's Try again", () =>

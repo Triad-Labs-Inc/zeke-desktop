@@ -1,4 +1,4 @@
-import type { FileDownloadStatus, MessageFilesView } from "@zeke/shared";
+import type { FileDownloadStatus, FileRendition, MessageFilesView } from "@zeke/shared";
 import type { ImageSize } from "@zeke/shared/imageSizes";
 import { cleanFileName } from "@zeke/shared/messageFileRules";
 
@@ -19,6 +19,12 @@ import { cleanFileName } from "@zeke/shared/messageFileRules";
  *   {@link fileRetryPause} after it failed, or at the person's Try again.
  *   So a server that fails one route while it answers others is asked
  *   again at most once per pause, never in a loop.
+ * - A picture refused for what its own header says (no size, or one past
+ *   its bound: `wholeImageMaxPixels`) is `refused`
+ *   for that rendition for the rest of the run: nothing asks for it
+ *   again, and nothing is logged for it, since a retry would read the
+ *   same bytes. A tile shows a placeholder, the large view says the
+ *   picture is too large to show.
  * - A download is one per file at a time; its progress reaches the window
  *   at most every {@link downloadProgressInterval}.
  */
@@ -70,6 +76,13 @@ export interface Download {
   readonly size: number;
 }
 
+/** A picture of a file refused for what its own header says, for one rendition. */
+export interface Refused {
+  readonly accountId: string;
+  readonly fileId: string;
+  readonly rendition: FileRendition;
+}
+
 /** A picture that waits for the connection, since `since` (milliseconds). */
 export interface Waiting {
   readonly accountId: string;
@@ -88,6 +101,8 @@ export interface FilesState {
   readonly attempt: number;
   /** By {@link fileKeyOf}. */
   readonly downloads: ReadonlyMap<string, Download>;
+  /** By {@link refusedKeyOf}. */
+  readonly refused: ReadonlyMap<string, Refused>;
 }
 
 export const noFiles: FilesState = {
@@ -95,7 +110,12 @@ export const noFiles: FilesState = {
   waiting: new Map(),
   attempt: 0,
   downloads: new Map(),
+  refused: new Map(),
 };
+
+/** A rendition of a file of an account, as `FilesState.refused` keys it. */
+export const refusedKeyOf = (accountId: string, fileId: string, rendition: FileRendition) =>
+  `${fileKeyOf(accountId, fileId)} ${rendition}`;
 
 /** The view the window gets. */
 export const filesViewOf = (state: FilesState): MessageFilesView => ({
@@ -103,7 +123,22 @@ export const filesViewOf = (state: FilesState): MessageFilesView => ({
   waiting: [...state.waiting.values()].map(({ accountId, fileId }) => ({ accountId, fileId })),
   attempt: state.attempt,
   downloads: [...state.downloads.values()],
+  refused: [...state.refused.values()],
 });
+
+/**
+ * The `rendition` of the file was refused for what its own header says:
+ * never asked for again this run, and it waits no more.
+ */
+export const withRefused = (state: FilesState, refused: Refused): FilesState => {
+  const key = refusedKeyOf(refused.accountId, refused.fileId, refused.rendition);
+  if (state.refused.has(key)) {
+    return state;
+  }
+  const waiting = new Map(state.waiting);
+  waiting.delete(fileKeyOf(refused.accountId, refused.fileId));
+  return { ...state, refused: new Map(state.refused).set(key, refused), waiting };
+};
 
 /** The file is gone for the account: never asked for again this run. */
 export const withUnavailable = (
@@ -189,10 +224,12 @@ export const withoutAccounts = (
     unavailable: keep(state.unavailable),
     waiting: keep(state.waiting),
     downloads: keep(state.downloads),
+    refused: keep(state.refused),
   };
   return next.unavailable.size === state.unavailable.size &&
     next.waiting.size === state.waiting.size &&
-    next.downloads.size === state.downloads.size
+    next.downloads.size === state.downloads.size &&
+    next.refused.size === state.refused.size
     ? state
     : next;
 };

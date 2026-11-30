@@ -49,19 +49,45 @@ export interface MessageFilePlace {
 export const wholeImageAsPreviewMaxSize = 2 * 1024 * 1024;
 
 /**
- * The most pixels (width times height, as the uploader said them) of an
- * image a tile shows whole when it has no preview: 16 megapixels, the
- * most a preview may have in the desktop app. A size past it, said in a
- * few bytes, could still decode to gigabytes.
+ * The most pixels (width times height) of an image a tile shows whole when
+ * it has no preview: 16 megapixels, the most a preview may have in the
+ * desktop app. A size past it, said in a few bytes, could still decode to
+ * gigabytes. The window checks the size the uploader said; the main
+ * process checks the size the image's own header says before it hands
+ * the window a byte (see {@link wholeImageMaxPixels}).
  */
 export const wholeImageAsPreviewMaxPixels = 16 * 1024 * 1024;
+
+/**
+ * The most pixels (width times height) of a picture the large view loads
+ * whole: 100 megapixels, 400 MB once decoded. Checked as
+ * {@link wholeImageAsPreviewMaxPixels} is.
+ */
+export const largeViewMaxPixels = 100_000_000;
+
+/**
+ * The most pixels a whole image may have for `rendition`, by the size its
+ * own header says: {@link wholeImageAsPreviewMaxPixels} for a tile's
+ * picture (`preview`, an image shown whole for want of a preview),
+ * {@link largeViewMaxPixels} for the large view's (`image`). The main
+ * process reads the header of the stream's first bytes and refuses an
+ * image whose header says no size or a larger one, whatever the uploader
+ * said: the uploader's width and height are claims, and may be missing.
+ * What a header says can still be a lie about the real decode (a GIF's
+ * logical screen size is a weak bound on its frames); that much is the
+ * browser's to survive.
+ */
+export const wholeImageMaxPixels = (rendition: FileRendition): number =>
+  rendition === "preview" ? wholeImageAsPreviewMaxPixels : largeViewMaxPixels;
 
 /**
  * Where a tile's picture comes from: the server's `preview` when the file
  * has one, the whole image when it is an image kind of at most
  * {@link wholeImageAsPreviewMaxSize} bytes and no size said past
  * {@link wholeImageAsPreviewMaxPixels}, else `none` (a placeholder tile;
- * the large view still shows the image). A file of no image kind is never
+ * the large view still shows the image). A size not said counts as none
+ * here: the main process refuses the whole image all the same unless its
+ * own header says a size within the bound ({@link wholeImageMaxPixels}). A file of no image kind is never
  * shown, only saved: `none`.
  */
 export const previewSourceOf = (file: {

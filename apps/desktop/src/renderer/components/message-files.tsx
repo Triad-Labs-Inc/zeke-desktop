@@ -89,7 +89,9 @@ export const MessageFiles = memo(function MessageFiles({
  * for one with no picture small enough to show, a placeholder. A file the
  * server no longer has says so and loads nothing; a picture that waits for
  * the connection, or failed to load, says {@link tileNotLoadedSentence} with Try
- * again, and loads again by itself when the view's `attempt` grows.
+ * again, and loads again by itself when the view's `attempt` grows. One
+ * the main process refused for its own header (`tileRefused`) is a
+ * placeholder, whatever its `<img>` said, and asks nothing again.
  */
 function MessageImage({
   place,
@@ -124,7 +126,7 @@ function MessageImage({
       </div>
     );
   }
-  if (state.waiting || tries.failed) {
+  if ((state.waiting || tries.failed) && !state.tileRefused) {
     return (
       <div
         style={size}
@@ -146,7 +148,7 @@ function MessageImage({
       </div>
     );
   }
-  const source = previewSourceOf(file);
+  const source = state.tileRefused ? "none" : previewSourceOf(file);
   return (
     // A plain button: a channel of pictures mounts one per tile.
     <PlainButton
@@ -171,7 +173,10 @@ function MessageImage({
         <ImageIcon aria-hidden="true" className="text-muted-foreground" />
       ) : (
         <img
-          src={tries.addressOf(messageFileUrl(filePlaceOf(place, messageId, file.id), source))}
+          // The tile's address, whichever bytes it shows (`source`): the
+          // main process serves a whole image there only within a tile's
+          // bounds, never the large view's.
+          src={tries.addressOf(messageFileUrl(filePlaceOf(place, messageId, file.id), "preview"))}
           alt={file.name}
           loading="lazy"
           decoding="async"
