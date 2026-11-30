@@ -204,7 +204,10 @@ A pnpm workspace run by Turborepo.
   `message-edit.tsx`, editing a message in its place (its rules in
   `lib/messageEdits.ts`, the open edit box in `lib/useMessageEditing.ts`),
   and `message-delete.tsx`, deleting one (the confirmation and the failed
-  line; its words in `lib/messageDeletes.ts`);
+  line; its words in `lib/messageDeletes.ts`), and `message-reactions.tsx`,
+  reactions (the pills, the bar's quick reactions, the list's one emoji
+  picker and the failed line; its rules in `lib/messageReactions.ts`; see
+  "Reactions in the window" below);
   `lib/useListScroll.ts` is how both scroll, and `lib/threads.ts` the
   words about threads. `lib/mentions.ts` holds the rules of mentions in
   the window (how a token shows, what the text box sends, who the
@@ -2159,6 +2162,39 @@ traps:
   dialog, menu or list box to that popup, wherever it renders
   (`isInsidePopup`).
 
+### Reactions in the window
+
+The main process owns every press and shows it at once in the view
+(see "Messages in the desktop app"): the window keeps no reaction
+state, and calls `setReaction`, plus `rememberReaction` only when a
+press adds one. The traps:
+
+- Rows stay memoised plain values: a row takes its reactions and its
+  failed presses as one string each (`reactionsKeyOf`,
+  `reactionFailuresByMessage`) and reads them back itself, and the
+  list's calls keep their identity (`useListReacting` reads the
+  composer choices through a ref). The quick reactions are read only by
+  the bar (`BarReactions`), which mounts on one row, so a change of them
+  renders no row (`test/messageListMemo.test.tsx`).
+- One emoji picker per list (`ListReactionPicker`, a popover controller
+  whose triggers are every Add reaction of the list, each with its
+  message as `payload`), never one per row. Opened from a bar, it keeps
+  that row's bar through the store's `menuOpenChanged`, as the More menu
+  does.
+- Whoever may post reacts (`canPost`, the fact behind "Join to post"):
+  someone else sees the pills unpressable and no reaction in the bar.
+  Off with Edit's reason (`editBlockedReason`), and a new emoji on a
+  message with `maxReactionsPerMessage` is off too; a disabled control
+  stays focusable and its tooltip (or, for the pills, the toolbar's
+  description) says why.
+- The pills are a toolbar (one tab stop, arrows between them) after the
+  text and before the thread line, drawn only for a message with at
+  least one reaction: the bar adds the first. Their height counts in the
+  row's estimate (`reactionsHeight`), and their focus outline is drawn
+  inside, since the row clips what it draws outside (`content-visibility`).
+- None on a deleted row, a history line, an unsent message or a row
+  being deleted.
+
 ### Guests
 
 A guest sees only the channels they were invited to and can message only the
@@ -2535,7 +2571,12 @@ Reactions have run only in tests: the server against the local
 Postgres (with the plans of the pages that read them), the desktop main
 process with the fake server, the fake room and real SQLite files under
 Node. The window's side (the pills, the tooltip, the quick reactions on
-the bar, the picker) is not built yet. For a maintainer to confirm: the
+the bar, the picker, the failed line) has run only in jsdom: their look
+in both themes (the clay outline and tint, the dark tooltip), emoji in
+the system's font, the picker's place above a pill row or the bar, the
+pills wrapping at a narrow window, and the list staying at the bottom
+when the last message gets its first pill are for a maintainer to
+confirm on a Mac. Also for a maintainer to confirm: the
 `v` flag's `\p{RGI_Emoji}` on the deployed Workers runtime (proven under
 Node 24 and Chromium only), the flow against `pnpm alchemy dev` between
 two computers, and the one-time step of a large cache file to layout 11
