@@ -58,6 +58,10 @@ export function FileDropOverlay({ title }: { title: string }) {
     <div className="absolute inset-0 z-20 flex bg-background p-2.5">
       <div className="flex flex-1 flex-col items-center justify-center gap-1.5 rounded-lg border-[1.5px] border-dashed border-clay bg-clay/5 px-6 text-center">
         <UploadIcon aria-hidden="true" className="size-[22px] text-clay" />
+        {/* Some screen readers do not announce a live region that mounts
+            with its text. Kept so on purpose: one always mounted, empty,
+            would be a second status in the list and the thread panel,
+            beside their loading lines. */}
         <p role="status" className="text-sm/[22px] font-semibold wrap-anywhere">
           {title}
         </p>
