@@ -124,6 +124,8 @@ A pnpm workspace run by Turborepo.
   state's shape; `messageLists.ts` the main
   list; `openThread.ts`, `threadLists.ts` and `threadLoads.ts` the open
   thread; `threadSeen.ts` marking the open thread seen;
+  `messageEdits.ts` editing the person's messages; `changeCatchUp.ts`
+  catching up changes to messages;
   `messageViews.ts` messages as the window gets them;
   `latestKnown.ts` how far each channel has got; `loadFailures.ts` what a
   failed call says is gone),
@@ -1341,6 +1343,32 @@ explained in the file named:
   `addMessages` like any other. Copied history keeps each
   `clientMessageId`, so one can be in two channels: never key anything
   by it alone across channels.
+- Of two copies of a message, the one with the larger `change` (0 for
+  never) is the newer, wherever it comes from (`newerMessage` in
+  `messageViews.ts`, the cache's `insert`): never take a row because it
+  arrived later. A reply shown in the main list takes its parent's new
+  excerpt after an edit; a plain reply's, drawn nowhere, stays as read.
+- Editing (`messageEdits.ts` says the rules) needs the server: it is
+  never queued, fails `offline` with Try again and Cancel, one request is
+  out per message, and a newer text waits behind it and goes whatever
+  the first's answer. The main process owns the text until the answer;
+  the window draws `channel.edits` and each row's `canEdit` and
+  `editedAt`. An answer applies wherever the window is meanwhile (cache,
+  and state if on screen).
+- "Changes known through N" (`changesKnown`, the cache's
+  `changes_known`) is kept beside the run, decided the same in state and
+  cache by `changesKnownAfter` and `changesKnownAfterFeed` in
+  `messageRuns.ts`: only the catch-up of changes and an edit's own answer
+  (when contiguous) move it forward; a run started or replaced takes its
+  page's `latestChange`; a stretch merged lowers it to its own when lower.
+  A wrong rule silently loses edits of rows a page did not carry.
+  `changeCatchUp.ts` reads `?changedAfter=` for the channel on screen
+  while the latest change heard (`latestChanges`: notices, every page's
+  and the catch-up's `latestChange`) is past it, one load at a time,
+  never while an edit of the person's is out there (its answer moves the
+  number instead, so its own notice costs nothing), and loads a fresh
+  newest page instead past `maxChangeCatchUpDistance`. Another channel
+  is caught up when opened. No request while nothing changed.
 
 ### Sending offline in the desktop app
 
@@ -1449,8 +1477,15 @@ of them depends on it. The traps:
   every open and every passed check reload, quietly, everything a notice
   could have changed (`reloadAll` in `Live.ts`); keep both.
 - `Live` reaches `Messages` only through its narrow calls
-  (`channelAdvanced`, `catchUpWorkspace`, `newestLoadedIn`,
-  `newestPostsIn`), never its view: the local cache sits behind it.
+  (`channelAdvanced`, `messagesChanged`, `catchUpWorkspace`,
+  `newestLoadedIn`, `newestPostsIn`), never its view: the local cache
+  sits behind it.
+- `MessagesChanged` goes to `Messages.messagesChanged` (the catch-up of
+  changes), to `Unread`, which asks the workspace's counts again when it
+  added a mention that may be the person's or took one away (never
+  counted here), and to `Notifications`, which shows a mention the edit
+  added through `notifyDecision`, only as a mention (`onlyAsMention`),
+  noted by change number so a repeat notifies once.
 - Calls into other services run in their own fiber (`runApart`), and each
   connection's updates name its `generation`. Stop a fiber by the fiber,
   never by its key in a `FiberMap` from a forked effect: the key may
@@ -1556,6 +1591,12 @@ Each file's header has the details; the traps:
   repliers (JSON) and the person's `thread_following` and `thread_seen`,
   and drops every run again: a summary of layout 6 cannot say its
   repliers, and a summary moves forward only with a newer reply.
+  Layout 8 adds edits: a message's `edited_at` and `change` (0 for
+  never), the channel's `changes_known`, and `messages_also_sent_idx` for
+  the excerpts of a parent's replies shown in the main list. It keeps
+  every run: old rows say change 0 and old runs know change 0, so the
+  first catch-up of changes reads them all, or the newest page replaces a
+  run too far behind.
 - A run's span is on its channel row (`run_first`, `run_last`, layout
   5); reads stay inside it, and a stretch writes only its rows inside the
   span it claims. A run's gaps are legitimate, so a row deleted behind the
@@ -2241,7 +2282,14 @@ Electron window are for a maintainer to confirm on a Mac.
 
 Editing a message (the route, the change numbers, `?changedAfter=`,
 `MessagesChanged` and an edit's mention rows) has run only in tests
-against the local Postgres; the desktop app does not use it yet.
+against the local Postgres. The desktop main process's side (the edit
+and its queue, the catch-up of changes, layout 8 of the cache and its
+migration, the notice in `Unread` and `Notifications`) has run only with
+the fake server, the fake room and real SQLite files under Node; the
+window does not draw edits yet. Against `pnpm alchemy dev`, between two
+computers, and the one-time step of a large cache file to layout 8 (it
+builds `messages_also_sent_idx` over every message) are for a maintainer
+to confirm on a Mac.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
