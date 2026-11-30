@@ -185,6 +185,13 @@ export const tellMessageEdited = (access: ChannelAccess, edited: EditedMessage) 
  * the message's (`message.change`), routed as an edit's notice is, with no
  * mention, no count and never an emoji or an id. Called only when the
  * request changed something.
+ *
+ * What one reaction costs: one write under the channel lock; then one
+ * `changedAfter` read per app with the channel on screen, coalesced to one
+ * load at a time per app, so a burst of toggles costs each app about two
+ * reads; apps holding the channel cached off screen follow in their
+ * delayed background pass. Nothing limits how fast one member toggles: a
+ * rate limit is for later, if that cost shows.
  */
 export const tellReactionChanged = (access: ChannelAccess, message: ChannelMessage) =>
   Effect.gen(function* () {

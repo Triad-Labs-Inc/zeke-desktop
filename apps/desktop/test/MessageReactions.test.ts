@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { messageReactionPath, type MessagesViewEncoded } from "@zeke/shared";
+import { channelMessagesPath, messageReactionPath, type MessagesViewEncoded } from "@zeke/shared";
 import { Effect, Logger, Random } from "effect";
 import { afterEach } from "vitest";
 import type { Accounts } from "../src/main/accounts/Accounts.ts";
@@ -318,6 +318,37 @@ describe("Reacting to a message", () => {
               current.channel?.channelId === general.id && pillsOf(current, hello)?.length === 1,
           );
           assert.deepStrictEqual(pillsOf(back, question), [[unknown, 1, false]]);
+        }),
+      );
+    }),
+  );
+
+  it.effect("follows a storm of others' reactions one read at a time, never one per notice", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, hello, engine, general, messageRoutes } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const held = holdRequests(world, channelMessagesPath(engine, general.id), { count: 1 });
+          messageRoutes.react(hello, grace, "👍", true);
+          tellChanged(setup, general.id, hello.change ?? 0);
+          yield* waitUntil("the first read out", () => held.held() === 1);
+          // Thirty more notices while it is out, as one member toggling fast.
+          for (let index = 0; index < 30; index += 1) {
+            messageRoutes.react(hello, grace, "👍", index % 2 === 1);
+            tellChanged(setup, general.id, hello.change ?? 0);
+            yield* settle;
+          }
+          held.release();
+          yield* waitForPills(hello, [["👍", 1, false]]);
+          yield* settleALot;
+          // The read out, and at most one more for everything heard
+          // meanwhile (none here: the answer, read after them all, has them).
+          const reads = changeReads(world).length;
+          assert.isAtLeast(reads, 1);
+          assert.isAtMost(reads, 2);
         }),
       );
     }),
