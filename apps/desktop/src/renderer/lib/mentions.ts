@@ -635,6 +635,7 @@ export const picksAfterChange = (
     keptTo = keptFrom + written.length;
   }
   const placesBefore = placesOf(before, picked);
+  const placesAfter = placesOf(after, picked);
   const gone = new Map<string, ReadonlySet<number>>();
   for (const words of repeated) {
     gone.set(
@@ -644,7 +645,12 @@ export const picksAfterChange = (
           const end = place.at + words.length;
           const inChange = place.at < changedEnd && end > start;
           const kept = place.at >= keptFrom && end <= keptTo;
-          return place.holds !== -1 && inChange && !kept ? [place.holds] : [];
+          // Outside the change, a place goes when a letter typed against it
+          // made it no name at all ("@Samx"): that pick goes, not another's.
+          const moved = place.at < start ? place.at : place.at + grown;
+          const stillPlace = (placesAfter.get(words) ?? []).some((other) => other.at === moved);
+          const isGone = inChange ? !kept : !stillPlace;
+          return place.holds !== -1 && isGone ? [place.holds] : [];
         }),
       ),
     );

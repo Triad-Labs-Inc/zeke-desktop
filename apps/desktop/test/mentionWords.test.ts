@@ -167,6 +167,20 @@ describe("two people of the same name", () => {
     assert.strictEqual(toSentText(changed, picked, false), `${sent}!`);
   });
 
+  it("lose only the one a letter is typed against, never the other's", () => {
+    const typed = toTypedText("<@u-sam1> <@u-sam2>", names, false);
+    // "x" right after the first name: it is no name any more, and the
+    // second stays the second Sam.
+    const glued = "@Samx @Sam";
+    const afterGlue = pickedStillIn(glued, picksAfterChange(typed.text, glued, typed.picked, 5));
+    assert.strictEqual(toSentText(glued, afterGlue, false), "@Samx <@u-sam2>");
+    // Text typed before the first, one key at a time ("H" lands against
+    // it): the first Sam's mention goes, the second's stays its own.
+    const keyed = "H@Sam @Sam";
+    const afterKey = pickedStillIn(keyed, picksAfterChange(typed.text, keyed, typed.picked, 1));
+    assert.strictEqual(toSentText(keyed, afterKey, false), "H@Sam <@u-sam2>");
+  });
+
   it("keep their own when the first is taken out, or text goes between them", () => {
     const typed = toTypedText("<@u-sam1> <@u-sam2>", names, false);
     // The first "@Sam " deleted, the caret left at the start: the one left
