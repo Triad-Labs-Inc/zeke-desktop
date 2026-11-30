@@ -1,4 +1,4 @@
-import { excerptOf, type Message } from "@zeke/shared";
+import { excerptOf, type Message, type MessageFile } from "@zeke/shared";
 import type { ChannelKey } from "../channelKey.ts";
 
 /**
@@ -46,6 +46,11 @@ export type UnsentStatus = "waiting" | "not-sent";
  *   channel is not gone.
  * - `cannot-reply`: 403 `ReplyNotAllowed` to a reply: the message it
  *   replies to is itself a reply, or a history line, which have no thread.
+ * - `files-gone`: 404 `FileNotFound` or 409 `FileNotReady` to a message
+ *   with files: one of its files is no longer an upload of the person's
+ *   ready to send there; in practice the server removed it, as it removes
+ *   an upload never sent a day after it started, so a message that waited
+ *   longer than that (offline) cannot go with them.
  *
  * An older app reads a problem it does not know as `not-done`.
  */
@@ -57,7 +62,8 @@ export type UnsentProblem =
   | "not-done"
   | "person-left"
   | "thread-gone"
-  | "cannot-reply";
+  | "cannot-reply"
+  | "files-gone";
 
 export const unsentProblems: ReadonlyArray<UnsentProblem> = [
   "not-in-channel",
@@ -68,6 +74,7 @@ export const unsentProblems: ReadonlyArray<UnsentProblem> = [
   "person-left",
   "thread-gone",
   "cannot-reply",
+  "files-gone",
 ];
 
 /**
@@ -104,6 +111,12 @@ export interface UnsentMessage extends ChannelKey {
   readonly channelName: string;
   /** `null` for a message of the channel; for a reply, its thread. */
   readonly reply: UnsentReply | null;
+  /**
+   * The files it carries, already uploaded and ready on the server, in the
+   * order sent; missing for a message with none. Every send of it, a retry
+   * too, names the same files (`fileIds`).
+   */
+  readonly files?: ReadonlyArray<MessageFile>;
 }
 
 /** Whether `entry` is in `workspaceId`, or in the channel `channelId` of it. */

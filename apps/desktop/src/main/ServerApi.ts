@@ -27,6 +27,18 @@ import {
   currentUserPath,
   desktopCodeExchangePath,
   EditMessageRequest,
+  fileCompletePath,
+  FileNotFound,
+  FileNotReady,
+  FilePieceStored,
+  filePiecePath,
+  FilePreviewStored,
+  filePreviewPath,
+  FileUploadCompleted,
+  FileUploadRemoved,
+  FileUploadStarted,
+  channelFilePath,
+  channelFilesPath,
   findConversationPath,
   FoundConversation,
   type GrantableRole,
@@ -84,10 +96,12 @@ import {
   SendMessageRequest,
   signOutPath,
   StartConversationRequest,
+  StartFileUploadRequest,
   ThreadPage,
   threadReadPath,
   ThreadReadPosition,
   threadRepliesPath,
+  TooManyUploads,
   Workspace,
   WorkspaceActionNotAllowed,
   workspaceChannelsPath,
@@ -100,14 +114,16 @@ import {
   workspacePath,
   workspacesPath,
 } from "@zeke/shared";
-import { Context, type DateTime, Effect, Layer, Schema } from "effect";
+import { Context, type DateTime, type Duration, Effect, Layer, Schema } from "effect";
 import type { SignInCodeContents } from "./accounts/signInCode.ts";
 import {
   cannotReply,
   invalidRequest,
   isRefusalStatus,
   nameTaken,
+  fileNotReady,
   noSuchChannel,
+  noSuchFile,
   noSuchInvite,
   noSuchMember,
   noSuchMessage,
@@ -117,6 +133,7 @@ import {
   reactingTooFast,
   refusalTagOf,
   tooManyReactions,
+  tooManyUploads,
   withSentence,
 } from "./serverRefusals.ts";
 
@@ -214,6 +231,12 @@ const decodeOpenedConversation = Schema.decodeUnknownEffect(OpenedConversation);
 const decodeConversationHidden = Schema.decodeUnknownEffect(ConversationHidden);
 const encodeStartConversation = Schema.encodeEffect(StartConversationRequest);
 const encodeAddConversationPeople = Schema.encodeEffect(AddConversationPeopleRequest);
+const encodeStartFileUpload = Schema.encodeEffect(StartFileUploadRequest);
+const decodeFileUploadStarted = Schema.decodeUnknownEffect(FileUploadStarted);
+const decodeFilePieceStored = Schema.decodeUnknownEffect(FilePieceStored);
+const decodeFilePreviewStored = Schema.decodeUnknownEffect(FilePreviewStored);
+const decodeFileUploadCompleted = Schema.decodeUnknownEffect(FileUploadCompleted);
+const decodeFileUploadRemoved = Schema.decodeUnknownEffect(FileUploadRemoved);
 
 /** Every way a workspace call can fail. None of them holds a token or a body. */
 export type WorkspaceCallFailure =
@@ -255,7 +278,21 @@ export type ChannelsCallFailure =
  * reply whose parent is not a message of the channel.
  */
 export type SendMessageFailure =
-  ChannelsCallFailure | ConversationPersonGone | MessageNotFound | ReplyNotAllowed;
+  | ChannelsCallFailure
+  | ConversationPersonGone
+  | MessageNotFound
+  | ReplyNotAllowed
+  | FileNotFound
+  | FileNotReady;
+
+/**
+ * Every way a call of a file's upload can fail: a channel call's failures
+ * (a 403 `WorkspaceActionNotAllowed` for someone only viewing a public
+ * channel), a file that is not the person's upload here (`FileNotFound`),
+ * one at another step (`FileNotReady`), and too many uploads started or
+ * open (`TooManyUploads`).
+ */
+export type FileCallFailure = ChannelsCallFailure | FileNotFound | FileNotReady | TooManyUploads;
 
 /**
  * Every way an edit can fail: a channel call's failures (a 403
@@ -314,6 +351,20 @@ export interface NewInvite {
 
 /** How long one request may take before the server counts as unreachable. */
 const requestTimeout = "15 seconds";
+
+/**
+ * How long one piece of a file may take: a piece is up to 8 MiB, which
+ * takes about 70 seconds at 1 Mbit/s and over two minutes at half that. A
+ * piece that takes longer counts as the server being unreachable, and its
+ * upload waits and goes on by itself (see `attachments/attachmentLists.ts`).
+ */
+const pieceTimeout = "5 minutes";
+
+/**
+ * How long completing an upload, or storing a preview, may take: the
+ * server joins the pieces in its store before it answers.
+ */
+const fileStepTimeout = "60 seconds";
 
 export class ServerApi extends Context.Service<
   ServerApi,
@@ -711,6 +762,61 @@ export class ServerApi extends Context.Service<
       channelId: string,
     ): Effect.Effect<ConversationHidden, ChannelsCallFailure>;
 
+    /**
+     * Starts the upload of a file to a channel, at `POST …/files` (the
+     * steps are the header of `MessageFiles.ts`): the answer gives the
+     * file's id, the size of a piece and how many to send.
+     */
+    startFileUpload(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      request: StartFileUploadRequest,
+    ): Effect.Effect<FileUploadStarted, FileCallFailure>;
+
+    /**
+     * Stores piece `piece` (from 1) of an upload, its raw bytes as the
+     * body, at `PUT …/files/<fileId>/pieces/<piece>`. A piece sent again
+     * replaces the one before.
+     */
+    putFilePiece(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      fileId: string,
+      piece: number,
+      bytes: Uint8Array,
+    ): Effect.Effect<FilePieceStored, FileCallFailure>;
+
+    /**
+     * Stores the app's own preview of an image being uploaded, its raw
+     * bytes as the body, at `PUT …/files/<fileId>/preview`: after piece 1,
+     * before the upload is complete.
+     */
+    putFilePreview(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      fileId: string,
+      bytes: Uint8Array,
+    ): Effect.Effect<FilePreviewStored, FileCallFailure>;
+
+    /** Completes an upload whose pieces are all stored, at `POST …/files/<fileId>/complete`. */
+    completeFileUpload(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      fileId: string,
+    ): Effect.Effect<FileUploadCompleted, FileCallFailure>;
+
+    /** Removes the person's own upload not sent yet, at `DELETE …/files/<fileId>`. */
+    removeFileUpload(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      fileId: string,
+    ): Effect.Effect<FileUploadRemoved, FileCallFailure>;
+
     /** What an invite code is for, from `POST /api/invites/preview`. No token. */
     previewInvite(code: string): Effect.Effect<InvitePreview, InvitePreviewFailure>;
 
@@ -736,7 +842,10 @@ export interface ServerApiOptions {
 interface RequestOptions {
   readonly method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
   readonly headers: Record<string, string>;
-  readonly body?: string;
+  /** JSON as text, or a file's raw bytes. */
+  readonly body?: string | Uint8Array;
+  /** How long the request may take; `requestTimeout` when not given. */
+  readonly timeout?: Duration.Input;
   /**
    * Whether the body of a 400, 403, 404 or 409 is read too, to tell our
    * server's refusal from a proxy's page (see `failureFor`). Only the
@@ -757,6 +866,22 @@ const jsonRequest = (
   method,
   headers: { "content-type": "application/json", ...headers },
   body,
+});
+
+/**
+ * A request whose body is raw bytes, a piece of a file or a preview: the
+ * server's CSRF rule for those routes is `content-type:
+ * application/octet-stream` (see `fileRoutes.ts` on the server).
+ */
+const bytesRequest = (
+  bytes: Uint8Array,
+  headers: Record<string, string>,
+  timeout: Duration.Input,
+): RequestOptions => ({
+  method: "PUT",
+  headers: { "content-type": "application/octet-stream", ...headers },
+  body: bytes,
+  timeout,
 });
 
 /**
@@ -835,6 +960,9 @@ const failureFor = <Refusal extends { readonly _tag: RefusalTag }>(
   return refusal ?? unexpectedAnswer;
 };
 
+/** What every file route can refuse with, besides a role and a bad request. */
+const fileRefusals = [noSuchWorkspace, noSuchChannel, noSuchFile, fileNotReady, tooManyUploads];
+
 const makeServerApi = ({
   serverAddress,
   scheme,
@@ -883,7 +1011,7 @@ const makeServerApi = ({
       });
     }).pipe(
       Effect.timeoutOrElse({
-        duration: requestTimeout,
+        duration: init.timeout ?? requestTimeout,
         orElse: () => Effect.fail(new ServerUnreachable({ reason: "timeout" })),
       }),
     );
@@ -1221,10 +1349,61 @@ const makeServerApi = ({
         return yield* sendReadingRefusals(
           channelMessagesPath(workspaceId, channelId),
           jsonRequest("POST", body, bearer(token)),
-          [noSuchWorkspace, noSuchChannel, personGone, noSuchMessage, cannotReply],
+          [
+            noSuchWorkspace,
+            noSuchChannel,
+            personGone,
+            noSuchMessage,
+            cannotReply,
+            noSuchFile,
+            fileNotReady,
+          ],
           decodeMessageSent,
         );
       }),
+
+    startFileUpload: (token, workspaceId, channelId, request) =>
+      Effect.gen(function* () {
+        const body = yield* encodeBody(encodeStartFileUpload(request));
+        return yield* sendReadingRefusals(
+          channelFilesPath(workspaceId, channelId),
+          jsonRequest("POST", body, bearer(token)),
+          fileRefusals,
+          decodeFileUploadStarted,
+        );
+      }),
+
+    putFilePiece: (token, workspaceId, channelId, fileId, piece, bytes) =>
+      sendReadingRefusals(
+        filePiecePath(workspaceId, channelId, fileId, piece),
+        bytesRequest(bytes, bearer(token), pieceTimeout),
+        fileRefusals,
+        decodeFilePieceStored,
+      ),
+
+    putFilePreview: (token, workspaceId, channelId, fileId, bytes) =>
+      sendReadingRefusals(
+        filePreviewPath(workspaceId, channelId, fileId),
+        bytesRequest(bytes, bearer(token), fileStepTimeout),
+        fileRefusals,
+        decodeFilePreviewStored,
+      ),
+
+    completeFileUpload: (token, workspaceId, channelId, fileId) =>
+      sendReadingRefusals(
+        fileCompletePath(workspaceId, channelId, fileId),
+        { ...bodylessJsonRequest("POST", bearer(token)), timeout: fileStepTimeout },
+        fileRefusals,
+        decodeFileUploadCompleted,
+      ),
+
+    removeFileUpload: (token, workspaceId, channelId, fileId) =>
+      sendReadingRefusals(
+        channelFilePath(workspaceId, channelId, fileId),
+        bodylessJsonRequest("DELETE", bearer(token)),
+        fileRefusals,
+        decodeFileUploadRemoved,
+      ),
 
     editMessage: (token, workspaceId, channelId, messageId, text, editId) =>
       Effect.gen(function* () {

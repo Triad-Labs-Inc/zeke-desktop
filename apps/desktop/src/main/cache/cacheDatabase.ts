@@ -3,6 +3,7 @@ import {
   ConversationView,
   excerptOf,
   type Message,
+  MessageFile,
   WorkspaceView,
 } from "@zeke/shared";
 import { Schema } from "effect";
@@ -146,6 +147,7 @@ export const attempt = <A>(work: () => A): Attempt<A> => {
 const decodeWorkspaces = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(WorkspaceView)));
 const decodeChannels = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(ChannelView)));
 const encodeConversation = Schema.encodeSync(ConversationView);
+const encodeUnsentFiles = Schema.encodeSync(Schema.Array(MessageFile));
 
 /**
  * Reads only the queue of unsent messages from the file at `filePath`, a
@@ -441,8 +443,8 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
       `INSERT INTO unsent_messages
          (client_message_id, workspace_id, channel_id, text, status, problem,
           workspace_name, channel_name, parent_message_id, parent_excerpt, parent_excerpt_cut,
-          also_in_channel)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          also_in_channel, files)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (client_message_id) DO UPDATE SET
          status = excluded.status, problem = excluded.problem`,
     ),
@@ -490,6 +492,9 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
       message.reply?.parentExcerpt ?? "",
       message.reply?.parentExcerptCut === true ? 1 : 0,
       message.reply?.alsoInChannel === true ? 1 : 0,
+      message.files === undefined || message.files.length === 0
+        ? null
+        : JSON.stringify(encodeUnsentFiles(message.files)),
     );
   };
 

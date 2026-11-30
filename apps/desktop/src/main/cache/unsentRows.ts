@@ -1,5 +1,9 @@
+import { MessageFile } from "@zeke/shared";
+import { Option, Schema } from "effect";
 import type { Row } from "./cacheSql.ts";
 import { type UnsentMessage, unsentProblems } from "./unsentMessages.ts";
+
+const decodeFiles = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(MessageFile)));
 
 /**
  * Reading the send queue's rows (`unsent_messages`) of a cache file, of
@@ -10,7 +14,8 @@ import { type UnsentMessage, unsentProblems } from "./unsentMessages.ts";
 /**
  * The query that reads the queue of a file of layout `version` (2 or
  * more), in the order written. Layout 2 has no names; they read as empty.
- * Before layout 5 no message is a reply.
+ * Before layout 5 no message is a reply; before layout 12 none carries a
+ * file.
  */
 export const unsentQueueQueryFor = (version: number) => {
   const names =
@@ -19,8 +24,9 @@ export const unsentQueueQueryFor = (version: number) => {
     version < 5
       ? "NULL AS parent_message_id, '' AS parent_excerpt, 0 AS parent_excerpt_cut, 0 AS also_in_channel"
       : "parent_message_id, parent_excerpt, parent_excerpt_cut, also_in_channel";
+  const files = version < 12 ? "NULL AS files" : "files";
   return `SELECT client_message_id, workspace_id, channel_id, text, status, problem, ${names},
-      ${reply}
+      ${reply}, ${files}
     FROM unsent_messages ORDER BY position`;
 };
 
@@ -47,6 +53,18 @@ const unsentReplyOf = (row: Row): UnsentMessage["reply"] => {
 };
 
 /**
+ * A queued message's files from its row: none for NULL, `undefined` for a
+ * column that is not as this app writes it.
+ */
+const unsentFilesOf = (row: Row): ReadonlyArray<MessageFile> | undefined => {
+  const column = row["files"];
+  if (column === null || column === undefined) {
+    return [];
+  }
+  return typeof column === "string" ? Option.getOrUndefined(decodeFiles(column)) : undefined;
+};
+
+/**
  * Rows of the queue as unsent messages of `accountId`. A row that is not
  * as this app writes it (changed by another hand) is left out rather than
  * making the whole file unusable: it could not be sent anyway, and every
@@ -67,6 +85,7 @@ export const toUnsentMessages = (
     const workspaceName = row["workspace_name"];
     const channelName = row["channel_name"];
     const reply = unsentReplyOf(row);
+    const files = unsentFilesOf(row);
     if (
       typeof clientMessageId !== "string" ||
       typeof workspaceId !== "string" ||
@@ -74,7 +93,9 @@ export const toUnsentMessages = (
       typeof text !== "string" ||
       (status !== "waiting" && status !== "not-sent") ||
       // A reply whose thread does not read back could go out as a message of the channel.
-      (row["parent_message_id"] !== null && reply === null)
+      (row["parent_message_id"] !== null && reply === null) ||
+      // Files that do not read back would send as a message without them.
+      files === undefined
     ) {
       return [];
     }
@@ -93,6 +114,7 @@ export const toUnsentMessages = (
         workspaceName: typeof workspaceName === "string" ? workspaceName : "",
         channelName: typeof channelName === "string" ? channelName : "",
         reply,
+        ...(files.length === 0 ? {} : { files }),
       },
     ];
   });

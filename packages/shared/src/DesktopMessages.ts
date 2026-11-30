@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { FileKind } from "./MessageFiles.ts";
 import { MessageId, ShownEmoji } from "./Messages.ts";
 
 /**
@@ -143,6 +144,27 @@ export const MessageReactionView = Schema.Struct({
 
 export type MessageReactionView = typeof MessageReactionView.Type;
 
+/**
+ * A file sent with a message, or queued with one, as the window shows it:
+ * plain values from the server's `MessageFile`, never its bytes. `kind`
+ * is what the server read from the file's first bytes: only those four
+ * kinds are drawn as an image, every other file is a download. `width`
+ * and `height` are for layout only. `hasPreview`: whether the server holds
+ * a small preview of the image. The name was chosen by whoever sent it:
+ * draw it as plain text, never as HTML.
+ */
+export const MessageFileView = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  size: Schema.Int,
+  kind: Schema.NullOr(FileKind),
+  width: Schema.NullOr(Schema.Int),
+  height: Schema.NullOr(Schema.Int),
+  hasPreview: Schema.Boolean,
+});
+
+export type MessageFileView = typeof MessageFileView.Type;
+
 /** One message, as the window shows it. */
 export const MessageView = Schema.Struct({
   id: Schema.String,
@@ -221,6 +243,13 @@ export const MessageView = Schema.Struct({
    * line (`event`), a deleted message, or an unsent one.
    */
   reactions: Schema.Array(MessageReactionView),
+  /**
+   * The files sent with it, in the order it shows them; missing for a
+   * message with none (a deleted one has none). A row takes them as one
+   * string (`filesKeyOf` in the window's `lib/messageFiles.ts`), as it
+   * takes its mentions.
+   */
+  files: Schema.optionalKey(Schema.Array(MessageFileView)),
 });
 
 export type MessageView = typeof MessageView.Type;
@@ -313,6 +342,11 @@ export const UnsentMessageView = Schema.Struct({
   authorName: Schema.String,
   /** `null` for a message of the channel; for a reply, its thread. */
   reply: Schema.NullOr(UnsentReplyView),
+  /**
+   * The files it carries, already on the server, in the order sent;
+   * missing for a message with none. Names and sizes only, never bytes.
+   */
+  files: Schema.optionalKey(Schema.Array(MessageFileView)),
 });
 
 export type UnsentMessageView = typeof UnsentMessageView.Type;
@@ -402,6 +436,8 @@ export const GoneUnsentView = Schema.Struct({
   canTryAgain: Schema.Boolean,
   /** `null` for a message of the channel; for a reply, its thread. */
   reply: Schema.NullOr(UnsentReplyView),
+  /** The files it carries, as `UnsentMessageView.files`; missing for none. */
+  files: Schema.optionalKey(Schema.Array(MessageFileView)),
 });
 
 export type GoneUnsentView = typeof GoneUnsentView.Type;

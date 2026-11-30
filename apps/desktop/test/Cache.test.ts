@@ -919,6 +919,8 @@ describe("what layout 9 leaves on the disk", () => {
           parent_excerpt = '${kept}' WHERE sequence = 3;
         ALTER TABLE messages DROP COLUMN reactions;
         ALTER TABLE messages DROP COLUMN deleted_at;
+        ALTER TABLE messages DROP COLUMN files;
+        ALTER TABLE unsent_messages DROP COLUMN files;
         PRAGMA user_version = 8;
       `);
       raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");

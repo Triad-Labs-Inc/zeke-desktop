@@ -7,6 +7,7 @@ import {
   type Message,
   messageChangesMaxLimit,
   messagePageSize,
+  type MessageFile,
   type MessageSendOutcome,
   type MessagesViewEncoded,
   NotSignedIn,
@@ -40,7 +41,7 @@ import {
   newestPageStretch,
   sentStretch,
 } from "../cache/messageRuns.ts";
-import type { UnsentMessage } from "../cache/unsentMessages.ts";
+import type { UnsentMessage, UnsentReply } from "../cache/unsentMessages.ts";
 import { type ChannelKey, channelKeyText, isSameChannel } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
 import { makeCoalesced } from "../coalesced.ts";
@@ -216,6 +217,18 @@ import {
  * A message's text is never logged, here, in `ServerApi` or in the cache:
  * every log line is a fixed sentence, with at most a failure's name.
  */
+
+/**
+ * What a message keeps besides its text, read when the person pressed
+ * Send (`Messages.prepareSend`): its channel, the names to show once it is
+ * gone, and, for a reply, its thread with the parent's excerpt then.
+ */
+export interface PreparedSend {
+  readonly key: ChannelKey;
+  readonly workspaceName: string;
+  readonly channelName: string;
+  readonly reply: UnsentReply | null;
+}
 
 /** Hears about every change, to pass it on to the window. */
 export class MessagesListener extends Context.Service<
@@ -429,6 +442,13 @@ const makeMessages = Effect.gen(function* () {
   // How many times a message was asked to be brought into view, to number
   // the next ask (`revealMessage`).
   let revealsAsked = 0;
+  // Who hears that the server answered an account's call, or its live
+  // connection came back (`followReachable`): the attachments' uploads.
+  const reachableListeners: Array<(accountId: string) => Effect.Effect<void>> = [];
+
+  /** Tells `reachableListeners` that the server answered a call of `accountId`. */
+  const tellReachable = (accountId: string) =>
+    Effect.forEach(reachableListeners, (follower) => follower(accountId), { discard: true });
   // The newest mark of each thread waiting for its post, by
   // `threadMarkKey` (the rules of marking are in `threadSeen.ts`).
   const pendingThreadPosts = new Map<string, ThreadMark>();
@@ -1419,6 +1439,7 @@ const makeMessages = Effect.gen(function* () {
       if (yield* markReachable(accountId)) {
         yield* flushAccount(accountId, false);
       }
+      yield* tellReachable(accountId);
     });
 
   /**
@@ -1539,6 +1560,10 @@ const makeMessages = Effect.gen(function* () {
                 parentMessageId: entry.reply.parentMessageId,
                 alsoInChannel: entry.reply.alsoInChannel,
               }),
+          // The same files at every try: they wait on the server, ready.
+          ...(entry.files === undefined || entry.files.length === 0
+            ? {}
+            : { fileIds: entry.files.map((file) => file.id) }),
         })
         .pipe(Effect.result);
       // Whether this send was the person's Try again: only its own answer says.
@@ -1809,6 +1834,7 @@ const makeMessages = Effect.gen(function* () {
     Effect.gen(function* () {
       yield* markReachable(accountId);
       yield* flushAccount(accountId, false);
+      yield* tellReachable(accountId);
     });
 
   /**
@@ -1833,16 +1859,18 @@ const makeMessages = Effect.gen(function* () {
       return entry;
     });
 
-  const send = (
-    accountId: string,
-    workspaceId: string,
-    channelId: string,
-    text: string,
+  /**
+   * Checks a send to `key` (with `reply`, a reply in the thread open there)
+   * as the person presses Send, and reads what the queued message keeps
+   * then (`PreparedSend`); or answers why nothing may be queued: the
+   * channel is no longer on screen, the thread no longer open, or the
+   * queue is at a cap (`sendQueue.ts`).
+   */
+  const prepareSend = (
+    key: ChannelKey,
     reply: SendReplyRequest | null,
-  ): Effect.Effect<MessageSendOutcome> =>
+  ): Effect.Effect<PreparedSend | Exclude<MessageSendOutcome, "queued" | "not-valid">> =>
     Effect.gen(function* () {
-      yield* setNotice(null);
-      const key = { accountId, workspaceId, channelId };
       if (!(yield* onScreenOrLog(key, "send a message"))) {
         return "not-on-screen";
       }
@@ -1853,7 +1881,7 @@ const makeMessages = Effect.gen(function* () {
         );
         return "not-on-screen";
       }
-      if (queueFull(yield* cache.unsentMessages(accountId), key) !== null) {
+      if (queueFull(yield* cache.unsentMessages(key.accountId), key) !== null) {
         // The text box stops at the caps itself and says why; this is the
         // backstop.
         yield* Effect.logWarning(
@@ -1861,10 +1889,32 @@ const makeMessages = Effect.gen(function* () {
         );
         return "queue-full";
       }
-      // The main process makes the id, never the window: it is what keeps a
-      // message from being saved twice, however often it is sent.
-      const clientMessageId = yield* Effect.sync(() => crypto.randomUUID());
       const names = yield* channels.namesOf(key);
+      return {
+        key,
+        workspaceName: names?.workspaceName ?? "",
+        channelName: names?.channelName ?? "",
+        reply: reply === null ? null : { ...reply, ...parentExcerptOf(current) },
+      };
+    });
+
+  /**
+   * Puts a message `prepareSend` checked at the end of the send queue, with
+   * `files` (already ready on the server), and starts sending it; whether
+   * its channel is still on screen or not: it was when the person pressed
+   * Send. Checks the queue's caps again, which a wait may have filled.
+   */
+  const queuePrepared = (
+    prepared: PreparedSend,
+    clientMessageId: string,
+    text: string,
+    files: ReadonlyArray<MessageFile>,
+  ): Effect.Effect<"queued" | "queue-full"> =>
+    Effect.gen(function* () {
+      const { key } = prepared;
+      if (queueFull(yield* cache.unsentMessages(key.accountId), key) !== null) {
+        return "queue-full";
+      }
       // The window hears of it from the cache (`followUnsent`).
       yield* cache.queueUnsent({
         ...key,
@@ -1872,12 +1922,32 @@ const makeMessages = Effect.gen(function* () {
         text,
         status: "waiting",
         problem: null,
-        workspaceName: names?.workspaceName ?? "",
-        channelName: names?.channelName ?? "",
-        reply: reply === null ? null : { ...reply, ...parentExcerptOf(current) },
+        workspaceName: prepared.workspaceName,
+        channelName: prepared.channelName,
+        reply: prepared.reply,
+        ...(files.length === 0 ? {} : { files }),
       });
-      yield* tryNow(accountId, key);
+      yield* tryNow(key.accountId, key);
       return "queued";
+    });
+
+  const send = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    text: string,
+    reply: SendReplyRequest | null,
+  ): Effect.Effect<MessageSendOutcome> =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const prepared = yield* prepareSend({ accountId, workspaceId, channelId }, reply);
+      if (typeof prepared === "string") {
+        return prepared;
+      }
+      // The main process makes the id, never the window: it is what keeps a
+      // message from being saved twice, however often it is sent.
+      const clientMessageId = yield* Effect.sync(() => crypto.randomUUID());
+      return yield* queuePrepared(prepared, clientMessageId, text, []);
     });
 
   const retryUnsent = (
@@ -2762,6 +2832,12 @@ const makeMessages = Effect.gen(function* () {
         yield* threads.loadOlder({ accountId, workspaceId, channelId }, parentMessageId);
       }),
     send,
+    prepareSend: (key, reply) => Effect.andThen(setNotice(null), prepareSend(key, reply)),
+    queuePrepared,
+    followReachable: (follower) =>
+      Effect.sync(() => {
+        reachableListeners.push(follower);
+      }),
     retryUnsent,
     deleteUnsent,
     deleteGone,
@@ -2904,6 +2980,35 @@ export class Messages extends Context.Service<
       text: string,
       reply: SendReplyRequest | null,
     ): Effect.Effect<MessageSendOutcome>;
+    /**
+     * For a send with files (`Attachments`): checks, as the person presses
+     * Send, that a message may be queued to `key` (on screen, the thread
+     * open, below the queue's caps), and reads what it keeps; or answers
+     * why not, as `send` would.
+     */
+    prepareSend(
+      key: ChannelKey,
+      reply: SendReplyRequest | null,
+    ): Effect.Effect<PreparedSend | Exclude<MessageSendOutcome, "queued" | "not-valid">>;
+    /**
+     * Queues a message `prepareSend` checked, with the files it carries
+     * (each ready on the server), under `clientMessageId`, and starts
+     * sending it, on screen or not; `queue-full` when a cap filled since.
+     */
+    queuePrepared(
+      prepared: PreparedSend,
+      clientMessageId: string,
+      text: string,
+      files: ReadonlyArray<MessageFile>,
+    ): Effect.Effect<"queued" | "queue-full">;
+    /**
+     * Calls `follower` whenever a call of an account got an answer from the
+     * server, or its live connection opened or passed a check: for
+     * `Attachments`, whose uploads waiting for the connection go then.
+     * `Messages` does not depend on it. It runs in the caller's fiber, so it
+     * must not wait for the server.
+     */
+    followReachable(follower: (accountId: string) => Effect.Effect<void>): Effect.Effect<void>;
     /**
      * Try again: sends the not-sent message `clientMessageId` of the channel on
      * screen, or one "Messages not sent" offers to try again

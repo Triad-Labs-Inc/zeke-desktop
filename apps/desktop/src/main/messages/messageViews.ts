@@ -224,6 +224,20 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
           reacted: reaction.reacted,
           people: reaction.people.map((person) => ({ userId: person.userId, name: person.name })),
         })),
+    // Missing for none, as the view says; a deleted message has none.
+    ...(deleted || message.files === undefined || message.files.length === 0
+      ? {}
+      : {
+          files: message.files.map((file) => ({
+            id: file.id,
+            name: file.name,
+            size: file.size,
+            kind: file.kind,
+            width: file.width,
+            height: file.height,
+            hasPreview: file.hasPreview,
+          })),
+        }),
   });
 };
 

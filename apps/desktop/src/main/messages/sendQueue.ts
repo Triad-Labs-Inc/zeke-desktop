@@ -2,6 +2,8 @@ import { maxMentionedPeople } from "@zeke/shared/mentionTokens";
 import {
   ChannelNotFound,
   ConversationPersonGone,
+  FileNotFound,
+  FileNotReady,
   formatCharacterCount,
   InvalidWorkspaceRequest,
   messageMaxLength,
@@ -200,7 +202,10 @@ export type SendFailureOutcome =
  * is a channel the person must join to post in; a reply whose parent the
  * server does not find has its own (`MessageNotFound`), which says
  * nothing of the channel or the workspace, and so does a reply to a
- * message that cannot have a thread (`ReplyNotAllowed`).
+ * message that cannot have a thread (`ReplyNotAllowed`). A message whose
+ * files are no longer the person's uploads ready to send there
+ * (`FileNotFound`, `FileNotReady`: in practice removed by the server's
+ * sweep of uploads never sent, a day after they started) is `files-gone`.
  */
 export const classifySendFailure = (failure: SendMessageFailure): SendFailureOutcome => {
   if (failure instanceof ServerUnreachable) {
@@ -224,6 +229,9 @@ export const classifySendFailure = (failure: SendMessageFailure): SendFailureOut
   }
   if (failure instanceof ReplyNotAllowed) {
     return { kind: "refused", problem: "cannot-reply", gone: undefined };
+  }
+  if (failure instanceof FileNotFound || failure instanceof FileNotReady) {
+    return { kind: "refused", problem: "files-gone", gone: undefined };
   }
   if (failure instanceof InvalidWorkspaceRequest) {
     return { kind: "refused", problem: "invalid", gone: undefined };
@@ -307,6 +315,7 @@ export const problemSentences: Readonly<Record<UnsentProblem, string>> = {
   "person-left": "This person is no longer in the workspace.",
   "thread-gone": "The message this replies to is not in this channel.",
   "cannot-reply": "This message can't be replied to.",
+  "files-gone": "Its files are no longer on the server. Add them again in a new message.",
 };
 
 /** Why `entry` was not sent, on its row: as `problemSentences`, in a conversation's words. */
@@ -359,6 +368,22 @@ export const canDeleteUnsent = (
   entry.status === "not-sent" ||
   (failed.has(entry.clientMessageId) && !sending.has(entry.clientMessageId));
 
+/** A queued message's files as the window gets them: missing for none. */
+const filesView = (entry: UnsentMessage) =>
+  entry.files === undefined || entry.files.length === 0
+    ? {}
+    : {
+        files: entry.files.map((file) => ({
+          id: file.id,
+          name: file.name,
+          size: file.size,
+          kind: file.kind,
+          width: file.width,
+          height: file.height,
+          hasPreview: file.hasPreview,
+        })),
+      };
+
 /** A queued reply's thread as the window gets it; `null` for a message of the channel. */
 const replyView = (entry: UnsentMessage) =>
   entry.reply === null
@@ -401,6 +426,7 @@ export const unsentRowsFor = (
       canDelete: canDeleteUnsent(entry, sending, failed),
       authorName,
       reply: replyView(entry),
+      ...filesView(entry),
     }));
 
 /** Whether an unsent message's row shows in the main list: all but the plain replies. */
@@ -571,6 +597,7 @@ export const goneRowsOf = (
         problem: listing.saysWhy ? problemSentenceFor(entry) : null,
         canTryAgain: listing.canTryAgain,
         reply: replyView(entry),
+        ...filesView(entry),
       },
     ];
   });

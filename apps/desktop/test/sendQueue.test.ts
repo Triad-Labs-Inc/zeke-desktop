@@ -9,6 +9,8 @@ import {
   NotSignedIn,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
+  FileNotFound,
+  FileNotReady,
 } from "@zeke/shared";
 import { maxUnsentPerAccount, maxUnsentPerChannel } from "@zeke/shared/unsentMessages";
 import { describe, expect, it } from "vitest";
@@ -115,6 +117,16 @@ describe("classifySendFailure", () => {
       "a workspace gone",
       new WorkspaceNotFound({ message: "" }),
       { kind: "refused", problem: "gone", gone: "workspace" },
+    ],
+    [
+      "a file the server no longer holds for the person",
+      new FileNotFound({ message: "" }),
+      { kind: "refused", problem: "files-gone", gone: undefined },
+    ],
+    [
+      "a file not ready to send",
+      new FileNotReady({ message: "" }),
+      { kind: "refused", problem: "files-gone", gone: undefined },
     ],
     [
       "a request the app could not build",

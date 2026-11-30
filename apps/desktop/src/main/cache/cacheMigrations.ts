@@ -293,6 +293,22 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
     // so every row of layout 10 truly has none, which NULL says.
     database.exec("ALTER TABLE messages ADD COLUMN reactions TEXT;");
   },
+  (database) => {
+    // Files. `files`, on a message's row, holds the files sent with it as
+    // the JSON of `Message.files` (NULL for none), and on a queued
+    // message's row the files it carries, already on the server, the same
+    // way (NULL for none): a retry sends the same files.
+    //
+    // Runs are kept, as steps 10 and 11 kept them: no released server sent
+    // files before this layout, so NULL is right for every row of layout 11,
+    // and a message's files never change once it is saved (a delete only
+    // takes them away, which its larger `change` brings). The send
+    // queue's rows are kept, each with no file.
+    database.exec(`
+      ALTER TABLE messages ADD COLUMN files TEXT;
+      ALTER TABLE unsent_messages ADD COLUMN files TEXT;
+    `);
+  },
 ];
 
 /**

@@ -12,7 +12,7 @@ import {
   sentStretch,
   threadPageClaim,
 } from "../src/main/cache/messageRuns.ts";
-import { cachedMessages, makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
+import { cachedMessages, makeCacheFolder, removeCacheFolders, toLayout10 } from "./cacheFakes.ts";
 
 /**
  * The cache's message rows with threads, on a real file: every statement
@@ -698,6 +698,8 @@ describe("edits in the cache", () => {
       UPDATE messages SET parent_excerpt = 'Message 1' WHERE parent_message_id IS NOT NULL;
       ALTER TABLE messages DROP COLUMN reactions;
       ALTER TABLE messages DROP COLUMN deleted_at;
+      ALTER TABLE messages DROP COLUMN files;
+      ALTER TABLE unsent_messages DROP COLUMN files;
       PRAGMA user_version = 8;
     `);
     const [before] = raw
@@ -790,6 +792,50 @@ describe("deletes in the cache", () => {
     // Applying the same delete again removes nothing more.
     database.saveChanges(engine, generalId, [deletedCopy(gone, 1)], undefined);
     assert.isFalse(database.takeTextOverwritten());
+    database.close();
+  });
+
+  it("keep a message's files with it, an edit's copy too, and take them away with its delete", () => {
+    const { filePath, database } = openFile();
+    const file = {
+      id: uuid(9, 1),
+      name: "photo.png",
+      size: 1234,
+      kind: "png" as const,
+      width: 640,
+      height: 480,
+      hasPreview: true,
+    };
+    const withFile: Message = { ...written(2), files: [file] };
+    database.saveMessages(engine, generalId, pageAt([written(1), withFile], 2, 0));
+    const filesOf = () =>
+      cachedMessages(database.newestMessages(engine, generalId, 50)).map((entry) => [
+        entry.sequence,
+        entry.files?.map((one) => one.name),
+      ]);
+    assert.deepStrictEqual(filesOf(), [
+      [1, undefined],
+      [2, ["photo.png"]],
+    ]);
+    // An edit keeps them: the server's copy still carries them.
+    database.saveChanges(engine, generalId, [editedTo(withFile, "Fixed", 1)], {
+      from: 0,
+      reached: 1,
+    });
+    assert.deepStrictEqual(filesOf(), [
+      [1, undefined],
+      [2, ["photo.png"]],
+    ]);
+    // A delete takes them away; a page read before it cannot bring them back.
+    database.saveChanges(engine, generalId, [{ ...deletedCopy(withFile, 2), files: [] }], {
+      from: 1,
+      reached: 2,
+    });
+    database.saveMessages(engine, generalId, pageAt([written(1), withFile], 2, 0));
+    const raw = new DatabaseSync(filePath);
+    const row = raw.prepare("SELECT files FROM messages WHERE sequence = 2").get();
+    raw.close();
+    assert.strictEqual(row?.["files"], null);
     database.close();
   });
 
@@ -1175,9 +1221,7 @@ describe("reactions in the cache", () => {
     const { filePath, database } = openFile();
     database.saveMessages(engine, generalId, pageAt([written(1), written(2)], 2, 0));
     database.close();
-    const raw = new DatabaseSync(filePath);
-    raw.exec("ALTER TABLE messages DROP COLUMN reactions; PRAGMA user_version = 10;");
-    raw.close();
+    toLayout10(filePath);
     const reopened = openCacheDatabase(filePath);
     const kept = cachedMessages(reopened.newestMessages(engine, generalId, 50));
     assert.deepStrictEqual(

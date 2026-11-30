@@ -254,6 +254,21 @@ export {
 export { AppearanceView, type AppearanceViewEncoded, ThemeChoice } from "./DesktopAppearance.ts";
 export { MacOptionsView, type MacOptionsViewEncoded } from "./DesktopMacOptions.ts";
 export {
+  AttachmentStatus,
+  AttachmentsSendAnswer,
+  type AttachmentsSendAnswerEncoded,
+  AttachmentsSendEndView,
+  AttachmentsSendingView,
+  AttachmentsSendOutcome,
+  AttachmentsSendRequest,
+  AttachmentsView,
+  type AttachmentsViewEncoded,
+  AttachmentView,
+  DraftAttachmentsView,
+  DraftPlace,
+  ImageSide,
+} from "./DesktopAttachments.ts";
+export {
   ComposerChoicesView,
   type ComposerChoicesViewEncoded,
   RecentEmoji,
@@ -328,6 +343,7 @@ export {
   MessageSendAnswer,
   type MessageSendAnswerEncoded,
   MessageEventView,
+  MessageFileView,
   MessageMentionsView,
   MessageReactionView,
   ReactionFailureView,
