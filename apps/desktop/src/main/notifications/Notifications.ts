@@ -84,7 +84,9 @@ import {
  *   `mentionsReader`; for a reaction, for its text, that it is still the
  *   person's and still there, that the reaction is still on it, the
  *   reactor's name (its reactions name up to ten people) and, for a
- *   reply, its thread. A read that fails is not tried again.
+ *   reply, its thread, once per message per minute (the reactions after
+ *   it within the minute are shown from that read: `openReactionGroup`).
+ *   A read that fails is not tried again.
  *
  * A reactor the message's reactions do not name (past ten) is "Someone".
  * Reactions to one message within a minute make one notification, kept
@@ -197,9 +199,10 @@ const makeNotifications = Effect.gen(function* () {
   // by its change number, apart from new messages, whose sequence the
   // edited message already took.
   const notedChanges = yield* Ref.make<Noted>(new Map());
-  // The reactions already decided, per channel, by their change number,
-  // apart from edits' (each change number is one change, so they could
-  // share; apart, each kind's memory is its own).
+  // The reactions already decided, per channel, by their change number.
+  // Kept apart from edits' so a burst of reactions cannot push an edit's
+  // change number out of the per-channel limit (`notedPerChannel`) and
+  // let the room's repeat of that edit notify twice.
   const notedReactions = yield* Ref.make<Noted>(new Map());
   // Reactions to one message within a minute make one notification.
   const reactionGroups = yield* Ref.make<ReactionGroups>(new Map());

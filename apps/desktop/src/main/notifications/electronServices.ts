@@ -25,15 +25,6 @@ import { escapedForMarkup } from "./notificationRules.ts";
  */
 const heldAtMost = 50;
 
-/**
- * A notification shown with an `id` replaces the one still shown under it
- * (the reactions to one message within a minute): the held one is closed
- * first, which takes it off the screen and out of Notification Center,
- * and the new one carries the same id, which macOS (`UNNotificationRequest`'s
- * identifier) and Windows (the toast's tag) treat as the same
- * notification, so at most one shows. Linux has no ids: closing the held
- * one is all it does there.
- */
 export const electronNotifier = (appPageUrl: string) =>
   Layer.sync(Notifier, () => notifierFor(appPageUrl));
 
@@ -75,6 +66,14 @@ function notifierFor(appPageUrl: string) {
             silent,
             ...(id === undefined ? {} : { id }),
           });
+          // A notification shown with an `id` replaces the one still shown
+          // under it (the reactions to one message within a minute): the
+          // held one is closed first, which takes it off the screen and out
+          // of Notification Center, and the new one carries the same id,
+          // which macOS (`UNNotificationRequest`'s identifier) and Windows
+          // (the toast's tag) treat as the same notification, so at most
+          // one shows. Linux has no ids: closing the held one is all it
+          // does there.
           const replaced = id === undefined ? undefined : byId.get(id);
           if (replaced !== undefined) {
             release(replaced);
