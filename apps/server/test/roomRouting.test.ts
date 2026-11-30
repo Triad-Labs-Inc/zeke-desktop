@@ -399,6 +399,7 @@ const edited = (
   mentionsRemoved: false,
   countsChanged: false,
   deletedSequence: null,
+  reacted: null,
   ...extra,
 });
 
@@ -506,6 +507,212 @@ describe("a channel's changed messages", () => {
         reactionOnly: true,
       });
     }
+  });
+});
+
+/** A reaction by `reactorUserId` to a message `authorUserId` wrote. */
+const reactedBy = (authorUserId: string, reactorUserId: string) => ({
+  authorUserId,
+  reactorUserId,
+  messageId: "00000000-0000-4000-8000-0000000000bb",
+  sequence: 5,
+  emoji: "🎉",
+});
+
+describe("a reaction added to someone's message", () => {
+  it("reaches only the author's connections, after the change everyone hears", () => {
+    const state = connect(
+      fullRoom(),
+      { connection: connectionOf("ada", { connectionId: "ada-2" }), member: reread("ada") },
+      now,
+    ).state;
+    const outcome = applyCommand(
+      state,
+      edited(secret, false, { reacted: reactedBy("ada", "grace") }),
+      now,
+    );
+    assert.strictEqual(outcome.state, state);
+    // The change itself is the same as with no reaction: it names nobody.
+    assert.deepStrictEqual(recipients(outcome, "MessagesChanged"), ["ada-1", "ada-2", "grace-1"]);
+    for (const delivery of outcome.deliveries.filter((entry) =>
+      Predicate.isTagged(entry.notice, "MessagesChanged"),
+    )) {
+      assert.deepStrictEqual(delivery.notice, {
+        _tag: "MessagesChanged",
+        channelId: secret,
+        change: 4,
+      });
+    }
+    assert.deepStrictEqual(recipients(outcome, "MessageReacted"), ["ada-1", "ada-2"]);
+    for (const delivery of outcome.deliveries.filter((entry) =>
+      Predicate.isTagged(entry.notice, "MessageReacted"),
+    )) {
+      assert.deepStrictEqual(delivery.notice, {
+        _tag: "MessageReacted",
+        channelId: secret,
+        messageId: "00000000-0000-4000-8000-0000000000bb",
+        sequence: 5,
+        emoji: "🎉",
+        reactorUserId: "grace",
+        change: 4,
+      });
+    }
+    // Each connection hears the change before the reaction.
+    const toAda = outcome.deliveries.filter((delivery) => delivery.connectionId === "ada-1");
+    assert.lengthOf(toAda, 2);
+    assert.isTrue(Predicate.isTagged(toAda[0]?.notice, "MessagesChanged"));
+    assert.isTrue(Predicate.isTagged(toAda[1]?.notice, "MessageReacted"));
+  });
+
+  it("reaches nobody when the author no longer hears the channel", () => {
+    // Linus is not in the private channel: the change does not reach him, nor this.
+    const elsewhere = applyCommand(
+      fullRoom(),
+      edited(secret, false, { reacted: reactedBy("linus", "grace") }),
+      now,
+    );
+    assert.deepStrictEqual(recipients(elsewhere, "MessageReacted"), []);
+    assert.deepStrictEqual(recipients(elsewhere, "MessagesChanged"), ["ada-1", "grace-1"]);
+  });
+});
+
+/**
+ * A command as a Worker older than the room may send it during a deploy:
+ * `fields`, typed loosely, since the room's type has fields that Worker
+ * never knew.
+ */
+const fromOlderWorker = (fields: Record<string, unknown>): RoomCommand =>
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the very point: a shape the type no longer allows
+  fields as unknown as RoomCommand;
+
+describe("a command from a Worker older or newer than the room", () => {
+  it("routes a MessagesChanged without the fields added after it, as one with none of them", () => {
+    const state = fullRoom();
+    const plain = { _tag: "MessagesChanged" as const, channelId: secret, change: 4 };
+    // Before deletes (no countsChanged, deletedSequence) and reactions (no
+    // reactionOnly, no reacted).
+    const fromEdits = applyCommand(
+      state,
+      fromOlderWorker({
+        kind: "MessagesChanged",
+        channelId: secret,
+        change: 4,
+        isPublic: false,
+        mentioned: null,
+        mentionsRemoved: false,
+      }),
+      now,
+    );
+    // Before reactions (no reactionOnly, no reacted).
+    const fromDeletes = applyCommand(
+      state,
+      fromOlderWorker({
+        kind: "MessagesChanged",
+        channelId: secret,
+        change: 4,
+        isPublic: false,
+        mentioned: null,
+        mentionsRemoved: true,
+        countsChanged: true,
+        deletedSequence: 7,
+      }),
+      now,
+    );
+    // With nothing but the first three fields.
+    const bare = applyCommand(
+      state,
+      fromOlderWorker({ kind: "MessagesChanged", channelId: secret, change: 4, isPublic: false }),
+      now,
+    );
+    for (const outcome of [fromEdits, bare]) {
+      assert.deepStrictEqual(recipients(outcome, "MessagesChanged"), ["ada-1", "grace-1"]);
+      assert.deepStrictEqual(recipients(outcome, "MessageReacted"), []);
+      for (const delivery of outcome.deliveries) {
+        assert.deepStrictEqual(delivery.notice, plain);
+      }
+    }
+    assert.deepStrictEqual(recipients(fromDeletes, "MessagesChanged"), ["ada-1", "grace-1"]);
+    assert.deepStrictEqual(recipients(fromDeletes, "MessageReacted"), []);
+    for (const delivery of fromDeletes.deliveries) {
+      assert.deepStrictEqual(delivery.notice, {
+        ...plain,
+        mentionsRemoved: true,
+        countsChanged: true,
+        deletedSequence: 7,
+      });
+    }
+  });
+
+  it("routes a reaction's MessagesChanged from before reaction notifications as reactionOnly, telling no author", () => {
+    const outcome = applyCommand(
+      fullRoom(),
+      fromOlderWorker({
+        kind: "MessagesChanged",
+        channelId: secret,
+        change: 4,
+        isPublic: false,
+        mentioned: null,
+        mentionsRemoved: false,
+        countsChanged: false,
+        deletedSequence: null,
+        reactionOnly: true,
+      }),
+      now,
+    );
+    assert.deepStrictEqual(recipients(outcome, "MessagesChanged"), ["ada-1", "grace-1"]);
+    assert.deepStrictEqual(recipients(outcome, "MessageReacted"), []);
+    for (const delivery of outcome.deliveries) {
+      assert.deepStrictEqual(delivery.notice, {
+        _tag: "MessagesChanged",
+        channelId: secret,
+        change: 4,
+        reactionOnly: true,
+      });
+    }
+  });
+
+  it("reads a delete's counts without its sequence as counts with no sequence", () => {
+    const outcome = applyCommand(
+      fullRoom(),
+      fromOlderWorker({
+        kind: "MessagesChanged",
+        channelId: secret,
+        change: 4,
+        isPublic: false,
+        countsChanged: true,
+      }),
+      now,
+    );
+    for (const delivery of outcome.deliveries) {
+      assert.deepStrictEqual(delivery.notice, {
+        _tag: "MessagesChanged",
+        channelId: secret,
+        change: 4,
+        countsChanged: true,
+      });
+    }
+  });
+
+  it("ignores a kind it does not know, from a newer Worker, and keeps its state", () => {
+    const state = fullRoom();
+    const outcome = applyCommand(
+      state,
+      fromOlderWorker({ kind: "SomethingNew", sessionId: "ada-session", channelId: secret }),
+      now,
+    );
+    assert.strictEqual(outcome.state, state);
+    assert.deepStrictEqual(outcome.deliveries, []);
+    assert.deepStrictEqual(outcome.closings, []);
+  });
+
+  it("routes a known kind with extra fields from a newer Worker as it would without them", () => {
+    const state = fullRoom();
+    const withExtra = applyCommand(
+      state,
+      fromOlderWorker({ ...edited(secret, false), somethingNew: true }),
+      now,
+    );
+    assert.deepStrictEqual(withExtra, applyCommand(state, edited(secret, false), now));
   });
 });
 

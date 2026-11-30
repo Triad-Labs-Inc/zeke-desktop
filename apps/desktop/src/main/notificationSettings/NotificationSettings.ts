@@ -3,7 +3,10 @@ import {
   type NotificationSettings as ServerNotificationSettings,
   type NotificationSettingsView,
 } from "@zeke/shared";
-import type { NotificationSettingsValues } from "@zeke/shared/notifySettings";
+import {
+  defaultNotificationSettings,
+  type NotificationSettingsValues,
+} from "@zeke/shared/notifySettings";
 import { Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
 import { Accounts } from "../accounts/Accounts.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
@@ -15,6 +18,7 @@ import {
   finishSave,
   type SaveToSend,
   followSessions,
+  saveRequestOf,
   type SettingsState,
   settingsForView,
   settingsNotices,
@@ -27,7 +31,8 @@ import {
 
 /**
  * Each confirmed account's notification settings: what to notify about,
- * whether a notification shows the message, and whether it plays a sound,
+ * whether a notification shows the message, whether it plays a sound, and
+ * whether someone else's reaction to the person's message notifies them,
  * one for all the account's workspaces on all its computers. The rules,
  * and why, are at the top of `settingsLists.ts`; this file holds the state,
  * in memory only, and makes the calls.
@@ -54,10 +59,16 @@ export class NotificationSettingsListener extends Context.Service<
   { changed(view: NotificationSettingsView): Effect.Effect<void> }
 >()("@zeke/desktop/NotificationSettingsListener") {}
 
+/**
+ * The server's answer as the settings; one from before reactions to my
+ * messages says none: shown on, its default, and never saved unless the
+ * person changes it (`saveRequestOf`).
+ */
 const valuesOf = (answer: ServerNotificationSettings): NotificationSettingsValues => ({
   notifyAbout: answer.notifyAbout,
   showMessage: answer.showMessage,
   playSound: answer.playSound,
+  notifyReactions: answer.notifyReactions ?? defaultNotificationSettings.notifyReactions,
 });
 
 const makeNotificationSettings = Effect.gen(function* () {
@@ -69,6 +80,17 @@ const makeNotificationSettings = Effect.gen(function* () {
   const coalesced = yield* makeCoalesced(scope);
 
   const state = yield* Ref.make<SettingsState>(emptySettings);
+  // The accounts whose server's last answer said nothing of reactions to
+  // my messages (see `saveRequestOf`).
+  const reactionsUnknown = new Set<string>();
+  /** Notes whether `answer`, `accountId`'s server's, says reactions to my messages. */
+  const noteReactionsOf = (accountId: string, answer: ServerNotificationSettings) => {
+    if (answer.notifyReactions === undefined) {
+      reactionsUnknown.add(accountId);
+    } else {
+      reactionsUnknown.delete(accountId);
+    }
+  };
   // Changes are told one at a time, so the window never gets an older view last.
   const publishLock = yield* Semaphore.make(1);
   const lastPublished = yield* Ref.make("");
@@ -121,6 +143,7 @@ const makeNotificationSettings = Effect.gen(function* () {
           yield* update((current) => finishLoad(current, accountId, number, undefined));
           return;
         }
+        noteReactionsOf(accountId, answer.success);
         yield* update((current) =>
           finishLoad(current, accountId, number, valuesOf(answer.success)),
         );
@@ -164,7 +187,12 @@ const makeNotificationSettings = Effect.gen(function* () {
       let next = first;
       while (next !== undefined) {
         const { number, values } = next;
-        const answer = yield* server.saveNotificationSettings(token, values).pipe(Effect.result);
+        const answer = yield* server
+          .saveNotificationSettings(token, saveRequestOf(values, !reactionsUnknown.has(accountId)))
+          .pipe(Effect.result);
+        if (Result.isSuccess(answer)) {
+          noteReactionsOf(accountId, answer.success);
+        }
         if (Result.isFailure(answer)) {
           yield* Effect.logWarning(
             `Saving the notification settings failed: ${describeFailure(answer.failure)}`,

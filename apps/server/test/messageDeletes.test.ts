@@ -227,6 +227,7 @@ describe("deleting a message", () => {
               mentionsRemoved: true,
               countsChanged: true,
               deletedSequence: doomed.message.sequence,
+              reacted: null,
             },
           ]);
           // Counts follow; pages leave it out; the changes carry it.
@@ -347,6 +348,7 @@ describe("deleting a message", () => {
               mentionsRemoved: false,
               countsChanged: false,
               deletedSequence: null,
+              reacted: null,
             },
           ]);
           const thread = yield* expectJson(

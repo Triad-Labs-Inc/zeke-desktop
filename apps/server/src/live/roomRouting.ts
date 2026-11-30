@@ -58,7 +58,15 @@ export type {
  * about access: notices carry no message text, and the app reads everything
  * through the server's routes, which check Postgres again. So a stale note
  * can leak at most "something happened in channel X", "someone is typing"
- * or "someone is online", and only until the next check.
+ * or "someone is online", and only until the next check. One notice says
+ * more: `MessageReacted` tells a message's author who reacted to it, with
+ * which emoji, and the message's id, so an author just removed from a
+ * private channel whose note is still stale can learn that much of a
+ * reaction added meanwhile. That is accepted: it lasts only until the
+ * removal's own `NotesRefreshed` (or `AccessEnded`) lands, or at worst the
+ * check deadline; it carries no text; and the author could read the very
+ * same reactions on their own message a moment before. Nothing cheaper
+ * stops it: the room holds no other answer about access.
  *
  * Notes are read by different requests and can arrive out of order: a
  * connect or a check reads a note and then calls the room, and a write's
@@ -117,6 +125,10 @@ export type {
  *   message and for whom, and whether it took a mention away, and for a
  *   delete whether counts may have dropped: everyone it reaches may read
  *   the channel.
+ * - `MessageReacted` (someone added a reaction to someone else's
+ *   message): only the connections of the message's author that the
+ *   channel's `MessagesChanged` reaches, in the same command. Nobody else
+ *   learns who reacted from it; the author may read that anyway.
  * - `ChannelRead`: the connections of the one person who read the channel,
  *   so their other computers follow; nobody else learns how far anyone
  *   has read.
@@ -750,42 +762,75 @@ const hearsChannel =
     reaches(member, channelId) ||
     (isPublic && member.role !== "guest" && connection.viewing === channelId);
 
-/** Messages a channel had changed: to the people a `ChannelMessage` of it reaches. */
+/**
+ * Messages a channel had changed: to the people a `ChannelMessage` of it
+ * reaches; with `reacted`, the author of the message reacted to also
+ * hears `MessageReacted`, after it, if it reaches them.
+ *
+ * During a deploy a Worker isolate older than the room can still call it,
+ * with a command from before some of its fields: every field added after
+ * `channelId`, `change` and `isPublic` is read as missing means none
+ * (`?? null`, or falsy), never as an error, or that Worker's every change
+ * notice would be lost until the apps' next check.
+ */
 const messagesChanged = (
   state: RoomState,
   command: Extract<RoomCommand, { readonly kind: "MessagesChanged" }>,
   now: number,
-): RoomOutcome => ({
-  state,
-  deliveries: deliverTo(
+): RoomOutcome => {
+  const hears = hearsChannel(command.channelId, command.isPublic);
+  const mentioned = command.mentioned ?? null;
+  const reacted = command.reacted ?? null;
+  const deletedSequence = command.deletedSequence ?? null;
+  return {
     state,
-    now,
-    {
-      _tag: "MessagesChanged",
-      channelId: command.channelId,
-      change: command.change,
-      ...(command.mentioned === null
-        ? {}
-        : {
-            message: {
-              messageId: command.mentioned.messageId,
-              sequence: command.mentioned.sequence,
-              authorUserId: command.mentioned.authorUserId,
-              inMainList: command.mentioned.inMainList,
+    deliveries: [
+      ...deliverTo(
+        state,
+        now,
+        {
+          _tag: "MessagesChanged",
+          channelId: command.channelId,
+          change: command.change,
+          ...(mentioned === null
+            ? {}
+            : {
+                message: {
+                  messageId: mentioned.messageId,
+                  sequence: mentioned.sequence,
+                  authorUserId: mentioned.authorUserId,
+                  inMainList: mentioned.inMainList,
+                },
+                mentions: mentioned.mentions,
+              }),
+          ...(command.mentionsRemoved ? { mentionsRemoved: true } : {}),
+          ...(command.countsChanged ? { countsChanged: true } : {}),
+          ...(command.countsChanged && deletedSequence !== null ? { deletedSequence } : {}),
+          ...(command.reactionOnly === true ? { reactionOnly: true } : {}),
+        },
+        hears,
+      ),
+      ...(reacted === null
+        ? []
+        : deliverTo(
+            state,
+            now,
+            {
+              _tag: "MessageReacted",
+              channelId: command.channelId,
+              messageId: reacted.messageId,
+              sequence: reacted.sequence,
+              emoji: reacted.emoji,
+              reactorUserId: reacted.reactorUserId,
+              change: command.change,
             },
-            mentions: command.mentioned.mentions,
-          }),
-      ...(command.mentionsRemoved ? { mentionsRemoved: true } : {}),
-      ...(command.countsChanged ? { countsChanged: true } : {}),
-      ...(command.countsChanged && command.deletedSequence !== null
-        ? { deletedSequence: command.deletedSequence }
-        : {}),
-      ...(command.reactionOnly === true ? { reactionOnly: true } : {}),
-    },
-    hearsChannel(command.channelId, command.isPublic),
-  ),
-  closings: [],
-});
+            (connection, member) =>
+              member.userId === reacted.authorUserId && hears(connection, member),
+          )),
+    ],
+    closings: [],
+  };
+};
 
 /** A message was saved in a channel. */
 const channelMessage = (
@@ -1099,7 +1144,13 @@ export const applyCommand = (state: RoomState, command: RoomCommand, now: number
   if (command.kind === "AccessEnded") {
     return accessEnded(state, command, now);
   }
-  return sessionEnded(state, command.sessionId, now);
+  if (command.kind === "SessionEnded") {
+    return sessionEnded(state, command.sessionId, now);
+  }
+  // A kind this room does not know, from a Worker newer than it during a
+  // deploy: ignored, so it can never be taken for another kind. Its notice
+  // is lost; the apps' next check reloads what it could have changed.
+  return { state, deliveries: [], closings: [] };
 };
 
 /**

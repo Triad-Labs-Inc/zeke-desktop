@@ -1,7 +1,7 @@
 import {
+  notificationSettingsFields,
   NotificationSettingsView,
   type NotificationSettingsViewEncoded,
-  SaveNotificationSettingsRequest,
 } from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
 import { IpcChannel, type NotificationSettingsChannel } from "../../ipc.ts";
@@ -18,8 +18,13 @@ import { NotificationSettings } from "./NotificationSettings.ts";
 /** The view as it crosses IPC, for answers and for pushes. */
 export const encodeNotificationSettingsView = Schema.encodeSync(NotificationSettingsView);
 
+// Every field, always: the window is of this very version, so a save
+// without one (reactions to my messages) is not valid here.
 const decodeSave = Schema.decodeUnknownOption(
-  Schema.Struct({ accountId: Schema.String, settings: SaveNotificationSettingsRequest }),
+  Schema.Struct({
+    accountId: Schema.String,
+    settings: Schema.Struct(notificationSettingsFields),
+  }),
 );
 
 const decodeReload = Schema.decodeUnknownOption(Schema.Struct({ accountId: Schema.String }));

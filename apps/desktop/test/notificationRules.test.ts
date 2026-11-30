@@ -19,7 +19,27 @@ import {
   type NotifyRule,
   placesLoadGapMillis,
   plainName,
+  reactionContent,
+  maxReactionEmojiShown,
+  type ReactedMessage,
+  type ReactionGroup,
+  type ReactionMemoryFacts,
+  openReactionGroup,
+  withoutReactionGroup,
+  hasReactorNotified,
+  notifiedReactorsPerAccount,
+  nothingInRead,
+  readAsNothingMax,
+  wasReadAsNothing,
+  withReadAsNothing,
+  type ReadMessageFacts,
+  reactionGroupKey,
+  reactionGroupMillis,
+  reactorNameIn,
+  stillReacted,
   withNoted,
+  withReaction,
+  withReactorNotified,
 } from "../src/main/notifications/notificationRules.ts";
 import {
   emptyUnread,
@@ -116,7 +136,10 @@ describe("Whether a message notifies", () => {
     // No setting takes an edit whatever it says, a direct message's included.
     assert.strictEqual(decide({ ...edit, place: direct }), "no");
     assert.strictEqual(
-      notifyDecision({ notifyAbout: "all", channel: "usual" }, facts({ ...edit, place: design })),
+      notifyDecision(
+        { notifyAbout: "all", channel: "usual", reactions: true },
+        facts({ ...edit, place: design }),
+      ),
       "no",
     );
     for (const mentions of [namesAda, saysChannel, saysHere]) {
@@ -181,9 +204,14 @@ describe("Whether a message notifies", () => {
  * channel's own setting, the account's, and what each kind of message
  * comes to once its place is known and it is read.
  */
-const rule = (channel: NotifyRule["channel"], notifyAbout: NotifyRule["notifyAbout"]) => ({
+const rule = (
+  channel: NotifyRule["channel"],
+  notifyAbout: NotifyRule["notifyAbout"],
+  reactions = true,
+): NotifyRule => ({
   channel,
   notifyAbout,
+  reactions,
 });
 
 describe("The person's settings decide which messages notify", () => {
@@ -539,5 +567,442 @@ describe("When places are loaded with GET channels", () => {
       channelsToAsk(answered, lacking, true, 1000 + placesLoadGapMillis),
       lacking,
     );
+  });
+});
+
+/** Grace's reaction to Ada's message, as its notice says, nothing looked up yet. */
+const reactionFacts = (overrides: Partial<NotifyFacts> = {}): NotifyFacts => ({
+  ownUserId: ada,
+  reactorUserId: grace,
+  inMainList: true,
+  watched: false,
+  ...overrides,
+});
+
+/** Ada's message, read, with Grace's reaction still on it. */
+const adaMessage: ReadMessageFacts = {
+  authorUserId: ada,
+  isHistoryLine: false,
+  mentionsReader: false,
+  mentionChange: null,
+  reactionStillThere: true,
+};
+
+/** Nothing remembered of the reactions to a message. */
+const nothingRemembered: ReactionMemoryFacts = {
+  reactorNotified: false,
+  readAsNothing: false,
+  groupOpen: false,
+};
+
+/**
+ * What a reaction comes to under `settings`, once its place is known,
+ * nothing is remembered of the message, and the message is read.
+ */
+const reactionOutcome = (settings: NotifyRule, overrides: Partial<NotifyFacts> = {}) => {
+  const first = notifyDecision(settings, reactionFacts(overrides));
+  if (first !== "find-place") return first;
+  const placed = notifyDecision(settings, reactionFacts({ place: design, ...overrides }));
+  if (placed !== "recall") return placed;
+  const recalled = notifyDecision(
+    settings,
+    reactionFacts({ place: design, reactionMemory: nothingRemembered, ...overrides }),
+  );
+  if (recalled !== "read-it") return recalled;
+  return notifyDecision(
+    settings,
+    reactionFacts({
+      place: design,
+      reactionMemory: nothingRemembered,
+      message: adaMessage,
+      ...overrides,
+    }),
+  );
+};
+
+describe("Whether a reaction to the person's message notifies", () => {
+  it("follows the table: on, not muted and the account not Nothing", () => {
+    for (const channel of ["usual", "all", "mentions", "not-in-channel"] as const) {
+      for (const account of ["all", "direct-and-mentions"] as const) {
+        assert.strictEqual(
+          reactionOutcome(rule(channel, account)),
+          "notify",
+          `${channel} ${account}`,
+        );
+        assert.strictEqual(reactionOutcome(rule(channel, account, false)), "no", "switched off");
+      }
+      // The account's Nothing silences it, even in a channel set to notify.
+      assert.strictEqual(reactionOutcome(rule(channel, "nothing")), "no");
+    }
+    for (const account of ["all", "direct-and-mentions", "nothing"] as const) {
+      // Muted: not even the place is looked up.
+      assert.strictEqual(notifyDecision(rule("nothing", account), reactionFacts()), "no");
+    }
+  });
+
+  it("never for the person's own reaction, nor while they look at the channel", () => {
+    assert.strictEqual(reactionOutcome(defaultNotifyRule, { reactorUserId: ada }), "no");
+    assert.strictEqual(reactionOutcome(defaultNotifyRule, { watched: true }), "no");
+  });
+
+  it("is about the person's message: not someone else's, a history line, or one taken back", () => {
+    const read = (message: Partial<ReadMessageFacts>) =>
+      notifyDecision(
+        defaultNotifyRule,
+        reactionFacts({
+          place: design,
+          reactionMemory: nothingRemembered,
+          message: { ...adaMessage, ...message },
+        }),
+      );
+    assert.strictEqual(read({}), "notify");
+    assert.strictEqual(read({ authorUserId: grace }), "no");
+    assert.strictEqual(read({ authorUserId: null }), "no");
+    assert.strictEqual(read({ isHistoryLine: true }), "no");
+    assert.strictEqual(read({ reactionStillThere: false }), "no");
+    // In any place but the person's notes, a plain reply included, with no mention needed.
+    assert.strictEqual(
+      notifyDecision(
+        defaultNotifyRule,
+        reactionFacts({
+          place: direct,
+          inMainList: false,
+          reactionMemory: nothingRemembered,
+          message: adaMessage,
+        }),
+      ),
+      "notify",
+    );
+    assert.strictEqual(
+      notifyDecision(defaultNotifyRule, reactionFacts({ place: notes, message: adaMessage })),
+      "no",
+    );
+  });
+
+  it("asks what is remembered once the place is known, and decides by it under the lock", () => {
+    const placed = (memory: Partial<ReactionMemoryFacts>, message?: ReadMessageFacts) =>
+      notifyDecision(
+        defaultNotifyRule,
+        reactionFacts({
+          place: design,
+          reactionMemory: { ...nothingRemembered, ...memory },
+          message,
+        }),
+      );
+    assert.strictEqual(
+      notifyDecision(defaultNotifyRule, reactionFacts({ place: design })),
+      "recall",
+    );
+    assert.strictEqual(placed({}), "read-it");
+    // A group open: shown from what it kept, with no read.
+    assert.strictEqual(placed({ groupOpen: true }), "notify");
+    // Read within the minute as nothing to notify: no read again.
+    assert.strictEqual(placed({ readAsNothing: true }), "no");
+    assert.strictEqual(placed({ readAsNothing: true, groupOpen: true }), "no");
+    // A reactor who already notified of this message: never again, read or not.
+    assert.strictEqual(placed({ reactorNotified: true }), "no");
+    assert.strictEqual(placed({ reactorNotified: true, groupOpen: true }), "no");
+    assert.strictEqual(placed({ reactorNotified: true }, adaMessage), "no");
+    // A read decides even with a group open: this reaction may be gone.
+    assert.strictEqual(
+      placed({ groupOpen: true }, { ...adaMessage, reactionStillThere: false }),
+      "no",
+    );
+    // The rule and the focus still come first.
+    assert.strictEqual(
+      notifyDecision(
+        rule("usual", "all", false),
+        reactionFacts({ place: design, reactionMemory: { ...nothingRemembered, groupOpen: true } }),
+      ),
+      "no",
+    );
+    assert.strictEqual(
+      notifyDecision(
+        defaultNotifyRule,
+        reactionFacts({
+          place: design,
+          watched: true,
+          reactionMemory: { ...nothingRemembered, groupOpen: true },
+        }),
+      ),
+      "no",
+    );
+  });
+});
+
+/** A 🎉 reaction of `count` people, naming `people`, the reader among them when `reacted`. */
+const party = (count: number, people: ReadonlyArray<string>, reacted = false) => ({
+  emoji: "🎉",
+  count,
+  reacted,
+  people: people.map((userId) => ({ userId, name: userId })),
+});
+
+describe("Whether a reaction is still on the message", () => {
+  it("reads the people named, and allows for those not named", () => {
+    assert.isTrue(stillReacted([party(1, [grace])], "🎉", grace));
+    assert.isFalse(stillReacted([party(1, ["linus"])], "🎉", grace));
+    assert.isFalse(stillReacted([party(1, [grace])], "👍", grace));
+    assert.isFalse(stillReacted([], "🎉", grace));
+    // Eleven others: one is not named, and may be Grace.
+    const named = Array.from({ length: 10 }, (_, index) => `p${String(index)}`);
+    assert.isTrue(stillReacted([party(11, named)], "🎉", grace));
+    // The reader's own counts in `count` but is never named.
+    assert.isFalse(stillReacted([party(2, ["linus"], true)], "🎉", grace));
+  });
+
+  it("names a reactor from any emoji's people", () => {
+    const reactions = [
+      party(1, ["linus"]),
+      { ...party(1, []), emoji: "👍", people: [{ userId: grace, name: "Grace" }] },
+    ];
+    assert.strictEqual(reactorNameIn(reactions, grace), "Grace");
+    assert.isUndefined(reactorNameIn(reactions, "mary"));
+  });
+});
+
+/** Priya's reaction with `emoji`. */
+const priya = (emoji = "🎉") => ({ reactorUserId: "priya", reactorName: "Priya", emoji });
+
+/** Ada's message reacted to, as a group keeps it. */
+const reacted: ReactedMessage = {
+  text: "Ship it **today**",
+  mentions: null,
+  target: {
+    key: { accountId: ada, workspaceId: "w", channelId: "c" },
+    messageId: "m1",
+    threadParentId: null,
+  },
+};
+
+/** Priya's one reaction 🎉, changed by `overrides`. */
+const group = (overrides: Partial<ReactionGroup> = {}): ReactionGroup => ({
+  id: "id",
+  startedAt: 0,
+  reactors: ["priya"],
+  firstReactorName: "Priya",
+  emoji: ["🎉"],
+  message: reacted,
+  ...overrides,
+});
+
+describe("Reactions to one message within a minute", () => {
+  const key = { accountId: ada, workspaceId: "w", channelId: "c" };
+  const groupKey = reactionGroupKey(key, "m1");
+
+  it("make one notification: shown at the first, replaced by the rest, new after the minute", () => {
+    const first = withReaction(new Map(), groupKey, priya(), 1_000, "id-1", reacted);
+    assert.isFalse(first.replaces);
+    assert.deepStrictEqual(first.group, {
+      id: "id-1",
+      startedAt: 1_000,
+      reactors: ["priya"],
+      firstReactorName: "Priya",
+      emoji: ["🎉"],
+      message: reacted,
+    });
+    // Another emoji from Priya, then three more people, two with an emoji already there.
+    let groups = first.groups;
+    let last = first;
+    for (const [reaction, at] of [
+      [priya("👍"), 2_000],
+      [{ reactorUserId: "linus", reactorName: "Linus", emoji: "🎉" }, 3_000],
+      [{ reactorUserId: "mary", reactorName: null, emoji: "🚀" }, 4_000],
+      [{ reactorUserId: "quinn", reactorName: "Quinn", emoji: "👍" }, 60_999],
+    ] as const) {
+      last = withReaction(groups, groupKey, reaction, at, "unused", reacted);
+      groups = last.groups;
+      assert.isTrue(last.replaces);
+      assert.strictEqual(last.group.id, "id-1");
+    }
+    assert.deepStrictEqual(last.group.reactors, ["priya", "linus", "mary", "quinn"]);
+    assert.deepStrictEqual(last.group.emoji, ["🎉", "👍", "🚀"]);
+    assert.strictEqual(last.group.firstReactorName, "Priya");
+    // A minute after the first: a new notification, the old group forgotten.
+    const later = withReaction(
+      groups,
+      groupKey,
+      priya(),
+      1_000 + reactionGroupMillis,
+      "id-2",
+      reacted,
+    );
+    assert.isFalse(later.replaces);
+    assert.strictEqual(later.group.id, "id-2");
+    assert.strictEqual(later.groups.size, 1);
+  });
+
+  it("keep the first read's message, open for the minute, and forget it after", () => {
+    const first = withReaction(new Map(), groupKey, priya(), 1_000, "id-1", reacted);
+    const edited = { ...reacted, text: "Changed" };
+    const second = withReaction(first.groups, groupKey, priya("👍"), 2_000, "unused", edited);
+    // A group keeps what its first read gave.
+    assert.strictEqual(second.group.message, reacted);
+    assert.strictEqual(openReactionGroup(second.groups, groupKey, 60_999), second.group);
+    assert.isUndefined(openReactionGroup(second.groups, groupKey, 61_000));
+    assert.isUndefined(openReactionGroup(second.groups, reactionGroupKey(key, "m2"), 2_000));
+    // Its timer forgets it, unless a newer group took its place.
+    assert.strictEqual(withoutReactionGroup(second.groups, groupKey, "id-1").size, 0);
+    assert.strictEqual(withoutReactionGroup(second.groups, groupKey, "id-0"), second.groups);
+  });
+
+  it("say when a reaction changes nothing in its group", () => {
+    const first = withReaction(new Map(), groupKey, priya(), 0, "id-1", reacted);
+    assert.isTrue(first.changed);
+    const same = withReaction(first.groups, groupKey, priya(), 10, "unused", reacted);
+    assert.isTrue(same.replaces);
+    assert.isFalse(same.changed);
+    assert.isTrue(withReaction(first.groups, groupKey, priya("👍"), 10, "unused", reacted).changed);
+  });
+
+  it("remember who notified of which message, per account, up to a bound", () => {
+    const other = { ...key, accountId: grace };
+    let notified = withReactorNotified(new Map(), key, "m1", "priya");
+    assert.isTrue(hasReactorNotified(notified, key, "m1", "priya"));
+    assert.isFalse(hasReactorNotified(notified, key, "m2", "priya"));
+    assert.isFalse(hasReactorNotified(notified, key, "m1", "linus"));
+    assert.isFalse(hasReactorNotified(notified, other, "m1", "priya"));
+    assert.isFalse(hasReactorNotified(notified, { ...key, channelId: "d" }, "m1", "priya"));
+    // Past the bound, the oldest pair is forgotten first.
+    for (let index = 0; index < notifiedReactorsPerAccount - 1; index += 1) {
+      notified = withReactorNotified(notified, key, `n${String(index)}`, "priya");
+    }
+    assert.isTrue(hasReactorNotified(notified, key, "m1", "priya"));
+    notified = withReactorNotified(notified, key, "last", "priya");
+    assert.isFalse(hasReactorNotified(notified, key, "m1", "priya"));
+    assert.isTrue(hasReactorNotified(notified, key, "n0", "priya"));
+    assert.strictEqual(notified.get(ada)?.size, notifiedReactorsPerAccount);
+  });
+
+  it("remember a read with nothing to notify for a minute, the message's or one reactor's", () => {
+    assert.strictEqual(nothingInRead(undefined, ada), "message");
+    assert.strictEqual(nothingInRead({ ...adaMessage, authorUserId: grace }, ada), "message");
+    assert.strictEqual(nothingInRead({ ...adaMessage, isHistoryLine: true }, ada), "message");
+    assert.strictEqual(nothingInRead({ ...adaMessage, reactionStillThere: false }, ada), "reactor");
+    assert.isUndefined(nothingInRead(adaMessage, ada));
+
+    const whole = withReadAsNothing(new Map(), key, "m1", null, 1_000);
+    assert.isTrue(wasReadAsNothing(whole, key, "m1", "priya", 1_000 + reactionGroupMillis - 1));
+    assert.isFalse(wasReadAsNothing(whole, key, "m1", "priya", 1_000 + reactionGroupMillis));
+    assert.isFalse(wasReadAsNothing(whole, key, "m2", "priya", 1_000));
+    assert.isFalse(wasReadAsNothing(whole, { ...key, accountId: grace }, "m1", "priya", 1_000));
+    const one = withReadAsNothing(new Map(), key, "m1", "priya", 1_000);
+    assert.isTrue(wasReadAsNothing(one, key, "m1", "priya", 2_000));
+    assert.isFalse(wasReadAsNothing(one, key, "m1", "linus", 2_000));
+    // Old ones are forgotten as new ones come, and there are never too many.
+    assert.strictEqual(
+      withReadAsNothing(one, key, "m2", null, 1_000 + reactionGroupMillis).size,
+      1,
+    );
+    let many: ReturnType<typeof withReadAsNothing> = new Map();
+    for (let index = 0; index <= readAsNothingMax; index += 1) {
+      many = withReadAsNothing(many, key, `m${String(index)}`, null, 1_000);
+    }
+    assert.strictEqual(many.size, readAsNothingMax);
+    assert.isFalse(wasReadAsNothing(many, key, "m0", "priya", 1_000));
+  });
+
+  it("keep each message, and each account, apart", () => {
+    const one = withReaction(new Map(), groupKey, priya(), 0, "id-1", reacted);
+    const other = withReaction(
+      one.groups,
+      reactionGroupKey(key, "m2"),
+      priya(),
+      10,
+      "id-2",
+      reacted,
+    );
+    assert.isFalse(other.replaces);
+    const elsewhere = withReaction(
+      other.groups,
+      reactionGroupKey({ ...key, accountId: grace }, "m1"),
+      priya(),
+      20,
+      "id-3",
+      reacted,
+    );
+    assert.isFalse(elsewhere.replaces);
+    assert.strictEqual(elsewhere.groups.size, 3);
+  });
+});
+
+describe("What a reaction's notification says", () => {
+  const general: NotifyPlace = { kind: "channel", name: "general" };
+  const content = (overrides: Partial<Parameters<typeof reactionContent>[0]> = {}) =>
+    reactionContent({
+      showMessage: true,
+      place: general,
+      workspaceName: "Analytical Engine",
+      group: group(),
+      ...overrides,
+    });
+
+  it("one person and one emoji: the emoji in the title, in a channel and in a conversation", () => {
+    assert.deepStrictEqual(content(), {
+      title: "Priya reacted 🎉 in # general",
+      subtitle: "Analytical Engine",
+      body: "To your message: Ship it today",
+    });
+    assert.strictEqual(content({ place: direct }).title, "Priya reacted 🎉");
+  });
+
+  it("with Show the message off, leaves the text out", () => {
+    assert.strictEqual(content({ showMessage: false }).body, "");
+    assert.strictEqual(content({ showMessage: false }).title, "Priya reacted 🎉 in # general");
+  });
+
+  it("several: counts people, with the emoji in the title", () => {
+    const four = group({ reactors: ["priya", "a", "b", "c"], emoji: ["🎉", "👍"] });
+    assert.deepStrictEqual(content({ group: four }), {
+      title: "Priya and 3 others reacted 🎉 👍 in # general",
+      subtitle: "Analytical Engine",
+      body: "To your message: Ship it today",
+    });
+    assert.strictEqual(
+      content({ group: group({ reactors: ["priya", "a"] }) }).title,
+      "Priya and 1 other reacted 🎉 in # general",
+    );
+    assert.deepStrictEqual(content({ group: four, place: direct, showMessage: false }), {
+      title: "Priya and 3 others reacted 🎉 👍",
+      subtitle: "Analytical Engine",
+      body: "",
+    });
+  });
+
+  it("shows at most a few emoji, and Someone for a reactor it could not name", () => {
+    const many = ["🎉", "👍", "🚀", "❤️", "👀", "🙌", "🔥"];
+    assert.strictEqual(many.length > maxReactionEmojiShown, true);
+    assert.deepStrictEqual(
+      content({ group: group({ reactors: ["x", "y"], emoji: many }), showMessage: false }),
+      {
+        title: "Priya and 1 other reacted 🎉 👍 🚀 ❤️ 👀 … in # general",
+        subtitle: "Analytical Engine",
+        body: "",
+      },
+    );
+    assert.strictEqual(
+      content({ group: group({ firstReactorName: null }) }).title,
+      "Someone reacted 🎉 in # general",
+    );
+    assert.strictEqual(
+      content({ group: group({ firstReactorName: "Pri\u202Eya" }) }).title,
+      "Priya reacted 🎉 in # general",
+    );
+  });
+
+  it("writes mentions as people read them, and cuts a long text", () => {
+    const mentioned = content({
+      group: group({
+        message: {
+          ...reacted,
+          text: `Thanks ${personToken(grace)}`,
+          mentions: { people: [{ userId: grace, name: "Grace" }], channel: false, here: false },
+        },
+      }),
+    });
+    assert.strictEqual(mentioned.body, "To your message: Thanks @Grace");
+    const long = content({ group: group({ message: { ...reacted, text: "a".repeat(500) } }) }).body;
+    assert.strictEqual(Array.from(long).length, bodyMaxLength);
+    assert.isTrue(long.endsWith("…"));
   });
 });

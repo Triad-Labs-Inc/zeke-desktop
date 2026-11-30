@@ -5,6 +5,7 @@ import {
   finishLoad,
   finishSave,
   followSessions,
+  saveRequestOf,
   settingsForView,
   settingsNotices,
   settingsOf,
@@ -28,6 +29,7 @@ const shownOf = (state: Parameters<typeof settingsForView>[0]) => {
         notifyAbout: account.notifyAbout,
         showMessage: account.showMessage,
         playSound: account.playSound,
+        notifyReactions: account.notifyReactions,
       };
 };
 
@@ -149,5 +151,21 @@ describe("An account's notification settings", () => {
     assert.deepStrictEqual(settingsOf(late, ada.accountId), nothing);
     // No load starts while a save is out.
     assert.isUndefined(startLoad(withLoadWanted(saving, ada.accountId), ada.accountId)[0]);
+  });
+});
+
+describe("A save's body", () => {
+  it("leaves out reactions to my messages while the server says nothing of them, unless turned off", () => {
+    const quiet = { ...defaultNotificationSettings, showMessage: false };
+    assert.deepStrictEqual(saveRequestOf(quiet, true), quiet);
+    // The server said nothing: on is only the shown default, so it is left out.
+    assert.deepStrictEqual(saveRequestOf(quiet, false), {
+      notifyAbout: quiet.notifyAbout,
+      showMessage: false,
+      playSound: quiet.playSound,
+    });
+    // Turned off by the person: sent.
+    const off = { ...quiet, notifyReactions: false };
+    assert.deepStrictEqual(saveRequestOf(off, false), off);
   });
 });

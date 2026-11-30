@@ -1,4 +1,8 @@
-import type { NotificationSettingsStatus, NotificationSettingsView } from "@zeke/shared";
+import type {
+  NotificationSettingsStatus,
+  NotificationSettingsView,
+  SaveNotificationSettingsRequest,
+} from "@zeke/shared";
 import {
   defaultNotificationSettings,
   type NotificationSettingsValues,
@@ -300,3 +304,22 @@ export const settingsForView = (state: SettingsState): NotificationSettingsView 
     notice: account.notice,
   })),
 });
+
+/**
+ * The body of a save of `values`. When the server's last answer said
+ * nothing of reactions to my messages (`reactionsKnown` false: a server
+ * from before them, or an isolate of one during a deploy), the switch
+ * shows its default, on, which is no choice of the person's: it is left
+ * out (the server keeps what it stores) unless the person turned it off,
+ * so a save of another setting never writes on over a stored off.
+ */
+export const saveRequestOf = (
+  values: NotificationSettingsValues,
+  reactionsKnown: boolean,
+): SaveNotificationSettingsRequest => {
+  if (reactionsKnown || values.notifyReactions !== defaultNotificationSettings.notifyReactions) {
+    return values;
+  }
+  const { notifyReactions: _shownDefault, ...rest } = values;
+  return rest;
+};

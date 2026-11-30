@@ -704,7 +704,13 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   the user (none means the defaults), behind `GET` and
   `PUT /api/me/notification-settings` (`accountRoutes.ts`, matched by its
   exact path in `handleRequest.ts`); the `PUT` is one upsert. Neither adds
-  anything to sending a message.
+  anything to sending a message. `notify_reactions` ("Reactions to my
+  messages") came later: a `PUT` may leave it out (an older app), which
+  keeps the value stored, and the upsert names only the columns sent, so
+  the Worker from before it, after a rollback, never resets it either
+  (`SavedNotificationSettings`); an app whose server answered without it
+  leaves it out of its saves until the person changes it (`saveRequestOf`
+  in `settingsLists.ts`).
 - `channel_members.last_read_sequence` is the person's read position
   (`packages/db/src/readPositions.ts` says the rules). Every insert into
   `channel_members` sets where it starts on purpose: a join, an add or
@@ -1037,11 +1043,28 @@ touching either side.
   message's sequence (`deletedSequence`), so only apps whose read
   position is before it ask for fresh counts; the author of a message an
   owner or admin deleted hears nothing more than anyone. A reaction
-  that changed something tells the bare notice with `reactionOnly` (no
-  mention, no `countsChanged`, no `deletedSequence`, never an emoji or an
-  id); one that changed nothing tells nothing. The room also counts each
-  member's reaction requests for the Worker (`admitReaction`,
-  `live/reactionLimits.ts`), in memory, as its rate limits are.
+  that changed something tells the bare notice everyone in the channel
+  hears, with `reactionOnly` (no mention, no `countsChanged`, no
+  `deletedSequence`, never an emoji or an id); one that changed nothing
+  tells nothing. The room also counts each member's reaction requests for
+  the Worker (`admitReaction`, `live/reactionLimits.ts`), in memory, as
+  its rate limits are; a request it refuses writes and tells nothing.
+- A reaction added to someone else's message also names, in that same
+  room command (`reacted`), the message's author, taken from the message
+  the write read back after its commit, never from the request: beside
+  the bare `MessagesChanged` everyone hears, the room tells the author's
+  connections alone, those the change reaches, a `MessageReacted` (the
+  message, the emoji, who reacted), for a notification. Never for a
+  reaction taken back, the author's own, or a message that read shows
+  deleted since. Whether the author wants it is their app's to decide:
+  the cost is one more short notice to one person per reaction added.
+- During a deploy an older Worker can call a newer room and the reverse.
+  A field added to a room command reads as none when missing (`?? null`,
+  or falsy as `reactionOnly`, in `roomRouting.ts`, with a test of each
+  older shape), and a room ignores a command kind it does not know
+  (`applyCommand`). Rooms before this rule (the code before `MessagesChanged`) take an unknown kind for
+  `SessionEnded` of no session: nothing is delivered, and the apps' next
+  check reloads what was missed.
 - The room answers who is online (`onlineUsers`, `onlineUserIds` in
   `roomRouting.ts`) for a message's `<!here>`: the people with a live
   connection whose presence is `online`. It changes nothing in the room.
@@ -2001,8 +2024,9 @@ The rules and their reasons are at the top of `unreadLists.ts`. The traps:
 ### Notifications in the desktop app
 
 `Notifications` (`src/main/notifications`) shows a system notification,
-while the app runs, for a direct message to the person and a mention of
-them (`@channel` and `@here` included), and keeps the Dock's badge. The
+while the app runs, for a direct message to the person, a mention of
+them (`@channel` and `@here` included) and someone else's reaction to
+their message, and keeps the Dock's badge. The
 decision is one pure function over the facts and a rule
 (`notifyDecision` in `notificationRules.ts`, with the rules' reasons at
 its top), so a later setting adds rules and facts, not a second path.
@@ -2013,9 +2037,10 @@ The traps:
   development app is signed ad hoc: `show()` fails (`UNErrorDomain`
   error 1) and nothing appears, which the log says once per run. Check
   notifications in a signed build; the Dock's badge works in both.
-- Only a live `ChannelMessage` notice, which `Live` hands it, can
-  notify. What a catch-up finds after a reconnect or at start never
-  does, so a computer that wakes up shows no pile of old messages.
+- Only a live notice, which `Live` hands it (`ChannelMessage`, an
+  edit's `MessagesChanged`, `MessageReacted`), can notify. What a
+  catch-up finds after a reconnect or at start never does, so a computer
+  that wakes up shows no pile of old messages.
 - "The person is looking at it" is `Unread.watched` (`watchedChannel`
   in `unreadLists.ts`), the very facts that mark the channel read:
   never compute it a second time.
@@ -2071,6 +2096,21 @@ The traps:
   window goes through `Channels.runChannelAction`, so it follows the
   channel actions' rules and notices, and shows at once until the server
   answers (`pendingNotify` in `unreadLists.ts`).
+- A reaction to the person's message (`MessageReacted`, only the author
+  hears it) is a fact of `notifyDecision` with its own row in the table
+  at the top of `notificationRules.ts`, and so is what is remembered of
+  the message (`ReactionMemoryFacts`), gathered and decided under the one
+  reaction lock the notification is shown under. One person notifies
+  once per message for the run, whatever the emoji
+  (`withReactorNotified`, bounded per account). Reactions to one message
+  within a minute make one notification (`withReaction`), replaced in
+  place under one `id` (`Notifier.show`; on macOS and Windows by the id
+  alone, never closed first: Electron's `close()` removes by that id),
+  from the minute's one read of the message (`openReactionGroup`); one
+  read is out per message, and a read with nothing to notify is
+  remembered for the minute (`withReadAsNothing`); a read that failed or
+  stopped remembers nothing, or one blip would silence the message for
+  everyone. It never counts on the Dock or as unread.
 - Never log what a notification says, a name or an id;
   `test/Notifications.test.ts` checks the captured logs.
 
@@ -2626,6 +2666,17 @@ emoji's names have run only in tests.
 With VoiceOver, a pill may be read before its who-reacted description
 exists (the description renders after the tooltip opens, on keyboard
 focus): check with real VoiceOver.
+
+Reaction notifications (the `MessageReacted` notice, the
+`notify_reactions` setting and its Settings row) have run only in tests:
+the route, the room's rules and the setting against the local Postgres
+and the fake rooms, the main process with the fake server, the fake room
+and a fake notifier, and the row in jsdom. A real notification, its
+click, and the combined one replacing the first in place (the same id,
+no second banner, one entry in Notification Center: the grouping has
+not been seen on a signed build) are for a maintainer to confirm in a
+signed build on a Mac, on each release ("Check a release" in
+`docs/operations/releases.md`).
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

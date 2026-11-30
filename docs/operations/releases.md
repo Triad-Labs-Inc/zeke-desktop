@@ -681,6 +681,16 @@ installed. Check it with the second.
    description renders after the tooltip opens, on keyboard focus).
    Check that VoiceOver reads who reacted.
 
+7. **Notifications.** Only a signed build shows them on macOS. With two
+   accounts in two places (another Mac, say), have the other react to a
+   message of yours, then a second person (or a second emoji from someone
+   new) within the minute: one banner with a sound, then the same
+   notification's words change in place ("… and 1 other reacted …") with
+   no second banner and no sound, and one entry in Notification Center.
+   Click it: Zeke comes forward on the message. The same person taking
+   the reaction back and adding it again shows nothing more. Until seen
+   once, the replacement by id (`electronServices.ts`) is unproven.
+
 ## Pull a bad release back
 
 **Actions** > **Withdraw release** > **Run workflow**, from the branch

@@ -38,6 +38,36 @@ describe("notification settings", () => {
     }),
   );
 
+  it.effect("reactions to my messages may be missing, from an older app or server", () =>
+    Effect.gen(function* () {
+      const { notifyReactions: _left, ...older } = defaultNotificationSettings;
+      // An older app saves the three others alone: nothing says to change it.
+      assert.deepStrictEqual(
+        yield* Schema.decodeUnknownEffect(SaveNotificationSettingsRequest)(older),
+        older,
+      );
+      assert.deepStrictEqual(
+        yield* Schema.decodeUnknownEffect(SaveNotificationSettingsRequest)({
+          ...older,
+          notifyReactions: false,
+        }),
+        { ...older, notifyReactions: false },
+      );
+      yield* fails(
+        Schema.decodeUnknownEffect(SaveNotificationSettingsRequest)({
+          ...older,
+          notifyReactions: "no",
+        }),
+      );
+      // An older server answers none.
+      const answer = yield* Schema.decodeUnknownEffect(NotificationSettings)({
+        _tag: "NotificationSettings",
+        ...older,
+      });
+      assert.isUndefined(answer.notifyReactions);
+    }),
+  );
+
   it.effect("a channel's setting takes one of its four choices", () =>
     Effect.gen(function* () {
       assert.strictEqual(

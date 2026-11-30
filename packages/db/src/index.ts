@@ -44,6 +44,7 @@ export { localDatabase, localDatabaseUrl } from "./localDatabase.ts";
 export { checkDatabase } from "./checkDatabase.ts";
 export {
   findNotificationSettings,
+  type SavedNotificationSettings,
   saveNotificationSettings,
   setChannelNotify,
 } from "./notificationSettings.ts";

@@ -120,7 +120,9 @@ import {
  *   person in the workspace, 429 `ReactingTooFast`, checked after the
  *   emoji and before the message.
  *   Only a request that changed something tells the room
- *   `MessagesChanged`, with the change the message took.
+ *   `MessagesChanged`, with the change the message took; a reaction added
+ *   to someone else's message also tells its author `MessageReacted`, in
+ *   the same command (`tellReactionChanged`).
  * - `GET messages/<messageId>/replies`, with an optional `before` and
  *   `limit` (no `after`): answers a `ThreadPage`, built by
  *   `threadRepliesPath`. A message id that is not a uuid, not a message of
@@ -462,7 +464,7 @@ const setReaction = (
     }
     const set = yield* (yield* Messages).react(access, { messageId: rawMessageId, emoji, on });
     if (set.change !== null) {
-      yield* tellReactionChanged(access, set.change);
+      yield* tellReactionChanged(access, set.change, { emoji, added: on, message: set.message });
     }
     return yield* encodeMessageReactionChanged(
       { _tag: "MessageReactionChanged", message: toMessage(set.message) },

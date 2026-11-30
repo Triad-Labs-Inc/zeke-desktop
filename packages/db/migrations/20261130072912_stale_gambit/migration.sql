@@ -1,0 +1,1 @@
+ALTER TABLE "notification_settings" ADD COLUMN "notify_reactions" boolean DEFAULT true NOT NULL;

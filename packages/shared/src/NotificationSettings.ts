@@ -32,8 +32,8 @@ export type ChannelNotify = typeof ChannelNotify.Type;
 export const notificationSettingsPath = `${currentUserPath}/notification-settings`;
 
 /**
- * The fields of the account's settings, as the answer, the request and
- * the desktop window's view (`DesktopNotificationSettings.ts`) carry them.
+ * The fields of the account's settings, as the desktop window's view
+ * (`DesktopNotificationSettings.ts`) carries them: every one, always.
  */
 export const notificationSettingsFields = {
   notifyAbout: NotifyAbout,
@@ -41,18 +41,37 @@ export const notificationSettingsFields = {
   showMessage: Schema.Boolean,
   /** Off: a notification is silent. */
   playSound: Schema.Boolean,
+  /** Off: no notification of someone else's reaction to the person's own message. */
+  notifyReactions: Schema.Boolean,
+};
+
+/**
+ * The fields as the server answers and takes them: `notifyReactions` came
+ * later, so it may be missing. A server from before it answers none (an
+ * app shows the default, on, and leaves it out of its saves until the
+ * person turns it off: `saveRequestOf`), and an app from before it saves the
+ * three others alone, which the server reads as "keep what is stored":
+ * an older app's save never turns it off.
+ */
+const serverSettingsFields = {
+  ...notificationSettingsFields,
+  notifyReactions: Schema.optionalKey(Schema.Boolean),
 };
 
 /** The account's notification settings, as the server answers them. */
 export const NotificationSettings = Schema.TaggedStruct(
   "NotificationSettings",
-  notificationSettingsFields,
+  serverSettingsFields,
 );
 
 export type NotificationSettings = typeof NotificationSettings.Type;
 
-/** The JSON body of `PUT /api/me/notification-settings`: every field. Other fields are ignored. */
-export const SaveNotificationSettingsRequest = Schema.Struct(notificationSettingsFields);
+/**
+ * The JSON body of `PUT /api/me/notification-settings`: every field, but
+ * `notifyReactions` may be left out (an older app), which keeps the value
+ * stored. Other fields are ignored.
+ */
+export const SaveNotificationSettingsRequest = Schema.Struct(serverSettingsFields);
 
 export type SaveNotificationSettingsRequest = typeof SaveNotificationSettingsRequest.Type;
 

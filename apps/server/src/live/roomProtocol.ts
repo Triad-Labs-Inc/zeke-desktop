@@ -193,6 +193,21 @@ export interface RoomChangedMention {
 }
 
 /**
+ * A reaction someone added to a message someone else wrote, in a
+ * `MessagesChanged`: the room tells the message's author alone
+ * (`authorUserId`, read by the Worker from the row the reaction changed),
+ * as a `MessageReacted` notice, if a `MessagesChanged` of the channel
+ * reaches them. The rest is what that notice carries.
+ */
+export interface RoomReaction {
+  readonly authorUserId: string;
+  readonly reactorUserId: string;
+  readonly messageId: string;
+  readonly sequence: number;
+  readonly emoji: string;
+}
+
+/**
  * What the Worker tells a room after a write. Plain values: they cross the
  * Worker's RPC call to the room as they are.
  *
@@ -208,7 +223,10 @@ export interface RoomChangedMention {
  *   delete), with `deletedSequence` the deleted message's sequence then
  *   (else `null`); `reactionOnly` for a reaction's change, which the
  *   notice repeats so apps may read it a moment later. Routed as a
- *   `ChannelMessage` is.
+ *   `ChannelMessage` is. With `reacted` (a reaction added to someone
+ *   else's message, see {@link RoomReaction}), the message's author also
+ *   hears `MessageReacted`, in the same command, so the two can never
+ *   arrive at the room apart.
  * - `ChannelRead`: the person `userId` moved their read position in a
  *   channel: tell their own connections, and nobody else's.
  * - `ThreadRead`: the person `userId` moved their seen position in a
@@ -237,6 +255,11 @@ export interface RoomChangedMention {
  *   and tell everyone else the members changed.
  * - `SessionEnded`: this session signed out: close its connections, and
  *   refuse a connect or a check with it for a while.
+ *
+ * During a deploy an older Worker can call a newer room and the reverse,
+ * so a field added to a command must read as "none" when missing (the
+ * room reads it with `?? null` or as falsy), and a room ignores a kind it
+ * does not know (`applyCommand`) and the fields it does not know.
  */
 export type RoomCommand =
   | {
@@ -257,6 +280,8 @@ export type RoomCommand =
       readonly deletedSequence: number | null;
       /** A reaction's change, and nothing else: the notice says so (`reactionOnly`). */
       readonly reactionOnly?: boolean;
+      /** A reaction added to someone else's message; `null` for every other change. */
+      readonly reacted: RoomReaction | null;
     }
   | {
       readonly kind: "ChannelRead";

@@ -1,5 +1,6 @@
 import type {
   ChannelAccess,
+  ChannelMessage,
   DeletedMessage,
   EditedMessage,
   PeopleAddedToConversation,
@@ -94,6 +95,10 @@ const tellFirstEntry = (
     }),
   );
 
+/** Whether `message` shows in the main list: not a plain reply. */
+const isInMainList = (message: ChannelMessage) =>
+  message.reply === null || message.reply.alsoInChannel;
+
 /**
  * A message was saved: the channel's latest sequence, whether the channel
  * is public, and, from the saved message, who wrote it and whether it
@@ -115,7 +120,7 @@ export const tellMessageSent = (access: ChannelAccess, sent: SentMessage) =>
       sent.message.sequence === sent.latestSequence && sent.message.deletedAt === null
         ? {
             authorUserId: sent.message.author?.userId ?? null,
-            inMainList: sent.message.reply === null || sent.message.reply.alsoInChannel,
+            inMainList: isInMainList(sent.message),
             mentions: sent.mentionRows,
           }
         : null;
@@ -170,33 +175,49 @@ export const tellMessageEdited = (access: ChannelAccess, edited: EditedMessage) 
               messageId: message.id,
               sequence: message.sequence,
               authorUserId: message.author?.userId ?? null,
-              inMainList: message.reply === null || message.reply.alsoInChannel,
+              inMainList: isInMainList(message),
               mentions: edited.mentionRows,
             },
       mentionsRemoved: edited.mentionsRemoved,
       countsChanged: false,
       deletedSequence: null,
+      reacted: null,
     });
   });
 
 /**
  * A reaction was added or taken back: the channel's latest change is now
- * the one the reaction took (`change`), routed as an edit's notice is, with no
- * mention, no count and never an emoji or an id, and with `reactionOnly`, so
- * apps read it a moment later. Called only when the request changed
- * something.
+ * the one the reaction took (`change`), routed as an edit's notice is; that
+ * notice, which everyone in the channel hears, carries no mention, no
+ * count and never an emoji or an id, and carries `reactionOnly`, so apps
+ * read it a moment later. Called only when the request changed something.
+ *
+ * When the reaction was added (`added`) by someone other than the
+ * message's author, the same command names the author, taken from the
+ * message `setReaction` read back after its commit (never from the
+ * request, and never read again here), with the emoji and who reacted
+ * (`reacted`): the room tells the author alone, as `MessageReacted`, for a
+ * notification. A message's author, id, sequence and place never change,
+ * so that read names them whatever changed since the commit. Never for a
+ * reaction taken back or an account that is gone (a history line takes no
+ * reaction, and neither does a deleted message: the route refuses both
+ * before this). The one condition the route could not decide is a delete
+ * after the commit, which that read can already show: then nothing is
+ * left to notify of. Whether the author wants to hear of it is their
+ * app's to decide (their settings are there).
  *
  * What one reaction costs, in a channel of N people with the app open:
  * one call to the room before the write (`Rooms.admitReaction`), one
  * transaction (five statements under the channel lock, `setReaction` in
  * `@zeke/db`) and one read of the message after it, one call to the room
- * after it, and a notice to each of the N people's connections. Then
- * every app with the channel on screen reads its changes once
- * (`changedAfter`), at a random moment 1 to 2 seconds later, and every app
- * holding it cached off screen once in its background pass, 1 to 30
- * seconds later: about N reads, spread over those windows, never all in
- * the same instant. In a 500-person channel: about 500 reads of one page
- * of changes, spread over a second for those showing it.
+ * after it, and a notice to each of the N people's connections, plus, for
+ * a reaction added to someone else's message, one more short notice to the
+ * author's connections. Then every app with the channel on screen reads
+ * its changes once (`changedAfter`), at a random moment 1 to 2 seconds
+ * later, and every app holding it cached off screen once in its background
+ * pass, 1 to 30 seconds later: about N reads, spread over those windows,
+ * never all in the same instant. In a 500-person channel: about 500 reads
+ * of one page of changes, spread over a second for those showing it.
  *
  * A burst costs much less than that per reaction: an app on screen reads
  * once per 1-to-2-second window whatever the number of notices in it
@@ -207,8 +228,24 @@ export const tellMessageEdited = (access: ChannelAccess, edited: EditedMessage) 
  * why the room limits each member to `reactionToggleLimit` requests per
  * `reactionToggleWindowSeconds`.
  */
-export const tellReactionChanged = (access: ChannelAccess, change: number) =>
+export const tellReactionChanged = (
+  access: ChannelAccess,
+  change: number,
+  reaction: {
+    readonly emoji: string;
+    readonly added: boolean;
+    /** The message reacted to, as `setReaction` read it back after its commit. */
+    readonly message: ChannelMessage;
+  },
+) =>
   Effect.gen(function* () {
+    const { message } = reaction;
+    const authorUserId = message.author?.userId;
+    const tellsAuthor =
+      reaction.added &&
+      authorUserId !== undefined &&
+      authorUserId !== access.userId &&
+      message.deletedAt === null;
     yield* (yield* Rooms).tell(access.workspaceId, {
       kind: "MessagesChanged",
       channelId: access.channelId,
@@ -219,6 +256,15 @@ export const tellReactionChanged = (access: ChannelAccess, change: number) =>
       countsChanged: false,
       deletedSequence: null,
       reactionOnly: true,
+      reacted: tellsAuthor
+        ? {
+            authorUserId,
+            reactorUserId: access.userId,
+            messageId: message.id,
+            sequence: message.sequence,
+            emoji: reaction.emoji,
+          }
+        : null,
     });
   });
 
@@ -247,6 +293,7 @@ export const tellMessageDeleted = (access: ChannelAccess, deleted: DeletedMessag
       mentionsRemoved: deleted.mentionsRemoved,
       countsChanged: deleted.countsChanged,
       deletedSequence: deleted.countsChanged ? deleted.sequence : null,
+      reacted: null,
     });
   });
 

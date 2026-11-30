@@ -168,6 +168,7 @@ describe("editing a message", () => {
               mentionsRemoved: false,
               countsChanged: false,
               deletedSequence: null,
+              reacted: null,
             },
           ]);
           // The same text with no id, or another id, changes nothing and
@@ -192,6 +193,7 @@ describe("editing a message", () => {
               mentionsRemoved: false,
               countsChanged: false,
               deletedSequence: null,
+              reacted: null,
             },
           ]);
           // A message never edited, sent its own text, tells nothing.
@@ -546,6 +548,7 @@ describe("the mentions of an edit", () => {
               mentionsRemoved: false,
               countsChanged: false,
               deletedSequence: null,
+              reacted: null,
             },
           ]);
           assert.strictEqual((yield* sequencesOf(team, team.grace, generalId))?.mentionCount, 1);
@@ -561,6 +564,7 @@ describe("the mentions of an edit", () => {
               mentionsRemoved: true,
               countsChanged: false,
               deletedSequence: null,
+              reacted: null,
             },
           ]);
           assert.strictEqual((yield* sequencesOf(team, team.linus, generalId))?.mentionCount, 0);

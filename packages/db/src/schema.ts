@@ -457,7 +457,8 @@ export const channelMembers = pgTable(
 /**
  * One person's notification settings, for every workspace of their
  * account: the account's "Notify me about", whether a notification shows
- * the message, and whether it plays a sound. No row means the defaults
+ * the message, whether it plays a sound, and whether someone else's
+ * reaction to their message notifies them. No row means the defaults
  * (`defaultNotificationSettings`), so a row is written only when the person
  * saves (`notificationSettings.ts`). It belongs to the account, not to a
  * workspace, so it carries no workspace; deleting the user deletes it.
@@ -473,6 +474,11 @@ export const notificationSettings = pgTable(
       .notNull(),
     showMessage: boolean("show_message").default(defaultNotificationSettings.showMessage).notNull(),
     playSound: boolean("play_sound").default(defaultNotificationSettings.playSound).notNull(),
+    // "Reactions to my messages", added later: a save that leaves it out
+    // (an older app, or an older Worker after a rollback) keeps it as it is.
+    notifyReactions: boolean("notify_reactions")
+      .default(defaultNotificationSettings.notifyReactions)
+      .notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [

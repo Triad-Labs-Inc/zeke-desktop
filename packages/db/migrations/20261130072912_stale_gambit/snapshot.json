@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "f137a2d4-31fd-4936-8b30-4928a19740a8",
+  "prevIds": [
+    "83294d6e-01e2-485b-913e-0d23898bf05c"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "notification_settings",
+        "notify_reactions"
+      ],
+      "writes": [
+        "s|col|public.notification_settings.notify_reactions",
+        "n|col|public.notification_settings.notify_reactions",
+        "e|col|public.notification_settings.notify_reactions"
+      ],
+      "reads": [
+        "n|tbl|public.notification_settings",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "notification_settings",
+        "name": "notify_reactions",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "true",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

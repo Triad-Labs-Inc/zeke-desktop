@@ -1,5 +1,6 @@
 import {
   type LiveChannelMessage,
+  type LiveMessageReacted,
   type LiveMessagesChanged,
   type LiveChannelNotifyChanged,
   type LiveChannelRead,
@@ -96,6 +97,9 @@ import { makeOwnSignals } from "./ownSignals.ts";
  *   may show a mention an edit added, as for a new message. The
  *   catch-up's `channel-sequences` answer carries every channel's latest
  *   change too.
+ * - `MessageReacted` (someone else reacted to the person's message; only
+ *   its author hears it) → `Notifications.messageReacted` alone: the
+ *   change itself comes as the `MessagesChanged` everyone hears.
  * - `ChannelRead` (the person read a channel, maybe on another computer)
  *   → `Unread.channelRead`. The catch-up's `channel-sequences` answer
  *   goes to `Unread.sequencesRead`, the read state of every channel, and
@@ -525,6 +529,18 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
       ).pipe(Effect.asVoid);
     };
 
+    /**
+     * Someone else reacted to the person's message (only the author hears
+     * it): for `Notifications` alone, in the background, as above. The
+     * change itself comes as the `MessagesChanged` everyone hears, in
+     * either order: this changes no message, count or badge.
+     */
+    const messageReacted = (running: RunningConnection, notice: LiveMessageReacted) =>
+      Effect.forkIn(
+        notifications.messageReacted(channelOf(running, notice.channelId), notice),
+        scope,
+      ).pipe(Effect.asVoid);
+
     /** The person read a channel, maybe on another computer: in the background, as above. */
     const channelRead = (running: RunningConnection, notice: LiveChannelRead) =>
       Effect.forkIn(
@@ -582,6 +598,10 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         }
         if (Predicate.isTagged(notice, "MessagesChanged")) {
           yield* messagesChanged(running, notice);
+          return;
+        }
+        if (Predicate.isTagged(notice, "MessageReacted")) {
+          yield* messageReacted(running, notice);
           return;
         }
         if (Predicate.isTagged(notice, "ChannelRead")) {

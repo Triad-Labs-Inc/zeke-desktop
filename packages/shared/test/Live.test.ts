@@ -14,6 +14,7 @@ import {
   writeLiveClientMessage,
   writeLiveNotice,
 } from "../src/index.ts";
+import { isReactionEmoji, maxReactionEmojiLength } from "../src/reactionEmoji.ts";
 
 const workspaceId = "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e";
 const channelId = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
@@ -73,6 +74,15 @@ describe("readLiveNotice", () => {
         mentions: { userIds: ["user-2"], channel: false, here: true },
         mentionsRemoved: false,
       },
+      {
+        _tag: "MessageReacted",
+        channelId,
+        messageId: parentMessageId,
+        sequence: 4,
+        emoji: "🎉",
+        reactorUserId: "user-2",
+        change: 7,
+      },
       { _tag: "ChannelRead", channelId, lastReadSequence: 0 },
       { _tag: "ChannelRead", channelId, lastReadSequence: 9 },
       {
@@ -114,6 +124,27 @@ describe("readLiveNotice", () => {
       JSON.stringify({ _tag: "ChannelNotifyChanged", channelId }),
       JSON.stringify({ _tag: "MessagesChanged", channelId, change: 0 }),
       JSON.stringify({ _tag: "MessagesChanged", channelId }),
+      // A reaction's notice with no emoji, an empty one, one too long, or one with a control
+      // or bidirectional control character.
+      JSON.stringify({
+        _tag: "MessageReacted",
+        channelId,
+        messageId: parentMessageId,
+        sequence: 4,
+        reactorUserId: "user-2",
+        change: 7,
+      }),
+      ...["", "🎉".repeat(maxReactionEmojiLength), "🎉\n", "🎉\u202E"].map((emoji) =>
+        JSON.stringify({
+          _tag: "MessageReacted",
+          channelId,
+          messageId: parentMessageId,
+          sequence: 4,
+          emoji,
+          reactorUserId: "user-2",
+          change: 7,
+        }),
+      ),
       JSON.stringify({ channelId, sequence: 1 }),
       "pong",
       "null",
@@ -121,6 +152,23 @@ describe("readLiveNotice", () => {
     ]) {
       assert.isUndefined(readLiveNotice(text), text);
     }
+  });
+
+  it("reads a reaction's emoji this runtime's Unicode tables do not know", () => {
+    // A private-use character stands for an emoji newer than the app's
+    // Electron: the strict rule refuses it.
+    const unknown = "\u{E000}";
+    assert.isFalse(isReactionEmoji(unknown));
+    const notice = {
+      _tag: "MessageReacted",
+      channelId,
+      messageId: parentMessageId,
+      sequence: 4,
+      emoji: unknown,
+      reactorUserId: "user-2",
+      change: 7,
+    } as const;
+    assert.deepStrictEqual(readLiveNotice(JSON.stringify(notice)), notice);
   });
 
   it("drops fields a newer server adds to a known kind", () => {

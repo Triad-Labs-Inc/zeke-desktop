@@ -23,7 +23,8 @@ type Account = AccountsViewEncoded["accounts"][number];
  * this computer that is not signed out, in the order Accounts lists them,
  * each saying whose it is ("For Ada Lovelace (ada@…)"). With one account,
  * that is one part. Each part has "Notify me about", whether a
- * notification shows the message, and whether it plays a sound.
+ * notification shows the message, whether it plays a sound, and whether
+ * someone's reaction to the person's own message notifies them.
  *
  * Each change is saved at once, whole, with the rest as the view shows
  * them. The controls never wait for a save: the main process sends one at
@@ -117,10 +118,13 @@ function SettingsForm({
   const showTitleId = useId();
   const showHintId = useId();
   const soundTitleId = useId();
+  const reactionsTitleId = useId();
+  const reactionsHintId = useId();
   const current = {
     notifyAbout: settings.notifyAbout,
     showMessage: settings.showMessage,
     playSound: settings.playSound,
+    notifyReactions: settings.notifyReactions,
   };
   const save = (change: Partial<typeof current>) => {
     void saveSettings(controller, accountId, { ...current, ...change });
@@ -167,6 +171,19 @@ function SettingsForm({
             aria-labelledby={soundTitleId}
             checked={settings.playSound}
             onCheckedChange={(next) => save({ playSound: next })}
+          />
+        </SettingsRow>
+        <SettingsRow
+          titleId={reactionsTitleId}
+          descriptionId={reactionsHintId}
+          title="Reactions to my messages"
+          description="A notification when someone reacts to a message you wrote."
+        >
+          <Switch
+            aria-labelledby={reactionsTitleId}
+            aria-describedby={reactionsHintId}
+            checked={settings.notifyReactions}
+            onCheckedChange={(next) => save({ notifyReactions: next })}
           />
         </SettingsRow>
       </SettingsGroup>
