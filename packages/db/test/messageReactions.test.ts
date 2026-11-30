@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { personToken } from "@zeke/shared/mentionTokens";
 import { maxReactionsPerMessage } from "@zeke/shared/reactionEmoji";
 import { eq, sql } from "drizzle-orm";
-import { Effect, Result } from "effect";
+import { Deferred, Effect, Fiber, Result } from "effect";
 import { drizzleOf, inTransaction, toDatabaseError } from "../src/Database.ts";
 import {
   addChannelMember,
@@ -607,6 +607,53 @@ describe("a reaction racing", () => {
           const reaction = (yield* team.mainList(team.ada, team.generalId)).messages[0]
             ?.reactions[0];
           assert.strictEqual(reaction?.count, 2);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a reaction is timed when it takes the lock, not when its transaction starts",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const sent = yield* team.send(team.ada, team.generalId, "timed");
+          const access = yield* team.accessOf(team.linus, team.generalId);
+          const drizzle = drizzleOf(yield* Database);
+          const locked = yield* Deferred.make<void>();
+          // Another write holds the channel's lock while the reaction's
+          // transaction starts and waits for it.
+          const holder = yield* Effect.forkChild(
+            inTransaction(drizzle, (tx) =>
+              Effect.gen(function* () {
+                yield* tx.execute(
+                  sql`select id from channels where id = ${team.generalId}::uuid for update`,
+                );
+                yield* Deferred.succeed(locked, undefined);
+                yield* Effect.sleep("300 millis");
+                const result = yield* tx.execute<{ readonly at: string }>(
+                  sql`select clock_timestamp()::text as at`,
+                );
+                return result.rows[0]?.at ?? "";
+              }),
+            ),
+          );
+          yield* Deferred.await(locked);
+          const reacted = yield* setReaction(access, {
+            messageId: sent.message.id,
+            emoji: "👍",
+            on: true,
+          });
+          assert.isTrue(reacted.changed);
+          const released = yield* Fiber.join(holder);
+          const [row] = yield* drizzle
+            .execute<{ readonly after: boolean }>(
+              sql`select created_at >= ${released}::timestamptz as after
+              from message_reactions where message_id = ${sent.message.id}::uuid`,
+            )
+            .pipe(Effect.map((result) => result.rows));
+          assert.isTrue(row?.after);
         }),
       ),
     timeout,

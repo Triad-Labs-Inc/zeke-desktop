@@ -845,7 +845,9 @@ export const messageMentions = pgTable(
  * says the rules). `emoji` is one RGI emoji in its canonical form
  * (`reactionEmoji.ts` in `@zeke/shared`), checked before it reaches here.
  * `created_at` orders a message's emoji (by the earliest row of each) and
- * the people of one emoji. `workspace_id` and `channel_id` are the
+ * the people of one emoji; the insert writes it as `clock_timestamp()`
+ * under the channel lock, so it follows the lock's order (the default
+ * `now()` is the transaction's start). `workspace_id` and `channel_id` are the
  * message's, copied from the same `ChannelAccess`.
  *
  * The message's foreign key cascades, as `message_mentions`' does, so the

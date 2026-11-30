@@ -168,14 +168,18 @@ const reactionFacts = (tx: Transaction, access: ChannelAccess, target: ReactionT
 /**
  * The one write under the lock: inserts (`on`) or deletes the person's
  * row and gives the message the channel's latest change plus 1, in one
- * statement, answering that change.
+ * statement, answering that change. The insert takes `created_at` from
+ * `clock_timestamp()`, the time under the lock, never the column's
+ * default `now()`, the transaction's start: a reaction whose transaction
+ * started first but took the lock second would otherwise sort before the
+ * one that went first, and a pill could jump.
  */
 const writeReaction = (tx: Transaction, access: ChannelAccess, target: ReactionTarget) => {
   const written = target.on
     ? sql`insert into ${messageReactions}
-          (workspace_id, channel_id, message_id, emoji, user_id)
+          (workspace_id, channel_id, message_id, emoji, user_id, created_at)
         values (${access.workspaceId}::uuid, ${access.channelId}::uuid,
-          ${target.messageId}::uuid, ${target.emoji}, ${target.userId})
+          ${target.messageId}::uuid, ${target.emoji}, ${target.userId}, clock_timestamp())
         returning 1`
     : sql`delete from ${messageReactions}
         where message_id = ${target.messageId}::uuid and emoji = ${target.emoji}
