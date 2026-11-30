@@ -170,8 +170,9 @@ A pnpm workspace run by Turborepo.
   the window's calls; `electronServices.ts`, the login item and the
   window). `src/main/composer` is the message box's choices on this
   computer, its formatting row shown or hidden, the emoji used last and
-  the bar's quick reactions (`ComposerChoices.ts` with its file; `composerChoicesIpc.ts`, the
-  window's calls; `electronServices.ts`, the window). `src/main/updates` updates the installed app
+  the bar's quick reactions (`ComposerChoices.ts` with its file;
+  `composerChoicesIpc.ts`, the window's calls; `electronServices.ts`,
+  the window). `src/main/updates` updates the installed app
   (`Updates.ts`, the steps; `updateRules.ts`, which updates it accepts;
   `updater.ts`, what the steps ask of electron-updater; `updatesFile.ts`,
   `updates.json` (the automatic downloads setting and the version last
@@ -207,7 +208,8 @@ A pnpm workspace run by Turborepo.
   line; its words in `lib/messageDeletes.ts`), and `message-reactions.tsx`,
   reactions (the pills, the bar's quick reactions, the list's one emoji
   picker and the failed line; its rules in `lib/messageReactions.ts`; see
-  "Reactions in the window" below);
+  "Reactions in the window" below); `lib/rowsBlocked.ts` says why Edit,
+  Delete and reacting are off in a list;
   `lib/useListScroll.ts` is how both scroll, and `lib/threads.ts` the
   words about threads. `lib/mentions.ts` holds the rules of mentions in
   the window (how a token shows, what the text box sends, who the
@@ -270,8 +272,9 @@ A pnpm workspace run by Turborepo.
   Schemas and the window), `threadSummaries.ts` (how many recent
   repliers a thread keeps, and `threadHasNewReplies`, the one rule of a
   thread's "New"), `reactionEmoji.ts` (the one rule of a reaction's
-  emoji, and the reactions' limits), `unsentMessages.ts` and `releaseNotes.ts` (the
-  release notes' format and parser), are for the window to use
+  emoji, its loose shape on read, and the reactions' limits),
+  `unsentMessages.ts` and `releaseNotes.ts` (the release notes' format
+  and parser), are for the window to use
   without bundling Effect. `desktopDownloads.ts` holds the feed's address
   and every release file's name, which the server, the packager, the app
   and the release scripts all read. `PublishedReleaseNotes.ts` is the
@@ -840,25 +843,21 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   kept for ever, so an app offline for any time still learns of every
   delete. A copy of a conversation's history made earlier by Add people
   is its own message: deleting the original leaves the copy.
-- Reactions (`PUT` and `DELETE …/messages/<id>/reactions/<emoji>`,
-  `setReaction` in `packages/db/src/messageReactions.ts`, which says the
-  rules): one `message_reactions` row per message, emoji and person,
-  whoever may post there (`canPostInChannel`, and a one-to-one's person
-  check), the same toggle both ways, idempotent; under the send's locks a
-  real change stamps the message with the next `change` and nothing
-  else (no text, `edited_at` or `edit_id`), so `?changedAfter=` carries
-  it; at most `maxReactionsPerMessage` different emoji (409
-  `TooManyReactions`). The emoji is one RGI emoji in its canonical form
-  (`reactionEmojiOf` in `@zeke/shared/reactionEmoji`, the one rule for
-  server, main process and window: FE0F normalised, nothing else), checked
-  after the channel and before the message (400). A deleted message,
-  even one shown for its thread, is the one 404; a history line 403.
-  Every read carries `reactions` (count, `reacted`, up to ten others,
-  never the reader) in the page's one statement, a range of the primary
-  key per page row after the limit (`reactionsOf` in `messageRows.ts`);
-  a send, a reply and `channel-sequences` add no statement. A delete
-  deletes them. A person who leaves keeps theirs, named; a deleted
-  account's go. Reactions never count as unread or a mention.
+- Reactions (`packages/db/src/messageReactions.ts` says the rules): a
+  real change stamps the message with the channel's next `change` under
+  the send's locks and nothing else (no text, `edited_at` or `edit_id`),
+  so `?changedAfter=` carries it. A deleted message, even the tombstone
+  shown for its thread, is the one 404 `MessageNotFound`. Reads take one
+  primary-key range per page row, after the page's limit, and look up ten
+  names per emoji at most (`reactionsOf` in `messageRows.ts`). Input
+  takes the strict, canonical emoji rule (`reactionEmojiOf`: the route,
+  the window's press, `composer.json`); what is read takes only its shape
+  (`ShownEmoji`, no caps on the counts), so an emoji newer than an
+  installed app's runtime never breaks its pages. One reaction costs one
+  write under the channel lock, then one `changedAfter` read per app with
+  the channel on screen, coalesced to one load at a time per app (apps
+  holding it cached off screen follow in their background pass); nothing
+  limits how fast one member toggles (`tellReactionChanged`).
 - Removing a `messages` row runs the parent foreign key's cascade, one
   query per row, which scans the whole channel when Postgres' statistics
   are older than the channel: an operation that removes many rows must
@@ -1462,8 +1461,11 @@ explained in the file named:
   and the answer replaces the message in the same change that ends the
   wish. While one is out the catch-up of changes waits, so its own notice
   costs nothing. A failure leaves `reactionFailures` (Try again,
-  dismiss); a message gone leaves none. Quick reactions are counted only
-  when the window calls `rememberReaction` for a reaction it adds.
+  dismiss); a message gone leaves none. A failure with a newer press
+  waiting still sends that press: the failed request may have reached
+  the server. The IPC counts a press toward the quick reactions only when
+  it sends an add (`messagesIpc.ts`); they are per computer, not per
+  account (`composer.json`).
 - In the window, each list (the main list, the thread panel) has one
   edit box at a time (`useMessageEditing`), window state that a channel
   change forgets, with drafts of its own, never the message box's
@@ -2166,16 +2168,14 @@ traps:
 
 The main process owns every press and shows it at once in the view
 (see "Messages in the desktop app"): the window keeps no reaction
-state, and calls `setReaction`, plus `rememberReaction` only when a
-press adds one. The traps:
+state, and calls `setReaction` with the canonical emoji. The traps:
 
-- Rows stay memoised plain values: a row takes its reactions and its
-  failed presses as one string each (`reactionsKeyOf`,
-  `reactionFailuresByMessage`) and reads them back itself, and the
-  list's calls keep their identity (`useListReacting` reads the
-  composer choices through a ref). The quick reactions are read only by
-  the bar (`BarReactions`), which mounts on one row, so a change of them
-  renders no row (`test/messageListMemo.test.tsx`).
+- Rows stay memoised plain values (`reactionsKeyOf`,
+  `reactionFailuresByMessage`); what changes with the connection or the
+  composer choices is read only by the pills and the one bar, so neither
+  renders a row (`test/messageListMemo.test.tsx`): the quick reactions,
+  and why reacting is off, which travels with why Edit and Delete are in
+  the list's one `RowsBlockedContext` (`lib/rowsBlocked.ts`).
 - One emoji picker per list (`ListReactionPicker`, a popover controller
   whose triggers are every Add reaction of the list, each with its
   message as `payload`), never one per row. Opened from a bar, it keeps
@@ -2192,8 +2192,15 @@ press adds one. The traps:
   least one reaction: the bar adds the first. Their height counts in the
   row's estimate (`reactionsHeight`), and their focus outline is drawn
   inside, since the row clips what it draws outside (`content-visibility`).
-- None on a deleted row, a history line, an unsent message or a row
-  being deleted.
+  Pills appearing or going change a row's height, never the rows:
+  `useListScroll` takes it for no removal and keeps the bottom, as for a
+  thread's line.
+- A pill keyed by its emoji unmounts with the focus when the person's
+  press removes it: `useFocusAfterPillGone` hands the focus on (the next
+  pill, the previous, Add reaction, the bar's Add reaction).
+- A failed press's line is the edit's (`FailedChangeLine`), one per
+  emoji, announced only when it appears on a row already drawn
+  (`useAnnouncedLines`, `useAnnouncedLine` per key).
 
 ### Guests
 
@@ -2567,20 +2574,20 @@ from measured row positions), the dialog following the list and saying
 a delete was not taken, and the focus after Try again, Cancel and a
 thread's parent deleted elsewhere.
 
-Reactions have run only in tests: the server against the local
-Postgres (with the plans of the pages that read them), the desktop main
-process with the fake server, the fake room and real SQLite files under
-Node. The window's side (the pills, the tooltip, the quick reactions on
-the bar, the picker, the failed line) has run only in jsdom: their look
-in both themes (the clay outline and tint, the dark tooltip), emoji in
-the system's font, the picker's place above a pill row or the bar, the
-pills wrapping at a narrow window, and the list staying at the bottom
-when the last message gets its first pill are for a maintainer to
-confirm on a Mac. Also for a maintainer to confirm: the
-`v` flag's `\p{RGI_Emoji}` on the deployed Workers runtime (proven under
-Node 24 and Chromium only), the flow against `pnpm alchemy dev` between
-two computers, and the one-time step of a large cache file to layout 11
-(one `ALTER TABLE`).
+Reactions run in tests (the server against the local Postgres with the
+plans of the pages that read them, the desktop main process with the
+fake server, the fake room and real SQLite files, the window in jsdom)
+and were seen in the development app's real window on 2026-11-30 with
+two accounts, in light and dark: the bar's quick reactions and Add
+reaction, the pills and their own style, the tooltip, the picker from
+the pill row, the bar and the thread panel, taking a reaction back, the
+quick three following use, an edit keeping reactions, a delete removing
+them, no unread mark from a reaction, the keyboard, twenty emoji, and
+the cache file and Postgres matching. Not seen there yet: the failed
+line, reacting offline, a reaction from a second computer, the `v`
+flag's `\p{RGI_Emoji}` on the deployed Workers runtime (proven under
+Node 24 and Chromium only), and the one-time step of a large cache file
+to layout 11 (one `ALTER TABLE`).
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
