@@ -1,0 +1,174 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import { MessageSquareIcon } from "lucide-react";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  MessageActionBar,
+  MessageActionButton,
+  MessageBarStandIn,
+  MessageMoreMenu,
+} from "../src/renderer/components/message-actions.tsx";
+import { DropdownMenuItem } from "../src/renderer/components/ui/dropdown-menu.tsx";
+import {
+  createMessageBarStore,
+  MessageBarContext,
+  type MessageBarStore,
+  useMessageBar,
+} from "../src/renderer/lib/messageBar.ts";
+import { installDialogShims } from "./fakeZeke.tsx";
+
+// The bar store with the real bar and stand-in, in a list of plain rows.
+// The lists' own tests (`threadPanel.test.tsx`, `messageEdits.test.tsx`)
+// cover the bar in a real list.
+
+installDialogShims();
+
+afterEach(() => {
+  cleanup();
+});
+
+function Row({ id }: { id: string }) {
+  const bar = useMessageBar(id);
+  return (
+    <li data-message-id={id}>
+      <p>Message {id}</p>
+      {bar === null ? (
+        <MessageBarStandIn />
+      ) : (
+        <MessageActionBar messageId={id} hidden={bar === "hidden"}>
+          <MessageActionButton label="Reply" icon={MessageSquareIcon} onClick={() => undefined} />
+          <MessageMoreMenu messageId={id}>
+            <DropdownMenuItem>Copy text</DropdownMenuItem>
+          </MessageMoreMenu>
+        </MessageActionBar>
+      )}
+    </li>
+  );
+}
+
+function List({ store, ids }: { store: MessageBarStore; ids: ReadonlyArray<string> }) {
+  return (
+    <MessageBarContext value={store}>
+      <ul aria-label="Messages" {...store.handlers}>
+        {ids.map((id) => (
+          <Row key={id} id={id} />
+        ))}
+      </ul>
+      <button type="button">After the list</button>
+    </MessageBarContext>
+  );
+}
+
+const rowOf = (id: string) =>
+  screen.getByText(`Message ${id}`).closest<HTMLElement>("[data-message-id]")!;
+const barIn = (id: string) => rowOf(id).querySelector<HTMLElement>("[data-message-bar]");
+/** The bars that show: mounted and not hidden. */
+const shownBars = () =>
+  [...document.querySelectorAll<HTMLElement>("[data-message-bar]")].filter(
+    (bar) => bar.dataset["messageBar"] !== "hidden",
+  );
+
+describe("The row whose bar holds the focus", () => {
+  it("keeps the bar mounted, out of sight, while the pointer shows another row's", async () => {
+    const store = createMessageBarStore();
+    render(<List store={store} ids={["a", "b", "c"]} />);
+    const user = userEvent.setup();
+    await user.hover(rowOf("a"));
+    // A click leaves the focus on Reply.
+    await user.click(within(barIn("a")!).getByRole("button", { name: "Reply" }));
+    const reply = document.activeElement;
+    expect(reply?.getAttribute("aria-label")).toBe("Reply");
+
+    await user.hover(rowOf("b"));
+    // The focus stays where it was, in a bar no longer shown.
+    expect(document.activeElement).toBe(reply);
+    expect(store.barOf("a")).toBe("hidden");
+    expect(barIn("a")?.className).toContain("opacity-0");
+    expect(barIn("a")?.className).toContain("pointer-events-none");
+    expect(store.barOf("b")).toBe("shown");
+    // One bar shows.
+    expect(shownBars()).toEqual([barIn("b")]);
+
+    // The pointer coming back shows it again, and the other row's goes.
+    await user.hover(rowOf("a"));
+    expect(store.barOf("a")).toBe("shown");
+    expect(barIn("b")).toBeNull();
+  });
+
+  it("shows the bar again when the pointer leaves the list, or a key is pressed in it", async () => {
+    const store = createMessageBarStore();
+    render(<List store={store} ids={["a", "b"]} />);
+    const user = userEvent.setup();
+    await user.hover(rowOf("a"));
+    await user.click(within(barIn("a")!).getByRole("button", { name: "Reply" }));
+    await user.hover(rowOf("b"));
+    expect(store.barOf("a")).toBe("hidden");
+    await user.unhover(rowOf("b"));
+    await act(async () => {});
+    expect(store.barOf("a")).toBe("shown");
+    expect(store.barOf("b")).toBeNull();
+
+    await user.hover(rowOf("b"));
+    expect(store.barOf("a")).toBe("hidden");
+    // The arrow key moves the focus to More, in the same bar: shown.
+    await user.keyboard("{ArrowRight}");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("More");
+    expect(store.barOf("a")).toBe("shown");
+    expect(store.barOf("b")).toBeNull();
+    expect(shownBars()).toEqual([barIn("a")]);
+  });
+
+  it("goes on with Tab from the hidden bar, never from the top of the page", async () => {
+    const store = createMessageBarStore();
+    render(<List store={store} ids={["a", "b"]} />);
+    const user = userEvent.setup();
+    await user.hover(rowOf("a"));
+    await user.click(within(barIn("a")!).getByRole("button", { name: "More" }));
+    await screen.findByRole("menu");
+    await user.keyboard("{Escape}");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("More");
+    await user.hover(rowOf("b"));
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("More");
+    expect(store.barOf("a")).toBe("hidden");
+
+    // The next tab stop after row a's bar is row b's, shown by the pointer.
+    await user.tab();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(rowOf("b").contains(document.activeElement)).toBe(true);
+    // Its bar is unmounted once the focus left it.
+    expect(store.barOf("a")).toBeNull();
+    expect(barIn("a")).toBeNull();
+    expect(shownBars()).toEqual([barIn("b")]);
+  });
+
+  it("lets the bar go once the focus leaves the list", async () => {
+    const store = createMessageBarStore();
+    render(<List store={store} ids={["a", "b"]} />);
+    const user = userEvent.setup();
+    await user.hover(rowOf("a"));
+    await user.click(within(barIn("a")!).getByRole("button", { name: "Reply" }));
+    await user.hover(rowOf("b"));
+    act(() => screen.getByRole("button", { name: "After the list" }).focus());
+    expect(store.barOf("a")).toBeNull();
+    expect(store.barOf("b")).toBe("shown");
+  });
+
+  it("tells only the rows whose bar changes", async () => {
+    const store = createMessageBarStore();
+    render(<List store={store} ids={["a", "b", "c"]} />);
+    const user = userEvent.setup();
+    await user.hover(rowOf("a"));
+    await user.click(within(barIn("a")!).getByRole("button", { name: "Reply" }));
+    const told: Array<string> = [];
+    for (const id of ["a", "b", "c"]) {
+      store.subscribe(id, () => told.push(id));
+    }
+    await user.hover(rowOf("b"));
+    expect(told.toSorted()).toEqual(["a", "b"]);
+    told.length = 0;
+    await user.hover(rowOf("c"));
+    // Row a stays hidden: only b and c change.
+    expect(told.toSorted()).toEqual(["b", "c"]);
+  });
+});

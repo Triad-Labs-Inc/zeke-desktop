@@ -1,6 +1,7 @@
 import {
   createContext,
   type FocusEvent,
+  type KeyboardEvent,
   type PointerEvent,
   useCallback,
   useContext,
@@ -9,28 +10,45 @@ import {
 } from "react";
 
 /**
- * Which row of a list of messages has the bar over its message
- * (`message-actions.tsx`): one row at a time, so the list mounts one bar,
- * not one per row. The list is not virtualised, and a bar per row (a
- * toolbar, its buttons, their tooltips and a menu) tripled the time a
- * channel took to open.
+ * Which rows of a list of messages mount the bar over their message
+ * (`message-actions.tsx`), and on which it shows. A bar mounts on one or
+ * two rows at a time, not one per row: the list is not virtualised, and a
+ * bar per row (a toolbar, its buttons, their tooltips and a menu) tripled
+ * the time a channel took to open.
  *
- * The row with the bar is, in this order:
- * 1. the one whose More menu is open, so the bar stays while the pointer
+ * One bar shows at most. It shows on, in this order:
+ * 1. the row whose More menu is open, so the bar stays while the pointer
  *    goes elsewhere;
- * 2. of the row under the pointer and the row holding keyboard focus, the
- *    one that changed last.
+ * 2. of the row under the pointer and the row holding the focus, the one
+ *    that changed last: the pointer moving onto a row, or the focus
+ *    arriving (or a key pressed where it is).
  *
- * Only keyboard focus counts (`:focus-visible`): a focus a click left
- * behind, such as Reply in thread after the thread panel closes, would
- * otherwise keep the bar while the pointer shows another row's.
+ * The row whose bar holds the focus keeps the bar mounted until the focus
+ * leaves it, shown or not: a bar unmounted with the focus inside drops the
+ * focus on the page's body, and the next Tab starts from the top. While
+ * the pointer shows another row's bar, it stays where it is, focusable,
+ * only transparent and letting the pointer through, so Tab goes on from
+ * it; a key pressed in it, or the pointer coming back or leaving the
+ * list, shows it again. That is the second row that can mount a bar.
  *
- * The list's element handles the pointer and the focus once for all its
- * rows ({@link MessageBarStore.handlers}, spread on it). A row reads only
- * whether it has the bar ({@link useHasMessageBar}), and only the row
- * losing it and the row gaining it are told, so moving the pointer
- * renders two rows at most, synchronously (`useSyncExternalStore`), so
- * the bar never shows a frame late.
+ * Why the pointer can hide a bar whose focus is from the keyboard: Escape
+ * and Enter in an edit box give the focus back to More from the keyboard,
+ * which the browser then shows as keyboard focus, so a rule where keyboard
+ * focus wins would leave every other row without a bar after each edit,
+ * until a click elsewhere. Only the look goes: the focus stays, and the
+ * next key brings the bar back.
+ *
+ * A focus elsewhere in a row (not in its bar) counts only from the
+ * keyboard (`:focus-visible`): a focus a click left on, say, the line
+ * under a message would otherwise bring the bar back when the pointer
+ * leaves. Such a row loses no focus when its bar goes.
+ *
+ * The list's element handles the pointer, the focus and the keys once for
+ * all its rows ({@link MessageBarStore.handlers}, spread on it). A row
+ * reads only its own bar ({@link useMessageBar}), and only the rows whose
+ * bar changes are told, so moving the pointer renders two rows at most,
+ * synchronously (`useSyncExternalStore`), so the bar never shows a frame
+ * late.
  *
  * Without the bar, a row holds one plain button in its place, out of
  * sight (`data-message-actions`), so Tab still reaches the row's actions:
@@ -38,9 +56,9 @@ import {
  * ({@link MessageBarStore.takeFocusRequest}).
  */
 export interface MessageBarStore {
-  /** The id of the row with the bar, or `null`. */
-  readonly rowWithBar: () => string | null;
-  /** Calls `listener` when `messageId` gains or loses the bar. */
+  /** Whether the row of `messageId` mounts the bar, and shows it. */
+  readonly barOf: (messageId: string) => MessageBarState;
+  /** Calls `listener` when the bar of `messageId` changes. */
   readonly subscribe: (messageId: string, listener: () => void) => () => void;
   /** The row under the pointer, for the E key (`useListEditing`). */
   readonly pointedRow: () => HTMLElement | null;
@@ -59,8 +77,12 @@ export interface MessageBarStore {
     readonly onPointerOut: (event: PointerEvent<HTMLElement>) => void;
     readonly onFocus: (event: FocusEvent<HTMLElement>) => void;
     readonly onBlur: (event: FocusEvent<HTMLElement>) => void;
+    readonly onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
   };
 }
+
+/** A row's bar: shown, mounted but not shown (it holds the focus), or not mounted. */
+export type MessageBarState = "shown" | "hidden" | null;
 
 /** What marks a row's stand-in for its bar. */
 export const barStandInAttribute = "data-message-actions";
@@ -116,49 +138,78 @@ const hasKeyboardFocus = (element: Element) => {
   }
 };
 
-/**
- * The row whose bar a focus on `element` asks for: its row's id when the
- * focus is from the keyboard, and not in an edit box (a row whose edit box
- * is open shows no bar), else `null`.
- */
-const rowFocusedFrom = (element: Element): string | null =>
-  hasKeyboardFocus(element) && element.closest("[data-message-edit]") === null
-    ? (rowOf(element)?.dataset["messageId"] ?? null)
-    : null;
-
-/** The row holding keyboard focus now, read from the page. */
-const focusedNow = () => {
-  const active = document.activeElement;
-  return active === null ? null : rowFocusedFrom(active);
-};
-
 const isStandIn = (target: EventTarget | null) =>
   target instanceof Element && target.hasAttribute(barStandInAttribute);
 
 export function createMessageBarStore(): MessageBarStore {
+  /** The element the handlers are on, learnt from their events. */
+  let list: HTMLElement | null = null;
   let pointed: HTMLElement | null = null;
-  let focused: string | null = null;
-  let menuOpen: string | null = null;
   let pointerLast = true;
+  let menuOpen: string | null = null;
+  /**
+   * The row holding the focus: in its bar or stand-in, or keyboard focus
+   * elsewhere in it outside an edit box.
+   */
+  let focused: string | null = null;
+  /** The row whose bar holds the focus. */
+  let barFocus: string | null = null;
   let shown: string | null = null;
+  let hidden: string | null = null;
   let focusRequest: { readonly messageId: string; readonly label: string | null } | null = null;
   const listeners = new Map<string, Set<() => void>>();
 
-  const tell = (messageId: string | null) => {
-    if (messageId !== null) {
-      for (const listener of listeners.get(messageId) ?? []) {
-        listener();
-      }
+  const stateOf = (messageId: string): MessageBarState =>
+    messageId === shown ? "shown" : messageId === hidden ? "hidden" : null;
+  const tell = (messageId: string) => {
+    for (const listener of listeners.get(messageId) ?? []) {
+      listener();
     }
   };
+
+  /** Reads who holds the focus from the element that has it. */
+  const readFocus = (element: Element | null) => {
+    const inList = element !== null && (list === null || list.contains(element));
+    const messageId = inList ? (rowOf(element)?.dataset["messageId"] ?? null) : null;
+    if (element === null || messageId === null) {
+      focused = null;
+      barFocus = null;
+      return;
+    }
+    barFocus = element.closest(`[${barAttribute}]`) === null ? null : messageId;
+    focused =
+      barFocus !== null ||
+      (hasKeyboardFocus(element) && element.closest("[data-message-edit]") === null)
+        ? messageId
+        : null;
+  };
+  /**
+   * Reads the focus again from the page: a focus that went away with its
+   * element (an edit box that closed) sends no event.
+   */
+  const readFocusNow = () => readFocus(document.activeElement);
+
+  const shownRow = (pointedId: string | null): string | null =>
+    menuOpen ?? (pointerLast ? (pointedId ?? focused) : (focused ?? pointedId));
+
   const settle = () => {
-    const pointedId = pointed?.dataset["messageId"] ?? null;
-    const next = menuOpen ?? (pointerLast ? (pointedId ?? focused) : (focused ?? pointedId));
-    if (next !== shown) {
-      const before = shown;
-      shown = next;
-      tell(before);
-      tell(next);
+    const nextShown = shownRow(pointed?.dataset["messageId"] ?? null);
+    const nextHidden = barFocus !== null && barFocus !== nextShown ? barFocus : null;
+    if (nextShown === shown && nextHidden === hidden) {
+      return;
+    }
+    const before = new Map<string, MessageBarState>();
+    for (const messageId of [shown, hidden, nextShown, nextHidden]) {
+      if (messageId !== null) {
+        before.set(messageId, stateOf(messageId));
+      }
+    }
+    shown = nextShown;
+    hidden = nextHidden;
+    for (const [messageId, state] of before) {
+      if (stateOf(messageId) !== state) {
+        tell(messageId);
+      }
     }
   };
   let leavePending = false;
@@ -166,14 +217,12 @@ export function createMessageBarStore(): MessageBarStore {
   const leave = () => {
     leavePending = false;
     pointed = null;
-    // A focus that went away with its element (an edit box that closed)
-    // sends no event: read it again.
-    focused = focusedNow();
+    readFocusNow();
     settle();
   };
 
   return {
-    rowWithBar: () => shown,
+    barOf: stateOf,
     subscribe: (messageId, listener) => {
       const set = listeners.get(messageId) ?? new Set();
       set.add(listener);
@@ -192,7 +241,7 @@ export function createMessageBarStore(): MessageBarStore {
       } else if (menuOpen === messageId) {
         menuOpen = null;
         // The menu gave the focus back to More, or an item moved it on.
-        focused = focusedNow();
+        readFocusNow();
       }
       settle();
     },
@@ -206,6 +255,7 @@ export function createMessageBarStore(): MessageBarStore {
     },
     handlers: {
       onPointerOver: (event) => {
+        list = event.currentTarget;
         leavePending = false;
         const row = rowOf(event.target);
         if (row !== pointed || !pointerLast) {
@@ -234,29 +284,55 @@ export function createMessageBarStore(): MessageBarStore {
         });
       },
       onFocus: (event) => {
-        const row = rowOf(event.target);
-        const messageId = row?.dataset["messageId"] ?? null;
+        list = event.currentTarget;
         if (isStandIn(event.target)) {
+          const messageId = rowOf(event.target)?.dataset["messageId"] ?? null;
           // A click or a screen reader's press counts as much as Tab.
           focusRequest =
             messageId === null
               ? null
               : { messageId, label: event.target.getAttribute(focusLabelAttribute) };
           focused = messageId;
+          barFocus = null;
         } else {
-          focused = rowFocusedFrom(event.target);
+          readFocus(event.target);
         }
         pointerLast = false;
         settle();
       },
       onBlur: (event) => {
-        // The stand-in gives way to the bar, which takes the focus next.
-        if (isStandIn(event.target)) {
+        const next = event.relatedTarget;
+        if (next instanceof Node && event.currentTarget.contains(next)) {
+          // The focus event that follows says where it went.
           return;
         }
-        const next = event.relatedTarget;
-        if (!(next instanceof Node) || !event.currentTarget.contains(next)) {
-          focused = null;
+        if (isStandIn(event.target)) {
+          // The stand-in gives way to the bar, which takes the focus next.
+          return;
+        }
+        if (next === null) {
+          // The window lost the focus, which stays on the element and comes
+          // back to it, or the element went away: read the page once this
+          // task is done.
+          queueMicrotask(() => {
+            readFocusNow();
+            settle();
+          });
+          return;
+        }
+        readFocus(null);
+        settle();
+      },
+      onKeyDown: (event) => {
+        // A key pressed in a bar the pointer hid: the person works it from
+        // the keyboard, so it shows again.
+        if (
+          barFocus !== null &&
+          pointerLast &&
+          event.target instanceof Element &&
+          event.target.closest(`[${barAttribute}]`) !== null
+        ) {
+          pointerLast = false;
           settle();
         }
       },
@@ -269,19 +345,19 @@ export const MessageBarContext = createContext<MessageBarStore | null>(null);
 
 /** A bar store for one list, kept for the list's life. */
 export function useMessageBarStore(): MessageBarStore {
-  const [store] = useState(createMessageBarStore);
+  const [store] = useState(() => createMessageBarStore());
   return store;
 }
 
 const noSubscription = () => () => {};
 
-/** Whether the row of `messageId` has the bar now. */
-export function useHasMessageBar(messageId: string): boolean {
+/** Whether the row of `messageId` mounts the bar now, and shows it. */
+export function useMessageBar(messageId: string): MessageBarState {
   const store = useContext(MessageBarContext);
   const subscribe = useCallback(
     (listener: () => void) =>
       store === null ? noSubscription() : store.subscribe(messageId, listener),
     [store, messageId],
   );
-  return useSyncExternalStore(subscribe, () => store?.rowWithBar() === messageId);
+  return useSyncExternalStore(subscribe, () => store?.barOf(messageId) ?? null);
 }

@@ -26,7 +26,7 @@ import {
 } from "../lib/threads.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import { cn } from "../lib/utils.ts";
-import { useHasMessageBar } from "../lib/messageBar.ts";
+import { useMessageBar } from "../lib/messageBar.ts";
 import {
   MessageActionBar,
   MessageActionButton,
@@ -363,11 +363,13 @@ function DayHeading({ label }: { label: string }) {
  * objects every time) renders again only the rows whose values changed:
  * usually the new last one, and the one before it when its group changed.
  *
- * While the row has the bar (`useHasMessageBar`: under the pointer,
+ * While the row shows the bar (`useMessageBar`: under the pointer,
  * holding keyboard focus, or with its More menu open; one row of the list
  * at a time), it takes the sidebar's background, a grouped message shows
  * its time, and the bar over the message shows at its top right
- * ({@link RowBar}). Otherwise a stand-in button out of sight holds the
+ * ({@link RowBar}). A row whose bar holds the focus while another row
+ * shows its bar keeps the bar mounted, out of sight, so the focus stays.
+ * Otherwise a stand-in button out of sight holds the
  * bar's place: the bar is one tab stop after the row's other controls, so
  * it is reached from the keyboard too. A reply shown
  * in the main list carries its "replied to a thread" mark above its text,
@@ -398,7 +400,7 @@ function DayHeading({ label }: { label: string }) {
  * remembers the real height. An estimate short of the real height makes
  * the list grow as the rows near the bottom are first drawn, so keep each
  * one exact for its usual case. It also clips what the row draws
- * outside itself, so the row turns it off while it has the bar (the bar
+ * outside itself, so the row turns it off while it mounts the bar (the bar
  * reaches 14 pixels above the message); nothing else in it sticks out.
  */
 const MessageRow = memo(function MessageRow({
@@ -478,7 +480,8 @@ const MessageRow = memo(function MessageRow({
   onCancelEdit: (messageId: string) => Promise<unknown>;
 }) {
   const time = formatTime(sentAt);
-  const hasBar = useHasMessageBar(messageId);
+  const bar = useMessageBar(messageId);
+  const hasBar = bar === "shown";
   const edited = useMemo(
     () => (editedAt === null ? null : <EditedMark editedAt={editedAt} />),
     [editedAt],
@@ -506,7 +509,7 @@ const MessageRow = memo(function MessageRow({
         // the bar shows, the row is drawn whole. On screen, it is the same
         // height either way. So is it while its edit box is open, whose
         // popovers open above it.
-        hasBar || isEditing ? "[content-visibility:visible]" : "[content-visibility:auto]",
+        bar !== null || isEditing ? "[content-visibility:visible]" : "[content-visibility:auto]",
       )}
       style={{ containIntrinsicSize: `auto ${estimatedHeight}px` }}
     >
@@ -629,9 +632,10 @@ const MessageRow = memo(function MessageRow({
             )}
           />
         ) : null}
-        {isEditing ? null : hasBar ? (
+        {isEditing ? null : bar !== null ? (
           <RowBar
             messageId={messageId}
+            hidden={bar === "hidden"}
             // 14 pixels above that background's top and 20 from the list's
             // right edge: over a group's gap, or the row above.
             className={
@@ -670,6 +674,7 @@ const MessageRow = memo(function MessageRow({
  */
 function RowBar({
   messageId,
+  hidden,
   className,
   openThreadId,
   canEdit,
@@ -682,6 +687,8 @@ function RowBar({
   onOpenThread,
 }: {
   messageId: string;
+  /** Mounted but out of sight: it holds the focus while another row shows its bar. */
+  hidden: boolean;
   className: string;
   openThreadId: string | null;
   canEdit: boolean;
@@ -703,7 +710,7 @@ function RowBar({
           pendingEditMentionNames(people, inChannel, mentionsKey, readerId),
         );
   return (
-    <MessageActionBar messageId={messageId} className={className}>
+    <MessageActionBar messageId={messageId} hidden={hidden} className={className}>
       {openThreadId === null ? null : (
         <MessageActionButton
           label="Reply in thread"

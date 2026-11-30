@@ -198,7 +198,8 @@ A pnpm workspace run by Turborepo.
   are `message-list.tsx` (the main list), `thread-panel.tsx` (the open
   thread) and `message-rows.tsx`, the rows both draw, with
   `message-actions.tsx`, the bar over a message and its More menu
-  (mounted on one row at a time: `lib/messageBar.ts` says which), and
+  (shown on one row at a time, and kept out of sight on a row whose bar
+  holds the focus: `lib/messageBar.ts` says which), and
   `message-edit.tsx`, editing a message in its place (its rules in
   `lib/messageEdits.ts`, the open edit box in `lib/useMessageEditing.ts`);
   `lib/useListScroll.ts` is how both scroll, and `lib/threads.ts` the
@@ -2329,7 +2330,9 @@ bar, "Edit message" in More, E, Up arrow, the edit box in the message's
 place, "Saving…", the failed line, "(edited)" and its tooltip) only in
 jsdom. For a maintainer to confirm on a Mac: the bar showing on hover
 and focus (with no flicker as it mounts, and Tab into a row reaching
-it), not clipped above a row (`content-visibility` is turned off
+it), a bar holding the focus staying out of sight while the pointer
+shows another row's (Tab going on from it, a key showing it again),
+not clipped above a row (`content-visibility` is turned off
 while it shows), the row's background, the bar, the menu's shadow and
 the edit box on the band in both themes, Copy text reaching the system
 clipboard, the box scrolling into view in a long list, the focus coming

@@ -15,9 +15,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 /**
  * The bar over a message: a small floating row of buttons at the top right
  * of a written message's row (`MessageRow` in `message-rows.tsx`). Only the
- * one row that has it mounts it (`lib/messageBar.ts` says which: the row
+ * row that shows it mounts it (`lib/messageBar.ts` says which: the row
  * under the pointer or holding keyboard focus, or whose More menu is
- * open); every other row holds {@link MessageBarStandIn} in its place.
+ * open), and a row whose bar holds the focus keeps it, `hidden` while
+ * another row shows its own; every other row holds
+ * {@link MessageBarStandIn} in its place.
  * Its buttons come in as children, in order, left to right:
  * {@link MessageActionButton}s, a `ToolbarSeparator` between groups, and
  * {@link MessageMoreMenu} last.
@@ -27,14 +29,18 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
  * the focus itself, on its tab stop or the button `focusRowActions` named.
  * The row places it (`className`); it
  * is out of the layout (`absolute`), so showing it moves nothing.
+ * `hidden`, it is transparent and lets the pointer through, but stays
+ * focusable (never `display: none`), so Tab goes on from it.
  */
 export function MessageActionBar({
   messageId,
+  hidden = false,
   className,
   children,
 }: {
   /** The row's message, to learn whether the bar should take the focus. */
   messageId: string;
+  hidden?: boolean;
   className?: string;
   children: ReactNode;
 }) {
@@ -47,7 +53,11 @@ export function MessageActionBar({
     }
   }, [store, messageId]);
   return (
-    <div ref={bar} {...{ [barAttribute]: "" }} className={cn("absolute", className)}>
+    <div
+      ref={bar}
+      {...{ [barAttribute]: hidden ? "hidden" : "" }}
+      className={cn("absolute", hidden && "pointer-events-none opacity-0", className)}
+    >
       <Toolbar
         aria-label="Message actions"
         className="gap-0.5 rounded-md border bg-background p-0.5 shadow-xs"
