@@ -57,7 +57,7 @@ export const electronDownloadsFolder = Layer.succeed(
     showInFolder: (filePath) => Effect.sync(() => shell.showItemInFolder(filePath)),
     markDownloaded: (filePath) =>
       Effect.promise(() => markQuarantined(filePath)).pipe(
-        Effect.flatMap((marked) =>
+        Effect.tap((marked) =>
           marked
             ? Effect.void
             : Effect.logWarning("A download could not be marked as downloaded from the Internet."),

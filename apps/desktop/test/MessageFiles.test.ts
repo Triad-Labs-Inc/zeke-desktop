@@ -75,13 +75,19 @@ const makeDownloads = () => {
     folder: makeFileFolder(),
     shown: [] as Array<string>,
     marked: [] as Array<string>,
+    /** Whether the mark can be set, as `xattr` failing says no. */
+    canMark: true,
   };
   const layer = Layer.succeed(
     DownloadsFolder,
     DownloadsFolder.of({
       folder: Effect.sync(() => downloads.folder),
       showInFolder: (filePath) => Effect.sync(() => downloads.shown.push(filePath)),
-      markDownloaded: (filePath) => Effect.sync(() => downloads.marked.push(filePath)),
+      markDownloaded: (filePath) =>
+        Effect.sync(() => {
+          if (downloads.canMark) downloads.marked.push(filePath);
+          return downloads.canMark;
+        }),
     }),
   );
   return Object.assign(downloads, { layer });
@@ -903,6 +909,23 @@ describe("Downloads", () => {
           Buffer.from(setup.reportBytes),
         ),
       );
+    }),
+  );
+
+  it.effect("fails, saving nothing, when the download cannot be marked quarantined", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      setup.downloads.canMark = false;
+      const view = yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          yield* files.downloadFile(setup.reportPlace);
+          return yield* waitForFiles((current) => current.downloads[0]?.status === "failed");
+        }),
+      );
+      assert.strictEqual(view.downloads[0]?.status, "failed");
+      assert.deepStrictEqual(readdirSync(setup.downloads.folder), []);
+      assert.deepStrictEqual(setup.downloads.shown, []);
+      assertQuietLogs(setup);
     }),
   );
 

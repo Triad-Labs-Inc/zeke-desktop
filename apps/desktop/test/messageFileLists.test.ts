@@ -220,7 +220,7 @@ describe("writeDownload", () => {
       progress: () => {},
       beforePlacing: () => Promise.reject(new Error("no")),
     });
-    expect(outcome).toEqual({ ok: false, problem: "write" });
+    expect(outcome).toEqual({ ok: false, problem: "mark" });
     expect(readdirSync(folder)).toEqual([]);
   });
 });

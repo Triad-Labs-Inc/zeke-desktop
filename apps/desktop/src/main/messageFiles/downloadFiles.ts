@@ -18,7 +18,7 @@ import { bodyStallMillis, maxNumberedNames, numberedName } from "./messageFileLi
 export const temporaryDownloadPrefix = ".zeke-download-";
 
 /** Why a download did not complete; never a name, a path or bytes. */
-export type DownloadProblem = "read" | "write" | "length" | "name";
+export type DownloadProblem = "read" | "write" | "length" | "name" | "mark";
 
 export type DownloadOutcome =
   | { readonly ok: true; readonly path: string }
@@ -75,7 +75,8 @@ const placeUnderFreeName = async (folder: string, temporary: string, name: strin
  * `progress`. Fails when the body breaks, stalls for `bodyStallMillis`,
  * or holds other than `size` bytes, and when the disk refuses; the
  * temporary file is deleted then. `beforePlacing` runs on the complete
- * temporary file before it takes its name (macOS's quarantine mark).
+ * temporary file before it takes its name (macOS's quarantine mark); when
+ * it rejects, the download fails and the temporary file is deleted.
  */
 export const writeDownload = async (options: {
   readonly folder: string;
@@ -139,6 +140,12 @@ export const writeDownload = async (options: {
   }
   try {
     await options.beforePlacing(temporary);
+  } catch {
+    // Not marked: never placed, so nothing unmarked takes a name.
+    await rm(temporary, { force: true }).catch(() => {});
+    return { ok: false, problem: "mark" };
+  }
+  try {
     const placed = await placeUnderFreeName(options.folder, temporary, options.name);
     if (placed === undefined) {
       await rm(temporary, { force: true }).catch(() => {});

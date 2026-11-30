@@ -68,7 +68,9 @@ import {
  *   it arrives, kept nowhere: memory holds it only while the window shows
  *   it, and closing the view cancels the request.
  * - A download streams to the Downloads folder (`downloadFiles.ts`), one
- *   per file at a time, then shows in Finder; it is never opened.
+ *   per file at a time, then shows in Finder; it is never opened. On
+ *   macOS one that cannot be marked quarantined fails, and nothing is
+ *   saved: a script saved unmarked would run with no Gatekeeper prompt.
  *
  * It follows `Accounts` (an account signed out or removed is forgotten,
  * its downloads stopped) and hears from `Messages` when the server
@@ -93,8 +95,12 @@ export class DownloadsFolder extends Context.Service<
     readonly folder: Effect.Effect<string | undefined>;
     /** Shows a saved download in Finder, selected. Never opens it. */
     showInFolder(filePath: string): Effect.Effect<void>;
-    /** Marks a complete download before it takes its name (macOS's quarantine). */
-    markDownloaded(filePath: string): Effect.Effect<void>;
+    /**
+     * Marks a complete download before it takes its name (macOS's
+     * quarantine); whether it is marked (always where there is no mark).
+     * A download that is not marked fails, and nothing is saved.
+     */
+    markDownloaded(filePath: string): Effect.Effect<boolean>;
   }
 >()("@zeke/desktop/DownloadsFolder") {}
 
@@ -581,7 +587,12 @@ const makeMessageFiles = Effect.gen(function* () {
           size,
           body: body.body,
           progress: progressOf(place, size),
-          beforePlacing: (temporary) => runPromiseHere(downloadsFolder.markDownloaded(temporary)),
+          beforePlacing: (temporary) =>
+            runPromiseHere(downloadsFolder.markDownloaded(temporary)).then((marked) => {
+              if (!marked) {
+                throw new Error("not marked");
+              }
+            }),
         });
       });
       if (!outcome.ok) {
