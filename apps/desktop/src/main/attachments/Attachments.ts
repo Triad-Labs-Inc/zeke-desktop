@@ -7,6 +7,7 @@ import {
   type DraftPlace,
   filePreviewMaxSize,
   isPreviewKind,
+  maxFilesPerMessage,
   piecesOf,
 } from "@zeke/shared";
 import {
@@ -886,15 +887,27 @@ const makeAttachments = Effect.gen(function* () {
         );
         return;
       }
+      // Only as many files are opened as the draft has room for: the rest
+      // (up to `handedFilesMaxCount`) are counted as not added, unread.
+      const room = Math.max(
+        0,
+        maxFilesPerMessage - draftOf(yield* Ref.get(state), place).attachments.length,
+      );
       const checked: Array<CheckedPath> = [];
+      let usable = 0;
       for (const file of files) {
-        checked.push(
+        if (usable >= room || file.kind === "past-cap") {
+          checked.push({ kind: "past-cap" });
+          continue;
+        }
+        const one =
           file.kind === "path"
             ? yield* checkPath(file.path)
-            : file.kind === "past-cap"
-              ? { kind: "past-cap" }
-              : checkPasted(file.name, file.size, file.bytes),
-        );
+            : checkPasted(file.name, file.size, file.bytes);
+        if (one.kind === "file") {
+          usable += 1;
+        }
+        checked.push(one);
       }
       yield* addChecked(place, checked);
     });

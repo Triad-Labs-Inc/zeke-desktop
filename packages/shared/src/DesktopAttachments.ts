@@ -130,7 +130,7 @@ export const DraftAttachmentsView = Schema.Struct({
   attachments: Schema.Array(AttachmentView),
   /**
    * What the last add left out, as a sentence ("A message holds up to 10
-   * files. 2 were not added.", "Folders cannot be added."), until the
+   * files. 2 were not added.", "Folders and packages cannot be added."), until the
    * window dismisses it (`dismissAttachmentNotice`) or the next add.
    */
   notice: Schema.NullOr(Schema.String),

@@ -390,6 +390,41 @@ describe("attaching a file", () => {
     );
   });
 
+  it.effect("opens no file past the room the draft has left, only counting it", () => {
+    const world = adaWorld();
+    const paths = Array.from({ length: 10 }, (_, index) =>
+      writeTestFile(world.folder, `photo-${index}.txt`, patternBytes(20, index)),
+    );
+    // Past the cap: never opened, so never "could not read" either.
+    const locked = writeTestFile(world.folder, "locked.txt", patternBytes(20));
+    chmodSync(locked, 0o000);
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(
+          world.draft,
+          paths.slice(0, 8).map((filePath) => ({ kind: "path" as const, path: filePath })),
+        );
+        // Two left: a folder does not take one, the third file is counted.
+        const folder = path.join(world.folder, "Holiday");
+        mkdirSync(folder);
+        yield* attachments.addFiles(world.draft, [
+          { kind: "path", path: paths[8] ?? "" },
+          { kind: "path", path: folder },
+          { kind: "path", path: paths[9] ?? "" },
+          { kind: "path", path: locked },
+        ]);
+        const draft = draftIn(yield* attachments.view, world.draft);
+        assert.strictEqual(draft?.attachments.length, 10);
+        assert.strictEqual(
+          draft?.notice,
+          "A message holds up to 10 files. 1 was not added. Folders and packages cannot be added.",
+        );
+        chmodSync(locked, 0o600);
+        yield* waitForAll(world.draft, "ready", 10);
+      }),
+    );
+  });
+
   it.effect(
     "refuses a folder, a relative path and a file it cannot read, and follows a link to its file",
     () => {
@@ -418,8 +453,8 @@ describe("attaching a file", () => {
           assert.strictEqual(
             draft?.notice,
             readable
-              ? "Folders cannot be added. Zeke could not read 1 file."
-              : "Folders cannot be added. Zeke could not read 2 files.",
+              ? "Folders and packages cannot be added. Zeke could not read 1 file."
+              : "Folders and packages cannot be added. Zeke could not read 2 files.",
           );
           const [upload] = world.files.uploads;
           assert.deepStrictEqual(

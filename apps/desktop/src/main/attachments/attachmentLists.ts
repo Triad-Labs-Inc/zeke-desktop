@@ -321,7 +321,8 @@ export const addNotice = (tooMany: number, leftOut: LeftOut): string | null => {
     );
   }
   if (leftOut.folders > 0) {
-    sentences.push("Folders cannot be added.");
+    // A macOS package (`.app`, `.pages`, `.key`) is a folder on the disk.
+    sentences.push("Folders and packages cannot be added.");
   }
   if (leftOut.empty > 0) {
     sentences.push("Empty files cannot be added.");

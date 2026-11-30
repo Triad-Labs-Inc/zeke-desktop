@@ -151,13 +151,17 @@ describe("adding files", () => {
   });
 
   it.each([
-    [0, { folders: 1, empty: 0, unreadable: 0, pastCap: 0 }, "Folders cannot be added."],
+    [
+      0,
+      { folders: 1, empty: 0, unreadable: 0, pastCap: 0 },
+      "Folders and packages cannot be added.",
+    ],
     [0, { folders: 0, empty: 1, unreadable: 0, pastCap: 0 }, "Empty files cannot be added."],
     [0, { folders: 0, empty: 0, unreadable: 2, pastCap: 0 }, "Zeke could not read 2 files."],
     [
       2,
       { folders: 1, empty: 0, unreadable: 1, pastCap: 0 },
-      "A message holds up to 10 files. 2 were not added. Folders cannot be added. Zeke could not read 1 file.",
+      "A message holds up to 10 files. 2 were not added. Folders and packages cannot be added. Zeke could not read 1 file.",
     ],
     [0, noneLeftOut, null],
   ])("says what an add left out (%i over, %o)", (tooMany, leftOut, sentence) => {
