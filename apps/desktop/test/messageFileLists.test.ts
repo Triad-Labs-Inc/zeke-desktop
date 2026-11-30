@@ -57,26 +57,29 @@ describe("safeDownloadName", () => {
     expect(safeDownloadName("café ☕.png")).toBe("café ☕.png");
   });
 
-  it("never lets a name be a path", () => {
-    expect(safeDownloadName("../../x")).toBe("_.._x");
-    expect(safeDownloadName("a/b")).toBe("a_b");
-    expect(safeDownloadName("a\\b")).toBe("a_b");
+  it("keeps only the base name, never a path", () => {
+    expect(safeDownloadName("../../x")).toBe("x");
+    expect(safeDownloadName("a/b")).toBe("b");
+    expect(safeDownloadName("a\\b")).toBe("b");
+    expect(safeDownloadName("C:\\Users\\ada\\report.pdf")).toBe("report.pdf");
     expect(safeDownloadName("a:b")).toBe("a_b");
-    expect(safeDownloadName("/etc/passwd")).toBe("_etc_passwd");
+    expect(safeDownloadName("/etc/passwd")).toBe("passwd");
     expect(safeDownloadName("..")).toBe("download");
+    expect(safeDownloadName("x/..")).toBe("download");
   });
 
-  it("takes out control characters and direction controls", () => {
-    expect(safeDownloadName("evil\u0000name\n.txt")).toBe("evil_name_.txt");
-    expect(safeDownloadName("photo‮gpj.exe")).toBe("photo_gpj.exe");
-    expect(safeDownloadName("line break")).toBe("line_break");
+  it("takes out control characters and direction controls, and makes whitespace one space", () => {
+    expect(safeDownloadName("evil\u0000name\n.txt")).toBe("evilname .txt");
+    expect(safeDownloadName("photo‮gpj.exe")).toBe("photogpj.exe");
+    expect(safeDownloadName("line break")).toBe("line break");
+    expect(safeDownloadName("wide\u3000\u3000gap   .exe")).toBe("wide gap .exe");
   });
 
   it("takes out the invisible characters that could hide in a name", () => {
     // The Arabic letter mark, the zero-width space, non-joiner and joiner,
     // and the byte order mark.
     for (const hidden of ["\u061c", "\u200b", "\u200c", "\u200d", "\ufeff"]) {
-      expect(safeDownloadName(`report${hidden}.exe`)).toBe("report_.exe");
+      expect(safeDownloadName(`report${hidden}.exe`)).toBe("report.exe");
     }
   });
 

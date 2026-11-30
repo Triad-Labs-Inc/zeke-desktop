@@ -1083,7 +1083,7 @@ describe("Downloads", () => {
           yield* waitForFiles((view) => view.downloads[0]?.status === "done");
         }),
       );
-      assert.deepStrictEqual(readdirSync(setup.downloads.folder), ["_.._.ssh_evil.sh"]);
+      assert.deepStrictEqual(readdirSync(setup.downloads.folder), ["evil.sh"]);
     }),
   );
 

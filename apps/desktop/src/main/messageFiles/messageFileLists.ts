@@ -1,5 +1,6 @@
 import type { FileDownloadStatus, MessageFilesView } from "@zeke/shared";
 import type { ImageSize } from "@zeke/shared/imageSizes";
+import { cleanFileName } from "@zeke/shared/messageFileRules";
 
 /**
  * The rules of the files of saved messages in the main process, as plain
@@ -240,15 +241,21 @@ const extensionOf = (name: string) => {
 
 /**
  * The name a download is saved under, from the file's name as the server
- * holds it, which is never trusted as a path: separators and control
- * characters become `_` (so `../../x` is one name, `_.._x`, once its
- * leading dots go), spaces and dots at either end go (no hidden
- * file, no `..`), a device name of Windows gets a `_` before it, and the
- * name is cut to {@link downloadNameMaxBytes} bytes keeping its extension.
- * An empty result is {@link fallbackDownloadName}.
+ * holds it, which is never trusted as a path. The shared `cleanFileName`
+ * first, as an uploading app does: only the base name (`../../x` is `x`),
+ * no direction or zero-width characters, one plain space for each run of
+ * whitespace. Then the save step's own rules, for a name an older or
+ * another app sent: what separators and controls remain (and `:`) become
+ * `_`, spaces and dots at either end go (no hidden file, no `..`), a
+ * device name of Windows gets a `_` before it, and the name is cut to
+ * {@link downloadNameMaxBytes} bytes keeping its extension. An empty
+ * result is {@link fallbackDownloadName}. The extension is kept as it is
+ * and trusted for nothing: a download is never opened, only shown in
+ * Finder, quarantined, and saved under a name no file has
+ * ({@link numberedName}).
  */
 export const safeDownloadName = (name: string): string => {
-  const cleaned = name
+  const cleaned = cleanFileName(name)
     .replace(unsafeNameCharacters, "_")
     .replace(/^[\s.]+/u, "")
     .replace(/[\s.]+$/u, "");

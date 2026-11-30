@@ -1981,7 +1981,8 @@ identity`), and an answer with no exact `content-length` (a proxy
   is marked quarantined (`quarantine.ts`, on each download, not
   `LSFileQuarantineEnabled`, which would mark the update archive too),
   then is linked under a safe name that is never one that exists
-  (`safeDownloadName`, "name (1).ext"), and shown in Finder, never
+  (`safeDownloadName`: the shared `cleanFileName`'s base name first, then
+  the save step's rules; "name (1).ext"), and shown in Finder, never
   opened. One per file at a time. On macOS a download that cannot be
   marked fails and nothing is saved, and one whose account signed out
   meanwhile never takes its name. The run's first download deletes the
