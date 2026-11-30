@@ -56,6 +56,13 @@ export interface MessageEditing {
   readonly justSaved: ReadonlyMap<string, JustSavedEdit>;
   readonly drafts: DraftStore;
   readonly opener: () => Element | null;
+  /** The open edit box tells where it is, for {@link focusOpenBox}; call the answer when it goes. */
+  readonly boxMounted: (box: HTMLElement) => () => void;
+  /**
+   * Gives the focus to the open edit box's text, if one is open: the Up
+   * arrow of a message box whose list already has one. Says whether it did.
+   */
+  readonly focusOpenBox: () => boolean;
 }
 
 /** Drafts in memory, keyed by message id. */
@@ -102,6 +109,7 @@ export function useMessageEditing(placeKey: string): MessageEditing {
     edits: ReadonlyMap<string, JustSavedEdit>;
   }>({ placeKey, edits: nothingSaved });
   const opener = useRef<Element | null>(null);
+  const openBox = useRef<HTMLElement | null>(null);
   // The edits just saved whose save has answered. By identity, so a later
   // save of the same message is not taken for the earlier one.
   const answered = useRef(new WeakSet<JustSavedEdit>());
@@ -144,6 +152,25 @@ export function useMessageEditing(placeKey: string): MessageEditing {
       viewArrived: (isShownByView: (edit: JustSavedEdit) => boolean) =>
         forget((edit) => answered.current.has(edit) || isShownByView(edit)),
       opener: () => opener.current,
+      boxMounted: (box: HTMLElement) => {
+        openBox.current = box;
+        return () => {
+          if (openBox.current === box) {
+            openBox.current = null;
+          }
+        };
+      },
+      focusOpenBox: () => {
+        const text = openBox.current?.isConnected
+          ? openBox.current.querySelector("textarea")
+          : null;
+        if (text == null) {
+          return false;
+        }
+        text.focus({ preventScroll: true });
+        openBox.current?.scrollIntoView({ block: "nearest" });
+        return true;
+      },
     };
   }, [placeKey]);
   const editingId = open.placeKey === placeKey ? open.messageId : null;

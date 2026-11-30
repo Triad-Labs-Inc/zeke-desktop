@@ -89,7 +89,9 @@ export function ThreadPanel({
 }) {
   // The page keys the panel by its thread: its edit box starts afresh too.
   const editing = useMessageEditing(thread.parentMessageId);
-  const editLast = () => editLastOf(thread.replies, thread.unsent, editBlocked, editing.start);
+  // A box open already takes the focus back.
+  const editLast = () =>
+    editing.focusOpenBox() || editLastOf(thread.replies, thread.unsent, editBlocked, editing.start);
   const titleId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   // What had the focus when the panel opened: the button that opened it.

@@ -114,6 +114,14 @@ export function MessageEditBox({
   });
   const [opener] = useState(() => place?.editing.opener() ?? null);
   const wrapper = useRef<HTMLDivElement>(null);
+  const boxMounted = place?.editing.boxMounted;
+  useEffect(
+    () =>
+      boxMounted === undefined || wrapper.current === null
+        ? undefined
+        : boxMounted(wrapper.current),
+    [boxMounted],
+  );
   useEffect(() => {
     const row = wrapper.current?.closest("li");
     return () => {

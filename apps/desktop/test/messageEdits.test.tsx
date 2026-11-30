@@ -545,6 +545,22 @@ describe("The keys that start an edit", () => {
     await waitFor(() => expect(document.activeElement).toBe(mainBox()));
   });
 
+  it("Up arrow again, with the box already open, gives the open box the focus", async () => {
+    renderEdits();
+    const list = await mainList();
+    const user = userEvent.setup();
+    await user.click(mainBox());
+    await user.keyboard("{ArrowUp}");
+    const box = editBox(rowOf(list, "Ask"));
+    await user.type(box, " soon", { skipClick: true });
+    await user.click(mainBox());
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(box);
+    // The same box, with what was typed in it.
+    expect(box.value).toBe("Ask @Grace Hopper and <@u-gone> now soon");
+    expect(screen.getAllByRole("textbox", { name: "Edit message" })).toHaveLength(1);
+  });
+
   it("Up arrow does nothing while the person's newest message is not saved yet", async () => {
     for (const status of ["waiting", "sending", "not-sent"] as const) {
       const zeke = renderEdits({ messages: messagesView({ unsent: [unsent("q-1", status)] }) });

@@ -192,7 +192,9 @@ export function ChannelPage({
     shownMessages?.editAvailability,
     shownLive?.connection === "reconnecting",
   );
+  // A box open already takes the focus back.
   const editLast = () =>
+    mainEditing.focusOpenBox() ||
     editLastOf(
       shownMessages?.messages ?? [],
       shownMessages?.unsent ?? [],

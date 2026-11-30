@@ -160,7 +160,8 @@ export interface ComposerEdit {
  *   Try again, else who else is typing. Neither is there while the other
  *   matters: typing is not shown while the live connection is down.
  * - Up arrow in the empty box, with the picker closed, edits the person's
- *   last message here (`onEditLast`, which says whether it did).
+ *   last message here, or gives the focus back to the edit box already
+ *   open there (`onEditLast`, which says whether it did).
  *
  * With `edit`, the same box edits a saved message in place of its text
  * ({@link ComposerEdit}): it opens on the message's text with names for
