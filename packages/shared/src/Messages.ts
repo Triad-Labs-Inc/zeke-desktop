@@ -61,9 +61,10 @@ export const messagesBeforePath = (
 /**
  * `GET` the page of messages just after sequence `after`, to catch up from
  * what the app has (`after: 0` reads from the start). Unlike the other two
- * pages it holds every message, replies included, with no sequence
- * missing, so a reply that arrived while the app was away is read here
- * with its parent's thread summary. See {@link MessagePage}.
+ * pages it holds every message, replies included, so a reply that arrived
+ * while the app was away is read here with its parent's thread summary.
+ * Its only missing sequences are deleted messages an app drops
+ * ({@link isDroppedMessage}), which no page holds. See {@link MessagePage}.
  */
 export const messagesAfterPath = (
   workspaceId: string,
@@ -99,7 +100,9 @@ export const messageChangesMaxLimit = 100;
 
 /**
  * The server path of one message: `PATCH` edits its text
- * ({@link EditMessageRequest}), answered with {@link MessageEdited}.
+ * ({@link EditMessageRequest}), answered with {@link MessageEdited};
+ * `DELETE` deletes it (no body, but still `content-type:
+ * application/json`), answered with {@link MessageDeleted}.
  */
 export const messagePath = (workspaceId: string, channelId: string, messageId: string) =>
   `${channelMessagesPath(workspaceId, channelId)}/${encodeURIComponent(messageId)}`;
@@ -339,6 +342,23 @@ export type MessageMentions = typeof MessageMentions.Type;
  * A message in a channel. Its author can edit its text; nothing keeps the
  * earlier text. A message stays when its author leaves the channel or the
  * workspace, still with their name.
+ *
+ * A deleted message ({@link MessageDeleted}) has `deletedAt` set, an empty
+ * `text`, no `author`, no `mentions` and no `editedAt`. What an app does
+ * with one ({@link isDroppedMessage}):
+ *
+ * - **Show "This message was deleted."** for a deleted message with a
+ *   `thread`: its replies stay, and its thread can still be opened and
+ *   replied in. Pages carry these.
+ * - **Drop the row** for every other deleted message: one with no
+ *   `thread` (its last reply went too, or it never had one), and every
+ *   deleted reply, which reads with `reply: null` too (its parent comes
+ *   beside it with the new summary). Pages never carry these; only the
+ *   changed messages ({@link MessageChanges}) and the delete's own answer
+ *   do, so an app holding the row, wherever it shows it, drops it by its
+ *   id.
+ *
+ * A reply whose parent was deleted carries an empty `parentExcerpt`.
  */
 export const Message = Schema.TaggedStruct("Message", {
   id: MessageId,
@@ -405,9 +425,25 @@ export const Message = Schema.TaggedStruct("Message", {
    * Missing from a server from before edits, like `editedAt`.
    */
   change: Schema.optionalKey(Schema.NullOr(ChangeNumber)),
+  /**
+   * When it was deleted, by Postgres' clock: `null` while it is not.
+   * Missing from a server from before deleting (a rollback), which reads
+   * as not deleted. See {@link Message} for what an app does with a
+   * deleted one.
+   */
+  deletedAt: Schema.optionalKey(Schema.NullOr(Schema.DateTimeUtcFromString)),
 });
 
 export type Message = typeof Message.Type;
+
+/**
+ * Whether an app drops `message` rather than show it: a deleted message
+ * with no thread (see {@link Message}). A deleted reply has none.
+ */
+export const isDroppedMessage = (message: {
+  readonly deletedAt?: unknown;
+  readonly thread: unknown;
+}) => message.deletedAt !== undefined && message.deletedAt !== null && message.thread === null;
 
 /**
  * `GET /api/workspaces/<id>/channels/<channelId>/messages`: one page of a
@@ -491,7 +527,10 @@ export type ThreadPage = typeof ThreadPage.Type;
  *
  * - `messages`: in ascending order of `change`, at most the request's
  *   `limit` ({@link messageChangesMaxLimit}), replies included. A message
- *   changed several times since `n` is here once, as it is now.
+ *   changed several times since `n` is here once, as it is now. Deleted
+ *   messages are here too, those an app drops included
+ *   ({@link isDroppedMessage}): it is how an app that held one learns it
+ *   is gone.
  * - `latestChange`: the channel's latest change, read before the
  *   messages.
  * - `hasMore`: whether more messages changed after the last one here, so
@@ -530,12 +569,41 @@ export const editRefusals = {
 } as const;
 
 /**
+ * The answer to deleting a message: `messages`, the rows the delete
+ * changed, as {@link MessageChanges} would read them, in ascending order
+ * of `change`: the deleted message itself, and for a reply its parent
+ * with its new thread summary after it (a deleted parent whose last reply
+ * this was is then one to drop, see {@link Message}). `change` is the
+ * channel's latest change, the last of theirs.
+ */
+export const MessageDeleted = Schema.TaggedStruct("MessageDeleted", {
+  messages: Schema.Array(Message),
+  change: ChangeNumber,
+});
+
+export type MessageDeleted = typeof MessageDeleted.Type;
+
+/**
+ * The person may not delete this message: someone else wrote it and they
+ * may not delete it (`canDeleteMessage` in `workspacePermissions.ts`), or it
+ * is a history line. The server answers 403 `WorkspaceActionNotAllowed`
+ * with one of these sentences. A message already deleted is 404 {@link MessageNotFound}, as
+ * for one that never was, so a retry after a lost answer reads as gone.
+ */
+export const deleteRefusals = {
+  notAllowed: "You can delete only messages you wrote.",
+  notText: "This entry cannot be deleted.",
+} as const;
+
+/**
  * The message named as a thread's parent is not a message of this channel:
  * it does not exist, or it is in another channel or workspace. Reading a
  * thread answers the same for a parent that is a reply or a history line,
  * which have no thread (sending a reply to one is 403
- * {@link ReplyNotAllowed} instead). Editing a message that is not a
- * message of this channel answers the same. The server answers 404 with
+ * {@link ReplyNotAllowed} instead). Editing or deleting a message that is
+ * not a message of this channel, or that was deleted, answers the same, and
+ * so does a reply to a deleted message whose thread is gone (one an app
+ * drops). The server answers 404 with
  * one body in every case, so nobody learns of a message in a channel they may
  * not see.
  */

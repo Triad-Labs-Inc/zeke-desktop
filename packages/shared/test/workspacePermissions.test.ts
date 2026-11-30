@@ -12,6 +12,7 @@ import {
   canHideConversation,
   canJoinChannel,
   canLeaveChannel,
+  canDeleteMessage,
   canEditMessage,
   canLeaveWorkspace,
   canManageInvites,
@@ -515,6 +516,26 @@ describe("canEditMessage", () => {
     assert.isFalse(canEditMessage({ isAuthor: true, isInChannel: false }));
     assert.isFalse(canEditMessage({ isAuthor: false, isInChannel: true }));
     assert.isFalse(canEditMessage({ isAuthor: false, isInChannel: false }));
+  });
+});
+
+describe("canDeleteMessage", () => {
+  it("lets the author delete, whatever their role or the place", () => {
+    for (const role of roles) {
+      for (const kind of ["channel", "conversation"] as const) {
+        assert.isTrue(canDeleteMessage({ isAuthor: true, role, kind }), `${role} ${kind}`);
+      }
+    }
+  });
+
+  it("lets owners and admins delete anyone's message in a channel, never in a conversation", () => {
+    assert.isTrue(canDeleteMessage({ isAuthor: false, role: "owner", kind: "channel" }));
+    assert.isTrue(canDeleteMessage({ isAuthor: false, role: "admin", kind: "channel" }));
+    assert.isFalse(canDeleteMessage({ isAuthor: false, role: "member", kind: "channel" }));
+    assert.isFalse(canDeleteMessage({ isAuthor: false, role: "guest", kind: "channel" }));
+    for (const role of roles) {
+      assert.isFalse(canDeleteMessage({ isAuthor: false, role, kind: "conversation" }), role);
+    }
   });
 });
 

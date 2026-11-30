@@ -6,9 +6,11 @@ import {
   ChannelReadPosition,
   ChannelSequences,
   EditMessageRequest,
+  isDroppedMessage,
   MarkChannelReadRequest,
   Message,
   MessageChanges,
+  MessageDeleted,
   messageChangesMaxLimit,
   MessageEdited,
   MessagePage,
@@ -446,6 +448,43 @@ describe("an edited message", () => {
         );
       }),
   );
+});
+
+describe("a deleted message", () => {
+  it.effect("carries when it was deleted, and reads as not deleted from an older server", () =>
+    Effect.gen(function* () {
+      const decodeMessage = Schema.decodeUnknownEffect(Message);
+      const deleted = {
+        ...encodedMessage,
+        author: null,
+        text: "",
+        mentions: null,
+        editedAt: null,
+        change: 4,
+        deletedAt: "2026-11-30T11:00:00.000Z",
+      } as const;
+      const decoded = yield* decodeMessage(deleted);
+      assert.deepStrictEqual(yield* Schema.encodeEffect(Message)(decoded), deleted);
+      assert.isUndefined((yield* decodeMessage(encodedMessage)).deletedAt);
+      yield* fails(decodeMessage({ ...deleted, deletedAt: "yesterday" }));
+      const answer = { _tag: "MessageDeleted", messages: [deleted], change: 4 } as const;
+      assert.deepStrictEqual(
+        yield* Schema.encodeEffect(MessageDeleted)(
+          yield* Schema.decodeEffect(MessageDeleted)(answer),
+        ),
+        answer,
+      );
+      yield* fails(Schema.decodeUnknownEffect(MessageDeleted)({ ...answer, change: 0 }));
+    }),
+  );
+
+  it("is dropped unless it still has a thread", () => {
+    const at = "2026-11-30T11:00:00.000Z";
+    assert.isFalse(isDroppedMessage({ thread: null }));
+    assert.isFalse(isDroppedMessage({ deletedAt: null, thread: null }));
+    assert.isFalse(isDroppedMessage({ deletedAt: at, thread: { replyCount: 1 } }));
+    assert.isTrue(isDroppedMessage({ deletedAt: at, thread: null }));
+  });
 });
 
 describe("ThreadPage", () => {

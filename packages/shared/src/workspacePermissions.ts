@@ -46,6 +46,8 @@ import type { WorkspaceRole } from "./Workspaces.ts";
  * - Whoever is in a channel reads and posts in it, guests included.
  * - An owner, admin or member who sees a public channel without being in it
  *   reads it, and joins it to post.
+ * - Only its author edits a message. Its author deletes it; in a channel,
+ *   owners and admins delete anyone's, but never in a conversation.
  *
  * Conversations (direct messages: a channel of the kind `conversation`,
  * with a fixed set of people and no name):
@@ -296,6 +298,22 @@ export const canEditMessage = (input: {
   readonly isAuthor: boolean;
   readonly isInChannel: boolean;
 }) => input.isAuthor && canPostInChannel({ isInChannel: input.isInChannel });
+
+/**
+ * Deleting a message, for someone who can read where it is (the channel
+ * check comes first): its author, always, even one who can no longer post
+ * there (who left a public channel, or whose one-to-one partner left the
+ * workspace), since taking back one's own words needs no right to post;
+ * and in a channel (kind `channel`), the workspace's owner and admins,
+ * whoever wrote it. In a conversation (direct messages, group
+ * conversations, notes) only the author. Nobody else, guests included: a
+ * guest deletes only their own messages.
+ */
+export const canDeleteMessage = (input: {
+  readonly isAuthor: boolean;
+  readonly role: WorkspaceRole;
+  readonly kind: ChannelKind;
+}) => input.isAuthor || (input.kind === "channel" && runsWorkspace(input.role));
 
 /**
  * Whether this role may add agents to the workspace: guests may not. It is
