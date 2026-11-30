@@ -90,8 +90,10 @@ Every object in the bucket has a row:
 
 Adding people to a conversation with its history copies no file: the files
 stay with the original conversation. A message with files and a text is
-copied with its text alone; a message of files alone, and its thread, is
-left out of the copy (`packages/db/src/historyCopy.ts`).
+copied with its text alone. A message of files alone with replies copied
+under it is copied as a shown tombstone ("This message was deleted." above
+its thread); one with no reply copied, and a reply of files alone, is left
+out of the copy (`packages/db/src/historyCopy.ts`).
 
 Deleting a message marks its files `removing` in the delete's transaction (no
 download serves them from then on) and removes their bytes and rows in the

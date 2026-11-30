@@ -34,17 +34,22 @@ import { recentRepliersLeft } from "./messageDeletes.ts";
  * Files are not copied: they stay with the original conversation (no row
  * is shared, so their removal rules do not change), and a copied message
  * has a `file_count` of 0. A message sent with files and a text is copied
- * with its text alone. A message of files alone, not deleted, is left out
- * (copied, it would be a blank message, which nothing else lets exist),
- * and so are the replies of its thread: their parent is not there. A
- * thread that keeps its parent but loses a reply of files alone has its
- * summary worked out again from the replies copied ({@link fixSummaries}).
- * Every copied row keeps its sequence, so the copy has a gap where a row
- * was left out, as a page has where it hides a deleted message; its latest
- * sequence, and so the read positions and the next history line, stay the
- * original's. The copy limit counts the original's entries (its latest
- * sequence), what the statement reads, so it can refuse a history whose
- * copy would hold fewer.
+ * with its text alone. A message of files alone, not deleted, would be a
+ * blank message once copied, which nothing else lets exist. So one with a
+ * reply that is copied (a picture with a discussion under it) is copied as
+ * a shown tombstone, deleted when it was sent, with no text and no
+ * mentions, so its thread survives and reads "This message was deleted."
+ * above the replies; one with no copied reply is left out
+ * ({@link droppedIds}). A reply of files alone is left out too, and a
+ * thread that loses one has its summary worked out again from the replies
+ * copied ({@link fixSummaries}): a tombstone whose replies are all gone
+ * that way, or deleted, is hidden, as any tombstone with no reply. Every
+ * copied row keeps its sequence, so the copy has a gap where a row was
+ * left out (sequence 1 too), as a page has where it hides a deleted
+ * message; its latest sequence, and so the read positions and the next
+ * history line, stay the original's. The copy limit counts the original's
+ * entries (its latest sequence), what the statement reads, so it can
+ * refuse a history whose copy would hold fewer.
  *
  * A second statement copies what each person had seen of the copied
  * threads (`thread_reads`), onto the copied parents: everyone who had a
@@ -70,42 +75,65 @@ export const copyHistory = (tx: Transaction, access: ChannelAccess, channelId: s
 export const blankTextPattern =
   "^[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*$";
 
-/** Whether the row `alias` names is a message of files alone, not deleted: left out of a copy. */
+/** Whether the row `alias` names is a message of files alone, not deleted (see the top of this file). */
 const isFilesAlone = (alias: string) => {
   const row = sql.raw(alias);
   return sql`(${row}.file_count > 0 and ${row}.deleted_at is null and ${row}.text ~ ${blankTextPattern})`;
 };
 
-/** The ids of the original's messages of files alone (see the top of this file). */
-const filesAloneIds = (access: ChannelAccess) =>
+/**
+ * The ids of the original's rows the copy leaves out: its messages of files
+ * alone with no reply that is copied, which takes in every reply of files
+ * alone (a reply has no replies). A row not left out keeps its parent: a
+ * parent left out has no reply but those, left out with it. The parents
+ * with a copied reply are one scan of the channel, read as one hashed set:
+ * asking each row of files alone for its replies is a nested loop that
+ * scans the channel once per row whenever Postgres guesses the
+ * conversation small (see the top of this file).
+ */
+const droppedIds = (access: ChannelAccess) =>
   sql`select alone.id from messages as alone
     where alone.workspace_id = ${access.workspaceId}::uuid
       and alone.channel_id = ${access.channelId}::uuid
-      and ${isFilesAlone("alone")}`;
+      and ${isFilesAlone("alone")}
+      and alone.id not in (
+        select reply.parent_message_id from messages as reply
+        where reply.workspace_id = ${access.workspaceId}::uuid
+          and reply.channel_id = ${access.channelId}::uuid
+          and reply.parent_message_id is not null
+          and not ${isFilesAlone("reply")}
+      )`;
 
-const copyEntries = (tx: Transaction, access: ChannelAccess, channelId: string) =>
-  tx
-    .execute(
-      sql`insert into messages (
+/**
+ * Exported for the test that reads its plan: one pass over the original,
+ * with the rows left out as one hashed set.
+ */
+export const copyEntriesStatement = (access: ChannelAccess, channelId: string) =>
+  sql`insert into messages (
         id, workspace_id, channel_id, sequence, author_user_id, client_message_id, text,
         created_at, kind, event, parent_message_id, also_in_channel, reply_count,
         last_reply_at, last_reply_sequence, mentions, recent_replier_ids, deleted_at
       )
       select
         ${copyIdOf(channelId, sql`original.id`)}, original.workspace_id, ${channelId}::uuid,
-        original.sequence, original.author_user_id, original.client_message_id, original.text,
+        original.sequence, original.author_user_id, original.client_message_id,
+        case when shape.files_alone then '' else original.text end,
         original.created_at, original.kind, original.event,
         ${copyIdOf(channelId, sql`original.parent_message_id`)},
         original.also_in_channel, original.reply_count, original.last_reply_at,
-        original.last_reply_sequence, original.mentions, original.recent_replier_ids,
-        original.deleted_at
+        original.last_reply_sequence,
+        case when shape.files_alone then null else original.mentions end,
+        original.recent_replier_ids,
+        case when shape.files_alone then original.created_at else original.deleted_at end
       from messages as original
+      cross join lateral (select ${isFilesAlone("original")} as files_alone) as shape
       where original.workspace_id = ${access.workspaceId}::uuid
         and original.channel_id = ${access.channelId}::uuid
-        and not ${isFilesAlone("original")}
-        and (original.parent_message_id is null
-          or original.parent_message_id not in (${filesAloneIds(access)}))`,
-    )
+        and original.id not in (${droppedIds(access)})`;
+
+const copyEntries = (tx: Transaction, access: ChannelAccess, channelId: string) =>
+  tx
+    .execute(copyEntriesStatement(access, channelId))
     .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
 
 /**
@@ -170,7 +198,7 @@ const copyThreadReads = (tx: Transaction, access: ChannelAccess, channelId: stri
       where parent.workspace_id = ${access.workspaceId}::uuid
         and parent.channel_id = ${access.channelId}::uuid
         and parent.reply_count > 0
-        and not ${isFilesAlone("parent")}`,
+        and parent.id not in (${droppedIds(access)})`,
     )
     .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
 
