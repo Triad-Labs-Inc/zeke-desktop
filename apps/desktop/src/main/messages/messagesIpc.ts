@@ -280,13 +280,21 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
           request.on,
         )
         .pipe(
-          // Only a press that sends an add counts toward the quick reactions,
-          // and only of an emoji this runtime knows: the quick list stays
-          // strict (`ComposerChoices`). Counted apart, so the answer never
-          // waits for `composer.json` to be written.
-          Effect.flatMap((sentAdd) =>
-            sentAdd && isReactionEmoji(request.emoji)
-              ? Effect.asVoid(Effect.forkIn(composerChoices.rememberReaction(request.emoji), scope))
+          // Only a press whose add the server took counts toward the quick
+          // reactions (never one that failed, offline too), and only of an
+          // emoji this runtime knows: the quick list stays strict
+          // (`ComposerChoices`). Waited for and counted apart, so the answer
+          // never waits for the server or for `composer.json`.
+          Effect.flatMap((addTook) =>
+            isReactionEmoji(request.emoji)
+              ? Effect.asVoid(
+                  Effect.forkIn(
+                    Effect.flatMap(addTook, (took) =>
+                      took ? composerChoices.rememberReaction(request.emoji) : Effect.void,
+                    ),
+                    scope,
+                  ),
+                )
               : Effect.void,
           ),
         ),

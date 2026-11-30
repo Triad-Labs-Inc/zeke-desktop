@@ -204,7 +204,9 @@ const reactionPathOf = (setup: AdaWorld, message: FakeMessage, emoji: string) =>
 const react = (setup: AdaWorld, message: FakeMessage, emoji: string, on = true) =>
   Effect.gen(function* () {
     const messages = yield* Messages;
-    yield* messages.setReaction(ada.id, setup.engine, message.channelId, message.id, emoji, on);
+    yield* messages
+      .setReaction(ada.id, setup.engine, message.channelId, message.id, emoji, on)
+      .pipe(Effect.asVoid);
     return yield* messages.view;
   });
 
@@ -725,7 +727,9 @@ describe("Reacting to a message", () => {
           const messages = yield* Messages;
           yield* messages.openThread(ada.id, engine, general.id, hello.id);
           yield* waitForMessages((view) => view.channel?.thread?.status === "loaded");
-          yield* messages.setReaction(ada.id, engine, general.id, reply.id, "👀", true);
+          yield* messages
+            .setReaction(ada.id, engine, general.id, reply.id, "👀", true)
+            .pipe(Effect.asVoid);
           const shown = yield* messages.view;
           assert.deepStrictEqual(
             shown.channel?.thread?.replies[0]?.reactions.map((reaction) => reaction.count),
@@ -765,14 +769,9 @@ describe("Reacting to a message", () => {
             yield* settleALot;
             assert.strictEqual(sequenceReads(setup), reads);
             // A press on a message not on screen does nothing.
-            yield* (yield* Messages).setReaction(
-              ada.id,
-              setup.engine,
-              general.id,
-              crypto.randomUUID(),
-              "👍",
-              true,
-            );
+            yield* (yield* Messages)
+              .setReaction(ada.id, setup.engine, general.id, crypto.randomUUID(), "👍", true)
+              .pipe(Effect.asVoid);
             yield* settleALot;
             assert.deepStrictEqual(reactionsSent(world), []);
             assert.isDefined(rowOf(yield* (yield* Messages).view, hello));

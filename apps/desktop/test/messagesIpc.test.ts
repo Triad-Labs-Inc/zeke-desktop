@@ -359,6 +359,20 @@ describe("Messages IPC handlers", () => {
                 view.channel?.reactionFailures.some((failure) => failure.emoji === "ok") === true,
             );
             assert.deepStrictEqual(counted, ["❤️"]);
+            // An add that fails, offline here, is not counted either: only
+            // one the server took.
+            world.server.mode = "down";
+            yield* handlers[IpcChannel.setReaction]({ ...press, emoji: "🎉", on: true });
+            yield* waitForMessages(
+              (view) =>
+                view.channel?.reactionFailures.some((failure) => failure.emoji === "🎉") === true,
+            );
+            assert.deepStrictEqual(counted, ["❤️"]);
+            world.server.mode = "up";
+            yield* handlers[IpcChannel.retryReaction]({ ...press, emoji: "🎉" });
+            yield* waitForMessages(() => hello.reactions.length === 1);
+            // Try again is not a press of the bar: it counts nothing.
+            assert.deepStrictEqual(counted, ["❤️"]);
           }),
         );
       }),
