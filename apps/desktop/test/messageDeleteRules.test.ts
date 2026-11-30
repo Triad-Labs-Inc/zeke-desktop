@@ -9,7 +9,6 @@ import {
 import { describe, expect, it } from "vitest";
 import {
   cancelDelete,
-  classifyDeleteFailure,
   deletesForView,
   finishDelete,
   hasDeleteOut,
@@ -21,7 +20,13 @@ import {
   startWaitingDelete,
   withoutMessagesGone,
 } from "../src/main/messages/messageDeletes.ts";
-import { editsForView, finishEdit, noEdits, startEdit } from "../src/main/messages/messageEdits.ts";
+import {
+  classifyMessageChangeFailure,
+  editsForView,
+  finishEdit,
+  noEdits,
+  startEdit,
+} from "../src/main/messages/messageEdits.ts";
 import { ServerUnreachable } from "../src/main/ServerApi.ts";
 
 /**
@@ -141,36 +146,42 @@ describe("messages gone and accounts gone", () => {
   });
 });
 
-describe("classifyDeleteFailure", () => {
+describe("classifyMessageChangeFailure, for a delete", () => {
   it("says what each failure means", () => {
-    expect(classifyDeleteFailure(new ServerUnreachable({ reason: "network" }))).toEqual({
+    expect(classifyMessageChangeFailure(new ServerUnreachable({ reason: "network" }))).toEqual({
       kind: "failed",
       problem: "offline",
     });
-    expect(classifyDeleteFailure(new ServerUnreachable({ reason: "unavailable" }))).toEqual({
+    expect(classifyMessageChangeFailure(new ServerUnreachable({ reason: "unavailable" }))).toEqual({
       kind: "failed",
       problem: "offline",
     });
-    expect(classifyDeleteFailure(new ServerUnreachable({ reason: "unexpected-answer" }))).toEqual({
+    expect(
+      classifyMessageChangeFailure(new ServerUnreachable({ reason: "unexpected-answer" })),
+    ).toEqual({
       kind: "failed",
       problem: "not-done",
     });
-    expect(classifyDeleteFailure(new NotSignedIn({ message: "No." }))).toEqual({ kind: "sign-in" });
-    expect(classifyDeleteFailure(new MessageNotFound({ message: "No." }))).toEqual({
+    expect(classifyMessageChangeFailure(new NotSignedIn({ message: "No." }))).toEqual({
+      kind: "sign-in",
+    });
+    expect(classifyMessageChangeFailure(new MessageNotFound({ message: "No." }))).toEqual({
       kind: "gone",
     });
-    expect(classifyDeleteFailure(new WorkspaceActionNotAllowed({ message: "No." }))).toEqual({
-      kind: "failed",
-      problem: "not-allowed",
-    });
-    expect(classifyDeleteFailure(new InvalidWorkspaceRequest({ message: "No." }))).toEqual({
+    expect(classifyMessageChangeFailure(new WorkspaceActionNotAllowed({ message: "No." }))).toEqual(
+      {
+        kind: "failed",
+        problem: "not-allowed",
+      },
+    );
+    expect(classifyMessageChangeFailure(new InvalidWorkspaceRequest({ message: "No." }))).toEqual({
       kind: "failed",
       problem: "not-done",
     });
-    expect(classifyDeleteFailure(new ChannelNotFound({ message: "No." }))).toEqual({
+    expect(classifyMessageChangeFailure(new ChannelNotFound({ message: "No." }))).toEqual({
       kind: "place-gone",
     });
-    expect(classifyDeleteFailure(new WorkspaceNotFound({ message: "No." }))).toEqual({
+    expect(classifyMessageChangeFailure(new WorkspaceNotFound({ message: "No." }))).toEqual({
       kind: "place-gone",
     });
   });

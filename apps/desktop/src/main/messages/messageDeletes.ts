@@ -1,7 +1,6 @@
 import { type MessageDeleteProblem, type MessageDeleteView } from "@zeke/shared";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
-import type { DeleteMessageFailure } from "../ServerApi.ts";
-import { classifyMessageChangeFailure, editKeyOf, type MessageEdits } from "./messageEdits.ts";
+import { editKeyOf, type MessageEdits } from "./messageEdits.ts";
 
 /**
  * The rules of deleting a saved message, as pure functions over
@@ -29,7 +28,12 @@ import { classifyMessageChangeFailure, editKeyOf, type MessageEdits } from "./me
  *   done.
  * - Cancel ({@link cancelDelete}) drops a failed delete, or one still
  *   waiting behind an edit; a request out cannot be called back.
- * - A failure is classified in one place ({@link classifyDeleteFailure}).
+ * - A failure is classified in one place, as an edit's is
+ *   (`classifyMessageChangeFailure` in `messageEdits.ts`): `failed` shows
+ *   the problem with Try again; `sign-in` likewise, and the token goes to
+ *   `Accounts`; `gone` (deleted already) counts as done, and the changes
+ *   are caught up so the row leaves; `place-gone` (the channel or the
+ *   workspace) is taken away as for a load, and the delete ends.
  */
 
 /** One message's delete not done yet. */
@@ -247,23 +251,3 @@ export const deletesForView = (
   [...deletes.values()]
     .filter((entry) => isSameChannel(entry.key, key))
     .map((entry) => ({ messageId: entry.messageId, status: entry.status, problem: entry.problem }));
-
-/**
- * What a failed delete means:
- *
- * - `failed`: the delete shows the problem, with Try again;
- * - `sign-in`: likewise (`sign-in`), and the token goes to `Accounts`;
- * - `gone`: the message is not a message of this channel any more
- *   (deleted already): the delete is done, and the changes are caught up
- *   so the row leaves;
- * - `place-gone`: the channel or the workspace is gone for the person: it
- *   is taken away as for a load, and the delete ends.
- */
-export type DeleteFailureOutcome =
-  | { readonly kind: "failed"; readonly problem: MessageDeleteProblem }
-  | { readonly kind: "sign-in" }
-  | { readonly kind: "gone" }
-  | { readonly kind: "place-gone" };
-
-export const classifyDeleteFailure = (failure: DeleteMessageFailure): DeleteFailureOutcome =>
-  classifyMessageChangeFailure(failure);

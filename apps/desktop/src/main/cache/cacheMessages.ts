@@ -172,7 +172,7 @@ export const messageRowStatements = {
         OR parent_excerpt IS NOT excluded.parent_excerpt
         OR parent_excerpt_cut IS NOT excluded.parent_excerpt_cut)`,
   // What a row of the run holds now, for a copy about to be written over it.
-  rowState: `SELECT parent_message_id, change, deleted_at, last_reply_sequence FROM messages
+  rowState: `SELECT parent_message_id, change, last_reply_sequence FROM messages
     WHERE run_id = ? AND sequence = ? AND message_id = ?`,
   // Whether the row at a sequence is a tombstone: a summary that names it
   // as its last reply is out of date.

@@ -58,7 +58,6 @@ import {
 } from "./latestKnown.ts";
 import {
   cancelDelete,
-  classifyDeleteFailure,
   type DeleteOutcome,
   type DeleteRequest,
   type DeleteStep,
@@ -72,6 +71,7 @@ import {
 import {
   cancelEdit,
   classifyEditFailure,
+  classifyMessageChangeFailure,
   editKeyOf,
   type EditOutcome,
   type EditRequest,
@@ -1971,7 +1971,7 @@ const makeMessages = Effect.gen(function* () {
       }
       const failure = answer.failure;
       yield* Effect.logWarning(`Deleting a message failed: ${describeFailure(failure)}`);
-      const outcome = classifyDeleteFailure(failure);
+      const outcome = classifyMessageChangeFailure(failure);
       switch (outcome.kind) {
         case "failed":
           if (outcome.problem === "offline") {

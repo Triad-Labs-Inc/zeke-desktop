@@ -106,14 +106,14 @@ export const isShownByView = (
 
 /**
  * The message the Up arrow in an empty text box edits: the last of
- * `messages` the window offers Edit on (`offersEdit`, with `deleted`, the
+ * `messages` the window offers Edit on (`offersEdit`, with `deletes`, the
  * ids of messages with a delete out or failed), or `undefined` for none. A
  * deleted message is never editable (`canEdit` is false).
  */
 export const lastEditable = <Message extends { readonly id: string; readonly canEdit: boolean }>(
   messages: ReadonlyArray<Message>,
-  deleted: ReadonlySet<string> = new Set(),
-): Message | undefined => messages.findLast((message) => offersEdit(message, deleted));
+  deletes: ReadonlySet<string> = new Set(),
+): Message | undefined => messages.findLast((message) => offersEdit(message, deletes));
 
 /**
  * The hint under the edit box. Only the person's own messages are edited,
