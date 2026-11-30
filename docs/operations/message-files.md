@@ -89,11 +89,12 @@ Every object in the bucket has a row:
    lifecycle rule aborts unfinished uploads after a day.
 
 Adding people to a conversation with its history copies no file: the files
-stay with the original conversation. A message with files and a text is
-copied with its text alone. A message of files alone with replies copied
-under it is copied as a shown tombstone ("This message was deleted." above
-its thread); one with no reply copied, and a reply of files alone, is left
-out of the copy (`packages/db/src/historyCopy.ts`).
+stay with the original conversation, and no row is shared. Every message is
+copied all the same, a message or reply of files alone too (with its empty
+text), and keeps its place and its thread; in place of its files it carries
+only how many there were (`files_not_copied`, answered as `filesNotCopied`),
+so the window can say "3 files were not carried over." No name, size, kind
+or preview is copied (`packages/db/src/historyCopy.ts`).
 
 Deleting a message marks its files `removing` in the delete's transaction (no
 download serves them from then on) and removes their bytes and rows in the
@@ -103,17 +104,24 @@ background after the commit.
 
 The plan creates `MessageFilesBucket` (with its lifecycle rule, protected
 like the releases bucket), binds it to the Worker `Server`, attaches the Cron
-Trigger `23 * * * *` to `Server`, and applies the two message files
-migrations before the Worker is uploaded. The R2 subscription the releases
-bucket needs covers it; the deploy token's **Workers R2 Storage** permission
-covers its creation.
+Trigger `23 * * * *` to `Server`, and applies the one message files
+migration, `20261130093533_message_files`, before the Worker is uploaded.
+The R2 subscription the releases bucket needs covers it; the deploy token's
+**Workers R2 Storage** permission covers its creation.
 
-Two statements of those migrations lock `messages` while they read all of
-it: `ADD CONSTRAINT messages_file_count_check` scans it under an exclusive
-lock (drizzle-kit cannot write a check `NOT VALID` with a `VALIDATE`
-after it), and `CREATE INDEX messages_deleted_with_files_idx` blocks writes
-while it builds. Production's `messages` is empty today, so both take no
-time; on a table with rows, plan them as a custom migration first.
+The migration runs in one transaction, so every lock it takes is held until
+it commits. Its first `ALTER TABLE "messages" ADD COLUMN` takes an `ACCESS
+EXCLUSIVE` lock on `messages` (both new columns have a constant default, so
+neither rewrites the table), which keeps every read and write of `messages`
+waiting for the rest of the migration. Three statements read all of
+`messages` meanwhile: `ADD CONSTRAINT messages_file_count_check` and
+`messages_files_not_copied_check` scan it to validate (drizzle-kit cannot
+write a check `NOT VALID` with a `VALIDATE` after it), and `CREATE INDEX
+messages_deleted_with_files_idx` scans it to build. The two foreign keys of
+`message_files` take a `SHARE ROW EXCLUSIVE` lock on `users` and `messages`
+and check only the new, empty `message_files`. Production's `messages` is
+empty today, so all of it takes no time; on a table with rows, plan the
+checks and the index as a custom migration first.
 
 To check after the first deploy (unconfirmed until then): the bucket exists
 and is private, its lifecycle rule shows in the dashboard, the Worker shows

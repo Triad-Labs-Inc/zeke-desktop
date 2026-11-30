@@ -854,7 +854,8 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   count `isNotDeleted`, as filters beside `isMainListRow`, never in
   `messages_main_list_idx`'s condition; a page's limit then walks past
   hidden rows. Every read answers a tombstone with no author, text,
-  mentions or edit, whatever its row holds (`toChannelMessages`); only
+  mentions, edit, reactions or files (and `filesNotCopied` 0), whatever
+  its row holds (`toChannelMessages`); only
   `?changedAfter=` and the delete's answer carry hidden ones, which is
   how an app learns to drop them (`isDroppedMessage`). Tombstones are
   kept for ever, so an app offline for any time still learns of every
@@ -978,11 +979,9 @@ conversation functions in `workspacePermissions.ts`. The traps:
   id and the original's (`copyIdOf`), so the statement needs no join of
   the copies to themselves, which Postgres runs as a nested loop over the
   whole history when it guesses the conversation small. The copy limit
-  counts replies. No file is copied: a message of files alone with a
-  reply copied becomes a shown tombstone that keeps its thread, one with
-  none and a reply of files alone are left out, so the copy's sequences
-  can have gaps, and a thread that loses a reply has its summary worked
-  out again.
+  counts replies. No file is copied: every message is copied all the
+  same, one of files alone with its empty text, carrying only how many
+  files it had (`files_not_copied`, read as `filesNotCopied`).
 - A reply is an entry like any other: it brings a hidden conversation
   back and moves it up the list. It can never be a conversation's first
   entry (its parent is there before it), so the first-entry path ignores
