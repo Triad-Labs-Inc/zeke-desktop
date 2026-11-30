@@ -124,12 +124,13 @@ export const FileKind = Schema.Literals(fileKinds);
 
 /** What each problem of `fileNameProblem` says when the server refuses a name. */
 const nameProblemMessages = {
-  empty: "A file needs a name with at least one character that is not a space or a dot.",
+  empty:
+    "A file needs a name with at least one character that is not a space, a blank-looking character or a dot.",
   "too-long": `A file name holds at most ${fileNameMaxLength} characters.`,
   "not-allowed":
-    "A file name cannot hold control characters, line separators, text direction or zero-width characters, or a slash or backslash.",
+    "A file name cannot hold control characters, line separators, text direction or zero-width characters, a combining grapheme joiner, a variation selector not after an emoji, or a slash or backslash.",
   spacing:
-    "A file name cannot start or end with a space, hold two spaces in a row, or any space but a plain one. cleanFileName fixes the name.",
+    "A file name cannot start or end with a space, hold two spaces in a row, or any space but a plain one (blank-looking characters count as spaces). cleanFileName fixes the name.",
 } as const;
 
 /**

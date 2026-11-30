@@ -168,6 +168,25 @@ export const pieceLengthOf = (size: number, piece: number, pieceSize: number) =>
 const forbiddenNameCharacter = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
 const forbiddenNameCharacters = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
 const formatCharacters = /\p{Cf}/gu;
+
+/**
+ * Characters that draw nothing yet are not whitespace to Unicode: the
+ * braille blank (U+2800) and the Hangul fillers (U+115F, U+1160, U+3164,
+ * U+FFA0). A run of them pushes `.exe` out of sight as spaces do, and a
+ * name of only them looks empty, so they count as spaces: cleaned into
+ * one, refused as `spacing` (or `empty`, alone).
+ */
+const blankLookingCharacters = /[\u115f\u1160\u2800\u3164\uffa0]/gu;
+const blankLookingCharacter = /[\u115f\u1160\u2800\u3164\uffa0]/u;
+
+/**
+ * Invisible marks that are not format characters: the combining grapheme
+ * joiner (U+034F), and a variation selector (U+FE00 to U+FE0F, U+E0100 to
+ * U+E01EF) anywhere but straight after an emoji, where it only picks the
+ * emoji's look. Elsewhere they hide in a name as zero-width characters do.
+ */
+const invisibleMark = /\u034f|(?<!\p{Extended_Pictographic})[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
+const invisibleMarks = /\u034f|(?<!\p{Extended_Pictographic})[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu;
 const pathSeparator = /[/\\]/;
 
 /** The longest extension {@link cleanFileName} keeps when it cuts a name. */
@@ -186,9 +205,12 @@ export type FileNameProblem = "empty" | "too-long" | "not-allowed" | "spacing";
  *    goes (`../../x` is `x`, `C:\a\b.txt` is `b.txt`);
  * 3. format characters (direction controls, zero-width ones) go;
  * 4. every whitespace character (tabs, line breaks, no-break and wide
- *    spaces included) becomes a space;
- * 5. what controls remain go, before spaces are collapsed, so a control
- *    between two spaces cannot leave the two side by side;
+ *    spaces included), and every blank-looking one (the braille blank, the
+ *    Hangul fillers), becomes a space;
+ * 5. what controls remain go, and so do the combining grapheme joiner and
+ *    any variation selector not straight after an emoji, before spaces are
+ *    collapsed, so nothing between two spaces can leave the two side by
+ *    side;
  * 6. every run of spaces becomes one, and the ends are trimmed, so no run
  *    of spaces can push `.exe` out of sight;
  * 7. a name longer than {@link fileNameMaxLength} is cut in its stem,
@@ -205,7 +227,9 @@ export const cleanFileName = (name: string): string => {
   const cleaned = base
     .replace(formatCharacters, "")
     .replace(/\s/gu, " ")
+    .replace(blankLookingCharacters, " ")
     .replace(forbiddenNameCharacters, "")
+    .replace(invisibleMarks, "")
     .replace(/ {2,}/g, " ")
     .trim();
   if (cleaned.length <= fileNameMaxLength) {
@@ -233,27 +257,41 @@ export const cleanFileName = (name: string): string => {
  *
  * - `not-allowed`: not well-formed UTF-16, a character of
  *   {@link forbiddenNameCharacter} (controls, direction and zero-width
- *   characters, line separators), or a path separator (`/`, `\`);
- * - `empty`: nothing but whitespace, or only dots (`.`, `..`);
+ *   characters, line separators), an {@link invisibleMark} (the combining
+ *   grapheme joiner, a variation selector not straight after an emoji), or
+ *   a path separator (`/`, `\`);
+ * - `empty`: nothing but whitespace and blank-looking characters, or only
+ *   dots (`.`, `..`);
  * - `too-long`: longer than {@link fileNameMaxLength};
- * - `spacing`: whitespace at either end, a run of two or more, or any
- *   whitespace but a plain space.
+ * - `spacing`: whitespace at either end, a run of two or more, any
+ *   whitespace but a plain space, or a blank-looking character
+ *   ({@link blankLookingCharacters}).
  *
  * Every one of them but `empty` is what {@link cleanFileName} fixes, so an
  * app that cleans a name first is refused only for an empty one.
  */
 export const fileNameProblem = (name: string): FileNameProblem | undefined => {
-  if (!name.isWellFormed() || forbiddenNameCharacter.test(name) || pathSeparator.test(name)) {
+  if (
+    !name.isWellFormed() ||
+    forbiddenNameCharacter.test(name) ||
+    invisibleMark.test(name) ||
+    pathSeparator.test(name)
+  ) {
     return "not-allowed";
   }
-  const trimmed = name.trim();
+  const trimmed = name.replace(blankLookingCharacters, " ").trim();
   if (trimmed.length === 0 || /^\.+$/.test(trimmed)) {
     return "empty";
   }
   if (name.length > fileNameMaxLength) {
     return "too-long";
   }
-  if (trimmed !== name || /\s\s/u.test(name) || /[^\S ]/u.test(name)) {
+  if (
+    trimmed !== name ||
+    blankLookingCharacter.test(name) ||
+    /\s\s/u.test(name) ||
+    /[^\S ]/u.test(name)
+  ) {
     return "spacing";
   }
   return undefined;

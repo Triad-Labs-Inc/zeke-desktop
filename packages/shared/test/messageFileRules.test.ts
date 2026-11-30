@@ -162,6 +162,45 @@ describe("file names", () => {
     assert.strictEqual(noExtension, "a".repeat(fileNameMaxLength));
   });
 
+  it("treat blank-looking characters as spaces, and refuse invisible marks outside an emoji", () => {
+    const blankLooking = ["\u2800", "\u3164", "\u115f", "\u1160", "\uffa0"];
+    for (const blank of blankLooking) {
+      const name = JSON.stringify(blank);
+      // The `invoice.pdf … .exe` trick, and a name that looks empty.
+      assert.strictEqual(fileNameProblem(`invoice.pdf${blank.repeat(200)}.exe`), "spacing", name);
+      assert.strictEqual(fileNameProblem(`a${blank}b`), "spacing", name);
+      assert.strictEqual(fileNameProblem(blank), "empty", name);
+      assert.strictEqual(fileNameProblem(`${blank} ${blank}`), "empty", name);
+      assert.strictEqual(cleanFileName(`invoice.pdf${blank.repeat(200)}.exe`), "invoice.pdf .exe");
+      assert.strictEqual(cleanFileName(`a ${blank}\t${blank} b.txt`), "a b.txt", name);
+      assert.strictEqual(cleanFileName(`${blank}a${blank}`), "a", name);
+      assert.strictEqual(cleanFileName(blank.repeat(30)), "", name);
+    }
+    // The combining grapheme joiner, anywhere.
+    assert.strictEqual(fileNameProblem("a\u034fb"), "not-allowed");
+    assert.strictEqual(fileNameProblem("😀\u034f"), "not-allowed");
+    assert.strictEqual(cleanFileName(`invoice.pdf${"\u034f".repeat(200)}.exe`), "invoice.pdf.exe");
+    // Variation selectors: refused and dropped outside an emoji.
+    for (const selector of ["\ufe00", "\ufe0e", "\ufe0f", "\u{e0100}", "\u{e01ef}"]) {
+      const name = JSON.stringify(selector);
+      assert.strictEqual(fileNameProblem(`a${selector}b`), "not-allowed", name);
+      assert.strictEqual(fileNameProblem(selector), "not-allowed", name);
+      assert.strictEqual(fileNameProblem(`a ${selector}.txt`), "not-allowed", name);
+      assert.strictEqual(cleanFileName(`a${selector.repeat(50)}b.txt`), "ab.txt", name);
+      assert.strictEqual(cleanFileName(`a ${selector} b`), "a b", name);
+    }
+    // Straight after an emoji, one selector picks its look, and stays.
+    for (const name of ["❤\ufe0f.png", "😀\ufe0e notes.txt", "☺\ufe0f"]) {
+      assert.strictEqual(fileNameProblem(name), undefined, JSON.stringify(name));
+      assert.strictEqual(cleanFileName(name), name, JSON.stringify(name));
+    }
+    // A second one follows the first selector, not the emoji.
+    assert.strictEqual(fileNameProblem("❤\ufe0f\ufe0f"), "not-allowed");
+    assert.strictEqual(cleanFileName("❤\ufe0f\ufe0f.png"), "❤\ufe0f.png");
+    // A keycap's base is a digit, not an emoji: it loses its selector.
+    assert.strictEqual(cleanFileName("1\ufe0f\u20e3.txt"), "1\u20e3.txt");
+  });
+
   it("remove a control before collapsing spaces, so none leaves two side by side", () => {
     assert.strictEqual(cleanFileName("a \u0001 b.txt"), "a b.txt");
     assert.strictEqual(cleanFileName("a \u0000\u007f\u0085 b"), "a b");
