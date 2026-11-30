@@ -61,12 +61,24 @@ export const lastEditable = <Message extends { readonly id: string; readonly can
   messages: ReadonlyArray<Message>,
 ): Message | undefined => messages.findLast((message) => message.canEdit);
 
+/** The hint under the edit box. */
+export const editHint = "Enter saves. Esc cancels.";
+
 /**
- * The hint under the edit box. `deletesWhenEmpty` once saving an empty
- * text asks to delete the message (the box's `onSaveEmpty`); until then
- * an empty Save keeps the box open and says nothing more.
+ * The Up arrow in an empty text box: opens the edit box (`start`) on the
+ * last of `messages` the person may edit, unless editing is off now
+ * (`blocked`, from {@link editBlockedReason}) or there is none. Says
+ * whether it did.
  */
-export const editHint = (deletesWhenEmpty: boolean) =>
-  deletesWhenEmpty
-    ? "Enter saves. Esc cancels. Saving it empty asks to delete it."
-    : "Enter saves. Esc cancels.";
+export const editLastOf = (
+  messages: ReadonlyArray<{ readonly id: string; readonly canEdit: boolean }>,
+  blocked: string | null,
+  start: (messageId: string) => void,
+): boolean => {
+  const last = lastEditable(messages);
+  if (blocked !== null || last === undefined) {
+    return false;
+  }
+  start(last.id);
+  return true;
+};

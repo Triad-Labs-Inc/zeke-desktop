@@ -26,7 +26,7 @@ import {
   otherOfOneToOne,
 } from "../lib/conversations.ts";
 import { type MentionPeople, MentionPeopleContext } from "../lib/mentionPeople.ts";
-import { editBlockedReason, lastEditable } from "../lib/messageEdits.ts";
+import { editBlockedReason, editLastOf } from "../lib/messageEdits.ts";
 import { mentionCandidates, type NamedPerson } from "../lib/mentions.ts";
 import { threadTypers } from "../lib/threads.ts";
 import { namesOf, typingLine } from "../lib/typing.ts";
@@ -192,14 +192,7 @@ export function ChannelPage({
     shownMessages?.editAvailability,
     shownLive?.connection === "reconnecting",
   );
-  const editLast = () => {
-    const last = lastEditable(shownMessages?.messages ?? []);
-    if (editBlocked !== null || last === undefined) {
-      return false;
-    }
-    mainEditing.start(last.id);
-    return true;
-  };
+  const editLast = () => editLastOf(shownMessages?.messages ?? [], editBlocked, mainEditing.start);
   // Worked out once: the text boxes show it, and while it says the app is
   // offline the lists leave out their own "some may be missing" line.
   const queueLine = canPost ? sendQueueLine(shownMessages, messages.view?.unsentCounts) : null;

@@ -361,17 +361,23 @@ describe("Saving and cancelling", () => {
     expect(callsNamed(zeke, "editMessage")).toEqual([[...at, code.id, "```\nlet x = 1\n"]]);
   });
 
-  it("does not save an empty text, and keeps the box open", async () => {
+  it("turns Save off while the text is empty or only spaces, where Enter does nothing", async () => {
     const zeke = renderEdits();
     const row = rowOf(await mainList(), "Ask");
     const user = userEvent.setup();
     const box = await editFromMenu(user, row);
+    const save = () => within(row).getByRole("button", { name: "Save" });
+    expect(save().hasAttribute("disabled")).toBe(false);
     await user.clear(box);
+    expect(save().hasAttribute("disabled")).toBe(true);
     await user.type(box, "   ");
+    expect(save().hasAttribute("disabled")).toBe(true);
     await user.keyboard("{Enter}");
-    await user.click(within(row).getByRole("button", { name: "Save" }));
     expect(callsNamed(zeke, "editMessage")).toEqual([]);
     expect(editBox(row)).toBeTruthy();
+    expect(row.textContent).toContain("Enter saves. Esc cancels.");
+    await user.type(box, "x", { skipClick: true });
+    expect(save().hasAttribute("disabled")).toBe(false);
   });
 
   it("moves to a second message at once, keeping what was typed in the first", async () => {
@@ -389,6 +395,72 @@ describe("Saving and cancelling", () => {
     await user.keyboard("{Escape}");
     const again = await editFromMenu(user, rowOf(list, "First"));
     expect(again.value).toBe("First draft");
+  });
+});
+
+/** The views with general at eight people, where `@channel` asks first, and `messages`. */
+const crowded = (messages: ReadonlyArray<MessageEncoded>) => ({
+  channels: {
+    ...channels,
+    workspace: { ...channels.workspace!, channels: [{ ...general, memberCount: 8 }] },
+  },
+  messages: messagesView({ messages: [fromGrace, ...messages] }),
+});
+
+describe("@channel or @here added by an edit", () => {
+  it("asks first in the words of saving, and Save anyway saves", async () => {
+    const plain = message(4, "Release at noon", {}, ada);
+    const zeke = renderEdits(crowded([plain]));
+    const row = rowOf(await mainList(), "Release");
+    const user = userEvent.setup();
+    const box = await editFromMenu(user, row);
+    await user.type(box, " @channel", { skipClick: true });
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain(
+      "Saving @channel sends a notification to everyone in the channel, whatever their usual setting.",
+    );
+    expect(within(dialog).queryByRole("button", { name: "Send anyway" })).toBeNull();
+    expect(callsNamed(zeke, "editMessage")).toEqual([]);
+    await user.click(within(dialog).getByRole("button", { name: "Save anyway" }));
+    await waitFor(() =>
+      expect(callsNamed(zeke, "editMessage")).toEqual([
+        [...at, plain.id, "Release at noon <!channel>"],
+      ]),
+    );
+  });
+
+  it("does not ask when the saved text already counted it", async () => {
+    const said = message(
+      4,
+      "Release at noon <!channel>",
+      {
+        mentions: { people: [], channel: true, here: false },
+      },
+      ada,
+    );
+    const zeke = renderEdits(crowded([said]));
+    const row = rowOf(await mainList(), "Release");
+    const user = userEvent.setup();
+    const box = await editFromMenu(user, row);
+    await user.type(box, "!", { skipClick: true });
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(callsNamed(zeke, "editMessage")).toEqual([
+      [...at, said.id, "Release at noon <!channel>!"],
+    ]);
+  });
+
+  it("asks when the saved text had it only inside code, where it never counted", async () => {
+    const inCode = message(4, "Type `<!channel>` to", {}, ada);
+    const zeke = renderEdits(crowded([inCode]));
+    const row = rowOf(await mainList(), "Type");
+    const user = userEvent.setup();
+    const box = await editFromMenu(user, row);
+    await user.type(box, " @channel", { skipClick: true });
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("alertdialog")).toBeTruthy();
+    expect(callsNamed(zeke, "editMessage")).toEqual([]);
   });
 });
 

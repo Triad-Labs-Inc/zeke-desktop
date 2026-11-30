@@ -121,7 +121,7 @@ export function MessageEditBox({
         const back =
           opener instanceof HTMLElement && opener.isConnected
             ? opener
-            : row?.querySelector<HTMLElement>('button[aria-label="More"]');
+            : row?.querySelector<HTMLElement>("[data-message-more]");
         back?.focus();
       });
     };

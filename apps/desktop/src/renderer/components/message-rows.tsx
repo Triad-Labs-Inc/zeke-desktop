@@ -481,7 +481,7 @@ const MessageRow = memo(function MessageRow({
       data-message-id={messageId}
       // For tests: the band is the only sign on screen.
       data-thread-open={threadIsOpen ? "true" : undefined}
-      // For the E key (`useEditShortcut`).
+      // For the E key (`useListEditing` in `message-edit.tsx`).
       data-can-edit={canEdit ? "true" : undefined}
       data-editing={isEditing ? "true" : undefined}
       className={cn(
@@ -641,10 +641,10 @@ const MessageRow = memo(function MessageRow({
                     <DropdownMenuShortcut>E</DropdownMenuShortcut>
                   ) : (
                     // Read with the item's name: a disabled item shows no tooltip.
-                    <span className="ml-auto pl-4 text-xs/[18px] text-muted-foreground">
+                    <DropdownMenuShortcut aria-hidden={false}>
                       <span className="sr-only">, </span>
                       {editBlocked}
-                    </span>
+                    </DropdownMenuShortcut>
                   )}
                 </DropdownMenuItem>
               ) : null}

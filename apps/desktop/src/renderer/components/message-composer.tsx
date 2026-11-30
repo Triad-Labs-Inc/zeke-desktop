@@ -47,12 +47,13 @@ import {
   toSentText,
   writtenName,
 } from "../lib/mentions.ts";
-import { channelToken, hereToken, maxMentionedPeople } from "@zeke/shared/mentionTokens";
+import { maxMentionedPeople } from "@zeke/shared/mentionTokens";
 import { answered, handOver, shownText, startComposer, typeText } from "../lib/composerText.ts";
 import { queueFullLine, type SendQueueLine } from "../lib/sendQueueLine.ts";
 import { isConversation } from "../lib/conversations.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { editHint } from "../lib/messageEdits.ts";
+import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
 import type { DraftStore } from "../lib/useMessageEditing.ts";
 import { draftKeyOf, type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -94,12 +95,6 @@ export interface ComposerEdit {
   readonly onSave: (sentText: string) => void;
   /** Cancel, Escape, or Save with the text unchanged: the box closes. */
   readonly onCancel: () => void;
-  /**
-   * Save with an empty text (or only spaces). Nothing is saved: this is
-   * where deleting the message is to be asked. Left out, the box stays
-   * open, and the hint under it does not mention it (`editHint`).
-   */
-  readonly onSaveEmpty?: () => void;
 }
 
 /**
@@ -176,9 +171,9 @@ export interface ComposerEdit {
  * the popovers have had it (the thread panel leaves an Escape from inside
  * `[data-message-edit]` alone). Save sends what the box shows after the
  * mention conversion, as Send does; unchanged since it opened, it only
- * closes; empty, it
- * calls `edit.onSaveEmpty`. `@channel` or `@here` added by the edit asks
- * first, as a send does. It reports no typing, and under it is a hint of
+ * closes. While the box is empty or only spaces, Save is off and Enter
+ * does nothing. `@channel` or `@here` the saved text did not count
+ * (`mentionClaimsOf`) asks first, as a send does, in the words of saving. It reports no typing, and under it is a hint of
  * the keys in place of the quiet line.
  */
 export function MessageComposer({
@@ -394,6 +389,8 @@ export function MessageComposer({
   const tooLongBy = sentText.length - messageMaxLength;
   const tooManyPeople = mentionsTooMany(sentText);
   const canSend = !sending && problem === undefined && !tooManyPeople && cap === null;
+  // An edit is never sending or capped: only the text decides.
+  const canSave = problem === undefined && !tooManyPeople;
 
   /**
    * Sends what the box holds, after the broadcast warning when it needs
@@ -460,18 +457,12 @@ export function MessageComposer({
 
   /**
    * Saves what the edit box holds as the message's new text: empty, it
-   * asks `onSaveEmpty`; unchanged, it only closes; with a broadcast the
-   * saved text did not have, after the warning when it needs one.
+   * does nothing (Save is off); unchanged, it only closes; with a
+   * broadcast the saved text did not count, after the warning when it
+   * needs one.
    */
   const save = (confirmed = false) => {
-    if (edit === undefined) {
-      return;
-    }
-    if (problem === "empty") {
-      edit.onSaveEmpty?.();
-      return;
-    }
-    if (problem !== undefined || tooManyPeople) {
+    if (edit === undefined || !canSave) {
       return;
     }
     // Nothing changed in the box: it only closes (an edit not saved yet
@@ -489,9 +480,9 @@ export function MessageComposer({
           peopleInChannel: mentions.peopleInChannel,
           isPlainReply: edit.isPlainReply,
         });
-    const alreadySaid =
-      broadcast !== undefined &&
-      edit.savedText.includes(broadcast === "channel" ? channelToken : hereToken);
+    // Counted as the server counts it: never in code or after a backslash.
+    const savedClaims = mentionClaimsOf(edit.savedText);
+    const alreadySaid = broadcast === "channel" ? savedClaims.channel : savedClaims.here;
     if (broadcast !== undefined && !alreadySaid) {
       setWarning(broadcast);
       return;
@@ -728,22 +719,7 @@ export function MessageComposer({
                 <TooltipContent side="top">Mention someone</TooltipContent>
               </Tooltip>
             </div>
-            {edit === undefined ? null : (
-              <div className="flex items-center gap-2">
-                <Button variant="outline" className={editButtonClass} onClick={cancelEdit}>
-                  Cancel
-                </Button>
-                <Button
-                  className={editButtonClass}
-                  disabled={invalid}
-                  aria-describedby={invalid ? problemId : undefined}
-                  onClick={() => save()}
-                >
-                  Save
-                </Button>
-              </div>
-            )}
-            {edit !== undefined ? null : (
+            {edit === undefined ? (
               <div className="flex items-center gap-1">
                 <Button
                   variant="send"
@@ -763,6 +739,20 @@ export function MessageComposer({
                   )}
                 </Button>
               </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <Button variant="outline" className={editButtonClass} onClick={cancelEdit}>
+                  Cancel
+                </Button>
+                <Button
+                  className={editButtonClass}
+                  disabled={!canSave}
+                  aria-describedby={invalid ? problemId : undefined}
+                  onClick={() => save()}
+                >
+                  Save
+                </Button>
+              </div>
             )}
           </div>
         </div>
@@ -779,6 +769,7 @@ export function MessageComposer({
       <BroadcastWarning
         broadcast={warning}
         mentions={mentions}
+        saving={edit !== undefined}
         onEdit={() => {
           setWarning(null);
           textarea.current?.focus();
@@ -793,36 +784,35 @@ export function MessageComposer({
         }}
       />
       {line}
-      {edit === undefined ? null : (
-        <p className="text-xs/4 text-muted-foreground">
-          {editHint(edit.onSaveEmpty !== undefined)}
-        </p>
-      )}
-      {edit === undefined ? footer : null}
-      {/* Its height is kept when empty, so the page does not move when it changes. */}
-      {edit !== undefined ? null : (
-        <div className="flex h-[18px] min-w-0 items-center gap-2">
-          <p
-            title={queueLine?.text}
-            className="min-w-0 truncate text-xs/[18px] text-muted-foreground"
-          >
-            {queueLine?.text ?? typing}
-          </p>
-          {/* Announced apart, so a new count alone does not interrupt the person. */}
-          <p aria-live="polite" className="sr-only">
-            {queueLine === null ? typing : announced.text}
-          </p>
-          {queueLine !== null && queueLine.kind !== "not-saved" ? (
-            <Button
-              variant="link"
-              className="h-[18px] px-0 py-0 text-xs/[18px]"
-              pendingAnnouncement="Trying again"
-              onClick={() => messages.act(() => window.zeke.refreshMessages())}
+      {edit === undefined ? (
+        <>
+          {footer}
+          {/* Its height is kept when empty, so the page does not move when it changes. */}
+          <div className="flex h-[18px] min-w-0 items-center gap-2">
+            <p
+              title={queueLine?.text}
+              className="min-w-0 truncate text-xs/[18px] text-muted-foreground"
             >
-              Try again
-            </Button>
-          ) : null}
-        </div>
+              {queueLine?.text ?? typing}
+            </p>
+            {/* Announced apart, so a new count alone does not interrupt the person. */}
+            <p aria-live="polite" className="sr-only">
+              {queueLine === null ? typing : announced.text}
+            </p>
+            {queueLine !== null && queueLine.kind !== "not-saved" ? (
+              <Button
+                variant="link"
+                className="h-[18px] px-0 py-0 text-xs/[18px]"
+                pendingAnnouncement="Trying again"
+                onClick={() => messages.act(() => window.zeke.refreshMessages())}
+              >
+                Try again
+              </Button>
+            ) : null}
+          </div>
+        </>
+      ) : (
+        <p className="text-xs/4 text-muted-foreground">{editHint}</p>
       )}
     </div>
   );

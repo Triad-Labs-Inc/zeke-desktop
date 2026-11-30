@@ -121,16 +121,20 @@ export function MentionPickerContent({
  * people or more (`broadcastNeedingWarning`): "Notify all 8 people in
  * # design?" for `@channel`, "Notify everyone online in # design?" for
  * `@here`. "Edit message" goes back to the text, which stays as it was;
- * "Send anyway" sends it.
+ * "Send anyway" sends it. For an edit (`saving`), the words are of saving:
+ * "Save anyway", and saving is what notifies.
  */
 export function BroadcastWarning({
   broadcast,
   mentions,
+  saving = false,
   onEdit,
   onSend,
 }: {
   broadcast: "channel" | "here" | null;
   mentions: ComposerMentions;
+  /** Whether the text is an edit being saved rather than a message being sent. */
+  saving?: boolean;
   onEdit: () => void;
   onSend: () => Promise<unknown> | undefined;
 }) {
@@ -157,14 +161,20 @@ export function BroadcastWarning({
               : `Notify all ${mentions.peopleInChannel} people in ${place}?`}
           </AlertDialogTitle>
           <AlertDialogDescription>
-            {shown === "here"
-              ? "@here sends a notification to everyone online in the channel, whatever their usual setting."
-              : "@channel sends a notification to everyone in the channel, whatever their usual setting."}
+            {saving
+              ? shown === "here"
+                ? "Saving @here sends a notification to everyone online in the channel, whatever their usual setting."
+                : "Saving @channel sends a notification to everyone in the channel, whatever their usual setting."
+              : shown === "here"
+                ? "@here sends a notification to everyone online in the channel, whatever their usual setting."
+                : "@channel sends a notification to everyone in the channel, whatever their usual setting."}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Edit message</AlertDialogCancel>
-          <AlertDialogAction action={onSend}>Send anyway</AlertDialogAction>
+          <AlertDialogAction action={onSend}>
+            {saving ? "Save anyway" : "Send anyway"}
+          </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

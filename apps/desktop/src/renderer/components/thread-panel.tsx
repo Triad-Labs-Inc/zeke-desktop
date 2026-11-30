@@ -3,7 +3,7 @@ import { XIcon } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { alsoSendLabel, isConversation, placeName } from "../lib/conversations.ts";
 import type { SendQueueLine } from "../lib/sendQueueLine.ts";
-import { lastEditable } from "../lib/messageEdits.ts";
+import { editLastOf } from "../lib/messageEdits.ts";
 import { repliesCount } from "../lib/threads.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { useListScroll } from "../lib/useListScroll.ts";
@@ -80,14 +80,7 @@ export function ThreadPanel({
 }) {
   // The page keys the panel by its thread: its edit box starts afresh too.
   const editing = useMessageEditing(thread.parentMessageId);
-  const editLast = () => {
-    const last = lastEditable(thread.replies);
-    if (editBlocked !== null || last === undefined) {
-      return false;
-    }
-    editing.start(last.id);
-    return true;
-  };
+  const editLast = () => editLastOf(thread.replies, editBlocked, editing.start);
   const titleId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   // What had the focus when the panel opened: the button that opened it.
@@ -399,6 +392,7 @@ function ThreadReplies({
       className="flex min-h-0 flex-1 flex-col overflow-y-auto [overflow-anchor:none]"
     >
       <div ref={content} className="pb-4" {...pointer}>
+        {/* Each list that can hold the edit box reads it from here. */}
         <EditBoxContext value={place}>
           <ol>
             <MessageRows
@@ -412,27 +406,29 @@ function ThreadReplies({
               onOpenThread={actions.openThread}
             />
           </ol>
-          {replyCount === 0 ? null : (
-            <p className="flex items-center gap-3 px-6 pt-3 text-xs/[18px] text-muted-foreground">
-              {repliesCount(replyCount)}
-              <span aria-hidden="true" className="h-px flex-1 bg-muted" />
-            </p>
-          )}
-          <OlderMessages
-            hasOlder={thread.hasOlder}
-            olderStatus={thread.olderStatus}
-            noun="replies"
-            start={null}
-            onLoad={loadOlder}
-          />
-          {loadingReplies ? (
-            <p role="status" className="px-6 pt-2 text-muted-foreground">
-              Loading the replies…
-            </p>
-          ) : null}
-          {/* Right under the count, pulled up 8 pixels: a group brings 20
+        </EditBoxContext>
+        {replyCount === 0 ? null : (
+          <p className="flex items-center gap-3 px-6 pt-3 text-xs/[18px] text-muted-foreground">
+            {repliesCount(replyCount)}
+            <span aria-hidden="true" className="h-px flex-1 bg-muted" />
+          </p>
+        )}
+        <OlderMessages
+          hasOlder={thread.hasOlder}
+          olderStatus={thread.olderStatus}
+          noun="replies"
+          start={null}
+          onLoad={loadOlder}
+        />
+        {loadingReplies ? (
+          <p role="status" className="px-6 pt-2 text-muted-foreground">
+            Loading the replies…
+          </p>
+        ) : null}
+        {/* Right under the count, pulled up 8 pixels: a group brings 20
             above itself, and the first reply sits 12 under the count, as
             the count does under the message. */}
+        <EditBoxContext value={place}>
           <ol aria-label="Replies" className={countJustAboveReplies ? "-mt-2" : undefined}>
             <MessageRows
               messages={thread.replies}
@@ -453,14 +449,14 @@ function ThreadReplies({
               onOpenThread={actions.openThread}
             />
           </ol>
-          {thread.status === "unreachable" && !offlineLineShown ? (
-            <CouldNotLoadMessages
-              messages={messages}
-              inConversation={isConversation(channel)}
-              quiet
-            />
-          ) : null}
         </EditBoxContext>
+        {thread.status === "unreachable" && !offlineLineShown ? (
+          <CouldNotLoadMessages
+            messages={messages}
+            inConversation={isConversation(channel)}
+            quiet
+          />
+        ) : null}
       </div>
     </section>
   );

@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   editBlockedReason,
-  editHint,
+  editLastOf,
   editProblemLine,
   lastEditable,
 } from "../src/renderer/lib/messageEdits.ts";
@@ -24,16 +24,6 @@ describe("editProblemLine", () => {
   });
 });
 
-describe("editHint", () => {
-  it("mentions deleting only once an empty save asks to delete", () => {
-    assert.strictEqual(editHint(false), "Enter saves. Esc cancels.");
-    assert.strictEqual(
-      editHint(true),
-      "Enter saves. Esc cancels. Saving it empty asks to delete it.",
-    );
-  });
-});
-
 describe("lastEditable", () => {
   it("is the last message the person may edit", () => {
     const messages = [
@@ -43,5 +33,20 @@ describe("lastEditable", () => {
     ];
     assert.strictEqual(lastEditable(messages)?.id, "b");
     assert.strictEqual(lastEditable([{ id: "c", canEdit: false }]), undefined);
+  });
+});
+
+describe("editLastOf", () => {
+  it("opens the last editable message, unless editing is off or there is none", () => {
+    const started: Array<string> = [];
+    const start = (messageId: string) => started.push(messageId);
+    const messages = [
+      { id: "a", canEdit: true },
+      { id: "b", canEdit: false },
+    ];
+    assert.isTrue(editLastOf(messages, null, start));
+    assert.isFalse(editLastOf(messages, "You are offline", start));
+    assert.isFalse(editLastOf([{ id: "b", canEdit: false }], null, start));
+    assert.deepStrictEqual(started, ["a"]);
   });
 });

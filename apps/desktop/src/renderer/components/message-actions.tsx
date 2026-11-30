@@ -105,6 +105,8 @@ export function MessageMoreMenu({ children }: { children: ReactNode }) {
                       variant="ghost"
                       size="icon-sm"
                       aria-label="More"
+                      // For the focus to come back here when an edit box closes (`message-edit.tsx`).
+                      data-message-more=""
                       className={barButtonClass}
                     />
                   }
@@ -117,8 +119,8 @@ export function MessageMoreMenu({ children }: { children: ReactNode }) {
         </TooltipTrigger>
         <TooltipContent side="top">More</TooltipContent>
       </Tooltip>
-      {/* 232 wide, each item 30 high, as the design has it. */}
-      <DropdownMenuContent className="w-58 [&_[role=menuitem]]:h-7.5 [&_[role=menuitem]]:py-0 [&_[role=menuitem]]:text-[13px]/[18px]">
+      {/* 232 wide, as the design has it. */}
+      <DropdownMenuContent size="sm" className="w-58">
         {children}
       </DropdownMenuContent>
     </DropdownMenu>
