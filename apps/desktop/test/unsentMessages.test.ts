@@ -47,6 +47,8 @@ import {
   toLayout6,
   toLayout7,
   toLayout9,
+  toLayout11,
+  toLayout12,
 } from "./cacheFakes.ts";
 
 /**
@@ -1380,6 +1382,175 @@ describe("the queue and the account's files", () => {
   );
 
   it.effect(
+    "brings a file of layout 12 up to date: runs and queue kept, then open uploads recorded, read by a new run, and forgotten with a saved message",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const key = { accountId: ada, workspaceId: engine, channelId: generalId };
+        yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(key, stretchOf([savedCopy(unsent(11), 1, "someone")]));
+            yield* cache.queueUnsent(unsent(1));
+          }),
+        );
+        const filePath = path.join(folder, cacheFileName(ada));
+        toLayout12(filePath);
+        const upload = (index: number) => ({
+          workspaceId: engine,
+          channelId: generalId,
+          fileId: uuid(600 + index),
+        });
+        const photo = {
+          id: upload(2).fileId,
+          name: "photo.png",
+          size: 1234,
+          kind: "png" as const,
+          width: 640,
+          height: 480,
+          hasPreview: true,
+        };
+        const [newest, queue, recorded] = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* cache.recordOpenUpload(ada, upload(1));
+            yield* cache.recordOpenUpload(ada, upload(2));
+            yield* cache.recordOpenUpload(ada, upload(2));
+            yield* cache.queueUnsent({ ...unsent(2), files: [photo] });
+            return [
+              yield* cache.newestMessages(key, 10),
+              yield* cache.unsentMessages(ada),
+              yield* cache.openUploads(ada),
+            ] as const;
+          }),
+        );
+        // The run and the queue of layout 12 are kept.
+        assert.deepStrictEqual(
+          newest?.messages.map((message) => message.sequence),
+          [1],
+        );
+        assert.deepStrictEqual(
+          queue.map((entry) => entry.text),
+          ["Unsent 1", "Unsent 2"],
+        );
+        assert.deepStrictEqual(recorded, [upload(1), upload(2)]);
+        // A new run reads them back; the queued message saved takes its file's
+        // record with it, and a removal forgets the other.
+        const [afterSave, afterForget] = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* cache.unsentMessages(ada);
+            yield* cache.saveMessages(
+              key,
+              stretchOf([savedCopy(unsent(11), 1, "someone"), savedCopy(unsent(2), 2, ada)]),
+            );
+            const saved = yield* cache.openUploads(ada);
+            yield* cache.forgetOpenUploads(ada, [upload(1).fileId]);
+            return [saved, yield* cache.openUploads(ada)] as const;
+          }),
+        );
+        assert.deepStrictEqual(afterSave, [upload(1)]);
+        assert.deepStrictEqual(afterForget, []);
+      }),
+  );
+
+  it.effect(
+    "brings a file of layout 11 up to date: runs and queue kept, then files kept on both, also once read again",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const key = { accountId: ada, workspaceId: engine, channelId: generalId };
+        yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(key, stretchOf([savedCopy(unsent(11), 1, "someone")]));
+            yield* cache.queueUnsent(unsent(1));
+          }),
+        );
+        const filePath = path.join(folder, cacheFileName(ada));
+        toLayout11(filePath);
+        assert.deepStrictEqual(
+          readUnsentFrom(filePath, ada).map((entry) => [entry.text, entry.files]),
+          [["Unsent 1", undefined]],
+        );
+        const photo = {
+          id: uuid(500),
+          name: "photo.png",
+          size: 1234,
+          kind: "png" as const,
+          width: 640,
+          height: 480,
+          hasPreview: true,
+        };
+        const notes = {
+          ...photo,
+          id: uuid(501),
+          name: "notes.txt",
+          kind: null,
+          width: null,
+          height: null,
+          hasPreview: false,
+        };
+        const withFiles = { ...savedCopy(unsent(12), 2, "someone"), files: [photo, notes] };
+        const [newest, queue] = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* cache.queueUnsent({ ...unsent(2), text: "", files: [photo, notes] });
+            yield* cache.saveMessages(key, stretchOf([withFiles]));
+            return [
+              yield* cache.newestMessages(key, 10),
+              yield* cache.unsentMessages(ada),
+            ] as const;
+          }),
+        );
+        // The run of layout 11 is kept; its row has no files.
+        assert.deepStrictEqual(
+          newest?.messages.map((message) => [
+            message.sequence,
+            message.files?.map((file) => file.name),
+          ]),
+          [
+            [1, undefined],
+            [2, ["photo.png", "notes.txt"]],
+          ],
+        );
+        assert.deepStrictEqual(
+          queue.map((entry) => [entry.text, entry.files?.map((file) => file.id)]),
+          [
+            ["Unsent 1", undefined],
+            ["", [photo.id, notes.id]],
+          ],
+        );
+        // Read back from the file by a reader of every layout, and by a new run.
+        assert.deepStrictEqual(readUnsentFrom(filePath, ada)[1]?.files, [photo, notes]);
+        const again = yield* withCache(folder, (cache) => cache.newestMessages(key, 10));
+        assert.deepStrictEqual(again?.messages[1]?.files, [photo, notes]);
+        const database = new DatabaseSync(filePath);
+        const version = database.prepare("PRAGMA user_version").get()?.["user_version"];
+        database.close();
+        assert.strictEqual(version, cacheLayoutVersion);
+      }),
+  );
+
+  it("leaves out a queued message whose files do not read back, so it never goes without them", () => {
+    const folder = makeCacheFolder();
+    mkdirSync(folder, { recursive: true });
+    const filePath = path.join(folder, "hand-made.sqlite");
+    const database = new DatabaseSync(filePath);
+    for (const migration of migrations) {
+      migration(database);
+    }
+    database.exec(`
+      INSERT INTO unsent_messages (client_message_id, workspace_id, channel_id, text, status, files)
+        VALUES ('${uuid(1)}', '${engine}', '${generalId}', 'Broken files', 'waiting', '[{"id":1}]'),
+               ('${uuid(2)}', '${engine}', '${generalId}', 'No files', 'waiting', NULL);
+      PRAGMA user_version = ${cacheLayoutVersion};
+    `);
+    database.close();
+    assert.deepStrictEqual(
+      readUnsentFrom(filePath, ada).map((entry) => entry.text),
+      ["No files"],
+    );
+  });
+
+  it.effect(
     "brings a file of layout 4 up to date: spans from its runs, then runs dropped for mentions, its queue kept, replies then kept too",
     () =>
       Effect.gen(function* () {
@@ -1873,7 +2044,7 @@ describe("the queue and recovery", () => {
             return [failed, yield* cache.unsentMessages(ada), keptNow] as const;
           }),
         [],
-        24,
+        26,
       );
       assert.strictEqual(afterFailure.length, 2);
       // Kept while its queue was nowhere else on the disk.
@@ -1933,7 +2104,8 @@ describe("the queue and recovery", () => {
         channel_id TEXT NOT NULL, text TEXT NOT NULL, status TEXT NOT NULL, problem TEXT,
         workspace_name TEXT NOT NULL DEFAULT '', channel_name TEXT NOT NULL DEFAULT '',
         parent_message_id TEXT, parent_excerpt TEXT NOT NULL DEFAULT '',
-        parent_excerpt_cut INTEGER NOT NULL DEFAULT 0, also_in_channel INTEGER NOT NULL DEFAULT 0);
+        parent_excerpt_cut INTEGER NOT NULL DEFAULT 0, also_in_channel INTEGER NOT NULL DEFAULT 0,
+        files TEXT);
       INSERT INTO unsent_messages (client_message_id, workspace_id, channel_id, text, status)
         VALUES ('${uuid(1)}', '${engine}', '${generalId}', 'Only in the log', 'waiting');
       PRAGMA user_version = ${cacheLayoutVersion};

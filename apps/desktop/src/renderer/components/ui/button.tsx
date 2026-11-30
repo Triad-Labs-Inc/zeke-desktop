@@ -52,6 +52,13 @@ const buttonVariants = cva(
           "in-data-reacting-blocked:opacity-50 in-data-reacting-blocked:hover:bg-transparent",
           "in-data-reacting-blocked:hover:text-muted-foreground",
         ],
+        // A small round button on a corner of a tile, such as the cross
+        // that takes a file out of the message box's tray: dark, with a
+        // ring of the surface colour around it. Use it with the `badge` size.
+        badge: [
+          "rounded-full border-2 border-background bg-foreground text-background hover:bg-foreground/85",
+          "focus-visible:outline-offset-1",
+        ],
         // The message box's Send: `default` while it can send; while it
         // cannot, no background and a pale icon, at full opacity (also
         // while pending, which is disabled too) so that colour is the one
@@ -72,6 +79,8 @@ const buttonVariants = cva(
         pill: "h-6.5 w-8.5 rounded-full [&_svg]:size-[15px]",
         // A `row` with 4 pixels inside its border.
         row: "rounded-md p-1",
+        // An 18-pixel circle with an 8-pixel icon, for `badge`.
+        badge: "size-[18px] [&_svg]:size-2",
         // No padding: `inline` takes the room of its text only.
         inline: "",
       },

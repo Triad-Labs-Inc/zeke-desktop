@@ -638,6 +638,39 @@ describe("Saving an edit empty", () => {
     await waitFor(() => expect(document.activeElement).toBe(mainBox()));
   });
 
+  it("saves the empty text of a message with files, which keeps them, with no delete asked", async () => {
+    const withFile = {
+      ...mine,
+      files: [
+        {
+          id: "file-1",
+          name: "plan.pdf",
+          size: 2_400_077,
+          kind: null,
+          width: null,
+          height: null,
+          hasPreview: false,
+        },
+      ],
+    };
+    const zeke = renderDeletes({
+      messages: messagesView({ messages: [fromGrace, withFile, moderated] }),
+    });
+    const list = await mainList();
+    const user = userEvent.setup();
+    await user.hover(rowOf(list, "onboarding"));
+    await user.keyboard("e");
+    const row = rowOf(list, "onboarding");
+    const box = within(row).getByRole<HTMLTextAreaElement>("textbox", { name: "Edit message" });
+    expect(row.textContent).toContain("Enter saves. Esc cancels.");
+    expect(row.textContent).not.toContain("Saving it empty asks to delete it.");
+    await user.clear(box);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(callsNamed(zeke, "editMessage")).toEqual([[...at, mine.id, ""]]));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(callsNamed(zeke, "deleteMessage")).toEqual([]);
+  });
+
   it("leaves the thread panel open on Escape in its confirmation", async () => {
     const reply = message(
       11,

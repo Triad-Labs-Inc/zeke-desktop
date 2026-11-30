@@ -28,6 +28,9 @@ import {
   leftEmptyPair,
 } from "../lib/textFormatting.ts";
 import { useComposerChoicesContext } from "../lib/useComposerChoices.ts";
+import { draftPlaceOf } from "../lib/useAttachments.ts";
+import { type ComposerFiles, useComposerFiles } from "../lib/useComposerFiles.ts";
+import { AddFilesButton, AttachmentTray, FileLines } from "./composer-files.tsx";
 import { useTextEdits } from "../lib/useTextEdits.ts";
 import { EmojiButton } from "./composer-emoji.tsx";
 import {
@@ -54,7 +57,7 @@ import { answered, handOver, shownText, startComposer, typeText } from "../lib/c
 import { queueFullLine, type SendQueueLine } from "../lib/sendQueueLine.ts";
 import { isConversation } from "../lib/conversations.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
-import { editHint, editNotSavedLine } from "../lib/messageEdits.ts";
+import { editHintOf, editNotSavedLine } from "../lib/messageEdits.ts";
 import { isInsidePopup } from "../lib/modalDialog.ts";
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
 import type { DraftStore, TypedDraft } from "../lib/useMessageEditing.ts";
@@ -92,6 +95,12 @@ export interface ComposerEdit {
   readonly start: { readonly text: string; readonly picked: ReadonlyArray<NamedPerson> };
   /** Whether the message is a reply shown only in its thread: `@channel` and `@here` ask nothing there. */
   readonly isPlainReply: boolean;
+  /**
+   * Whether the message may be saved with no text (`savesEmptyText`: it
+   * has files): Save then saves the empty text in place of asking to
+   * delete it.
+   */
+  readonly savesEmpty: boolean;
   /** Where the box keeps what was typed, by message id (`MessageEditing.drafts`). */
   readonly drafts: DraftStore;
   /**
@@ -106,9 +115,10 @@ export interface ComposerEdit {
   /** Cancel, Escape, or Save with the text unchanged: the box closes. */
   readonly onCancel: () => void;
   /**
-   * Save with the text empty or only spaces: asks to delete the message,
-   * the person's own, which they may always delete (`textBox`, the box's
-   * text, takes the focus back if they do not).
+   * Save with the text empty or only spaces, for a message that may not be
+   * (not `savesEmpty`): asks to delete the message, the person's own,
+   * which they may always delete (`textBox`, the box's text, takes the
+   * focus back if they do not).
    */
   readonly onSaveEmpty: (textBox: HTMLTextAreaElement | null) => void;
 }
@@ -178,11 +188,26 @@ export interface ComposerEdit {
  * - Up arrow in the empty box, with the picker closed, edits the person's
  *   last message here, or gives the focus back to the edit box already
  *   open there (`onEditLast`, which says whether it did).
+ * - Files (`composer-files.tsx`, the main process's view through
+ *   `useComposerFiles`): "+", first in the bottom row, opens the
+ *   system's chooser; a paste that carries files adds them and pastes no
+ *   text; a drop on the list or the thread goes through `file-drop.tsx`.
+ *   They show in the tray between the text and the bottom row, and their
+ *   problems in lines under the box. With files, Send sends them with the
+ *   text, which may then be empty (`sendWithAttachments`, the ids the tray
+ *   shows); a file too large or failed turns Send off. Files still
+ *   uploading make the send wait: the box shows its text read-only, with a
+ *   line saying so, until the main process says the message was queued
+ *   (the box empties) or not (the text comes back to edit; see
+ *   `useComposerFiles` for a window reloaded meanwhile). A box with no
+ *   file sends exactly as above.
  *
  * With `edit`, the same box edits a saved message in place of its text
  * ({@link ComposerEdit}): it opens on the message's text with names for
  * its tokens (`toTypedText`), takes the focus with the caret at the end,
- * and keeps what is typed in `edit.drafts`, never the channel's draft. Its
+ * and keeps what is typed in `edit.drafts`, never the channel's draft. It
+ * has no files, and never follows the attachments' view, so an upload's
+ * progress does not render it: an edit never changes a message's files. Its
  * bottom row ends with Cancel and Save in place of Send; Enter saves, with
  * the same key rules as sending, and Escape anywhere in the box cancels,
  * after the picker and the popovers have had it (the thread panel leaves
@@ -192,26 +217,32 @@ export interface ComposerEdit {
  * mention conversion, as Send does; unchanged since it opened, it only
  * closes. Empty or only spaces, Save asks to delete the message
  * (`edit.onSaveEmpty`: only their own is edited, which they may always
- * delete), and the hint says so. `@channel` or `@here` the saved text did not count
+ * delete), and the hint says so; a message with files
+ * (`edit.savesEmpty`) saves the empty text instead, keeping its files. `@channel` or `@here` the saved text did not count
  * (`mentionClaimsOf`) asks first, as a send does, in the words of saving. It reports no typing, and under it is a hint of
  * the keys in place of the quiet line.
  */
-export function MessageComposer({
-  entry,
-  channel,
-  messages,
-  label,
-  placeholder = label,
-  reply,
-  autoFocus = false,
-  typing,
-  queueLine,
-  footer = null,
-  onQueued,
-  mentions = noComposerMentions,
-  onEditLast,
-  edit,
-}: {
+export function MessageComposer(props: MessageComposerProps) {
+  return props.edit === undefined ? (
+    <SendBox {...props} />
+  ) : (
+    <ComposerBox {...props} files={null} />
+  );
+}
+
+/** A box that sends: its files follow the attachments' view (`useComposerFiles`). */
+function SendBox(props: MessageComposerProps) {
+  const { entry, channel, messages, reply, onQueued } = props;
+  const files = useComposerFiles({
+    place: draftPlaceOf(entry, channel, reply?.parentMessageId),
+    draftKey: draftKeyOf(entry, channel, reply?.parentMessageId),
+    messages,
+    onQueued,
+  });
+  return <ComposerBox {...props} files={files} />;
+}
+
+interface MessageComposerProps {
   entry: AccountWorkspace;
   channel: ChannelEntry;
   messages: MessagesController;
@@ -240,6 +271,27 @@ export function MessageComposer({
   onEditLast?: () => boolean;
   /** The box as an edit box of a saved message (see {@link ComposerEdit}). */
   edit?: ComposerEdit;
+}
+
+function ComposerBox({
+  entry,
+  channel,
+  messages,
+  label,
+  placeholder = label,
+  reply,
+  autoFocus = false,
+  typing,
+  queueLine,
+  footer = null,
+  onQueued,
+  mentions = noComposerMentions,
+  onEditLast,
+  edit,
+  files,
+}: MessageComposerProps & {
+  /** The box's files; `null` for an edit box, which has none. */
+  files: ComposerFiles | null;
 }) {
   const drafts: DraftStore = edit?.drafts ?? messages;
   const draftKey = edit?.messageId ?? draftKeyOf(entry, channel, reply?.parentMessageId);
@@ -314,7 +366,13 @@ export function MessageComposer({
 
   const view = messagesOf(messages, entry, channel);
   const { text } = state;
-  const sending = state.handedOver !== null;
+  // The box's files (`useComposerFiles`): never in an edit box.
+  const hasFiles = files !== null && files.attachments.length > 0;
+  // A send waiting for its files to finish uploading: the box shows the
+  // text typed, read-only, until the main process says how it ended.
+  const waitingText = files?.waitingText ?? null;
+  const sending = state.handedOver !== null || waitingText !== null;
+  const boxText = waitingText ?? shownText(state);
   // An edit is never queued: the queue's caps do not apply to it.
   const cap = edit === undefined ? (view?.queueFull ?? null) : null;
 
@@ -397,7 +455,8 @@ export function MessageComposer({
       choices.rememberEmoji(emoji);
     }
   };
-  // The formats on at the caret, for the row's pressed buttons.
+  // The formats on at the caret, for the row's pressed buttons (off, with
+  // the row, while a send waits for its files).
   const shown = shownText(state);
   const { start: selectionStart, end: selectionEnd } = edits.selection;
   const active = useMemo(
@@ -424,12 +483,22 @@ export function MessageComposer({
   // one the server counts.
   const picked = pickedStillIn(text, drafts.pickedOf(draftKey));
   const sentText = toSentText(text, picked, mentions.inChannel);
-  const problem = messageTextProblem(sentText);
+  // With files, a message may have no text: one being sent, or one being
+  // edited that has files (`edit.savesEmpty`).
+  const problem = messageTextProblem(sentText, {
+    withFiles: hasFiles || edit?.savesEmpty === true,
+  });
   const tooLongBy = sentText.length - messageMaxLength;
   const tooManyPeople = mentionsTooMany(sentText);
-  const canSend = !sending && problem === undefined && !tooManyPeople && cap === null;
+  const canSend =
+    !sending &&
+    problem === undefined &&
+    !tooManyPeople &&
+    cap === null &&
+    // A file too large or failed holds Send until it is removed or tried again.
+    (files === null || files.canSend);
   // An edit is never sending or capped: only the text decides. Empty, it
-  // asks to delete the message.
+  // asks to delete the message, unless the message may be empty.
   const savesEmpty = problem === "empty" && edit !== undefined;
   const canSave = (problem === undefined || savesEmpty) && !tooManyPeople;
 
@@ -461,6 +530,13 @@ export function MessageComposer({
     // Send moves focus to its button, which turns off: the box takes it
     // back, so the person can write the next message.
     textarea.current?.focus();
+    if (hasFiles) {
+      // Some still uploading, the main process queues the message once
+      // they are ready; the box shows the text read-only meanwhile.
+      return files
+        .send(sentText, { text: sent, picked }, reply?.alsoInChannel ?? false)
+        .then((taken) => setState((current) => answered(current, taken)));
+    }
     // The main process says what became of the message. When it did not
     // answer at all, the text stays, since nothing says it was queued.
     let outcome: MessageSendOutcome | undefined;
@@ -498,7 +574,7 @@ export function MessageComposer({
 
   /**
    * Saves what the edit box holds as the message's new text: empty, it
-   * asks to delete the message; unchanged, it only closes; with a broadcast
+   * asks to delete the message (one that may be empty saves it); unchanged, it only closes; with a broadcast
    * the saved text did not count, after the warning when it needs one.
    */
   const save = (confirmed = false) => {
@@ -545,7 +621,7 @@ export function MessageComposer({
     if (
       event.key === "ArrowUp" &&
       onEditLast !== undefined &&
-      shownText(state) === "" &&
+      boxText === "" &&
       !picker.isOpen() &&
       !composingNow &&
       !event.shiftKey &&
@@ -718,12 +794,13 @@ export function MessageComposer({
                 autoFocus={autoFocus}
                 rows={1}
                 autoResize
-                value={shownText(state)}
+                value={boxText}
                 onValueChange={changeText}
                 readOnly={sending}
                 aria-invalid={invalid}
                 aria-describedby={invalid || cap !== null ? problemId : undefined}
                 onKeyDown={onKeyDown}
+                onPaste={files === null ? undefined : (event) => files.pasteFiles(event, sending)}
                 onCompositionStart={() => {
                   composing.current = true;
                 }}
@@ -739,13 +816,22 @@ export function MessageComposer({
               />
             }
           />
-          {/* The bottom row: actions on the left ("Aa", emoji, "@"), Send on the
-              right, or in an edit box Cancel and Save. */}
+          {files === null ? null : (
+            <AttachmentTray
+              draft={files.place}
+              attachments={files.attachments}
+              imageUrls={files.imageUrls}
+              focusText={() => textarea.current?.focus()}
+            />
+          )}
+          {/* The bottom row: actions on the left ("+", "Aa", emoji, "@"), Send on
+              the right, or in an edit box Cancel and Save. */}
           <div
             className="flex h-[42px] items-center justify-between pr-[7px] pl-1.5"
             onMouseDown={focusTextFromRow}
           >
             <div className="flex items-center gap-1">
+              {files === null ? null : <AddFilesButton draft={files.place} disabled={sending} />}
               <FormattingToggle
                 shown={choices.formattingShown}
                 onShownChange={choices.setFormattingShown}
@@ -845,6 +931,7 @@ export function MessageComposer({
         }}
       />
       {line}
+      {files === null ? null : <FileLines files={files} />}
       {edit === undefined ? (
         <>
           {footer}
@@ -877,10 +964,10 @@ export function MessageComposer({
           <span role="alert" className="text-destructive">
             {editNotSavedLine}
           </span>{" "}
-          {editHint}
+          {editHintOf(edit.savesEmpty)}
         </p>
       ) : (
-        <p className="text-xs/4 text-muted-foreground">{editHint}</p>
+        <p className="text-xs/4 text-muted-foreground">{editHintOf(edit.savesEmpty)}</p>
       )}
     </div>
   );

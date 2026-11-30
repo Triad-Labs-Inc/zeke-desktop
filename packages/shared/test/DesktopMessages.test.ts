@@ -117,6 +117,7 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       status: "not-sent",
       problem: "Join this channel to post in it.",
       canDelete: true,
+      canTryAgain: true,
       authorName: "Ada",
       reply: null,
     },
@@ -126,6 +127,7 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       status: "waiting",
       problem: null,
       canDelete: false,
+      canTryAgain: false,
       authorName: "Ada",
       reply: {
         parentMessageId: "30000000-0000-4000-8000-000000000001",

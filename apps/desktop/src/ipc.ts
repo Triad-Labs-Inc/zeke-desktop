@@ -3,7 +3,10 @@ import type {
   AddConversationPeopleAnswerEncoded,
   AddConversationPeopleHistory,
   AppearanceViewEncoded,
+  AttachmentsSendAnswerEncoded,
+  AttachmentsViewEncoded,
   ChannelNotify,
+  DraftPlace,
   ComposerChoicesViewEncoded,
   ChannelsViewEncoded,
   ChannelVisibility,
@@ -147,6 +150,18 @@ export const IpcChannel = {
   rememberEmoji: "composer-choices:remember-emoji",
   /** Main to window: the formatting row was shown or hidden, or an emoji used. */
   composerChoicesChanged: "composer-choices:changed",
+  getAttachments: "attachments:get",
+  chooseFiles: "attachments:choose-files",
+  addFiles: "attachments:add-files",
+  setAttachmentPreview: "attachments:set-preview",
+  removeAttachment: "attachments:remove",
+  retryAttachment: "attachments:retry",
+  dismissAttachmentNotice: "attachments:dismiss-notice",
+  clearAttachmentsSendEnded: "attachments:clear-send-ended",
+  sendWithAttachments: "attachments:send",
+  readAttachmentImage: "attachments:read-image",
+  /** Main to window: an attachment was added, moved on, or left; a send with files moved on. */
+  attachmentsChanged: "attachments:changed",
   /** Whether the sender's window is full screen; answered only for the app's page. */
   getFullScreen: "window:get-full-screen",
   /** Main to window: the window entered or left full screen. */
@@ -333,6 +348,34 @@ export const composerChoicesChannels = [
 ] as const;
 
 export type ComposerChoicesChannel = (typeof composerChoicesChannels)[number];
+
+/**
+ * The channels the window invokes for the files attached in the message
+ * boxes. Each answers with the whole `AttachmentsView`, except
+ * `sendWithAttachments` (an `AttachmentsSendAnswer`) and
+ * `readAttachmentImage` (an image's bytes, or `null`).
+ */
+export const attachmentsChannels = [
+  IpcChannel.getAttachments,
+  IpcChannel.chooseFiles,
+  IpcChannel.addFiles,
+  IpcChannel.setAttachmentPreview,
+  IpcChannel.removeAttachment,
+  IpcChannel.retryAttachment,
+  IpcChannel.dismissAttachmentNotice,
+  IpcChannel.clearAttachmentsSendEnded,
+  IpcChannel.sendWithAttachments,
+  IpcChannel.readAttachmentImage,
+] as const;
+
+export type AttachmentsChannel = (typeof attachmentsChannels)[number];
+
+/**
+ * The most files one drop or paste hands over (`addDroppedFiles`): the
+ * preload stops there, and the main process refuses a longer list. Past
+ * the cap of `maxFilesPerMessage` they are only counted, never read.
+ */
+export const handedFilesMaxCount = 1000;
 
 /**
  * What the preload script exposes to the window as `window.zeke`. Account
@@ -934,6 +977,86 @@ export interface ZekeApi {
   rememberEmoji(emoji: string): Promise<ComposerChoicesViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onComposerChoicesChanged(listener: (view: ComposerChoicesViewEncoded) => void): () => void;
+
+  /**
+   * Every message box's attachments (`AttachmentsView`): per draft, the
+   * files in the tray with their status and progress, what the last add
+   * left out, whether the account is offline for uploads, and a send
+   * waiting for its files. A draft is named by its `DraftPlace`: the
+   * channel's box, or a thread's reply box with `parentMessageId`.
+   */
+  getAttachments(): Promise<AttachmentsViewEncoded>;
+  /**
+   * Opens the system's file chooser (any file, several at once) for the
+   * box of `draft`, and adds what the person chose: each starts uploading
+   * at once. The window never names a path.
+   */
+  chooseFiles(draft: DraftPlace): Promise<AttachmentsViewEncoded>;
+  /**
+   * Adds files dropped or pasted on the box of `draft`, in order: the
+   * `File` objects themselves, which the preload turns into paths (a file
+   * on the disk) or bytes (a pasted image with no file behind it, read
+   * only when within the limit of 100 MB). A folder is not added, and the
+   * view's notice says so.
+   */
+  addDroppedFiles(draft: DraftPlace, files: ReadonlyArray<File>): Promise<AttachmentsViewEncoded>;
+  /**
+   * Whether a dropped or pasted `File` is a file on the disk: the preload
+   * reads its path (`webUtils.getPathForFile`), which never reaches the
+   * window. A paste of text with only pathless files is a paste of text
+   * (`filesOfPaste` in `renderer/lib/pastedFiles.ts`).
+   */
+  fileHasPath(file: File): boolean;
+  /**
+   * Hands over the preview of the image attachment `attachmentId` (its
+   * `wantsPreview`): a PNG, JPEG or WebP of at most 256 KB the window drew
+   * from the image's own bytes, with the image's full width and height, or
+   * `null` (and `null` sizes) when it cannot make one. Its upload waits for
+   * this, a few seconds at most.
+   */
+  setAttachmentPreview(
+    draft: DraftPlace,
+    attachmentId: string,
+    preview: ArrayBuffer | null,
+    width: number | null,
+    height: number | null,
+  ): Promise<AttachmentsViewEncoded>;
+  /**
+   * The bytes of the image attachment `attachmentId` (at most 32 MB), for
+   * the window to make its preview from when it has no `File` of its own
+   * (a file from the chooser); `null` otherwise.
+   */
+  readAttachmentImage(draft: DraftPlace, attachmentId: string): Promise<Uint8Array | null>;
+  /** Removes an attachment: its upload stops, and the server's copy goes. */
+  removeAttachment(draft: DraftPlace, attachmentId: string): Promise<AttachmentsViewEncoded>;
+  /** Try again on an attachment whose upload failed. */
+  retryAttachment(draft: DraftPlace, attachmentId: string): Promise<AttachmentsViewEncoded>;
+  /** Clears the draft's notice of what the last add left out. */
+  dismissAttachmentNotice(draft: DraftPlace): Promise<AttachmentsViewEncoded>;
+  /**
+   * The window took how the draft's send `clientMessageId`, which waited
+   * for its files, ended (`sendEnded`): the view stops carrying it.
+   */
+  clearAttachmentsSendEnded(
+    draft: DraftPlace,
+    clientMessageId: string,
+  ): Promise<AttachmentsViewEncoded>;
+  /**
+   * Sends `text` (it may be empty) with the attachments of `attachmentIds`
+   * (those the tray shows) to the box of `draft`; `alsoInChannel` is a
+   * reply box's "Also send to". `queued` clears the box as a text-only
+   * send does; `waiting-for-files` keeps the text in the box, which takes
+   * no other send, until the draft's `sendEnded` with this id says how it
+   * ended.
+   */
+  sendWithAttachments(
+    draft: DraftPlace,
+    text: string,
+    attachmentIds: ReadonlyArray<string>,
+    alsoInChannel: boolean,
+  ): Promise<AttachmentsSendAnswerEncoded>;
+  /** Calls `listener` with every new view; returns a function that stops it. */
+  onAttachmentsChanged(listener: (view: AttachmentsViewEncoded) => void): () => void;
 
   /**
    * The window's title bar, fixed for the window's life: `inset` on macOS,

@@ -3,6 +3,7 @@ import {
   ConversationView,
   excerptOf,
   type Message,
+  MessageFile,
   WorkspaceView,
 } from "@zeke/shared";
 import { Schema } from "effect";
@@ -146,6 +147,7 @@ export const attempt = <A>(work: () => A): Attempt<A> => {
 const decodeWorkspaces = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(WorkspaceView)));
 const decodeChannels = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(ChannelView)));
 const encodeConversation = Schema.encodeSync(ConversationView);
+const encodeUnsentFiles = Schema.encodeSync(Schema.Array(MessageFile));
 
 /**
  * Reads only the queue of unsent messages from the file at `filePath`, a
@@ -441,8 +443,8 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
       `INSERT INTO unsent_messages
          (client_message_id, workspace_id, channel_id, text, status, problem,
           workspace_name, channel_name, parent_message_id, parent_excerpt, parent_excerpt_cut,
-          also_in_channel)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          also_in_channel, files)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (client_message_id) DO UPDATE SET
          status = excluded.status, problem = excluded.problem`,
     ),
@@ -473,6 +475,17 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     deleteUnsentOfWorkspace: database.prepare("DELETE FROM unsent_messages WHERE workspace_id = ?"),
     deleteAllUnsent: database.prepare("DELETE FROM unsent_messages"),
     unsentIds: database.prepare("SELECT client_message_id AS id FROM unsent_messages"),
+
+    // The open uploads (`OpenUpload`): a handful at a time, at most the
+    // person's open-upload slots on the server, so reading them all is fine.
+    recordOpenUpload: database.prepare(
+      `INSERT INTO open_uploads (file_id, workspace_id, channel_id) VALUES (?, ?, ?)
+       ON CONFLICT (file_id) DO NOTHING`,
+    ),
+    forgetOpenUpload: database.prepare("DELETE FROM open_uploads WHERE file_id = ?"),
+    openUploads: database.prepare(
+      "SELECT file_id, workspace_id, channel_id FROM open_uploads ORDER BY rowid",
+    ),
   };
 
   /** Inserts or updates one queued message. Inside a transaction or alone. */
@@ -490,6 +503,9 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
       message.reply?.parentExcerpt ?? "",
       message.reply?.parentExcerptCut === true ? 1 : 0,
       message.reply?.alsoInChannel === true ? 1 : 0,
+      message.files === undefined || message.files.length === 0
+        ? null
+        : JSON.stringify(encodeUnsentFiles(message.files)),
     );
   };
 
@@ -1095,6 +1111,40 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
           ) > 0,
       ),
 
+    /** Records an upload just started on the server; one recorded already stays as it is. */
+    recordOpenUpload: (upload: OpenUpload) => {
+      durably(database, () =>
+        statements.recordOpenUpload.run(upload.fileId, upload.workspaceId, upload.channelId),
+      );
+    },
+
+    /** Forgets uploads sent, removed, or gone on the server; an id not recorded is skipped. */
+    forgetOpenUploads: (fileIds: ReadonlyArray<string>) => {
+      if (fileIds.length === 0) {
+        return;
+      }
+      durably(database, () =>
+        inTransaction(database, () => {
+          for (const fileId of fileIds) {
+            statements.forgetOpenUpload.run(fileId);
+          }
+        }),
+      );
+    },
+
+    /** Every recorded open upload, oldest first; a row not as this app writes it is left out. */
+    openUploads: (): ReadonlyArray<OpenUpload> =>
+      statements.openUploads.all().flatMap((row) => {
+        const fileId = row["file_id"];
+        const workspaceId = row["workspace_id"];
+        const channelId = row["channel_id"];
+        return typeof fileId === "string" &&
+          typeof workspaceId === "string" &&
+          typeof channelId === "string"
+          ? [{ fileId, workspaceId, channelId }]
+          : [];
+      }),
+
     /**
      * Makes the file's queue exactly `queue`, in its order, in one
      * transaction: for when the file may differ from what `Cache.ts` holds
@@ -1121,3 +1171,13 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
 };
 
 export type CacheDatabase = ReturnType<typeof makeCacheDatabase>;
+
+/**
+ * An upload this app started on the server and has not seen sent or
+ * removed (`open_uploads`): the ids to remove it with, nothing more.
+ */
+export interface OpenUpload {
+  readonly workspaceId: string;
+  readonly channelId: string;
+  readonly fileId: string;
+}

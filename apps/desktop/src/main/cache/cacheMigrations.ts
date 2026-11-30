@@ -293,6 +293,41 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
     // so every row of layout 10 truly has none, which NULL says.
     database.exec("ALTER TABLE messages ADD COLUMN reactions TEXT;");
   },
+  (database) => {
+    // Files. `files`, on a message's row, holds the files sent with it as
+    // the JSON of `Message.files` (NULL for none), and on a queued
+    // message's row the files it carries, already on the server, the same
+    // way (NULL for none): a retry sends the same files.
+    //
+    // Runs are kept, as steps 10 and 11 kept them: no released server sent
+    // files before this layout, so NULL is right for every row of layout 11,
+    // and a message's files never change once it is saved (a delete only
+    // takes them away, which its larger `change` brings). The send
+    // queue's rows are kept, each with no file.
+    database.exec(`
+      ALTER TABLE messages ADD COLUMN files TEXT;
+      ALTER TABLE unsent_messages ADD COLUMN files TEXT;
+    `);
+  },
+  (database) => {
+    // The person's open uploads: each upload this app started on the
+    // server and has not seen sent or removed, by its file id, with its
+    // workspace and channel (the path to remove it). Never a name, a path
+    // or a token. Each holds one of the person's open-upload slots there,
+    // so a start after a crash, a quit or a sign-out that could not reach
+    // the server removes what no queued message still needs
+    // (`Attachments`).
+    //
+    // Runs and the send queue are kept: the table is new and starts
+    // empty, as a file of layout 12 knew of no upload.
+    database.exec(`
+      CREATE TABLE open_uploads (
+        file_id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        channel_id TEXT NOT NULL
+      ) STRICT;
+    `);
+  },
 ];
 
 /**

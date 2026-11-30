@@ -875,6 +875,7 @@ describe("When reactions are off", () => {
             status: "waiting",
             problem: null,
             canDelete: false,
+            canTryAgain: false,
             reply: null,
           },
         ],

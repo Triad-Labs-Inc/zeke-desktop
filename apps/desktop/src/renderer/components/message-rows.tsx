@@ -4,6 +4,7 @@ import {
   type MessageViewEncoded,
   type OlderMessagesStatus,
 } from "@zeke/shared";
+import { savesEmptyText } from "@zeke/shared/messageText";
 import { ChevronRightIcon, MessageSquareIcon, TrashIcon } from "lucide-react";
 import { memo, type ReactNode, useId, useMemo } from "react";
 import { historyLineText } from "../lib/conversations.ts";
@@ -65,6 +66,8 @@ import {
   ReactionPills,
 } from "./message-reactions.tsx";
 import { MessageText } from "./message-text.tsx";
+import { FileTileList } from "./file-tile.tsx";
+import { filesKeyOf, filesOfKey } from "../lib/messageFiles.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { AvatarGroup } from "./ui/avatar.tsx";
 import { Button } from "./ui/button.tsx";
@@ -235,6 +238,7 @@ export function MessageRows({
         editProblem={edit?.problem ?? null}
         draftNotSaved={editing.notSaved.has(message.id)}
         isPlainReply={message.reply !== null && !message.reply.alsoInChannel}
+        savesEmpty={savesEmptyText(message)}
         onEdit={editing.onEdit}
         onRetryEdit={editing.onRetry}
         onCancelEdit={editing.onCancel}
@@ -306,7 +310,9 @@ export function UnsentRows({
       authorName={row.authorName}
       status={row.status}
       problem={row.problem}
+      filesKey={filesKeyOf(row.files)}
       canDelete={row.canDelete}
+      canTryAgain={row.canTryAgain}
       startsGroup={index === 0}
       replyParentId={marksReplies ? (row.reply?.parentMessageId ?? null) : null}
       replyExcerpt={row.reply === null ? "" : threadExcerpt(row.reply)}
@@ -526,6 +532,7 @@ const MessageRow = memo(function MessageRow({
   editProblem,
   draftNotSaved,
   isPlainReply,
+  savesEmpty,
   onEdit,
   onRetryEdit,
   onCancelEdit,
@@ -577,6 +584,8 @@ const MessageRow = memo(function MessageRow({
   draftNotSaved: boolean;
   /** A reply shown only in its thread, for the edit box's broadcast warning. */
   isPlainReply: boolean;
+  /** Whether its text may be saved empty (`savesEmptyText`: it has files). */
+  savesEmpty: boolean;
   onEdit: (messageId: string) => void;
   onRetryEdit: (messageId: string) => Promise<unknown>;
   onCancelEdit: (messageId: string) => Promise<unknown>;
@@ -724,6 +733,7 @@ const MessageRow = memo(function MessageRow({
               mentionsKey={mentionsKey}
               readerId={readerId}
               isPlainReply={isPlainReply}
+              savesEmpty={savesEmpty}
             />
           ) : pendingText === null ? (
             <MessageText text={text} onOpenLink={onOpenLink} mentions={mentions} after={edited} />
@@ -1285,8 +1295,9 @@ const unsentStatusLabels = {
  * One of the person's messages the server has not saved yet, after the
  * loaded ones: its text, dimmed while it waits, and where it stands. One
  * that was not sent says why, with Try again, which sends that same
- * message again (the main process keeps its send-once id), and Delete,
- * which takes it off this computer. One waiting gets Delete too once a
+ * message again (the main process keeps its send-once id), unless its
+ * files are no longer on the server (`canTryAgain`), and Delete, which
+ * takes it off this computer. One waiting gets Delete too once a
  * try of it failed and none is out (`canDelete`), so a message that keeps
  * failing need not hold up the ones after it. No confirmation for Delete:
  * the person sees the very text they delete. The buttons are described by
@@ -1302,7 +1313,9 @@ const UnsentRow = memo(function UnsentRow({
   authorName,
   status,
   problem,
+  filesKey,
   canDelete,
+  canTryAgain,
   startsGroup,
   replyParentId,
   replyExcerpt,
@@ -1317,7 +1330,10 @@ const UnsentRow = memo(function UnsentRow({
   authorName: string;
   status: UnsentMessageEncoded["status"];
   problem: string | null;
+  /** Its files as one string (`filesKeyOf`), `null` for none. */
+  filesKey: string | null;
   canDelete: boolean;
+  canTryAgain: boolean;
   startsGroup: boolean;
   replyParentId: string | null;
   replyExcerpt: string;
@@ -1332,6 +1348,7 @@ const UnsentRow = memo(function UnsentRow({
     () => unsentMentionNames(people, inChannel, authorId),
     [people, inChannel, authorId],
   );
+  const files = useMemo(() => filesOfKey(filesKey), [filesKey]);
   const textId = useId();
   const reasonId = useId();
   return (
@@ -1359,22 +1376,27 @@ const UnsentRow = memo(function UnsentRow({
             />
           )}
           <div id={textId} className={textLook[status]}>
-            <MessageText text={text} onOpenLink={onOpenLink} mentions={mentions} />
+            {text === "" ? null : (
+              <MessageText text={text} onOpenLink={onOpenLink} mentions={mentions} />
+            )}
+            <FileTileList files={files} />
           </div>
           {status === "not-sent" ? (
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
               <p id={reasonId} className="text-xs/[18px] text-destructive">
                 {label}. {problem}
               </p>
-              <Button
-                variant="outline"
-                className="px-2 py-0.5"
-                aria-describedby={`${reasonId} ${textId}`}
-                pendingAnnouncement="Sending"
-                onClick={() => onRetry(clientMessageId)}
-              >
-                Try again
-              </Button>
+              {canTryAgain ? (
+                <Button
+                  variant="outline"
+                  className="px-2 py-0.5"
+                  aria-describedby={`${reasonId} ${textId}`}
+                  pendingAnnouncement="Sending"
+                  onClick={() => onRetry(clientMessageId)}
+                >
+                  Try again
+                </Button>
+              ) : null}
               <Button
                 variant="ghost"
                 className="px-2 py-0.5"

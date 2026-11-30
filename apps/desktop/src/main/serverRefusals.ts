@@ -2,6 +2,8 @@ import {
   ChannelNameTaken,
   ChannelNotFound,
   ConversationPersonGone,
+  FileNotFound,
+  FileNotReady,
   InvalidWorkspaceRequest,
   InviteNotFound,
   MemberNotFound,
@@ -9,7 +11,10 @@ import {
   ReactingTooFast,
   refusalStatuses,
   ReplyNotAllowed,
+  TooManyFileWrites,
+  TooManyOpenUploads,
   TooManyReactions,
+  TooManyUploads,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
@@ -105,6 +110,29 @@ export const reactingTooFast = new ReactingTooFast({
 
 /** Only creating and renaming a channel answer it: another channel has the name. */
 export const nameTaken = new ChannelNameTaken({ message: "Another channel has this name." });
+
+/**
+ * Only the file routes and a send with files answer it: no such file of
+ * the person's here (another's, another channel's, one removed or swept).
+ */
+export const noSuchFile = new FileNotFound({ message: "No such file." });
+
+/** Only the file routes and a send with files answer it: the upload is at another step. */
+export const fileNotReady = new FileNotReady({ message: "This file is not at that step." });
+
+/** Only starting an upload answers it: too many started in a minute. */
+export const tooManyUploads = new TooManyUploads({ message: "Too many uploads." });
+
+/** Only starting an upload answers it: too many uploads open, not sent or removed yet. */
+export const tooManyOpenUploads = new TooManyOpenUploads({ message: "Too many open uploads." });
+
+/**
+ * Only a piece or a preview answers it: the upload's pieces, or its
+ * preview, were stored too many times.
+ */
+export const tooManyFileWrites = new TooManyFileWrites({
+  message: "Too many writes of this file.",
+});
 
 /** What every route under a workspace can refuse with: a role that may not, or a bad request. */
 export const notAllowedOrInvalid = [notAllowed, invalidRequest] as const;

@@ -14,6 +14,7 @@ import { pathToFileURL } from "node:url";
 import {
   accountsChannels,
   appearanceChannels,
+  attachmentsChannels,
   channelsChannels,
   composerChoicesChannels,
   IpcChannel,
@@ -40,6 +41,16 @@ import {
 import { type ServerChoice, serverAddressFor } from "./accounts/serverAddress.ts";
 import { appId } from "./appIdentity.ts";
 import { startAppearance } from "./appearance/electronServices.ts";
+import { Attachments } from "./attachments/Attachments.ts";
+import { Installation, installationFilePath } from "./attachments/installation.ts";
+import {
+  type AttachmentsIpcHandlers,
+  makeAttachmentsIpcHandlers,
+} from "./attachments/attachmentsIpc.ts";
+import {
+  electronAttachmentsListener,
+  electronFileChooser,
+} from "./attachments/electronServices.ts";
 import { type AppLinks, claimAppLinks } from "./appLinks.ts";
 import { installedAppMenu } from "./appMenu.ts";
 import { Cache } from "./cache/Cache.ts";
@@ -295,6 +306,15 @@ const servicesLayer = (
   const messages = Messages.layer.pipe(
     Layer.provide([server, electronSystemBrowser, electronMessagesListener(appPageUrl())]),
   );
+  const attachments = Attachments.layer.pipe(
+    Layer.provide([
+      server,
+      electronAttachmentsListener(appPageUrl()),
+      electronFileChooser,
+      // Per server, as the accounts are: each server gets an id of its own.
+      Installation.layerFromFile(installationFilePath(app.getPath("userData"), storageFolder)),
+    ]),
+  );
   const join = Join.layer.pipe(Layer.provide([server, electronJoinListener(appPageUrl())]));
   const unread = Unread.layer.pipe(Layer.provide([server, electronUnreadListener(appPageUrl())]));
   const notificationSettings = NotificationSettings.layer.pipe(
@@ -312,7 +332,11 @@ const servicesLayer = (
         Layer.provideMerge(
           Layer.mergeAll(
             members,
-            messages.pipe(Layer.provideMerge(unread), Layer.provideMerge(channels)),
+            attachments.pipe(
+              Layer.provideMerge(
+                messages.pipe(Layer.provideMerge(unread), Layer.provideMerge(channels)),
+              ),
+            ),
             join,
             notificationSettings,
           ).pipe(Layer.provideMerge(workspaces.pipe(Layer.provideMerge(accounts)))),
@@ -358,6 +382,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const membersHandlers = Promise.withResolvers<MembersIpcHandlers>();
     const channelsHandlers = Promise.withResolvers<ChannelsIpcHandlers>();
     const messagesHandlers = Promise.withResolvers<MessagesIpcHandlers>();
+    const attachmentsHandlers = Promise.withResolvers<AttachmentsIpcHandlers>();
     const liveHandlers = Promise.withResolvers<LiveIpcHandlers>();
     const unreadHandlers = Promise.withResolvers<UnreadIpcHandlers>();
     const notificationSettingsHandlers = Promise.withResolvers<NotificationSettingsIpcHandlers>();
@@ -375,6 +400,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(membersChannels, membersHandlers.promise);
     answerWindowCalls(channelsChannels, channelsHandlers.promise);
     answerWindowCalls(messagesChannels, messagesHandlers.promise);
+    answerWindowCalls(attachmentsChannels, attachmentsHandlers.promise);
     answerWindowCalls(liveChannels, liveHandlers.promise);
     answerWindowCalls(unreadChannels, unreadHandlers.promise);
     answerWindowCalls(notificationSettingsChannels, notificationSettingsHandlers.promise);
@@ -479,12 +505,15 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
           Effect.provideService(ComposerChoices, composerChoices.composerChoices),
         ),
       );
+      attachmentsHandlers.resolve(yield* makeAttachmentsIpcHandlers);
       liveHandlers.resolve(yield* makeLiveIpcHandlers);
       unreadHandlers.resolve(yield* makeUnreadIpcHandlers);
       notificationSettingsHandlers.resolve(yield* makeNotificationSettingsIpcHandlers);
       joinHandlers.resolve(yield* makeJoinIpcHandlers);
       // Electron calls this outside this Effect; it runs with its services.
-      const runFork = Effect.runForkWith(yield* Effect.context<Accounts | Join | Unread>());
+      const runFork = Effect.runForkWith(
+        yield* Effect.context<Accounts | Join | Unread | Attachments>(),
+      );
       const accounts = yield* Accounts;
       const join = yield* Join;
       const unread = yield* Unread;
@@ -493,6 +522,12 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       // does not run there: a text written over leaves the cache's
       // write-ahead log here, if its truncation still waits for a timer.
       app.on("will-quit", () => Effect.runSync(cache.truncateDueLogs));
+      // Uploads never sent hold the person's open-upload slots on the
+      // server: a clean quit asks to remove them, never waiting for it.
+      // Few of those requests leave before the app exits; what they miss
+      // stays recorded and the next start removes it (`Attachments`).
+      const attachments = yield* Attachments;
+      app.on("before-quit", () => runFork(attachments.removeUnsentUploads));
       // The window's real focus, from Electron: the channel on screen is
       // marked read only while the person can see it.
       followAppWindowFocus((focused) => runFork(unread.windowFocusChanged(focused)));

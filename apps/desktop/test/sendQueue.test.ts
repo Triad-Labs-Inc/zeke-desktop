@@ -9,32 +9,31 @@ import {
   NotSignedIn,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
+  FileNotFound,
+  FileNotReady,
 } from "@zeke/shared";
 import { maxUnsentPerAccount, maxUnsentPerChannel } from "@zeke/shared/unsentMessages";
 import { describe, expect, it } from "vitest";
 import type { UnsentMessage } from "../src/main/cache/unsentMessages.ts";
 import {
   canDeleteUnsent,
+  canTryAgainUnsent,
   channelsWaiting,
   classifySendFailure,
-  followRefusals,
   goneNotice,
   goneRowsOf,
   notSentListingOf,
   nextToSend,
   notGoneCountIn,
-  noTokenDoubts,
   probeChannel,
   problemSentences,
   queueFull,
-  refusedOnSend,
   showsInMainList,
   unsentRepliesCountsOf,
   recentSuccessWindow,
   sendQueueStatusOf,
   sendRetryPause,
   succeededRecently,
-  tokenWorked,
   unexpectedAnswerCounts,
   unsentCountsOf,
   unsentRowsFor,
@@ -115,6 +114,16 @@ describe("classifySendFailure", () => {
       "a workspace gone",
       new WorkspaceNotFound({ message: "" }),
       { kind: "refused", problem: "gone", gone: "workspace" },
+    ],
+    [
+      "a file the server no longer holds for the person",
+      new FileNotFound({ message: "" }),
+      { kind: "refused", problem: "files-gone", gone: undefined },
+    ],
+    [
+      "a file not ready to send",
+      new FileNotReady({ message: "" }),
+      { kind: "refused", problem: "files-gone", gone: undefined },
     ],
     [
       "a request the app could not build",
@@ -373,58 +382,6 @@ describe("the counts and rows the window gets", () => {
   });
 });
 
-describe("tokens the server refused", () => {
-  it("goes on by itself once with each token confirmed, two refused at once included", () => {
-    const refused = new Set(["token-a", "token-b"]);
-    // Both checked by Accounts: they leave the signed-in sessions.
-    const checking = followRefusals(noTokenDoubts, refused, new Set());
-    expect([...checking.doubts.beingChecked]).toEqual(["token-a", "token-b"]);
-    expect(checking.confirmed).toEqual([]);
-    // Both back: confirmed, each once.
-    const back = followRefusals(checking.doubts, refused, new Set(["token-a", "token-b"]));
-    expect(back.confirmed).toEqual(["token-a", "token-b"]);
-    expect([...back.doubts.resumed]).toEqual(["token-a", "token-b"]);
-    // Refused and confirmed again: not again by itself.
-    const again = followRefusals(
-      followRefusals(back.doubts, refused, new Set()).doubts,
-      refused,
-      new Set(["token-a", "token-b"]),
-    );
-    expect(again.confirmed).toEqual([]);
-  });
-
-  it("does not count a token that never left the signed-in sessions as confirmed", () => {
-    const followed = followRefusals(noTokenDoubts, new Set(["token-a"]), new Set(["token-a"]));
-    expect(followed.confirmed).toEqual([]);
-    expect(followed.doubts.beingChecked.size).toBe(0);
-  });
-
-  it("doubts a token refused again after it went on by itself, and only that one", () => {
-    const resumed = { ...noTokenDoubts, resumed: new Set(["token-a"]) };
-    const first = refusedOnSend(resumed, "token-a");
-    expect(first.doubted).toBe(true);
-    expect([...first.doubts.doubted]).toEqual(["token-a"]);
-    const other = refusedOnSend(first.doubts, "token-b");
-    expect(other.doubted).toBe(false);
-    expect([...other.doubts.doubted]).toEqual(["token-a"]);
-  });
-  it("forgets everything about a token once a send with it succeeds, and only that one", () => {
-    const doubts = {
-      beingChecked: new Set(["token-b"]),
-      resumed: new Set(["token-a", "token-b"]),
-      doubted: new Set(["token-a"]),
-    };
-    const worked = tokenWorked(doubts, "token-a");
-    expect([...worked.resumed]).toEqual(["token-b"]);
-    expect([...worked.doubted]).toEqual([]);
-    expect([...worked.beingChecked]).toEqual(["token-b"]);
-    // Refused again later, it is handled as the first time.
-    expect(refusedOnSend(worked, "token-a").doubted).toBe(false);
-    // Nothing known of it: the same object.
-    expect(tokenWorked(worked, "token-c")).toBe(worked);
-  });
-});
-
 describe("answers the app does not expect", () => {
   it("count against a message only while other calls of its session succeed", () => {
     const none = { byPerson: false, recentSuccess: false };
@@ -534,6 +491,34 @@ describe("unsent replies", () => {
       { saysWhy: true, canTryAgain: false },
       undefined,
       undefined,
+    ]);
+  });
+
+  it("offer Delete only, never Try again, for a reason a try would meet again", () => {
+    const queue = [
+      unsent(1, "general", notSent("files-gone")),
+      unsent(2, "general", { ...thread("p-1", true), ...notSent("thread-gone") }),
+      unsent(3, "general", notSent("not-done")),
+      unsent(4),
+    ];
+    expect(
+      unsentRowsFor(queue, key("general"), new Set(), new Set(), "Ada").map((row) => [
+        row.clientMessageId,
+        row.canTryAgain,
+        row.canDelete,
+      ]),
+    ).toEqual([
+      ["id-general-1", false, true],
+      ["id-general-2", true, true],
+      ["id-general-3", true, true],
+      ["id-general-4", false, false],
+    ]);
+    expect(canTryAgainUnsent(queue[0]!)).toBe(false);
+    // Its files gone, it shows in Messages not sent too, saying why, with Delete only.
+    expect(notSentListingOf(queue[0]!, undefined)).toEqual({ saysWhy: true, canTryAgain: false });
+    expect(goneRowsOf(queue, new Set(["ada"]), undefined).map((row) => row.problem)).toEqual([
+      problemSentences["files-gone"],
+      problemSentences["thread-gone"],
     ]);
   });
 

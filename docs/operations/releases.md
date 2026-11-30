@@ -691,6 +691,26 @@ installed. Check it with the second.
    the reaction back and adding it again shows nothing more. Until seen
    once, the replacement by id (`electronServices.ts`) is unproven.
 
+8. **Files in the message box.** Signed in, in a channel:
+   - Click the box's **+**: the system's file chooser opens. Choose a
+     photo and a PDF: both appear in the tray at once, upload with their
+     bar along the tile's bottom edge, and the photo's tile shows its
+     small preview, upright. Send: the message goes with both.
+   - Drop a file from the Finder on the list, and paste a screenshot
+     (⌘⇧⌃4) in the box: each is added. Copy cells in Numbers and paste:
+     the text pastes, and no file is added.
+   - Add a file, then quit the Wi-Fi before it finishes: the tile waits
+     (a clock, or "Waiting") and the line under the box says you are
+     offline. Turn the Wi-Fi back on: it finishes by itself. Turn it off
+     again and press Send with the file ready: the message waits to send
+     with its file and goes once you are back.
+   - Make an upload fail (start a large file, then rename it in the
+     Finder): the tile says **Upload failed.** with **Try again**. Rename
+     it back and press Try again: it uploads again from the start.
+   - With VoiceOver on, move through the tray: each tile is read with its
+     name and where it stands ("report.pdf, uploading 40%"), and a
+     problem is read once when it appears.
+
 ## Pull a bad release back
 
 **Actions** > **Withdraw release** > **Run workflow**, from the branch

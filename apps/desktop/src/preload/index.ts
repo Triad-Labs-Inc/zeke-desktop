@@ -1,6 +1,7 @@
 import type {
   AccountsViewEncoded,
   AppearanceViewEncoded,
+  AttachmentsViewEncoded,
   ChannelsViewEncoded,
   ComposerChoicesViewEncoded,
   JoinViewEncoded,
@@ -14,9 +15,10 @@ import type {
   UpdatesViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
-import { contextBridge, type IpcRendererEvent, ipcRenderer } from "electron";
-import { IpcChannel, type ZekeApi } from "../ipc.ts";
+import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from "electron";
+import { handedFilesMaxCount, IpcChannel, type ZekeApi } from "../ipc.ts";
 import { titleBarFromArguments } from "../titleBar.ts";
+import { handedFilesOf } from "./handedFiles.ts";
 
 // The window is sandboxed and isolated: this object is all it can reach.
 const api: ZekeApi = {
@@ -353,6 +355,45 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.composerChoicesChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.composerChoicesChanged, handler);
+    };
+  },
+  getAttachments: () => ipcRenderer.invoke(IpcChannel.getAttachments),
+  chooseFiles: (draft) => ipcRenderer.invoke(IpcChannel.chooseFiles, { draft }),
+  addDroppedFiles: (draft, files) =>
+    handedFilesOf(files.slice(0, handedFilesMaxCount), (file) =>
+      webUtils.getPathForFile(file),
+    ).then((handed) => ipcRenderer.invoke(IpcChannel.addFiles, { draft, files: handed })),
+  fileHasPath: (file) => webUtils.getPathForFile(file) !== "",
+  setAttachmentPreview: (draft, attachmentId, preview, width, height) =>
+    ipcRenderer.invoke(IpcChannel.setAttachmentPreview, {
+      draft,
+      attachmentId,
+      preview: preview === null ? null : new Uint8Array(preview),
+      width,
+      height,
+    }),
+  readAttachmentImage: (draft, attachmentId) =>
+    ipcRenderer.invoke(IpcChannel.readAttachmentImage, { draft, attachmentId }),
+  removeAttachment: (draft, attachmentId) =>
+    ipcRenderer.invoke(IpcChannel.removeAttachment, { draft, attachmentId }),
+  retryAttachment: (draft, attachmentId) =>
+    ipcRenderer.invoke(IpcChannel.retryAttachment, { draft, attachmentId }),
+  dismissAttachmentNotice: (draft) =>
+    ipcRenderer.invoke(IpcChannel.dismissAttachmentNotice, { draft }),
+  clearAttachmentsSendEnded: (draft, clientMessageId) =>
+    ipcRenderer.invoke(IpcChannel.clearAttachmentsSendEnded, { draft, clientMessageId }),
+  sendWithAttachments: (draft, text, attachmentIds, alsoInChannel) =>
+    ipcRenderer.invoke(IpcChannel.sendWithAttachments, {
+      draft,
+      text,
+      attachmentIds,
+      alsoInChannel,
+    }),
+  onAttachmentsChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: AttachmentsViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.attachmentsChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.attachmentsChanged, handler);
     };
   },
   // Read once, here: the main process adds it to a sandboxed preload's

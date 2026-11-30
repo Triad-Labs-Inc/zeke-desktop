@@ -16,6 +16,7 @@ import { useWorkspacePage } from "../lib/useWorkspacePage.ts";
 import { useWorkspaces } from "../lib/useWorkspaces.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { JoinDialog } from "./join.tsx";
+import { AttachmentsProvider } from "./attachments-provider.tsx";
 import { MainArea } from "./main-area.tsx";
 import { Rail } from "./rail.tsx";
 import { SettingsPage } from "./settings-page.tsx";
@@ -110,21 +111,24 @@ export function AppShell() {
         </div>
       </div>
       <div hidden={settingsOpen} className="flex min-w-0 flex-1">
-        <ComposerChoicesContext value={composerChoices}>
-          <MainArea
-            accounts={accounts}
-            workspaces={workspaces}
-            members={members}
-            channels={channels}
-            messages={messages}
-            live={live}
-            unread={unread}
-            pages={pages}
-            coveredBySettings={settingsOpen}
-            closeSettings={settings.close}
-            onJoinWithCode={pasteInvite}
-          />
-        </ComposerChoicesContext>
+        {/* Its own state, so an upload's progress renders only the message boxes. */}
+        <AttachmentsProvider>
+          <ComposerChoicesContext value={composerChoices}>
+            <MainArea
+              accounts={accounts}
+              workspaces={workspaces}
+              members={members}
+              channels={channels}
+              messages={messages}
+              live={live}
+              unread={unread}
+              pages={pages}
+              coveredBySettings={settingsOpen}
+              closeSettings={settings.close}
+              onJoinWithCode={pasteInvite}
+            />
+          </ComposerChoicesContext>
+        </AttachmentsProvider>
       </div>
       {settingsOpen ? (
         <SettingsPage

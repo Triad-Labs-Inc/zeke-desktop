@@ -2,6 +2,7 @@ import {
   AccountId,
   ChannelId,
   ClientMessageId,
+  MessageCaption,
   MessageId,
   type MessageSendAnswerEncoded,
   MessageText,
@@ -45,9 +46,13 @@ const decodeSend = Schema.decodeUnknownOption(
 const decodeThread = Schema.decodeUnknownOption(
   Schema.Struct({ ...onChannel, parentMessageId: MessageId }),
 );
-/** A message of the channel on screen to edit, and its new text; `Messages` checks it is the person's. */
+/**
+ * A message of the channel on screen to edit, and its new text, which may
+ * be empty here; `Messages` checks it is the person's, and that an empty
+ * text is for a message that may have none (it has files).
+ */
 const decodeEdit = Schema.decodeUnknownOption(
-  Schema.Struct({ ...onChannel, messageId: MessageId, text: MessageText }),
+  Schema.Struct({ ...onChannel, messageId: MessageId, text: MessageCaption }),
 );
 /**
  * A message of the channel on screen whose edit or delete the window acts

@@ -1,4 +1,5 @@
 import type { ChannelMessagesViewEncoded, MessagesViewEncoded } from "@zeke/shared";
+import { draftKeyOf as draftKeyFor } from "@zeke/shared/draftKeys";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { withPutBack } from "./composerText.ts";
 import type { NamedPerson } from "./mentions.ts";
@@ -162,15 +163,20 @@ export function messagesOf(
 /**
  * The key of a text box's draft: the channel's own box, or with
  * `parentMessageId` the box of that thread's panel, so the two never share
- * a draft.
+ * a draft: the one key of a box (`@zeke/shared/draftKeys`), which the main
+ * process's attachments use too.
  */
 export function draftKeyOf(
   entry: AccountWorkspace,
   channel: ChannelEntry,
   parentMessageId: string | undefined,
 ) {
-  const channelKey = `${entry.accountId} ${entry.workspace.id} ${channel.id}`;
-  return parentMessageId === undefined ? channelKey : `${channelKey} ${parentMessageId}`;
+  return draftKeyFor({
+    accountId: entry.accountId,
+    workspaceId: entry.workspace.id,
+    channelId: channel.id,
+    parentMessageId: parentMessageId ?? null,
+  });
 }
 
 /** What a row of the messages can ask for, in the channel on screen. */

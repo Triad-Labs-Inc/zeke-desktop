@@ -203,6 +203,7 @@ const unsentRow = (
   status,
   problem,
   canDelete,
+  canTryAgain: status === "not-sent",
   authorName: "Ada Lovelace",
   reply: null,
 });
@@ -1531,7 +1532,7 @@ describe("Unsent messages", () => {
     render(<App />);
     await messageList();
     const announced = () =>
-      [...main().querySelectorAll('[aria-live="polite"].sr-only')].map(
+      [...main().querySelectorAll('[aria-live="polite"].sr-only:not([data-file-problems])')].map(
         (region) => region.textContent,
       );
     expect(announced()).toEqual(["You are offline. 1 message is waiting to send."]);

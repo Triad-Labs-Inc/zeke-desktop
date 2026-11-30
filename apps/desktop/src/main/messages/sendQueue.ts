@@ -2,6 +2,8 @@ import { maxMentionedPeople } from "@zeke/shared/mentionTokens";
 import {
   ChannelNotFound,
   ConversationPersonGone,
+  FileNotFound,
+  FileNotReady,
   formatCharacterCount,
   InvalidWorkspaceRequest,
   messageMaxLength,
@@ -27,6 +29,7 @@ import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import { isGone, type UnsentMessage, type UnsentProblem } from "../cache/unsentMessages.ts";
 import type { ListOnScreen } from "../channels/Channels.ts";
 import { type SendMessageFailure, ServerUnreachable } from "../ServerApi.ts";
+import { fileViewOf } from "./messageViews.ts";
 
 /**
  * The rules of sending what the person writes, as pure functions.
@@ -59,8 +62,8 @@ import { type SendMessageFailure, ServerUnreachable } from "../ServerApi.ts";
  *   go; while nothing else succeeds it is taken for the server being
  *   down. The answer to the person's Try again always counts, and makes
  *   the message "Not sent" again at once. A 401 keeps it waiting and
- *   hands the token to `Accounts` (see {@link TokenDoubts} for when
- *   sending goes on by itself); a refusal (a 403, 400 or 404 with our
+ *   hands the token to `Accounts` (see `TokenDoubts` in `tokenDoubts.ts`
+ *   for when sending goes on by itself); a refusal (a 403, 400 or 404 with our
  *   server's tag) marks it "Not sent". A message "Not sent" offers Try
  *   again and Delete; one waiting offers Delete once a try of it failed
  *   and while none is out ({@link unsentRowsFor}), so the person can
@@ -200,7 +203,10 @@ export type SendFailureOutcome =
  * is a channel the person must join to post in; a reply whose parent the
  * server does not find has its own (`MessageNotFound`), which says
  * nothing of the channel or the workspace, and so does a reply to a
- * message that cannot have a thread (`ReplyNotAllowed`).
+ * message that cannot have a thread (`ReplyNotAllowed`). A message whose
+ * files are no longer the person's uploads ready to send there
+ * (`FileNotFound`, `FileNotReady`: in practice removed by the server's
+ * sweep of uploads never sent, a day after they started) is `files-gone`.
  */
 export const classifySendFailure = (failure: SendMessageFailure): SendFailureOutcome => {
   if (failure instanceof ServerUnreachable) {
@@ -224,6 +230,9 @@ export const classifySendFailure = (failure: SendMessageFailure): SendFailureOut
   }
   if (failure instanceof ReplyNotAllowed) {
     return { kind: "refused", problem: "cannot-reply", gone: undefined };
+  }
+  if (failure instanceof FileNotFound || failure instanceof FileNotReady) {
+    return { kind: "refused", problem: "files-gone", gone: undefined };
   }
   if (failure instanceof InvalidWorkspaceRequest) {
     return { kind: "refused", problem: "invalid", gone: undefined };
@@ -307,6 +316,7 @@ export const problemSentences: Readonly<Record<UnsentProblem, string>> = {
   "person-left": "This person is no longer in the workspace.",
   "thread-gone": "The message this replies to is not in this channel.",
   "cannot-reply": "This message can't be replied to.",
+  "files-gone": "Its files are no longer on the server. Add them again in a new message.",
 };
 
 /** Why `entry` was not sent, on its row: as `problemSentences`, in a conversation's words. */
@@ -359,6 +369,23 @@ export const canDeleteUnsent = (
   entry.status === "not-sent" ||
   (failed.has(entry.clientMessageId) && !sending.has(entry.clientMessageId));
 
+/**
+ * Whether the person may send the queued message `entry` again (Try
+ * again): one not sent, unless its files are no longer on the server
+ * (`files-gone`): they are not kept here to upload again, so every try
+ * would be refused again, and it offers Delete only.
+ */
+export const canTryAgainUnsent = (entry: UnsentMessage) =>
+  entry.status === "not-sent" && entry.problem !== "files-gone";
+
+/** A queued message's files as the window gets them: missing for none. */
+const filesView = (entry: UnsentMessage) =>
+  entry.files === undefined || entry.files.length === 0
+    ? {}
+    : {
+        files: entry.files.map(fileViewOf),
+      };
+
 /** A queued reply's thread as the window gets it; `null` for a message of the channel. */
 const replyView = (entry: UnsentMessage) =>
   entry.reply === null
@@ -399,8 +426,10 @@ export const unsentRowsFor = (
             : "waiting",
       problem: entry.status === "not-sent" ? problemSentenceFor(entry) : null,
       canDelete: canDeleteUnsent(entry, sending, failed),
+      canTryAgain: canTryAgainUnsent(entry),
       authorName,
       reply: replyView(entry),
+      ...filesView(entry),
     }));
 
 /** Whether an unsent message's row shows in the main list: all but the plain replies. */
@@ -518,11 +547,12 @@ export interface NotSentListing {
  *
  * - a message whose channel or workspace is gone for the person
  *   (`isGone`), with Delete only;
- * - a reply refused because its thread cannot be replied to, by the
- *   reason the answer gave (`thread-gone`, `cannot-reply`): the panel of
- *   a thread that is not found may be nowhere on screen, and the main
- *   list never shows a plain reply. It says why, with Delete only, since
- *   sending it again would be refused again;
+ * - a message refused for a reason a try would meet again: a reply whose
+ *   thread cannot be replied to (`thread-gone`, `cannot-reply`), whose
+ *   panel may be nowhere on screen, as the main list never shows a plain
+ *   reply; and a message whose files are no longer on the server
+ *   (`files-gone`, {@link canTryAgainUnsent}). It says why, with Delete
+ *   only, since sending it again would be refused again;
  * - a message refused in a conversation out of the list on screen
  *   ({@link isNotSentOutOfList}), which says why and may be tried again.
  */
@@ -535,7 +565,9 @@ export const notSentListingOf = (
   }
   if (
     entry.status === "not-sent" &&
-    (entry.problem === "thread-gone" || entry.problem === "cannot-reply")
+    (entry.problem === "thread-gone" ||
+      entry.problem === "cannot-reply" ||
+      entry.problem === "files-gone")
   ) {
     return { saysWhy: true, canTryAgain: false };
   }
@@ -571,98 +603,7 @@ export const goneRowsOf = (
         problem: listing.saysWhy ? problemSentenceFor(entry) : null,
         canTryAgain: listing.canTryAgain,
         reply: replyView(entry),
+        ...filesView(entry),
       },
     ];
   });
-
-/**
- * What `Messages` remembers of tokens the server answered 401 for, beyond
- * the refused tokens themselves (`refusedTokens` in `messageLists.ts`),
- * which nothing uses again by itself. Kept per token, so two accounts
- * refused at once never mix:
- *
- * - `beingChecked`: refused tokens seen leaving `signed-in` since (that is
- *   `Accounts` checking them with the server). Once one is `signed-in`
- *   again, the server confirmed it, and it may send by itself again.
- * - `resumed`: the tokens that went on by themselves so once.
- * - `doubted`: of those, the ones refused again since: the server
- *   disagrees with itself, so only the person's actions send with them
- *   (and ask `Accounts` to check), or it would loop.
- *
- * A send with a token that succeeds for the session the account holds
- * forgets all of it for that token ({@link tokenWorked}).
- */
-export interface TokenDoubts {
-  readonly beingChecked: ReadonlySet<string>;
-  readonly resumed: ReadonlySet<string>;
-  readonly doubted: ReadonlySet<string>;
-}
-
-export const noTokenDoubts: TokenDoubts = {
-  beingChecked: new Set(),
-  resumed: new Set(),
-  doubted: new Set(),
-};
-
-/**
- * After the accounts changed: each of the `refused` tokens that is not
- * among the signed-in sessions' tokens (`signedIn`) is being checked;
- * one being checked that is back among them was confirmed, and goes on
- * by itself, once (`confirmed`, for `confirmToken`). A token that is not
- * refused any more is not being checked either.
- */
-export const followRefusals = (
-  doubts: TokenDoubts,
-  refused: ReadonlySet<string>,
-  signedIn: ReadonlySet<string>,
-): { readonly doubts: TokenDoubts; readonly confirmed: ReadonlyArray<string> } => {
-  const beingChecked = new Set<string>();
-  const resumed = new Set(doubts.resumed);
-  const confirmed: Array<string> = [];
-  for (const token of refused) {
-    if (!signedIn.has(token)) {
-      beingChecked.add(token);
-    } else if (doubts.beingChecked.has(token) && !resumed.has(token)) {
-      resumed.add(token);
-      confirmed.push(token);
-    }
-  }
-  return { doubts: { beingChecked, resumed, doubted: doubts.doubted }, confirmed };
-};
-
-/**
- * A send with `token` was answered 401. Returns whether the token is
- * doubted now: it went on by itself once after `Accounts` confirmed it,
- * and the server refuses it again.
- */
-export const refusedOnSend = (
-  doubts: TokenDoubts,
-  token: string,
-): { readonly doubts: TokenDoubts; readonly doubted: boolean } => {
-  if (!doubts.resumed.has(token)) {
-    return { doubts, doubted: false };
-  }
-  return { doubts: { ...doubts, doubted: new Set(doubts.doubted).add(token) }, doubted: true };
-};
-
-/**
- * A send with `token` succeeded, for the session its account holds: it is
- * not being checked, resumed or doubted any more, so sending with it goes
- * on by itself, and a later 401 is handled as the first. Returns `doubts`
- * itself when nothing changed.
- */
-export const tokenWorked = (doubts: TokenDoubts, token: string): TokenDoubts => {
-  if (!doubts.beingChecked.has(token) && !doubts.resumed.has(token) && !doubts.doubted.has(token)) {
-    return doubts;
-  }
-  const without = (tokens: ReadonlySet<string>) => {
-    const left = new Set(tokens);
-    left.delete(token);
-    return left;
-  };
-  return {
-    beingChecked: without(doubts.beingChecked),
-    resumed: without(doubts.resumed),
-    doubted: without(doubts.doubted),
-  };
-};

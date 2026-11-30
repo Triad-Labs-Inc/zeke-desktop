@@ -257,6 +257,7 @@ const unsentRow = (
   status,
   problem: status === "not-sent" ? "This message can't be replied to." : null,
   canDelete: status === "not-sent",
+  canTryAgain: status === "not-sent",
   authorName: "Ada Lovelace",
   reply: replyTo,
 });
@@ -1090,11 +1091,11 @@ describe("Unsent replies in the panel", () => {
 });
 
 const typingLineIn = (container: HTMLElement) =>
-  container.querySelector("[aria-live=polite]")?.textContent;
+  container.querySelector("[aria-live=polite]:not([data-file-problems])")?.textContent;
 const channelTypingLine = () =>
-  [...screen.getByRole("main").querySelectorAll("[aria-live=polite]")].find(
-    (element) => !panel().contains(element),
-  )?.textContent;
+  [
+    ...screen.getByRole("main").querySelectorAll("[aria-live=polite]:not([data-file-problems])"),
+  ].find((element) => !panel().contains(element))?.textContent;
 
 describe("Typing in a thread", () => {
   it("shows who types in the open thread only in its panel, and the channel's only in the channel's line", async () => {

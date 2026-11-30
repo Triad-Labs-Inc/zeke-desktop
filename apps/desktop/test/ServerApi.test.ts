@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   editRefusals,
+  filePieceSize,
   NotSignedIn,
   refusalStatuses,
   WorkspaceActionNotAllowed,
@@ -1112,6 +1113,170 @@ describe("ServerApi conversation calls", () => {
         failures.map((failure) => failure.name),
         ["ChannelNotFound", "ChannelNotFound", "WorkspaceNotFound"],
       );
+    }),
+  );
+});
+
+/** A `fetch` that answers every request with `answer`'s status and body, and keeps each request. */
+const recording = (answer: (url: URL) => { readonly status: number; readonly body: unknown }) => {
+  const requests: Array<{ url: URL; init: RequestInit | undefined }> = [];
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    requests.push({ url, init });
+    const { status, body } = answer(url);
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  return { fetch, requests };
+};
+
+describe("ServerApi file calls", () => {
+  const fileId = "11111111-1111-4111-8111-111111111111";
+  const file = {
+    id: fileId,
+    name: "photo.png",
+    size: 10,
+    kind: "png",
+    width: null,
+    height: null,
+    hasPreview: false,
+  };
+
+  it.effect("send each step as the server's file routes read it", () =>
+    Effect.gen(function* () {
+      const installationId = crypto.randomUUID();
+      const { fetch, requests } = recording((url) => {
+        if (url.pathname.endsWith("/files")) {
+          return {
+            status: 200,
+            body: { _tag: "FileUploadStarted", fileId, pieceSize: filePieceSize, pieces: 1 },
+          };
+        }
+        if (url.pathname.includes("/pieces/")) {
+          return { status: 200, body: { _tag: "FilePieceStored", piece: 1, kind: "png" } };
+        }
+        if (url.pathname.endsWith("/preview")) {
+          return { status: 200, body: { _tag: "FilePreviewStored", fileId } };
+        }
+        if (url.pathname.endsWith("/complete")) {
+          return { status: 200, body: { _tag: "FileUploadCompleted", file } };
+        }
+        return { status: 200, body: { _tag: "FileUploadRemoved", fileId } };
+      });
+      const bytes = new Uint8Array([1, 2, 3]);
+      const [started, stored, , completed] = yield* withFetch(fetch, (api) =>
+        Effect.all([
+          api.startFileUpload("token", workspaceId, workspaceId, installationId, {
+            name: "photo.png",
+            size: 10,
+          }),
+          api.putFilePiece("token", workspaceId, workspaceId, fileId, 1, bytes),
+          api.putFilePreview("token", workspaceId, workspaceId, fileId, bytes),
+          api.completeFileUpload("token", workspaceId, workspaceId, fileId),
+          api.removeFileUpload("token", workspaceId, workspaceId, fileId),
+        ]),
+      );
+      assert.strictEqual(started.fileId, fileId);
+      assert.strictEqual(stored.kind, "png");
+      assert.strictEqual(completed.file.name, "photo.png");
+      const base = `/api/workspaces/${workspaceId}/channels/${workspaceId}/files`;
+      assert.deepStrictEqual(
+        requests.map(({ url, init }) => [
+          init?.method,
+          url.pathname,
+          new Headers(init?.headers).get("content-type"),
+        ]),
+        [
+          ["POST", base, "application/json"],
+          ["PUT", `${base}/${fileId}/pieces/1`, "application/octet-stream"],
+          ["PUT", `${base}/${fileId}/preview`, "application/octet-stream"],
+          ["POST", `${base}/${fileId}/complete`, "application/json"],
+          ["DELETE", `${base}/${fileId}`, "application/json"],
+        ],
+      );
+      // The start names the installation's id.
+      const startBody = requests[0]?.init?.body;
+      assert.deepStrictEqual(JSON.parse(typeof startBody === "string" ? startBody : "{}"), {
+        name: "photo.png",
+        size: 10,
+        installationId,
+      });
+      // The bytes go as they are, never as JSON.
+      assert.strictEqual(requests[1]?.init?.body, bytes);
+      assert.strictEqual(
+        new Headers(requests[1]?.init?.headers).get("authorization"),
+        "Bearer token",
+      );
+    }),
+  );
+
+  it.effect("ask the server to remove the unsent uploads, keeping the files named", () =>
+    Effect.gen(function* () {
+      const { fetch, requests } = recording(() => ({
+        status: 200,
+        body: { _tag: "UnsentUploadsRemoved", removed: 2, remaining: 1 },
+      }));
+      const answer = yield* withFetch(fetch, (api) =>
+        api.removeUnsentUploads("token", fileId, [fileId]),
+      );
+      assert.deepInclude(answer, { removed: 2, remaining: 1 });
+      const [request] = requests;
+      assert.strictEqual(request?.url.pathname, "/api/me/unsent-uploads/remove");
+      assert.strictEqual(request?.init?.method, "POST");
+      const headers = new Headers(request?.init?.headers);
+      assert.strictEqual(headers.get("content-type"), "application/json");
+      assert.strictEqual(headers.get("authorization"), "Bearer token");
+      const body = request?.init?.body;
+      assert.deepStrictEqual(JSON.parse(typeof body === "string" ? body : "{}"), {
+        installationId: fileId,
+        keep: [fileId],
+      });
+      // A server without the route (a 404 with no tag) is an unexpected answer.
+      const failure = yield* withFetch(answeringPage(404), (api) =>
+        api.removeUnsentUploads("token", fileId, []).pipe(Effect.flip),
+      );
+      assert.deepInclude(failure, { _tag: "ServerUnreachable", reason: "unexpected-answer" });
+    }),
+  );
+
+  it.effect("read the file refusals, and a 429 without our tag as the server being busy", () =>
+    Effect.gen(function* () {
+      const cases = [
+        [429, { _tag: "TooManyUploads", message: "Wait." }, "TooManyUploads"],
+        [429, { message: "Slow down" }, "ServerUnreachable"],
+        [409, { _tag: "TooManyOpenUploads", message: "Send some." }, "TooManyOpenUploads"],
+        [409, { _tag: "TooManyFileWrites", message: "Start again." }, "TooManyFileWrites"],
+        [404, { _tag: "FileNotFound", message: "No." }, "FileNotFound"],
+        [409, { _tag: "FileNotReady", message: "No." }, "FileNotReady"],
+        [
+          403,
+          { _tag: "WorkspaceActionNotAllowed", message: "Join first." },
+          "WorkspaceActionNotAllowed",
+        ],
+      ] as const;
+      for (const [status, body, tag] of cases) {
+        const failure = yield* withFetch(answering(status, body), (api) =>
+          api
+            .putFilePiece("token", workspaceId, workspaceId, fileId, 1, new Uint8Array([1]))
+            .pipe(Effect.flip),
+        );
+        assert.deepInclude(failure, { _tag: tag });
+      }
+      // A send with files reads them too.
+      const failure = yield* withFetch(
+        answering(404, { _tag: "FileNotFound", message: "No." }),
+        (api) =>
+          api
+            .sendMessage("token", workspaceId, workspaceId, {
+              clientMessageId,
+              text: "",
+              fileIds: [fileId],
+            })
+            .pipe(Effect.flip),
+      );
+      assert.deepInclude(failure, { _tag: "FileNotFound" });
     }),
   );
 });

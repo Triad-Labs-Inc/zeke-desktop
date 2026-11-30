@@ -27,6 +27,8 @@ import { type MessageEditing, useMessageEditing } from "../lib/useMessageEditing
 import { draftKeyOf, type MessagesController, useMessageActions } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { MessageComposer } from "./message-composer.tsx";
+import { FileDropOverlay, useFileDrop } from "./file-drop.tsx";
+import { draftPlaceOf } from "../lib/useAttachments.ts";
 import { type ComposerMentions, noComposerMentions } from "./mention-picker.tsx";
 import { ListReactionPicker, ListReactionTooltip, useListReacting } from "./message-reactions.tsx";
 import { DeleteMessageDialog, useListDeleting } from "./message-delete.tsx";
@@ -160,6 +162,10 @@ export function ThreadPanel({
   const { parent } = thread;
   const canReply = parent !== null && thread.status !== "not-found";
   const hasTextBox = canReply && postingBar === null;
+  // Files dropped on the panel go to its reply box, where there is one.
+  const fileDrop = useFileDrop(
+    hasTextBox ? draftPlaceOf(entry, channel, thread.parentMessageId) : null,
+  );
 
   // The text box takes the focus by itself (`autoFocus`); without one
   // when the panel opens, the heading does. Decided once: a text box that
@@ -221,6 +227,7 @@ export function ThreadPanel({
       // A list of messages and its text box (`listTextBox`).
       data-message-column=""
       onKeyDown={onKeyDown}
+      {...fileDrop}
       // 400 pixels wide, which the window's minimum width leaves room for
       // (`createWindow`). It shrinks only when the window is narrower
       // still (macOS split view can ignore the minimum): the main list
@@ -243,19 +250,23 @@ export function ThreadPanel({
           <XIcon aria-hidden="true" />
         </Button>
       </header>
-      <ThreadBody
-        entry={entry}
-        channel={channel}
-        messages={messages}
-        thread={thread}
-        queueLine={queueLine}
-        onClose={close}
-        focusAfterDeleted={focusAfterDeleted}
-        editing={editing}
-        editBlocked={editBlocked}
-        canPost={canPost}
-        mentions={mentions}
-      />
+      {/* While files are dragged over the window, the drop area covers the thread. */}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {hasTextBox ? <FileDropOverlay title="Drop to add to the reply" /> : null}
+        <ThreadBody
+          entry={entry}
+          channel={channel}
+          messages={messages}
+          thread={thread}
+          queueLine={queueLine}
+          onClose={close}
+          focusAfterDeleted={focusAfterDeleted}
+          editing={editing}
+          editBlocked={editBlocked}
+          canPost={canPost}
+          mentions={mentions}
+        />
+      </div>
       {!canReply
         ? null
         : (postingBar ?? (

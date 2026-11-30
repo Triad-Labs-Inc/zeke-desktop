@@ -194,6 +194,47 @@ describe("Messages IPC handlers", () => {
     }),
   );
 
+  it.effect("let an empty edit through to Messages, which saves it for a message with files", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, messageRoutes } = adaWorld();
+      const withFile = messageRoutes.post(general, ada, "The plan, attached");
+      withFile.files = [
+        {
+          id: crypto.randomUUID(),
+          name: "plan.pdf",
+          size: 1_000,
+          kind: null,
+          width: null,
+          height: null,
+          hasPreview: false,
+        },
+      ];
+      const view = yield* withHandlers(world, (handlers) =>
+        Effect.gen(function* () {
+          yield* handlers[IpcChannel.editMessage]({
+            accountId: ada.id,
+            workspaceId: engine,
+            channelId: general.id,
+            messageId: withFile.id,
+            text: "",
+          });
+          return yield* waitForMessages(
+            (current) =>
+              current.channel?.messages.find((message) => message.id === withFile.id)?.text === "",
+          );
+        }),
+      );
+      assert.strictEqual(
+        view.channel?.messages.find((message) => message.id === withFile.id)?.files?.length,
+        1,
+      );
+      assert.strictEqual(
+        world.server.requests.filter((request) => request.method === "PATCH").length,
+        1,
+      );
+    }),
+  );
+
   it.effect("refuse bad arguments before anything is sent or opened", () =>
     Effect.gen(function* () {
       const { world, engine, general } = adaWorld();

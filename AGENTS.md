@@ -152,8 +152,10 @@ A pnpm workspace run by Turborepo.
   What they share sits directly in `src/main`: `ServerApi.ts`, the server
   calls, and `serverRefusals.ts`, what it reads of our server's refusals;
   `channelKey.ts`, the key of a channel through an account;
-  `coalesced.ts`, at most one more run of a load while one is out (`Live`
-  and `Unread` share it);
+  `coalesced.ts`, at most one more run of a load while one is out (`Live`,
+  `Unread` and `Attachments` share it); `tokenDoubts.ts`, when calls go
+  on by themselves with a token refused with a 401 (the send queue and
+  the uploads follow it);
   `appLinks.ts`, which receives the app's links from the operating system,
   and `readAppLink.ts`, which reads them; `privateFile.ts`, which writes a
   file only this user can read; `appPage.ts`, which page and frame may call
@@ -172,7 +174,17 @@ A pnpm workspace run by Turborepo.
   computer, its formatting row shown or hidden, the emoji used last and
   the bar's quick reactions (`ComposerChoices.ts` with its file;
   `composerChoicesIpc.ts`, the window's calls; `electronServices.ts`,
-  the window). `src/main/updates` updates the installed app
+  the window). `src/main/attachments`
+  is the files attached in the message boxes, uploaded as they are
+  attached and sent with the message (`attachmentLists.ts`, the rules;
+  `Attachments.ts`, the state, the uploads and the send;
+  `uploadSweep.ts`, removing what nothing will send and the record's
+  sweep; `unsentRemoval.ts`, the installation-wide removal;
+  `uploadTokens.ts`, which token they call with;
+  `attachmentSources.ts`, reading a file from the disk or pasted bytes;
+  `attachmentsIpc.ts`, the window's calls; `installation.ts`, this
+  installation's id; `electronServices.ts`, the file chooser and the
+  window); see "Attaching files in the desktop app" below. `src/main/updates` updates the installed app
   (`Updates.ts`, the steps; `updateRules.ts`, which updates it accepts;
   `updater.ts`, what the steps ask of electron-updater; `updatesFile.ts`,
   `updates.json` (the automatic downloads setting and the version last
@@ -214,11 +226,23 @@ A pnpm workspace run by Turborepo.
   words about threads. `lib/mentions.ts` holds the rules of mentions in
   the window (how a token shows, what the text box sends, who the
   picker offers) and `lib/mentionPeople.ts` the people at hand for
-  them; see "Mentions" below. `lib/titleBar.ts` marks `<html>` with the
+  them; see "Mentions" below. `lib/messageFiles.ts` carries an unsent
+  message's files to its row as one string, as its mentions are. `lib/titleBar.ts` marks `<html>` with the
   title bar; see "The title bar on macOS" below. The message box is
   `message-composer.tsx`, with `composer-formatting.tsx` (its formatting
   row, shortcuts and link box) and `composer-emoji.tsx` (its emoji
-  picker); see "Formatting and emoji in the message box" below. Settings is a page of the
+  picker); see "Formatting and emoji in the message box" below. Its files
+  are `lib/useComposerFiles.ts` (a sending box's files and sending with
+  them), `composer-files.tsx` (the "+", the tray, the lines under the
+  box), `file-tile.tsx` (the tile a file is drawn as), `file-drop.tsx`
+  (the drop areas over the list and the thread),
+  `attachments-provider.tsx` (the main process's view, the pictures and
+  previews, and the window's file drags), `lib/useAttachments.ts` (its
+  contexts), `lib/fileWords.ts` (a file's type word, size line and
+  middle-cut name), `lib/imagePreviews.ts` (an image's preview),
+  `lib/pastedFiles.ts` (what a paste adds) and `lib/fileDrags.ts`
+  (whether a drag brings files from outside); see
+  "Attaching files in the desktop app" below. Settings is a page of the
   window, not a dialog: `lib/useSettings.ts` opens and closes it (its
   rules are there), `lib/settingsSections.ts` lists its sections, and
   `settings-sidebar.tsx`, `settings-page.tsx` and `settings-rows.tsx`
@@ -278,7 +302,11 @@ A pnpm workspace run by Turborepo.
   thread's "New"), `reactionEmoji.ts` (the one rule of a reaction's
   emoji, its loose shape on read, and the reactions' limits),
   `messageFileRules.ts` (message files' limits, kinds read from bytes,
-  and the name rule), `unsentMessages.ts` and `releaseNotes.ts` (the
+  the name rule, and what the desktop app decodes for a preview),
+  `imageSizes.ts` (an image's size from its header, without decoding
+  it), `draftKeys.ts` (the one key of a message box's draft, for the
+  main process and the window), `fileSizes.ts` (a file's size in words),
+  `unsentMessages.ts` and `releaseNotes.ts` (the
   release notes' format and parser), are for the window to use
   without bundling Effect. `desktopDownloads.ts` holds the feed's address
   and every release file's name, which the server, the packager, the app
@@ -1247,14 +1275,15 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
 - `accounts.json`, `workspace-selection.json`, `channel-selection.json`
   and the `cache` folder are kept per server, so a token only ever goes to the server that issued
   it: every saved token is checked at start-up, and another server's 401
-  would drop it. The build's own server keeps them in the user-data folder;
+  would drop it. So is `installation.json`, the installation's id its
+  uploads carry (`installationFilePath`), so each server gets an id of
+  its own. The build's own server keeps them in the user-data folder;
   any other origin gets `servers/<hash>` there (`serverAddress.ts`). A run
   with no server sends no token anywhere. `appearance.json`, the theme,
-  `updates.json`, whether updates download automatically, and
+  `updates.json`, whether updates download automatically,
   `mac-options.json`, whether Zeke keeps running with its window closed,
   and `composer.json`, the message box's formatting row, recent emoji and
-  reaction counts,
-  hold nothing of an account's, so they sit at the root of the user-data
+  reaction counts, hold nothing of an account's, so they sit at the root of the user-data
   folder for every server.
 - Never put `productName` in `apps/desktop/package.json`: it names the
   data folder and Keychain item, so a development run would share the
@@ -1273,7 +1302,8 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   registration, waiting and single-instance handling.
 - Only these import `electron`: `index.ts`, `appWindows.ts` and
   `appLinks.ts` in `src/main`, and the `electronServices.ts` of `accounts`,
-  `members`, `appearance`, `macOptions`, `updates` and `notifications`
+  `members`, `appearance`, `macOptions`, `updates`, `attachments` (the
+  file chooser) and `notifications`
   (which brings the window forward through `appWindows.ts`); those of
   `workspaces`, `channels`, `messages`, `live`, `unread`,
   `notificationSettings`, `composer` and `invites` reach it through `appWindows.ts`;
@@ -1687,9 +1717,13 @@ account with an explicit state). The traps that cross files:
   is gone. Why a send was refused comes from the answer's tag alone
   (`classifySendFailure`): `ConversationPersonGone` is `person-left`,
   `MessageNotFound` is `thread-gone` (the reply's parent, never the
-  channel or the workspace), `ReplyNotAllowed` is `cannot-reply`. A reply
-  refused for either reason shows in "Messages not sent" with Delete,
-  since its thread's panel may be nowhere on screen; what that dialog
+  channel or the workspace), `ReplyNotAllowed` is `cannot-reply`,
+  `FileNotFound` and `FileNotReady` are `files-gone` (the server removes
+  an upload never sent a day after it started, so a message with files
+  that waited longer offline cannot go with them, and Try again is never
+  offered for one: `canTryAgainUnsent`). A reply refused for its thread,
+  and a message refused for its files, shows in "Messages not sent" with
+  Delete, since its thread's panel may be nowhere on screen; what that dialog
   lists, and what its Delete and Try again may act on, is one rule
   (`notSentListingOf` in `sendQueue.ts`). A thread's panel shows its
   unsent replies whatever the thread's status.
@@ -1706,6 +1740,10 @@ account with an explicit state). The traps that cross files:
   that carries a parent gives its replies the excerpt back. Excerpts
   are taken from the parent as the saved run then holds it, the newer
   copy by `change`, never a stale read's.
+- A message with files is queued only once its files are ready on the
+  server (`Attachments`), and keeps them (`files`, layout 12), so every
+  try, Try again included, names the same `fileIds`. The queue never
+  holds a file's bytes.
 - The queue is the person's own writing and outlives a lost token: a
   401, a token for someone else, a token that cannot be decrypted, an
   unreadable accounts file and Linux's one-run sign-ins delete the server
@@ -1723,6 +1761,127 @@ account with an explicit state). The traps that cross files:
   from the file, or there was no file (`QueueFileState`). A change to the
   table needs a migration step, and `readUnsentFrom` (read-only) must
   read every layout from 2 up.
+
+### Attaching files in the desktop app
+
+`Attachments` (`src/main/attachments`) holds each draft's attachments in
+memory and uploads them; the rules, with their reasons, are at the top of
+`attachmentLists.ts`, and the protocol is the header of
+`packages/shared/src/MessageFiles.ts`. A draft is a text box: account,
+workspace, channel and, for a thread's reply box, its parent, keyed by
+the one `draftKeyOf` of `@zeke/shared/draftKeys`, which the window uses
+too. The traps:
+
+- The window never names a path or holds a token. The chooser is the
+  main process's own dialog; a dropped or pasted `File` becomes a path in
+  the preload (`webUtils.getPathForFile`), or bytes when no file is behind
+  it. `attachmentSources.ts` still treats every path as untrusted: an
+  absolute path to a regular file this user can read, links followed, a
+  folder refused, opened only to read one piece at a time, and the size
+  and age it had when added (a file that changes fails, and Try again
+  reads it again).
+- A draft's attachments and a send waiting for its files live in memory
+  only (that send's text too); a quit forgets them. Each upload not sent
+  holds one of the person's open uploads (`maxOpenUploads`), so every one
+  the app will not send is removed on the server: a file taken out, a
+  draft dropped where the account can still ask, the drafts' uploads at
+  `before-quit` (`removeUnsentUploads`, started, never waited for:
+  nothing may hold up a quit). Every upload started is also recorded in
+  the account's cache file (`open_uploads`, layout 13, ids only) until it
+  is sent or removed, and a sweep removes every recorded one no draft and
+  no queued message needs (`uploadsToRemove`), so a crash, a quit, a
+  deleted queued message or one refused for its files (`files-gone`)
+  frees its slots; signing out removes them all first, while the token
+  works (`Accounts.beforeSignOut`). Leaving a private channel or a
+  workspace, and anything else the server refuses, is left to the
+  server's sweep, a day after the upload started.
+- The record cannot know everything (a crash before an upload was
+  recorded, a start whose answer was lost, a cache file reduced or set
+  aside), so the same sweep, once per account after start-up, its
+  sign-in or its confirmation, first asks the server to remove every
+  unsent upload of the person but those the drafts and the queue still
+  need (`unsentRemoval.ts`, `POST /api/me/unsent-uploads/remove`,
+  asked again while some remain, at most `unsentRemovalMaxCalls` times).
+  It forgets no record: its answer only counts, and it removes only this
+  installation's uploads, so a record of another id (an
+  `installation.json` that could not be kept) would be lost; the
+  record's own removals right after ask about each by its id, a 404
+  counting as done. The record stays for removing one upload at a time
+  during a run (a file taken out, a queued message deleted, a sign-out).
+  A start that ended with no connection or a timeout may have left an
+  upload the app never learned of, so it asks again at the server's next
+  answer, at most once per `lostStartRemovalGapMillis`. Never while the queue is unread (the app
+  would not know what to keep), never with more than `maxKeptUploads` to
+  keep, and never while an upload starts (`startsLock`: a start whose id
+  is not in the state yet would be removed). Both the starts and that
+  call name this installation's id (`Installation`, a random UUID kept
+  in `installation.json` per server, never logged), so the server removes only what
+  this installation started, never the same person's uploads on another
+  computer.
+- A send with files is queued once every file is ready; until then the
+  box keeps its text and takes no other send (`DraftAttachmentsView.sending`,
+  then `sendEnded`), so a channel's messages keep their order. It goes
+  into `Messages`' send queue through `prepareSend` (checked when the
+  person pressed Send) and `queuePrepared`; `Messages` does not depend on
+  `Attachments`, and tells it when the server answered an account
+  (`followReachable`) so uploads waiting for the connection go then.
+- The server's sweep would remove a draft's upload a day after it
+  started, so each upload keeps its start (`startedAt`), and before Send
+  and every `uploadRefreshCheckMillis` a file whose upload is
+  `uploadRefreshAfterHours` old (the shared constant, an hour short of
+  `unsentUploadLifetimeHours`, which a `@zeke/db` test holds equal to the
+  server's) is uploaded again from its unchanged path or its pasted
+  bytes, the old one removed; a file that changed meanwhile "needs adding
+  again" (no Try again: `canRetry`), and Send stays off until it is
+  removed.
+- Only the attachments the window showed at the press that are still in
+  the draft are sent (`sendableIds`), and a removal waits for a send being
+  queued (`sendLock`): a file removed a moment before never goes.
+- An image's upload waits for the window's preview, at most
+  `previewWaitMillis`: its width and height go with the start, and the
+  server takes a preview only between piece 1 and the completion. Every
+  image that `wantsPreview` gets exactly one `setAttachmentPreview`, with
+  a preview or with none (it could not be decoded, the main process had
+  no bytes, or it took longer than `previewTimeLimitMillis`), made from
+  the window's own `File` or from `readAttachmentImage`. Nothing is
+  decoded unless the file is within `previewSourceMaxSize` and its own
+  header says a size `canDecodeForPreview` allows (50 megapixels, each
+  side within `maxImageSide`), read with `imageSizeOf` before any decode,
+  in the window and again in `readImage`: a small file can say a picture
+  of gigabytes. Previews are made one at a time (`oneAtATime`), turned
+  upright as the photo's orientation says. The browser's image work is
+  `imageWork` in `lib/imagePreviews.ts`, which tests replace.
+- Never log a file's name, a path, an id or bytes;
+  `test/Attachments.test.ts` checks the captured logs.
+
+In the window (`useComposerFiles.ts`, `composer-files.tsx`,
+`file-drop.tsx`, `attachments-provider.tsx`):
+
+- The view reaches the boxes through `AttachmentsProvider`'s contexts,
+  apart from the actions and the drag state, and its children are the
+  app shell's: progress, pushed up to four times a second, renders the
+  sending boxes and never a message row or an edit box
+  (`test/messageListMemo.test.tsx`). Keep `useAttachmentsState` out of
+  anything that renders rows, and out of the edit box.
+- The tile's picture is the preview the window made, never the original
+  (which the browser would decode at full size), as an object URL revoked
+  when the attachment leaves every draft; an icon until then, or when
+  there is none. The Content Security Policy allows `blob:` images for
+  it (`electron.vite.config.ts`), and nothing else.
+- A paste of text that brings pathless files (a picture of copied cells)
+  pastes the text; files with a path are added as the very `File`
+  (`filesOfPaste`, with `fileHasPath` from the preload, which never hands
+  the window a path).
+- One window listener takes `dragover` and `drop` from the browser
+  everywhere, or it would open a dropped file in place of the app; a drag
+  of text is left alone, and so is a drag that started inside the window
+  (`fileDrags.ts`: Chromium says "Files" for a picture on the page), and
+  there is no drop area on the header, a drag region.
+- The view never carries a send's text (the main process holds it as
+  sent, names as tokens): the provider keeps what the box typed while the
+  send waits, and `sendEnded`, cleared once a box took it, empties the
+  box or puts the text back. After a reload the wait shows locked and
+  empty, and a send not queued says so; nothing gives that text back.
 
 ### Live delivery in the desktop app
 
@@ -1885,6 +2044,12 @@ Each file's header has the details; the traps:
   read filters it (`shownRow` after the index). Layout 11 adds
   `reactions` (JSON, NULL for none, moving with `change`), keeping every
   run: no released server had reactions, so old rows truly have none.
+  Layout 12 adds `files` to the messages and the send queue, keeping
+  every run: a message's files never change once saved, and a delete's
+  larger `change` takes them away with its text. Layout 13 adds
+  `open_uploads`, keeping every run and the queue; it goes with the
+  server copies when a file is reduced to its queue, which leaves those
+  uploads to the server's sweep.
 - A run's span is on its channel row (`run_first`, `run_last`, layout
   5); reads stay inside it, and a stretch writes only its rows inside the
   span it claims. A run's gaps are legitimate, so a row deleted behind the
@@ -2273,7 +2438,9 @@ traps:
 - An edit box is the message box itself (`MessageComposer` with `edit`),
   drawn in the row in place of the text, never a second box to keep in
   step, with the same keys, except that Enter saves (empty or blank, it
-  asks to delete the message, which the hint says), Escape cancels once the
+  asks to delete the message, which the hint says, except a message with
+  files, which saves its empty text: `savesEmptyText`, the main process's
+  and the server's rule too), Escape cancels once the
   picker and the popovers had it, and Up arrow in an empty message box
   edits the person's last message (`onEditLast`). `@channel` or `@here`
   the saved text did not count (`mentionClaimsOf`) asks first, in the
@@ -2752,6 +2919,27 @@ local stand-in for the bucket under `alchemy dev`, the Cron Trigger (in a
 deployed Worker or on `alchemy dev`'s timer, and the database connection
 inside a scheduled run) and a 100 MiB upload through a real Worker have
 run nowhere; see `docs/operations/message-files.md`.
+
+Attaching files in the desktop app (`src/main/attachments`, the send
+queue's files, the cache's layouts 12 and 13, and the sweep of open
+uploads) has run only with the fake
+server's file routes, fakes for Electron, real files in a temporary
+folder and real SQLite files under Node; the window's side (the "+",
+the drop areas, paste, the tray, its problems and lines, sending with
+files and waiting for them, the previews' handshake with a fake of the
+image work, and an unsent message's files) only in jsdom. The system's
+file chooser, `webUtils.getPathForFile` in the sandboxed preload, real
+drags from the Finder over the list, the thread and the title bar (no
+flicker, Escape, leaving the window, a drop outside a drop area), paste
+of a screenshot and of files copied in the Finder, the previews made by
+`createImageBitmap` and `OffscreenCanvas` (an animated GIF's first frame,
+a rotated photo turned upright, a huge picture left an icon,
+a large photo within the 256 KB cap), the tiles' pictures under the
+built window's Content Security Policy, the tray, the drop area and the
+problem tiles in both themes, real uploads against
+`pnpm alchemy dev`, large files on a slow link, and the one-time step of
+a large cache file to layout 12 (two `ALTER TABLE`) are for a maintainer
+to confirm on a Mac.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

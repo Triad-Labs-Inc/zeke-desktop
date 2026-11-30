@@ -71,6 +71,16 @@ export const messageTextProblem = (
 };
 
 /**
+ * Whether a saved message's text may be edited down to nothing: it carries
+ * files, so it stays a message without a caption, as it could be sent with
+ * none. The server's edit applies the same rule; any other message saved
+ * empty asks to be deleted.
+ */
+export const savesEmptyText = (message: {
+  readonly files?: ReadonlyArray<unknown> | undefined;
+}): boolean => (message.files?.length ?? 0) > 0;
+
+/**
  * A number of characters as the English sentences about messages write it,
  * with a comma between thousands: "10,000". It does not follow the
  * computer's locale, because the sentence around it is English.
