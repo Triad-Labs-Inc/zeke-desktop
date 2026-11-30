@@ -102,6 +102,8 @@ export interface FakeMessage {
   editedAt: string | null;
   /** Its place in its channel's changes, `null` when it never changed. */
   change: number | null;
+  /** The id of the edit request that last changed its text (`edit_id`), `null` for none. */
+  editId: string | null;
   /** What a history line says; `null` for a written message. */
   readonly event: {
     readonly people: ReadonlyArray<TestUser>;
@@ -208,9 +210,10 @@ export const installMessageRoutes = (
    * Edits `message`'s text as the server does: the channel's next change
    * number, and `editedAt` now; the same text changes nothing. In a reply,
    * someone it newly names by name, in the channel, follows the thread, as
-   * at a send. Returns the change number it took (`null` for none).
+   * at a send. It keeps the request's id (`editId`), as the server's
+   * `edit_id`. Returns the change number it took (`null` for none).
    */
-  const edit = (message: FakeMessage, text: string) => {
+  const edit = (message: FakeMessage, text: string, editId: string | null = null) => {
     if (message.text === text) {
       return null;
     }
@@ -233,6 +236,7 @@ export const installMessageRoutes = (
     }
     message.text = text;
     message.change = change;
+    message.editId = editId;
     message.editedAt = new Date(Date.UTC(2026, 10, 28, 12, 0, change)).toISOString();
     for (const person of [ada, grace]) {
       const key = readKey(message.id, person.id);
@@ -386,6 +390,7 @@ export const installMessageRoutes = (
       createdAt: new Date(Date.UTC(2026, 10, 27, 12, 0, sequence)).toISOString(),
       editedAt: null,
       change: null,
+      editId: null,
       event,
       parent,
       alsoInChannel,
@@ -758,7 +763,7 @@ export const installMessageRoutes = (
         message: conversationSentences.personLeft,
       });
     }
-    edit(message, request.value.text);
+    edit(message, request.value.text, request.value.editId ?? null);
     return json(200, { _tag: "MessageEdited", message: messageJson(message, user.id) });
   };
 

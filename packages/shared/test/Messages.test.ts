@@ -379,6 +379,10 @@ describe("an edited message", () => {
         yield* fails(decode({ text }));
       }
       yield* fails(decode({}));
+      // An edit request's id: optional, so an older app still edits, and a UUID.
+      const editId = "6f1c1a52-6f53-4c2e-9d0e-2a7c4b1e8f10";
+      assert.deepStrictEqual(yield* decode({ text: "new", editId }), { text: "new", editId });
+      yield* fails(decode({ text: "new", editId: "not-a-uuid" }));
     }),
   );
 

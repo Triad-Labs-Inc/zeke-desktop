@@ -95,9 +95,10 @@ const makeTeam = Effect.gen(function* () {
     messageId: string,
     text: string,
     onlineUserIds: ReadonlyArray<string> = [],
+    editId?: string,
   ) =>
     Effect.flatMap(accessOf(userId, channelId), (access) =>
-      editMessage(access, { messageId, text, onlineUserIds }),
+      editMessage(access, { messageId, text, onlineUserIds, editId }),
     );
   const mentionCountOf = (userId: string, channelId: string) =>
     Effect.gen(function* () {
@@ -360,6 +361,73 @@ describe("a retried edit", () => {
   );
 
   it.live(
+    "tells a same text again only for the edit that last changed it, recognised by its id",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const sent = yield* team.send(team.owner, team.generalId, "hello");
+          const text = `hello ${personToken(team.ada)}`;
+          const editId = crypto.randomUUID();
+          const edited = yield* team.edit(
+            team.owner,
+            team.generalId,
+            sent.message.id,
+            text,
+            [],
+            editId,
+          );
+          assert.isTrue(edited.changed);
+          assert.isTrue(edited.tellsRoom);
+          // The same request again: answered, and told again.
+          const retried = yield* team.edit(
+            team.owner,
+            team.generalId,
+            sent.message.id,
+            text,
+            [],
+            editId,
+          );
+          assert.isFalse(retried.changed);
+          assert.isTrue(retried.tellsRoom);
+          assert.deepStrictEqual(retried.mentionRows?.userIds, [team.ada]);
+          // The same text with no id, or another id: answered, told nothing.
+          for (const other of [undefined, crypto.randomUUID()]) {
+            const repeated = yield* team.edit(
+              team.owner,
+              team.generalId,
+              sent.message.id,
+              text,
+              [],
+              other,
+            );
+            assert.isFalse(repeated.changed);
+            assert.isFalse(repeated.tellsRoom);
+            assert.isNull(repeated.mentionRows);
+            assert.strictEqual(repeated.message.change, edited.message.change);
+            assert.strictEqual(repeated.message.text, text);
+          }
+          // An edit with no id keeps none: no same text is told again.
+          const noId = yield* team.edit(team.owner, team.generalId, sent.message.id, "plain");
+          assert.isTrue(noId.tellsRoom);
+          const noIdAgain = yield* team.edit(team.owner, team.generalId, sent.message.id, "plain");
+          assert.isFalse(noIdAgain.tellsRoom);
+          // The old id no longer names the edit that last changed the text.
+          const backToOld = yield* team.edit(
+            team.owner,
+            team.generalId,
+            sent.message.id,
+            "plain",
+            [],
+            editId,
+          );
+          assert.isFalse(backToOld.tellsRoom);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
     "carries who the message's latest change newly mentioned, read back from its rows",
     () =>
       atLocalDatabase(
@@ -377,31 +445,34 @@ describe("a retried edit", () => {
           assert.isNull(unedited.mentionRows);
           // Linus newly named, with @channel new to the text: what the first telling said.
           const text = `${personToken(team.ada)} ${personToken(team.linus)} ${channelToken}`;
-          const first = yield* team.edit(team.owner, team.generalId, sent.message.id, text);
+          const firstId = crypto.randomUUID();
+          const edit = (messageId: string, newText: string, editId: string) =>
+            team.edit(team.owner, team.generalId, messageId, newText, [], editId);
+          const first = yield* edit(sent.message.id, text, firstId);
+          assert.isTrue(first.tellsRoom);
           assert.deepStrictEqual(first.mentionRows, {
             userIds: [team.linus],
             channel: true,
             here: false,
           });
-          const retried = yield* team.edit(team.owner, team.generalId, sent.message.id, text);
+          const retried = yield* edit(sent.message.id, text, firstId);
           assert.isFalse(retried.changed);
+          assert.isTrue(retried.tellsRoom);
           assert.deepStrictEqual(retried.mentionRows, first.mentionRows);
           assert.isFalse(retried.mentionsRemoved);
           // Edited away and back: the latest change, which reached nobody new.
-          yield* team.edit(team.owner, team.generalId, sent.message.id, "nobody");
-          const back = yield* team.edit(team.owner, team.generalId, sent.message.id, text);
-          const backAgain = yield* team.edit(team.owner, team.generalId, sent.message.id, text);
+          yield* edit(sent.message.id, "nobody", crypto.randomUUID());
+          const backId = crypto.randomUUID();
+          const back = yield* edit(sent.message.id, text, backId);
+          const backAgain = yield* edit(sent.message.id, text, backId);
           assert.deepStrictEqual(backAgain.message.change, back.message.change);
           assert.deepStrictEqual(backAgain.mentionRows, back.mentionRows);
           // A change that newly mentioned nobody tells no one again.
           const plain = yield* team.send(team.owner, team.generalId, "plain");
-          yield* team.edit(team.owner, team.generalId, plain.message.id, "plainer");
-          const plainAgain = yield* team.edit(
-            team.owner,
-            team.generalId,
-            plain.message.id,
-            "plainer",
-          );
+          const plainId = crypto.randomUUID();
+          yield* edit(plain.message.id, "plainer", plainId);
+          const plainAgain = yield* edit(plain.message.id, "plainer", plainId);
+          assert.isTrue(plainAgain.tellsRoom);
           assert.isNull(plainAgain.mentionRows);
           assert.isNotNull(plainAgain.message.change);
         }),

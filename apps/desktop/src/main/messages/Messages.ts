@@ -1580,19 +1580,25 @@ const makeMessages = Effect.gen(function* () {
       }).pipe(Semaphore.withPermit(sendStartLock));
     });
 
+  /** A new edit request's id (`editId`, see the top of `messageEdits.ts`). */
+  const newEditId = Effect.sync(() => crypto.randomUUID());
+
   /**
    * Records the answer to the edit `sent` (`finishEdit`), with the message
-   * as saved when there is one, and returns the newer text to send next.
+   * as saved when there is one, and returns the newer text to send next,
+   * with an id of its own.
    */
   const finish = (sent: EditRequest, outcome: EditOutcome, message?: Message) =>
-    modifyState((current) => {
-      const [again, edits] = finishEdit(current.edits, sent, outcome);
-      const shown =
-        message === undefined
-          ? current
-          : withChangedMessagesIn(current, sent.key, [message], editCovers(message));
-      return [again, { ...shown, edits }] as const;
-    });
+    Effect.flatMap(newEditId, (editId) =>
+      modifyState((current) => {
+        const [again, edits] = finishEdit(current.edits, sent, outcome, editId);
+        const shown =
+          message === undefined
+            ? current
+            : withChangedMessagesIn(current, sent.key, [message], editCovers(message));
+        return [again, { ...shown, edits }] as const;
+      }),
+    );
 
   /**
    * Sends the edit `request`, and each newer text that waited behind it,
@@ -1619,7 +1625,14 @@ const makeMessages = Effect.gen(function* () {
           continue;
         }
         const answer = yield* server
-          .editMessage(session.token, key.workspaceId, key.channelId, sent.messageId, sent.text)
+          .editMessage(
+            session.token,
+            key.workspaceId,
+            key.channelId,
+            sent.messageId,
+            sent.text,
+            sent.editId,
+          )
           .pipe(Effect.result);
         if (Result.isSuccess(answer)) {
           const { message } = answer.success;
@@ -1680,13 +1693,14 @@ const makeMessages = Effect.gen(function* () {
       if (!(yield* onScreenOrLog(key, "edit a message"))) {
         return;
       }
+      const editId = yield* newEditId;
       const request = yield* modifyState((current) => {
         const message = editableOnScreen(current, messageId);
         const editing = current.edits.has(editKeyOf(key, messageId));
         if (message === undefined || (!editing && message.text === text)) {
           return [undefined, current] as const;
         }
-        const [started, edits] = startEdit(current.edits, key, messageId, text);
+        const [started, edits] = startEdit(current.edits, key, messageId, text, editId);
         return [started, { ...current, edits }] as const;
       });
       if (request !== undefined) {

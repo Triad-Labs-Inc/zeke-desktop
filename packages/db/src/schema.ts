@@ -637,6 +637,13 @@ const mainListCondition = (parentMessageId: AnyPgColumn, alsoInChannel: AnyPgCol
  * app catches up with the rows changed after the last number it knows.
  * Both columns are nullable so a Worker from before them still writes
  * rows (a rollback brings older code over this schema).
+ *
+ * `edit_id` is the id the app gave the edit request that last changed the
+ * text (`editId` of `EditMessageRequest`), null when it gave none or the
+ * text was never edited: a request with the same id and the same text is
+ * that edit tried again, and only it tells the room the change again
+ * (`editMessage` in `messageEdits.ts`). Nullable for the same reason; a
+ * Worker from before it leaves it as it was.
  */
 export const messages = pgTable(
   "messages",
@@ -663,6 +670,7 @@ export const messages = pgTable(
       .notNull(),
     editedAt: timestamp("edited_at", { withTimezone: true }),
     change: bigint("change", { mode: "number" }),
+    editId: uuid("edit_id"),
   },
   (table) => [
     // Like `channel_members`: the channel and the row always belong to the

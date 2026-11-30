@@ -967,10 +967,13 @@ touching either side.
 - An edit tells the room `MessagesChanged` (the channel's latest
   `change`), routed exactly as a `ChannelMessage`; it carries which
   message and who only for mention rows the edit added, and
-  `mentionsRemoved` when it deleted one. A same text (a retry) tells the
-  message's latest change again, with who it newly mentioned read back
-  from the rows that change added (`mentionRowsOfChange`); a message
-  never edited tells nothing.
+  `mentionsRemoved` when it deleted one. A same text tells the message's
+  latest change again, with who it newly mentioned read back from the
+  rows that change added (`mentionRowsOfChange`), only when it is that
+  edit retried: its request's `editId` (made per request by the desktop
+  app, kept for Try again) is the row's `edit_id`. A same text with no id
+  or another, and a message never edited, tell nothing: each telling
+  makes apps ask for counts and can notify again.
 - The room answers who is online (`onlineUsers`, `onlineUserIds` in
   `roomRouting.ts`) for a message's `<!here>`: the people with a live
   connection whose presence is `online`. It changes nothing in the room.

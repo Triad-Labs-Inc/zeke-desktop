@@ -7,6 +7,7 @@ import {
   type DatabaseError,
   drizzleOf,
   inTransaction,
+  type Transaction,
   toDatabaseError,
 } from "./Database.ts";
 import { type ChannelAccess, lockChannel, type NoChannelAccess } from "./channels.ts";
@@ -71,6 +72,27 @@ export class MessageNotEditable extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("MessageNotEditable", { reason: Schema.Literals(["not-author", "not-text"]) }) {}
 
+/**
+ * The id of the edit request that last changed the text of message
+ * `messageId` (`edit_id`), or `null`. Read only for a same text, so a page
+ * of messages never carries it.
+ */
+const editIdOf = (tx: Transaction, access: ChannelAccess, messageId: string) =>
+  tx
+    .select({ editId: messages.editId })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.workspaceId, access.workspaceId),
+        eq(messages.channelId, access.channelId),
+        eq(messages.id, messageId),
+      ),
+    )
+    .pipe(
+      Effect.map((rows) => rows[0]?.editId ?? null),
+      Effect.mapError(toDatabaseError),
+    );
+
 /** What {@link editMessage} answers. */
 export interface EditedMessage {
   /** The message as it is now. */
@@ -82,11 +104,18 @@ export interface EditedMessage {
    */
   readonly changed: boolean;
   /**
+   * Whether the room is to hear of the message's latest change: always
+   * when something was written; for a text the same as the one saved,
+   * only for that edit tried again, recognised by its `editId` (see
+   * {@link editMessage}).
+   */
+  readonly tellsRoom: boolean;
+  /**
    * Who the edit newly made the message count as a mention for (the rows
-   * it added, see `rewriteMentionRows`): `null` when it added none. For a
-   * text the same as the one saved, who the message's latest change (its
-   * `change`) newly made it count for, read back from its rows
-   * (`mentionRowsOfChange`), so the room can be told that change again.
+   * it added, see `rewriteMentionRows`): `null` when it added none. For the
+   * edit tried again, who the message's latest change (its `change`) newly
+   * made it count for, read back from its rows (`mentionRowsOfChange`), so
+   * the room can be told that change again.
    */
   readonly mentionRows: MentionRowsWritten | null;
   /**
@@ -124,12 +153,21 @@ export interface EditedMessage {
  * 6. in a one-to-one whose other person left the workspace, as for a new
  *    message, {@link ConversationPersonGone}.
  *
- * For a message edited before, the answer to a same text carries who its
- * latest change newly made it count as a mention for (`mentionRows`), so
- * the route can tell the room that change again: the first notice of an
- * edit whose answer was lost may have been lost too. Otherwise the row gets the new text, exactly as given
+ * A same text tells the room again (`tellsRoom`) only when it is the edit
+ * that last changed the text tried again: its `editId` is the one the row
+ * keeps (`edit_id`, written with each change). Then the answer carries
+ * who that change newly made the message count as a mention for
+ * (`mentionRows`), so the route tells the room that change again: the
+ * first notice of an edit whose answer was lost may have been lost too.
+ * A same text with no id, or another id, tells nothing: each telling
+ * makes every listening app ask for its counts again, and could notify
+ * the person mentioned again after their app restarted, so a request
+ * repeated at will must not cost that.
+ *
+ * Otherwise the row gets the new text, exactly as given
  * (the server checks it first, as for a send: `messageText.ts`), what it
- * now mentions, `edited_at` now, and the channel's latest change plus 1
+ * now mentions, the request's `editId` (null without one), `edited_at`
+ * now, and the channel's latest change plus 1
  * (`latestChangeOf`), read and written while this transaction holds the
  * channel's lock: every change takes that lock, so changes take turns and
  * no two get the same number; the unique partial index on
@@ -151,6 +189,8 @@ export const editMessage = (
   input: {
     readonly messageId: string;
     readonly text: string;
+    /** The id the app gave this edit request, the same for its retries. */
+    readonly editId?: string | undefined;
     /** Read only for a text with `<!here>`; none when left out. */
     readonly onlineUserIds?: ReadonlyArray<string>;
   },
@@ -190,8 +230,12 @@ export const editMessage = (
           return yield* new MessageNotEditable({ reason: "not-author" });
         }
         if (row.text === input.text) {
+          const retried =
+            row.change !== null &&
+            input.editId !== undefined &&
+            (yield* editIdOf(tx, access, row.id)) === input.editId;
           const rows =
-            row.change === null
+            !retried || row.change === null
               ? null
               : yield* mentionRowsOfChange(tx, access, {
                   messageId: row.id,
@@ -201,6 +245,7 @@ export const editMessage = (
           return {
             message: yield* toChannelMessage(tx, access, row),
             changed: false,
+            tellsRoom: retried,
             mentionRows: rows === null || mentionsNothing(rows) ? null : rows,
             mentionsRemoved: false,
           };
@@ -218,6 +263,7 @@ export const editMessage = (
           .set({
             text: input.text,
             mentions: after,
+            editId: input.editId ?? null,
             editedAt: sql`now()`,
             change: sql`${latestChangeOf(access.workspaceId, access.channelId)} + 1`,
           })
@@ -263,6 +309,7 @@ export const editMessage = (
         return {
           message: yield* toChannelMessage(tx, access, saved),
           changed: true,
+          tellsRoom: true,
           mentionRows: mentionsNothing(rows.added) ? null : rows.added,
           mentionsRemoved: rows.removed,
         };

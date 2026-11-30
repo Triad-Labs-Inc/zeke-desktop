@@ -192,9 +192,17 @@ export type SendMessageRequest = typeof SendMessageRequest.Type;
  * the message's new text, checked as a sent one is. Saved exactly as
  * given; an empty text is refused (removing a message is not an edit).
  * Other fields are ignored.
+ *
+ * `editId` is the id the desktop app gives this edit request, a random
+ * UUID, the same only when it tries the same request again: the server
+ * keeps the id of the edit that last changed the text, and tells the room
+ * about a same text again only when it comes with that id (the first
+ * notice may have been lost with the answer). Optional, so an app from
+ * before it still edits; a same text without it tells nothing.
  */
 export const EditMessageRequest = Schema.Struct({
   text: MessageText,
+  editId: Schema.optionalKey(Schema.String.check(Schema.isUUID())),
 });
 
 export type EditMessageRequest = typeof EditMessageRequest.Type;

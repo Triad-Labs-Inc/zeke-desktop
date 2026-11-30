@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { MessagesViewEncoded } from "@zeke/shared";
+import { EditMessageRequest, type MessagesViewEncoded } from "@zeke/shared";
 import { personToken } from "@zeke/shared/mentionTokens";
-import { Effect, Logger, Random } from "effect";
+import { Effect, Logger, Random, Schema } from "effect";
 import { afterEach } from "vitest";
 import type { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
@@ -150,11 +150,19 @@ const changeReads = (world: TestWorld) =>
     .filter((request) => request.method === "GET" && request.path.includes("changedAfter="))
     .map((request) => request.path.slice(request.path.indexOf("?")));
 
-/** The edits Ada's app sent, as their bodies. */
-const editsSent = (world: TestWorld) =>
+const decodeEditBody = Schema.decodeUnknownSync(Schema.fromJsonString(EditMessageRequest));
+
+/** The edits Ada's app sent, as their bodies read back. */
+const editBodiesSent = (world: TestWorld) =>
   world.server.requests
     .filter((request) => request.method === "PATCH")
-    .map((request) => request.body);
+    .map((request) => decodeEditBody(request.body));
+
+/** The texts of the edits Ada's app sent. */
+const editsSent = (world: TestWorld) => editBodiesSent(world).map((body) => body.text);
+
+/** The ids of the edit requests Ada's app sent (`editId`). */
+const editIdsSent = (world: TestWorld) => editBodiesSent(world).map((body) => body.editId);
 
 const editMessage = (setup: AdaWorld, message: FakeMessage, text: string) =>
   Effect.gen(function* () {
@@ -198,7 +206,7 @@ describe("Editing a message", () => {
           const saved = yield* waitForMessages((view) => view.channel?.edits.length === 0);
           assert.strictEqual(textOf(saved, question), "A better question");
           assert.isNotNull(rowOf(saved, question)?.editedAt ?? null);
-          assert.deepStrictEqual(editsSent(world), [JSON.stringify({ text: "A better question" })]);
+          assert.deepStrictEqual(editsSent(world), ["A better question"]);
           // The room's notice of it, after the answer, costs nothing.
           tellChanged(setup, question.channelId, 1);
           yield* settleALot;
@@ -264,7 +272,7 @@ describe("Editing a message", () => {
           held.release("fail");
           const saved = yield* waitForMessages((view) => view.channel?.edits.length === 0);
           assert.strictEqual(textOf(saved, question), "Two");
-          assert.deepStrictEqual(editsSent(world), [JSON.stringify({ text: "Two" })]);
+          assert.deepStrictEqual(editsSent(world), ["Two"]);
         }),
       );
     }),
@@ -302,6 +310,16 @@ describe("Editing a message", () => {
           yield* editMessage(setup, question, "Never saved");
           yield* waitForMessages((view) => view.channel?.edits[0]?.status === "failed");
           yield* messages.cancelMessageEdit(ada.id, engine, general.id, question.id);
+          // Try again sent the failed request with its id; the newer text
+          // went with a new one.
+          assert.deepStrictEqual(editsSent(world), ["Offline edit", "Offline edit", "Never saved"]);
+          const [offlineId, retriedId, neverId] = editIdsSent(world);
+          assert.match(String(offlineId), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-/);
+          assert.strictEqual(retriedId, offlineId);
+          assert.notStrictEqual(neverId, offlineId);
+          assert.match(String(neverId), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-/);
+          // The server keeps the id of the edit that saved the text.
+          assert.strictEqual(question.editId, offlineId);
           const cancelled = yield* messages.view;
           assert.deepStrictEqual(cancelled.channel?.edits, []);
           assert.strictEqual(textOf(cancelled, question), "Offline edit");

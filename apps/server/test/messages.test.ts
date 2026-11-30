@@ -976,11 +976,11 @@ describe("the text of a message", () => {
 
           // An edit, a refused one, an invalid one and a failed one.
           const editPath = messagePath(team.workspaceId, generalId, parentId);
+          // An edit request's id is never logged either.
+          const editId = crypto.randomUUID();
+          const editBody = { text: `${secretText} edited`, editId };
           yield* expectJson(
-            yield* working(
-              editPath,
-              jsonRequest("PATCH", team.linus.token, { text: `${secretText} edited` }),
-            ),
+            yield* working(editPath, jsonRequest("PATCH", team.linus.token, editBody)),
             200,
             MessageEdited,
           );
@@ -1001,10 +1001,7 @@ describe("the text of a message", () => {
             InvalidWorkspaceRequest,
           );
           yield* expectJson(
-            yield* failing(
-              editPath,
-              jsonRequest("PATCH", team.linus.token, { text: `${secretText} edited` }),
-            ),
+            yield* failing(editPath, jsonRequest("PATCH", team.linus.token, editBody)),
             503,
             WorkspacesUnavailable,
           );
@@ -1018,6 +1015,8 @@ describe("the text of a message", () => {
           assert.notInclude(JSON.stringify(recorded.told), secretText);
           assert.notInclude(everything, secretText);
           assert.notInclude(everything, "zq-distinctive");
+          assert.notInclude(everything, editId);
+          assert.notInclude(JSON.stringify(recorded.told), editId);
         }),
       ),
     timeout,

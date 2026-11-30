@@ -1463,13 +1463,23 @@ describe("ServerApi edit calls", () => {
       const own = messageRoutes.post(design, ada, "Old");
       const graces = messageRoutes.messagesOf(design.id)[0];
       if (graces === undefined) throw new Error("No message");
+      const editId = crypto.randomUUID();
       const [edited, changes, notAuthor, missing] = yield* withFetch(server.fetch, (api) =>
         Effect.all([
-          api.editMessage(token, id, design.id, own.id, "New *text*"),
+          api.editMessage(token, id, design.id, own.id, "New *text*", editId),
           api.listMessagesChangedAfter(token, id, design.id, { changedAfter: 0, limit: 10 }),
-          api.editMessage(token, id, design.id, graces.id, "Mine now").pipe(Effect.flip),
           api
-            .editMessage(token, id, design.id, "00000000-0000-4000-8000-000000000000", "Hi")
+            .editMessage(token, id, design.id, graces.id, "Mine now", crypto.randomUUID())
+            .pipe(Effect.flip),
+          api
+            .editMessage(
+              token,
+              id,
+              design.id,
+              "00000000-0000-4000-8000-000000000000",
+              "Hi",
+              crypto.randomUUID(),
+            )
             .pipe(Effect.flip),
         ]),
       );
@@ -1497,7 +1507,7 @@ describe("ServerApi edit calls", () => {
         ],
       );
       assert.strictEqual(server.requests[0]?.headers["content-type"], "application/json");
-      assert.strictEqual(server.requests[0]?.body, JSON.stringify({ text: "New *text*" }));
+      assert.strictEqual(server.requests[0]?.body, JSON.stringify({ text: "New *text*", editId }));
     }),
   );
 });

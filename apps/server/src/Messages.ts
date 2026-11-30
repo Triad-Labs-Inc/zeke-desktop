@@ -152,6 +152,8 @@ export class Messages extends Context.Service<
       input: {
         readonly messageId: string;
         readonly text: string;
+        /** The id the app gave the edit request, the same for its retries. */
+        readonly editId: string | undefined;
         readonly onlineUserIds: ReadonlyArray<string>;
       },
     ) => Effect.Effect<

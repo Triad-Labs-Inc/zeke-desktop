@@ -347,6 +347,7 @@ const editMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageId:
     const edited = yield* (yield* Messages).edit(access, {
       messageId: rawMessageId,
       text: body.text,
+      editId: body.editId,
       onlineUserIds,
     });
     yield* tellMessageEdited(access, edited);

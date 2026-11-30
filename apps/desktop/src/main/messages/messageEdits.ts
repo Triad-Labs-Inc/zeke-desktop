@@ -34,6 +34,12 @@ import { type EditMessageFailure, ServerUnreachable } from "../ServerApi.ts";
  *   Cancel ({@link cancelEdit}) drops a failed edit, or the newer text
  *   still waiting; a request out cannot be called back, and its answer
  *   still shows.
+ * - Each request carries an id of its own (`editId`), made here by the
+ *   caller and kept with the edit: Try again ({@link retryEdit}) sends the
+ *   failed request again with its id, and a newer text goes with a new
+ *   one. The server tells the other apps about a same text again only
+ *   when it comes with the id of the edit that saved it: a request tried
+ *   again after a lost answer, whose notice may have been lost too.
  * - A failure is classified in one place ({@link classifyEditFailure}).
  */
 
@@ -51,6 +57,11 @@ export interface MessageEdit {
    * `text` waits behind it.
    */
   readonly out: string | undefined;
+  /**
+   * The id of the request of the text last sent: the one out, or the one
+   * that failed, which Try again sends again with it.
+   */
+  readonly editId: string;
 }
 
 /** The edits not saved yet, by {@link editKeyOf}. */
@@ -67,13 +78,16 @@ export interface EditRequest {
   readonly key: ChannelKey;
   readonly messageId: string;
   readonly text: string;
+  /** The request's id: the same only when the same request is tried again. */
+  readonly editId: string;
 }
 
-/** The request {@link MessageEdit} `edit` sends now, its `out`. */
-const requestOf = (edit: MessageEdit, text: string): EditRequest => ({
+/** The request {@link MessageEdit} `edit` sends now, its `out`, with its `editId`. */
+const requestOf = (edit: MessageEdit): EditRequest => ({
   key: edit.key,
   messageId: edit.messageId,
-  text,
+  text: edit.text,
+  editId: edit.editId,
 });
 
 const withEdit = (edits: MessageEdits, edit: MessageEdit): MessageEdits =>
@@ -87,21 +101,30 @@ const withoutEdit = (edits: MessageEdits, key: string): MessageEdits => {
 
 /**
  * The person saved `text` as the text of `messageId`: the request to send
- * now, if none is out for it, and the edits after. With one out, `text`
- * waits behind it (see the top of this file).
+ * now, if none is out for it, with the id `newEditId`, and the edits after.
+ * With one out, `text` waits behind it (see the top of this file).
  */
 export const startEdit = (
   edits: MessageEdits,
   key: ChannelKey,
   messageId: string,
   text: string,
+  newEditId: string,
 ): readonly [EditRequest | undefined, MessageEdits] => {
   const known = edits.get(editKeyOf(key, messageId));
   if (known?.out !== undefined) {
     return [undefined, withEdit(edits, { ...known, text, status: "saving", problem: null })];
   }
-  const edit: MessageEdit = { key, messageId, text, status: "saving", problem: null, out: text };
-  return [requestOf(edit, text), withEdit(edits, edit)];
+  const edit: MessageEdit = {
+    key,
+    messageId,
+    text,
+    status: "saving",
+    problem: null,
+    out: text,
+    editId: newEditId,
+  };
+  return [requestOf(edit), withEdit(edits, edit)];
 };
 
 /** What the server answered an edit, as far as the edit's state cares. */
@@ -114,13 +137,14 @@ export type EditOutcome =
  * The answer to the request `sent` came: the edit ends when it was saved
  * and nothing newer waits, or when the message is gone; it shows the
  * failure otherwise; and a newer text waiting goes now, whatever the
- * answer (the request returned). Nothing for an edit that is not out
- * with that text (cancelled since).
+ * answer (the request returned), with the id `newEditId`. Nothing for an
+ * edit that is not out with that text (cancelled since).
  */
 export const finishEdit = (
   edits: MessageEdits,
   sent: EditRequest,
   outcome: EditOutcome,
+  newEditId: string,
 ): readonly [EditRequest | undefined, MessageEdits] => {
   const editKey = editKeyOf(sent.key, sent.messageId);
   const known = edits.get(editKey);
@@ -131,10 +155,14 @@ export const finishEdit = (
     return [undefined, withoutEdit(edits, editKey)];
   }
   if (known.text !== sent.text) {
-    return [
-      requestOf(known, known.text),
-      withEdit(edits, { ...known, status: "saving", problem: null, out: known.text }),
-    ];
+    const newer: MessageEdit = {
+      ...known,
+      status: "saving",
+      problem: null,
+      out: known.text,
+      editId: newEditId,
+    };
+    return [requestOf(newer), withEdit(edits, newer)];
   }
   if (outcome.kind === "saved") {
     return [undefined, withoutEdit(edits, editKey)];
@@ -146,8 +174,8 @@ export const finishEdit = (
 };
 
 /**
- * Try again: sends a failed edit's text again. Nothing for an edit that
- * is not failed.
+ * Try again: sends a failed edit's request again, its text with its id.
+ * Nothing for an edit that is not failed.
  */
 export const retryEdit = (
   edits: MessageEdits,
@@ -158,10 +186,8 @@ export const retryEdit = (
   if (known === undefined || known.status !== "failed") {
     return [undefined, edits];
   }
-  return [
-    requestOf(known, known.text),
-    withEdit(edits, { ...known, status: "saving", problem: null, out: known.text }),
-  ];
+  const again: MessageEdit = { ...known, status: "saving", problem: null, out: known.text };
+  return [requestOf(again), withEdit(edits, again)];
 };
 
 /**

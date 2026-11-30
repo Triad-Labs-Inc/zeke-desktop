@@ -99,9 +99,12 @@ const edit = (
   channelId: string,
   messageId: string,
   text: string,
+  /** The edit request's id, the same for its retries; none when left out. */
+  editId?: string,
 ) =>
-  Effect.flatMap(patch(team, session, channelId, messageId, { text }), (response) =>
-    expectJson(response, 200, MessageEdited),
+  Effect.flatMap(
+    patch(team, session, channelId, messageId, editId === undefined ? { text } : { text, editId }),
+    (response) => expectJson(response, 200, MessageEdited),
   );
 
 const read = (team: Team, session: TestSession, path: string) =>
@@ -146,7 +149,8 @@ describe("editing a message", () => {
           const second = yield* send(team, team.linus, generalId, "second");
           takeTold(team);
           const text = "  **hello**, again \n";
-          const edited = yield* edit(team, team.linus, generalId, sent.message.id, text);
+          const editId = crypto.randomUUID();
+          const edited = yield* edit(team, team.linus, generalId, sent.message.id, text, editId);
           assert.strictEqual(edited.message.text, text);
           assert.strictEqual(edited.message.change, 1);
           assert.isNotNull(edited.message.editedAt);
@@ -164,9 +168,17 @@ describe("editing a message", () => {
               mentionsRemoved: false,
             },
           ]);
-          // The same text again (a retry after a lost answer) changes nothing,
-          // and tells the same change again, in case its notice was lost too.
-          const same = yield* edit(team, team.linus, generalId, sent.message.id, text);
+          // The same text with no id, or another id, changes nothing and
+          // tells nothing: a request repeated at will costs the apps nothing.
+          for (const other of [undefined, crypto.randomUUID()]) {
+            const repeated = yield* edit(team, team.linus, generalId, sent.message.id, text, other);
+            assert.strictEqual(repeated.message.change, 1);
+            assert.deepStrictEqual(takeTold(team), []);
+          }
+          // The same request again (a retry after a lost answer) changes
+          // nothing, and tells the same change again, in case its notice was
+          // lost too.
+          const same = yield* edit(team, team.linus, generalId, sent.message.id, text, editId);
           assert.strictEqual(same.message.change, 1);
           assert.deepStrictEqual(takeTold(team), [
             {
@@ -605,7 +617,8 @@ describe("the mentions of an edit", () => {
             takeTold(team).filter((command) => command.kind === "MessagesChanged");
           const sent = yield* send(team, team.ada, news.id, "hello");
           const text = `hello ${personToken(team.grace.user.id)}`;
-          yield* edit(team, team.ada, news.id, sent.message.id, text);
+          const editId = crypto.randomUUID();
+          yield* edit(team, team.ada, news.id, sent.message.id, text, editId);
           const [first] = takeChanged();
           assert.strictEqual(first?.kind, "MessagesChanged");
           assert.deepStrictEqual(
@@ -617,7 +630,7 @@ describe("the mentions of an edit", () => {
             method: "POST",
             headers: jsonHeaders(team.ada.token),
           });
-          const retried = yield* edit(team, team.ada, news.id, sent.message.id, text);
+          const retried = yield* edit(team, team.ada, news.id, sent.message.id, text, editId);
           assert.strictEqual(retried.message.change, 1);
           assert.deepStrictEqual(takeChanged(), [first]);
           // A new text is a new edit, which she may no longer make.

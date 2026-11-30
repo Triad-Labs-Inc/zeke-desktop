@@ -457,7 +457,9 @@ export class ServerApi extends Context.Service<
     /**
      * Edits the text of message `messageId`, at `PATCH …/messages/<messageId>`,
      * and answers the message as saved, with its `editedAt` and `change`.
-     * The same text as saved answers the message as it is.
+     * The same text as saved answers the message as it is. `editId` is
+     * the request's id, the same only when the same request is tried
+     * again (see `messageEdits.ts`).
      */
     editMessage(
       token: string,
@@ -465,6 +467,7 @@ export class ServerApi extends Context.Service<
       channelId: string,
       messageId: string,
       text: string,
+      editId: string,
     ): Effect.Effect<MessageEdited, EditMessageFailure>;
 
     /**
@@ -1155,9 +1158,9 @@ const makeServerApi = ({
         );
       }),
 
-    editMessage: (token, workspaceId, channelId, messageId, text) =>
+    editMessage: (token, workspaceId, channelId, messageId, text, editId) =>
       Effect.gen(function* () {
-        const body = yield* encodeBody(encodeEditMessage({ text }));
+        const body = yield* encodeBody(encodeEditMessage({ text, editId }));
         return yield* sendReadingRefusals(
           messagePath(workspaceId, channelId, messageId),
           jsonRequest("PATCH", body, bearer(token)),
