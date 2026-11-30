@@ -45,6 +45,7 @@ import {
   stretchOf,
   toLayout4,
   toLayout6,
+  toLayout7,
 } from "./cacheFakes.ts";
 
 /**
@@ -861,6 +862,67 @@ describe("the queue and the account's files", () => {
         );
         const database = new DatabaseSync(filePath);
         const version = database.prepare("PRAGMA user_version").get()?.["user_version"];
+        database.close();
+        assert.strictEqual(version, cacheLayoutVersion);
+      }),
+  );
+
+  it.effect(
+    "brings a file of layout 7 up to date: edits' columns added, then runs dropped by step 9, a queued reply's excerpt kept",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const key = { accountId: ada, workspaceId: engine, channelId: generalId };
+        yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(
+              key,
+              stretchOf(
+                [1, 2, 3].map((sequence) => savedCopy(unsent(10 + sequence), sequence, "someone")),
+              ),
+            );
+            yield* cache.queueUnsent({
+              ...unsent(1),
+              reply: {
+                parentMessageId: savedCopy(unsent(11), 1, "someone").id,
+                parentExcerpt: "Unsent 11",
+                parentExcerptCut: false,
+                alsoInChannel: false,
+              },
+            });
+          }),
+        );
+        const filePath = path.join(folder, cacheFileName(ada));
+        toLayout7(filePath);
+        const [newest, queue] = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            return [
+              yield* cache.newestMessages(key, 10),
+              yield* cache.unsentMessages(ada),
+            ] as const;
+          }),
+        );
+        // Step 9 dropped the run (emptying plain replies' excerpts in place
+        // would walk every reply): the next load brings the messages back
+        // from the server.
+        assert.isUndefined(newest);
+        // The queue is not touched, a queued reply's excerpt included.
+        assert.deepStrictEqual(
+          queue.map((entry) => [entry.text, entry.reply?.parentExcerpt]),
+          [["Unsent 1", "Unsent 11"]],
+        );
+        const database = new DatabaseSync(filePath);
+        const version = database.prepare("PRAGMA user_version").get()?.["user_version"];
+        // Step 8's columns are there; the channel's new run knows no change.
+        assert.deepStrictEqual(
+          database
+            .prepare("SELECT run_first, run_last, changes_known FROM channels WHERE channel_id = ?")
+            .all(generalId)
+            .map((row) => ({ ...row })),
+          [{ run_first: null, run_last: null, changes_known: 0 }],
+        );
+        database.prepare("SELECT edited_at, change FROM messages LIMIT 1").all();
         database.close();
         assert.strictEqual(version, cacheLayoutVersion);
       }),

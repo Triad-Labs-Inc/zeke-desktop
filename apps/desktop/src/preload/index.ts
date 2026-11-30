@@ -185,6 +185,28 @@ const api: ZekeApi = {
     }),
   deleteGoneUnsent: (accountId, clientMessageIds) =>
     ipcRenderer.invoke(IpcChannel.deleteGoneUnsent, { accountId, clientMessageIds }),
+  editMessage: (accountId, workspaceId, channelId, messageId, text) =>
+    ipcRenderer.invoke(IpcChannel.editMessage, {
+      accountId,
+      workspaceId,
+      channelId,
+      messageId,
+      text,
+    }),
+  retryMessageEdit: (accountId, workspaceId, channelId, messageId) =>
+    ipcRenderer.invoke(IpcChannel.retryMessageEdit, {
+      accountId,
+      workspaceId,
+      channelId,
+      messageId,
+    }),
+  cancelMessageEdit: (accountId, workspaceId, channelId, messageId) =>
+    ipcRenderer.invoke(IpcChannel.cancelMessageEdit, {
+      accountId,
+      workspaceId,
+      channelId,
+      messageId,
+    }),
   openMessageLink: (url) => ipcRenderer.invoke(IpcChannel.openMessageLink, url),
   onMessagesChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: MessagesViewEncoded) => listener(view);

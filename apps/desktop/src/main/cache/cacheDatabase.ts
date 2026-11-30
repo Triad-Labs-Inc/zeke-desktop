@@ -13,6 +13,8 @@ import {
   unusableOnFailure,
 } from "./cacheSql.ts";
 import {
+  changesKnownAfter,
+  changesKnownAfterFeed,
   joinRun,
   type MessageStretch,
   messagesInSpan,
@@ -41,8 +43,10 @@ import { toUnsentMessages, unsentQueueQueryFor } from "./unsentRows.ts";
  * statements on message rows in `cacheMessages.ts`.
  *
  * Runs: each channel row names its current run (`run_id`, a random id)
- * and its span (`run_first`, `run_last`), and every message row belongs to
- * one run. Reads go through the channel's current run only, so messages
+ * and its span (`run_first`, `run_last`), and how far the channel's changes
+ * are known for its rows (`changes_known`, by `changesKnownAfter` and
+ * `changesKnownAfterFeed` in `messageRuns.ts`, as in the state), and every
+ * message row belongs to one run. Reads go through the channel's current run only, so messages
  * of two runs can never be read as one, and only inside its span. A new
  * stretch that `joinRun` says replaces the run starts a new run; leaving a
  * channel or a workspace takes its rows away. Either way the old run's id
@@ -191,8 +195,14 @@ const refuseNewerLayout = (filePath: string) => {
   }
 };
 
-/** Brings the file's layout up to date, or throws when it cannot. */
-const migrate = (database: DatabaseSync) => {
+/**
+ * Brings the file's layout up to date, or throws when it cannot. Returns
+ * whether it ran any step: a step may write over text, which the
+ * write-ahead log keeps until it is truncated. (Step 9 writes over none:
+ * it drops every run, whose rows the chunked deletion takes, and that
+ * deletion truncates the log when it ends.)
+ */
+const migrate = (database: DatabaseSync): boolean => {
   const version = layoutOf(database);
   if (version > cacheLayoutVersion) {
     throw new CacheFileUnusable("newer-layout");
@@ -216,6 +226,7 @@ const migrate = (database: DatabaseSync) => {
       database.exec(`PRAGMA user_version = ${from + 1}`);
     });
   }
+  return version < cacheLayoutVersion;
 };
 
 /** What {@link CacheDatabase.saveMessages} did; for tests and the benchmark. */
@@ -295,7 +306,11 @@ const durably = <A>(database: DatabaseSync, work: () => A): A => {
  * the deleted text is in none of the cache's files (`-shm` holds only an
  * index). Until then it is still in the `-wal` file, and, as for any
  * deleted file, the file system may keep the freed blocks on the disk
- * until it reuses them.
+ * until it reuses them. Text written over (an edit, an edited parent's
+ * excerpt on its replies) leaves the same way: the older copy of its page
+ * stays in the main file and the `-wal` file until that checkpoint, which
+ * `Cache.ts` runs after such a write too
+ * ({@link CacheDatabase.takeTextOverwritten}).
  *
  * `maxPageCount` is for tests only: the most pages the file may grow to,
  * so a test can fill it as a full disk would. The app never passes it.
@@ -316,15 +331,26 @@ export const openCacheDatabase = (
       // A whole number from a test, never from outside.
       database.exec(`PRAGMA max_page_count = ${Math.trunc(options.maxPageCount)}`);
     }
-    migrate(database);
-    return makeCacheDatabase(database);
+    return makeCacheDatabase(database, migrate(database));
   } catch (error) {
     database.close();
     throw error;
   }
 };
 
-const makeCacheDatabase = (database: DatabaseSync) => {
+/** `stretch`, read from a run, as fresh as the run's changes are known. */
+const asFreshAs = <A extends { readonly latestChange?: number | undefined }>(
+  stretch: A | undefined,
+  changesKnown: number,
+): A | undefined =>
+  stretch === undefined ? undefined : { ...stretch, latestChange: changesKnown };
+
+const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
+  // Whether a write since the last `takeTextOverwritten` put a newer text
+  // over an older one (see `makeMessageRows`); a step that brought the
+  // layout up to date counts too.
+  let textOverwritten = migrated;
+
   const statements = {
     workspaces: database.prepare(
       "SELECT workspace_id AS id, name, role FROM workspaces ORDER BY position",
@@ -348,7 +374,7 @@ const makeCacheDatabase = (database: DatabaseSync) => {
       "SELECT channel_id AS id, run_id AS runId FROM channels WHERE workspace_id = ?",
     ),
     runOf: database.prepare(
-      `SELECT run_id AS runId, run_first AS first, run_last AS last
+      `SELECT run_id AS runId, run_first AS first, run_last AS last, changes_known AS changesKnown
        FROM channels WHERE channel_id = ? AND workspace_id = ?`,
     ),
     deleteChannelsOf: database.prepare("DELETE FROM channels WHERE workspace_id = ?"),
@@ -370,8 +396,10 @@ const makeCacheDatabase = (database: DatabaseSync) => {
        WHERE channels.workspace_id = excluded.workspace_id`,
     ),
     setRun: database.prepare(
-      "UPDATE channels SET run_id = ?, run_first = ?, run_last = ? WHERE channel_id = ?",
+      `UPDATE channels SET run_id = ?, run_first = ?, run_last = ?, changes_known = ?
+       WHERE channel_id = ?`,
     ),
+    setChangesKnown: database.prepare("UPDATE channels SET changes_known = ? WHERE channel_id = ?"),
 
     pruneAuthors: database.prepare(
       `DELETE FROM authors
@@ -432,24 +460,38 @@ const makeCacheDatabase = (database: DatabaseSync) => {
     );
   };
 
-  const rows = makeMessageRows(database);
+  const rows = makeMessageRows(database, () => {
+    textOverwritten = true;
+  });
 
   /**
-   * The channel's current run and its span (`undefined` while it is
-   * empty), when the channel is in the workspace's cached list.
+   * The channel's current run, its span (`undefined` while it is empty)
+   * and how far its changes are known, when the channel is in the
+   * workspace's cached list.
    */
   const runOf = (
     workspaceId: string,
     channelId: string,
-  ): { readonly runId: string; readonly span: SequenceSpan | undefined } | undefined => {
+  ):
+    | {
+        readonly runId: string;
+        readonly span: SequenceSpan | undefined;
+        readonly changesKnown: number;
+      }
+    | undefined => {
     const row = statements.runOf.get(channelId, workspaceId);
     if (row === undefined) {
       return undefined;
     }
     const runId = textOf(row["runId"]);
+    const changesKnown = numberOf(row["changesKnown"]);
     return row["first"] === null || row["last"] === null
-      ? { runId, span: undefined }
-      : { runId, span: { first: numberOf(row["first"]), last: numberOf(row["last"]) } };
+      ? { runId, span: undefined, changesKnown }
+      : {
+          runId,
+          span: { first: numberOf(row["first"]), last: numberOf(row["last"]) },
+          changesKnown,
+        };
   };
 
   /** Deletes a workspace's channels and its row, and drops their runs. Inside a transaction. */
@@ -510,6 +552,20 @@ const makeCacheDatabase = (database: DatabaseSync) => {
      * throwing, and the caller tries again later.
      */
     checkpoint: (): boolean => numberOf(statements.checkpoint.get()?.["busy"]) === 0,
+
+    /**
+     * Whether a write since the last call put a newer text over an older
+     * one: an edit of a message, an excerpt of an edited parent, or a step
+     * that brought the layout up to date. The older text is still in the
+     * write-ahead log, and in the main file's pages it replaced until the
+     * log is copied back, so the caller truncates the log as after a
+     * removal ({@link openCacheDatabase} says why that is enough). Resets.
+     */
+    takeTextOverwritten: (): boolean => {
+      const taken = textOverwritten;
+      textOverwritten = false;
+      return taken;
+    },
 
     /** The account's workspaces, in the server's order; empty when none are cached. */
     workspaces: (): ReadonlyArray<WorkspaceView> => decodeWorkspaces(statements.workspaces.all()),
@@ -607,7 +663,9 @@ const makeCacheDatabase = (database: DatabaseSync) => {
      */
     newestMessages: (workspaceId: string, channelId: string, limit: number) => {
       const run = runOf(workspaceId, channelId);
-      return run === undefined ? undefined : rows.newestPage(channelId, run.runId, run.span, limit);
+      return run === undefined
+        ? undefined
+        : asFreshAs(rows.newestPage(channelId, run.runId, run.span, limit), run.changesKnown);
     },
 
     /**
@@ -620,7 +678,10 @@ const makeCacheDatabase = (database: DatabaseSync) => {
       const run = runOf(workspaceId, channelId);
       return run === undefined
         ? undefined
-        : rows.pageBefore(channelId, run.runId, run.span, before, limit);
+        : asFreshAs(
+            rows.pageBefore(channelId, run.runId, run.span, before, limit),
+            run.changesKnown,
+          );
     },
 
     /**
@@ -650,7 +711,13 @@ const makeCacheDatabase = (database: DatabaseSync) => {
         // An empty run is simply filled; a run with a span is dropped.
         const runId =
           change === "replace" && current.span !== undefined ? randomUUID() : current.runId;
-        statements.setRun.run(runId, span.first, span.last, channelId);
+        const changesKnown =
+          changesKnownAfter(
+            current.span === undefined ? undefined : current.changesKnown,
+            change,
+            stretch,
+          ) ?? 0;
+        statements.setRun.run(runId, span.first, span.last, changesKnown, channelId);
         rows.write(runId, span, stretch, messages);
         if (runId !== current.runId) {
           rows.keepNewerSummaries(current.runId, runId, messages);
@@ -674,7 +741,10 @@ const makeCacheDatabase = (database: DatabaseSync) => {
       const run = runOf(workspaceId, channelId);
       return run === undefined
         ? undefined
-        : rows.threadPage(channelId, run.runId, run.span, parent, before, limit);
+        : asFreshAs(
+            rows.threadPage(channelId, run.runId, run.span, parent, before, limit),
+            run.changesKnown,
+          );
     },
 
     /**
@@ -687,6 +757,48 @@ const makeCacheDatabase = (database: DatabaseSync) => {
         const run = runOf(workspaceId, channelId);
         if (run?.span !== undefined) {
           rows.writeThreadPage(run.runId, run.span, page);
+          const changesKnown = changesKnownAfter(run.changesKnown, "merge", page) ?? 0;
+          if (changesKnown !== run.changesKnown) {
+            statements.setChangesKnown.run(changesKnown, channelId);
+          }
+        }
+      }),
+
+    /**
+     * Copies of messages of the channel read after a change (an edit's
+     * answer, a page of the catch-up of changes): each row the run holds
+     * takes the newer one by `change` (see `applyChanges` in
+     * `cacheMessages.ts`); one it does not hold is left out. The thread
+     * summaries they tell of move forward on the parents the run holds,
+     * as from any read (`moveSummariesForward`). With
+     * `covered`, the copies hold every change after `from` up to
+     * `reached`, and what the run knows moves by `changesKnownAfterFeed`.
+     */
+    saveChanges: (
+      workspaceId: string,
+      channelId: string,
+      messages: ReadonlyArray<Message>,
+      covered: { readonly from: number; readonly reached: number } | undefined,
+    ) =>
+      inTransaction(database, () => {
+        const run = runOf(workspaceId, channelId);
+        if (run === undefined) {
+          return;
+        }
+        const ofChannel = messages.filter((message) => message.channelId === channelId);
+        rows.applyChanges(run.runId, ofChannel);
+        // The summaries they tell of move forward too: a reply an edit made
+        // name someone tells, in its parent's summary, that they follow it.
+        rows.moveSummariesForward(run.runId, ofChannel);
+        if (covered !== undefined && run.span !== undefined) {
+          const changesKnown = changesKnownAfterFeed(
+            run.changesKnown,
+            covered.from,
+            covered.reached,
+          );
+          if (changesKnown !== run.changesKnown) {
+            statements.setChangesKnown.run(changesKnown, channelId);
+          }
         }
       }),
 

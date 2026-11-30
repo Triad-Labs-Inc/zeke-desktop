@@ -42,8 +42,11 @@ import {
   broadcastNeedingWarning,
   type MentionCandidate,
   mentionsTooMany,
+  type NamedPerson,
   pickedStillIn,
+  picksAfterChange,
   toSentText,
+  withPickAt,
   writtenName,
 } from "../lib/mentions.ts";
 import { maxMentionedPeople } from "@zeke/shared/mentionTokens";
@@ -51,6 +54,10 @@ import { answered, handOver, shownText, startComposer, typeText } from "../lib/c
 import { queueFullLine, type SendQueueLine } from "../lib/sendQueueLine.ts";
 import { isConversation } from "../lib/conversations.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
+import { editHint, editNotSavedLine } from "../lib/messageEdits.ts";
+import { isInsidePopup } from "../lib/modalDialog.ts";
+import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
+import type { DraftStore, TypedDraft } from "../lib/useMessageEditing.ts";
 import { draftKeyOf, type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { cn } from "../lib/utils.ts";
@@ -67,6 +74,38 @@ import { createTriggerMenuController, TriggerMenu, TriggerMenuInput } from "./ui
 
 /** From this many characters on, the text box shows how many there are. */
 const showCountFrom = 9_000;
+
+/** The edit box's Cancel and Save: 28 high, 13px medium, as the design has them. */
+const editButtonClass = "h-7 rounded-md px-2.5 py-0 text-[13px]/[18px]";
+
+/**
+ * The box as an edit box, in place of a saved message's text (`edit` on
+ * {@link MessageComposer}; the row that shows it is in `message-rows.tsx`).
+ */
+export interface ComposerEdit {
+  readonly messageId: string;
+  /** The message's text as saved, tokens and all. */
+  readonly savedText: string;
+  /** The saved text as the box shows it (`toTypedText`). */
+  readonly savedTypedText: string;
+  /** What the box opens with when it keeps no draft for the message. */
+  readonly start: { readonly text: string; readonly picked: ReadonlyArray<NamedPerson> };
+  /** Whether the message is a reply shown only in its thread: `@channel` and `@here` ask nothing there. */
+  readonly isPlainReply: boolean;
+  /** Where the box keeps what was typed, by message id (`MessageEditing.drafts`). */
+  readonly drafts: DraftStore;
+  /**
+   * Save with a changed text: `sentText` is the text to save, names as
+   * tokens; `typed`, what the box held, comes back if it is not saved.
+   */
+  readonly onSave: (sentText: string, typed: TypedDraft) => void;
+  /** The last save of this message was not taken: the box says so under it. */
+  readonly notSaved: boolean;
+  /** Whether the box takes the focus as it opens. */
+  readonly takesFocus: boolean;
+  /** Cancel, Escape, or Save with the text unchanged: the box closes. */
+  readonly onCancel: () => void;
+}
 
 /**
  * The text box at the bottom of a channel the person is in, and the same
@@ -130,6 +169,25 @@ const showCountFrom = 9_000;
  *   sign-in being checked, or messages not saved on this computer), with
  *   Try again, else who else is typing. Neither is there while the other
  *   matters: typing is not shown while the live connection is down.
+ * - Up arrow in the empty box, with the picker closed, edits the person's
+ *   last message here, or gives the focus back to the edit box already
+ *   open there (`onEditLast`, which says whether it did).
+ *
+ * With `edit`, the same box edits a saved message in place of its text
+ * ({@link ComposerEdit}): it opens on the message's text with names for
+ * its tokens (`toTypedText`), takes the focus with the caret at the end,
+ * and keeps what is typed in `edit.drafts`, never the channel's draft. Its
+ * bottom row ends with Cancel and Save in place of Send; Enter saves, with
+ * the same key rules as sending, and Escape anywhere in the box cancels,
+ * after the picker and the popovers have had it (the thread panel leaves
+ * alone an Escape from inside `[data-message-edit]`, and one from inside
+ * any open popup, `isInsidePopup`, since that Escape is the popup's,
+ * wherever it renders). Save sends what the box shows after the
+ * mention conversion, as Send does; unchanged since it opened, it only
+ * closes. While the box is empty or only spaces, Save is off and Enter
+ * does nothing. `@channel` or `@here` the saved text did not count
+ * (`mentionClaimsOf`) asks first, as a send does, in the words of saving. It reports no typing, and under it is a hint of
+ * the keys in place of the quiet line.
  */
 export function MessageComposer({
   entry,
@@ -144,6 +202,8 @@ export function MessageComposer({
   footer = null,
   onQueued,
   mentions = noComposerMentions,
+  onEditLast,
+  edit,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -169,17 +229,28 @@ export function MessageComposer({
   onQueued?: () => void;
   /** Who the picker offers and what the warning says (see {@link ComposerMentions}). */
   mentions?: ComposerMentions;
+  /** Up arrow in the empty box: edits the person's last message here; says whether it did. */
+  onEditLast?: () => boolean;
+  /** The box as an edit box of a saved message (see {@link ComposerEdit}). */
+  edit?: ComposerEdit;
 }) {
-  const draftKey = draftKeyOf(entry, channel, reply?.parentMessageId);
-  const [state, setState] = useState(() => startComposer(messages.draftOf(draftKey)));
+  const drafts: DraftStore = edit?.drafts ?? messages;
+  const draftKey = edit?.messageId ?? draftKeyOf(entry, channel, reply?.parentMessageId);
+  const [state, setState] = useState(() => {
+    if (edit !== undefined && drafts.draftOf(draftKey) === "") {
+      drafts.setDraft(draftKey, edit.start.text);
+      drafts.setPicked(draftKey, edit.start.picked);
+    }
+    return startComposer(drafts.draftOf(draftKey));
+  });
   // A text the main process did not queue was put back into this box's
   // draft (`MessagesController.putBack`): the box shows the draft again,
-  // which holds it and what was typed here since.
-  const putBackCount = messages.putBackCountOf(draftKey);
+  // which holds it and what was typed here since. Never into an edit box.
+  const putBackCount = edit === undefined ? messages.putBackCountOf(draftKey) : 0;
   const [seenPutBack, setSeenPutBack] = useState(putBackCount);
   if (seenPutBack !== putBackCount) {
     setSeenPutBack(putBackCount);
-    setState((current) => typeText(current, messages.draftOf(draftKey)));
+    setState((current) => typeText(current, drafts.draftOf(draftKey)));
   }
   // What the status line last told screen readers: only a change of kind
   // (offline, the sign-in checked, not saved) is announced again, not each
@@ -204,12 +275,46 @@ export function MessageComposer({
   // What the link box acts on while it is open.
   const [linkTarget, setLinkTarget] = useState<LinkTarget | null>(null);
 
+  // An edit box takes the focus when it opens, with the caret at the end,
+  // and comes into view without moving the list more than it must. When it
+  // closes, a draft left as it started is not worth keeping.
+  const [opened] = useState(() =>
+    edit === undefined
+      ? undefined
+      : {
+          drafts,
+          key: draftKey,
+          unchanged: [edit.start.text, edit.savedTypedText],
+          takesFocus: edit.takesFocus,
+        },
+  );
+  useEffect(() => {
+    if (opened === undefined) {
+      return undefined;
+    }
+    const element = textarea.current;
+    if (element !== null && opened.takesFocus) {
+      element.focus({ preventScroll: true });
+      element.setSelectionRange(element.value.length, element.value.length);
+      element.closest("[data-message-edit]")?.scrollIntoView({ block: "nearest" });
+    }
+    return () => {
+      if (opened.unchanged.includes(opened.drafts.draftOf(opened.key))) {
+        opened.drafts.setDraft(opened.key, "");
+      }
+    };
+  }, [opened]);
+
   const view = messagesOf(messages, entry, channel);
   const { text } = state;
   const sending = state.handedOver !== null;
-  const cap = view?.queueFull ?? null;
+  // An edit is never queued: the queue's caps do not apply to it.
+  const cap = edit === undefined ? (view?.queueFull ?? null) : null;
 
   const reportTyping = (isTyping: boolean) => {
+    if (edit !== undefined) {
+      return;
+    }
     window.zeke
       .reportTyping(
         entry.accountId,
@@ -224,8 +329,20 @@ export function MessageComposer({
   const changeText = (next: string) => {
     setState((current) => typeText(current, next));
     reportTyping(next !== "");
-    messages.setDraft(draftKey, next);
-    messages.setPicked(draftKey, pickedStillIn(next, messages.pickedOf(draftKey)));
+    const before = drafts.draftOf(draftKey);
+    drafts.setDraft(draftKey, next);
+    drafts.setPicked(
+      draftKey,
+      pickedStillIn(
+        next,
+        picksAfterChange(
+          before,
+          next,
+          drafts.pickedOf(draftKey),
+          textarea.current?.value === next ? textarea.current.selectionEnd : undefined,
+        ),
+      ),
+    );
   };
 
   const edits = useTextEdits(textarea, changeText, () => composing.current);
@@ -284,24 +401,28 @@ export function MessageComposer({
     [choices.formattingShown, shown, selectionStart, selectionEnd],
   );
 
-  const pick = (candidate: MentionCandidate) => {
-    const picked = messages.pickedOf(draftKey);
-    if (!picked.some((person) => person.userId === candidate.userId)) {
-      messages.setPicked(draftKey, [
-        ...picked,
-        { userId: candidate.userId, name: writtenName(candidate.name) },
-      ]);
-    }
+  // Picked from the picker, whose name is about to be written at `at`: in
+  // its place among the picks, so two people of one name each keep theirs.
+  const pick = (candidate: MentionCandidate, at: number) => {
+    drafts.setPicked(
+      draftKey,
+      withPickAt(drafts.draftOf(draftKey), at, drafts.pickedOf(draftKey), {
+        userId: candidate.userId,
+        name: writtenName(candidate.name),
+      }),
+    );
   };
 
   // What would be sent, the picked names as tokens: its length is the
   // one the server counts.
-  const picked = pickedStillIn(text, messages.pickedOf(draftKey));
+  const picked = pickedStillIn(text, drafts.pickedOf(draftKey));
   const sentText = toSentText(text, picked, mentions.inChannel);
   const problem = messageTextProblem(sentText);
   const tooLongBy = sentText.length - messageMaxLength;
   const tooManyPeople = mentionsTooMany(sentText);
   const canSend = !sending && problem === undefined && !tooManyPeople && cap === null;
+  // An edit is never sending or capped: only the text decides.
+  const canSave = problem === undefined && !tooManyPeople;
 
   /**
    * Sends what the box holds, after the broadcast warning when it needs
@@ -360,7 +481,71 @@ export function MessageComposer({
       });
   };
 
+  /** Closes the edit box, forgetting what was typed in it. */
+  const cancelEdit = () => {
+    drafts.setDraft(draftKey, "");
+    edit?.onCancel();
+  };
+
+  /**
+   * Saves what the edit box holds as the message's new text: empty, it
+   * does nothing (Save is off); unchanged, it only closes; with a
+   * broadcast the saved text did not count, after the warning when it
+   * needs one.
+   */
+  const save = (confirmed = false) => {
+    if (edit === undefined || !canSave) {
+      return;
+    }
+    // Nothing changed in the box: it only closes (an edit not saved yet
+    // keeps its own Try again). Back to the saved text from such an edit
+    // saves it, so the edit not saved gives way.
+    const openedOnSaved = edit.start.text === edit.savedTypedText;
+    if (text === edit.start.text || (openedOnSaved && sentText === edit.savedText)) {
+      cancelEdit();
+      return;
+    }
+    const broadcast = confirmed
+      ? undefined
+      : broadcastNeedingWarning({
+          sentText,
+          peopleInChannel: mentions.peopleInChannel,
+          isPlainReply: edit.isPlainReply,
+        });
+    // An edit notifies only for a broadcast the saved text did not count
+    // already; `@channel` saved covers `@here`, which reaches fewer people.
+    const savedClaims = mentionClaimsOf(edit.savedText);
+    const alreadySaid = savedClaims.channel || (broadcast === "here" && savedClaims.here);
+    if (broadcast !== undefined && !alreadySaid) {
+      setWarning(broadcast);
+      return;
+    }
+    // Saved: no longer a draft of this message (it comes back if not saved).
+    drafts.setDraft(draftKey, "");
+    edit.onSave(sentText, { text, picked });
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    // An input method confirms a word with Enter, and Escape cancels it.
+    // Chromium marks that keydown as composing, and older ones as key code 229.
+    const composingNow =
+      composing.current || event.nativeEvent.isComposing || event.keyCode === 229;
+    if (
+      event.key === "ArrowUp" &&
+      onEditLast !== undefined &&
+      shownText(state) === "" &&
+      !picker.isOpen() &&
+      !composingNow &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      !event.ctrlKey
+    ) {
+      if (onEditLast()) {
+        event.preventDefault();
+      }
+      return;
+    }
     if (event.key !== "Enter") {
       return;
     }
@@ -368,9 +553,7 @@ export function MessageComposer({
     if (picker.isOpen()) {
       return;
     }
-    // An input method confirms a word with Enter. Chromium marks that
-    // keydown as composing, and older ones as key code 229.
-    if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) {
+    if (composingNow) {
       return;
     }
     const current = edits.current();
@@ -390,7 +573,30 @@ export function MessageComposer({
       return;
     }
     event.preventDefault();
-    void send();
+    if (edit === undefined) {
+      void send();
+    } else {
+      save();
+    }
+  };
+
+  /**
+   * Escape anywhere in the edit box (its text, Save, Cancel, the
+   * formatting row) cancels the edit, once what was opened from the box
+   * had it: the mention picker (see `trigger-menu`), a popover, the
+   * broadcast warning, or an input method's word.
+   */
+  const onEditKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (edit === undefined || event.key !== "Escape" || event.defaultPrevented) {
+      return;
+    }
+    const composingNow =
+      composing.current || event.nativeEvent.isComposing || event.keyCode === 229;
+    if (composingNow || picker.isOpen() || linkTarget !== null || isInsidePopup(event.target)) {
+      return;
+    }
+    event.preventDefault();
+    cancelEdit();
   };
 
   let line: ReactNode = null;
@@ -445,7 +651,17 @@ export function MessageComposer({
   };
 
   return (
-    <div className="flex shrink-0 flex-col gap-1.5 px-6 pb-1">
+    <div
+      // For the thread panel: an Escape from inside an edit box is the
+      // box's, never the panel's. (It also leaves alone an Escape from
+      // inside any open popup, `isInsidePopup`: that one is the popup's.)
+      data-message-edit={edit === undefined ? undefined : "true"}
+      onKeyDown={onEditKeyDown}
+      className={cn(
+        "flex shrink-0 flex-col",
+        edit === undefined ? "gap-1.5 px-6 pb-1" : "min-w-0 flex-1 gap-2",
+      )}
+    >
       <TriggerMenu
         controller={picker}
         triggers={[{ char: "@", spaces: 3, maxLength: 64 }]}
@@ -458,8 +674,16 @@ export function MessageComposer({
         <div
           ref={setBox}
           className={cn(
-            "group/box flex flex-col rounded-lg border bg-background has-[textarea:focus]:ring-[3px] has-[textarea:focus]:ring-ring/50",
-            invalid ? "border-destructive" : "has-[textarea:focus]:border-border-strong",
+            "group/box flex flex-col rounded-lg border bg-background",
+            // The edit box has the strong border throughout, and no ring:
+            // the band of the row it sits on already marks it.
+            edit === undefined &&
+              "has-[textarea:focus]:ring-[3px] has-[textarea:focus]:ring-ring/50",
+            invalid
+              ? "border-destructive"
+              : edit === undefined
+                ? "has-[textarea:focus]:border-border-strong"
+                : "border-border-strong",
           )}
         >
           {choices.formattingShown ? (
@@ -500,7 +724,8 @@ export function MessageComposer({
               />
             }
           />
-          {/* The bottom row: actions on the left ("Aa", emoji, "@"), Send on the right. */}
+          {/* The bottom row: actions on the left ("Aa", emoji, "@"), Send on the
+              right, or in an edit box Cancel and Save. */}
           <div
             className="flex h-[42px] items-center justify-between pr-[7px] pl-1.5"
             onMouseDown={focusTextFromRow}
@@ -540,25 +765,41 @@ export function MessageComposer({
                 <TooltipContent side="top">Mention someone</TooltipContent>
               </Tooltip>
             </div>
-            <div className="flex items-center gap-1">
-              <Button
-                variant="send"
-                size="icon-row"
-                aria-label="Send"
-                // The spinner while a send is out is darker than the pale
-                // icon of an empty box.
-                className={cn(sending && "data-disabled:text-muted-foreground")}
-                disabled={!canSend}
-                pendingAnnouncement="Sending"
-                onClick={() => send()}
-              >
-                {sending ? (
-                  <LoaderCircleIcon aria-hidden="true" className="animate-spin" />
-                ) : (
-                  <SendHorizontalIcon aria-hidden="true" strokeWidth={2} />
-                )}
-              </Button>
-            </div>
+            {edit === undefined ? (
+              <div className="flex items-center gap-1">
+                <Button
+                  variant="send"
+                  size="icon-row"
+                  aria-label="Send"
+                  // The spinner while a send is out is darker than the pale
+                  // icon of an empty box.
+                  className={cn(sending && "data-disabled:text-muted-foreground")}
+                  disabled={!canSend}
+                  pendingAnnouncement="Sending"
+                  onClick={() => send()}
+                >
+                  {sending ? (
+                    <LoaderCircleIcon aria-hidden="true" className="animate-spin" />
+                  ) : (
+                    <SendHorizontalIcon aria-hidden="true" strokeWidth={2} />
+                  )}
+                </Button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <Button variant="outline" className={editButtonClass} onClick={cancelEdit}>
+                  Cancel
+                </Button>
+                <Button
+                  className={editButtonClass}
+                  disabled={!canSave}
+                  aria-describedby={invalid ? problemId : undefined}
+                  onClick={() => save()}
+                >
+                  Save
+                </Button>
+              </div>
+            )}
           </div>
         </div>
         <MentionPickerContent mentions={mentions} anchor={box} onPick={pick} />
@@ -574,40 +815,58 @@ export function MessageComposer({
       <BroadcastWarning
         broadcast={warning}
         mentions={mentions}
+        saving={edit !== undefined}
         onEdit={() => {
           setWarning(null);
           textarea.current?.focus();
         }}
         onSend={() => {
           setWarning(null);
+          if (edit !== undefined) {
+            save(true);
+            return undefined;
+          }
           return send(true);
         }}
       />
       {line}
-      {footer}
-      {/* Its height is kept when empty, so the page does not move when it changes. */}
-      <div className="flex h-[18px] min-w-0 items-center gap-2">
-        <p
-          title={queueLine?.text}
-          className="min-w-0 truncate text-xs/[18px] text-muted-foreground"
-        >
-          {queueLine?.text ?? typing}
+      {edit === undefined ? (
+        <>
+          {footer}
+          {/* Its height is kept when empty, so the page does not move when it changes. */}
+          <div className="flex h-[18px] min-w-0 items-center gap-2">
+            <p
+              title={queueLine?.text}
+              className="min-w-0 truncate text-xs/[18px] text-muted-foreground"
+            >
+              {queueLine?.text ?? typing}
+            </p>
+            {/* Announced apart, so a new count alone does not interrupt the person. */}
+            <p aria-live="polite" className="sr-only">
+              {queueLine === null ? typing : announced.text}
+            </p>
+            {queueLine !== null && queueLine.kind !== "not-saved" ? (
+              <Button
+                variant="link"
+                className="h-[18px] px-0 py-0 text-xs/[18px]"
+                pendingAnnouncement="Trying again"
+                onClick={() => messages.act(() => window.zeke.refreshMessages())}
+              >
+                Try again
+              </Button>
+            ) : null}
+          </div>
+        </>
+      ) : edit.notSaved ? (
+        <p className="text-xs/4 text-muted-foreground">
+          <span role="alert" className="text-destructive">
+            {editNotSavedLine}
+          </span>{" "}
+          {editHint}
         </p>
-        {/* Announced apart, so a new count alone does not interrupt the person. */}
-        <p aria-live="polite" className="sr-only">
-          {queueLine === null ? typing : announced.text}
-        </p>
-        {queueLine !== null && queueLine.kind !== "not-saved" ? (
-          <Button
-            variant="link"
-            className="h-[18px] px-0 py-0 text-xs/[18px]"
-            pendingAnnouncement="Trying again"
-            onClick={() => messages.act(() => window.zeke.refreshMessages())}
-          >
-            Try again
-          </Button>
-        ) : null}
-      </div>
+      ) : (
+        <p className="text-xs/4 text-muted-foreground">{editHint}</p>
+      )}
     </div>
   );
 }

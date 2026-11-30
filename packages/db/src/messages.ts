@@ -1,5 +1,6 @@
 import { mentionClaimsOf, mentionsNothing } from "@zeke/shared/mentionClaims";
 import type { ChannelNotify } from "@zeke/shared/notifySettings";
+import { messageChangesMaxLimit } from "@zeke/shared";
 import { canPostInChannel, canPostInConversation } from "@zeke/shared/workspacePermissions";
 import { and, asc, eq, gt, inArray, lt, lte, or } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
@@ -14,7 +15,7 @@ import {
 } from "./Database.ts";
 import { type ChannelAccess, lockChannel, type NoChannelAccess } from "./channels.ts";
 import { isListedFor } from "./conversationLists.ts";
-import { latestSequenceOf } from "./latestSequence.ts";
+import { latestChangeOf, latestSequenceOf } from "./latestSequence.ts";
 import {
   checkMentionClaims,
   mentionCountOf,
@@ -28,15 +29,19 @@ import {
   type ChannelMessagePage,
   checkCanRead,
   checkPageRequest,
+  readLatestChange,
+  readLatestPositions,
   readLatestSequence,
   readPage,
   selectMessages,
   toChannelMessage,
+  toChannelMessages,
 } from "./messageRows.ts";
 import {
   channelMembers,
   channels,
   conversationPeople,
+  isChangedRow,
   isMainListRow,
   messages,
   workspaceMembers,
@@ -71,9 +76,11 @@ import {
  * is decided by `canReadChannel` and `canPostInChannel` in
  * `@zeke/shared/workspacePermissions`.
  *
- * Messages are only ever added. Nothing here edits or deletes one, and a
- * message stays when its author leaves the channel or the workspace: its
- * author's name comes from `users`, which they keep.
+ * Nothing here edits or deletes a message (an edit is `messageEdits.ts`),
+ * and a message stays when its author leaves the channel or the
+ * workspace: its author's name comes from `users`, which they keep. The
+ * pages carry the channel's latest change beside its latest sequence, and
+ * {@link listMessagesChangedAfter} reads the rows changed since a number.
  *
  * A conversation is a channel row too (`conversations.ts`), so all of this
  * serves it unchanged. Its history lines (`people-added` entries, written
@@ -135,7 +142,7 @@ export interface ReplyTo {
  * message in a conversation its sender could reach a moment before, and
  * the removed person can no longer read it.
  */
-const checkConversationPerson = (
+export const checkConversationPerson = (
   tx: Transaction,
   access: ChannelAccess,
   peopleIds: ReadonlyArray<string>,
@@ -386,12 +393,13 @@ export const listMessagesBefore = (
     yield* checkPageRequest(input.limit, input.before);
     yield* checkCanRead(access);
     const drizzle = drizzleOf(yield* Database);
-    const latestSequence = yield* readLatestSequence(drizzle, access);
+    const { latestSequence, latestChange } = yield* readLatestPositions(drizzle, access);
     return yield* readPage(drizzle, access, {
       filter: mainListPageFilter({ before: input.before, latestSequence }),
       order: "descending",
       limit: input.limit,
       latestSequence,
+      latestChange,
     });
   }).pipe(Effect.withSpan("listMessagesBefore"));
 
@@ -412,14 +420,105 @@ export const listMessagesAfter = (
     yield* checkPageRequest(input.limit, input.after);
     yield* checkCanRead(access);
     const drizzle = drizzleOf(yield* Database);
-    const latestSequence = yield* readLatestSequence(drizzle, access);
+    const { latestSequence, latestChange } = yield* readLatestPositions(drizzle, access);
     return yield* readPage(drizzle, access, {
       filter: and(gt(messages.sequence, input.after), lte(messages.sequence, latestSequence)),
       order: "ascending",
       limit: input.limit,
       latestSequence,
+      latestChange,
     });
   }).pipe(Effect.withSpan("listMessagesAfter"));
+
+/**
+ * The rows of the changes after `changedAfter`, up to the channel's
+ * `latestChange`: through `messages_channel_id_change_idx`, whose
+ * condition {@link isChangedRow} repeats.
+ */
+export const changedAfterFilter = (input: {
+  readonly changedAfter: number;
+  readonly latestChange: number;
+}) =>
+  and(
+    isChangedRow,
+    gt(messages.change, input.changedAfter),
+    lte(messages.change, input.latestChange),
+  );
+
+/** What {@link listMessagesChangedAfter} answers. */
+export interface ChangedMessagesPage {
+  /** The changed messages, in ascending order of their `change`. */
+  readonly messages: ReadonlyArray<ChannelMessage>;
+  /** The channel's latest change, read before the rows. */
+  readonly latestChange: number;
+  /** Whether more rows changed after the last one here, up to `latestChange`. */
+  readonly hasMore: boolean;
+}
+
+/**
+ * The messages of the channel changed after change number `changedAfter`
+ * (edited since, today), in ascending order of their `change`, at most
+ * `limit` of them: what an app asks to catch up with the changes to
+ * messages it already holds. Replies included. A row changed twice since
+ * is read once, as it is now, at its latest change.
+ *
+ * The channel's latest change is read first, then the rows up to it, so
+ * when `hasMore` is false the app has every change up to `latestChange`
+ * and asks from there next time. The rows are chosen from `messages`
+ * alone through `messages_channel_id_change_idx`, bounded there, then
+ * joined (`selectMessages`), as a page is.
+ *
+ * Who may: `canReadChannel`, else {@link NoChannelAccess}. `limit` must be
+ * 1 to `messageChangesMaxLimit`, and `changedAfter` a whole number of 0 or
+ * more; the server checks both first, so another value is a defect here.
+ */
+export const listMessagesChangedAfter = (
+  access: ChannelAccess,
+  input: { readonly changedAfter: number; readonly limit: number },
+): Effect.Effect<ChangedMessagesPage, NoChannelAccess | DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (
+      !Number.isSafeInteger(input.limit) ||
+      input.limit < 1 ||
+      input.limit > messageChangesMaxLimit ||
+      !Number.isSafeInteger(input.changedAfter) ||
+      input.changedAfter < 0
+    ) {
+      return yield* Effect.die(
+        new Error(
+          `The changed messages take a whole-number limit of 1 to ${messageChangesMaxLimit} and a whole-number change of 0 or more.`,
+        ),
+      );
+    }
+    yield* checkCanRead(access);
+    const drizzle = drizzleOf(yield* Database);
+    const latestChange = yield* readLatestChange(drizzle, access);
+    const rows = yield* changedAfterQuery(drizzle, access, {
+      changedAfter: input.changedAfter,
+      latestChange,
+      limit: input.limit,
+    }).pipe(Effect.mapError(toDatabaseError));
+    return {
+      messages: yield* toChannelMessages(drizzle, access, rows.slice(0, input.limit)),
+      latestChange,
+      hasMore: rows.length > input.limit,
+    };
+  }).pipe(Effect.withSpan("listMessagesChangedAfter"));
+
+/**
+ * The query of {@link listMessagesChangedAfter}: one row past `limit`, to
+ * tell whether there are more. Its own function so a test can `EXPLAIN` it.
+ */
+export const changedAfterQuery = (
+  db: EffectPgDatabase | Transaction,
+  access: ChannelAccess,
+  input: { readonly changedAfter: number; readonly latestChange: number; readonly limit: number },
+) =>
+  selectMessages(db, access, changedAfterFilter(input), {
+    order: "ascending",
+    limit: input.limit + 1,
+    by: "change",
+  });
 
 /**
  * A channel the member is in, or a conversation in their list, with its
@@ -437,6 +536,8 @@ export interface ChannelSequenceOfMember {
   readonly mentionCount: number;
   /** Their own notification setting for it (`notificationSettings.ts`). */
   readonly notifySetting: ChannelNotify;
+  /** The channel's latest change to an existing message; 0 when none (`latestChangeOf`). */
+  readonly latestChange: number;
 }
 
 /**
@@ -453,8 +554,9 @@ export interface ChannelSequenceOfMember {
  * as `listChannelsOf` is. Each latest sequence is read from the
  * `(channel_id, sequence)` unique index, scoped by the workspace.
  *
- * Each channel also carries the member's read position, its unread
- * count and its mention count, worked out here in the same query
+ * Each channel also carries its latest change (`latestChangeOf`, one row
+ * from the end of `messages_channel_id_change_idx`), the member's read
+ * position, its unread count and its mention count, worked out here in the same query
  * (`unreadCountOf`, served by `messages_main_list_idx`, and
  * `mentionCountOf`, served by `message_mentions_count_idx`, both capped),
  * so no send ever writes read state.
@@ -483,6 +585,7 @@ export const channelSequencesQuery = (
       unreadCount: unreadCountOf(channelMembers),
       mentionCount: mentionCountOf(channelMembers),
       notifySetting: channelMembers.notify,
+      latestChange: latestChangeOf(channelMembers.workspaceId, channelMembers.channelId),
     })
     .from(channelMembers)
     .innerJoin(

@@ -175,12 +175,36 @@ export interface RoomSentMessage {
 }
 
 /**
+ * A message a change newly made count as a mention for someone: which
+ * message, its sequence, who wrote it and whether it shows in the main
+ * list, and who got a new `message_mentions` row (never anyone who had
+ * one before the change).
+ */
+export interface RoomChangedMention {
+  readonly messageId: string;
+  readonly sequence: number;
+  readonly authorUserId: string | null;
+  readonly inMainList: boolean;
+  readonly mentions: {
+    readonly userIds: ReadonlyArray<string>;
+    readonly channel: boolean;
+    readonly here: boolean;
+  };
+}
+
+/**
  * What the Worker tells a room after a write. Plain values: they cross the
  * Worker's RPC call to the room as they are.
  *
  * - `ChannelMessage`: a message was saved; `sequence` is the channel's
  *   latest, `isPublic` from the sender's `ChannelAccess`, `sent` who wrote
  *   it (see {@link RoomSentMessage}).
+ * - `MessagesChanged`: messages the channel had changed (an edit);
+ *   `change` is the channel's latest change, `isPublic` from the editor's
+ *   `ChannelAccess`, `mentioned` the message an edit newly made count as a
+ *   mention for someone (see {@link RoomChangedMention}) or `null`, and
+ *   `mentionsRemoved` whether it took a mention away. Routed as a
+ *   `ChannelMessage` is.
  * - `ChannelRead`: the person `userId` moved their read position in a
  *   channel: tell their own connections, and nobody else's.
  * - `ThreadRead`: the person `userId` moved their seen position in a
@@ -217,6 +241,14 @@ export type RoomCommand =
       readonly sequence: number;
       readonly isPublic: boolean;
       readonly sent: RoomSentMessage | null;
+    }
+  | {
+      readonly kind: "MessagesChanged";
+      readonly channelId: string;
+      readonly change: number;
+      readonly isPublic: boolean;
+      readonly mentioned: RoomChangedMention | null;
+      readonly mentionsRemoved: boolean;
     }
   | {
       readonly kind: "ChannelRead";

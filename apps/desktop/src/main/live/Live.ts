@@ -1,5 +1,6 @@
 import {
   type LiveChannelMessage,
+  type LiveMessagesChanged,
   type LiveChannelNotifyChanged,
   type LiveChannelRead,
   type LiveThreadRead,
@@ -85,6 +86,13 @@ import { makeOwnSignals } from "./ownSignals.ts";
  *   workspace, and to `Notifications.channelMessage`, which may show a
  *   desktop notification for it: only a live notice does, never what the
  *   catch-up finds.
+ * - `MessagesChanged` (messages a channel had changed: an edit) →
+ *   `Messages.messagesChanged`, which notes the channel's latest change
+ *   and catches up the changes of the channel on screen; `Unread`, which
+ *   asks for the workspace's counts again when the change added or took
+ *   away a mention; and `Notifications`, which may show a mention the edit
+ *   added, as for a new message. The catch-up's `channel-sequences`
+ *   answer carries every channel's latest change too.
  * - `ChannelRead` (the person read a channel, maybe on another computer)
  *   → `Unread.channelRead`. The catch-up's `channel-sequences` answer
  *   goes to `Unread.sequencesRead`, the read state of every channel, and
@@ -498,6 +506,22 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
       ).pipe(Effect.asVoid);
     };
 
+    /** Messages of a channel changed (an edit): in the background, as above. */
+    const messagesChanged = (running: RunningConnection, notice: LiveMessagesChanged) => {
+      const key = channelOf(running, notice.channelId);
+      return Effect.forkIn(
+        Effect.all(
+          [
+            unread.messagesChanged(key, notice),
+            notifications.messagesChanged(key, notice),
+            messages.messagesChanged(key, notice.change),
+          ],
+          { concurrency: "unbounded", discard: true },
+        ),
+        scope,
+      ).pipe(Effect.asVoid);
+    };
+
     /** The person read a channel, maybe on another computer: in the background, as above. */
     const channelRead = (running: RunningConnection, notice: LiveChannelRead) =>
       Effect.forkIn(
@@ -551,6 +575,10 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         }
         if (Predicate.isTagged(notice, "ChannelMessage")) {
           yield* channelMessage(running, notice);
+          return;
+        }
+        if (Predicate.isTagged(notice, "MessagesChanged")) {
+          yield* messagesChanged(running, notice);
           return;
         }
         if (Predicate.isTagged(notice, "ChannelRead")) {

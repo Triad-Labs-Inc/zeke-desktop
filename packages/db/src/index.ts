@@ -103,15 +103,23 @@ export type {
   ThreadSummaryDetails,
 } from "./messageRows.ts";
 export {
+  type ChangedMessagesPage,
   type ChannelSequenceOfMember,
   ConversationPersonGone,
   listChannelSequences,
   listMessagesAfter,
   listMessagesBefore,
+  listMessagesChangedAfter,
   type ReplyTo,
   sendMessage,
   type SentMessage,
 } from "./messages.ts";
+export {
+  EditedMessageNotFound,
+  type EditedMessage,
+  editMessage,
+  MessageNotEditable,
+} from "./messageEdits.ts";
 export { type MentionRowsWritten, TooManyMentions } from "./mentions.ts";
 export { markChannelRead } from "./readPositions.ts";
 export { markThreadRead, type ThreadSeen } from "./threadReads.ts";

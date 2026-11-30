@@ -52,6 +52,21 @@ export interface MessageStretch {
   readonly span: SequenceSpan;
   readonly kind: "page" | "feed" | "sent";
   readonly messages: ReadonlyArray<Message>;
+  /**
+   * How fresh its messages are: every one holds every change of the
+   * channel up to this change number (a page's `latestChange`, read before
+   * its rows; the cache's `changes_known` for a page of the cache). Missing
+   * for a send's answer, the one message just saved, which is as fresh as
+   * any, and from a server from before edits (read as 0). See
+   * {@link changesKnownAfter}.
+   */
+  readonly latestChange?: number | undefined;
+  /**
+   * The newest page loaded in place of a run whose changes are too far
+   * behind to catch up (`maxChangeCatchUpDistance` in `messageLists.ts`):
+   * it replaces the run whatever it overlaps ({@link joinRun}).
+   */
+  readonly fresh?: boolean | undefined;
 }
 
 /** Whether a message shows in the main list: every one but a plain reply. */
@@ -61,14 +76,19 @@ export const isMainListMessage = (message: Message) =>
 const firstSequenceOf = (messages: ReadonlyArray<Message>, otherwise: number) =>
   messages[0]?.sequence ?? otherwise;
 
-/** The stretch of the newest page: from its first message to the channel's latest sequence. */
-export const newestPageStretch = (page: MessagePage): MessageStretch => ({
+/**
+ * The stretch of the newest page: from its first message to the channel's
+ * latest sequence. With `fresh`, it replaces the run whatever it overlaps.
+ */
+export const newestPageStretch = (page: MessagePage, fresh = false): MessageStretch => ({
   span: {
     first: firstSequenceOf(page.messages, page.latestSequence + 1),
     last: page.latestSequence,
   },
   kind: "page",
   messages: page.messages,
+  latestChange: page.latestChange ?? 0,
+  ...(fresh ? { fresh } : {}),
 });
 
 /** The stretch of a page read before sequence `before`: from its first message to `before - 1`. */
@@ -76,6 +96,7 @@ export const beforePageStretch = (page: MessagePage, before: number): MessageStr
   span: { first: firstSequenceOf(page.messages, before), last: before - 1 },
   kind: "page",
   messages: page.messages,
+  latestChange: page.latestChange ?? 0,
 });
 
 /** The stretch of a feed page read after sequence `after`: from `after + 1` to its last message. */
@@ -83,6 +104,7 @@ export const feedPageStretch = (page: MessagePage, after: number): MessageStretc
   span: { first: after + 1, last: page.messages.at(-1)?.sequence ?? after },
   kind: "feed",
   messages: page.messages,
+  latestChange: page.latestChange ?? 0,
 });
 
 /** The stretch of the answer to a send: the one message saved. */
@@ -124,9 +146,12 @@ export type RunChange = "merge" | "replace" | "ignore";
 
 export const joinRun = (
   run: SequenceSpan | undefined,
-  incoming: Pick<MessageStretch, "span" | "kind">,
+  incoming: Pick<MessageStretch, "span" | "kind" | "fresh">,
 ): RunChange => {
   const { span } = incoming;
+  if (incoming.fresh === true) {
+    return "replace";
+  }
   if (span.last < span.first) {
     return "ignore";
   }
@@ -163,6 +188,58 @@ export const runAfter = (
   }
   return { first: Math.min(run.first, incoming.first), last: Math.max(run.last, incoming.last) };
 };
+
+/**
+ * Changes: besides its span, a run knows how far the channel's changes to
+ * existing messages (edits today; `Message.change`) are known for what it
+ * holds: "changes known through N", every change numbered up to N is in
+ * its rows, kept beside the run (`changesKnown` in the state, the
+ * `changes_known` column of the cache's channel row). Of two copies of a
+ * message, the one with the larger `change` is the newer, wherever it
+ * comes from (`newerMessage` in `messageViews.ts`, the cache's `insert`).
+ *
+ * Only two things move it forward: the catch-up of changes
+ * (`messagesChangedAfterPath`) and the answer to the person's own edit,
+ * each covering the changes after a number it read from
+ * ({@link changesKnownAfterFeed}). A page cannot: its rows are fresh up to
+ * its `latestChange`, but the rows of the run it did not carry are not.
+ * So a run started or replaced by a stretch is known up to that stretch's
+ * `latestChange`, and a stretch merged into a run lowers what is known to
+ * its own `latestChange` when that is lower (a page read before a change
+ * the run already took holds rows that may have missed it). Lowering only
+ * costs a catch-up that asks again from there; never lowering would lose
+ * the change of a row the page brought. {@link changesKnownAfter} decides
+ * it, the same in the state and in the cache.
+ */
+
+/**
+ * What is known of the changes of a run, `known`, after `stretch` did
+ * `change` to the run (see {@link joinRun}): see the paragraph above.
+ */
+export const changesKnownAfter = (
+  known: number | undefined,
+  change: RunChange,
+  stretch: Pick<MessageStretch, "latestChange">,
+): number | undefined => {
+  if (change === "replace") {
+    return stretch.latestChange ?? 0;
+  }
+  if (change === "ignore" || stretch.latestChange === undefined) {
+    return known;
+  }
+  return Math.min(known ?? 0, stretch.latestChange);
+};
+
+/**
+ * What is known of a run's changes, `known`, after an answer that holds
+ * every change after `from` up to `reached` (a page of the catch-up of
+ * changes; or the answer to an edit, the change `c` alone: from `c - 1` to
+ * `c`): when what was known reaches `from`, it reaches `reached` now;
+ * otherwise (it was lowered meanwhile, by a page) it stays, and the
+ * catch-up asks again from there.
+ */
+export const changesKnownAfterFeed = (known: number, from: number, reached: number): number =>
+  known >= from ? Math.max(known, reached) : known;
 
 /** The messages of `stretch` in its channel and inside its span, by sequence, each once. */
 export const messagesInSpan = (
@@ -215,6 +292,8 @@ export interface ThreadStretch {
   readonly parent: Message;
   readonly replies: ReadonlyArray<Message>;
   readonly claim: SequenceSpan | undefined;
+  /** How fresh its messages are, as {@link MessageStretch.latestChange}. */
+  readonly latestChange?: number | undefined;
 }
 
 /**

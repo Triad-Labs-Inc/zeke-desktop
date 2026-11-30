@@ -150,6 +150,9 @@ const message = (
   reply: null,
   mentions: null,
   mentionsReader: false,
+  editedAt: null,
+  change: 0,
+  canEdit: false,
   ...extra,
 });
 
@@ -208,6 +211,8 @@ const messagesView = (
     sendQueueStatus: "idle",
     queueFull: null,
     savedOnComputer: true,
+    edits: [],
+    editAvailability: "available",
     ...extra,
   },
 });
@@ -297,6 +302,23 @@ const callsNamed = (zeke: ReturnType<typeof stubZeke>, name: string) =>
   zeke.messageCalls.filter((call) => call.name === name).map((call) => call.arguments);
 const at = [adaAccount.id, engineId, general.id];
 
+/** Points at `row`, which mounts the bar over its message, and gives the bar. */
+async function barAt(user: ReturnType<typeof userEvent.setup>, row: HTMLElement) {
+  await user.hover(row);
+  return within(row).getByRole("toolbar", { name: "Message actions" });
+}
+
+/** Clicks Reply in thread in the bar of `row`, pointing at the row first. */
+async function replyInThread(user: ReturnType<typeof userEvent.setup>, row: HTMLElement) {
+  await user.click(within(await barAt(user, row)).getByRole("button", { name: "Reply in thread" }));
+}
+
+/** The bar over `row`'s message, which must have it already. */
+const barOf = (row: HTMLElement) => within(row).getByRole("toolbar", { name: "Message actions" });
+
+const allBars = (list: HTMLElement) =>
+  within(list).queryAllByRole("toolbar", { name: "Message actions" });
+
 describe("Reply in thread", () => {
   it("is on every written message, opens its thread in the panel, and gives the panel's text box the focus", async () => {
     const zeke = renderThreads({ messages: messagesView() });
@@ -304,24 +326,49 @@ describe("Reply in thread", () => {
     const lunchRow = rowOf(list, "Lunch?");
     expect(queryPanel()).toBeNull();
     const user = userEvent.setup();
-    await user.click(within(lunchRow).getByRole("button", { name: "Reply in thread" }));
+    await replyInThread(user, lunchRow);
     expect(callsNamed(zeke, "openThread")).toEqual([[...at, lunch.id]]);
     const shown = await findPanel();
     expect(within(shown).getByText("#general")).toBeTruthy();
     expect(within(shown).getByText("Lunch?")).toBeTruthy();
     expect(document.activeElement).toBe(panelBox());
     // The main list stays usable beside it.
-    expect(within(list).getAllByRole("button", { name: "Reply in thread" })).toHaveLength(2);
+    await barAt(user, rowOf(list, "Shall we ship it?"));
+    expect(within(list).getAllByRole("button", { name: "Reply in thread" })).toHaveLength(1);
     expect(screen.getByRole("textbox", { name: "Message #general" })).toBeTruthy();
   });
 
-  it("is reached from the keyboard: it shows while anything in the row has the focus", async () => {
+  it("mounts one bar in the list, on the row under the pointer", async () => {
     renderThreads({ messages: messagesView() });
     const list = await mainList();
-    const button = within(rowOf(list, "Lunch?")).getByRole("button", { name: "Reply in thread" });
-    expect(button.className).toContain("opacity-0");
-    expect(button.className).toContain("group-focus-within:opacity-100");
-    expect(button.className).toContain("group-hover:opacity-100");
+    expect(allBars(list)).toEqual([]);
+    const user = userEvent.setup();
+    const bar = await barAt(user, rowOf(list, "Lunch?"));
+    expect(allBars(list)).toEqual([bar]);
+    await barAt(user, rowOf(list, "Shall we ship it?"));
+    expect(allBars(list)).toHaveLength(1);
+    expect(within(rowOf(list, "Lunch?")).queryByRole("toolbar")).toBeNull();
+    // The row with the bar takes the background, and is drawn whole, as
+    // the bar reaches above it.
+    expect(rowOf(list, "Shall we ship it?").className).toContain("[content-visibility:visible]");
+    expect(rowOf(list, "Lunch?").className).toContain("[content-visibility:auto]");
+    await user.unhover(rowOf(list, "Shall we ship it?"));
+    await waitFor(() => expect(allBars(list)).toEqual([]));
+  });
+
+  it("is reached from the keyboard: Tab into a row brings its bar, on its first button", async () => {
+    renderThreads({ messages: messagesView() });
+    const list = await mainList();
+    const lunchRow = rowOf(list, "Lunch?");
+    // Each row holds one plain button in the bar's place, out of sight.
+    const standIn = within(lunchRow).getByRole("button", { name: "Message actions" });
+    expect(standIn.className).toContain("sr-only");
+    act(() => standIn.focus());
+    const bar = within(lunchRow).getByRole("toolbar", { name: "Message actions" });
+    expect(document.activeElement).toBe(
+      within(bar).getByRole("button", { name: "Reply in thread" }),
+    );
+    expect(allBars(list)).toEqual([bar]);
   });
 
   it("is on no history line and no unsent message", async () => {
@@ -342,7 +389,11 @@ describe("Reply in thread", () => {
     });
     const list = await mainList("Grace Hopper");
     expect(within(list).getAllByRole("listitem")).toHaveLength(2);
-    expect(within(list).queryByRole("button", { name: "Reply in thread" })).toBeNull();
+    const user = userEvent.setup();
+    for (const row of within(list).getAllByRole("listitem")) {
+      await user.hover(row);
+      expect(within(list).queryByRole("button", { name: "Reply in thread" })).toBeNull();
+    }
   });
 
   it("on a reply shown in the main list opens the thread it belongs to", async () => {
@@ -350,11 +401,146 @@ describe("Reply in thread", () => {
     const zeke = renderThreads({ messages: messagesView({ messages: [shipIt, lunch, alsoSent] }) });
     const list = await mainList();
     const user = userEvent.setup();
-    await user.click(
-      within(rowOf(list, "Yes, today")).getByRole("button", { name: "Reply in thread" }),
-    );
+    await replyInThread(user, rowOf(list, "Yes, today"));
     expect(callsNamed(zeke, "openThread")).toEqual([[...at, shipIt.id]]);
     expect(within(await findPanel()).getByText("Shall we ship it?")).toBeTruthy();
+  });
+});
+
+const buttonNames = (bar: HTMLElement) =>
+  within(bar)
+    .getAllByRole("button")
+    .map((button) => button.getAttribute("aria-label"));
+
+describe("The bar over a message", () => {
+  it("holds Reply in thread then More in the main list, More alone in the panel", async () => {
+    renderThreads({ messages: withThread({ replies: [reply(11, "Ship it", shipIt)] }) });
+    const list = await mainList();
+    const user = userEvent.setup();
+    expect(buttonNames(await barAt(user, rowOf(list, "Lunch?")))).toEqual([
+      "Reply in thread",
+      "More",
+    ]);
+    expect(buttonNames(await barAt(user, rowOf(list, "Shall we ship it?")))).toEqual([
+      "Reply in thread",
+      "More",
+    ]);
+    const shown = await findPanel();
+    // The parent and the reply: More only, the thread being open already.
+    for (const row of within(shown).getAllByRole("listitem")) {
+      expect(buttonNames(await barAt(user, row))).toEqual(["More"]);
+    }
+  });
+
+  it("names its buttons by what their tooltips show", async () => {
+    renderThreads({ messages: messagesView() });
+    const user = userEvent.setup();
+    const bar = await barAt(user, rowOf(await mainList(), "Lunch?"));
+    await user.hover(within(bar).getByRole("button", { name: "Reply in thread" }));
+    expect(await screen.findByRole("tooltip", { name: "Reply in thread" })).toBeTruthy();
+    await user.hover(within(bar).getByRole("button", { name: "More" }));
+    expect(await screen.findByRole("tooltip", { name: "More" })).toBeTruthy();
+  });
+
+  it("is one tab stop after the row's controls, with the arrow keys between its buttons", async () => {
+    renderThreads({ messages: messagesView() });
+    const list = await mainList();
+    const shipRow = rowOf(list, "Shall we ship it?");
+    const user = userEvent.setup();
+    within(shipRow)
+      .getByRole("button", { name: /3 replies/ })
+      .focus();
+    await user.tab();
+    expect(document.activeElement).toBe(
+      within(barOf(shipRow)).getByRole("button", { name: "Reply in thread" }),
+    );
+    await user.keyboard("{ArrowRight}");
+    expect(document.activeElement).toBe(
+      within(barOf(shipRow)).getByRole("button", { name: "More" }),
+    );
+    await user.tab();
+    // The next row's bar, which came with the focus: the one bar in the list.
+    expect(document.activeElement).toBe(
+      within(barOf(rowOf(list, "Lunch?"))).getByRole("button", { name: "Reply in thread" }),
+    );
+    expect(allBars(list)).toHaveLength(1);
+    // Back: Shift+Tab leaves the bar for the row's own controls.
+    await user.tab({ shift: true });
+    expect(document.activeElement?.closest("[data-message-id]")).toBe(shipRow);
+  });
+
+  it("opens the thread with Reply in thread", async () => {
+    const zeke = renderThreads({ messages: messagesView() });
+    const user = userEvent.setup();
+    await replyInThread(user, rowOf(await mainList(), "Lunch?"));
+    expect(callsNamed(zeke, "openThread")).toEqual([[...at, lunch.id]]);
+    expect(within(await findPanel()).getByText("Lunch?")).toBeTruthy();
+  });
+
+  it("copies the text as written, each mention as it shows, from More's Copy text", async () => {
+    const mentioning = message(
+      3,
+      "*Ready*, <@u-grace>? Ask <@u-gone> and <!here>\nthen `<@u-grace>`",
+      {
+        mentions: { people: [grace], channel: false, here: true },
+      },
+    );
+    renderThreads({ messages: messagesView({ messages: [shipIt, lunch, mentioning] }) });
+    const row = rowOf(await mainList(), "Ready");
+    const user = userEvent.setup();
+    const more = within(await barAt(user, row)).getByRole("button", { name: "More" });
+    await user.click(more);
+    const menu = await screen.findByRole("menu");
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Copy text"]);
+    await user.click(within(menu).getByRole("menuitem", { name: "Copy text" }));
+    expect(await navigator.clipboard.readText()).toBe(
+      "*Ready*, @Grace Hopper? Ask @unknown and @here\nthen `<@u-grace>`",
+    );
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  });
+
+  it("keeps the row drawn whole and the bar shown while its menu is open", async () => {
+    renderThreads({ messages: messagesView() });
+    const list = await mainList();
+    const row = rowOf(list, "Lunch?");
+    const user = userEvent.setup();
+    await user.click(within(await barAt(user, row)).getByRole("button", { name: "More" }));
+    await screen.findByRole("menu");
+    // The pointer goes to another row: the bar stays with the open menu.
+    await user.hover(rowOf(list, "Shall we ship it?"));
+    expect(allBars(list)).toEqual([barOf(row)]);
+    expect(row.className).toContain("[content-visibility:visible]");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  });
+
+  it("is on no history line and no unsent message", async () => {
+    const line = message(3, "", { event: { people: [grace], sharedHistory: true } }, ada);
+    renderThreads({
+      selected: withGrace,
+      messages: messagesView(
+        {
+          messages: [line],
+          unsent: [unsentRow("q-1", "Not yet", "waiting"), unsentRow("q-2", "Nope", "not-sent")],
+        },
+        withGrace,
+      ),
+    });
+    const list = await mainList("Grace Hopper");
+    expect(within(list).getAllByRole("listitem")).toHaveLength(3);
+    const user = userEvent.setup();
+    for (const row of within(list).getAllByRole("listitem")) {
+      await user.hover(row);
+      expect(within(list).queryByRole("toolbar")).toBeNull();
+      expect(within(list).queryByRole("button", { name: "Message actions" })).toBeNull();
+    }
+    // The message not sent keeps its own actions.
+    expect(within(rowOf(list, "Nope")).getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 });
 
@@ -522,8 +708,9 @@ describe("The mark on a reply shown in the main list", () => {
     const list = await mainList();
     const row = rowOf(list, "On its way");
     expect(row.textContent).toContain("Waiting to send");
-    expect(within(row).queryByRole("button", { name: "Reply in thread" })).toBeNull();
     const user = userEvent.setup();
+    await user.hover(row);
+    expect(within(row).queryByRole("button", { name: "Reply in thread" })).toBeNull();
     await user.click(
       within(row).getByRole("button", { name: "replied to a thread: Shall we ship it?" }),
     );
@@ -558,6 +745,9 @@ describe("The thread panel", () => {
     expect(within(replies[1]!).queryByText("A")).toBeNull();
     expect(within(replies[2]!).getByText("G")).toBeTruthy();
     // Replies in the panel offer no thread, and carry no mark.
+    const user = userEvent.setup();
+    await user.hover(replies[0]!);
+    expect(within(replies[0]!).getByRole("toolbar")).toBeTruthy();
     expect(within(shown).queryByRole("button", { name: "Reply in thread" })).toBeNull();
     expect(within(shown).queryByRole("button", { name: /replied to a thread/ })).toBeNull();
     expect(within(shown).queryByRole("button", { name: /Last reply/ })).toBeNull();
@@ -656,20 +846,24 @@ describe("The thread panel", () => {
     const zeke = renderThreads({ messages: messagesView() });
     const list = await mainList();
     const user = userEvent.setup();
-    const opener = within(rowOf(list, "Lunch?")).getByRole("button", { name: "Reply in thread" });
-    await user.click(opener);
+    const lunchRow = rowOf(list, "Lunch?");
+    const replyButton = () =>
+      within(barOf(lunchRow)).getByRole("button", { name: "Reply in thread" });
+    await replyInThread(user, lunchRow);
     await findPanel();
+    // The pointer went to the panel, and the bar with it: closing brings
+    // the row's bar back for the focus, on the same button.
     await user.click(within(panel()).getByRole("button", { name: "Close thread" }));
     await waitFor(() => expect(queryPanel()).toBeNull());
-    expect(document.activeElement).toBe(opener);
+    expect(document.activeElement).toBe(replyButton());
 
-    await user.click(opener);
+    await user.click(replyButton());
     await findPanel();
     expect(document.activeElement).toBe(panelBox());
     await user.keyboard("{Escape}");
     await waitFor(() => expect(queryPanel()).toBeNull());
     expect(callsNamed(zeke, "closeThread")).toEqual([at, at]);
-    expect(document.activeElement).toBe(opener);
+    expect(document.activeElement).toBe(replyButton());
   });
 
   it("marks the message it hangs under in the main list, and no reply shown there", async () => {
@@ -705,9 +899,7 @@ describe("The thread panel", () => {
     const shown = await findPanel();
     expect(within(shown).getByText("About shipping")).toBeTruthy();
     const user = userEvent.setup();
-    await user.click(
-      within(rowOf(await mainList(), "Lunch?")).getByRole("button", { name: "Reply in thread" }),
-    );
+    await replyInThread(user, rowOf(await mainList(), "Lunch?"));
     await waitFor(() => expect(within(panel()).queryByText("About shipping")).toBeNull());
     expect(screen.getAllByRole("complementary", { name: "Thread" })).toHaveLength(1);
     expect(within(panel()).getByText("Lunch?")).toBeTruthy();
@@ -776,9 +968,7 @@ describe("The thread's text box", () => {
     await findPanel();
     const user = userEvent.setup();
     await user.click(within(panel()).getByRole("checkbox", { name: "Also send to #general" }));
-    await user.click(
-      within(rowOf(await mainList(), "Lunch?")).getByRole("button", { name: "Reply in thread" }),
-    );
+    await replyInThread(user, rowOf(await mainList(), "Lunch?"));
     await waitFor(() => expect(within(panel()).getByText("Lunch?")).toBeTruthy());
     expect(
       within(panel())
@@ -805,17 +995,11 @@ describe("The thread's text box", () => {
     await user.type(panelBox(), "About shipping");
     const channelBox = screen.getByRole("textbox", { name: "Message #general" });
     await user.type(channelBox, "In the channel");
-    await user.click(
-      within(rowOf(await mainList(), "Lunch?")).getByRole("button", { name: "Reply in thread" }),
-    );
+    await replyInThread(user, rowOf(await mainList(), "Lunch?"));
     await waitFor(() => expect(within(panel()).getByText("Lunch?")).toBeTruthy());
     expect(panelBox().value).toBe("");
     await user.type(panelBox(), "About lunch");
-    await user.click(
-      within(rowOf(await mainList(), "Shall we ship it?")).getByRole("button", {
-        name: "Reply in thread",
-      }),
-    );
+    await replyInThread(user, rowOf(await mainList(), "Shall we ship it?"));
     await waitFor(() => expect(panelBox().value).toBe("About shipping"));
     expect(channelBox).toHaveProperty("value", "In the channel");
   });

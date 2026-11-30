@@ -2,10 +2,14 @@ import type { ChannelMessage, ChannelMessagePage, ThreadSummaryDetails } from "@
 import {
   ChannelReadPosition,
   ChannelSequences,
+  EditMessageRequest,
   InvalidWorkspaceRequest,
   MarkChannelReadRequest,
   MarkThreadReadRequest,
   type Message,
+  MessageChanges,
+  messageChangesMaxLimit,
+  MessageEdited,
   MessagePage,
   formatCharacterCount,
   messageMaxLength,
@@ -26,7 +30,12 @@ import { answerFailures, decodeJsonBody, decodeSegment, privateResponse } from "
 import { Messages } from "./Messages.ts";
 import { Rooms } from "./Rooms.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
-import { tellChannelRead, tellMessageSent, tellThreadRead } from "./tellRooms.ts";
+import {
+  tellChannelRead,
+  tellMessageEdited,
+  tellMessageSent,
+  tellThreadRead,
+} from "./tellRooms.ts";
 
 /**
  * The message routes, under `/api/workspaces/<id>/channels/<channelId>`;
@@ -46,7 +55,29 @@ import { tellChannelRead, tellMessageSent, tellThreadRead } from "./tellRooms.ts
  *   `GET messages?after=<sequence>`, each with an optional `limit`: answer
  *   a `MessagePage`. The first two hold main-list messages only (no plain
  *   replies), the third every message. `messagesBeforePath` and
- *   `messagesAfterPath` in `@zeke/shared` build these.
+ *   `messagesAfterPath` in `@zeke/shared` build these. Each carries the
+ *   channel's `latestChange`, read before the messages.
+ * - `GET messages?changedAfter=<change>`, with an optional `limit` (1 to
+ *   `messageChangesMaxLimit`, which is also the default): answers
+ *   `MessageChanges`, the messages changed (edited) after that change
+ *   number, in change order, built by `messagesChangedAfterPath`. Whoever
+ *   can read the channel may ask.
+ * - `PATCH messages/<messageId>` with `{ "text": "…" }`: replaces the
+ *   message's text, for its author only, and answers `MessageEdited` with
+ *   the message as saved. The text is checked as a send's (a blank text is
+ *   a 400), after the channel check. A message id that is not a uuid or
+ *   not a message of this channel is the one 404 `MessageNotFound`, the
+ *   same body as for a reply's parent; someone else's message (owners and
+ *   admins included) or a history line is 403 `WorkspaceActionNotAllowed`
+ *   with one of `editRefusals`' sentences; the author no longer in the
+ *   channel gets the send's 403 "join first", and in a one-to-one whose
+ *   other person left, 403 `ConversationPersonGone`; but the author's
+ *   message that already holds this very text is answered before those
+ *   two, as a send's retry is. A text with
+ *   `<!here>` in a channel asks the room who is online first, as a send
+ *   does. After an edit that changed the text, and again after a same
+ *   text for a message edited before (a retry), the room hears
+ *   `MessagesChanged` for the message's latest change, never the text.
  * - `GET messages/<messageId>/replies`, with an optional `before` and
  *   `limit` (no `after`): answers a `ThreadPage`, built by
  *   `threadRepliesPath`. A message id that is not a uuid, not a message of
@@ -85,7 +116,7 @@ import { tellChannelRead, tellMessageSent, tellThreadRead } from "./tellRooms.ts
  * the operation. So a person who may not see the channel gets the one
  * `ChannelNotFound` answer whatever they sent.
  *
- * After a send, the workspace's room is told the channel's latest sequence
+ * After a send or an edit, the workspace's room is told the channel's latest sequence
  * (`tellRooms.ts`), never the text. A text with `<!here>` in a channel
  * first asks the room who is online (`Rooms.onlineUsers`), which never
  * fails: when the room cannot say, `<!here>` counts for nobody. A text that
@@ -101,6 +132,8 @@ const encodeMessageSent = HttpServerResponse.schemaJson(MessageSent);
 const encodeThreadPage = HttpServerResponse.schemaJson(ThreadPage);
 const encodeChannelReadPosition = HttpServerResponse.schemaJson(ChannelReadPosition);
 const encodeThreadReadPosition = HttpServerResponse.schemaJson(ThreadReadPosition);
+const encodeMessageEdited = HttpServerResponse.schemaJson(MessageEdited);
+const encodeMessageChanges = HttpServerResponse.schemaJson(MessageChanges);
 
 /**
  * The most body bytes a message may take. A text holds at most
@@ -114,18 +147,26 @@ const invalidSendRequest = new InvalidWorkspaceRequest({
   message: `Send JSON like { "clientMessageId": "<a new random uuid>", "text": "…" } with a text of 1 to ${formatCharacterCount(messageMaxLength)} characters that is not only whitespace and holds no NUL character or lone surrogate. For a reply, add "parentMessageId": "<uuid>", and "alsoInChannel": true to show it in the channel too; "alsoInChannel" needs a parent.`,
 });
 
+const invalidEditRequest = new InvalidWorkspaceRequest({
+  message: `Send JSON like { "text": "…" } with a text of 1 to ${formatCharacterCount(messageMaxLength)} characters that is not only whitespace and holds no NUL character or lone surrogate.`,
+});
+
 const invalidPageRequest = new InvalidWorkspaceRequest({
-  message: `Ask for the newest messages with no query, or add before=<a sequence of 1 or more> or after=<a sequence of 0 or more>, not both, and optionally limit=<1 to ${messagePageMaxLimit}>. Each is a whole number given at most once, and nothing else may be in the query.`,
+  message: `Ask for the newest messages with no query, or add before=<a sequence of 1 or more> or after=<a sequence of 0 or more>, not both, and optionally limit=<1 to ${messagePageMaxLimit}>; or ask for the changed messages with changedAfter=<a change of 0 or more> alone, and optionally limit=<1 to ${messageChangesMaxLimit}>. Each is a whole number given at most once, and nothing else may be in the query.`,
 });
 
 const invalidThreadRequest = new InvalidWorkspaceRequest({
   message: `Ask for the newest replies with no query, or add before=<a sequence of 1 or more>, and optionally limit=<1 to ${messagePageMaxLimit}>. Each is a whole number given at most once, and nothing else may be in the query.`,
 });
 
-/** The page a `GET` asks for: before a sequence (the newest page when none), or after one. */
+/**
+ * The page a `GET` asks for: before a sequence (the newest page when none),
+ * after one, or the messages changed after a change number.
+ */
 type PageQuery =
   | { readonly direction: "before"; readonly before: number | undefined; readonly limit: number }
-  | { readonly direction: "after"; readonly after: number; readonly limit: number };
+  | { readonly direction: "after"; readonly after: number; readonly limit: number }
+  | { readonly direction: "changed"; readonly changedAfter: number; readonly limit: number };
 
 /**
  * A whole number written plainly, as `String(number)` writes it: decimal
@@ -147,12 +188,33 @@ const readWholeNumber = (value: string) => {
  */
 const readPageQuery = (query: URLSearchParams): PageQuery | undefined => {
   const names = [...query.keys()];
-  if (names.some((name) => name !== "before" && name !== "after" && name !== "limit")) {
+  if (
+    names.some(
+      (name) =>
+        name !== "before" && name !== "after" && name !== "changedAfter" && name !== "limit",
+    )
+  ) {
     return undefined;
   }
   if (new Set(names).size !== names.length) {
     // A parameter given twice.
     return undefined;
+  }
+  const rawChangedAfter = query.get("changedAfter");
+  if (rawChangedAfter !== null) {
+    if (query.has("before") || query.has("after")) {
+      return undefined;
+    }
+    const rawChangesLimit = query.get("limit");
+    const changesLimit =
+      rawChangesLimit === null ? messageChangesMaxLimit : readWholeNumber(rawChangesLimit);
+    const changedAfter = readWholeNumber(rawChangedAfter);
+    return changedAfter === undefined ||
+      changesLimit === undefined ||
+      changesLimit < 1 ||
+      changesLimit > messageChangesMaxLimit
+      ? undefined
+      : { direction: "changed", changedAfter, limit: changesLimit };
   }
   const rawBefore = query.get("before");
   const rawAfter = query.get("after");
@@ -224,6 +286,9 @@ const toMessage = (message: ChannelMessage): Message => ({
         },
   mentions: message.mentions,
   mentionsReader: message.mentionsReader,
+  mentionChange: message.mentionChange,
+  editedAt: message.editedAt === null ? null : DateTime.fromDateUnsafe(message.editedAt),
+  change: message.change,
 });
 
 const messagePageResponse = (page: ChannelMessagePage) =>
@@ -232,6 +297,7 @@ const messagePageResponse = (page: ChannelMessagePage) =>
       _tag: "MessagePage",
       messages: page.messages.map(toMessage),
       latestSequence: page.latestSequence,
+      latestChange: page.latestChange,
       hasMore: page.hasMore,
     },
     privateResponse,
@@ -268,6 +334,29 @@ const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
     );
   });
 
+/** `PATCH /api/workspaces/<id>/channels/<channelId>/messages/<messageId>`. */
+const editMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const body = yield* decodeJsonBody(EditMessageRequest, invalidEditRequest, {
+      maxBodySize: maxMessageBodySize,
+    });
+    // As for a send: the room is asked only for `<!here>` in a channel.
+    const asksHere = access.kind === "channel" && mentionClaimsOf(body.text).here;
+    const onlineUserIds = asksHere ? yield* (yield* Rooms).onlineUsers(access.workspaceId) : [];
+    const edited = yield* (yield* Messages).edit(access, {
+      messageId: rawMessageId,
+      text: body.text,
+      editId: body.editId,
+      onlineUserIds,
+    });
+    yield* tellMessageEdited(access, edited);
+    return yield* encodeMessageEdited(
+      { _tag: "MessageEdited", message: toMessage(edited.message) },
+      privateResponse,
+    );
+  });
+
 /** `GET /api/workspaces/<id>/channels/<channelId>/messages`, with its query. */
 const listMessages = (rawWorkspaceId: string, rawChannelId: string) =>
   Effect.gen(function* () {
@@ -278,6 +367,21 @@ const listMessages = (rawWorkspaceId: string, rawChannelId: string) =>
       return yield* invalidPageRequest;
     }
     const messages = yield* Messages;
+    if (query.direction === "changed") {
+      const changes = yield* messages.listChangedAfter(access, {
+        changedAfter: query.changedAfter,
+        limit: query.limit,
+      });
+      return yield* encodeMessageChanges(
+        {
+          _tag: "MessageChanges",
+          messages: changes.messages.map(toMessage),
+          latestChange: changes.latestChange,
+          hasMore: changes.hasMore,
+        },
+        privateResponse,
+      );
+    }
     const page =
       query.direction === "after"
         ? yield* messages.listAfter(access, { after: query.after, limit: query.limit })
@@ -305,6 +409,7 @@ const listThreadReplies = (rawWorkspaceId: string, rawChannelId: string, rawMess
         parent: toMessage(page.parent),
         replies: page.replies.map(toMessage),
         latestSequence: page.latestSequence,
+        latestChange: page.latestChange,
         hasMore: page.hasMore,
       },
       privateResponse,
@@ -410,6 +515,9 @@ export const routeMessages = (
     if (method === "GET") return answerFailures(listMessages(rawWorkspaceId, rawChannelId));
     if (method === "POST") return answerFailures(sendMessage(rawWorkspaceId, rawChannelId));
     return undefined;
+  }
+  if (item === undefined && method === "PATCH") {
+    return answerFailures(editMessage(rawWorkspaceId, rawChannelId, decodeSegment(rawMessageId)));
   }
   if (item === "replies" && rest.length === 0 && method === "GET") {
     return answerFailures(

@@ -3,6 +3,8 @@ import { DateTime } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   beforePageStretch,
+  changesKnownAfter,
+  changesKnownAfterFeed,
   feedPageStretch,
   joinRun,
   knowledgeAfterThreadPage,
@@ -203,5 +205,53 @@ describe("what a thread page does to what is known of a thread", () => {
     expect(knowledgeAfterThreadPage(51, 70, { first: 11, last: 50 })).toBe(11);
     // One read before that has a real gap: ignored, and asked again.
     expect(knowledgeAfterThreadPage(51, 70, { first: 11, last: 45 })).toBeUndefined();
+  });
+});
+
+/** A stretch read at `latestChange`, as far as what is known of changes cares. */
+const readAt = (latestChange: number) => ({ latestChange });
+
+describe("what a run knows of its changes", () => {
+  it("starts at a stretch's latestChange when it starts or replaces the run", () => {
+    expect(changesKnownAfter(undefined, "replace", readAt(7))).toBe(7);
+    expect(changesKnownAfter(12, "replace", readAt(3))).toBe(3);
+    // A server from before edits says nothing: 0.
+    expect(changesKnownAfter(12, "replace", {})).toBe(0);
+  });
+
+  it("is lowered by a stretch merged that is older, never raised by one", () => {
+    expect(changesKnownAfter(5, "merge", readAt(9))).toBe(5);
+    expect(changesKnownAfter(5, "merge", readAt(2))).toBe(2);
+    // A send's answer is as fresh as any: it lowers nothing.
+    expect(changesKnownAfter(5, "merge", {})).toBe(5);
+    expect(changesKnownAfter(5, "ignore", readAt(1))).toBe(5);
+  });
+
+  it("moves forward only by an answer that covers the changes from what is known", () => {
+    // A page of changes after 4, up to 9.
+    expect(changesKnownAfterFeed(4, 4, 9)).toBe(9);
+    // Known further meanwhile (the person's own edit): the larger.
+    expect(changesKnownAfterFeed(10, 4, 9)).toBe(10);
+    // Lowered meanwhile by a page: stays, to be asked again from there.
+    expect(changesKnownAfterFeed(2, 4, 9)).toBe(2);
+    // An edit's answer, change 6: contiguous from 5 only.
+    expect(changesKnownAfterFeed(5, 5, 6)).toBe(6);
+    expect(changesKnownAfterFeed(4, 5, 6)).toBe(4);
+  });
+
+  it("is carried by the pages' stretches, and a fresh newest page replaces any run", () => {
+    const newest: MessagePage = {
+      _tag: "MessagePage",
+      messages: [message(1), message(2)],
+      latestSequence: 2,
+      latestChange: 3,
+      hasMore: false,
+    };
+    expect(newestPageStretch(newest).latestChange).toBe(3);
+    expect(feedPageStretch(newest, 0).latestChange).toBe(3);
+    expect(beforePageStretch(newest, 3).latestChange).toBe(3);
+    expect(sentStretch(message(3)).latestChange).toBeUndefined();
+    expect(joinRun({ first: 1, last: 2 }, newestPageStretch(newest))).toBe("merge");
+    expect(joinRun({ first: 1, last: 2 }, newestPageStretch(newest, true))).toBe("replace");
   });
 });

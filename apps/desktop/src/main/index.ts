@@ -483,6 +483,11 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       const accounts = yield* Accounts;
       const join = yield* Join;
       const unread = yield* Unread;
+      const cache = yield* Cache;
+      // The app's scope is never closed at a quit, so the cache's finalizer
+      // does not run there: a text written over leaves the cache's
+      // write-ahead log here, if its truncation still waits for a timer.
+      app.on("will-quit", () => Effect.runSync(cache.truncateDueLogs));
       // The window's real focus, from Electron: the channel on screen is
       // marked read only while the person can see it.
       followAppWindowFocus((focused) => runFork(unread.windowFocusChanged(focused)));

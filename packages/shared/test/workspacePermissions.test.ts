@@ -12,6 +12,7 @@ import {
   canHideConversation,
   canJoinChannel,
   canLeaveChannel,
+  canEditMessage,
   canLeaveWorkspace,
   canManageInvites,
   canManageMembers,
@@ -505,6 +506,15 @@ describe("canPostInChannel", () => {
   it("lets whoever is in a channel post, and nobody else", () => {
     assert.isTrue(canPostInChannel({ isInChannel: true }));
     assert.isFalse(canPostInChannel({ isInChannel: false }));
+  });
+});
+
+describe("canEditMessage", () => {
+  it("lets only the author edit, and only while they are in the channel, whatever their role", () => {
+    assert.isTrue(canEditMessage({ isAuthor: true, isInChannel: true }));
+    assert.isFalse(canEditMessage({ isAuthor: true, isInChannel: false }));
+    assert.isFalse(canEditMessage({ isAuthor: false, isInChannel: true }));
+    assert.isFalse(canEditMessage({ isAuthor: false, isInChannel: false }));
   });
 });
 

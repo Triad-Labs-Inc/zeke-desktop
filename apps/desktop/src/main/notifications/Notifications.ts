@@ -1,4 +1,10 @@
-import { type ChannelView, type LiveChannelMessage, type Message, NotSignedIn } from "@zeke/shared";
+import {
+  type ChannelView,
+  type LiveChannelMessage,
+  type LiveMessagesChanged,
+  type Message,
+  NotSignedIn,
+} from "@zeke/shared";
 import { Clock, Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
 import { Accounts } from "../accounts/Accounts.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
@@ -38,7 +44,10 @@ import {
  * why, are at the top of `notificationRules.ts`; this file gathers the
  * facts and makes the calls.
  *
- * `Live` hands it each live `ChannelMessage` notice (`channelMessage`); it
+ * `Live` hands it each live `ChannelMessage` notice (`channelMessage`),
+ * and each live `MessagesChanged` that says an edit newly mentioned
+ * someone (`messagesChanged`), which goes through the same decision as a
+ * mention in a new message, only ever as a mention; it
  * depends on neither `Live` nor the room. The person's settings decide
  * which notify, and how: the account's from `NotificationSettings`, and
  * the channel's own from `Unread` (`Unread.notifyOf`), both already in
@@ -129,6 +138,7 @@ const readFactsOf = (message: Message) => ({
   authorUserId: message.author?.userId ?? null,
   isHistoryLine: message.event !== null,
   mentionsReader: message.mentionsReader,
+  mentionChange: message.mentionChange ?? null,
 });
 
 const makeNotifications = Effect.gen(function* () {
@@ -145,6 +155,10 @@ const makeNotifications = Effect.gen(function* () {
   const scope = yield* Effect.scope;
 
   const noted = yield* Ref.make<Noted>(new Map());
+  // The changes already decided, per channel: an edit's mention is noted
+  // by its change number, apart from new messages, whose sequence the
+  // edited message already took.
+  const notedChanges = yield* Ref.make<Noted>(new Map());
   const memory = new Map<string, PlaceMemory>();
   // Lookups one at a time, so two notices of a channel nobody knows make one request.
   const placesLock = yield* Semaphore.make(1);
@@ -388,7 +402,24 @@ const makeNotifications = Effect.gen(function* () {
       );
     });
 
-  const channelMessage = (key: ChannelKey, notice: LiveChannelMessage) =>
+  /**
+   * Decides, and shows, the notification of a live notice of `key`: a new
+   * message's, or an edit's that newly mentioned someone (`editChange`).
+   * `noteAs` is the number a notice the room sent twice repeats, kept in
+   * `notedIn`.
+   */
+  const decide = (
+    key: ChannelKey,
+    notice: {
+      readonly sequence: number;
+      readonly authorUserId: string | null | undefined;
+      readonly mentions: LiveChannelMessage["mentions"];
+      readonly inMainList: boolean | undefined;
+      readonly editChange: number | undefined;
+    },
+    notedIn: Ref.Ref<Noted>,
+    noteAs: number,
+  ) =>
     Effect.gen(function* () {
       const { sequence } = notice;
       // Both settings are in memory: the account's, and the channel's own.
@@ -409,6 +440,7 @@ const makeNotifications = Effect.gen(function* () {
         authorUserId: notice.authorUserId,
         mentions: notice.mentions,
         inMainList: notice.inMainList,
+        editChange: notice.editChange,
         watched: yield* isWatched(key),
       };
       let read: Message | undefined;
@@ -420,10 +452,10 @@ const makeNotifications = Effect.gen(function* () {
             return;
           case "find-place": {
             // A notice the room sent twice stops here, decided once.
-            const first = yield* Ref.modify(noted, (current) =>
-              isNoted(current, key, sequence)
+            const first = yield* Ref.modify(notedIn, (current) =>
+              isNoted(current, key, noteAs)
                 ? ([false, current] as const)
-                : ([true, withNoted(current, key, sequence)] as const),
+                : ([true, withNoted(current, key, noteAs)] as const),
             );
             if (!first) {
               return;
@@ -454,6 +486,43 @@ const makeNotifications = Effect.gen(function* () {
         }
       }
     });
+
+  const channelMessage = (key: ChannelKey, notice: LiveChannelMessage) =>
+    decide(
+      key,
+      {
+        sequence: notice.sequence,
+        authorUserId: notice.authorUserId,
+        mentions: notice.mentions,
+        inMainList: notice.inMainList,
+        editChange: undefined,
+      },
+      noted,
+      notice.sequence,
+    );
+
+  /**
+   * An edit newly mentioned someone: it notifies only as a mention, read
+   * from the message as it is now, and only when that read says the
+   * reader's row was added by this edit (`notifyDecision`): its `channel`
+   * or `here` also reach people who were told before. A
+   * change without `message` and `mentions` has nothing to notify.
+   */
+  const messagesChanged = (key: ChannelKey, notice: LiveMessagesChanged) =>
+    notice.message === undefined || notice.mentions === undefined
+      ? Effect.void
+      : decide(
+          key,
+          {
+            sequence: notice.message.sequence,
+            authorUserId: notice.message.authorUserId,
+            mentions: notice.mentions,
+            inMainList: notice.message.inMainList,
+            editChange: notice.change,
+          },
+          notedChanges,
+          notice.change,
+        );
 
   /** Sets the Dock's badge from `Unread`'s view, when its number changed. */
   const updateBadge = Effect.gen(function* () {
@@ -498,6 +567,10 @@ const makeNotifications = Effect.gen(function* () {
       channelMessage(key, notice).pipe(
         Effect.catchCause(() => Effect.logWarning("Deciding a notification failed.")),
       ),
+    messagesChanged: (key, notice) =>
+      messagesChanged(key, notice).pipe(
+        Effect.catchCause(() => Effect.logWarning("Deciding a notification failed.")),
+      ),
   });
 });
 
@@ -509,6 +582,12 @@ export class Notifications extends Context.Service<
      * may show a notification (see `notificationRules.ts`); it never fails.
      */
     channelMessage(key: ChannelKey, notice: LiveChannelMessage): Effect.Effect<void>;
+    /**
+     * For `Live`: the room said messages of channel `key` changed, live.
+     * When an edit newly mentioned someone, it may show a notification of
+     * that mention, by the same rules; it never fails.
+     */
+    messagesChanged(key: ChannelKey, notice: LiveMessagesChanged): Effect.Effect<void>;
   }
 >()("@zeke/desktop/Notifications") {
   static readonly layer = Layer.effect(Notifications, makeNotifications);

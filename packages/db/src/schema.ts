@@ -573,9 +573,10 @@ const mainListCondition = (parentMessageId: AnyPgColumn, alsoInChannel: AnyPgCol
   sql`(${parentMessageId} is null or ${alsoInChannel})`;
 
 /**
- * The messages of a channel. Rows are only ever added: no operation edits
- * or deletes a message, so there is no `updated_at`. Deleting the channel
- * (through its workspace) deletes its messages.
+ * The messages of a channel. Deleting the channel (through its workspace)
+ * deletes its messages. Its author can edit a written message's text
+ * (`editMessage` in `messageEdits.ts`); nothing else about a row changes
+ * but its thread summary, and nothing keeps the earlier text.
  *
  * `sequence` is the message's place in its channel, 1, 2, 3 with no gaps:
  * `sendMessage` in `messages.ts` says how it is given out, and why it is
@@ -627,6 +628,22 @@ const mainListCondition = (parentMessageId: AnyPgColumn, alsoInChannel: AnyPgCol
  * when it mentions nobody, so a message with no mention costs nothing
  * more. It says what to show; who a mention counts for is
  * {@link messageMentions}.
+ *
+ * `edited_at` is when its text was last edited, null until then. `change`
+ * is the row's place in its channel's changes to existing messages, null
+ * until the row's first change: each change (an edit today) takes the
+ * channel's largest change plus 1, under the channel row's lock, as a send
+ * takes the next sequence (`latestChangeOf`), and stamps the row, so an
+ * app catches up with the rows changed after the last number it knows.
+ * Both columns are nullable so a Worker from before them still writes
+ * rows (a rollback brings older code over this schema).
+ *
+ * `edit_id` is the id the app gave the edit request that last changed the
+ * text (`editId` of `EditMessageRequest`), null when it gave none or the
+ * text was never edited: a request with the same id and the same text is
+ * that edit tried again, and only it tells the room the change again
+ * (`editMessage` in `messageEdits.ts`). Nullable for the same reason; a
+ * Worker from before it leaves it as it was.
  */
 export const messages = pgTable(
   "messages",
@@ -651,6 +668,9 @@ export const messages = pgTable(
       .array()
       .default(sql`'{}'::text[]`)
       .notNull(),
+    editedAt: timestamp("edited_at", { withTimezone: true }),
+    change: bigint("change", { mode: "number" }),
+    editId: uuid("edit_id"),
   },
   (table) => [
     // Like `channel_members`: the channel and the row always belong to the
@@ -691,7 +711,16 @@ export const messages = pgTable(
     index("messages_thread_idx")
       .on(table.parentMessageId, table.channelId, table.sequence)
       .where(sql`${table.parentMessageId} is not null`),
+    // The changes to a channel's existing messages, in order: the latest
+    // change (one row from the end) and the rows changed after a number,
+    // which every such query reads through `isChangedRow`. One change per
+    // number in a channel, as for sequences; a row never changed is not in
+    // it.
+    uniqueIndex("messages_channel_id_change_idx")
+      .on(table.channelId, table.change)
+      .where(sql`${table.change} is not null`),
     check("messages_sequence_check", sql`${table.sequence} >= 1`),
+    check("messages_change_check", sql`${table.change} >= 1`),
     // The same list as `messageKinds` above.
     check("messages_kind_check", sql`${table.kind} in ('text', 'people-added')`),
     check("messages_event_check", sql`(${table.kind} = 'text') = (${table.event} is null)`),
@@ -719,6 +748,13 @@ export const messages = pgTable(
 export const isMainListRow = mainListCondition(messages.parentMessageId, messages.alsoInChannel);
 
 /**
+ * The condition of `messages_channel_id_change_idx`, word for word, for
+ * every query that reads changed rows, so Postgres can prove the partial
+ * index serves it.
+ */
+export const isChangedRow = sql`${messages.change} is not null`;
+
+/**
  * Who a message counts as a mention for: one row per message and person,
  * written in the send's transaction (`mentions.ts` says for whom). It is
  * the counting half of a mention, beside `messages.mentions`, the showing
@@ -729,11 +765,16 @@ export const isMainListRow = mainListCondition(messages.parentMessageId, message
  * position; these rows are counted through one index,
  * `(user_id, channel_id, sequence)`, as `channel-sequences` does.
  *
- * `sequence` is the message's, copied so the count needs no join. Neither
- * form blocks editing or deleting a message later: an edit rewrites
- * `messages.mentions` and replaces the message's rows here, and deleting
- * the message deletes its rows (the foreign key's cascade). Deleting the
- * user deletes theirs.
+ * `sequence` is the message's, copied so the count needs no join. An edit
+ * rewrites `messages.mentions` and adds or deletes only the rows its new
+ * text changes (`rewriteMentionRows`); deleting the message would delete
+ * its rows (the foreign key's cascade). Deleting the user deletes theirs.
+ *
+ * `change` is the message's change number (`messages.change`) of the edit
+ * that added the row, null for a row a send wrote. A reader's own row
+ * says it, so an app told of an edit notifies only the people whose row
+ * that very edit added: someone who kept a row from before is not told
+ * again. Nullable, so a Worker from before it still writes rows.
  */
 export const messageMentions = pgTable(
   "message_mentions",
@@ -745,6 +786,7 @@ export const messageMentions = pgTable(
     userId: text("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    change: bigint("change", { mode: "number" }),
   },
   (table) => [
     primaryKey({ columns: [table.messageId, table.userId] }),

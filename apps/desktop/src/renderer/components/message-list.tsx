@@ -4,8 +4,12 @@ import { isConversation, namesInWords, othersIn, placeName } from "../lib/conver
 import { repliersKeyOf, threadExcerpt, unsentRepliesByThread } from "../lib/threads.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { useListScroll } from "../lib/useListScroll.ts";
+import { MessageBarContext } from "../lib/messageBar.ts";
+import type { MessageEditing } from "../lib/useMessageEditing.ts";
 import { type MessagesController, messagesOf, useMessageActions } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
+import type { ComposerMentions } from "./mention-picker.tsx";
+import { EditBoxContext, useListEditing } from "./message-edit.tsx";
 import {
   CouldNotLoadMessages,
   MessageRows,
@@ -39,10 +43,14 @@ import {
  * A notification's click brings its message into view once
  * (`view.reveal`, through `useListScroll`).
  *
- * Every written message offers "Reply in thread", and one with replies
- * the line under it; a reply sent with "Also send to" carries its
+ * Every written message offers "Reply in thread" in the bar over it
+ * (with More beside it), and one with replies the line under it; a reply sent with "Also send to" carries its
  * "replied to a thread" mark. Each opens the thread in the panel beside
  * the list (`thread-panel.tsx`); the rows are in `message-rows.tsx`.
+ *
+ * The person's own messages offer "Edit message" in More, and E: the edit
+ * box opens in the message's place (`editing`, which the page shares with
+ * the text box's Up arrow; `message-edit.tsx`).
  *
  * A view about another channel (the main process has not replaced it yet)
  * counts as loading, so it never shows another channel's messages.
@@ -54,6 +62,9 @@ export function MessagePane({
   canPost,
   offlineLineShown = false,
   newAfterSequence = null,
+  editing,
+  editBlocked,
+  mentions,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -66,6 +77,12 @@ export function MessagePane({
   offlineLineShown?: boolean;
   /** The read position the "NEW" line follows, or `null` for none. */
   newAfterSequence?: number | null;
+  /** The main list's edit box. */
+  editing: MessageEditing;
+  /** Why editing is off now, or `null` (`editBlockedReason`). */
+  editBlocked: string | null;
+  /** Who the edit box's picker offers. */
+  mentions: ComposerMentions;
 }) {
   const view = messagesOf(messages, entry, channel);
   // The person's unsent messages show even before anything else has loaded.
@@ -107,6 +124,9 @@ export function MessagePane({
       messages={messages}
       offlineLineShown={offlineLineShown}
       newAfterSequence={newAfterSequence}
+      editing={editing}
+      editBlocked={editBlocked}
+      mentions={mentions}
     />
   );
 }
@@ -142,6 +162,9 @@ function MessageList({
   messages,
   offlineLineShown,
   newAfterSequence,
+  editing,
+  editBlocked,
+  mentions,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -149,6 +172,9 @@ function MessageList({
   messages: MessagesController;
   offlineLineShown: boolean;
   newAfterSequence: number | null;
+  editing: MessageEditing;
+  editBlocked: string | null;
+  mentions: ComposerMentions;
 }) {
   const actions = useMessageActions(messages, entry, channel);
   const { act } = messages;
@@ -174,6 +200,18 @@ function MessageList({
     older: { hasOlder: view.hasOlder, status: view.olderStatus, load: loadOlder },
     reveal: view.reveal,
     onRevealed,
+  });
+  const { listEditing, place, bar, pointer } = useListEditing({
+    entry,
+    channel,
+    messages,
+    mentions,
+    editing,
+    blocked: editBlocked,
+    edits: view.edits,
+    rows: view.messages,
+    actions,
+    content,
   });
 
   const unsentReplies = useMemo(
@@ -216,7 +254,7 @@ function MessageList({
       className="flex min-h-0 flex-1 flex-col overflow-y-auto [overflow-anchor:none]"
     >
       {/* `mt-auto` keeps a short history at the bottom, next to the text box. */}
-      <div ref={content} className="mt-auto pt-4 pb-4">
+      <div ref={content} className="mt-auto pt-4 pb-4" {...pointer}>
         {view.messages.length > 0 || view.status === "loaded" || view.hasOlder ? (
           <OlderMessages
             hasOlder={view.hasOlder}
@@ -226,25 +264,30 @@ function MessageList({
             onLoad={loadOlder}
           />
         ) : null}
-        <ol>
-          <MessageRows
-            messages={view.messages}
-            newAfterSequence={newAfterSequence}
-            viewerId={entry.accountId}
-            threadOf={threadOf}
-            onOpenLink={messages.openLink}
-            onOpenThread={actions.openThread}
-          />
-          <UnsentRows
-            viewerId={entry.accountId}
-            rows={view.unsent}
-            marksReplies
-            onRetry={actions.retryUnsent}
-            onDelete={actions.deleteUnsent}
-            onOpenLink={messages.openLink}
-            onOpenThread={actions.openThread}
-          />
-        </ol>
+        <MessageBarContext value={bar}>
+          <EditBoxContext value={place}>
+            <ol>
+              <MessageRows
+                messages={view.messages}
+                newAfterSequence={newAfterSequence}
+                viewerId={entry.accountId}
+                threadOf={threadOf}
+                editing={listEditing}
+                onOpenLink={messages.openLink}
+                onOpenThread={actions.openThread}
+              />
+              <UnsentRows
+                viewerId={entry.accountId}
+                rows={view.unsent}
+                marksReplies
+                onRetry={actions.retryUnsent}
+                onDelete={actions.deleteUnsent}
+                onOpenLink={messages.openLink}
+                onOpenThread={actions.openThread}
+              />
+            </ol>
+          </EditBoxContext>
+        </MessageBarContext>
         {view.status === "unreachable" && !offlineLineShown ? (
           <CouldNotLoadMessages
             messages={messages}

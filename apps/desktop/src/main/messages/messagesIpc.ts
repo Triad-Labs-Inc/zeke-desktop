@@ -42,6 +42,14 @@ const decodeSend = Schema.decodeUnknownOption(
 const decodeThread = Schema.decodeUnknownOption(
   Schema.Struct({ ...onChannel, parentMessageId: MessageId }),
 );
+/** A message of the channel on screen to edit, and its new text; `Messages` checks it is the person's. */
+const decodeEdit = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onChannel, messageId: MessageId, text: MessageText }),
+);
+/** A message of the channel on screen whose edit the window acts on. */
+const decodeEdited = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onChannel, messageId: MessageId }),
+);
 /** A one-shot target of the channel on screen the window acted on, by its number. */
 const decodeRevealHandled = Schema.decodeUnknownOption(
   Schema.Struct({ ...onChannel, id: Schema.Int }),
@@ -180,6 +188,31 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
       decodeGone,
       "messages not sent to delete",
       (request) => messages.deleteGone(request.accountId, request.clientMessageIds),
+    ),
+    [IpcChannel.editMessage]: withRequest(decodeEdit, "an edit of a message", (request) =>
+      messages.editMessage(
+        request.accountId,
+        request.workspaceId,
+        request.channelId,
+        request.messageId,
+        request.text,
+      ),
+    ),
+    [IpcChannel.retryMessageEdit]: withRequest(decodeEdited, "an edit to save again", (request) =>
+      messages.retryMessageEdit(
+        request.accountId,
+        request.workspaceId,
+        request.channelId,
+        request.messageId,
+      ),
+    ),
+    [IpcChannel.cancelMessageEdit]: withRequest(decodeEdited, "an edit to cancel", (request) =>
+      messages.cancelMessageEdit(
+        request.accountId,
+        request.workspaceId,
+        request.channelId,
+        request.messageId,
+      ),
     ),
     [IpcChannel.openMessageLink]: withRequest(decodeLinkUrl, "a link to open", (url) =>
       messages.openLink(url),

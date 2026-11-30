@@ -62,6 +62,15 @@ import { type ChannelKey, channelKeyText } from "../channelKey.ts";
  *    which alone knows whether an `@here` reached them. A history line
  *    never notifies.
  *
+ * An edit that newly mentioned the person (the live `MessagesChanged`,
+ * with the message and the new mention rows) goes through the same
+ * stages, but only ever as a mention (`editChange`): an edit is no new
+ * message, so no setting takes it whatever it says. And only when the
+ * person's mention row was added by that very edit (the read message's
+ * `mentionChange` is the notice's `change`): an `@channel` or `@here` the
+ * edit added also reaches people who kept a row from before, whom the
+ * send or an earlier edit already told.
+ *
  * Both settings must be known before anything notifies: the account's
  * once its first load answered (`NotificationSettings`), a channel's once
  * a `channel-sequences` answer for its workspace arrived (`Unread`). Until
@@ -131,6 +140,11 @@ export interface ReadMessageFacts {
   readonly isHistoryLine: boolean;
   /** The server's own answer to "does it mention the person reading". */
   readonly mentionsReader: boolean;
+  /**
+   * The change of the edit that added the reader's mention row (the
+   * server's `mentionChange`): `null` when a send wrote it, or with none.
+   */
+  readonly mentionChange: number | null;
 }
 
 /** Everything {@link notifyDecision} weighs. */
@@ -143,6 +157,13 @@ export interface NotifyFacts {
   readonly mentions?: LiveMentionNotice | undefined;
   /** Whether it shows in the main list (not a plain reply), as the notice says. */
   readonly inMainList?: boolean | undefined;
+  /**
+   * For an edit's notice, the edit's change number: it notifies only as a
+   * mention (an edit is no new message for any setting to take), and only
+   * when the person's mention row was added by this change. `undefined`
+   * for a new message.
+   */
+  readonly editChange?: number | undefined;
   /** Whether the person is looking at its channel now. */
   readonly watched: boolean;
   /** The place, once looked up; `undefined` before, or when it could not be found. */
@@ -196,7 +217,8 @@ export const notifyDecision = (rule: NotifyRule, facts: NotifyFacts): NotifyAnsw
   if (place.kind === "conversation" && place.isNotes) {
     return "no";
   }
-  const takenAnyway = takesWithoutMention(decides, place, facts.inMainList ?? false);
+  const isEdit = facts.editChange !== undefined;
+  const takenAnyway = !isEdit && takesWithoutMention(decides, place, facts.inMainList ?? false);
   if (!takenAnyway && !mayMention(facts.mentions, facts.ownUserId)) {
     return "no";
   }
@@ -205,6 +227,9 @@ export const notifyDecision = (rule: NotifyRule, facts: NotifyFacts): NotifyAnsw
   }
   if (message.isHistoryLine || message.authorUserId === facts.ownUserId) {
     return "no";
+  }
+  if (isEdit) {
+    return message.mentionsReader && message.mentionChange === facts.editChange ? "notify" : "no";
   }
   return takenAnyway || message.mentionsReader ? "notify" : "no";
 };

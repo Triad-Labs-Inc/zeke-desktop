@@ -30,6 +30,9 @@ const message = (
     reply: null,
     mentions: null,
     mentionsReader: false,
+    editedAt: null,
+    change: 0,
+    canEdit: false,
   };
 };
 

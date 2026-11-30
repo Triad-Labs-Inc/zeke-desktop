@@ -1,10 +1,18 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
 import type { MessagesViewEncoded } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
-import { adaAccount, emptyChannels, emptyMessages, emptyView, stubZeke } from "./fakeZeke.tsx";
+import {
+  adaAccount,
+  emptyChannels,
+  emptyMessages,
+  emptyView,
+  installDialogShims,
+  stubZeke,
+} from "./fakeZeke.tsx";
 
 // Checks that the memoised message list renders again only the rows that
 // changed. It counts rows by watching the real `formatTime`, so it relies
@@ -14,6 +22,9 @@ vi.mock("../src/renderer/lib/messageGroups.ts", async (importOriginal) => {
   const original = await importOriginal<typeof import("../src/renderer/lib/messageGroups.ts")>();
   return { ...original, formatTime: vi.fn<typeof original.formatTime>(original.formatTime) };
 });
+
+// The edit box scrolls itself into view, which jsdom cannot.
+installDialogShims();
 
 afterEach(() => {
   cleanup();
@@ -48,6 +59,11 @@ const manyMessages = (count: number): MessageEncoded[] =>
       reply: null,
       mentions: null,
       mentionsReader: false,
+      // Some edited, and the first person's the reader's own: neither may
+      // make a row render again when it did not change.
+      editedAt: index % 5 === 0 ? new Date(Date.UTC(2026, 9, 2)).toISOString() : null,
+      change: index % 5 === 0 ? index + 1 : 0,
+      canEdit: person === 0,
     };
   });
 
@@ -67,6 +83,8 @@ const messagesView = (messages: MessageEncoded[]): MessagesViewEncoded => ({
     sendQueueStatus: "idle",
     queueFull: null,
     savedOnComputer: true,
+    edits: [],
+    editAvailability: "available",
   },
 });
 
@@ -77,50 +95,55 @@ const messagesView = (messages: MessageEncoded[]): MessagesViewEncoded => ({
  */
 const loaded = 200;
 
-describe("Adding a message to the list", () => {
-  it("renders only the new row when a push adds one message", async () => {
-    const zeke = stubZeke({
-      view: { ...emptyView, accounts: [adaAccount] },
-      workspaces: {
-        _tag: "WorkspacesView",
-        accounts: [
+function renderList(messages: MessageEncoded[]) {
+  const zeke = stubZeke({
+    view: { ...emptyView, accounts: [adaAccount] },
+    workspaces: {
+      _tag: "WorkspacesView",
+      accounts: [
+        {
+          accountId: adaAccount.id,
+          status: "loaded",
+          workspaces: [{ id: engineId, name: "Analytical Engine", role: "member" }],
+        },
+      ],
+      selected: { accountId: adaAccount.id, workspaceId: engineId },
+      notice: null,
+    },
+    channels: {
+      ...emptyChannels,
+      workspace: {
+        accountId: adaAccount.id,
+        workspaceId: engineId,
+        status: "loaded",
+        channels: [
           {
-            accountId: adaAccount.id,
-            status: "loaded",
-            workspaces: [{ id: engineId, name: "Analytical Engine", role: "member" }],
+            id: generalId,
+            name: "general",
+            visibility: "public",
+            isGeneral: true,
+            isInChannel: true,
+            isCreator: false,
+            memberCount: 3,
+            conversation: null,
           },
         ],
-        selected: { accountId: adaAccount.id, workspaceId: engineId },
-        notice: null,
+        selectedChannelId: generalId,
+        viewedChannel: null,
+        people: null,
+        browse: null,
+        candidates: null,
       },
-      channels: {
-        ...emptyChannels,
-        workspace: {
-          accountId: adaAccount.id,
-          workspaceId: engineId,
-          status: "loaded",
-          channels: [
-            {
-              id: generalId,
-              name: "general",
-              visibility: "public",
-              isGeneral: true,
-              isInChannel: true,
-              isCreator: false,
-              memberCount: 3,
-              conversation: null,
-            },
-          ],
-          selectedChannelId: generalId,
-          viewedChannel: null,
-          people: null,
-          browse: null,
-          candidates: null,
-        },
-      },
-      messages: messagesView(manyMessages(loaded)),
-    });
-    render(<App />);
+    },
+    messages: messagesView(messages),
+  });
+  render(<App />);
+  return zeke;
+}
+
+describe("Adding a message to the list", () => {
+  it("renders only the new row when a push adds one message", async () => {
+    const zeke = renderList(manyMessages(loaded));
     const list = await screen.findByRole("region", { name: "Messages in #general" });
     expect(within(list).getAllByRole("listitem")).toHaveLength(loaded);
 
@@ -129,6 +152,40 @@ describe("Adding a message to the list", () => {
     act(() => zeke.pushMessages(messagesView(manyMessages(loaded + 1))));
     expect(within(list).getAllByRole("listitem")).toHaveLength(loaded + 1);
     // Only the new row renders; the others compare equal and are skipped.
+    expect(renders).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders only the rows the bar moves between when the pointer moves", async () => {
+    renderList(manyMessages(loaded));
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const rows = within(list).getAllByRole("listitem");
+    const renders = vi.mocked(formatTime);
+    const user = userEvent.setup();
+    renders.mockClear();
+    await user.hover(rows[10]!);
+    // The row gaining the bar, and no other.
+    expect(renders).toHaveBeenCalledTimes(1);
+    renders.mockClear();
+    await user.hover(rows[11]!);
+    // The one losing it and the one gaining it.
+    expect(renders).toHaveBeenCalledTimes(2);
+    renders.mockClear();
+    // Within the same row: nothing.
+    await user.hover(within(rows[11]!).getByRole("toolbar"));
+    expect(renders).not.toHaveBeenCalled();
+    expect(within(list).getAllByRole("toolbar", { name: "Message actions" })).toHaveLength(1);
+  });
+
+  it("renders only the row whose edit box opens", async () => {
+    renderList(manyMessages(loaded));
+    await screen.findByRole("region", { name: "Messages in #general" });
+    const renders = vi.mocked(formatTime);
+    renders.mockClear();
+    const box = screen.getByRole("textbox", { name: "Message #general" });
+    act(() => {
+      fireEvent.keyDown(box, { key: "ArrowUp" });
+    });
+    expect(screen.getByRole("textbox", { name: "Edit message" })).toBeTruthy();
     expect(renders).toHaveBeenCalledTimes(1);
   });
 });

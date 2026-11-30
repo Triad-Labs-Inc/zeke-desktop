@@ -31,24 +31,34 @@ function DropdownMenuTrigger(props: ComponentProps<typeof MenuTriggerPrimitive>)
 
 type DropdownMenuContentProps = Omit<ComponentProps<typeof MenuContentPrimitive>, "className"> & {
   className?: string;
+  /**
+   * `sm`: the small menu of the bar over a message, with items 30 high
+   * and its own lighter shadow (`--shadow-menu-sm` in `styles.css`).
+   */
+  size?: "default" | "sm";
 };
 
 /**
  * The list. ui-sdk resets a top-layer element's inset, size, border and
- * background, so these classes set them again.
+ * background, so these classes set them again. Its items read its `size`
+ * (`data-size`, through the `menu` group).
  */
 function DropdownMenuContent({
   className,
   align = "end",
   sideOffset = 4,
+  size = "default",
   ...props
 }: DropdownMenuContentProps) {
   return (
     <MenuContentPrimitive
       align={align}
       sideOffset={sideOffset}
+      data-size={size}
       className={cn(
-        "window-no-drag z-50 max-h-(--available-height) min-w-36 overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md outline-hidden",
+        "group/menu window-no-drag z-50 max-h-(--available-height) min-w-36 overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground outline-hidden",
+        // Apart, never merged: `cn` cannot tell a custom shadow from a colour.
+        size === "sm" ? "shadow-menu-sm" : "shadow-md",
         className,
       )}
       {...props}
@@ -64,7 +74,8 @@ type DropdownMenuItemProps = Omit<ComponentProps<typeof MenuItemPrimitive>, "cla
 
 /**
  * One action. ui-sdk marks the item under the pointer or the keyboard with
- * `data-highlighted`, and a destructive one with `data-destructive`.
+ * `data-highlighted`, and a destructive one with `data-destructive`. In a
+ * `size="sm"` content it is 30 high.
  */
 function DropdownMenuItem({ className, variant = "default", ...props }: DropdownMenuItemProps) {
   return (
@@ -72,6 +83,7 @@ function DropdownMenuItem({ className, variant = "default", ...props }: Dropdown
       destructive={variant === "destructive"}
       className={cn(
         "relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-[13px]/4 outline-hidden select-none",
+        "group-data-[size=sm]/menu:h-7.5 group-data-[size=sm]/menu:py-0 group-data-[size=sm]/menu:text-[13px]/[18px]",
         "data-highlighted:bg-accent data-highlighted:text-accent-foreground",
         "data-destructive:text-destructive data-destructive:data-highlighted:bg-destructive/10 data-destructive:data-highlighted:text-destructive",
         "data-disabled:pointer-events-none data-disabled:opacity-50",
@@ -142,6 +154,25 @@ function DropdownMenuLabel({ className, ...props }: DropdownMenuLabelProps) {
   );
 }
 
+/**
+ * A hint of an item's key, at the item's right in the secondary colour,
+ * shadcn's `DropdownMenuShortcut`: `<DropdownMenuItem>Edit
+ * <DropdownMenuShortcut>E</DropdownMenuShortcut></DropdownMenuItem>`. Only
+ * a hint: the key itself is the screen's to handle, and the item says it
+ * with `aria-keyshortcuts`. Hidden from screen readers unless it says
+ * more than the key (`aria-hidden={false}`).
+ */
+function DropdownMenuShortcut({ className, ...props }: ComponentProps<"span">) {
+  return (
+    <span
+      data-slot="dropdown-menu-shortcut"
+      aria-hidden="true"
+      className={cn("ml-auto pl-4 text-xs/[18px] text-muted-foreground", className)}
+      {...props}
+    />
+  );
+}
+
 type DropdownMenuSeparatorProps = Omit<
   ComponentProps<typeof MenuSeparatorPrimitive>,
   "className"
@@ -164,5 +195,6 @@ export {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 };

@@ -529,6 +529,8 @@ describe("The conversation page", () => {
           sendQueueStatus: "idle",
           queueFull: null,
           savedOnComputer: true,
+          edits: [],
+          editAvailability: "available",
         },
       },
     });
@@ -723,6 +725,9 @@ describe("History lines", () => {
     reply: null,
     mentions: null,
     mentionsReader: false,
+    editedAt: null,
+    change: 0,
+    canEdit: false,
     ...extra,
   });
   const line = (
@@ -753,6 +758,8 @@ describe("History lines", () => {
           sendQueueStatus: "idle",
           queueFull: null,
           savedOnComputer: true,
+          edits: [],
+          editAvailability: "available",
         },
       },
     });

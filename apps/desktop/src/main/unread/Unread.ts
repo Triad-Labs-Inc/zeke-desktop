@@ -2,6 +2,7 @@ import {
   type ChannelNotify,
   type ChannelSequences,
   type LiveChannelMessage,
+  type LiveMessagesChanged,
   NotSignedIn,
   type UnreadView,
 } from "@zeke/shared";
@@ -14,6 +15,7 @@ import { makeCoalesced } from "../coalesced.ts";
 import { ServerApi } from "../ServerApi.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import {
+  changeTouchesMentionCount,
   emptyUnread,
   heldNotifyOf,
   isNotifySettled,
@@ -450,6 +452,12 @@ const makeUnread = Effect.gen(function* () {
     // An account id is the person's user id: their own messages never count.
     channelMessage: (key, notice) =>
       changeAndReload(key, (current) => withChannelMessage(current, key, notice, key.accountId)),
+    // The workspace's answer is asked again, coalesced, when the change
+    // may have changed a mention count (`changeTouchesMentionCount`).
+    messagesChanged: (key, notice) =>
+      changeTouchesMentionCount(notice, key.accountId)
+        ? reload(key.accountId, key.workspaceId)
+        : Effect.void,
     channelRead: (key, lastReadSequence) =>
       changeAndReload(key, (current) => withReadPosition(current, key, lastReadSequence)),
     channelNotifyChanged: (key, setting) =>
@@ -531,6 +539,12 @@ export class Unread extends Context.Service<
     ): Effect.Effect<void>;
     /** For `Live`: the room said channel `key` has a new message. */
     channelMessage(key: ChannelKey, notice: LiveChannelMessage): Effect.Effect<void>;
+    /**
+     * For `Live`: messages of channel `key` changed (an edit). When the
+     * change added a mention that may be the person's, or took one away,
+     * the workspace's counts are asked again.
+     */
+    messagesChanged(key: ChannelKey, notice: LiveMessagesChanged): Effect.Effect<void>;
     /** For `Live`: the person read channel `key` up to `lastReadSequence`, maybe elsewhere. */
     channelRead(key: ChannelKey, lastReadSequence: number): Effect.Effect<void>;
     /** For `Live`: the person's own setting for channel `key` is now `setting`, maybe set elsewhere. */

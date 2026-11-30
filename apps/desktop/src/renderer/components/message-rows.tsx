@@ -6,11 +6,14 @@ import type {
 import { ChevronRightIcon, MessageSquareIcon } from "lucide-react";
 import { memo, type ReactNode, useId, useMemo } from "react";
 import { historyLineText } from "../lib/conversations.ts";
+import { editsById, shownEditOf } from "../lib/messageEdits.ts";
 import { type DayStyle, formatTime, layoutMessages } from "../lib/messageGroups.ts";
 import { useMentionPeople } from "../lib/mentionPeople.ts";
 import {
+  copiedMessageText,
   mentionNamesOf,
   mentionsKeyOf,
+  pendingEditMentionNames,
   plainExcerpt,
   unsentMentionNames,
 } from "../lib/mentions.ts";
@@ -23,10 +26,26 @@ import {
 } from "../lib/threads.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import { cn } from "../lib/utils.ts";
+import { useMessageBar } from "../lib/messageBar.ts";
+import {
+  MessageActionBar,
+  MessageActionButton,
+  MessageBarStandIn,
+  MessageMoreMenu,
+} from "./message-actions.tsx";
+import {
+  DraftNotSavedLine,
+  EditedMark,
+  FailedEditLine,
+  type ListEditing,
+  MessageEditBox,
+  PendingEditText,
+} from "./message-edit.tsx";
 import { MessageText } from "./message-text.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { AvatarGroup } from "./ui/avatar.tsx";
 import { Button } from "./ui/button.tsx";
+import { DropdownMenuItem, DropdownMenuShortcut } from "./ui/dropdown-menu.tsx";
 
 /**
  * The pieces both lists of messages draw: the channel's main list
@@ -94,7 +113,8 @@ export const offersNoThread = (): RowThread => noThread;
  * history lines as {@link HistoryLine}. `threadOf` says what each written
  * one shows about threads. With `newAfterSequence` (the main list only),
  * the "NEW" line sits above the first message past it that someone else
- * wrote. Goes inside an `<ol>`.
+ * wrote. `editing` says which of the person's messages has its edit box
+ * open and what each edit not saved yet shows. Goes inside an `<ol>`.
  */
 export function MessageRows({
   messages,
@@ -102,6 +122,7 @@ export function MessageRows({
   newAfterSequence = null,
   viewerId,
   threadOf,
+  editing,
   onOpenLink,
   onOpenThread,
 }: {
@@ -112,17 +133,20 @@ export function MessageRows({
   newAfterSequence?: number | null;
   viewerId: string;
   threadOf: (message: MessageViewEncoded) => RowThread;
+  editing: ListEditing;
   onOpenLink: (url: string) => void;
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
 }) {
+  const edits = useMemo(() => editsById(editing.edits), [editing.edits]);
   // "Today" and "Yesterday" are worked out from the clock whenever the
   // messages change, which every load and push does.
   const layout = useMemo(
     () => layoutMessages(messages, undefined, days, newAfterSequence),
     [messages, days, newAfterSequence],
   );
-  return layout.map(({ message, startsGroup, dayLabel, startsNew, when }) =>
-    message.event === null ? (
+  return layout.map(({ message, startsGroup, dayLabel, startsNew, when }) => {
+    const edit = shownEditOf(message, edits, editing.justSaved);
+    return message.event === null ? (
       <MessageRow
         key={message.id}
         messageId={message.id}
@@ -136,6 +160,20 @@ export function MessageRows({
         startsGroup={startsGroup}
         dayLabel={dayLabel}
         startsNew={startsNew}
+        editedAt={message.editedAt}
+        canEdit={message.canEdit}
+        // Only the person's own rows take the reason, so a change of it
+        // renders no one else's.
+        editBlocked={message.canEdit ? editing.blocked : null}
+        isEditing={message.id === editing.editingId}
+        pendingText={edit?.text ?? null}
+        editStatus={edit?.status ?? null}
+        editProblem={edit?.problem ?? null}
+        draftNotSaved={editing.notSaved.has(message.id)}
+        isPlainReply={message.reply !== null && !message.reply.alsoInChannel}
+        onEdit={editing.onEdit}
+        onRetryEdit={editing.onRetry}
+        onCancelEdit={editing.onCancel}
         onOpenLink={onOpenLink}
         onOpenThread={onOpenThread}
         {...threadOf(message)}
@@ -153,8 +191,8 @@ export function MessageRows({
         sentAt={message.sentAt}
         dayLabel={dayLabel}
       />
-    ),
-  );
+    );
+  });
 }
 
 /**
@@ -325,14 +363,30 @@ function DayHeading({ label }: { label: string }) {
  * objects every time) renders again only the rows whose values changed:
  * usually the new last one, and the one before it when its group changed.
  *
- * With an `openThreadId`, "Reply in thread" shows at its top right on
- * hover, or when anything in the row has the focus, so it is reached from
- * the keyboard too; a reply shown in the main list carries its "replied
- * to a thread" mark above its text, and a message with replies (or the
- * person's unsent replies) the line under it. Each opens the thread.
+ * While the row shows the bar (`useMessageBar`: under the pointer,
+ * holding keyboard focus, or with its More menu open; one row of the list
+ * at a time), it takes the sidebar's background, a grouped message shows
+ * its time, and the bar over the message shows at its top right
+ * ({@link RowBar}). A row whose bar holds the focus while another row
+ * shows its bar keeps the bar mounted, out of sight, so the focus stays.
+ * Otherwise a stand-in button out of sight holds the
+ * bar's place: the bar is one tab stop after the row's other controls, so
+ * it is reached from the keyboard too. A reply shown
+ * in the main list carries its "replied to a thread" mark above its text,
+ * and a message with replies (or the person's unsent replies) the line
+ * under it. Each opens the thread.
  *
  * With `threadIsOpen`, the message (not the day above it) sits on a band
  * of `--thread-tint` the width of the list.
+ *
+ * With `isEditing`, the edit box (`message-edit.tsx`) stands in place of
+ * the name line and the text, on the same band, 8 pixels above and below,
+ * with no bar. An edit not saved yet (`pendingText`) shows in place of the
+ * saved text, "Saving…" after it while it is on its way, and once it
+ * failed the line under it with Try again, Edit and Cancel. A save the
+ * main process did not take while another edit box was open in the list
+ * (`draftNotSaved`) says so under the message, with Edit. An edited
+ * message ends with "(edited)" (`editedAt`).
  *
  * With `startsNew`, the "NEW" line sits above it (under its day, if it has
  * one); the layout makes such a message start a group, so its author
@@ -346,7 +400,8 @@ function DayHeading({ label }: { label: string }) {
  * remembers the real height. An estimate short of the real height makes
  * the list grow as the rows near the bottom are first drawn, so keep each
  * one exact for its usual case. It also clips what the row draws
- * outside itself, so nothing in it sticks out.
+ * outside itself, so the row turns it off while it mounts the bar (the bar
+ * reaches 14 pixels above the message); nothing else in it sticks out.
  */
 const MessageRow = memo(function MessageRow({
   messageId,
@@ -371,6 +426,18 @@ const MessageRow = memo(function MessageRow({
   unsentWaiting,
   unsentNotSent,
   threadIsOpen,
+  editedAt,
+  canEdit,
+  editBlocked,
+  isEditing,
+  pendingText,
+  editStatus,
+  editProblem,
+  draftNotSaved,
+  isPlainReply,
+  onEdit,
+  onRetryEdit,
+  onCancelEdit,
 }: RowThread & {
   /** For bringing it into view (`useListScroll`'s `reveal`). */
   messageId: string;
@@ -392,8 +459,34 @@ const MessageRow = memo(function MessageRow({
   startsNew: boolean;
   onOpenLink: (url: string) => void;
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
+  /** When its text was last edited, `null` when never. */
+  editedAt: string | null;
+  /** Whether the person may edit it: their own written message. */
+  canEdit: boolean;
+  /** Why Edit is off now, or `null`; always `null` on a message not the person's. */
+  editBlocked: string | null;
+  /** Whether its edit box is open in this list. */
+  isEditing: boolean;
+  /** The text of its edit not saved yet, or `null` for none. */
+  pendingText: string | null;
+  editStatus: "saving" | "failed" | null;
+  editProblem: ListEditing["edits"][number]["problem"];
+  /** Its last save was not taken and what was typed waits as its draft (`ListEditing.notSaved`). */
+  draftNotSaved: boolean;
+  /** A reply shown only in its thread, for the edit box's broadcast warning. */
+  isPlainReply: boolean;
+  onEdit: (messageId: string) => void;
+  onRetryEdit: (messageId: string) => Promise<unknown>;
+  onCancelEdit: (messageId: string) => Promise<unknown>;
 }) {
   const time = formatTime(sentAt);
+  const bar = useMessageBar(messageId);
+  const hasBar = bar === "shown";
+  const edited = useMemo(
+    () => (editedAt === null ? null : <EditedMark editedAt={editedAt} />),
+    [editedAt],
+  );
+  const onBand = threadIsOpen || isEditing;
   const name = authorName ?? "Deleted account";
   const mentions = useMemo(() => mentionNamesOf(mentionsKey, readerId), [mentionsKey, readerId]);
   const hasThreadLine =
@@ -406,7 +499,18 @@ const MessageRow = memo(function MessageRow({
       data-message-id={messageId}
       // For tests: the band is the only sign on screen.
       data-thread-open={threadIsOpen ? "true" : undefined}
-      className="group px-6 [content-visibility:auto]"
+      // For the E key (`useListEditing` in `message-edit.tsx`).
+      data-can-edit={canEdit ? "true" : undefined}
+      data-editing={isEditing ? "true" : undefined}
+      className={cn(
+        "isolate px-6",
+        // `content-visibility: auto` clips what the row draws outside
+        // itself, and the bar over the message reaches above the row: while
+        // the bar shows, the row is drawn whole. On screen, it is the same
+        // height either way. So is it while its edit box is open, whose
+        // popovers open above it.
+        bar !== null || isEditing ? "[content-visibility:visible]" : "[content-visibility:auto]",
+      )}
       style={{ containIntrinsicSize: `auto ${estimatedHeight}px` }}
     >
       {dayLabel === null ? null : <DayHeading label={dayLabel} />}
@@ -418,8 +522,9 @@ const MessageRow = memo(function MessageRow({
       <div
         className={cn(
           "relative flex gap-3",
-          startsGroup && (threadIsOpen ? "mt-3.5" : "pt-5"),
-          threadIsOpen && "-mx-6 bg-thread-tint px-6 py-1.5",
+          startsGroup && (onBand ? "mt-3.5" : "pt-5"),
+          onBand && "-mx-6 bg-thread-tint px-6",
+          isEditing ? "py-2" : threadIsOpen && "py-1.5",
         )}
       >
         {startsGroup ? (
@@ -429,7 +534,7 @@ const MessageRow = memo(function MessageRow({
             {/* Not shown, so a screen reader reads who wrote each message. */}
             <span className="sr-only">{name}</span>
             {/*
-             * The time of a grouped message shows on hover or focus. It is
+             * The time of a grouped message shows on hover or keyboard focus. It is
              * always in the layout (and the accessibility tree), only
              * transparent, so showing it moves nothing. Times are 24-hour
              * (`formatTime`), and the widest, "23:59", fits in the avatar's
@@ -438,14 +543,17 @@ const MessageRow = memo(function MessageRow({
              */}
             <time
               dateTime={sentAt}
-              className="flex w-8 shrink-0 justify-end text-[11px]/[22px] whitespace-nowrap text-muted-foreground opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
+              className={cn(
+                "flex w-8 shrink-0 justify-end text-[11px]/[22px] whitespace-nowrap text-muted-foreground",
+                hasBar ? "opacity-100" : "opacity-0",
+              )}
             >
               {time}
             </time>
           </>
         )}
         <div className="flex max-w-[720px] min-w-0 flex-1 flex-col">
-          {startsGroup ? (
+          {startsGroup && !isEditing ? (
             <p className="flex min-w-0 items-baseline gap-2">
               <span
                 className={cn(
@@ -467,7 +575,37 @@ const MessageRow = memo(function MessageRow({
               onOpenThread={onOpenThread}
             />
           ) : null}
-          <MessageText text={text} onOpenLink={onOpenLink} mentions={mentions} />
+          {isEditing ? (
+            <MessageEditBox
+              messageId={messageId}
+              savedText={text}
+              pendingText={pendingText}
+              mentionsKey={mentionsKey}
+              readerId={readerId}
+              isPlainReply={isPlainReply}
+            />
+          ) : pendingText === null ? (
+            <MessageText text={text} onOpenLink={onOpenLink} mentions={mentions} after={edited} />
+          ) : (
+            <PendingEditText
+              text={pendingText}
+              saving={editStatus === "saving"}
+              mentionsKey={mentionsKey}
+              readerId={readerId}
+              onOpenLink={onOpenLink}
+            />
+          )}
+          {editStatus === "failed" && !isEditing ? (
+            <FailedEditLine
+              messageId={messageId}
+              problem={editProblem}
+              onRetry={onRetryEdit}
+              onEdit={onEdit}
+              onCancel={onCancelEdit}
+            />
+          ) : draftNotSaved && !isEditing ? (
+            <DraftNotSavedLine messageId={messageId} onEdit={onEdit} />
+          ) : null}
           {openThreadId === null ? null : (
             <ThreadLine
               parentMessageId={openThreadId}
@@ -482,24 +620,142 @@ const MessageRow = memo(function MessageRow({
             />
           )}
         </div>
-        {openThreadId === null ? null : (
-          <Button
-            variant="outline"
+        {hasBar && !onBand ? (
+          // The pointer's background, from 6 pixels above the message (in a
+          // group's gap) to its end, edge to edge, behind the row's content
+          // (the row is `isolate`). Not on the band, which keeps its tint.
+          <div
+            aria-hidden="true"
             className={cn(
-              "absolute top-0 right-0 gap-1 px-2 py-px text-xs/[18px] opacity-0 shadow-xs group-focus-within:opacity-100 group-hover:opacity-100",
-              // Inside the band's padding, where it sits on other rows.
-              threadIsOpen && "top-1.5 right-6",
+              "absolute -inset-x-6 bottom-0 -z-10 bg-sidebar",
+              startsGroup ? "top-3.5" : "top-0",
             )}
-            onClick={() => onOpenThread(openThreadId)}
-          >
-            <MessageSquareIcon aria-hidden="true" className="size-3.5" />
-            Reply in thread
-          </Button>
+          />
+        ) : null}
+        {isEditing ? null : bar !== null ? (
+          <RowBar
+            messageId={messageId}
+            hidden={bar === "hidden"}
+            // 14 pixels above that background's top and 20 from the list's
+            // right edge: over a group's gap, or the row above.
+            className={
+              threadIsOpen
+                ? "-top-3.5 right-5"
+                : startsGroup
+                  ? "top-0 -right-1"
+                  : "-top-3.5 -right-1"
+            }
+            openThreadId={openThreadId}
+            canEdit={canEdit}
+            editBlocked={editBlocked}
+            text={text}
+            pendingText={pendingText}
+            mentionsKey={mentionsKey}
+            readerId={readerId}
+            onEdit={onEdit}
+            onOpenThread={onOpenThread}
+          />
+        ) : (
+          <MessageBarStandIn />
         )}
       </div>
     </li>
   );
 });
+
+/**
+ * The bar over a message, as {@link MessageRow} fills it: "Reply in
+ * thread" with an `openThreadId`, then More, whose menu has "Edit message"
+ * on the person's own (`canEdit`; off, with the reason, while
+ * `editBlocked`), then "Copy text", which copies the text the row shows:
+ * an edit not saved yet (`pendingText`) when there is one. Mounted on one
+ * row at a time (`lib/messageBar.ts`), so a button added here costs one
+ * row, not the whole list.
+ */
+function RowBar({
+  messageId,
+  hidden,
+  className,
+  openThreadId,
+  canEdit,
+  editBlocked,
+  text,
+  pendingText,
+  mentionsKey,
+  readerId,
+  onEdit,
+  onOpenThread,
+}: {
+  messageId: string;
+  /** Mounted but out of sight: it holds the focus while another row shows its bar. */
+  hidden: boolean;
+  className: string;
+  openThreadId: string | null;
+  canEdit: boolean;
+  editBlocked: string | null;
+  text: string;
+  pendingText: string | null;
+  mentionsKey: string | null;
+  readerId: string;
+  onEdit: (messageId: string) => void;
+  onOpenThread: (parentMessageId: string) => Promise<unknown>;
+}) {
+  const { people, inChannel } = useMentionPeople();
+  // As the row draws it (`PendingEditText` for an edit not saved yet).
+  const copiedText = () =>
+    pendingText === null
+      ? copiedMessageText(text, mentionNamesOf(mentionsKey, readerId))
+      : copiedMessageText(
+          pendingText,
+          pendingEditMentionNames(people, inChannel, mentionsKey, readerId),
+        );
+  return (
+    <MessageActionBar messageId={messageId} hidden={hidden} className={className}>
+      {openThreadId === null ? null : (
+        <MessageActionButton
+          label="Reply in thread"
+          icon={MessageSquareIcon}
+          onClick={() => onOpenThread(openThreadId)}
+        />
+      )}
+      <MessageMoreMenu messageId={messageId}>
+        {canEdit ? (
+          <DropdownMenuItem
+            disabled={editBlocked !== null}
+            aria-keyshortcuts={editBlocked === null ? "E" : undefined}
+            onSelect={() => onEdit(messageId)}
+          >
+            Edit message
+            {editBlocked === null ? (
+              <DropdownMenuShortcut>E</DropdownMenuShortcut>
+            ) : (
+              // Read with the item's name: a disabled item shows no tooltip.
+              <DropdownMenuShortcut aria-hidden={false}>
+                <span className="sr-only">, </span>
+                {editBlocked}
+              </DropdownMenuShortcut>
+            )}
+          </DropdownMenuItem>
+        ) : null}
+        <DropdownMenuItem onSelect={() => copyText(copiedText())}>Copy text</DropdownMenuItem>
+      </MessageMoreMenu>
+    </MessageActionBar>
+  );
+}
+
+/**
+ * Puts `text` on the system clipboard, for "Copy text". The page's own
+ * clipboard API, which Electron allows a focused page by default; a
+ * failure says so in the log in a fixed sentence, never with the text.
+ */
+const copyText = (text: string) => {
+  // Through a Promise, so a page without the API fails the same way.
+  Promise.resolve()
+    .then(() => navigator.clipboard.writeText(text))
+    .catch(() => {
+      console.error("Could not copy a message's text");
+    });
+};
 
 /**
  * The height of {@link ThreadLine}: 2 pixels above it, its 1px border and

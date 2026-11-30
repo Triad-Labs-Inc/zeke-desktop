@@ -3,9 +3,12 @@ import { DateTime } from "effect";
 import { describe, expect, it } from "vitest";
 import { repliesInSpan } from "../src/main/cache/messageRuns.ts";
 import {
+  mergeBySequence,
   mergeSummaries,
+  newerMessage,
   summariesIn,
   toMessageView,
+  withChangedMessages,
   withNewerSummaries,
   withSummariesKeptFrom,
   withThreadSeen,
@@ -162,5 +165,108 @@ describe("repliesInSpan", () => {
     expect(
       repliesInSpan(messages, uuid(2), { first: 3, last: 10 }).map((entry) => entry.sequence),
     ).toEqual([3, 9]);
+  });
+});
+
+/** Message `sequence`, edited to `text`, taking change `change`. */
+const edited = (sequence: number, change: number, text: string): Message => ({
+  ...message(sequence),
+  text,
+  change,
+  editedAt: at(1000 + change),
+});
+
+describe("edited messages", () => {
+  it("show their edit, and whether the person may edit them", () => {
+    const own: Message = {
+      ...edited(1, 2, "Fixed"),
+      author: { _tag: "Person", userId: "ada", name: "Ada", image: null },
+    };
+    const view = toMessageView(own, "ada");
+    expect(view.change).toBe(2);
+    expect(view.editedAt).toBe(DateTime.formatIso(at(1002)));
+    expect(view.canEdit).toBe(true);
+    // Someone else's, or a message from a server from before edits.
+    expect(toMessageView(message(1), "ada")).toMatchObject({
+      change: 0,
+      editedAt: null,
+      canEdit: false,
+    });
+    const line: Message = {
+      ...own,
+      event: { _tag: "PeopleAdded", people: [], sharedHistory: false },
+    };
+    expect(toMessageView(line, "ada").canEdit).toBe(false);
+  });
+
+  it("keep the copy with the larger change, whichever arrived later, with the newer summary", () => {
+    const older = toMessageView({ ...message(1), thread: summary(3, 9) }, "ada");
+    const newer = toMessageView(edited(1, 4, "Fixed"), "ada");
+    const taken = newerMessage(older, newer, "ada");
+    expect(taken.text).toBe("Fixed");
+    expect(taken.thread?.replyCount).toBe(3);
+    expect(newerMessage(taken, older, "ada")).toBe(taken);
+    expect(newerMessage(newer, newer, "ada")).toBe(newer);
+  });
+
+  it("merge by change, and a page read before an edit never puts the older text back", () => {
+    const loaded = views([message(1), edited(2, 1, "Fixed"), message(3)]);
+    const page = views([message(2), message(3), edited(4, 2, "Also fixed")]);
+    const merged = mergeBySequence(loaded, page, "ada");
+    expect(merged.map((entry) => entry.text)).toEqual([
+      "Message 1",
+      "Fixed",
+      "Message 3",
+      "Also fixed",
+    ]);
+    expect(merged[0]).toBe(loaded[0]);
+    // Replacing the run keeps the newer copy too.
+    const replaced = withSummariesKeptFrom(views([message(2), message(3)]), loaded, "ada");
+    expect(replaced.map((entry) => entry.text)).toEqual(["Fixed", "Message 3"]);
+  });
+
+  it("take copies read after a change by id, and replies show their parent's new text", () => {
+    const alsoSent = reply(2, 1, summary(1, 2));
+    const list = views([
+      message(1),
+      alsoSent.reply === null
+        ? alsoSent
+        : { ...alsoSent, reply: { ...alsoSent.reply, alsoInChannel: true } },
+      message(3),
+    ]);
+    const changed = new Map([[uuid(1), toMessageView(edited(1, 1, "Parent, fixed"), "ada")]]);
+    const next = withChangedMessages(list, changed, "ada");
+    expect(next[0]?.text).toBe("Parent, fixed");
+    expect(next[1]?.reply?.parentExcerpt).toBe("Parent, fixed");
+    expect(next[2]).toBe(list[2]);
+    // An older copy changes nothing, its text included.
+    const older = new Map([[uuid(1), toMessageView(message(1), "ada")]]);
+    expect(withChangedMessages(next, older, "ada")).toBe(next);
+    expect(withChangedMessages(list, new Map(), "ada")).toBe(list);
+  });
+
+  it("hold no excerpt on a plain reply, and take a reply's newer excerpt when it is read again", () => {
+    const plain = toMessageView(reply(2, 1, summary(1, 2)), "ada");
+    expect(plain.reply?.parentExcerpt).toBe("");
+    expect(plain.reply?.parentExcerptCut).toBe(false);
+    const alsoSent = (excerpt: string): Message => {
+      const base = reply(3, 1, summary(2, 3));
+      return base.reply === null
+        ? base
+        : {
+            ...base,
+            reply: { ...base.reply, alsoInChannel: true, parentExcerpt: excerpt },
+          };
+    };
+    const held = toMessageView(alsoSent("Before"), "ada");
+    expect(held.reply?.parentExcerpt).toBe("Before");
+    // The same change read again, with the parent's newer text.
+    const reread = newerMessage(held, toMessageView(alsoSent("After"), "ada"), "ada");
+    expect(reread.reply?.parentExcerpt).toBe("After");
+    expect(reread.text).toBe(held.text);
+    // Nothing new: the very same object.
+    expect(newerMessage(held, toMessageView(alsoSent("Before"), "ada"), "ada")).toBe(held);
+    const merged = mergeBySequence([held], [toMessageView(alsoSent("After"), "ada")], "ada");
+    expect(merged[0]?.reply?.parentExcerpt).toBe("After");
   });
 });

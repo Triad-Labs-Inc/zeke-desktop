@@ -109,6 +109,12 @@
   --mention: #9c4a2e;
   --mention-highlight: #fdecc8;
   /*
+   * The shadow of the small menu of the bar over a message (the More menu,
+   * `size="sm"` in components/ui/dropdown-menu.tsx): the foreground at
+   * 10%. Every other menu keeps --shadow-md.
+   */
+  --shadow-menu-sm: 0px 4px 16px #37352f1a;
+  /*
    * Both clays are the design's own values. White 11px text on them is
    * below WCAG AA (about 4.2:1 here, 3.1:1 in dark): a known choice, and
    * every mark also says itself in words to screen readers.
@@ -141,6 +147,8 @@
   /* #e08b6b on #3d2f1a, a dark amber, is about 5:1. */
   --mention: #e08b6b;
   --mention-highlight: #3d2f1a;
+  /* Black, as --shadow-md is in dark: a light shadow does not read there. */
+  --shadow-menu-sm: 0px 4px 16px #00000066;
   color-scheme: dark;
 }
 
@@ -160,6 +168,7 @@
   --color-clay-foreground: var(--clay-foreground);
   --color-mention: var(--mention);
   --color-mention-highlight: var(--mention-highlight);
+  --shadow-menu-sm: var(--shadow-menu-sm);
 
   /*
    * A message waiting or being sent shows at full strength. Only once its

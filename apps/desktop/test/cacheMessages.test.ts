@@ -110,8 +110,20 @@ describe("the statements on message rows", () => {
         if (name === "seenById") {
           assert.include(text, "messages_thread_parent_idx", `${name}: ${text}`);
         }
+        if (name === "replyExcerpts") {
+          assert.include(text, "messages_also_sent_idx", `${name}: ${text}`);
+          assert.notInclude(text, "messages_thread_idx", `${name}: ${text}`);
+        }
         if (
-          ["parent", "summaryForward", "seenForward", "setKnownFrom", "summaryIn"].includes(name)
+          [
+            "parent",
+            "summaryForward",
+            "seenForward",
+            "setKnownFrom",
+            "summaryIn",
+            "applyChange",
+            "editedIn",
+          ].includes(name)
         ) {
           assert.include(
             text,
@@ -498,5 +510,182 @@ describe("mentions on message rows", () => {
     raw.close();
     assert.throws(() => database.newestMessages(engine, generalId, 10));
     database.close();
+  });
+});
+
+/** The newest page of `messages`, read at `latestChange`. */
+const pageAt = (messages: ReadonlyArray<Message>, latestSequence: number, latestChange: number) =>
+  newestPageStretch({
+    _tag: "MessagePage",
+    messages,
+    latestSequence,
+    latestChange,
+    hasMore: false,
+  });
+
+/** `message` edited to `text`, taking change `change`. */
+const editedTo = (message: Message, text: string, change: number): Message => ({
+  ...message,
+  text,
+  change,
+  editedAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 28) + change * 1000),
+});
+
+describe("edits in the cache", () => {
+  it("keep the copy with the larger change, from a page or a change read", () => {
+    const { database } = openFile();
+    const first = written(1);
+    database.saveMessages(engine, generalId, pageAt([first, written(2)], 2, 0));
+    // An edit's answer: the row takes it, and the run knows change 1.
+    database.saveChanges(engine, generalId, [editedTo(first, "Fixed", 1)], { from: 0, reached: 1 });
+    // A page read before the edit merges, and never puts the older text back,
+    // but what the run knows is lowered to what that page knew.
+    database.saveMessages(engine, generalId, pageAt([first, written(2)], 2, 0));
+    const newest = database.newestMessages(engine, generalId, 50);
+    assert.strictEqual(newest?.messages[0]?.text, "Fixed");
+    assert.strictEqual(newest?.messages[0]?.change, 1);
+    assert.isDefined(newest?.messages[0]?.editedAt ?? undefined);
+    assert.strictEqual(newest?.latestChange, 0);
+    // An older change read changes nothing; a newer one wins.
+    database.saveChanges(engine, generalId, [editedTo(first, "Older", 1)], undefined);
+    database.saveChanges(engine, generalId, [editedTo(first, "Newest", 3)], {
+      from: 0,
+      reached: 3,
+    });
+    const after = database.newestMessages(engine, generalId, 50);
+    assert.strictEqual(after?.messages[0]?.text, "Newest");
+    assert.strictEqual(after?.latestChange, 3);
+    // An answer that does not reach from what is known moves nothing.
+    database.saveChanges(engine, generalId, [], { from: 5, reached: 9 });
+    assert.strictEqual(database.newestMessages(engine, generalId, 50)?.latestChange, 3);
+    database.close();
+  });
+
+  it("give a changed parent's replies its new excerpt, and keep the newer copy when a run is replaced", () => {
+    const { database } = openFile();
+    const parent = written(1);
+    database.saveMessages(engine, generalId, pageAt([parent], 1, 0));
+    database.saveMessages(engine, generalId, feed([replyTo(parent, 2, 1, true)], 1));
+    database.saveChanges(engine, generalId, [editedTo(parent, "Parent, fixed", 1)], {
+      from: 0,
+      reached: 1,
+    });
+    const newest = database.newestMessages(engine, generalId, 50);
+    assert.strictEqual(newest?.messages[1]?.reply?.parentExcerpt, "Parent, fixed");
+    // A newest page read before the edit replaces the run: the edit stays.
+    database.saveMessages(
+      engine,
+      generalId,
+      newestPageStretch(
+        {
+          _tag: "MessagePage",
+          messages: [parent, replyTo(parent, 2, 1, true)],
+          latestSequence: 2,
+          latestChange: 0,
+          hasMore: false,
+        },
+        true,
+      ),
+    );
+    const replaced = database.newestMessages(engine, generalId, 50);
+    assert.strictEqual(replaced?.messages[0]?.text, "Parent, fixed");
+    assert.strictEqual(replaced?.latestChange, 0);
+    database.close();
+  });
+
+  it("keep a parent's earlier text in no row once it is edited, also after the file is opened again", () => {
+    const { filePath, database } = openFile();
+    const earlier = "zq-earlier-parent-text-41207";
+    const parent = { ...written(1), text: `${earlier} and more` };
+    // Sixty replies shown in the main list, more than a page, and plain ones.
+    const replies = Array.from({ length: 120 }, (_, index) =>
+      replyTo(parent, index + 2, index + 1, index % 2 === 0),
+    );
+    database.saveMessages(engine, generalId, pageAt([parent], 1, 0));
+    database.saveMessages(engine, generalId, feed(replies, 1));
+    /** The rows of the file, every column, that hold `marker` anywhere. */
+    const rowsHolding = (marker: string) => {
+      const raw = new DatabaseSync(filePath);
+      try {
+        return raw
+          .prepare("SELECT * FROM messages")
+          .all()
+          .filter((row) => Object.values(row).some((value) => String(value).includes(marker)));
+      } finally {
+        raw.close();
+      }
+    };
+    // A plain reply keeps no excerpt; one shown in the main list does.
+    assert.lengthOf(rowsHolding(earlier), 1 + 60);
+    database.saveChanges(engine, generalId, [editedTo(parent, "Rewritten", 1)], {
+      from: 0,
+      reached: 1,
+    });
+    assert.deepStrictEqual(rowsHolding(earlier), []);
+    const newest = database.newestMessages(engine, generalId, 200);
+    assert.isTrue(
+      cachedMessages(newest)
+        .filter((message) => message.reply !== null)
+        .every((message) => message.reply?.parentExcerpt === "Rewritten"),
+    );
+    database.close();
+    const reopened = openCacheDatabase(filePath);
+    assert.deepStrictEqual(rowsHolding(earlier), []);
+    // A reply read again takes the excerpt it was read with.
+    const [shown] = replies;
+    if (shown === undefined || shown.reply === null) {
+      assert.fail("no reply");
+    }
+    reopened.saveMessages(
+      engine,
+      generalId,
+      feed([{ ...shown, reply: { ...shown.reply, parentExcerpt: "Read again" } }], 1),
+    );
+    const reread = cachedMessages(reopened.newestMessages(engine, generalId, 200)).find(
+      (message) => message.id === shown.id,
+    );
+    assert.strictEqual(reread?.reply?.parentExcerpt, "Read again");
+    reopened.close();
+  });
+
+  it("drop every run of a file of layout 8, whose plain replies kept their excerpt", () => {
+    const { filePath, database } = openFile();
+    const parent = written(1);
+    database.saveMessages(engine, generalId, pageAt([parent], 1, 0));
+    database.saveMessages(
+      engine,
+      generalId,
+      feed([replyTo(parent, 2, 1), replyTo(parent, 3, 2, true)], 1),
+    );
+    database.close();
+    // As an app of layout 8 left it: every reply with its excerpt.
+    const raw = new DatabaseSync(filePath);
+    raw.exec(`
+      UPDATE messages SET parent_excerpt = 'Message 1' WHERE parent_message_id IS NOT NULL;
+      PRAGMA user_version = 8;
+    `);
+    const [before] = raw
+      .prepare("SELECT run_id FROM channels WHERE channel_id = ?")
+      .all(generalId)
+      .map((row) => row["run_id"]);
+    raw.close();
+    const reopened = openCacheDatabase(filePath);
+    // Nothing is read from the old run: the next load fills the channel.
+    assert.isUndefined(reopened.newestMessages(engine, generalId, 50));
+    reopened.close();
+    const check = new DatabaseSync(filePath);
+    const dropped = check
+      .prepare("SELECT run_id FROM dropped_runs")
+      .all()
+      .map((row) => row["run_id"]);
+    const [after] = check
+      .prepare("SELECT run_id FROM channels WHERE channel_id = ?")
+      .all(generalId)
+      .map((row) => row["run_id"]);
+    check.close();
+    // The old run waits for the chunked deletion (`Cache.ts`); no
+    // statement walked its replies.
+    assert.deepStrictEqual(dropped, [before]);
+    assert.notStrictEqual(after, before);
   });
 });

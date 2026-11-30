@@ -124,6 +124,8 @@ A pnpm workspace run by Turborepo.
   state's shape; `messageLists.ts` the main
   list; `openThread.ts`, `threadLists.ts` and `threadLoads.ts` the open
   thread; `threadSeen.ts` marking the open thread seen;
+  `messageEdits.ts` editing the person's messages; `changeCatchUp.ts`
+  catching up changes to messages;
   `messageViews.ts` messages as the window gets them;
   `latestKnown.ts` how far each channel has got; `loadFailures.ts` what a
   failed call says is gone),
@@ -194,7 +196,12 @@ A pnpm workspace run by Turborepo.
   tokens, `components/ui` our own components, `components` the layout built
   from them. See "The window's components and tokens" below. The messages
   are `message-list.tsx` (the main list), `thread-panel.tsx` (the open
-  thread) and `message-rows.tsx`, the rows both draw;
+  thread) and `message-rows.tsx`, the rows both draw, with
+  `message-actions.tsx`, the bar over a message and its More menu
+  (shown on one row at a time, and kept out of sight on a row whose bar
+  holds the focus: `lib/messageBar.ts` says which), and
+  `message-edit.tsx`, editing a message in its place (its rules in
+  `lib/messageEdits.ts`, the open edit box in `lib/useMessageEditing.ts`);
   `lib/useListScroll.ts` is how both scroll, and `lib/threads.ts` the
   words about threads. `lib/mentions.ts` holds the rules of mentions in
   the window (how a token shows, what the text box sends, who the
@@ -405,7 +412,8 @@ ui-sdk.dev) as the behaviour layer underneath.
   text on it (`--clay-foreground`: a direct message's count, the rail's
   dot, the "NEW" line), and a mention in a message's text with the
   highlight behind a mention of the person and behind `@channel` and
-  `@here` (`--mention`, `--mention-highlight`).
+  `@here` (`--mention`, `--mention-highlight`), and the More menu's
+  lighter shadow (`--shadow-menu-sm`, a `size="sm"` dropdown menu).
 - **Dark mode is a `.dark` class on `<html>`** that follows the operating
   system. It is a class because theme exports put dark values under `.dark`.
   `public/appearance.js`, a classic script in `<head>`, sets it before the
@@ -748,7 +756,8 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   desktop app takes it as known up to there). Do not read it after the
   rows.
 - Length counts UTF-16 code units, as the window does (`messageText.ts`).
-- The send route takes a 64 KiB body, every other route 4 KiB (`messageRoutes.ts`).
+- The send and edit routes take a 64 KiB body, every other route 4 KiB
+  (`messageRoutes.ts`).
 - Never log message text; `apps/server/test/messages.test.ts` checks the
   captured logs.
 - Mentions are tokens in the text (`mentionTokens.ts`: `<@id>`,
@@ -767,7 +776,12 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   the reader is mentioned, in the page's one statement (`selectMessages`).
   `channel-sequences` also answers `mentionCount`, counted through
   `message_mentions_count_idx` and capped like the unread count. A copied
-  conversation history keeps `mentions` and writes no row.
+  conversation history keeps `mentions` and writes no row. An edit
+  resolves its new text the same way and adds or deletes only the rows
+  that text changes (`rewriteMentionRows` says how), so a mention kept is
+  never counted twice; each row it adds keeps the edit's change
+  (`message_mentions.change`, null for a send's), which a read answers
+  as `mentionChange`, so the app tells only the people that edit reached.
 - Unread is worked out when listed, never kept on a send: the send path
   writes nothing for read positions. `channel-sequences` is the one
   source of read state (`lastReadSequence`, and `unreadCount`, counted
@@ -783,6 +797,20 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   or not (`packages/db/src/readPositions.ts` says why). The two fields are
   optional in `ChannelSequence`, so an app reads a rolled-back server's
   answer, with no read state.
+- An edit (`PATCH …/messages/<messageId>`, `editMessage` in
+  `packages/db/src/messageEdits.ts`) is the author's alone, asked of
+  `canEditMessage` under the send's locks; it keeps nothing of the
+  earlier text and moves no sequence, parent or summary. A not-found is
+  the one `MessageNotFound` body. The author's own message that already
+  holds the text sent is answered before the "in the channel" checks, as
+  a send's retry is, never before not-found and not-author. Every change to an existing message
+  (an edit today; delete and reactions later) takes the channel's next
+  `change` under the channel lock (`latestChangeOf`, beside
+  `latestSequenceOf`) and stamps the row; every query of changed rows
+  repeats `isChangedRow` so `messages_channel_id_change_idx` serves it.
+  Pages read `latestChange` before their rows (a thread page before its
+  parent), and `?changedAfter=` reads the rows changed since, bounded by
+  `messageChangesMaxLimit`.
 - Deleting a message runs the parent foreign key's cascade, one query
   per row, which scans the whole channel when Postgres' statistics are
   older than the channel: an operation that deletes many messages must
@@ -936,6 +964,16 @@ touching either side.
   notification setting) and `NotificationSettingsChanged` (the account's,
   told to the room of every workspace of the person, read from our rows
   in the background, as sign-out does: `tellNotificationSettingsChanged`).
+- An edit tells the room `MessagesChanged` (the channel's latest
+  `change`), routed exactly as a `ChannelMessage`; it carries which
+  message and who only for mention rows the edit added, and
+  `mentionsRemoved` when it deleted one. A same text tells the message's
+  latest change again, with who it newly mentioned read back from the
+  rows that change added (`mentionRowsOfChange`), only when it is that
+  edit retried: its request's `editId` (made per request by the desktop
+  app, kept for Try again) is the row's `edit_id`. A same text with no id
+  or another, and a message never edited, tell nothing: each telling
+  makes apps ask for counts and can notify again.
 - The room answers who is online (`onlineUsers`, `onlineUserIds` in
   `roomRouting.ts`) for a message's `<!here>`: the people with a live
   connection whose presence is `online`. It changes nothing in the room.
@@ -1320,6 +1358,50 @@ explained in the file named:
   `addMessages` like any other. Copied history keeps each
   `clientMessageId`, so one can be in two channels: never key anything
   by it alone across channels.
+- Of two copies of a message, the one with the larger `change` (0 for
+  never) is the newer, wherever it comes from (`newerMessage` in
+  `messageViews.ts`, the cache's `insert`): never take a row because it
+  arrived later. A plain reply, whose excerpt is drawn nowhere, holds
+  none (state and cache); after an edit of a parent, every reply of it
+  shown in the main list takes its new excerpt, and a reply read again
+  takes the excerpt read, so no cached server row keeps a parent's
+  earlier text (a queued reply keeps the excerpt it was written under,
+  until it is sent or deleted).
+- Editing (`messageEdits.ts` says the rules) needs the server: it is
+  never queued, fails `offline` with Try again and Cancel, one request is
+  out per message, and a newer text waits behind it and goes whatever
+  the first's answer. The main process owns the text until the answer;
+  the window draws `channel.edits` and each row's `canEdit` and
+  `editedAt`, and, from the render that closes the box, the text it just
+  saved (`justSaved`, `shownEditOf`) until a view takes over: one that
+  shows the edit, or any view after the save's answer (the view holding
+  the edit can arrive a frame after the answer), so the old text never
+  shows for a frame. An answer applies wherever the window is meanwhile
+  (cache, and state if on screen).
+- In the window, each list (the main list, the thread panel) has one
+  edit box at a time (`useMessageEditing`), window state that a channel
+  change forgets, with drafts of its own, never the message box's
+  `draftOf`; its keys are under "Formatting and emoji in the message
+  box". Only the editing row consumes its context (`EditBoxContext`), so
+  rows stay memoised plain values and opening a box renders that row
+  alone (`test/messageListMemo.test.tsx`). A token whose person is not
+  at hand stays written out in the box (`toTypedText`), so an unchanged
+  save gives it back. A save the main process does not take puts the
+  text back, as a send does: the box opens again with it, or waits as
+  the message's draft while another box is open (`notSaved`). The E key
+  is one shortcut per list that reads the row under the pointer from the
+  list's bar store (`lib/messageBar.ts`), never per-row state.
+- "Changes known through N" (`changesKnown`, the cache's
+  `changes_known`) is decided the same in state and cache by the rules in
+  `messageRuns.ts`; a wrong rule silently loses edits of rows a page did
+  not carry.
+- `changeCatchUp.ts` reads `?changedAfter=` for the channel on screen
+  while the latest change heard (`latestChanges`: notices, every page's
+  and the catch-up's `latestChange`) is past it, one load at a time,
+  never while an edit of the person's is out there (its answer moves the
+  number instead, so its own notice costs nothing), and loads a fresh
+  newest page instead past `maxChangeCatchUpDistance`. Another channel
+  is caught up when opened. No request while nothing changed.
 
 ### Sending offline in the desktop app
 
@@ -1428,8 +1510,15 @@ of them depends on it. The traps:
   every open and every passed check reload, quietly, everything a notice
   could have changed (`reloadAll` in `Live.ts`); keep both.
 - `Live` reaches `Messages` only through its narrow calls
-  (`channelAdvanced`, `catchUpWorkspace`, `newestLoadedIn`,
-  `newestPostsIn`), never its view: the local cache sits behind it.
+  (`channelAdvanced`, `messagesChanged`, `catchUpWorkspace`,
+  `newestLoadedIn`, `newestPostsIn`), never its view: the local cache
+  sits behind it.
+- `MessagesChanged` goes to `Messages.messagesChanged` (the catch-up of
+  changes), to `Unread`, which asks the workspace's counts again when it
+  added a mention that may be the person's or took one away (never
+  counted here), and to `Notifications`, which shows a mention the edit
+  added through `notifyDecision`, only as a mention (`onlyAsMention`),
+  noted by change number so a repeat notifies once.
 - Calls into other services run in their own fiber (`runApart`), and each
   connection's updates name its `generation`. Stop a fiber by the fiber,
   never by its key in a `FiberMap` from a forked effect: the key may
@@ -1535,6 +1624,16 @@ Each file's header has the details; the traps:
   repliers (JSON) and the person's `thread_following` and `thread_seen`,
   and drops every run again: a summary of layout 6 cannot say its
   repliers, and a summary moves forward only with a newer reply.
+  Layout 8 adds edits: a message's `edited_at` and `change` (0 for
+  never), the channel's `changes_known`, and `messages_also_sent_idx` for
+  the excerpts of a parent's replies shown in the main list (building it
+  reads every message once, as layout 5's indexes did). Layout 9 drops
+  every run again, so no plain reply keeps the excerpt layout 8 stored
+  (emptying them in place would walk every reply in one statement). So a
+  file of layout 7 gets layout 8's columns and index, then loses its
+  runs: the first open after the update loads each channel from the
+  server, the old rows go a chunk at a time in the background, and the
+  send queue stays as it was.
 - A run's span is on its channel row (`run_first`, `run_last`, layout
   5); reads stay inside it, and a stretch writes only its rows inside the
   span it claims. A run's gaps are legitimate, so a row deleted behind the
@@ -1562,7 +1661,14 @@ Each file's header has the details; the traps:
   (`secure_delete` covers the main file, not older pages in `-wal`):
   `Cache.ts` runs it when the chunked deletion ends, or right after a
   removal that left nothing to delete, and reads its `busy` column: it
-  does not throw when it could not truncate.
+  does not throw when it could not truncate. Text written over (an
+  edit, an edited parent's excerpt, a layout step) leaves the same way:
+  a write that does it says so (`takeTextOverwritten`), and `Cache.ts`
+  truncates a moment later, once for a burst, on a short timer of its
+  own (`truncateSoon`; the retry timer's pause may have grown to a
+  minute; a truncation is a full sync, about 8 ms on a Mac), and at `will-quit`
+  (`truncateDueLogs`) what is still due: the app's scope never closes
+  at a quit.
 - Failures are classified (`classifyCacheFailure`): a damaged file, not a
   database, or a layout it cannot bring up to date is kept aside and
   built again through one seam, `keepUnusableCacheFile` (if that fails
@@ -1820,6 +1926,20 @@ still written, and in a channel `@channel` and `@here`, into tokens
   string (`mentionsKeyOf`) and reads them back itself.
 - A picked name goes in the text escaped (`writtenName`), so no name can
   put a token that counts in the text, even once edited.
+- Two people of one name are told apart only by order: the picks keep
+  the text's order (`withPickAt`, `picksAfterChange`, `toTypedText`).
+  With a pick for every `@Sam` written, the n-th `@Sam` is the n-th Sam
+  picked, counting or not, so one a backslash or backticks stop counting
+  for a moment keeps its pick and gets it back; only deleting the name
+  drops it. With fewer picks than names (one typed by hand in code), the
+  n-th `@Sam` that counts is the n-th Sam. Moving one past the other
+  swaps them (`withTokens` in `lib/mentions.ts`).
+- An edited message's mentions are resolved again by the server. Its
+  `MessagesChanged` says what the edit newly claims, but its `channel` or
+  `here` also covers people told before, so a notification of an edit
+  needs the read message's `mentionChange` to be the notice's `change`
+  (`notifyDecision`). A new mention of a message the person already read
+  past counts in no badge.
 
 ### Formatting and emoji in the message box
 
@@ -1881,6 +2001,17 @@ traps:
 - Formatting and the mention rules run at a press or a key, so each reads
   the draft a bounded number of times however many lines or people
   (`test/formattingWork.test.ts` counts the parser's calls).
+- An edit box is the message box itself (`MessageComposer` with `edit`),
+  drawn in the row in place of the text, never a second box to keep in
+  step, with the same keys, except that Enter saves (nothing while the
+  box is empty or blank, when Save is off), Escape cancels once the
+  picker and the popovers had it, and Up arrow in an empty message box
+  edits the person's last message (`onEditLast`). `@channel` or `@here`
+  the saved text did not count (`mentionClaimsOf`) asks first, in the
+  words of saving. The thread panel leaves an Escape from inside
+  `[data-message-edit]` to the box, and one pressed inside any open
+  dialog, menu or list box to that popup, wherever it renders
+  (`isInsidePopup`).
 
 ### Guests
 
@@ -2206,6 +2337,32 @@ only in jsdom: scrolling (opening at the bottom, older pages keeping their
 place, no jump while scrolling up through rows not drawn yet),
 `content-visibility`, an input method's Enter and link opening in a real
 Electron window are for a maintainer to confirm on a Mac.
+
+The bar over a message, its More menu (`message-actions.tsx`) and
+editing a message have run only in tests: the route, the change numbers,
+`?changedAfter=`, `MessagesChanged` and an edit's mention rows against
+the local Postgres; the desktop main process's side (the edit and its
+queue, the catch-up of changes, layout 8 of the cache and its migration,
+the notice in `Unread` and `Notifications`) with the fake server, the
+fake room and real SQLite files under Node; and the window's side (the
+bar, "Edit message" in More, E, Up arrow, the edit box in the message's
+place, "Saving…", the failed line, "(edited)" and its tooltip) only in
+jsdom. For a maintainer to confirm on a Mac: the bar showing on hover
+and focus (with no flicker as it mounts, and Tab into a row reaching
+it), a bar holding the focus staying out of sight while the pointer
+shows another row's (Tab going on from it, a key showing it again),
+not clipped above a row (`content-visibility` is turned off
+while it shows), the row's background, the bar, the menu's shadow and
+the edit box on the band in both themes, Copy text reaching the system
+clipboard, the box scrolling into view in a long list, the focus coming
+back after Save, E with a real keyboard, the flow against
+`pnpm alchemy dev` between two computers, and the one-time steps of a
+large cache file to layouts 8 and 9: layout 8 builds
+`messages_also_sent_idx` over every message (143 ms on the cache
+benchmark's file of two million messages with its pages in memory,
+where layout 5's `messages_main_list_idx` took 1.6 s), layout 9 drops every run, whose rows are then deleted in the
+background, and the first open after them loads each channel from the
+server.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

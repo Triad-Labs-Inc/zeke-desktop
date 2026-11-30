@@ -159,6 +159,13 @@ const pauseBetweenChunks = "2 millis";
 const firstRetryPause = 500;
 const longestRetryPause = 60_000;
 
+/**
+ * The pause before the log is truncated after a text was written over
+ * (`truncateSoon`), whatever the retry timer's pause is by then: long
+ * enough to take a burst of edits in one truncation.
+ */
+const overwrittenTruncatePause = "500 millis";
+
 /** What a call on an account's file reports, for `withFile` to act on and log after it. */
 type Problems = SettleReport;
 
@@ -220,6 +227,8 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
     const retrying = new Set<string>();
     /** The forgotten accounts whose files a timer is trying to clear. */
     const retryingClear = new Set<string>();
+    /** The accounts whose log `truncateSoon` will truncate. */
+    const truncatingSoon = new Set<string>();
 
     /**
      * Whether the account's queue waits to be written to its file
@@ -422,7 +431,11 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
     const withFile = <A>(
       accountId: string,
       options: { readonly create: boolean; readonly fallback: A },
-      work: (database: CacheDatabase) => A,
+      work: (
+        database: CacheDatabase,
+        /** Whether a pending removal done before `work` took rows away. */
+        applied: { readonly removed: boolean },
+      ) => A,
     ): Effect.Effect<A> =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
@@ -432,7 +445,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           movedToDeletion: false,
           rowsRemoved: false,
         };
-        const outcome = { removed: false };
+        const outcome = { removed: false, textOverwritten: false };
         const result = yield* Effect.sync((): A => {
           const target = connect(accountId, options.create, now, problems);
           if (target.kind === "none") {
@@ -455,13 +468,16 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           });
           let done: Attempt<A>;
           if (applied.ok) {
-            done = attempt(() => work(database));
+            done = attempt(() => work(database, outcome));
           } else if (classifyCacheFailure(applied.error) === "passing") {
             problems.passing = applied.error;
-            done = attempt(() => work(database));
+            done = attempt(() => work(database, outcome));
           } else {
             done = applied;
           }
+          // A text written over and not taken by `write` (a step that
+          // brought the layout up to date when the file opened, for a read).
+          outcome.textOverwritten = database.takeTextOverwritten();
           if (done.ok) {
             return done.value;
           }
@@ -479,9 +495,13 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           connections.set(accountId, rebuild(accountId, kind, now, problems));
           return options.fallback;
         });
-        if (problems.rowsRemoved) {
-          // Queued text left the file: it leaves the write-ahead log too.
+        if (problems.rowsRemoved || outcome.textOverwritten) {
+          // Queued text left the file, or older text was written over: it
+          // leaves the write-ahead log too (the retry timer truncates it).
           pending.markCheckpointDue(accountId);
+        }
+        if (outcome.textOverwritten) {
+          yield* truncateSoon(accountId);
         }
         if (problems.passing !== undefined) {
           const last = passingLogged.get(accountId);
@@ -557,6 +577,35 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
       }).pipe(Effect.ensuring(Effect.sync(() => retrying.delete(accountId))));
 
     /**
+     * Truncates the account's log once, {@link overwrittenTruncatePause}
+     * from now, after a text was written over: one truncation for a burst
+     * (a call while one waits adds nothing), apart from the retry timer,
+     * whose pause may have grown to {@link longestRetryPause} meanwhile and
+     * would leave the earlier text in the `-wal` file that long. A
+     * truncation it cannot do (a reader holds the log up) stays due, for
+     * the retry timer; quitting truncates what is due (`truncateDueLogs`).
+     */
+    const truncateSoon = (accountId: string) =>
+      Effect.gen(function* () {
+        if (truncatingSoon.has(accountId)) {
+          return;
+        }
+        truncatingSoon.add(accountId);
+        yield* Effect.forkIn(
+          Effect.sleep(overwrittenTruncatePause).pipe(
+            Effect.andThen(Effect.sync(() => truncatingSoon.delete(accountId))),
+            Effect.andThen(
+              withFile(accountId, { create: false, fallback: undefined }, (database) =>
+                checkpointIfDue(accountId, database),
+              ),
+            ),
+            Effect.ensuring(Effect.sync(() => truncatingSoon.delete(accountId))),
+          ),
+          scope,
+        );
+      });
+
+    /**
      * Deletes the messages of the account's dropped runs, a chunk at a
      * time, pausing between chunks so the main process stays responsive,
      * then truncates the write-ahead log, so the deleted text is in none
@@ -609,18 +658,57 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
      * truncated at once, so what it removed (a workspace's or a channel's
      * name) leaves the files; otherwise the deletion job does that when it
      * ends.
+     *
+     * A write that put a newer text over an older one
+     * (`takeTextOverwritten`: an edit, an edited parent's excerpt) only
+     * marks the truncation due, for a timer of its own (`truncateSoon`,
+     * about half a second): a truncation syncs the whole file with
+     * `checkpoint_fullfsync`, about 8 milliseconds on a Mac's disk, on the
+     * main process, and a burst of edits by others would pay that once per
+     * edit. The timer truncates once for the burst, and quitting truncates
+     * whatever is still due (`truncateDueLogs`).
      */
     const write = (
       accountId: string,
       create: boolean,
       work: (database: CacheDatabase) => boolean,
     ) =>
-      withFile(accountId, { create, fallback: undefined }, (database) => {
-        if (work(database)) {
+      withFile(accountId, { create, fallback: false }, (database, applied) => {
+        const removed = work(database);
+        const overwritten = database.takeTextOverwritten();
+        if (overwritten) {
           pending.markCheckpointDue(accountId);
         }
-        checkpointIfDue(accountId, database);
-      }).pipe(Effect.andThen(startDeletingIfDropped(accountId)));
+        if (removed || applied.removed) {
+          pending.markCheckpointDue(accountId);
+          checkpointIfDue(accountId, database);
+        }
+        return overwritten;
+      }).pipe(
+        Effect.flatMap((overwritten) => (overwritten ? truncateSoon(accountId) : Effect.void)),
+        Effect.andThen(startDeletingIfDropped(accountId)),
+      );
+
+    /**
+     * Truncates now every open file's write-ahead log that a truncation
+     * waits for, so no text written over or removed is left in a `-wal`
+     * file when the app quits before the timer comes. Also while rows of
+     * dropped runs wait to be deleted: their deletion does not finish
+     * after a quit, and what was written over still leaves the log.
+     */
+    const truncateDueLogs = Effect.sync(() => {
+      for (const [accountId, connection] of connections) {
+        if (connection.kind !== "open" || !pending.checkpointDue(accountId)) {
+          continue;
+        }
+        const truncated = attempt(() => connection.database.checkpoint());
+        if (truncated.ok && truncated.value) {
+          pending.checkpointDone(accountId);
+        }
+      }
+    });
+    // Closing the cache (its layer's scope) truncates too.
+    yield* Effect.addFinalizer(() => truncateDueLogs);
 
     /**
      * A removal: remembered as pending first (`note`), then done by the
@@ -1000,6 +1088,11 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           database.saveSummaries(key.workspaceId, key.channelId, messages);
           return false;
         }),
+      saveChanges: (key, messages, covered) =>
+        write(key.accountId, false, (database) => {
+          database.saveChanges(key.workspaceId, key.channelId, messages, covered);
+          return false;
+        }),
       saveThreadSeen: (key, parentMessageId, sequence) =>
         write(key.accountId, false, (database) => {
           database.saveThreadSeen(key.workspaceId, key.channelId, parentMessageId, sequence);
@@ -1234,6 +1327,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
         }),
       startDeletingDropped: (accountIds) =>
         Effect.forEach(accountIds, startDeletingIfDropped, { discard: true }),
+      truncateDueLogs,
     });
   });
 
@@ -1356,6 +1450,20 @@ export class Cache extends Context.Service<
      */
     saveSummaries(key: ChannelKey, messages: ReadonlyArray<Message>): Effect.Effect<void>;
     /**
+     * Messages of channel `key` read again after a change (an edit's
+     * answer, a page of the catch-up of changes): each row of the saved run
+     * takes the newer copy by `change`, a changed parent's replies their
+     * new excerpt, and, with `covered` (every change after `from` up to
+     * `reached`), what the run knows of its changes moves forward by the
+     * rule of `messageRuns.ts`. Nothing is added: a message the run does
+     * not hold is left out.
+     */
+    saveChanges(
+      key: ChannelKey,
+      messages: ReadonlyArray<Message>,
+      covered: { readonly from: number; readonly reached: number } | undefined,
+    ): Effect.Effect<void>;
+    /**
      * The account's unsent messages, in the order written. The first call
      * for an account reads them from its file; later calls answer from
      * memory.
@@ -1456,6 +1564,13 @@ export class Cache extends Context.Service<
      * and did not delete before it quit. For start-up.
      */
     startDeletingDropped(accountIds: ReadonlyArray<string>): Effect.Effect<void>;
+    /**
+     * For quitting, synchronous: truncates now each write-ahead log a
+     * truncation waits for (a text written over waits about half a
+     * second, longer while a reader holds the log up), so no earlier text
+     * is left in a `-wal` file.
+     */
+    readonly truncateDueLogs: Effect.Effect<void>;
   }
 >()("@zeke/desktop/Cache") {
   /** The cache in `settings.folder`. */
@@ -1503,6 +1618,7 @@ export class Cache extends Context.Service<
         saveThreadPage: () => Effect.void,
         saveThreadSeen: () => Effect.void,
         saveSummaries: () => Effect.void,
+        saveChanges: () => Effect.void,
         unsentMessages: (accountId) => Effect.sync(() => keeper.queueOf(accountId)),
         allUnsent: Effect.sync(() => keeper.all()),
         queueUnread: () => Effect.succeed(false),
@@ -1533,6 +1649,7 @@ export class Cache extends Context.Service<
         allowAccount: () => Effect.void,
         keepOnlyAccounts: () => Effect.void,
         startDeletingDropped: () => Effect.void,
+        truncateDueLogs: Effect.void,
       });
     }),
   );

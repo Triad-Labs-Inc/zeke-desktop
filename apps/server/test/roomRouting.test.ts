@@ -385,6 +385,96 @@ describe("a sent message's mentions", () => {
   });
 });
 
+/** An edit at change 4, with nobody newly mentioned unless `extra` says so. */
+const edited = (
+  channelId: string,
+  isPublic: boolean,
+  extra: Partial<Extract<RoomCommand, { readonly kind: "MessagesChanged" }>> = {},
+): RoomCommand => ({
+  kind: "MessagesChanged",
+  channelId,
+  change: 4,
+  isPublic,
+  mentioned: null,
+  mentionsRemoved: false,
+  ...extra,
+});
+
+describe("a channel's changed messages", () => {
+  it("reach exactly the people a new message reaches, and carry no more than the change", () => {
+    let state = fullRoom();
+    for (const name of ["linus", "quinn"]) {
+      state = receive(
+        state,
+        {
+          connectionId: `${name}-1`,
+          message: { _tag: "Viewing", channelId: news },
+          typingAllowed: false,
+        },
+        now,
+      ).state;
+    }
+    for (const [channelId, isPublic] of [
+      [secret, false],
+      [news, true],
+      [adaAndMary, false],
+    ] as const) {
+      const outcome = applyCommand(state, edited(channelId, isPublic), now);
+      assert.deepStrictEqual(
+        recipients(outcome, "MessagesChanged"),
+        recipients(applyCommand(state, message(channelId, isPublic), now), "ChannelMessage"),
+        channelId,
+      );
+      assert.strictEqual(outcome.state, state);
+      for (const delivery of outcome.deliveries) {
+        assert.deepStrictEqual(delivery.notice, {
+          _tag: "MessagesChanged",
+          channelId,
+          change: 4,
+        });
+      }
+    }
+    assert.deepStrictEqual(
+      recipients(applyCommand(state, edited(secret, false), now), "MessagesChanged"),
+      ["ada-1", "grace-1"],
+    );
+  });
+
+  it("say which message an edit newly mentions someone in, and whether one was taken away", () => {
+    const mentions = { userIds: ["grace"], channel: false, here: false };
+    const outcome = applyCommand(
+      fullRoom(),
+      edited(secret, false, {
+        mentioned: {
+          messageId: "00000000-0000-4000-8000-0000000000aa",
+          sequence: 3,
+          authorUserId: "ada",
+          inMainList: false,
+          mentions,
+        },
+        mentionsRemoved: true,
+      }),
+      now,
+    );
+    assert.deepStrictEqual(recipients(outcome, "MessagesChanged"), ["ada-1", "grace-1"]);
+    for (const delivery of outcome.deliveries) {
+      assert.deepStrictEqual(delivery.notice, {
+        _tag: "MessagesChanged",
+        channelId: secret,
+        change: 4,
+        message: {
+          messageId: "00000000-0000-4000-8000-0000000000aa",
+          sequence: 3,
+          authorUserId: "ada",
+          inMainList: false,
+        },
+        mentions,
+        mentionsRemoved: true,
+      });
+    }
+  });
+});
+
 describe("who is online", () => {
   it("is everyone with a live connection in use, once each, not away, gone or past a deadline", () => {
     let state = fullRoom();

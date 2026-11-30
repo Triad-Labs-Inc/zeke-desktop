@@ -133,6 +133,43 @@ export const unsentMentionNames = (
 });
 
 /**
+ * The names an edit not saved yet shows its mentions by: the message's own
+ * mentions (`mentionsKey`, as {@link mentionsKeyOf} writes them) over the
+ * people at hand, since the server has not said yet what the new text
+ * mentions; `<!channel>` and `<!here>` as for an unsent message.
+ */
+export const pendingEditMentionNames = (
+  people: ReadonlyArray<NamedPerson>,
+  inChannel: boolean,
+  mentionsKey: string | null,
+  readerId: string,
+): MentionNames => {
+  const atHand = unsentMentionNames(people, inChannel, readerId);
+  const own = mentionNamesOf(mentionsKey, readerId);
+  return { ...atHand, names: new Map([...atHand.names, ...own.names]) };
+};
+
+/**
+ * What "Copy text" puts on the clipboard for a message: its text as
+ * written, Markdown markers and all, with each mention token that counts
+ * written as the message shows it (`mentionLook`: `@Ada Lovelace`,
+ * `@unknown`, `@channel`). The source rather than plain text, so pasting
+ * it into the text box gives the same formatting back; a pasted `@Name`
+ * is plain words there, as any name typed without the picker. Line
+ * breaks read as `\n`, as `countedMentions` counts them.
+ */
+export const copiedMessageText = (text: string, names: MentionNames): string => {
+  const source = text.replaceAll(/\r\n?/g, "\n");
+  let written = "";
+  let from = 0;
+  for (const { token, start, end } of countedMentions(source)) {
+    written += source.slice(from, start) + mentionLook(token, names).text;
+    from = end;
+  }
+  return written + source.slice(from);
+};
+
+/**
  * A reply's excerpt of its parent (as `threadExcerpt` gives it, maybe
  * ending in "…") as plain text, its tokens as `@Name` from the people at
  * hand (`@unknown` for anyone else), a token the excerpt cut in half
@@ -195,7 +232,12 @@ export const writtenName = (name: string) => name.replaceAll(/[\\<@]/g, (found) 
  * picked from the picker (`picked`, as {@link writtenName} wrote it) that
  * is still written as `@Name` becomes that person's token, the longest
  * names first, so a name that starts another ("Ada" and "Ada Lovelace") is
- * never mistaken; and, in a channel (`inChannel`), the words `@channel`
+ * never mistaken. Two people picked under the same name are told apart by
+ * order (`picked` keeps the text's order: {@link withPickAt},
+ * {@link picksAfterChange}): the n-th `@Sam` written is the n-th Sam
+ * picked, and one written after the last picked Sam is that last Sam
+ * (the details, with names that do not count, at {@link withTokens}).
+ * And, in a channel (`inChannel`), the words `@channel`
  * and `@here` become their tokens, picked or typed. A mention starts where
  * no letter, digit or `_` comes before the `@` (so an email address stays
  * as it is) and ends where none follows; a `_` the parser reads as an
@@ -210,7 +252,7 @@ export const toSentText = (
   inChannel: boolean,
 ): string => {
   const candidates: Array<Candidate> = [
-    ...picked.map((person) => ({ words: `@${person.name}`, token: personToken(person.userId) })),
+    ...picked.map(candidateOf),
     ...(inChannel
       ? [
           { words: "@channel", token: channelToken },
@@ -218,16 +260,61 @@ export const toSentText = (
         ]
       : []),
   ];
-  const { sent, made, counting } = withTokens(typed, candidates);
+  const { sent, made } = withTokens(typed, candidates);
   // Back to the words wherever the token would not count, from the end, so
   // the earlier places stay where they are.
   let result = sent;
   for (const token of made.toReversed()) {
-    if (!counting.has(token.start)) {
+    if (!token.counts) {
       result = result.slice(0, token.start) + token.words + result.slice(token.end);
     }
   }
   return result;
+};
+
+/**
+ * A saved message's text as the text box shows it for editing, the other
+ * way round from {@link toSentText}: each person's token that counts
+ * becomes `@` and their name as {@link writtenName} writes it, remembered
+ * as picked, and in a channel (`inChannel`) `<!channel>` and `<!here>`
+ * become their words, so sending it unchanged gives the same tokens back.
+ * `names` holds the names at hand (the message's own mentions first).
+ *
+ * A token stays as it is, written out, where its words would not turn
+ * back into it: a person `names` does not know (an account deleted since),
+ * one with a letter or digit right before or after it (`toSentText` would
+ * read that as part of a word), and `<!channel>` or `<!here>` in a
+ * conversation. Such a token is never turned into plain words: what the
+ * box shows is what is sent.
+ */
+export const toTypedText = (
+  sent: string,
+  names: ReadonlyMap<string, string>,
+  inChannel: boolean,
+): { readonly text: string; readonly picked: ReadonlyArray<NamedPerson> } => {
+  const source = sent.replaceAll(/\r\n?/g, "\n");
+  // One pick per name written, in the text's order, so two people of the
+  // same name each keep their own (`toSentText`).
+  const picked: Array<NamedPerson> = [];
+  let text = "";
+  let from = 0;
+  for (const { token, start, end } of countedMentions(source)) {
+    const standsAlone = !isWordCharacter(source[start - 1]) && !isWordCharacter(source[end]);
+    let words: string | undefined;
+    if (standsAlone && token.kind === "person") {
+      const name = names.get(token.userId);
+      if (name !== undefined) {
+        const written = writtenName(name);
+        words = `@${written}`;
+        picked.push({ userId: token.userId, name: written });
+      }
+    } else if (standsAlone && inChannel) {
+      words = token.kind === "channel" ? "@channel" : "@here";
+    }
+    text += source.slice(from, start) + (words ?? source.slice(start, end));
+    from = end;
+  }
+  return { text: text + source.slice(from), picked };
 };
 
 /** Words that may become a token, and the token. */
@@ -236,61 +323,140 @@ interface Candidate {
   readonly token: string;
 }
 
+/** One place of {@link withTokens} where candidate words became a token. */
+interface MadeToken {
+  /** Where the words start in the text read (its line breaks as `\n`). */
+  readonly at: number;
+  /** Where the token is in the text sent. */
+  readonly start: number;
+  readonly end: number;
+  readonly words: string;
+  /** Every candidate words that fit there, the longest first. */
+  readonly fitting: ReadonlyArray<string>;
+  /** Whether the token counts there (`countedMentions`). */
+  readonly counts: boolean;
+  /**
+   * Which candidate of these words holds this place, from 0, as the picks
+   * hold it (`pickedStillIn`, `picksAfterChange`); `-1` for none.
+   */
+  readonly holds: number;
+}
+
 /**
  * `typed` with each candidate written as a mention turned into its
- * token (the longest that fits at each `@`; see {@link toSentText}),
- * where each token is (`made`, with every candidate that fits there), and
- * where a token counts (`counting`). It reads the text at most twice
- * (`underscoreMarkers`, `countedMentions`), however many candidates.
+ * token (the longest words that fit at each `@`; see {@link toSentText}),
+ * and where each token is and whether it counts (`made`). Candidates with
+ * the same words (two people of the same name) are taken in their order:
+ *
+ * - With a candidate for every place the words are written, one per
+ *   place, counting or not: the n-th `@Sam` is the n-th Sam. A `@Sam` that
+ *   does not count for now (a backslash typed before it, a backtick pair
+ *   around it) keeps its Sam and sends no token, so taking the backslash
+ *   away gives it back, and the names after it keep theirs.
+ * - With fewer candidates than places (a `@Sam` typed by hand in code,
+ *   which `toTypedText` gives no pick), one per place that counts: the
+ *   n-th `@Sam` that counts is the n-th Sam, and any after the last is the
+ *   last. A place that does not count holds none.
+ *
+ * It reads the text at most twice (`underscoreMarkers`, `countedMentions`),
+ * however many candidates: whether a place counts is read once, with the
+ * first candidate's token in every place of the words, and the tokens are
+ * then given out by order. A person's token is read whole by the parser
+ * whatever its id (letters, digits, `_` and `-`), so swapping one for
+ * another changes nothing about where tokens count.
  */
-function withTokens(typed: string, candidates: ReadonlyArray<Candidate>) {
+function withTokens(
+  typed: string,
+  candidates: ReadonlyArray<Candidate>,
+): { readonly sent: string; readonly made: ReadonlyArray<MadeToken> } {
   // `countedMentions` reads line breaks as `\n`; a text box writes no other.
   const text = typed.replaceAll(/\r\n?/g, "\n");
-  const byLength = candidates
-    .filter((candidate) => candidate.words.length > 1)
-    .toSorted((first, second) => second.words.length - first.words.length);
+  const byWords = new Map<string, Array<Candidate>>();
+  for (const candidate of candidates) {
+    if (candidate.words.length > 1) {
+      byWords.set(candidate.words, [...(byWords.get(candidate.words) ?? []), candidate]);
+    }
+  }
+  const byLength = [...byWords.keys()].toSorted((first, second) => second.length - first.length);
   const markers = underscoreMarkers(text);
   /** Whether the character at `position` joins a name to a word around it. */
   const joins = (position: number) => isNameCharacter(text[position]) && !markers.has(position);
-  let sent = "";
+  // First, every place with the first candidate of its words, to learn
+  // where a token counts.
+  let firstSent = "";
   let index = 0;
-  const made: Array<{
+  const places: Array<{
+    readonly at: number;
     readonly start: number;
-    readonly end: number;
     readonly words: string;
-    readonly fitting: ReadonlyArray<Candidate>;
+    readonly fitting: ReadonlyArray<string>;
   }> = [];
   while (index < text.length) {
     const at = text.indexOf("@", index);
     if (at === -1) {
       break;
     }
-    sent += text.slice(index, at);
+    firstSent += text.slice(index, at);
     const fitting = joins(at - 1)
       ? []
-      : byLength.filter(
-          (candidate) =>
-            text.startsWith(candidate.words, at) && !joins(at + candidate.words.length),
-        );
+      : byLength.filter((words) => text.startsWith(words, at) && !joins(at + words.length));
     const longest = fitting[0];
-    if (longest === undefined) {
-      sent += "@";
+    const first = longest === undefined ? undefined : byWords.get(longest)?.[0];
+    if (longest === undefined || first === undefined) {
+      firstSent += "@";
       index = at + 1;
     } else {
-      made.push({
-        start: sent.length,
-        end: sent.length + longest.token.length,
-        words: longest.words,
-        fitting,
-      });
-      sent += longest.token;
-      index = at + longest.words.length;
+      places.push({ at, start: firstSent.length, words: longest, fitting });
+      firstSent += first.token;
+      index = at + longest.length;
     }
   }
-  sent += text.slice(index);
-  const counting: ReadonlySet<number> =
-    made.length === 0 ? new Set() : new Set(countedMentions(sent).map((mention) => mention.start));
-  return { sent, made, counting };
+  firstSent += text.slice(index);
+  if (places.length === 0) {
+    return { sent: firstSent, made: [] };
+  }
+  const counting = new Set(countedMentions(firstSent).map((mention) => mention.start));
+  // Then the tokens given out by order: among every place of the words when
+  // there is a candidate for each, else among the places that count.
+  const written = new Map<string, number>();
+  for (const place of places) {
+    written.set(place.words, (written.get(place.words) ?? 0) + 1);
+  }
+  const metWritten = new Map<string, number>();
+  const metCounting = new Map<string, number>();
+  const made: Array<MadeToken> = [];
+  let sent = "";
+  let from = 0;
+  for (const place of places) {
+    const group = byWords.get(place.words) ?? [];
+    const counts = counting.has(place.start);
+    const ordinal = metWritten.get(place.words) ?? 0;
+    metWritten.set(place.words, ordinal + 1);
+    const nth = metCounting.get(place.words) ?? 0;
+    if (counts) {
+      metCounting.set(place.words, nth + 1);
+    }
+    let holds = -1;
+    if (group.length >= (written.get(place.words) ?? 0)) {
+      holds = ordinal;
+    } else if (counts && nth < group.length) {
+      holds = nth;
+    }
+    const chosen = group[holds === -1 ? group.length - 1 : holds] ?? group[0]!;
+    sent += text.slice(from, place.at);
+    made.push({
+      at: place.at,
+      start: sent.length,
+      end: sent.length + chosen.token.length,
+      words: place.words,
+      fitting: place.fitting,
+      counts,
+      holds,
+    });
+    sent += chosen.token;
+    from = place.at + place.words.length;
+  }
+  return { sent: sent + text.slice(from), made };
 }
 
 /**
@@ -306,23 +472,196 @@ export const mentionsTooMany = (sentText: string) =>
  */
 export const pickedStillIn = (text: string, picked: ReadonlyArray<NamedPerson>) => {
   // One reading of the text for everyone picked, as it runs at each key.
-  const tokens = new Map(picked.map((person) => [personToken(person.userId), person]));
-  const { made, counting } = withTokens(
-    text,
-    picked.map((person) => ({ words: `@${person.name}`, token: personToken(person.userId) })),
-  );
-  const still = new Set<NamedPerson>();
+  const { made } = withTokens(text, picked.map(candidateOf));
+  // Of each name, how many picks the text still uses, in order; and the
+  // shorter names that fit where a longer one was written ("Ada" inside
+  // "Ada Lovelace"), kept whole.
+  const used = new Map<string, number>();
+  const inside = new Set<string>();
   for (const place of made) {
-    if (counting.has(place.start)) {
-      for (const candidate of place.fitting) {
-        const person = tokens.get(candidate.token);
-        if (person !== undefined) {
-          still.add(person);
-        }
+    if (place.holds !== -1) {
+      used.set(place.words, Math.max(used.get(place.words) ?? 0, place.holds + 1));
+      for (const words of place.fitting.slice(1)) {
+        inside.add(words);
       }
     }
   }
-  return picked.filter((person) => still.has(person));
+  const met = new Map<string, number>();
+  return picked.filter((person) => {
+    const words = `@${person.name}`;
+    const nth = met.get(words) ?? 0;
+    met.set(words, nth + 1);
+    return inside.has(words) || nth < (used.get(words) ?? 0);
+  });
+};
+
+const candidateOf = (person: NamedPerson): Candidate => ({
+  words: `@${person.name}`,
+  token: personToken(person.userId),
+});
+
+/** A place where a name of `people` is written, as {@link placesOf} reads it. */
+interface WrittenPlace {
+  readonly at: number;
+  readonly counts: boolean;
+  readonly holds: number;
+}
+
+/**
+ * Of each name of `people` as written (`@Sam`), every place in `text` where
+ * it is written, in order, whether it counts as a mention there, and which
+ * pick of that name holds it ({@link withTokens}). One reading of the text,
+ * however many people.
+ */
+function placesOf(
+  text: string,
+  people: ReadonlyArray<NamedPerson>,
+): ReadonlyMap<string, ReadonlyArray<WrittenPlace>> {
+  const places = new Map<string, Array<WrittenPlace>>();
+  for (const place of withTokens(text, people.map(candidateOf)).made) {
+    places.set(place.words, [
+      ...(places.get(place.words) ?? []),
+      { at: place.at, counts: place.counts, holds: place.holds },
+    ]);
+  }
+  return places;
+}
+
+/**
+ * The picks after `person` was picked from the picker at `at`, where the
+ * name is about to be written: in its place among the picks of the same
+ * name, by how many places before `at` hold a pick of that name once it is
+ * written (every place of the name, or only those that count, as
+ * {@link withTokens} gives them out), so the n-th `@Sam` stays the n-th Sam
+ * picked ({@link toSentText}). A pick of the same person twice is kept
+ * twice, for the same reason.
+ */
+export const withPickAt = (
+  text: string,
+  at: number,
+  picked: ReadonlyArray<NamedPerson>,
+  person: NamedPerson,
+): ReadonlyArray<NamedPerson> => {
+  const words = `@${person.name}`;
+  if (!picked.some((other) => `@${other.name}` === words)) {
+    // The first of its name: nothing to order it among, nothing to read.
+    return [...picked, person];
+  }
+  // The places of the name besides the one being written.
+  const places = (placesOf(text, [...picked, person]).get(words) ?? []).filter(
+    (place) => place.at !== at,
+  );
+  const picksOfName = picked.filter((other) => `@${other.name}` === words).length;
+  // Once written: a pick for every place, or fewer picks than places.
+  const everyPlace = picksOfName >= places.length;
+  const before = places.filter((place) => place.at < at && (everyPlace || place.counts)).length;
+  let sameName = 0;
+  const index = picked.findIndex((other) => `@${other.name}` === words && sameName++ === before);
+  return index === -1 ? [...picked, person] : picked.toSpliced(index, 0, person);
+};
+
+/**
+ * The picks after the person changed the text from `before` to `after`:
+ * of a name picked more than once, the picks whose place the change took
+ * away (or broke) go, so the names after it keep their own people. A
+ * change elsewhere keeps every pick, also of a name it stopped counting
+ * for now (a backslash or a backtick typed before it): that name keeps its
+ * pick ({@link withTokens}), and taking the backslash away, or Undo, gives
+ * the mention back. A name picked once needs nothing (every `@Name` is
+ * that person), so most changes cost one look at the picks; one picked
+ * more than once reads `before` once ({@link placesOf}).
+ *
+ * The limits: names are told apart only by their order. A change that
+ * moves one `@Sam` past another (cut and paste) swaps who they are, and a
+ * `@Sam` typed by hand where there are already as many as picks of it
+ * shares the picks among the names that count.
+ */
+export const picksAfterChange = (
+  before: string,
+  after: string,
+  picked: ReadonlyArray<NamedPerson>,
+  /** Where the caret is in `after`, when known: the change ended there. */
+  caret?: number,
+): ReadonlyArray<NamedPerson> => {
+  const counts = new Map<string, number>();
+  for (const person of picked) {
+    const words = `@${person.name}`;
+    counts.set(words, (counts.get(words) ?? 0) + 1);
+  }
+  const repeated = [...counts].filter(([, count]) => count > 1).map(([words]) => words);
+  if (repeated.length === 0 || before === after) {
+    return picked;
+  }
+  // The changed stretch of `before`: from where the texts part to where
+  // they meet again. A change ends at the caret (`caret`, in `after`),
+  // which tells deleting the first of "@Sam @Sam" from deleting the second.
+  const grown = after.length - before.length;
+  const endsAtCaret =
+    caret !== undefined &&
+    caret >= Math.max(0, grown) &&
+    caret <= after.length &&
+    after.slice(caret) === before.slice(caret - grown);
+  let changedEnd = endsAtCaret ? caret - grown : before.length;
+  const startLimit = endsAtCaret
+    ? Math.min(caret, changedEnd)
+    : Math.min(before.length, after.length);
+  let start = 0;
+  while (start < startLimit && before[start] === after[start]) {
+    start += 1;
+  }
+  if (!endsAtCaret) {
+    let end = 0;
+    while (
+      end < before.length - start &&
+      end < after.length - start &&
+      before[before.length - 1 - end] === after[after.length - 1 - end]
+    ) {
+      end += 1;
+    }
+    changedEnd = before.length - end;
+  }
+  // A pick goes when the place it holds was in the changed stretch, unless
+  // the change kept the name whole: markers put around a selected name
+  // ("@Sam" written again as "`@Sam`"), or taken away from around it (Undo).
+  const replaced = before.slice(start, changedEnd);
+  const written = after.slice(start, changedEnd + grown);
+  let keptFrom = 0;
+  let keptTo = 0;
+  if (replaced !== "" && written.includes(replaced)) {
+    keptFrom = start;
+    keptTo = changedEnd;
+  } else if (written !== "" && replaced.includes(written)) {
+    keptFrom = start + replaced.indexOf(written);
+    keptTo = keptFrom + written.length;
+  }
+  const placesBefore = placesOf(before, picked);
+  const placesAfter = placesOf(after, picked);
+  const gone = new Map<string, ReadonlySet<number>>();
+  for (const words of repeated) {
+    gone.set(
+      words,
+      new Set(
+        (placesBefore.get(words) ?? []).flatMap((place) => {
+          const end = place.at + words.length;
+          const inChange = place.at < changedEnd && end > start;
+          const kept = place.at >= keptFrom && end <= keptTo;
+          // Outside the change, a place goes when a letter typed against it
+          // made it no name at all ("@Samx"): that pick goes, not another's.
+          const moved = place.at < start ? place.at : place.at + grown;
+          const stillPlace = (placesAfter.get(words) ?? []).some((other) => other.at === moved);
+          const isGone = inChange ? !kept : !stillPlace;
+          return place.holds !== -1 && isGone ? [place.holds] : [];
+        }),
+      ),
+    );
+  }
+  const met = new Map<string, number>();
+  return picked.filter((person) => {
+    const words = `@${person.name}`;
+    const nth = met.get(words) ?? 0;
+    met.set(words, nth + 1);
+    return gone.get(words)?.has(nth) !== true;
+  });
 };
 
 /** Someone the picker offers, and whether they are in the channel on screen. */
@@ -389,8 +728,10 @@ export const broadcastNeedingWarning = (input: {
   if (input.isPlainReply || input.peopleInChannel < broadcastWarningFrom) {
     return undefined;
   }
-  if (input.sentText.includes(channelToken)) {
+  // Counted as the server counts it: never in code or after a backslash.
+  const claims = mentionClaimsOf(input.sentText);
+  if (claims.channel) {
     return "channel";
   }
-  return input.sentText.includes(hereToken) ? "here" : undefined;
+  return claims.here ? "here" : undefined;
 };

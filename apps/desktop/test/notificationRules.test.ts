@@ -41,10 +41,11 @@ const namesAda = { userIds: [ada], channel: false, here: false };
 const saysChannel = { userIds: [], channel: true, here: false };
 const saysHere = { userIds: [], channel: false, here: true };
 const namesSomeoneElse = { userIds: ["linus"], channel: false, here: false };
-const readMessage = (mentionsReader: boolean) => ({
+const readMessage = (mentionsReader: boolean, mentionChange: number | null = null) => ({
   authorUserId: grace,
   isHistoryLine: false,
   mentionsReader,
+  mentionChange,
 });
 
 /** Grace's live notice to Ada of a main-list message, nothing looked up yet. */
@@ -108,6 +109,46 @@ describe("Whether a message notifies", () => {
     for (const mentions of [namesAda, saysChannel, saysHere]) {
       assert.strictEqual(decide({ place: design, mentions, message: readMessage(true) }), "notify");
     }
+  });
+
+  it("an edit notifies only as a mention, and only when this edit added the person's row", () => {
+    const edit = { editChange: 7 };
+    // No setting takes an edit whatever it says, a direct message's included.
+    assert.strictEqual(decide({ ...edit, place: direct }), "no");
+    assert.strictEqual(
+      notifyDecision({ notifyAbout: "all", channel: "usual" }, facts({ ...edit, place: design })),
+      "no",
+    );
+    for (const mentions of [namesAda, saysChannel, saysHere]) {
+      assert.strictEqual(decide({ ...edit, place: design, mentions }), "read-it");
+      // Added by this edit.
+      assert.strictEqual(
+        decide({ ...edit, place: design, mentions, message: readMessage(true, 7) }),
+        "notify",
+      );
+      // A row from the send, or from an earlier edit: told then, not again.
+      assert.strictEqual(
+        decide({ ...edit, place: design, mentions, message: readMessage(true, null) }),
+        "no",
+      );
+      assert.strictEqual(
+        decide({ ...edit, place: design, mentions, message: readMessage(true, 3) }),
+        "no",
+      );
+      assert.strictEqual(
+        decide({ ...edit, place: design, mentions, message: readMessage(false, null) }),
+        "no",
+      );
+    }
+    // In a direct message, too.
+    assert.strictEqual(
+      decide({ ...edit, place: direct, mentions: namesAda, message: readMessage(true, 7) }),
+      "notify",
+    );
+    assert.strictEqual(
+      decide({ ...edit, place: direct, mentions: namesAda, message: readMessage(true, null) }),
+      "no",
+    );
   });
 
   it("@here without a row for the person (they were not online) never notifies", () => {

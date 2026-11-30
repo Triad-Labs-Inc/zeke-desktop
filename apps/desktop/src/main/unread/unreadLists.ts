@@ -1,4 +1,4 @@
-import type { ChannelSequence, UnreadView } from "@zeke/shared";
+import type { ChannelSequence, LiveMessagesChanged, UnreadView } from "@zeke/shared";
 import { type ChannelNotify, defaultChannelNotify } from "@zeke/shared/notifySettings";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
@@ -440,6 +440,24 @@ export const withChannelMessage = (
     needsReload: notice.sequence > channel.countedThrough + 1 || maybeMentionsOwn,
   };
 };
+
+/**
+ * Whether a `MessagesChanged` notice may have changed the mention count
+ * of the person `ownUserId`: the change added a mention that may be
+ * theirs (their id, `channel` or `here`), or took one away from someone.
+ * Only the server can count it again (a new mention of a message already
+ * read past counts in none), so the workspace's answer is asked again;
+ * nothing is added here.
+ */
+export const changeTouchesMentionCount = (
+  notice: LiveMessagesChanged,
+  ownUserId: string,
+): boolean =>
+  notice.mentionsRemoved === true ||
+  (notice.mentions !== undefined &&
+    (notice.mentions.userIds.includes(ownUserId) ||
+      notice.mentions.channel ||
+      notice.mentions.here));
 
 /**
  * Takes a read position the server holds for channel `key`: a

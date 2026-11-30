@@ -193,6 +193,9 @@ const message = (
   reply: null,
   mentions,
   mentionsReader: false,
+  editedAt: null,
+  change: 0,
+  canEdit: false,
 });
 
 const messagesView = (
@@ -214,6 +217,8 @@ const messagesView = (
     sendQueueStatus: "idle",
     queueFull: null,
     savedOnComputer: true,
+    edits: [],
+    editAvailability: "available",
     ...extra,
   },
 });
@@ -358,6 +363,111 @@ describe("What the text box sends", () => {
     await waitFor(() => expect(box.value).toBe("@Eve \\<!channel> "));
     await like.keys(box, "Enter");
     await waitFor(() => expect(sentTexts(zeke)).toEqual([`<@${eve.userId}> `]));
+  });
+
+  it("sends two people of the same name each as their own, in the order written", async () => {
+    const sam1 = { userId: "u-sam1", name: "Sam" };
+    const sam2 = { userId: "u-sam2", name: "Sam" };
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: workspacesAs(),
+      channels: channelsView(),
+      members: {
+        ...membersView,
+        workspace: {
+          ...membersView.workspace!,
+          members: [...membersView.workspace!.members, member(sam1), member(sam2)],
+        },
+      },
+      live: liveView,
+      messages: messagesView(),
+    });
+    render(<App />);
+    const box = await textBox("#general");
+    // The second Sam first, then the first.
+    await like.type(box, "@Sam");
+    expect(optionNames(await picker())).toEqual([
+      "SSam, offlineNot in this channel",
+      "SSam, offlineNot in this channel",
+    ]);
+    await like.keys(box, "ArrowDown", "Enter");
+    await waitFor(() => expect(box.value).toBe("@Sam "));
+    await like.type(box, "and @Sam");
+    await picker();
+    await like.keys(box, "Enter");
+    await waitFor(() => expect(box.value).toBe("@Sam and @Sam "));
+    await like.keys(box, "Enter");
+    await waitFor(() => expect(sentTexts(zeke)).toEqual(["<@u-sam2> and <@u-sam1> "]));
+  });
+
+  it("keeps each of two people of the same name after a backslash typed before one and taken away", async () => {
+    const sam1 = { userId: "u-sam1", name: "Sam" };
+    const sam2 = { userId: "u-sam2", name: "Sam" };
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: workspacesAs(),
+      channels: channelsView(),
+      members: {
+        ...membersView,
+        workspace: {
+          ...membersView.workspace!,
+          members: [...membersView.workspace!.members, member(sam1), member(sam2)],
+        },
+      },
+      live: liveView,
+      messages: messagesView(),
+    });
+    render(<App />);
+    const box = await textBox("#general");
+    await like.type(box, "@Sam");
+    await picker();
+    await like.keys(box, "Enter");
+    await waitFor(() => expect(box.value).toBe("@Sam "));
+    await like.type(box, "hi @Sam");
+    await picker();
+    await like.keys(box, "ArrowDown", "Enter");
+    await waitFor(() => expect(box.value).toBe("@Sam hi @Sam "));
+    // A backslash before the first Sam, then Backspace.
+    const user = userEvent.setup();
+    box.setSelectionRange(0, 0);
+    await user.keyboard("\\");
+    await waitFor(() => expect(box.value).toBe("\\@Sam hi @Sam "));
+    await user.keyboard("{Backspace}");
+    await waitFor(() => expect(box.value).toBe("@Sam hi @Sam "));
+    await like.keys(box, "Enter");
+    await waitFor(() => expect(sentTexts(zeke)).toEqual(["<@u-sam1> hi <@u-sam2> "]));
+  });
+
+  it("sends two people of the same name each as their own after the name written in code", async () => {
+    const sam1 = { userId: "u-sam1", name: "Sam" };
+    const sam2 = { userId: "u-sam2", name: "Sam" };
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: workspacesAs(),
+      channels: channelsView(),
+      members: {
+        ...membersView,
+        workspace: {
+          ...membersView.workspace!,
+          members: [...membersView.workspace!.members, member(sam1), member(sam2)],
+        },
+      },
+      live: liveView,
+      messages: messagesView(),
+    });
+    render(<App />);
+    const box = await textBox("#general");
+    // The name typed by hand in code, then the first Sam, then the second.
+    await like.type(box, "`@Sam` @Sam");
+    await picker();
+    await like.keys(box, "Enter");
+    await waitFor(() => expect(box.value).toBe("`@Sam` @Sam "));
+    await like.type(box, "@Sam");
+    await picker();
+    await like.keys(box, "ArrowDown", "Enter");
+    await waitFor(() => expect(box.value).toBe("`@Sam` @Sam @Sam "));
+    await like.keys(box, "Enter");
+    await waitFor(() => expect(sentTexts(zeke)).toEqual(["`@Sam` <@u-sam1> <@u-sam2> "]));
   });
 
   it("does not send more than 50 people, and says why", async () => {

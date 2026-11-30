@@ -1,6 +1,7 @@
 import {
   type ChannelSequences,
   type Message,
+  messageChangesMaxLimit,
   messagePageSize,
   type MessageSendOutcome,
   type MessagesViewEncoded,
@@ -31,12 +32,32 @@ import { ServerApi } from "../ServerApi.ts";
 import { Unread } from "../unread/Unread.ts";
 import { makeLoadFailures } from "./loadFailures.ts";
 import {
+  type ChangeCatchUpStep,
+  finishChangeCatchUp,
+  reachedBy,
+  type StartedChangeLoad,
+  startChangeCatchUp,
+  withChangedMessagesIn,
+} from "./changeCatchUp.ts";
+import {
   forgetChannel,
   forgetWorkspace,
   keepLatestKnownOf,
+  raiseLatestChange,
   raiseLatestKnown,
   raiseLatestKnownOfWorkspace,
 } from "./latestKnown.ts";
+import {
+  cancelEdit,
+  classifyEditFailure,
+  editKeyOf,
+  type EditOutcome,
+  type EditRequest,
+  finishEdit,
+  keepEditsOf,
+  retryEdit,
+  startEdit,
+} from "./messageEdits.ts";
 import {
   type CatchUpStep,
   catchUpPageSize,
@@ -158,7 +179,30 @@ export class MessagesListener extends Context.Service<
 export const notices = {
   ...sessionNotices,
   linkNotOpened: "Zeke could not open that link.",
+  editedMessageGone: "That message is no longer there, so your edit was not saved.",
 } as const;
+
+/**
+ * The saved message `messageId` of the channel on screen the person may
+ * edit, in the main list or the open thread; `undefined` otherwise.
+ */
+const editableOnScreen = (current: MessagesState, messageId: string) => {
+  const { channel, thread } = current;
+  const found =
+    channel?.messages.find((message) => message.id === messageId) ??
+    (thread?.parent?.id === messageId ? thread.parent : undefined) ??
+    thread?.replies.find((message) => message.id === messageId);
+  return found?.canEdit === true ? found : undefined;
+};
+
+/**
+ * The changes the answer to an edit holds: its own, `c`, alone, from `c - 1`
+ * (`changesKnownAfterFeed`); none from a server from before edits.
+ */
+const editCovers = (message: Message) =>
+  message.change === undefined || message.change === null
+    ? undefined
+    : { from: message.change - 1, reached: message.change };
 
 /** A channel in an account's set of running sending loops (`draining`); ids hold no space. */
 const slotOf = (key: ChannelKey) => `${key.workspaceId} ${key.channelId}`;
@@ -268,6 +312,8 @@ const makeMessages = Effect.gen(function* () {
           unconfirmed,
           queueUnread: yield* cache.queueUnread(target.accountId),
         }),
+        // Editing needs the server: the same facts, without the queue's.
+        editAvailability: unconfirmed ? "unconfirmed" : offline ? "offline" : "available",
         queueFull: queueFull(queue, target),
         savedOnComputer: !(yield* cache.unsentNotSaved).has(target.accountId),
       });
@@ -375,7 +421,7 @@ const makeMessages = Effect.gen(function* () {
 
   const isCurrentSession = (session: SignedInSession) => isCurrent(accounts, session);
 
-  const { loadFailed } = makeLoadFailures({
+  const { loadFailed, repairAfter } = makeLoadFailures({
     modifyState,
     cache,
     channels,
@@ -413,10 +459,14 @@ const makeMessages = Effect.gen(function* () {
         })
         .pipe(Effect.result);
       if (Result.isSuccess(answer)) {
-        yield* cache.saveMessages(load, newestPageStretch(answer.success));
+        yield* cache.saveMessages(load, newestPageStretch(answer.success, load.fresh === true));
         yield* threads.start(
           yield* modifyState((current) =>
-            finishNewestLoad(current, load.load, { kind: "loaded", page: answer.success }),
+            finishNewestLoad(current, load.load, {
+              kind: "loaded",
+              page: answer.success,
+              fresh: load.fresh,
+            }),
           ),
         );
         yield* noteSuccess(load.accountId, load.token);
@@ -469,23 +519,108 @@ const makeMessages = Effect.gen(function* () {
     step.kind === "newest" ? loadNewest(step) : loadAfter(step);
 
   /**
+   * Loads the changes of the channel on screen after `load.from` (see
+   * `changeCatchUp.ts`), saves them in the cache, and records the answer
+   * while it is still the latest. Returns whether the server answered.
+   */
+  const loadChanges = (load: StartedChangeLoad): Effect.Effect<boolean> =>
+    Effect.gen(function* () {
+      const channelSavesBefore = yield* cache.channelSaves(load.accountId, load.workspaceId);
+      const answer = yield* server
+        .listMessagesChangedAfter(load.token, load.workspaceId, load.channelId, {
+          changedAfter: load.from,
+          limit: messageChangesMaxLimit,
+        })
+        .pipe(Effect.result);
+      if (Result.isSuccess(answer)) {
+        yield* cache.saveChanges(load, answer.success.messages, {
+          from: load.from,
+          reached: reachedBy(answer.success),
+        });
+        yield* updateState((current) =>
+          finishChangeCatchUp(current, load, { kind: "loaded", answer: answer.success }),
+        );
+        yield* noteSuccess(load.accountId, load.token);
+        yield* serverAnswered(load.accountId);
+        return true;
+      }
+      yield* loadFailed(
+        "Catching up changes to messages",
+        load,
+        channelSavesBefore,
+        answer.failure,
+        (current) => [undefined, finishChangeCatchUp(current, load, { kind: "failed" })] as const,
+      );
+      return false;
+    });
+
+  /**
+   * Runs one step of catching up the changes. Returns whether the server
+   * answered. The newest page in place of the run is caught up after it
+   * (`loadNewest` says why).
+   */
+  const runChangeStep = (step: ChangeCatchUpStep): Effect.Effect<boolean> =>
+    step.kind === "newest"
+      ? loadNewest(step).pipe(
+          Effect.flatMap((answered) => (answered ? catchUpMessages : Effect.succeed(false))),
+        )
+      : loadChanges(step);
+
+  /**
+   * Catches the changes of the channel on screen up to the latest change
+   * heard of, one load at a time (see `changeCatchUp.ts`), and waits for
+   * it. It stops as `catchUpMessages` does: nothing missing, a load out, a
+   * failure, or a load that took what is known no further.
+   */
+  const catchUpChanges: Effect.Effect<void> = Effect.gen(function* () {
+    let progressed = true;
+    while (progressed) {
+      const knownBefore = (yield* Ref.get(state)).channel?.changesKnown;
+      // Not told to the window: the load's number is not in the view.
+      const step = yield* Ref.modify(state, startChangeCatchUp);
+      if (step === undefined || !(yield* runChangeStep(step))) {
+        return;
+      }
+      const knownAfter = (yield* Ref.get(state)).channel?.changesKnown;
+      progressed =
+        knownAfter !== undefined && (knownBefore === undefined || knownAfter > knownBefore);
+    }
+  });
+
+  /**
    * Catches the channel on screen up to the latest sequence it has heard
    * of, one load at a time (see `startCatchUp`), and waits for it. It
    * stops when nothing is missing, when another load is out (whoever runs
    * that one looks again after it), after a failure, and after a load that
    * took the run no further (a notice ahead of what the server shows), so a
    * server that keeps failing or disagreeing is not asked again and again:
-   * the next notice, refresh or reconnect tries again.
+   * the next notice, refresh or reconnect tries again. Returns whether it
+   * ended without a failure.
    */
-  const catchUp: Effect.Effect<void> = Effect.gen(function* () {
+  const catchUpMessages: Effect.Effect<boolean> = Effect.gen(function* () {
     let progressed = true;
     while (progressed) {
       const knownBefore = knownThrough(yield* Ref.get(state));
       const step = yield* modifyState(startCatchUp);
-      if (step === undefined || !(yield* runStep(step))) {
-        return;
+      if (step === undefined) {
+        return true;
+      }
+      if (!(yield* runStep(step))) {
+        return false;
       }
       progressed = knownThrough(yield* Ref.get(state)) > knownBefore;
+    }
+    return true;
+  });
+
+  /**
+   * Catches the channel on screen up: its messages (`catchUpMessages`),
+   * then the changes to them (`catchUpChanges`), since a catch-up page can
+   * replace the run and what it knows of its changes.
+   */
+  const catchUp: Effect.Effect<void> = Effect.gen(function* () {
+    if (yield* catchUpMessages) {
+      yield* catchUpChanges;
     }
   });
 
@@ -506,6 +641,13 @@ const makeMessages = Effect.gen(function* () {
       // Not told to the window: the number is not in the view.
       yield* Ref.update(state, (current) => raiseLatestKnown(current, key, sequence));
       yield* catchUp;
+    });
+
+  const messagesChanged = (key: ChannelKey, change: number) =>
+    Effect.gen(function* () {
+      // Not told to the window: the number is not in the view.
+      yield* Ref.update(state, (current) => raiseLatestChange(current, key, change));
+      yield* catchUpChanges;
     });
 
   /**
@@ -693,6 +835,14 @@ const makeMessages = Effect.gen(function* () {
     yield* threads.retry;
   });
 
+  /**
+   * An older page can lower what the run knows of its changes (it was read
+   * before one) or raise the latest change heard (its `latestChange`), so
+   * the changes are caught up after it, as after every other load. In the
+   * background: the window's "Load older" waits for nothing more.
+   */
+  const catchUpChangesAfterOlder = Effect.forkIn(catchUpChanges, scope).pipe(Effect.asVoid);
+
   const loadOlder = (accountId: string, workspaceId: string, channelId: string) =>
     Effect.gen(function* () {
       yield* setNotice(null);
@@ -712,6 +862,7 @@ const makeMessages = Effect.gen(function* () {
             finishOlderLoad(current, started, { kind: "cached", stretch: cached }),
           ),
         );
+        yield* catchUpChangesAfterOlder;
         return;
       }
       const { token } = started;
@@ -735,6 +886,7 @@ const makeMessages = Effect.gen(function* () {
           ),
         );
         yield* noteSuccess(started.accountId, token);
+        yield* catchUpChangesAfterOlder;
         return;
       }
       yield* loadFailed(
@@ -1428,6 +1580,172 @@ const makeMessages = Effect.gen(function* () {
       }).pipe(Semaphore.withPermit(sendStartLock));
     });
 
+  /** A new edit request's id (`editId`, see the top of `messageEdits.ts`). */
+  const newEditId = Effect.sync(() => crypto.randomUUID());
+
+  /**
+   * Records the answer to the edit `sent` (`finishEdit`), with the message
+   * as saved when there is one, and returns the newer text to send next,
+   * with an id of its own.
+   */
+  const finish = (sent: EditRequest, outcome: EditOutcome, message?: Message) =>
+    Effect.flatMap(newEditId, (editId) =>
+      modifyState((current) => {
+        const [again, edits] = finishEdit(current.edits, sent, outcome, editId);
+        const shown =
+          message === undefined
+            ? current
+            : withChangedMessagesIn(current, sent.key, [message], editCovers(message));
+        return [again, { ...shown, edits }] as const;
+      }),
+    );
+
+  /**
+   * Sends the edit `request`, and each newer text that waited behind it,
+   * one at a time (`finishEdit`), and records each answer. It runs apart
+   * from the window's call, which answers at once with the edit `saving`.
+   * Its answers apply wherever the window is meanwhile: the cache takes
+   * the message as saved, and so does the state while its channel is on
+   * screen (`withChangedMessagesIn`); what the edit's channel knows of its
+   * changes moves with no request when nothing else changed between. A
+   * refusal that says a channel or workspace is gone counts only while
+   * its token is still the account's (`repairAfter`). Then the changes are
+   * caught up: none were while the edit was out (`startChangeCatchUp`).
+   */
+  const runEdit = (request: EditRequest): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      let next: EditRequest | undefined = request;
+      while (next !== undefined) {
+        const sent: EditRequest = next;
+        const { key } = sent;
+        const session = yield* sendingSession(key.accountId, true);
+        if (session === undefined) {
+          // No session the server would take: as with no connection.
+          next = yield* finish(sent, { kind: "failed", problem: "offline" });
+          continue;
+        }
+        const answer = yield* server
+          .editMessage(
+            session.token,
+            key.workspaceId,
+            key.channelId,
+            sent.messageId,
+            sent.text,
+            sent.editId,
+          )
+          .pipe(Effect.result);
+        if (Result.isSuccess(answer)) {
+          const { message } = answer.success;
+          yield* cache.saveChanges(key, [message], editCovers(message));
+          next = yield* finish(sent, { kind: "saved" }, message);
+          yield* noteSuccess(key.accountId, session.token);
+          yield* serverAnswered(key.accountId);
+          continue;
+        }
+        const failure = answer.failure;
+        yield* Effect.logWarning(`Editing a message failed: ${describeFailure(failure)}`);
+        const outcome = classifyEditFailure(failure);
+        switch (outcome.kind) {
+          case "failed":
+            if (outcome.problem === "offline") {
+              // The account counts as offline until something answers, as
+              // after a send that got no answer.
+              yield* updateState((current) => markOffline(current, key.accountId, true));
+            } else {
+              yield* serverAnswered(key.accountId);
+            }
+            next = yield* finish(sent, outcome);
+            break;
+          case "sign-in":
+            // `Accounts` decides what the 401 means.
+            yield* updateState((current) => refuseToken(current, session.token));
+            yield* checkAccountsLater;
+            next = yield* finish(sent, { kind: "failed", problem: "sign-in" });
+            break;
+          case "gone":
+            // The message is no longer there (deleted meanwhile): the edit
+            // ends, and the channel is read again, so what changed shows.
+            next = yield* finish(sent, { kind: "gone" });
+            yield* setNotice(notices.editedMessageGone);
+            if (isOnScreen(yield* Ref.get(state), key)) {
+              yield* Effect.forkIn(checkForNewer, scope);
+            }
+            break;
+          case "place-gone":
+            next = yield* finish(sent, { kind: "gone" });
+            yield* repairAfter(key, session.token, failure);
+            break;
+        }
+      }
+      yield* catchUpChanges;
+    });
+
+  const editMessage = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+    text: string,
+  ) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const key = { accountId, workspaceId, channelId };
+      if (!(yield* onScreenOrLog(key, "edit a message"))) {
+        return;
+      }
+      const editId = yield* newEditId;
+      const request = yield* modifyState((current) => {
+        const message = editableOnScreen(current, messageId);
+        const editing = current.edits.has(editKeyOf(key, messageId));
+        if (message === undefined || (!editing && message.text === text)) {
+          return [undefined, current] as const;
+        }
+        const [started, edits] = startEdit(current.edits, key, messageId, text, editId);
+        return [started, { ...current, edits }] as const;
+      });
+      if (request !== undefined) {
+        yield* Effect.forkIn(runEdit(request), scope);
+      }
+    });
+
+  const retryMessageEdit = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+  ) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const key = { accountId, workspaceId, channelId };
+      if (!(yield* onScreenOrLog(key, "save an edit again"))) {
+        return;
+      }
+      const request = yield* modifyState((current) => {
+        const [started, edits] = retryEdit(current.edits, key, messageId);
+        return [started, { ...current, edits }] as const;
+      });
+      if (request !== undefined) {
+        yield* Effect.forkIn(runEdit(request), scope);
+      }
+    });
+
+  const cancelMessageEdit = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+  ) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const key = { accountId, workspaceId, channelId };
+      if (yield* onScreenOrLog(key, "cancel an edit")) {
+        yield* updateState((current) => ({
+          ...current,
+          edits: cancelEdit(current.edits, key, messageId),
+        }));
+      }
+    });
+
   const openLink = (url: string) =>
     Effect.gen(function* () {
       yield* setNotice(null);
@@ -1466,7 +1784,11 @@ const makeMessages = Effect.gen(function* () {
     const kept = new Set(
       listed.filter((account) => account.status !== "signed-out").map((account) => account.id),
     );
-    yield* Ref.update(state, (current) => keepLatestKnownOf(current, kept));
+    yield* Ref.update(state, (current) => {
+      const latest = keepLatestKnownOf(current, kept);
+      const edits = keepEditsOf(latest.edits, kept);
+      return edits === latest.edits ? latest : { ...latest, edits };
+    });
     for (const account of listed) {
       yield* cache.unsentMessages(account.id);
     }
@@ -1554,6 +1876,7 @@ const makeMessages = Effect.gen(function* () {
     view,
     refresh,
     channelAdvanced,
+    messagesChanged,
     catchUpWorkspace,
     newestLoadedIn: (key) =>
       Ref.get(state).pipe(Effect.map((current) => newestLoadedIn(current, key))),
@@ -1596,6 +1919,9 @@ const makeMessages = Effect.gen(function* () {
     retryUnsent,
     deleteUnsent,
     deleteGone,
+    editMessage,
+    retryMessageEdit,
+    cancelMessageEdit,
     openLink,
   });
 });
@@ -1622,6 +1948,14 @@ export class Messages extends Context.Service<
      * catches up to. A number already reached does nothing.
      */
     channelAdvanced(key: ChannelKey, sequence: number): Effect.Effect<void>;
+    /**
+     * The live connection says messages channel `key` already had changed
+     * (an edit): its latest change is at least `change`. Noted for any
+     * channel, so one opened later knows its cached run is behind; for
+     * the channel on screen, the changes are caught up (`changeCatchUp.ts`),
+     * and this waits for it. A number already reached does nothing.
+     */
+    messagesChanged(key: ChannelKey, change: number): Effect.Effect<void>;
     /**
      * A live connection to `workspaceId` with `session` opened, or passed a
      * check: once the server answers, the account's waiting messages go;
@@ -1748,6 +2082,40 @@ export class Messages extends Context.Service<
      * out. Others are left alone.
      */
     deleteGone(accountId: string, clientMessageIds: ReadonlyArray<string>): Effect.Effect<void>;
+    /**
+     * Saves `text` as the new text of the person's saved message
+     * `messageId` of the channel on screen (its main list or open thread):
+     * the edit shows at once as `saving` (`messageEdits.ts`), goes to the
+     * server apart from this call, and leaves once saved, the message then
+     * showing the server's copy. Never queued for later: with no
+     * connection it fails, for Try again. Does nothing for a channel not on
+     * screen, a message not held there or not the person's, or the text it
+     * already has.
+     */
+    editMessage(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+      text: string,
+    ): Effect.Effect<void>;
+    /** Try again: sends a failed edit of `messageId` of the channel on screen again. */
+    retryMessageEdit(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+    ): Effect.Effect<void>;
+    /**
+     * Cancel: drops a failed edit of `messageId` of the channel on screen,
+     * or the newer text waiting behind one being saved.
+     */
+    cancelMessageEdit(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+    ): Effect.Effect<void>;
     /** Opens a link from a message in the system browser, if `safeLinkUrl` allows it. */
     openLink(url: string): Effect.Effect<void>;
   }

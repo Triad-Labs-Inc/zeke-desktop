@@ -26,6 +26,10 @@ import { cn } from "../lib/utils.ts";
  * for a mention of the person looking and for `@channel` and `@here`.
  * Only the name is taken from data, as React text.
  *
+ * `after` (the "(edited)" mark) goes at the end of the last line of text,
+ * inline after a space, or on a line of its own after a code block; it is
+ * not part of the text, so a selection (and its copy) leaves it out.
+ *
  * Memoised, so a long list parses and renders again only the messages
  * whose text changed. Pass an `onOpenLink` and `mentions` that keep their
  * identity between renders (a `useCallback` or `useMemo`, or a value
@@ -38,16 +42,26 @@ export const MessageText = memo(function MessageText({
   text,
   onOpenLink,
   mentions = noMentions,
+  after = null,
 }: {
   text: string;
   onOpenLink: (url: string) => void;
   /** What the text's mention tokens show by; none mentioned when left out. */
   mentions?: MentionNames;
+  /** What follows the text inline, such as "(edited)"; keep its identity between renders. */
+  after?: ReactNode;
 }) {
   const blocks = parseMessage(text);
+  const last = blocks.length - 1;
+  const lastIsCode = blocks[last]?.kind === "code-block";
   return (
     <div className="flex min-w-0 flex-col gap-2 wrap-anywhere">
-      {blocks.map((block, index) => renderBlock(block, index, onOpenLink, mentions))}
+      {blocks.map((block, index) =>
+        renderBlock(block, index, onOpenLink, mentions, index === last ? after : null),
+      )}
+      {after !== null && (last === -1 || lastIsCode) ? (
+        <p className="select-none">{after}</p>
+      ) : null}
     </div>
   );
 });
@@ -66,7 +80,11 @@ function renderBlock(
   key: number,
   onOpenLink: (url: string) => void,
   mentions: MentionNames,
+  after: ReactNode,
 ): ReactNode {
+  // At the end of the block's last line, after a space, both out of any
+  // selection: copying the message gives its text alone.
+  const trailing = after === null ? null : <span className="select-none"> {after}</span>;
   switch (block.kind) {
     case "code-block":
       return (
@@ -81,6 +99,7 @@ function renderBlock(
       return (
         <p key={key} className="whitespace-pre-wrap">
           {renderInlines(block.children, onOpenLink, mentions)}
+          {trailing}
         </p>
       );
     case "quote":
@@ -90,12 +109,14 @@ function renderBlock(
           className="border-l-[3px] border-border-strong pl-3 whitespace-pre-wrap text-muted-foreground"
         >
           {renderInlines(block.children, onOpenLink, mentions)}
+          {trailing}
         </blockquote>
       );
     case "list": {
       const items = block.items.map((item, index) => (
         <li key={index} className="pl-0.5 whitespace-pre-wrap">
           {renderInlines(item, onOpenLink, mentions)}
+          {index === block.items.length - 1 ? trailing : null}
         </li>
       ));
       return block.ordered ? (

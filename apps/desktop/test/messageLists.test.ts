@@ -439,6 +439,9 @@ describe("addMessages", () => {
         reply: null,
         mentions: null,
         mentionsReader: false,
+        editedAt: null,
+        change: 0,
+        canEdit: true,
       },
       {
         id: uuid(2),
@@ -452,6 +455,9 @@ describe("addMessages", () => {
         reply: null,
         mentions: null,
         mentionsReader: false,
+        editedAt: null,
+        change: 0,
+        canEdit: false,
       },
     ]);
   });
@@ -714,6 +720,7 @@ const idleSending = {
   sendQueueStatus: "idle",
   queueFull: null,
   savedOnComputer: true,
+  editAvailability: "available",
 } as const;
 
 describe("messagesForView", () => {

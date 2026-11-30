@@ -31,6 +31,9 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       reply: null,
       mentions: null,
       mentionsReader: false,
+      editedAt: "2026-11-27T12:10:00.000Z",
+      change: 1,
+      canEdit: true,
     },
     {
       id: "30000000-0000-4000-8000-000000000002",
@@ -50,6 +53,9 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       },
       mentions: null,
       mentionsReader: false,
+      editedAt: null,
+      change: 0,
+      canEdit: false,
     },
     {
       id: "30000000-0000-4000-8000-000000000003",
@@ -63,6 +69,9 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       reply: null,
       mentions: null,
       mentionsReader: false,
+      editedAt: null,
+      change: 0,
+      canEdit: false,
     },
   ],
   hasOlder: false,
@@ -107,6 +116,8 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
   sendQueueStatus: "offline",
   queueFull: { scope: "channel", count: 100 },
   savedOnComputer: false,
+  edits: [{ messageId: "m-1", text: "Fixed", status: "failed", problem: "offline" }],
+  editAvailability: "offline",
 };
 
 const view: MessagesViewEncoded = {

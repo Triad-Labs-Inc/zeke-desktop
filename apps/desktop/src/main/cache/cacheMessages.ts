@@ -1,4 +1,4 @@
-import { Message, MessageEvent, MessageMentions, ThreadSummary } from "@zeke/shared";
+import { excerptOf, Message, MessageEvent, MessageMentions, ThreadSummary } from "@zeke/shared";
 import { DateTime, Schema } from "effect";
 import type { DatabaseSync } from "node:sqlite";
 import { jsonColumn, numberOf, type Row, textOf, unusableOnFailure } from "./cacheSql.ts";
@@ -33,9 +33,33 @@ import {
  * more, as in `messageViews.ts`. `thread_known_from` on a parent follows
  * `knowledgeAfterThreadPage`, the same rule as the open thread in
  * `openThread.ts`.
+ *
+ * A message's text, `edited_at` and mentions move with its `change` (0
+ * for a message never changed): a row is replaced only by a copy with a
+ * larger one, from any source (`insert`, `applyChange`), as in
+ * `messageViews.ts`.
+ *
+ * A reply's `parent_excerpt` is the start of its parent's text, which no
+ * cached server row may keep once the parent is edited (a queued reply in
+ * `unsent_messages` keeps the excerpt the person saw while writing it,
+ * until it is sent or deleted). So it is stored only on a
+ * reply that shows in the main list too, the only one that draws it; a
+ * plain reply stores an empty excerpt (the thread panel shows the parent
+ * itself). On such a reply it follows the parent: every one of them takes
+ * the parent's new text when an edit of the parent is saved
+ * (`replyExcerpts`), and a reply read again takes the excerpt it was read
+ * with (`insert`). An excerpt read before an edit can come back that way;
+ * the page that brought it also lowers what the run knows of its changes,
+ * so the catch-up of changes writes the edit's excerpt again.
  */
 
 const decodeMessages = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(Message)));
+
+/** When a message was last edited, as its column holds it: NULL when never. */
+const editedAtOf = (message: Message) =>
+  message.editedAt === undefined || message.editedAt === null
+    ? null
+    : DateTime.formatIso(message.editedAt);
 const encodeEvent = Schema.encodeSync(MessageEvent);
 const encodeMentions = Schema.encodeSync(MessageMentions);
 const encodeRepliers = Schema.encodeSync(ThreadSummary.fields.recentRepliers);
@@ -46,7 +70,8 @@ const mainListRow = "(m.parent_message_id IS NULL OR m.also_in_channel = 1)";
 const messageColumns = `m.sequence, m.message_id, m.client_message_id, m.author_id,
   a.name AS author_name, m.text, m.created_at, m.event, m.parent_message_id, m.parent_sequence,
   m.parent_excerpt, m.parent_excerpt_cut, m.also_in_channel, m.reply_count, m.last_reply_at, m.last_reply_sequence,
-  m.recent_repliers, m.thread_following, m.thread_seen, m.mentions, m.mentions_reader`;
+  m.recent_repliers, m.thread_following, m.thread_seen, m.mentions, m.mentions_reader,
+  m.edited_at, m.change`;
 
 const fromMessages = "FROM messages m LEFT JOIN authors a ON a.user_id = m.author_id";
 
@@ -66,19 +91,47 @@ export const messageRowStatements = {
     ORDER BY m.sequence DESC LIMIT ?`,
   parent: `SELECT ${messageColumns}, m.thread_known_from ${fromMessages}
     WHERE m.run_id = ? AND m.sequence = ? AND m.message_id = ? AND m.parent_message_id IS NULL`,
-  // A row already there keeps everything but its mentions, which follow
-  // the newest read: a mentioned person's name can change, the rest of a
-  // saved message cannot.
+  // A row already there takes a copy with a larger `change` (an edit):
+  // its text, `edited_at` and mentions. Of the same `change`, it keeps
+  // everything but its mentions, which follow the newest read: a mentioned
+  // person's name can change. An older copy changes nothing of those. A
+  // reply's excerpt follows the newest read whatever its `change`: it is
+  // its parent's text, whose edits the reply's `change` does not count.
   insert: `INSERT INTO messages
       (run_id, sequence, message_id, client_message_id, author_id, text, created_at, event,
        parent_message_id, parent_sequence, parent_excerpt, parent_excerpt_cut, also_in_channel,
        reply_count, last_reply_at, last_reply_sequence, recent_repliers, thread_following,
-       thread_seen, mentions, mentions_reader)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       thread_seen, mentions, mentions_reader, edited_at, change)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (run_id, sequence) DO UPDATE SET
-      mentions = excluded.mentions, mentions_reader = excluded.mentions_reader
+      text = iif(excluded.change > change, excluded.text, text),
+      edited_at = iif(excluded.change > change, excluded.edited_at, edited_at),
+      mentions = iif(excluded.change >= change, excluded.mentions, mentions),
+      mentions_reader = iif(excluded.change >= change, excluded.mentions_reader, mentions_reader),
+      parent_excerpt = excluded.parent_excerpt,
+      parent_excerpt_cut = excluded.parent_excerpt_cut,
+      change = max(change, excluded.change)
     WHERE message_id = excluded.message_id
-      AND (mentions IS NOT excluded.mentions OR mentions_reader IS NOT excluded.mentions_reader)`,
+      AND (excluded.change > change
+        OR (excluded.change = change
+          AND (mentions IS NOT excluded.mentions OR mentions_reader IS NOT excluded.mentions_reader))
+        OR parent_excerpt IS NOT excluded.parent_excerpt
+        OR parent_excerpt_cut IS NOT excluded.parent_excerpt_cut)`,
+  // A copy read after a change (an edit's answer, the catch-up of
+  // changes), for a row the run holds: only a larger `change` moves it.
+  applyChange: `UPDATE messages
+    SET text = ?, edited_at = ?, mentions = ?, mentions_reader = ?, change = ?
+    WHERE run_id = ? AND sequence = ? AND message_id = ? AND change < ?`,
+  // The excerpt of a parent's text on every one of its replies that show
+  // in the main list (the only ones that store it), after an edit of the
+  // parent: through `messages_also_sent_idx`, named so that SQLite never
+  // takes `messages_thread_idx` and walks a long thread's plain replies.
+  // One indexed statement over that parent's replies sent to the channel
+  // too; the benchmark times a thread with thousands of them.
+  replyExcerpts: `UPDATE messages INDEXED BY messages_also_sent_idx
+    SET parent_excerpt = ?, parent_excerpt_cut = ?
+    WHERE run_id = ? AND parent_message_id = ? AND also_in_channel = 1
+      AND (parent_excerpt IS NOT ? OR parent_excerpt_cut <> ?)`,
   // Only forward, and only on a parent: a reply keeps the summary it was read with.
   summaryForward: `UPDATE messages
     SET reply_count = ?, last_reply_at = ?, last_reply_sequence = ?, recent_repliers = ?
@@ -101,6 +154,13 @@ export const messageRowStatements = {
       thread_following, thread_seen FROM messages
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND parent_message_id IS NULL
       AND reply_count > 0`,
+  // What a row holds that a newer copy may write over (`insert`), so the
+  // write-ahead log is truncated after it (see `makeMessageRows`).
+  heldText: `SELECT text, parent_excerpt, change FROM messages
+    WHERE run_id = ? AND sequence = ? AND message_id = ?`,
+  // A row edited in a run about to be replaced, to keep the newer copy.
+  editedIn: `SELECT text, edited_at, mentions, mentions_reader, change FROM messages
+    WHERE run_id = ? AND sequence = ? AND message_id = ? AND change > 0`,
   saveAuthor: `INSERT INTO authors (user_id, name) VALUES (?, ?)
     ON CONFLICT (user_id) DO UPDATE SET name = excluded.name WHERE name <> excluded.name`,
 } as const;
@@ -168,6 +228,9 @@ const messageOfRow = (channelId: string, row: Row) => ({
         },
   mentions: jsonColumn(row["mentions"]),
   mentionsReader: row["mentions_reader"] === 1,
+  editedAt: row["edited_at"],
+  // 0 is "never changed", which a message says with `null`.
+  change: row["change"] === 0 ? null : row["change"],
 });
 
 /** Where the run knows the thread of the parent's `row` from, `undefined` for nowhere. */
@@ -193,7 +256,14 @@ const claimOf = (
   last,
 });
 
-export const makeMessageRows = (database: DatabaseSync) => {
+/**
+ * The statements on message rows of `database`. `noteTextOverwritten` is
+ * called after a write that put a newer text over a row's (an edit, or an
+ * excerpt of an edited parent): the older text is then still in the
+ * write-ahead log and the pages it replaced, until `Cache.ts` truncates the
+ * log, as after a removal.
+ */
+export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () => void) => {
   const statements = {
     newestMainList: database.prepare(messageRowStatements.newestMainList),
     mainListBefore: database.prepare(messageRowStatements.mainListBefore),
@@ -205,6 +275,10 @@ export const makeMessageRows = (database: DatabaseSync) => {
     seenById: database.prepare(messageRowStatements.seenById),
     setKnownFrom: database.prepare(messageRowStatements.setKnownFrom),
     summaryIn: database.prepare(messageRowStatements.summaryIn),
+    applyChange: database.prepare(messageRowStatements.applyChange),
+    replyExcerpts: database.prepare(messageRowStatements.replyExcerpts),
+    editedIn: database.prepare(messageRowStatements.editedIn),
+    heldText: database.prepare(messageRowStatements.heldText),
     saveAuthor: database.prepare(messageRowStatements.saveAuthor),
   };
 
@@ -214,6 +288,22 @@ export const makeMessageRows = (database: DatabaseSync) => {
    */
   const insert = (runId: string, message: Message) => {
     const { reply } = message;
+    const excerpt = reply === null ? null : reply.alsoInChannel ? reply.parentExcerpt : "";
+    // Only an edited copy can write over a text, and only a reply in the
+    // main list over an excerpt: one lookup by the primary key for those.
+    const change = message.change ?? 0;
+    if (change > 0 || reply?.alsoInChannel === true) {
+      const held = statements.heldText.get(runId, message.sequence, message.id);
+      if (
+        held !== undefined &&
+        ((change > numberOf(held["change"]) && held["text"] !== message.text) ||
+          (held["parent_excerpt"] !== null &&
+            held["parent_excerpt"] !== "" &&
+            held["parent_excerpt"] !== excerpt))
+      ) {
+        noteTextOverwritten();
+      }
+    }
     statements.insert.run(
       runId,
       message.sequence,
@@ -225,16 +315,91 @@ export const makeMessageRows = (database: DatabaseSync) => {
       message.event === null ? null : JSON.stringify(encodeEvent(message.event)),
       reply?.parentMessageId ?? null,
       reply?.parentSequence ?? null,
-      reply?.parentExcerpt ?? null,
-      reply?.parentExcerptCut === true ? 1 : 0,
+      // A plain reply keeps no excerpt (see the top of this file).
+      excerpt,
+      reply?.alsoInChannel === true && reply.parentExcerptCut ? 1 : 0,
       reply?.alsoInChannel === true ? 1 : 0,
       ...summaryColumns(reply === null ? message.thread : reply.thread),
       ...seenColumns(reply === null ? message.thread : reply.thread),
       message.mentions === null ? null : JSON.stringify(encodeMentions(message.mentions)),
       message.mentionsReader ? 1 : 0,
+      editedAtOf(message),
+      change,
     );
     if (message.author !== null) {
       statements.saveAuthor.run(message.author.userId, message.author.name);
+    }
+  };
+
+  /**
+   * Writes an edited copy's columns over the row of message `messageId`
+   * at `sequence` in the run `runId`, if `change` is larger than the
+   * row's own.
+   */
+  const writeChange = (
+    runId: string,
+    sequence: number,
+    messageId: string,
+    columns: {
+      readonly text: string;
+      readonly editedAt: string | null;
+      readonly mentions: string | null;
+      readonly mentionsReader: number;
+      readonly change: number;
+    },
+  ) => {
+    const { changes } = statements.applyChange.run(
+      columns.text,
+      columns.editedAt,
+      columns.mentions,
+      columns.mentionsReader,
+      columns.change,
+      runId,
+      sequence,
+      messageId,
+      columns.change,
+    );
+    if (Number(changes) > 0) {
+      noteTextOverwritten();
+    }
+  };
+
+  /** Every reply of `parentId` in the main list of the run `runId` takes the excerpt of `parentText`. */
+  const rewriteExcerpts = (runId: string, parentId: string, parentText: string) => {
+    const { excerpt, cut } = excerptOf(parentText);
+    const cutColumn = cut ? 1 : 0;
+    const { changes } = statements.replyExcerpts.run(
+      excerpt,
+      cutColumn,
+      runId,
+      parentId,
+      excerpt,
+      cutColumn,
+    );
+    if (Number(changes) > 0) {
+      noteTextOverwritten();
+    }
+  };
+
+  /**
+   * A copy of `message` read after a change: its row in the run `runId`
+   * takes it if its `change` is larger; and, for a message that can be a
+   * thread's parent, its replies' excerpt follows its text.
+   */
+  const applyChange = (runId: string, message: Message) => {
+    const change = message.change ?? 0;
+    writeChange(runId, message.sequence, message.id, {
+      text: message.text,
+      editedAt: editedAtOf(message),
+      mentions: message.mentions === null ? null : JSON.stringify(encodeMentions(message.mentions)),
+      mentionsReader: message.mentionsReader ? 1 : 0,
+      change,
+    });
+    // The row held, if newer still (a race), keeps its text for the excerpt.
+    const held = statements.editedIn.get(runId, message.sequence, message.id);
+    const heldIsNewer = held !== undefined && numberOf(held["change"]) > change;
+    if (message.reply === null && message.event === null && !heldIsNewer) {
+      rewriteExcerpts(runId, message.id, message.text);
     }
   };
 
@@ -280,6 +445,20 @@ export const makeMessageRows = (database: DatabaseSync) => {
     moveSummariesForward,
 
     /**
+     * Copies of `messages` read after a change: each row the run `runId`
+     * holds takes the newer one, and the excerpt on a changed parent's
+     * replies follows (see {@link applyChange}). Inside a transaction.
+     */
+    applyChanges: (runId: string, messages: ReadonlyArray<Message>) => {
+      for (const message of messages) {
+        applyChange(runId, message);
+        if (message.author !== null) {
+          statements.saveAuthor.run(message.author.userId, message.author.name);
+        }
+      }
+    },
+
+    /**
      * The person has seen the thread of `parentMessageId` up to
      * `sequence`: moved forward on its parent's row, if the run `runId`
      * holds it with replies, and followed. Never back.
@@ -291,13 +470,30 @@ export const makeMessageRows = (database: DatabaseSync) => {
     /**
      * Before the run `oldRunId` is dropped for `newRunId`: each of
      * `messages`, just written to the new run, that the old run holds too
-     * keeps the newer of the two summaries, since the stretch that
-     * replaces the run may have been read before the old run's summary.
+     * keeps the newer of the two summaries, and the newer copy by
+     * `change`, since the stretch that replaces the run may have been read
+     * before the old run's summary or edit.
      * One lookup by sequence per message of the stretch, never a scan of
      * the old run. Inside a transaction.
      */
     keepNewerSummaries: (oldRunId: string, newRunId: string, messages: ReadonlyArray<Message>) => {
       for (const message of messages) {
+        const edited = statements.editedIn.get(oldRunId, message.sequence, message.id);
+        if (edited !== undefined) {
+          const text = textOf(edited["text"]);
+          writeChange(newRunId, message.sequence, message.id, {
+            text,
+            editedAt: edited["edited_at"] === null ? null : textOf(edited["edited_at"]),
+            mentions: edited["mentions"] === null ? null : textOf(edited["mentions"]),
+            mentionsReader: numberOf(edited["mentions_reader"]),
+            change: numberOf(edited["change"]),
+          });
+          // Its replies in the stretch, if it is a parent kept newer, show the kept text.
+          const keptNewer = numberOf(edited["change"]) > (message.change ?? 0);
+          if (keptNewer && message.reply === null && message.event === null) {
+            rewriteExcerpts(newRunId, message.id, text);
+          }
+        }
         const row = statements.summaryIn.get(oldRunId, message.sequence, message.id);
         if (row !== undefined) {
           const lastReplySequence = numberOf(row["last_reply_sequence"]);
@@ -462,12 +658,11 @@ export const makeMessageRows = (database: DatabaseSync) => {
      * its thread opens offline and is deleted with the run; the span does
      * not grow, and every main-list read stays inside the span
      * (`newestMainList`, `mainListBefore`), so the main list never shows
-     * it. A parent the run holds already is never written again.
+     * it. A parent the run holds already takes the page's copy only when
+     * that was edited since (`insert`).
      */
     writeThreadPage: (runId: string, run: SequenceSpan, page: ThreadStretch) => {
-      if (parentRow(runId, page.parent) === undefined) {
-        insert(runId, page.parent);
-      }
+      insert(runId, page.parent);
       const row = parentRow(runId, page.parent);
       if (row === undefined) {
         return;

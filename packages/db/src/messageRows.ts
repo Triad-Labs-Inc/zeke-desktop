@@ -16,11 +16,13 @@ import { alias } from "drizzle-orm/pg-core";
 import { Effect, Schema } from "effect";
 import { type Transaction, toDatabaseError } from "./Database.ts";
 import { type ChannelAccess, NoChannelAccess } from "./channels.ts";
+import { latestChangeOf, latestSequenceOf } from "./latestSequence.ts";
 import {
   type MessageKind,
   messageMentions,
   messages,
   type PeopleAddedEvent,
+  type StoredMentions,
   threadReads,
   users,
 } from "./schema.ts";
@@ -121,6 +123,15 @@ export interface ChannelMessage {
   readonly mentions: ChannelMessageMentions | null;
   /** Whether it counts as a mention for the person reading (a `message_mentions` row). */
   readonly mentionsReader: boolean;
+  /**
+   * The change number of the edit that added the reader's mention row:
+   * `null` when a send wrote it, or with no row.
+   */
+  readonly mentionChange: number | null;
+  /** When its text was last edited, by Postgres' clock; `null` when never. */
+  readonly editedAt: Date | null;
+  /** Its place in the channel's changes to existing messages; `null` when never changed. */
+  readonly change: number | null;
 }
 
 /**
@@ -131,11 +142,15 @@ export interface ChannelMessage {
 export interface ChannelMessagePage {
   readonly messages: ReadonlyArray<ChannelMessage>;
   readonly latestSequence: number;
+  /** The channel's latest change, read before the rows (see {@link readLatestPositions}). */
+  readonly latestChange: number;
   readonly hasMore: boolean;
 }
 
 /** A reply's parent, joined to the reply in every read. */
 const parents = alias(messages, "parents");
+/** The reader's own `message_mentions` row of each message, by its primary key. */
+const readerMentions = alias(messageMentions, "reader_mentions");
 
 /**
  * The repliers a summary names (`recent_replier_ids`, newest first), each
@@ -181,12 +196,14 @@ const ownColumns = {
   alsoInChannel: messages.alsoInChannel,
   mentions: messages.mentions,
   recentReplierIds: messages.recentReplierIds,
+  editedAt: messages.editedAt,
+  change: messages.change,
 };
 
 /** The excerpt's length as SQL: a constant, so it is written into the statement. */
 const excerptLength = sql.raw(String(threadExcerptLength));
 
-interface MessageRow {
+export interface MessageRow {
   readonly id: string;
   readonly channelId: string;
   readonly sequence: number;
@@ -224,6 +241,9 @@ interface MessageRow {
   /** The mentioned people with their names now, unchecked; `null` with no mention. */
   readonly mentionPeople: unknown;
   readonly mentionsReader: boolean;
+  readonly mentionChange: number | null;
+  readonly editedAt: Date | null;
+  readonly change: number | null;
 }
 
 /**
@@ -273,6 +293,14 @@ const decodeMentions = (row: MessageRow): ChannelMessageMentions | null => {
     here: stored.here,
   };
 };
+
+/**
+ * What `row` mentions as stored (`messages.mentions`), the ids as the send
+ * or the last edit resolved them: `null` with no mention. For an edit,
+ * which needs what the message counted before, not the names shown.
+ */
+export const storedMentionsOf = (row: MessageRow): StoredMentions | null =>
+  row.mentions === null ? null : decodeStoredMentions(row.mentions);
 
 /** What a row says besides its text: `null` for a written message, by its `kind`. */
 type DecodedEvent = PeopleAddedEvent | null;
@@ -440,6 +468,9 @@ export const toChannelMessages = (
         reply: toReply(row, access.userId),
         mentions: decodeMentions(row),
         mentionsReader: row.mentionsReader,
+        mentionChange: row.mentionChange,
+        editedAt: row.editedAt,
+        change: row.change,
       };
     });
   });
@@ -458,14 +489,19 @@ export const toChannelMessage = (
     ),
   );
 
-/** How a page bounds its rows: which way it reads, and how many rows at most. */
+/**
+ * How a page bounds its rows: which way it reads, by which column
+ * (`sequence` when left out; `change` for the rows changed after a
+ * number), and how many rows at most.
+ */
 interface PageBound {
   readonly order: PageOrder;
   readonly limit: number;
+  readonly by?: "sequence" | "change";
 }
 
-const bySequence = (order: PageOrder, sequence: SQLWrapper) =>
-  order === "ascending" ? asc(sequence) : desc(sequence);
+const inOrder = (order: PageOrder, column: SQLWrapper) =>
+  order === "ascending" ? asc(column) : desc(column);
 
 /**
  * The messages of the channel `access` names that match `filter`, each with
@@ -483,8 +519,9 @@ const bySequence = (order: PageOrder, sequence: SQLWrapper) =>
  * Mentions are read in the same statement, for the page's rows only: the
  * people a row mentions with their current names (`users` by its primary
  * key, in the order they were mentioned; a deleted account drops out), and
- * whether the row counts as a mention for the person reading, `access`'s
- * (`message_mentions` by its primary key). No extra round trip per page,
+ * whether the row counts as a mention for the person reading, `access`'s,
+ * with the change of the edit that added it (their `message_mentions` row,
+ * one left join by its primary key). No extra round trip per page,
  * and no query per message.
  *
  * So are the threads: for a parent with replies, and for a reply's parent,
@@ -519,7 +556,11 @@ export const selectMessages = (
   const chosen =
     bound === undefined
       ? rows
-      : rows.orderBy(bySequence(bound.order, messages.sequence)).limit(bound.limit);
+      : rows
+          .orderBy(
+            inOrder(bound.order, bound.by === "change" ? messages.change : messages.sequence),
+          )
+          .limit(bound.limit);
   const page = chosen.as("page");
   const query = db
     .select({
@@ -570,21 +611,24 @@ export const selectMessages = (
           with ordinality as named(user_id, position)
         join ${users} as mentioned on mentioned.id = named.user_id
       ) end`,
-      mentionsReader: sql<boolean>`exists (
-        select 1 from ${messageMentions}
-        where ${messageMentions.messageId} = ${page.id}
-          and ${messageMentions.userId} = ${access.userId}
-      )`,
+      mentionsReader: sql<boolean>`${readerMentions.messageId} is not null`,
+      mentionChange: readerMentions.change,
     })
     .from(page)
     .leftJoin(users, eq(users.id, page.authorUserId))
+    .leftJoin(
+      readerMentions,
+      and(eq(readerMentions.messageId, page.id), eq(readerMentions.userId, access.userId)),
+    )
     .leftJoin(
       parents,
       and(eq(parents.id, page.parentMessageId), eq(parents.channelId, page.channelId)),
     )
     .$dynamic();
   // The order inside the bound does not survive the joins.
-  return bound === undefined ? query : query.orderBy(bySequence(bound.order, page.sequence));
+  return bound === undefined
+    ? query
+    : query.orderBy(inOrder(bound.order, bound.by === "change" ? page.change : page.sequence));
 };
 
 /**
@@ -607,6 +651,50 @@ export const readLatestSequence = (db: EffectPgDatabase | Transaction, access: C
       )
       .pipe(Effect.mapError(toDatabaseError));
     return row?.latest ?? 0;
+  });
+
+/** The channel's latest sequence and latest change, read together. */
+export interface LatestPositions {
+  readonly latestSequence: number;
+  readonly latestChange: number;
+}
+
+/**
+ * The channel's latest sequence ({@link readLatestSequence}) and latest
+ * change (`latestChangeOf`), in one statement, each one row from the end of
+ * its index. A page reads them before its rows: a change, like a send,
+ * commits before the next change to the channel can take the lock and a
+ * number, so every change up to the latest one read was committed, and
+ * rows read afterwards are at least as fresh as it.
+ */
+export const readLatestPositions = (db: EffectPgDatabase | Transaction, access: ChannelAccess) =>
+  Effect.gen(function* () {
+    const [row] = yield* db
+      .execute<{
+        readonly latest_sequence: string | number;
+        readonly latest_change: string | number;
+      }>(
+        sql`select ${latestSequenceOf(access.workspaceId, access.channelId)} as latest_sequence,
+          ${latestChangeOf(access.workspaceId, access.channelId)} as latest_change`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return {
+      latestSequence: Number(row?.latest_sequence ?? 0),
+      latestChange: Number(row?.latest_change ?? 0),
+    } satisfies LatestPositions;
+  });
+
+/** The channel's latest change alone; see {@link readLatestPositions}. */
+export const readLatestChange = (db: EffectPgDatabase | Transaction, access: ChannelAccess) =>
+  Effect.gen(function* () {
+    const [row] = yield* db
+      .execute<{ readonly latest_change: string | number }>(
+        sql`select ${latestChangeOf(access.workspaceId, access.channelId)} as latest_change`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return Number(row?.latest_change ?? 0);
   });
 
 /**
@@ -678,6 +766,7 @@ export const readPage = (
     readonly order: PageOrder;
     readonly limit: number;
     readonly latestSequence: number;
+    readonly latestChange: number;
     readonly threadParentId?: string;
   },
 ) =>
@@ -688,6 +777,7 @@ export const readPage = (
     return {
       messages: yield* toChannelMessages(db, access, ascending),
       latestSequence: input.latestSequence,
+      latestChange: input.latestChange,
       hasMore: rows.length > input.limit,
     } satisfies ChannelMessagePage;
   });

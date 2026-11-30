@@ -1,10 +1,15 @@
 import { excerptOf, type ThreadPage } from "@zeke/shared";
 import { type ChannelKey } from "../channelKey.ts";
 import { statusWithoutToken } from "../channels/channelLists.ts";
-import { threadPageClaim, type ThreadStretch } from "../cache/messageRuns.ts";
-import { raiseLatestKnown } from "./latestKnown.ts";
+import { changesKnownAfter, threadPageClaim, type ThreadStretch } from "../cache/messageRuns.ts";
+import { raiseLatestChange, raiseLatestKnown } from "./latestKnown.ts";
 import { confirmToken, isOnScreen, type MessagesState } from "./messagesState.ts";
-import { summariesIn, withNewerSummaries } from "./messageViews.ts";
+import {
+  summariesIn,
+  toMessageView,
+  withChangedMessages,
+  withNewerSummaries,
+} from "./messageViews.ts";
 import { newThread, threadAfterPage, threadHasOlder } from "./openThread.ts";
 
 /**
@@ -175,7 +180,9 @@ const isLatest = (state: MessagesState, started: StartedThreadLoad) => {
 
 /**
  * The one door of a page of the open thread (see `threadAfterPage`): the
- * summaries it tells of also reach the parents in the main list.
+ * summaries it tells of also reach the parents in the main list, and what
+ * the run knows of its changes takes the page's `latestChange` when lower
+ * (`changesKnownAfter`, as for any stretch merged: its replies join the run).
  */
 const addThreadPage = (state: MessagesState, page: ThreadStretch, accountId: string) => {
   const { channel, thread } = state;
@@ -183,10 +190,27 @@ const addThreadPage = (state: MessagesState, page: ThreadStretch, accountId: str
     return state;
   }
   const summaries = summariesIn([page.parent, ...page.replies], accountId);
+  // The parent, and a reply also in the channel, edited since the main list read them.
+  const copies = new Map(
+    [page.parent, ...page.replies].map(
+      (message) => [message.id, toMessageView(message, accountId)] as const,
+    ),
+  );
   return {
     ...state,
     thread: threadAfterPage(thread, channel.run, page, summaries, accountId),
-    channel: { ...channel, messages: withNewerSummaries(channel.messages, summaries, accountId) },
+    channel: {
+      ...channel,
+      messages: withNewerSummaries(
+        withChangedMessages(channel.messages, copies, accountId),
+        summaries,
+        accountId,
+      ),
+      changesKnown:
+        channel.changesKnown === undefined
+          ? undefined
+          : changesKnownAfter(channel.changesKnown, "merge", page),
+    },
   };
 };
 
@@ -218,6 +242,7 @@ export const threadStretchOf = (page: ThreadPage, before: number | undefined): T
   parent: page.parent,
   replies: page.replies,
   claim: threadPageClaim(page, before),
+  latestChange: page.latestChange ?? 0,
 });
 
 /**
@@ -233,7 +258,11 @@ export const finishThreadLoad = (
 ): ThreadLoadStep => {
   const noted =
     outcome.kind === "loaded"
-      ? raiseLatestKnown(state, started, outcome.page.latestSequence)
+      ? raiseLatestChange(
+          raiseLatestKnown(state, started, outcome.page.latestSequence),
+          started,
+          outcome.page.latestChange,
+        )
       : state;
   if (!isLatest(noted, started)) {
     return [undefined, noted];

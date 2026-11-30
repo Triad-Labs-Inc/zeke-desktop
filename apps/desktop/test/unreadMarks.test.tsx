@@ -321,6 +321,9 @@ const message = (
   reply: null,
   mentions: null,
   mentionsReader: false,
+  editedAt: null,
+  change: 0,
+  canEdit: false,
 });
 
 const messagesView = (messages: ReadonlyArray<MessageEncoded>): MessagesViewEncoded => ({
@@ -339,6 +342,8 @@ const messagesView = (messages: ReadonlyArray<MessageEncoded>): MessagesViewEnco
     sendQueueStatus: "idle",
     queueFull: null,
     savedOnComputer: true,
+    edits: [],
+    editAvailability: "available",
   },
 });
 

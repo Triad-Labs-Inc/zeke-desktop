@@ -16,6 +16,7 @@ import {
 } from "../cache/messageRuns.ts";
 import {
   mergeBySequence,
+  newerMessage,
   type ThreadSummaries,
   toMessageView,
   withNewerSummary,
@@ -145,8 +146,12 @@ export const threadAfterStretch = (
   }
   const { stretch, messages, change, run, summaries } = entered;
   const arrived = messages.find((message) => message.id === thread.parentMessageId);
+  const arrivedView = arrived === undefined ? undefined : toMessageView(arrived, accountId);
+  // The parent the thread holds, unless the one that arrived was edited since.
   const known =
-    thread.parent ?? (arrived === undefined ? undefined : toMessageView(arrived, accountId));
+    thread.parent === undefined || arrivedView === undefined
+      ? (thread.parent ?? arrivedView)
+      : newerMessage(thread.parent, arrivedView, accountId);
   const parent = known === undefined ? undefined : withNewerSummary(known, summaries, accountId);
   const parentSequence =
     thread.parentSequence ??
@@ -171,7 +176,11 @@ export const threadAfterStretch = (
   if (knownFrom === updated.knownFrom && replies.length === 0) {
     return updated;
   }
-  return { ...updated, knownFrom, replies: mergeBySequence(updated.replies, replies) };
+  return {
+    ...updated,
+    knownFrom,
+    replies: mergeBySequence(updated.replies, replies, accountId),
+  };
 };
 
 /**
@@ -191,8 +200,9 @@ export const threadAfterPage = (
   summaries: ThreadSummaries,
   accountId: string,
 ): OpenThread => {
+  const pageParent = toMessageView(page.parent, accountId);
   const parent = withNewerSummary(
-    thread.parent ?? toMessageView(page.parent, accountId),
+    thread.parent === undefined ? pageParent : newerMessage(thread.parent, pageParent, accountId),
     summaries,
     accountId,
   );
@@ -213,6 +223,7 @@ export const threadAfterPage = (
     replies: mergeBySequence(
       thread.replies,
       repliesIn(withParent, page.replies, { first: knownFrom, last: run.last }, accountId),
+      accountId,
     ),
   };
 };
