@@ -23,6 +23,7 @@ import {
   maxReactionEmojiShown,
   type ReactedMessage,
   type ReactionGroup,
+  type ReactionMemoryFacts,
   openReactionGroup,
   withoutReactionGroup,
   type ReadMessageFacts,
@@ -580,15 +581,31 @@ const adaMessage: ReadMessageFacts = {
   reactionStillThere: true,
 };
 
-/** What a reaction comes to under `settings`, once its place is known and the message read. */
+/** Nothing remembered of the reactions to a message. */
+const nothingRemembered: ReactionMemoryFacts = { groupOpen: false };
+
+/**
+ * What a reaction comes to under `settings`, once its place is known,
+ * nothing is remembered of the message, and the message is read.
+ */
 const reactionOutcome = (settings: NotifyRule, overrides: Partial<NotifyFacts> = {}) => {
   const first = notifyDecision(settings, reactionFacts(overrides));
   if (first !== "find-place") return first;
   const placed = notifyDecision(settings, reactionFacts({ place: design, ...overrides }));
-  if (placed !== "read-it") return placed;
+  if (placed !== "recall") return placed;
+  const recalled = notifyDecision(
+    settings,
+    reactionFacts({ place: design, reactionMemory: nothingRemembered, ...overrides }),
+  );
+  if (recalled !== "read-it") return recalled;
   return notifyDecision(
     settings,
-    reactionFacts({ place: design, message: adaMessage, ...overrides }),
+    reactionFacts({
+      place: design,
+      reactionMemory: nothingRemembered,
+      message: adaMessage,
+      ...overrides,
+    }),
   );
 };
 
@@ -621,7 +638,11 @@ describe("Whether a reaction to the person's message notifies", () => {
     const read = (message: Partial<ReadMessageFacts>) =>
       notifyDecision(
         defaultNotifyRule,
-        reactionFacts({ place: design, message: { ...adaMessage, ...message } }),
+        reactionFacts({
+          place: design,
+          reactionMemory: nothingRemembered,
+          message: { ...adaMessage, ...message },
+        }),
       );
     assert.strictEqual(read({}), "notify");
     assert.strictEqual(read({ authorUserId: grace }), "no");
@@ -632,12 +653,60 @@ describe("Whether a reaction to the person's message notifies", () => {
     assert.strictEqual(
       notifyDecision(
         defaultNotifyRule,
-        reactionFacts({ place: direct, inMainList: false, message: adaMessage }),
+        reactionFacts({
+          place: direct,
+          inMainList: false,
+          reactionMemory: nothingRemembered,
+          message: adaMessage,
+        }),
       ),
       "notify",
     );
     assert.strictEqual(
       notifyDecision(defaultNotifyRule, reactionFacts({ place: notes, message: adaMessage })),
+      "no",
+    );
+  });
+
+  it("asks what is remembered once the place is known, and decides by it under the lock", () => {
+    const placed = (memory: Partial<ReactionMemoryFacts>, message?: ReadMessageFacts) =>
+      notifyDecision(
+        defaultNotifyRule,
+        reactionFacts({
+          place: design,
+          reactionMemory: { ...nothingRemembered, ...memory },
+          message,
+        }),
+      );
+    assert.strictEqual(
+      notifyDecision(defaultNotifyRule, reactionFacts({ place: design })),
+      "recall",
+    );
+    assert.strictEqual(placed({}), "read-it");
+    // A group open: shown from what it kept, with no read.
+    assert.strictEqual(placed({ groupOpen: true }), "notify");
+    // A read decides even with a group open: this reaction may be gone.
+    assert.strictEqual(
+      placed({ groupOpen: true }, { ...adaMessage, reactionStillThere: false }),
+      "no",
+    );
+    // The rule and the focus still come first.
+    assert.strictEqual(
+      notifyDecision(
+        rule("usual", "all", false),
+        reactionFacts({ place: design, reactionMemory: { ...nothingRemembered, groupOpen: true } }),
+      ),
+      "no",
+    );
+    assert.strictEqual(
+      notifyDecision(
+        defaultNotifyRule,
+        reactionFacts({
+          place: design,
+          watched: true,
+          reactionMemory: { ...nothingRemembered, groupOpen: true },
+        }),
+      ),
       "no",
     );
   });

@@ -38,6 +38,7 @@ import {
   placeOfChannel,
   openReactionGroup,
   type ReactedMessage,
+  type ReactionMemoryFacts,
   reactionContent,
   type ReactionGroups,
   reactionGroupKey,
@@ -464,18 +465,45 @@ const makeNotifications = Effect.gen(function* () {
     });
 
   /**
-   * Shows, or replaces, the notification of reactions to the person's
-   * message `messageId` in `key`: one per message per minute
-   * (`withReaction`). `message` is what a new group keeps (the read, or
-   * an open group's own when no read was made); `reactorName` the
-   * reactor's name, when known. A replacement is silent: the first one
-   * already sounded. A new group is forgotten after its minute, so the
-   * text it kept lives no longer.
+   * The person's two settings for `key`, both in memory (the account's,
+   * and the channel's own), and the rule they make; `undefined` until both
+   * are known, as a muted channel would look like any other (see the top
+   * of `notificationRules.ts`).
    */
-  const showReaction = (
+  const ruleOf = (key: ChannelKey) =>
+    Effect.gen(function* () {
+      const accountSettings = yield* settings.settingsOf(key.accountId);
+      const held = yield* unread.notifyOf(key);
+      if (accountSettings === undefined || held.kind === "workspace-not-known") {
+        return undefined;
+      }
+      const rule: NotifyRule = {
+        notifyAbout: accountSettings.notifyAbout,
+        channel: held.kind === "held" ? held.setting : "not-in-channel",
+        reactions: accountSettings.notifyReactions,
+      };
+      return { rule, values: accountSettings };
+    });
+
+  /** What is remembered of the reactions to the message of `groupKey`, at `now`. */
+  const recall = (groupKey: string, now: number) =>
+    Effect.map(Ref.get(reactionGroups), (groups): ReactionMemoryFacts => ({
+      groupOpen: openReactionGroup(groups, groupKey, now) !== undefined,
+    }));
+
+  /**
+   * Takes a reaction to the person's message in, at `now`, and shows, or
+   * replaces, its notification: one per message per minute
+   * (`withReaction`). `message` is what a new group keeps; `reactorName`
+   * the reactor's name, when known. A replacement is silent: the first one
+   * already sounded. A new group is forgotten after its minute, so the
+   * text it kept lives no longer. Run under `reactionLock`, with the
+   * decision, so two reactions decided at once show in the order they
+   * were taken in: the last shown is the whole group.
+   */
+  const takeInReaction = (
     key: ChannelKey,
     place: NotifyPlace,
-    messageId: string,
     message: ReactedMessage,
     reaction: {
       readonly reactorUserId: string;
@@ -483,45 +511,133 @@ const makeNotifications = Effect.gen(function* () {
       readonly emoji: string;
     },
     { showMessage, playSound }: NotificationSettingsValues,
+    now: number,
   ) =>
     Effect.gen(function* () {
       const workspaceName = yield* workspaceNameOf(key);
-      const groupKey = reactionGroupKey(key, messageId);
-      // Taken in and shown under one lock, so two reactions decided at
-      // once show in the order they were taken in: the last shown is the
-      // whole group.
-      yield* Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis;
-        const newId = yield* Effect.sync(() => crypto.randomUUID());
-        const { group, replaces } = yield* Ref.modify(reactionGroups, (current) => {
-          const outcome = withReaction(current, groupKey, reaction, now, newId, message);
-          return [outcome, outcome.groups] as const;
-        });
-        if (!replaces) {
-          yield* Effect.forkIn(
-            Effect.sleep(reactionGroupMillis).pipe(
-              Effect.andThen(
-                Ref.update(reactionGroups, (current) =>
-                  withoutReactionGroup(current, groupKey, group.id),
-                ),
+      const groupKey = reactionGroupKey(key, message.target.messageId);
+      const newId = yield* Effect.sync(() => crypto.randomUUID());
+      const { group, replaces } = yield* Ref.modify(reactionGroups, (current) => {
+        const outcome = withReaction(current, groupKey, reaction, now, newId, message);
+        return [outcome, outcome.groups] as const;
+      });
+      if (!replaces) {
+        yield* Effect.forkIn(
+          Effect.sleep(reactionGroupMillis).pipe(
+            Effect.andThen(
+              Ref.update(reactionGroups, (current) =>
+                withoutReactionGroup(current, groupKey, group.id),
               ),
             ),
-            scope,
+          ),
+          scope,
+        );
+      }
+      yield* notifier.show(
+        reactionContent({ showMessage, place, workspaceName, group }),
+        { silent: !playSound || replaces, id: group.id },
+        Effect.forkIn(open(group.message.target), scope).pipe(Effect.asVoid),
+      );
+    });
+
+  /**
+   * The rest of a reaction's decision, once its place is known (`facts`):
+   * what is remembered of the message decides first, under `reactionLock`
+   * (a group still open shows the reaction from what it kept, with no
+   * read); else the message is read, outside the lock, and decided again
+   * under it with the read, the settings and the focus as they are then,
+   * so nothing changes between a decision and its notification.
+   */
+  const decideReaction = (
+    key: ChannelKey,
+    place: NotifyPlace,
+    notice: {
+      readonly sequence: number;
+      readonly messageId: string;
+      readonly reaction: { readonly reactorUserId: string; readonly emoji: string };
+    },
+    facts: NotifyFacts,
+  ) =>
+    Effect.gen(function* () {
+      const { reaction, messageId } = notice;
+      const groupKey = reactionGroupKey(key, messageId);
+      const decided = yield* Effect.gen(function* () {
+        const known = yield* ruleOf(key);
+        if (known === undefined) {
+          return "done" as const;
+        }
+        const now = yield* Clock.currentTimeMillis;
+        const answer = notifyDecision(known.rule, {
+          ...facts,
+          watched: yield* isWatched(key),
+          reactionMemory: yield* recall(groupKey, now),
+        });
+        if (answer === "read-it") {
+          return "read" as const;
+        }
+        const openGroup = openReactionGroup(yield* Ref.get(reactionGroups), groupKey, now);
+        if (answer === "notify" && openGroup !== undefined) {
+          // The group's first reactor is named already: this one is not needed.
+          yield* takeInReaction(
+            key,
+            place,
+            openGroup.message,
+            { ...reaction, reactorName: null },
+            known.values,
+            now,
           );
         }
-        yield* notifier.show(
-          reactionContent({ showMessage, place, workspaceName, group }),
-          { silent: !playSound || replaces, id: group.id },
-          Effect.forkIn(open(group.message.target), scope).pipe(Effect.asVoid),
-        );
+        return "done" as const;
+      }).pipe(Semaphore.withPermit(reactionLock));
+      if (decided === "done") {
+        return;
+      }
+      const read = yield* readMessage(key, notice.sequence, messageId);
+      if (read === undefined) {
+        return;
+      }
+      yield* Effect.gen(function* () {
+        const known = yield* ruleOf(key);
+        if (known === undefined) {
+          return;
+        }
+        const now = yield* Clock.currentTimeMillis;
+        const answer = notifyDecision(known.rule, {
+          ...facts,
+          // The person may have opened the channel meanwhile.
+          watched: yield* isWatched(key),
+          reactionMemory: yield* recall(groupKey, now),
+          message: {
+            ...readFactsOf(read),
+            reactionStillThere: stillReacted(
+              read.reactions ?? [],
+              reaction.emoji,
+              reaction.reactorUserId,
+            ),
+          },
+        });
+        if (answer === "notify") {
+          yield* takeInReaction(
+            key,
+            place,
+            { text: read.text, mentions: read.mentions, target: targetOf(key, read) },
+            {
+              ...reaction,
+              reactorName: reactorNameIn(read.reactions ?? [], reaction.reactorUserId) ?? null,
+            },
+            known.values,
+            now,
+          );
+        }
       }).pipe(Semaphore.withPermit(reactionLock));
     });
 
   /**
    * Decides, and shows, the notification of a live notice of `key`: a new
    * message's, an edit's that newly mentioned someone (`editChange`), or a
-   * reaction's (`reaction`: who reacted, and with which emoji). `noteAs`
-   * is the number a notice the room sent twice repeats, kept in `notedIn`.
+   * reaction's (`reaction`: who reacted, and with which emoji, on message
+   * `messageId`). `noteAs` is the number a notice the room sent twice
+   * repeats, kept in `notedIn`.
    */
   const decide = (
     key: ChannelKey,
@@ -540,19 +656,10 @@ const makeNotifications = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       const { sequence } = notice;
-      // Both settings are in memory: the account's, and the channel's own.
-      // Until both are known nothing notifies, as a muted channel would look
-      // like any other (see the top of `notificationRules.ts`).
-      const accountSettings = yield* settings.settingsOf(key.accountId);
-      const held = yield* unread.notifyOf(key);
-      if (accountSettings === undefined || held.kind === "workspace-not-known") {
+      const known = yield* ruleOf(key);
+      if (known === undefined) {
         return;
       }
-      const rule: NotifyRule = {
-        notifyAbout: accountSettings.notifyAbout,
-        channel: held.kind === "held" ? held.setting : "not-in-channel",
-        reactions: accountSettings.notifyReactions,
-      };
       let facts: NotifyFacts = {
         // An account id is the person's user id.
         ownUserId: key.accountId,
@@ -566,7 +673,7 @@ const makeNotifications = Effect.gen(function* () {
       let read: Message | undefined;
       // Each answer names what to do next, until `no` or `notify`.
       for (;;) {
-        const answer = notifyDecision(rule, facts);
+        const answer = notifyDecision(known.rule, facts);
         switch (answer) {
           case "no":
             return;
@@ -588,68 +695,27 @@ const makeNotifications = Effect.gen(function* () {
             facts = { ...facts, place };
             break;
           }
-          case "read-it": {
+          case "recall": {
+            // Only a reaction's decision asks it, once its place is known.
             const { reaction, messageId } = notice;
             if (reaction !== undefined && messageId !== undefined && facts.place !== undefined) {
-              // A group of this message still open: shown from what its
-              // read kept, with no read (the trade is at `openReactionGroup`).
-              const openGroup = openReactionGroup(
-                yield* Ref.get(reactionGroups),
-                reactionGroupKey(key, messageId),
-                yield* Clock.currentTimeMillis,
-              );
-              if (openGroup !== undefined) {
-                yield* showReaction(
-                  key,
-                  facts.place,
-                  messageId,
-                  openGroup.message,
-                  { ...reaction, reactorName: null },
-                  accountSettings,
-                );
-                return;
-              }
+              yield* decideReaction(key, facts.place, { sequence, messageId, reaction }, facts);
             }
-            const message = yield* readMessage(key, sequence, messageId);
+            return;
+          }
+          case "read-it": {
+            const message = yield* readMessage(key, sequence, notice.messageId);
             if (message === undefined) {
               return;
             }
             read = message;
             // The person may have opened the channel meanwhile.
-            facts = {
-              ...facts,
-              watched: yield* isWatched(key),
-              message: {
-                ...readFactsOf(message),
-                ...(reaction === undefined
-                  ? {}
-                  : {
-                      reactionStillThere: stillReacted(
-                        message.reactions ?? [],
-                        reaction.emoji,
-                        reaction.reactorUserId,
-                      ),
-                    }),
-              },
-            };
+            facts = { ...facts, watched: yield* isWatched(key), message: readFactsOf(message) };
             break;
           }
           case "notify":
             if (read !== undefined && facts.place !== undefined) {
-              yield* notice.reaction === undefined
-                ? show(key, facts.place, read, accountSettings)
-                : showReaction(
-                    key,
-                    facts.place,
-                    read.id,
-                    { text: read.text, mentions: read.mentions, target: targetOf(key, read) },
-                    {
-                      ...notice.reaction,
-                      reactorName:
-                        reactorNameIn(read.reactions ?? [], notice.reaction.reactorUserId) ?? null,
-                    },
-                    accountSettings,
-                  );
+              yield* show(key, facts.place, read, known.values);
             }
             return;
         }

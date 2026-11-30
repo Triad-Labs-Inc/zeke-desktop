@@ -87,8 +87,17 @@ import { type ChannelKey, channelKeyText } from "../channelKey.ts";
  * asked for every workspace, and the switch is the account's too. The
  * reactor must not be the person (their own reaction, from another
  * computer, never notifies), the person must not be looking at the
- * channel, and the message, read, must be the person's, still there and
- * not a history line, with the reaction still on it ({@link stillReacted}).
+ * channel. Then what the service remembers of reactions to that message
+ * decides ({@link ReactionMemoryFacts}, gathered under the one lock the
+ * notification is then shown under, so nothing changes between them):
+ *
+ * | What is remembered of the message                  | Then                            |
+ * | -------------------------------------------------- | ------------------------------- |
+ * | its group is open (younger than a minute)          | notify from the group, no read  |
+ * | none of that                                       | read it                         |
+ *
+ * Read, the message must be the person's, still there and not a history
+ * line, with the reaction still on it ({@link stillReacted}).
  * Several reactions to one message in a minute make one notification
  * ({@link withReaction}). A reaction taken back notifies nobody (the
  * server sends no notice for it) and leaves a notification already shown
@@ -210,6 +219,12 @@ export interface NotifyFacts {
    * message. `undefined` for any other notice.
    */
   readonly reactorUserId?: string | undefined;
+  /**
+   * For a reaction's notice, what the service remembers of reactions to
+   * its message, gathered when the decision asks (`recall`); `undefined`
+   * before.
+   */
+  readonly reactionMemory?: ReactionMemoryFacts | undefined;
   /** Whether the person is looking at its channel now. */
   readonly watched: boolean;
   /** The place, once looked up; `undefined` before, or when it could not be found. */
@@ -218,11 +233,18 @@ export interface NotifyFacts {
   readonly message?: ReadMessageFacts | undefined;
 }
 
+/** What the service remembers of reactions to one message: see the top of this file. */
+export interface ReactionMemoryFacts {
+  /** A group of the message is open: a reaction joins it, shown from what it kept. */
+  readonly groupOpen: boolean;
+}
+
 /**
- * What to do next: nothing (`no`), look the place up (`find-place`), read
- * the message (`read-it`), or show the notification (`notify`).
+ * What to do next: nothing (`no`), look the place up (`find-place`),
+ * gather what is remembered of the reactions to the message (`recall`),
+ * read the message (`read-it`), or show the notification (`notify`).
  */
-export type NotifyAnswer = "no" | "find-place" | "read-it" | "notify";
+export type NotifyAnswer = "no" | "find-place" | "recall" | "read-it" | "notify";
 
 /** Whether `mentions` may name the person `ownUserId`. */
 const mayMention = (mentions: LiveMentionNotice | undefined, ownUserId: string) =>
@@ -270,14 +292,18 @@ export const notifyDecision = (rule: NotifyRule, facts: NotifyFacts): NotifyAnsw
     return "no";
   }
   if (reactorUserId !== undefined) {
-    if (message === undefined) {
-      return "read-it";
+    const memory = facts.reactionMemory;
+    if (memory === undefined) {
+      return "recall";
     }
-    return !message.isHistoryLine &&
-      message.authorUserId === facts.ownUserId &&
-      message.reactionStillThere === true
-      ? "notify"
-      : "no";
+    if (message !== undefined) {
+      return !message.isHistoryLine &&
+        message.authorUserId === facts.ownUserId &&
+        message.reactionStillThere === true
+        ? "notify"
+        : "no";
+    }
+    return memory.groupOpen ? "notify" : "read-it";
   }
   const isEdit = facts.editChange !== undefined;
   const takenAnyway = !isEdit && takesWithoutMention(decides, place, facts.inMainList ?? false);
