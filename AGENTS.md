@@ -226,7 +226,14 @@ A pnpm workspace run by Turborepo.
   title bar; see "The title bar on macOS" below. The message box is
   `message-composer.tsx`, with `composer-formatting.tsx` (its formatting
   row, shortcuts and link box) and `composer-emoji.tsx` (its emoji
-  picker); see "Formatting and emoji in the message box" below. Settings is a page of the
+  picker); see "Formatting and emoji in the message box" below. Its files
+  are `composer-files.tsx` (the "+", the tray, the tile a file is drawn
+  as), `file-drop.tsx` (the drop areas over the list and the thread),
+  `attachments-provider.tsx` (the main process's view, the pictures and
+  previews, and the window's file drags), `lib/useAttachments.ts` (its
+  contexts), `lib/fileWords.ts` (a file's type word, size line and
+  middle-cut name) and `lib/imagePreviews.ts` (an image's preview); see
+  "Attaching files in the desktop app" below. Settings is a page of the
   window, not a dialog: `lib/useSettings.ts` opens and closes it (its
   rules are there), `lib/settingsSections.ts` lists its sections, and
   `settings-sidebar.tsx`, `settings-page.tsx` and `settings-rows.tsx`
@@ -1786,6 +1793,38 @@ values of the window's `draftKeyOf`. The traps:
 - Never log a file's name, a path, an id or bytes;
   `test/Attachments.test.ts` checks the captured logs.
 
+In the window (`composer-files.tsx`, `file-drop.tsx`,
+`attachments-provider.tsx`):
+
+- The view reaches the boxes through `AttachmentsProvider`'s contexts,
+  apart from the actions and the drag state, and its children are the
+  app shell's: progress, pushed up to four times a second, renders the
+  boxes and never a message row (`test/messageListMemo.test.tsx`). Keep
+  `useAttachmentsState` out of anything that renders rows.
+- A dropped or pasted `File` is matched to the attachment the add
+  answered by name and size, in order (the main process may leave some
+  out); an image added another way gets its bytes from
+  `readAttachmentImage`, asked only once no add is out for its draft. The
+  tile's picture is an object URL, revoked when the attachment leaves
+  every draft: the Content Security Policy allows `blob:` images for it
+  (`electron.vite.config.ts`), and nothing else.
+- Every image that `wantsPreview` gets one `setAttachmentPreview`, with a
+  preview or with none (it could not be decoded, the main process had no
+  bytes, or it took longer than `previewTimeLimitMillis`, under the main
+  process's wait): the upload waits for it. The browser's image work is
+  `imageWork` in `lib/imagePreviews.ts`, which tests replace.
+- One window listener follows file drags (`dataTransfer.types` holds
+  `Files`), counting `dragenter` and `dragleave` so the drop areas do not
+  flicker, and takes `dragover` and `drop` from the browser everywhere, or
+  it would open a file dropped outside a drop area in place of the app.
+  A drag of text is left alone, so text still drops into a text box. The
+  drop areas cover the list and the thread, never the header, which is a
+  drag region; where the person cannot post, there is none.
+- A send that waits for its files keeps the box's typed text in the
+  provider (`rememberWaiting`), so the box can go and come back meanwhile;
+  `lastSend` then empties it or puts the text back (`putBack`). The edit
+  box has none of this: an edit never changes a message's files.
+
 ### Live delivery in the desktop app
 
 `Live` (`src/main/live`) holds one WebSocket per confirmed account (see
@@ -2821,9 +2860,18 @@ run nowhere; see `docs/operations/message-files.md`.
 Attaching files in the desktop app (`src/main/attachments`, the send
 queue's files and the cache's layout 12) has run only with the fake
 server's file routes, fakes for Electron, real files in a temporary
-folder and real SQLite files under Node; the window draws none of it
-yet. The system's file chooser, `webUtils.getPathForFile` in the
-sandboxed preload, drag and drop and paste, real uploads against
+folder and real SQLite files under Node; the window's side (the "+",
+the drop areas, paste, the tray, its problems and lines, sending with
+files and waiting for them, the previews' handshake with a fake of the
+image work, and an unsent message's files) only in jsdom. The system's
+file chooser, `webUtils.getPathForFile` in the sandboxed preload, real
+drags from the Finder over the list, the thread and the title bar (no
+flicker, Escape, leaving the window, a drop outside a drop area), paste
+of a screenshot and of files copied in the Finder, the previews made by
+`createImageBitmap` and `OffscreenCanvas` (an animated GIF's first frame,
+a large photo within the 256 KB cap), the tiles' pictures under the
+built window's Content Security Policy, the tray, the drop area and the
+problem tiles in both themes, real uploads against
 `pnpm alchemy dev`, large files on a slow link, and the one-time step of
 a large cache file to layout 12 (two `ALTER TABLE`) are for a maintainer
 to confirm on a Mac.
