@@ -6,7 +6,6 @@ import {
 import type { MessageSendOutcome, SendReplyRequest } from "@zeke/shared";
 import { AtSignIcon, LoaderCircleIcon, SendHorizontalIcon } from "lucide-react";
 import {
-  type ClipboardEvent,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
@@ -29,14 +28,9 @@ import {
   leftEmptyPair,
 } from "../lib/textFormatting.ts";
 import { useComposerChoicesContext } from "../lib/useComposerChoices.ts";
-import {
-  draftAttachmentsOf,
-  draftPlaceOf,
-  useAttachmentActions,
-  useAttachmentsState,
-} from "../lib/useAttachments.ts";
-import { pastedFileName } from "../lib/fileWords.ts";
-import { AddFilesButton, AttachmentTray } from "./composer-files.tsx";
+import { draftPlaceOf } from "../lib/useAttachments.ts";
+import { type ComposerFiles, useComposerFiles } from "../lib/useComposerFiles.ts";
+import { AddFilesButton, AttachmentTray, FileLines } from "./composer-files.tsx";
 import { useTextEdits } from "../lib/useTextEdits.ts";
 import { EmojiButton } from "./composer-emoji.tsx";
 import {
@@ -188,7 +182,7 @@ export interface ComposerEdit {
  *   last message here, or gives the focus back to the edit box already
  *   open there (`onEditLast`, which says whether it did).
  * - Files (`composer-files.tsx`, the main process's view through
- *   `useAttachmentsState`): "+", first in the bottom row, opens the
+ *   `useComposerFiles`): "+", first in the bottom row, opens the
  *   system's chooser; a paste that carries files adds them and pastes no
  *   text; a drop on the list or the thread goes through `file-drop.tsx`.
  *   They show in the tray between the text and the bottom row, and their
@@ -197,14 +191,16 @@ export interface ComposerEdit {
  *   shows); a file too large or failed turns Send off. Files still
  *   uploading make the send wait: the box shows its text read-only, with a
  *   line saying so, until the main process says the message was queued
- *   (the box empties) or not (the text comes back to edit). A box with no
+ *   (the box empties) or not (the text comes back to edit; see
+ *   `useComposerFiles` for a window reloaded meanwhile). A box with no
  *   file sends exactly as above.
  *
  * With `edit`, the same box edits a saved message in place of its text
  * ({@link ComposerEdit}): it opens on the message's text with names for
  * its tokens (`toTypedText`), takes the focus with the caret at the end,
  * and keeps what is typed in `edit.drafts`, never the channel's draft. It
- * has no files: an edit never changes them. Its
+ * has no files, and never follows the attachments' view, so an upload's
+ * progress does not render it: an edit never changes a message's files. Its
  * bottom row ends with Cancel and Save in place of Send; Enter saves, with
  * the same key rules as sending, and Escape anywhere in the box cancels,
  * after the picker and the popovers have had it (the thread panel leaves
@@ -218,22 +214,27 @@ export interface ComposerEdit {
  * (`mentionClaimsOf`) asks first, as a send does, in the words of saving. It reports no typing, and under it is a hint of
  * the keys in place of the quiet line.
  */
-export function MessageComposer({
-  entry,
-  channel,
-  messages,
-  label,
-  placeholder = label,
-  reply,
-  autoFocus = false,
-  typing,
-  queueLine,
-  footer = null,
-  onQueued,
-  mentions = noComposerMentions,
-  onEditLast,
-  edit,
-}: {
+export function MessageComposer(props: MessageComposerProps) {
+  return props.edit === undefined ? (
+    <SendBox {...props} />
+  ) : (
+    <ComposerBox {...props} files={null} />
+  );
+}
+
+/** A box that sends: its files follow the attachments' view (`useComposerFiles`). */
+function SendBox(props: MessageComposerProps) {
+  const { entry, channel, messages, reply, onQueued } = props;
+  const files = useComposerFiles({
+    place: draftPlaceOf(entry, channel, reply?.parentMessageId),
+    draftKey: draftKeyOf(entry, channel, reply?.parentMessageId),
+    messages,
+    onQueued,
+  });
+  return <ComposerBox {...props} files={files} />;
+}
+
+interface MessageComposerProps {
   entry: AccountWorkspace;
   channel: ChannelEntry;
   messages: MessagesController;
@@ -262,6 +263,27 @@ export function MessageComposer({
   onEditLast?: () => boolean;
   /** The box as an edit box of a saved message (see {@link ComposerEdit}). */
   edit?: ComposerEdit;
+}
+
+function ComposerBox({
+  entry,
+  channel,
+  messages,
+  label,
+  placeholder = label,
+  reply,
+  autoFocus = false,
+  typing,
+  queueLine,
+  footer = null,
+  onQueued,
+  mentions = noComposerMentions,
+  onEditLast,
+  edit,
+  files,
+}: MessageComposerProps & {
+  /** The box's files; `null` for an edit box, which has none. */
+  files: ComposerFiles | null;
 }) {
   const drafts: DraftStore = edit?.drafts ?? messages;
   const draftKey = edit?.messageId ?? draftKeyOf(entry, channel, reply?.parentMessageId);
@@ -336,41 +358,13 @@ export function MessageComposer({
 
   const view = messagesOf(messages, entry, channel);
   const { text } = state;
-  // The box's files (`composer-files.tsx`): never in an edit box, since an
-  // edit never changes a message's files.
-  const attachmentActions = useAttachmentActions();
-  const attachmentsState = useAttachmentsState();
-  const place = draftPlaceOf(entry, channel, reply?.parentMessageId);
-  const files = edit === undefined ? draftAttachmentsOf(attachmentsState.view, place) : undefined;
-  const attachments = files?.attachments ?? [];
-  const hasFiles = attachments.length > 0;
-  // A send waiting for its files to finish uploading: the box shows its
-  // text, read-only, until the main process says how it ended (`sendEnded`).
-  const waiting = files?.sending ?? null;
-  const waitingText =
-    waiting === null
-      ? null
-      : (attachmentActions.waitingText(waiting.clientMessageId)?.text ?? waiting.text);
-  const sending = state.handedOver !== null || waiting !== null;
+  // The box's files (`useComposerFiles`): never in an edit box.
+  const hasFiles = files !== null && files.attachments.length > 0;
+  // A send waiting for its files to finish uploading: the box shows the
+  // text typed, read-only, until the main process says how it ended.
+  const waitingText = files?.waitingText ?? null;
+  const sending = state.handedOver !== null || waitingText !== null;
   const boxText = waitingText ?? shownText(state);
-  const sendEndedId = files?.sendEnded?.clientMessageId;
-  const sendEndedQueued = files?.sendEnded?.queued;
-  useEffect(() => {
-    if (sendEndedId === undefined) {
-      return;
-    }
-    const typed = attachmentActions.takeWaiting(sendEndedId);
-    if (typed === undefined) {
-      return;
-    }
-    if (sendEndedQueued === true) {
-      onQueued?.();
-    } else {
-      // Not queued (a file failed or was removed): the text is the box's
-      // draft again, editable, with the files back in the tray.
-      messages.putBack(draftKey, typed.text, typed.picked);
-    }
-  }, [sendEndedId, sendEndedQueued, attachmentActions, onQueued, messages, draftKey]);
   // An edit is never queued: the queue's caps do not apply to it.
   const cap = edit === undefined ? (view?.queueFull ?? null) : null;
 
@@ -491,7 +485,7 @@ export function MessageComposer({
     !tooManyPeople &&
     cap === null &&
     // A file too large or failed holds Send until it is removed or tried again.
-    (!hasFiles || files?.canSend === true);
+    (files === null || files.canSend);
   // An edit is never sending or capped: only the text decides. Empty, it
   // asks to delete the message.
   const savesEmpty = problem === "empty" && edit !== undefined;
@@ -526,7 +520,11 @@ export function MessageComposer({
     // back, so the person can write the next message.
     textarea.current?.focus();
     if (hasFiles) {
-      return sendWithFiles(sent, picked);
+      // Some still uploading, the main process queues the message once
+      // they are ready; the box shows the text read-only meanwhile.
+      return files
+        .send(sentText, { text: sent, picked }, reply?.alsoInChannel ?? false)
+        .then((taken) => setState((current) => answered(current, taken)));
     }
     // The main process says what became of the message. When it did not
     // answer at all, the text stays, since nothing says it was queued.
@@ -555,42 +553,6 @@ export function MessageComposer({
           messages.putBack(draftKey, sent, picked);
         }
       });
-  };
-
-  /**
-   * Sends the text with the files the tray shows (`sendWithAttachments`).
-   * Queued, the box empties as after any send. Some still uploading, the
-   * main process queues the message once they are ready: the box shows
-   * the text read-only meanwhile (`waiting`), and the effect below empties
-   * it or puts the text back when `sendEnded` says how it ended. Anything
-   * else puts the text back, as a send that was not queued does.
-   */
-  const sendWithFiles = async (sent: string, sentPicked: ReadonlyArray<NamedPerson>) => {
-    const answer = await attachmentActions.send(
-      place,
-      sentText,
-      attachments.map((attachment) => attachment.id),
-      reply?.alsoInChannel ?? false,
-    );
-    let outcome = answer?.outcome;
-    if (outcome === "waiting-for-files" && answer?.clientMessageId != null) {
-      // The main process may have told how it ended before this answer
-      // arrived: then it is handled here, as if it had not waited.
-      const ended = attachmentActions.rememberWaiting(place, answer.clientMessageId, {
-        text: sent,
-        picked: sentPicked,
-      });
-      if (ended !== null) {
-        outcome = ended ? "queued" : "has-problems";
-      }
-    }
-    const taken = outcome === "queued" || outcome === "waiting-for-files";
-    setState((current) => answered(current, taken));
-    if (outcome === "queued") {
-      onQueued?.();
-    } else if (!taken) {
-      messages.putBack(draftKey, sent, sentPicked);
-    }
   };
 
   /** Closes the edit box, forgetting what was typed in it. */
@@ -638,28 +600,6 @@ export function MessageComposer({
     // Saved: no longer a draft of this message (it comes back if not saved).
     drafts.setDraft(draftKey, "");
     edit.onSave(sentText, { text, picked });
-  };
-
-  /**
-   * A paste that carries files (a screenshot, files copied in the Finder)
-   * adds them to the box and pastes no text; a paste of text is the text
-   * area's own. A picture with no useful name gets one (`pastedFileName`).
-   */
-  const pasteFiles = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const pasted = Array.from(event.clipboardData.files);
-    if (pasted.length === 0) {
-      return;
-    }
-    event.preventDefault();
-    if (sending) {
-      return;
-    }
-    const now = new Date();
-    const named = pasted.map((file) => {
-      const name = pastedFileName(file.name, file.type, now);
-      return name === file.name ? file : new File([file], name, { type: file.type });
-    });
-    void attachmentActions.addFiles(place, named);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -849,7 +789,7 @@ export function MessageComposer({
                 aria-invalid={invalid}
                 aria-describedby={invalid || cap !== null ? problemId : undefined}
                 onKeyDown={onKeyDown}
-                onPaste={edit === undefined ? pasteFiles : undefined}
+                onPaste={files === null ? undefined : (event) => files.pasteFiles(event, sending)}
                 onCompositionStart={() => {
                   composing.current = true;
                 }}
@@ -865,14 +805,14 @@ export function MessageComposer({
               />
             }
           />
-          {edit === undefined ? (
+          {files === null ? null : (
             <AttachmentTray
-              draft={place}
-              attachments={attachments}
-              imageUrls={attachmentsState.imageUrls}
+              draft={files.place}
+              attachments={files.attachments}
+              imageUrls={files.imageUrls}
               focusText={() => textarea.current?.focus()}
             />
-          ) : null}
+          )}
           {/* The bottom row: actions on the left ("+", "Aa", emoji, "@"), Send on
               the right, or in an edit box Cancel and Save. */}
           <div
@@ -880,7 +820,7 @@ export function MessageComposer({
             onMouseDown={focusTextFromRow}
           >
             <div className="flex items-center gap-1">
-              {edit === undefined ? <AddFilesButton draft={place} disabled={sending} /> : null}
+              {files === null ? null : <AddFilesButton draft={files.place} disabled={sending} />}
               <FormattingToggle
                 shown={choices.formattingShown}
                 onShownChange={choices.setFormattingShown}
@@ -980,14 +920,7 @@ export function MessageComposer({
         }}
       />
       {line}
-      {files === undefined ? null : (
-        <FileLines
-          notice={files.notice}
-          offline={files.offline}
-          waiting={waiting !== null}
-          onDismiss={() => attachmentActions.dismissNotice(place)}
-        />
-      )}
+      {files === null ? null : <FileLines files={files} />}
       {edit === undefined ? (
         <>
           {footer}
@@ -1026,51 +959,5 @@ export function MessageComposer({
         <p className="text-xs/4 text-muted-foreground">{editHint}</p>
       )}
     </div>
-  );
-}
-
-/** Under the box while its uploads wait for the connection. */
-const offlineFilesLine =
-  "You are offline. Files are added once you are back; text still sends later.";
-
-/**
- * The lines about a box's files: what the last add left out (until
- * dismissed), that uploads wait for the connection, and that a send waits
- * for its files.
- */
-function FileLines({
-  notice,
-  offline,
-  waiting,
-  onDismiss,
-}: {
-  notice: string | null;
-  offline: boolean;
-  waiting: boolean;
-  onDismiss: () => Promise<unknown>;
-}) {
-  return (
-    <>
-      {notice === null ? null : (
-        <p className="flex flex-wrap items-baseline gap-x-2 text-[13px]/5">
-          <span role="alert" className="text-destructive">
-            {notice}
-          </span>
-          <Button variant="link" className="h-5 px-0 py-0 text-[13px]/5" onClick={onDismiss}>
-            Dismiss
-          </Button>
-        </p>
-      )}
-      {offline ? (
-        <p role="status" className="text-[13px]/5 text-muted-foreground">
-          {offlineFilesLine}
-        </p>
-      ) : null}
-      {waiting ? (
-        <p role="status" className="text-[13px]/5 text-muted-foreground">
-          Sending when the files are ready…
-        </p>
-      ) : null}
-    </>
   );
 }

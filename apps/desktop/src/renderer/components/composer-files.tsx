@@ -3,6 +3,7 @@ import { FileIcon, FileTextIcon, ImageIcon, PlusIcon, XIcon } from "lucide-react
 import type { ReactNode } from "react";
 import { fileDetail, middleCut, uploadPercent } from "../lib/fileWords.ts";
 import { type AttachmentEncoded, useAttachmentActions } from "../lib/useAttachments.ts";
+import type { ComposerFiles } from "../lib/useComposerFiles.ts";
 import { cn } from "../lib/utils.ts";
 import { Button } from "./ui/button.tsx";
 import { Progress } from "./ui/progress.tsx";
@@ -265,5 +266,63 @@ export function AttachmentTray({
         );
       })}
     </ul>
+  );
+}
+
+/** Under the box while its uploads wait for the connection. */
+const offlineFilesLine =
+  "You are offline. Files are added once you are back; text still sends later.";
+
+/** Under the box when a send that waited ended not queued and its text was not known to give back. */
+export const notSentLine =
+  "Your message was not sent, and Zeke could not give its text back. Its files are still here.";
+
+/**
+ * The lines about a box's files: what the last add left out (until
+ * dismissed), that uploads wait for the connection, that a send waits for
+ * its files, and that one which waited was not sent (`ComposerFiles`).
+ */
+export function FileLines({ files }: { files: ComposerFiles }) {
+  return (
+    <>
+      {files.notice === null ? null : (
+        <p className="flex flex-wrap items-baseline gap-x-2 text-[13px]/5">
+          <span role="alert" className="text-destructive">
+            {files.notice}
+          </span>
+          <Button
+            variant="link"
+            className="h-5 px-0 py-0 text-[13px]/5"
+            onClick={files.dismissNotice}
+          >
+            Dismiss
+          </Button>
+        </p>
+      )}
+      {files.notSent ? (
+        <p className="flex flex-wrap items-baseline gap-x-2 text-[13px]/5">
+          <span role="alert" className="text-destructive">
+            {notSentLine}
+          </span>
+          <Button
+            variant="link"
+            className="h-5 px-0 py-0 text-[13px]/5"
+            onClick={files.dismissNotSent}
+          >
+            Dismiss
+          </Button>
+        </p>
+      ) : null}
+      {files.offline ? (
+        <p role="status" className="text-[13px]/5 text-muted-foreground">
+          {offlineFilesLine}
+        </p>
+      ) : null}
+      {files.waitingText === null ? null : (
+        <p role="status" className="text-[13px]/5 text-muted-foreground">
+          Sending when the files are ready…
+        </p>
+      )}
+    </>
   );
 }

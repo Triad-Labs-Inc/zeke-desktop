@@ -36,6 +36,8 @@ const recordingAttachments = () => {
       remove: (_place, id) => Effect.sync(() => void calls.push(["remove", id])),
       retry: (_place, id) => Effect.sync(() => void calls.push(["retry", id])),
       dismissNotice: () => Effect.sync(() => void calls.push(["dismissNotice"])),
+      clearSendEnded: (_place, clientMessageId) =>
+        Effect.sync(() => void calls.push(["clearSendEnded", clientMessageId])),
       send: (_place, text, ids, alsoInChannel) =>
         Effect.sync(() => {
           calls.push(["send", text, ids, alsoInChannel]);
@@ -95,6 +97,7 @@ describe("the window's attachment calls", () => {
             alsoInChannel: false,
           }),
           handlers[IpcChannel.readAttachmentImage]({ draft, attachmentId: "a" }),
+          handlers[IpcChannel.clearAttachmentsSendEnded]({ draft, clientMessageId: "m-1" }),
         ]),
       );
       assert.deepStrictEqual(result[0], { _tag: "AttachmentsView", drafts: [] });
@@ -115,6 +118,7 @@ describe("the window's attachment calls", () => {
           "dismissNotice",
           "send",
           "readImage",
+          "clearSendEnded",
         ],
       );
       assert.deepStrictEqual(calls[1]?.[2], [

@@ -531,6 +531,17 @@ export const withSendEnded = <Prepared>(
 };
 
 /**
+ * The draft once the window took how its waited send `clientMessageId`
+ * ended: `sendEnded` goes, so the view stops carrying it. Another send's
+ * end is left as it is.
+ */
+export const withSendEndedTaken = <Prepared>(
+  draft: Draft<Prepared>,
+  clientMessageId: string,
+): Draft<Prepared> =>
+  draft.sendEnded?.clientMessageId === clientMessageId ? { ...draft, sendEnded: null } : draft;
+
+/**
  * What a failed upload call means for the attachment (see the top of this
  * file):
  *
@@ -699,10 +710,7 @@ const draftView = <Prepared>(
   notice: draft.notice,
   offline: offline.has(draft.place.accountId),
   canSend: canSendDraft(draft),
-  sending:
-    draft.sending === null
-      ? null
-      : { clientMessageId: draft.sending.clientMessageId, text: draft.sending.text },
+  sending: draft.sending === null ? null : { clientMessageId: draft.sending.clientMessageId },
   sendEnded: draft.sendEnded,
 });
 

@@ -4,7 +4,7 @@ import type {
   DraftPlace,
 } from "@zeke/shared";
 import { fileContentTypes } from "@zeke/shared/messageFileRules";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isFileDrag } from "../lib/fileWords.ts";
 import { previewOf } from "../lib/imagePreviews.ts";
 import {
@@ -20,8 +20,6 @@ import {
 import { useMainProcessView } from "../lib/useMainProcessView.ts";
 
 const getAttachments = () => window.zeke.getAttachments();
-const onAttachmentsChanged = (listener: (view: AttachmentsViewEncoded) => void) =>
-  window.zeke.onAttachmentsChanged(listener);
 
 /** The attribute of an element that takes dropped files (`useFileDrop` in `file-drop.tsx`). */
 export const fileDropAttribute = "data-file-drop";
@@ -48,7 +46,6 @@ export const fileDropAttribute = "data-file-drop";
  * what reads the contexts.
  */
 export function AttachmentsProvider({ children }: { children: ReactNode }) {
-  const { view, act } = useMainProcessView("attachments", getAttachments, onAttachmentsChanged);
   // The picture drawn for each image attachment the window has bytes of:
   // an object URL, by id.
   const [imageUrls, setImageUrls] = useState<ReadonlyMap<string, string>>(() => new Map());
@@ -69,8 +66,14 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
     previewed: new Set<string>(),
     /** What each box typed for a send waiting for its files, by the send's id. */
     waiting: new Map<string, WaitingText>(),
+    /** What each box typed for a send whose call is still out, by `draftPlaceKey`. */
+    sendsOut: new Map<string, WaitingText>(),
+    /** The sends whose end a box took already (`takeSendEnded`), by id. */
+    endsTaken: new Set<string>(),
     /** The newest view, for a call to know what was there before it. */
     view: undefined as AttachmentsViewEncoded | undefined,
+    /** How many views the main process pushed, so an answer older than a push is not followed. */
+    pushes: 0,
   });
 
   const keeper = useMemo(() => {
@@ -113,12 +116,35 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // The one listener of the main process's pushes: each is followed here at
+  // once, so a call's answer read after it knows what it said.
+  const onAttachmentsChanged = useCallback(
+    (listener: (view: AttachmentsViewEncoded) => void) =>
+      window.zeke.onAttachmentsChanged((pushed) => {
+        work.current.pushes += 1;
+        keeper.follow(pushed);
+        listener(pushed);
+      }),
+    [keeper],
+  );
+  const { view, act } = useMainProcessView("attachments", getAttachments, onAttachmentsChanged);
+
   const actions = useMemo((): AttachmentActions => {
     const { current } = work;
     const call = async (made: () => Promise<AttachmentsViewEncoded>) => {
+      const pushesBefore = current.pushes;
       const next = await act(made);
-      keeper.follow(next);
+      // A push that came meanwhile is newer than this answer.
+      if (current.pushes === pushesBefore) {
+        keeper.follow(next);
+      }
       return next;
+    };
+    /** Tells the main process a box took how the send `clientMessageId` ended. */
+    const endTaken = (draft: DraftPlace, clientMessageId: string) => {
+      current.endsTaken.add(clientMessageId);
+      current.waiting.delete(clientMessageId);
+      void call(() => window.zeke.clearAttachmentsSendEnded(draft, clientMessageId));
     };
     const countAdd = (key: string, change: number) =>
       setAddsOut((out) => {
@@ -167,27 +193,56 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
       remove: (draft, id) => call(() => window.zeke.removeAttachment(draft, id)),
       retry: (draft, id) => call(() => window.zeke.retryAttachment(draft, id)),
       dismissNotice: (draft) => call(() => window.zeke.dismissAttachmentNotice(draft)),
-      send: async (draft, text, attachmentIds, alsoInChannel) => {
-        let answer: AttachmentsSendAnswerEncoded | undefined;
-        await call(async () => {
-          answer = await window.zeke.sendWithAttachments(draft, text, attachmentIds, alsoInChannel);
-          return answer.view;
-        });
-        return answer;
-      },
-      rememberWaiting: (draft, clientMessageId, typed) => {
-        const sendEnded = draftAttachmentsOf(current.view, draft)?.sendEnded;
-        if (sendEnded?.clientMessageId === clientMessageId) {
-          return sendEnded.queued;
+      send: async (draft, sentText, attachmentIds, alsoInChannel, typed) => {
+        const key = draftPlaceKey(draft);
+        current.sendsOut.set(key, typed);
+        try {
+          let answer: AttachmentsSendAnswerEncoded | undefined;
+          await call(async () => {
+            answer = await window.zeke.sendWithAttachments(
+              draft,
+              sentText,
+              attachmentIds,
+              alsoInChannel,
+            );
+            return answer.view;
+          });
+          if (answer?.outcome === "queued") {
+            return "queued";
+          }
+          if (answer?.outcome !== "waiting-for-files" || answer.clientMessageId === null) {
+            return "not-queued";
+          }
+          const { clientMessageId } = answer;
+          // It may have ended before this answer came: handled here then.
+          const ended = draftAttachmentsOf(current.view, draft)?.sendEnded;
+          if (ended?.clientMessageId === clientMessageId) {
+            endTaken(draft, clientMessageId);
+            return ended.queued ? "queued" : "not-queued";
+          }
+          current.waiting.set(clientMessageId, typed);
+          return "waiting";
+        } finally {
+          current.sendsOut.delete(key);
         }
-        current.waiting.set(clientMessageId, typed);
-        return null;
       },
-      waitingText: (clientMessageId) => current.waiting.get(clientMessageId),
-      takeWaiting: (clientMessageId) => {
+      waitingText: (draft, clientMessageId) =>
+        current.waiting.get(clientMessageId) ?? current.sendsOut.get(draftPlaceKey(draft)),
+      endOf: (draft, clientMessageId) => {
+        if (current.endsTaken.has(clientMessageId)) {
+          return { kind: "taken-before" };
+        }
         const typed = current.waiting.get(clientMessageId);
-        current.waiting.delete(clientMessageId);
-        return typed;
+        if (typed === undefined && current.sendsOut.has(draftPlaceKey(draft))) {
+          // The send's own answer is still out: it takes the end itself.
+          return { kind: "taken-before" };
+        }
+        return typed === undefined ? { kind: "text-unknown" } : { kind: "typed", typed };
+      },
+      takeSendEnded: (draft, clientMessageId) => {
+        if (!current.endsTaken.has(clientMessageId)) {
+          endTaken(draft, clientMessageId);
+        }
       },
     };
   }, [act, keeper]);

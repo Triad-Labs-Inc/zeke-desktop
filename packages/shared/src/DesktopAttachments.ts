@@ -90,12 +90,13 @@ export type AttachmentView = typeof AttachmentView.Type;
 /**
  * A send waiting for its files: the person pressed Send while some were
  * still uploading. The message is queued, with this id, as soon as they
- * are all ready; meanwhile the box keeps the text and takes no other
- * send. When it ends, `sendEnded` says how.
+ * are all ready; meanwhile the box takes no other send. When it ends,
+ * `sendEnded` says how. Its text is not here: the main process holds the
+ * text as sent (names as tokens), and the window keeps what the person
+ * typed and shows that.
  */
 export const AttachmentsSendingView = Schema.Struct({
   clientMessageId: Schema.String,
-  text: Schema.String,
 });
 
 export type AttachmentsSendingView = typeof AttachmentsSendingView.Type;
@@ -104,7 +105,8 @@ export type AttachmentsSendingView = typeof AttachmentsSendingView.Type;
  * How the draft's last send that waited for its files ended: `queued`,
  * the message is in the send queue with its files (the box clears its
  * text, as after any send); otherwise an upload failed or was removed, and
- * its files are back in the tray with the problem.
+ * its files are back in the tray with the problem. It stays until the
+ * window has taken it (`clearAttachmentsSendEnded`) or the box sends again.
  */
 export const AttachmentsSendEndedView = Schema.Struct({
   clientMessageId: Schema.String,

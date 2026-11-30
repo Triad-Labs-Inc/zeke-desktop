@@ -9,6 +9,7 @@ import type {
 } from "@zeke/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
+import { notSentLine } from "../src/renderer/components/composer-files.tsx";
 import { imageWork } from "../src/renderer/lib/imagePreviews.ts";
 import {
   adaAccount,
@@ -536,7 +537,7 @@ describe("Sending with files", () => {
       attachments: waitingView(null, null),
       attachmentsSend: { outcome: "waiting-for-files", clientMessageId: "client-1" },
       answerAttachments: {
-        sendWithAttachments: waitingView(null, { clientMessageId: "client-1", text: "Signed" }),
+        sendWithAttachments: waitingView(null, { clientMessageId: "client-1" }),
       },
     });
     const box = await textBox();
@@ -561,6 +562,58 @@ describe("Sending with files", () => {
     await waitFor(() => expect(box.readOnly).toBe(false));
     expect(box.value).toBe("");
     expect(screen.queryByText("Sending when the files are ready…")).toBeNull();
+    // Taken: the main process is told to stop carrying it.
+    await waitFor(() =>
+      expect(callsOf(zeke, "clearAttachmentsSendEnded")).toEqual([
+        { name: "clearAttachmentsSendEnded", draft: channelBox, args: ["client-1"] },
+      ]),
+    );
+  });
+
+  it("empties at once when the send ended before its answer came", async () => {
+    const queuedAlready = {
+      _tag: "AttachmentsView" as const,
+      drafts: [
+        {
+          ...waitingView({ clientMessageId: "client-1", queued: true }, null).drafts[0]!,
+          attachments: [],
+        },
+      ],
+    };
+    const zeke = show({
+      attachments: waitingView(null, null),
+      attachmentsSend: { outcome: "waiting-for-files", clientMessageId: "client-1" },
+      answerAttachments: { sendWithAttachments: queuedAlready },
+    });
+    const box = await textBox();
+    const user = userEvent.setup();
+    await user.type(box, "Signed");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(box.value).toBe(""));
+    expect(box.readOnly).toBe(false);
+    await waitFor(() => expect(callsOf(zeke, "clearAttachmentsSendEnded")).toHaveLength(1));
+  });
+
+  it("after a reload, shows a send still waiting locked and empty, and says when it was not sent", async () => {
+    const zeke = show({ attachments: waitingView(null, { clientMessageId: "before-reload" }) });
+    const box = await textBox();
+    expect(await screen.findByText("Sending when the files are ready…")).toBeTruthy();
+    expect(box.value).toBe("");
+    expect(box.readOnly).toBe(true);
+    // Never the sent text: the view does not carry it.
+    act(() =>
+      zeke.pushAttachments(waitingView({ clientMessageId: "before-reload", queued: false }, null)),
+    );
+    expect(await screen.findByText(notSentLine)).toBeTruthy();
+    expect(box.readOnly).toBe(false);
+    expect(box.value).toBe("");
+    // The line stays until dismissed; then the main process stops carrying the end.
+    expect(callsOf(zeke, "clearAttachmentsSendEnded")).toEqual([]);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(screen.queryByText(notSentLine)).toBeNull());
+    expect(callsOf(zeke, "clearAttachmentsSendEnded")).toEqual([
+      { name: "clearAttachmentsSendEnded", draft: channelBox, args: ["before-reload"] },
+    ]);
   });
 
   it("gives the text back to edit when the waiting send was not queued", async () => {
@@ -568,7 +621,7 @@ describe("Sending with files", () => {
       attachments: waitingView(null, null),
       attachmentsSend: { outcome: "waiting-for-files", clientMessageId: "client-1" },
       answerAttachments: {
-        sendWithAttachments: waitingView(null, { clientMessageId: "client-1", text: "Signed" }),
+        sendWithAttachments: waitingView(null, { clientMessageId: "client-1" }),
       },
     });
     const box = await textBox();

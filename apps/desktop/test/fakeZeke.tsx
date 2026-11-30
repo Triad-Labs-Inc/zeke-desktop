@@ -305,6 +305,7 @@ type AttachmentsCall =
   | "removeAttachment"
   | "retryAttachment"
   | "dismissAttachmentNotice"
+  | "clearAttachmentsSendEnded"
   | "sendWithAttachments";
 
 /** One attachments call, as the window made it: the draft, then its other arguments. */
@@ -882,6 +883,20 @@ export function stubZeke(
     retryAttachment: (draft, attachmentId) =>
       respondAttachments("retryAttachment", draft, attachmentId),
     dismissAttachmentNotice: (draft) => respondAttachments("dismissAttachmentNotice", draft),
+    clearAttachmentsSendEnded: (draft, clientMessageId) => {
+      // As the main process does: the draft's end of that send goes.
+      currentAttachments = {
+        ...currentAttachments,
+        drafts: currentAttachments.drafts.map((shown) =>
+          shown.sendEnded?.clientMessageId === clientMessageId &&
+          shown.draft.channelId === draft.channelId &&
+          shown.draft.parentMessageId === draft.parentMessageId
+            ? { ...shown, sendEnded: null }
+            : shown,
+        ),
+      };
+      return respondAttachments("clearAttachmentsSendEnded", draft, clientMessageId);
+    },
     sendWithAttachments: (draft, text, attachmentIds, alsoInChannel) =>
       respondAttachments("sendWithAttachments", draft, text, attachmentIds, alsoInChannel).then(
         (view) => ({

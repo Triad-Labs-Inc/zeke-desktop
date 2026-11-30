@@ -55,6 +55,7 @@ import {
   withQueuedNow,
   withReread,
   withSendEnded,
+  withSendEndedTaken,
 } from "./attachmentLists.ts";
 import {
   checkPasted,
@@ -1024,6 +1025,14 @@ const makeAttachments = Effect.gen(function* () {
     setPreview,
     remove,
     retry,
+    clearSendEnded: (place, clientMessageId) =>
+      update((now) => {
+        const key = draftKeyOf(place);
+        const held = now.drafts.get(key);
+        return held === undefined
+          ? now
+          : withDraft(now, key, withSendEndedTaken(held, clientMessageId));
+      }),
     dismissNotice: (place) =>
       update((now) => {
         const key = draftKeyOf(place);
@@ -1063,6 +1072,8 @@ export class Attachments extends Context.Service<
     retry(place: DraftPlace, id: string): Effect.Effect<void>;
     /** Clears what the draft's last add left out. */
     dismissNotice(place: DraftPlace): Effect.Effect<void>;
+    /** The window took how the draft's waited send `clientMessageId` ended (`sendEnded`): it goes. */
+    clearSendEnded(place: DraftPlace, clientMessageId: string): Effect.Effect<void>;
     /**
      * Sends `text` with the attachments of `attachmentIds` still in the
      * draft: queued at once when every one is ready, else once they are.

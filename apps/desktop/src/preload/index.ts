@@ -402,6 +402,8 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.retryAttachment, { draft, attachmentId }),
   dismissAttachmentNotice: (draft) =>
     ipcRenderer.invoke(IpcChannel.dismissAttachmentNotice, { draft }),
+  clearAttachmentsSendEnded: (draft, clientMessageId) =>
+    ipcRenderer.invoke(IpcChannel.clearAttachmentsSendEnded, { draft, clientMessageId }),
   sendWithAttachments: (draft, text, attachmentIds, alsoInChannel) =>
     ipcRenderer.invoke(IpcChannel.sendWithAttachments, {
       draft,

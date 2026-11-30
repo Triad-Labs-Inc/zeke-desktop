@@ -1,8 +1,4 @@
-import type {
-  AttachmentsSendAnswerEncoded,
-  AttachmentsViewEncoded,
-  DraftPlace,
-} from "@zeke/shared";
+import type { AttachmentsViewEncoded, DraftPlace } from "@zeke/shared";
 import { createContext, useContext } from "react";
 import type { NamedPerson } from "./mentions.ts";
 import type { ChannelEntry } from "./useChannels.ts";
@@ -92,28 +88,45 @@ export interface AttachmentActions {
   readonly remove: (draft: DraftPlace, attachmentId: string) => Promise<unknown>;
   readonly retry: (draft: DraftPlace, attachmentId: string) => Promise<unknown>;
   readonly dismissNotice: (draft: DraftPlace) => Promise<unknown>;
-  /** Sends the text with the files; `undefined` when the main process did not answer. */
+  /**
+   * Sends `sentText` (names as tokens) with the files of `attachmentIds`.
+   * `typed`, what the box showed, is kept here while the send waits for
+   * its files, beyond the box's own life (the person may switch away): the
+   * main process holds only the sent text. Answers `queued` (the box
+   * empties), `waiting` (queued once the files are ready; the draft's
+   * `sendEnded` then says how it ended, see {@link takeSendEnded}), or
+   * `not-queued` (the text goes back to the box), also when the main
+   * process did not answer.
+   */
   readonly send: (
     draft: DraftPlace,
-    text: string,
+    sentText: string,
     attachmentIds: ReadonlyArray<string>,
     alsoInChannel: boolean,
-  ) => Promise<AttachmentsSendAnswerEncoded | undefined>;
+    typed: WaitingText,
+  ) => Promise<"queued" | "waiting" | "not-queued">;
   /**
-   * Keeps what the box of `draft` typed for the send `clientMessageId`
-   * that waits for its files, beyond the box's own life (the person may
-   * switch away). When the newest view already says how that send ended,
-   * keeps nothing and answers whether it was queued; `null` otherwise.
+   * What the box of `draft` typed for its send `clientMessageId` waiting
+   * for its files; `undefined` when the window no longer knows (it was
+   * reloaded since the press).
    */
-  readonly rememberWaiting: (
+  readonly waitingText: (draft: DraftPlace, clientMessageId: string) => WaitingText | undefined;
+  /**
+   * What the window knows of the waited send `clientMessageId` of `draft`
+   * whose end the view says (`sendEnded`), changing nothing: `typed`, what
+   * the box showed, to put back if it was not queued; `text-unknown` when
+   * the window no longer knows it (it was reloaded since); `taken-before`
+   * when a box, or the send's own answer, took it already.
+   */
+  readonly endOf: (
     draft: DraftPlace,
     clientMessageId: string,
-    typed: WaitingText,
-  ) => boolean | null;
-  /** What {@link rememberWaiting} kept for `clientMessageId`, still kept. */
-  readonly waitingText: (clientMessageId: string) => WaitingText | undefined;
-  /** What {@link rememberWaiting} kept for `clientMessageId`, forgotten from here on. */
-  readonly takeWaiting: (clientMessageId: string) => WaitingText | undefined;
+  ) =>
+    | { readonly kind: "typed"; readonly typed: WaitingText }
+    | { readonly kind: "text-unknown" }
+    | { readonly kind: "taken-before" };
+  /** A box took how its waited send ended: the main process drops `sendEnded`, once. */
+  readonly takeSendEnded: (draft: DraftPlace, clientMessageId: string) => void;
 }
 
 const nothing = () => Promise.resolve(undefined);
@@ -125,10 +138,10 @@ export const noAttachmentActions: AttachmentActions = {
   remove: nothing,
   retry: nothing,
   dismissNotice: nothing,
-  send: nothing,
-  rememberWaiting: () => null,
+  send: () => Promise.resolve("not-queued"),
   waitingText: () => undefined,
-  takeWaiting: () => undefined,
+  endOf: () => ({ kind: "taken-before" }),
+  takeSendEnded: () => undefined,
 };
 
 export const AttachmentsContext = createContext<AttachmentsState>({

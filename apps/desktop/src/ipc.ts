@@ -157,6 +157,7 @@ export const IpcChannel = {
   removeAttachment: "attachments:remove",
   retryAttachment: "attachments:retry",
   dismissAttachmentNotice: "attachments:dismiss-notice",
+  clearAttachmentsSendEnded: "attachments:clear-send-ended",
   sendWithAttachments: "attachments:send",
   readAttachmentImage: "attachments:read-image",
   /** Main to window: an attachment was added, moved on, or left; a send with files moved on. */
@@ -362,6 +363,7 @@ export const attachmentsChannels = [
   IpcChannel.removeAttachment,
   IpcChannel.retryAttachment,
   IpcChannel.dismissAttachmentNotice,
+  IpcChannel.clearAttachmentsSendEnded,
   IpcChannel.sendWithAttachments,
   IpcChannel.readAttachmentImage,
 ] as const;
@@ -1024,6 +1026,14 @@ export interface ZekeApi {
   retryAttachment(draft: DraftPlace, attachmentId: string): Promise<AttachmentsViewEncoded>;
   /** Clears the draft's notice of what the last add left out. */
   dismissAttachmentNotice(draft: DraftPlace): Promise<AttachmentsViewEncoded>;
+  /**
+   * The window took how the draft's send `clientMessageId`, which waited
+   * for its files, ended (`sendEnded`): the view stops carrying it.
+   */
+  clearAttachmentsSendEnded(
+    draft: DraftPlace,
+    clientMessageId: string,
+  ): Promise<AttachmentsViewEncoded>;
   /**
    * Sends `text` (it may be empty) with the attachments of `attachmentIds`
    * (those the tray shows) to the box of `draft`; `alsoInChannel` is a

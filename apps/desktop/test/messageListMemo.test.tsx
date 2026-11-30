@@ -4,6 +4,7 @@ import { userEvent } from "@testing-library/user-event";
 import type { MessagesViewEncoded } from "@zeke/shared";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
+import { messageTextProblem } from "@zeke/shared/messageText";
 import { loadEmojiNames } from "../src/renderer/lib/emojiNames.ts";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
 import { quickReactionLabel, reactionPillLabel } from "../src/renderer/lib/messageReactions.ts";
@@ -33,6 +34,17 @@ vi.mock("../src/renderer/lib/messageReactions.ts", async (importOriginal) => {
     ...original,
     reactionPillLabel: vi.fn<typeof original.reactionPillLabel>(original.reactionPillLabel),
     quickReactionLabel: vi.fn<typeof original.quickReactionLabel>(original.quickReactionLabel),
+  };
+});
+
+// Checks that an open edit box does not render for an upload's progress.
+// It counts the boxes' renders by watching the real `messageTextProblem`,
+// which each box calls once per render on its own text.
+vi.mock("@zeke/shared/messageText", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@zeke/shared/messageText")>();
+  return {
+    ...original,
+    messageTextProblem: vi.fn<typeof original.messageTextProblem>(original.messageTextProblem),
   };
 });
 
@@ -276,6 +288,30 @@ describe("Adding a message to the list", () => {
     ).toBe("70");
     // Only the message box drew the progress; no row rendered.
     expect(renders).not.toHaveBeenCalled();
+  });
+
+  it("renders no open edit box when an upload in the message box moves on", async () => {
+    const zeke = renderList(manyMessages(loaded));
+    await screen.findByRole("region", { name: "Messages in #general" });
+    act(() => zeke.pushAttachments(progress(100)));
+    const box = screen.getByRole("textbox", { name: "Message #general" });
+    act(() => {
+      fireEvent.keyDown(box, { key: "ArrowUp" });
+    });
+    expect(screen.getByRole("textbox", { name: "Edit message" })).toBeTruthy();
+    const checks = vi.mocked(messageTextProblem);
+    checks.mockClear();
+    act(() => zeke.pushAttachments(progress(400)));
+    act(() => zeke.pushAttachments(progress(700)));
+    expect(
+      screen
+        .getByRole("progressbar", { name: "Uploading report.pdf" })
+        .getAttribute("aria-valuenow"),
+    ).toBe("70");
+    // The channel's box, empty, rendered for the progress; the edit box,
+    // holding the message's text, never did.
+    expect(checks.mock.calls.some(([text]) => text === "")).toBe(true);
+    expect(checks.mock.calls.filter(([text]) => text !== "")).toEqual([]);
   });
 
   it("renders no row when the delete confirmation opens", async () => {

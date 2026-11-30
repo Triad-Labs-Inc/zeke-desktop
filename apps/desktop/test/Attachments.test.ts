@@ -897,10 +897,8 @@ describe("sending with files", () => {
           const sent = yield* attachments.send(world.draft, "Look", ids, false);
           assert.strictEqual(sent.outcome, "waiting-for-files");
           const waiting = draftIn(yield* attachments.view, world.draft);
-          assert.deepStrictEqual(waiting?.sending, {
-            clientMessageId: sent.clientMessageId,
-            text: "Look",
-          });
+          // The text is not in the view: the window shows what was typed.
+          assert.deepStrictEqual(waiting?.sending, { clientMessageId: sent.clientMessageId });
           assert.isFalse(waiting?.canSend);
           // A second send of the box waits its turn.
           assert.strictEqual(
@@ -918,6 +916,11 @@ describe("sending with files", () => {
             sending: null,
             sendEnded: { clientMessageId: sent.clientMessageId ?? "", queued: true },
           });
+          // Taken by the window: the view stops carrying it.
+          yield* attachments.clearSendEnded(world.draft, "another-send");
+          assert.isDefined(draftIn(yield* attachments.view, world.draft));
+          yield* attachments.clearSendEnded(world.draft, sent.clientMessageId ?? "");
+          assert.isUndefined(draftIn(yield* attachments.view, world.draft));
           yield* waitForMessages((view) =>
             (view.channel?.messages ?? []).some(
               (message) => message.text === "Look" && message.files?.length === 1,

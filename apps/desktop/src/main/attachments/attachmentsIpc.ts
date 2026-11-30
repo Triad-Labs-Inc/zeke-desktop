@@ -72,6 +72,9 @@ const decodePreview = Schema.decodeUnknownOption(
   }),
 );
 const decodeSend = Schema.decodeUnknownOption(AttachmentsSendRequest);
+const decodeSendEnded = Schema.decodeUnknownOption(
+  Schema.Struct({ draft: DraftPlace, clientMessageId: Schema.String }),
+);
 
 const refused = (what: string) =>
   Effect.logWarning(`The window sent ${what} that is not valid; nothing was done.`);
@@ -150,6 +153,11 @@ export const makeAttachmentsIpcHandlers = Effect.gen(function* () {
       decodeDraft,
       "a notice to dismiss",
       (request) => attachments.dismissNotice(request.draft),
+    ),
+    [IpcChannel.clearAttachmentsSendEnded]: withRequest(
+      decodeSendEnded,
+      "a send's end to clear",
+      (request) => attachments.clearSendEnded(request.draft, request.clientMessageId),
     ),
     [IpcChannel.sendWithAttachments]: (input: unknown) =>
       Effect.gen(function* () {
