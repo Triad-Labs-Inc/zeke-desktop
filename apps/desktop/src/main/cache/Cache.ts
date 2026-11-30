@@ -278,6 +278,12 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
     });
     /** The accounts whose previews folder was swept of runs no channel names, this run. */
     const previewsSwept = new Set<string>();
+    /**
+     * The messages read deleted this run, per account: `savePreview` keeps
+     * none of their previews, even when the write of the delete was
+     * skipped (a busy file), and so the row does not say it yet.
+     */
+    const deletedMessages = new Map<string, Set<string>>();
 
     /**
      * Whether the account's queue waits to be written to its file
@@ -719,7 +725,11 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
     /**
      * The previews of the deleted messages among `messages` leave the disk
      * (whatever the write of the messages does: a busy file skips that, not
-     * this), so a deleted message's files go from this computer too.
+     * this), so a deleted message's files go from this computer too. Run
+     * before the write of the messages and again after it, so a preview
+     * renamed into place between the two goes too; and the messages are
+     * noted deleted for the run ({@link deletedMessages}), so none is kept
+     * after.
      */
     const dropDeletedPreviews = (accountId: string, messages: ReadonlyArray<Message>) =>
       Effect.gen(function* () {
@@ -731,6 +741,11 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
         if (deleted.size === 0) {
           return;
         }
+        const noted = deletedMessages.get(accountId) ?? new Set<string>();
+        for (const id of deleted) {
+          noted.add(id);
+        }
+        deletedMessages.set(accountId, noted);
         yield* Effect.promise(() => previews.ready(accountId));
         previews.removeMessages(accountId, deleted);
       });
@@ -1083,6 +1098,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
         const ids = savedIds(key, messages);
         if (ids.size === 0) {
           yield* write(key.accountId, false, work);
+          yield* dropDeletedPreviews(key.accountId, messages);
           return;
         }
         // Their files are sent: no longer open uploads to remove.
@@ -1100,6 +1116,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
             return work(database);
           },
         );
+        yield* dropDeletedPreviews(key.accountId, messages);
       });
 
     /**
@@ -1370,9 +1387,13 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
           if (bytes.length === 0 || bytes.length > filePreviewMaxSize) {
             return;
           }
-          /** The run the preview belongs to, now: checked again before the rename. */
+          /**
+           * The run the preview belongs to, now: checked again before the
+           * rename. None for a message read deleted this run.
+           */
           const runNow = (database: CacheDatabase) =>
-            pending.isHidden(key.accountId, key.workspaceId, key.channelId)
+            pending.isHidden(key.accountId, key.workspaceId, key.channelId) ||
+            deletedMessages.get(key.accountId)?.has(message.id) === true
               ? undefined
               : database.previewRunOf(key.workspaceId, key.channelId, message, fileId);
           const temporary = yield* withFile(
@@ -1432,6 +1453,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
             );
             return false;
           });
+          yield* dropDeletedPreviews(key.accountId, messages);
           yield* updateQueuedExcerpts(key, current);
         }),
       changesKnownOfRuns: (accountId, workspaceId) =>
@@ -1589,6 +1611,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
           pending.delete(accountId);
           previews.forget(accountId);
           previewsSwept.delete(accountId);
+          deletedMessages.delete(accountId);
           const before = forgotten.get(accountId);
           if (keepUnsent && before !== undefined && !before.cleared && before.clear === "delete") {
             // The files of a sign-out are not deleted yet: they go first,

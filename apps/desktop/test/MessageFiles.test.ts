@@ -16,6 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach } from "vitest";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
@@ -748,6 +749,38 @@ describe("Previews on the disk", () => {
       );
       assert.strictEqual(before.length, 1);
       assert.strictEqual(answer.status, 404);
+    }),
+  );
+
+  it.effect("are not kept for a message read deleted while the file was busy", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const key = { accountId: ada.id, workspaceId: setup.engine, channelId: setup.general.id };
+          // Another program holds the file: the delete is read, its write skipped.
+          const raw = new DatabaseSync(path.join(setup.cacheFolder, cacheFileName(ada.id)));
+          raw.exec("PRAGMA busy_timeout = 5000; BEGIN EXCLUSIVE;");
+          const [deleted] = setup.messageRoutes.remove(setup.photoMessage);
+          yield* (yield* Messages).messagesChanged(key, deleted?.change ?? 0);
+          yield* waitForMessages(
+            (view) =>
+              view.channel?.messages.every((message) => message.id !== setup.photoMessage.id) ===
+              true,
+          );
+          raw.exec("ROLLBACK");
+          raw.close();
+          // A preview fetched before the delete lands after it.
+          yield* (yield* Cache).savePreview(
+            key,
+            { id: setup.photoMessage.id, sequence: setup.photoMessage.sequence },
+            setup.photo.id,
+            "png",
+            setup.previewBytes,
+          );
+        }),
+      );
+      assert.deepStrictEqual(keptPreviews(setup), []);
     }),
   );
 
