@@ -3,9 +3,10 @@ import type {
   MessageViewEncoded,
   OlderMessagesStatus,
 } from "@zeke/shared";
-import { ChevronRightIcon, MessageSquareIcon } from "lucide-react";
+import { ChevronRightIcon, MessageSquareIcon, TrashIcon } from "lucide-react";
 import { memo, type ReactNode, useId, useMemo } from "react";
 import { historyLineText } from "../lib/conversations.ts";
+import { deletedMessageText, deletesById, deletingLabel } from "../lib/messageDeletes.ts";
 import { editsById, shownEditOf } from "../lib/messageEdits.ts";
 import { type DayStyle, formatTime, layoutMessages } from "../lib/messageGroups.ts";
 import { useMentionPeople } from "../lib/mentionPeople.ts";
@@ -33,6 +34,7 @@ import {
   MessageBarStandIn,
   MessageMoreMenu,
 } from "./message-actions.tsx";
+import { FailedDeleteLine, type ListDeleting } from "./message-delete.tsx";
 import {
   DraftNotSavedLine,
   EditedMark,
@@ -45,7 +47,12 @@ import { MessageText } from "./message-text.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { AvatarGroup } from "./ui/avatar.tsx";
 import { Button } from "./ui/button.tsx";
-import { DropdownMenuItem, DropdownMenuShortcut } from "./ui/dropdown-menu.tsx";
+import {
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
+} from "./ui/dropdown-menu.tsx";
+import { useShortcutHint } from "./ui/shortcuts.tsx";
 
 /**
  * The pieces both lists of messages draw: the channel's main list
@@ -114,7 +121,9 @@ export const offersNoThread = (): RowThread => noThread;
  * one shows about threads. With `newAfterSequence` (the main list only),
  * the "NEW" line sits above the first message past it that someone else
  * wrote. `editing` says which of the person's messages has its edit box
- * open and what each edit not saved yet shows. Goes inside an `<ol>`.
+ * open and what each edit not saved yet shows; `deleting`, what each
+ * delete not done yet shows. A deleted message that keeps its place for
+ * its replies is a {@link DeletedRow}. Goes inside an `<ol>`.
  */
 export function MessageRows({
   messages,
@@ -123,6 +132,7 @@ export function MessageRows({
   viewerId,
   threadOf,
   editing,
+  deleting,
   onOpenLink,
   onOpenThread,
 }: {
@@ -134,10 +144,12 @@ export function MessageRows({
   viewerId: string;
   threadOf: (message: MessageViewEncoded) => RowThread;
   editing: ListEditing;
+  deleting: ListDeleting;
   onOpenLink: (url: string) => void;
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
 }) {
   const edits = useMemo(() => editsById(editing.edits), [editing.edits]);
+  const deletes = useMemo(() => deletesById(deleting.deletes), [deleting.deletes]);
   // "Today" and "Yesterday" are worked out from the clock whenever the
   // messages change, which every load and push does.
   const layout = useMemo(
@@ -145,7 +157,19 @@ export function MessageRows({
     [messages, days, newAfterSequence],
   );
   return layout.map(({ message, startsGroup, dayLabel, startsNew, when }) => {
+    if (message.deleted) {
+      return (
+        <DeletedRow
+          key={message.id}
+          messageId={message.id}
+          dayLabel={dayLabel}
+          onOpenThread={onOpenThread}
+          {...threadOf(message)}
+        />
+      );
+    }
     const edit = shownEditOf(message, edits, editing.justSaved);
+    const pendingDelete = deletes.get(message.id);
     return message.event === null ? (
       <MessageRow
         key={message.id}
@@ -174,6 +198,14 @@ export function MessageRows({
         onEdit={editing.onEdit}
         onRetryEdit={editing.onRetry}
         onCancelEdit={editing.onCancel}
+        canDelete={message.canDelete}
+        // As for Edit: only the rows that may be deleted take the reason.
+        deleteBlocked={message.canDelete ? deleting.blocked : null}
+        deleteStatus={pendingDelete?.status ?? null}
+        deleteProblem={pendingDelete?.problem ?? null}
+        onDelete={deleting.onDelete}
+        onRetryDelete={deleting.onRetry}
+        onCancelDelete={deleting.onCancel}
         onOpenLink={onOpenLink}
         onOpenThread={onOpenThread}
         {...threadOf(message)}
@@ -388,6 +420,12 @@ function DayHeading({ label }: { label: string }) {
  * (`draftNotSaved`) says so under the message, with Edit. An edited
  * message ends with "(edited)" (`editedAt`).
  *
+ * While its delete is on its way (`deleteStatus` `deleting`), the row is
+ * dimmed and busy (`aria-busy`), "Deleting…" follows its text where
+ * "Saving…" goes, and it has no bar, nor a stand-in: nothing acts on it
+ * any more. Once a delete failed, the row is as usual, with the line under
+ * it saying why, Try again and Cancel.
+ *
  * With `startsNew`, the "NEW" line sits above it (under its day, if it has
  * one); the layout makes such a message start a group, so its author
  * shows.
@@ -438,6 +476,13 @@ const MessageRow = memo(function MessageRow({
   onEdit,
   onRetryEdit,
   onCancelEdit,
+  canDelete,
+  deleteBlocked,
+  deleteStatus,
+  deleteProblem,
+  onDelete,
+  onRetryDelete,
+  onCancelDelete,
 }: RowThread & {
   /** For bringing it into view (`useListScroll`'s `reveal`). */
   messageId: string;
@@ -478,13 +523,30 @@ const MessageRow = memo(function MessageRow({
   onEdit: (messageId: string) => void;
   onRetryEdit: (messageId: string) => Promise<unknown>;
   onCancelEdit: (messageId: string) => Promise<unknown>;
+  /** Whether the person may delete it: their own, or someone else's as an owner or admin. */
+  canDelete: boolean;
+  /** Why Delete is off now, or `null`; always `null` on a message the person may not delete. */
+  deleteBlocked: string | null;
+  /** Where the person's delete of it stands, or `null` for none. */
+  deleteStatus: "deleting" | "failed" | null;
+  deleteProblem: ListDeleting["deletes"][number]["problem"];
+  /** Opens the list's delete confirmation. */
+  onDelete: (messageId: string) => void;
+  onRetryDelete: (messageId: string) => Promise<unknown>;
+  onCancelDelete: (messageId: string) => Promise<unknown>;
 }) {
   const time = formatTime(sentAt);
+  const deleting = deleteStatus === "deleting";
   const bar = useMessageBar(messageId);
   const hasBar = bar === "shown";
   const edited = useMemo(
-    () => (editedAt === null ? null : <EditedMark editedAt={editedAt} />),
-    [editedAt],
+    () =>
+      deleting ? (
+        <span className="text-xs text-muted-foreground">{deletingLabel}</span>
+      ) : editedAt === null ? null : (
+        <EditedMark editedAt={editedAt} />
+      ),
+    [editedAt, deleting],
   );
   const onBand = threadIsOpen || isEditing;
   const name = authorName ?? "Deleted account";
@@ -499,9 +561,12 @@ const MessageRow = memo(function MessageRow({
       data-message-id={messageId}
       // For tests: the band is the only sign on screen.
       data-thread-open={threadIsOpen ? "true" : undefined}
-      // For the E key (`useListEditing` in `message-edit.tsx`).
-      data-can-edit={canEdit ? "true" : undefined}
+      // For the E key (`useListEditing` in `message-edit.tsx`) and
+      // Backspace (`useListDeleting` in `message-delete.tsx`).
+      data-can-edit={canEdit && !deleting ? "true" : undefined}
+      data-can-delete={canDelete && !deleting ? "true" : undefined}
       data-editing={isEditing ? "true" : undefined}
+      aria-busy={deleting ? true : undefined}
       className={cn(
         "isolate px-6",
         // `content-visibility: auto` clips what the row draws outside
@@ -525,6 +590,7 @@ const MessageRow = memo(function MessageRow({
           startsGroup && (onBand ? "mt-3.5" : "pt-5"),
           onBand && "-mx-6 bg-thread-tint px-6",
           isEditing ? "py-2" : threadIsOpen && "py-1.5",
+          deleting && "opacity-60",
         )}
       >
         {startsGroup ? (
@@ -583,13 +649,14 @@ const MessageRow = memo(function MessageRow({
               mentionsKey={mentionsKey}
               readerId={readerId}
               isPlainReply={isPlainReply}
+              canDelete={canDelete}
             />
           ) : pendingText === null ? (
             <MessageText text={text} onOpenLink={onOpenLink} mentions={mentions} after={edited} />
           ) : (
             <PendingEditText
               text={pendingText}
-              saving={editStatus === "saving"}
+              label={deleting ? deletingLabel : editStatus === "saving" ? "Saving…" : null}
               mentionsKey={mentionsKey}
               readerId={readerId}
               onOpenLink={onOpenLink}
@@ -605,6 +672,14 @@ const MessageRow = memo(function MessageRow({
             />
           ) : draftNotSaved && !isEditing ? (
             <DraftNotSavedLine messageId={messageId} onEdit={onEdit} />
+          ) : null}
+          {deleteStatus === "failed" && !isEditing ? (
+            <FailedDeleteLine
+              messageId={messageId}
+              problem={deleteProblem}
+              onRetry={onRetryDelete}
+              onCancel={onCancelDelete}
+            />
           ) : null}
           {openThreadId === null ? null : (
             <ThreadLine
@@ -632,7 +707,7 @@ const MessageRow = memo(function MessageRow({
             )}
           />
         ) : null}
-        {isEditing ? null : bar !== null ? (
+        {isEditing || deleting ? null : bar !== null ? (
           <RowBar
             messageId={messageId}
             hidden={bar === "hidden"}
@@ -648,11 +723,14 @@ const MessageRow = memo(function MessageRow({
             openThreadId={openThreadId}
             canEdit={canEdit}
             editBlocked={editBlocked}
+            canDelete={canDelete}
+            deleteBlocked={deleteBlocked}
             text={text}
             pendingText={pendingText}
             mentionsKey={mentionsKey}
             readerId={readerId}
             onEdit={onEdit}
+            onDelete={onDelete}
             onOpenThread={onOpenThread}
           />
         ) : (
@@ -668,9 +746,13 @@ const MessageRow = memo(function MessageRow({
  * thread" with an `openThreadId`, then More, whose menu has "Edit message"
  * on the person's own (`canEdit`; off, with the reason, while
  * `editBlocked`), then "Copy text", which copies the text the row shows:
- * an edit not saved yet (`pendingText`) when there is one. Mounted on one
- * row at a time (`lib/messageBar.ts`), so a button added here costs one
- * row, not the whole list.
+ * an edit not saved yet (`pendingText`) when there is one, then, on a
+ * message the person may delete (`canDelete`), a separator and "Delete
+ * message…" in the destructive colour, with its key's hint (Backspace, ⌫
+ * on a Mac); off with the reason while `deleteBlocked`, as Edit is. It
+ * opens the list's confirmation. Mounted on one row at a time
+ * (`lib/messageBar.ts`), so a button added here costs one row, not the
+ * whole list.
  */
 function RowBar({
   messageId,
@@ -679,11 +761,14 @@ function RowBar({
   openThreadId,
   canEdit,
   editBlocked,
+  canDelete,
+  deleteBlocked,
   text,
   pendingText,
   mentionsKey,
   readerId,
   onEdit,
+  onDelete,
   onOpenThread,
 }: {
   messageId: string;
@@ -693,14 +778,18 @@ function RowBar({
   openThreadId: string | null;
   canEdit: boolean;
   editBlocked: string | null;
+  canDelete: boolean;
+  deleteBlocked: string | null;
   text: string;
   pendingText: string | null;
   mentionsKey: string | null;
   readerId: string;
   onEdit: (messageId: string) => void;
+  onDelete: (messageId: string) => void;
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
 }) {
   const { people, inChannel } = useMentionPeople();
+  const deleteKey = useShortcutHint("backspace");
   // As the row draws it (`PendingEditText` for an edit not saved yet).
   const copiedText = () =>
     pendingText === null
@@ -738,6 +827,29 @@ function RowBar({
           </DropdownMenuItem>
         ) : null}
         <DropdownMenuItem onSelect={() => copyText(copiedText())}>Copy text</DropdownMenuItem>
+        {canDelete ? (
+          <>
+            {/* Edge to edge inside the menu's padding, with no space of its own, as the design has it. */}
+            <DropdownMenuSeparator className="mx-0 my-0" />
+            <DropdownMenuItem
+              variant="destructive"
+              disabled={deleteBlocked !== null}
+              aria-keyshortcuts={deleteBlocked === null ? deleteKey.ariaKeyshortcuts : undefined}
+              onSelect={() => onDelete(messageId)}
+            >
+              Delete message…
+              {deleteBlocked === null ? (
+                <DropdownMenuShortcut>{deleteKey.text}</DropdownMenuShortcut>
+              ) : (
+                // Read with the item's name: a disabled item shows no tooltip.
+                <DropdownMenuShortcut aria-hidden={false}>
+                  <span className="sr-only">, </span>
+                  {deleteBlocked}
+                </DropdownMenuShortcut>
+              )}
+            </DropdownMenuItem>
+          </>
+        ) : null}
       </MessageMoreMenu>
     </MessageActionBar>
   );
@@ -936,6 +1048,83 @@ const HistoryLine = memo(function HistoryLine({
           {formatTime(sentAt)}
         </time>
       </p>
+    </li>
+  );
+});
+
+/**
+ * A deleted message that keeps its place because it still has replies:
+ * in the avatar's place a neutral round mark (a bin on the muted colour),
+ * and "This message was deleted." in the secondary colour, with no name
+ * and no time, then the line under it as any message with replies has
+ * (`openThreadId`: the main list's; the panel passes none), which still
+ * opens the thread, where replies still go. It offers nothing else: no
+ * bar, no stand-in, no key acts on it. It starts a group, as another
+ * author would (`layoutMessages`), and never carries the "NEW" line: it
+ * is not new. Memoised on plain values, like {@link MessageRow}, with its
+ * band while its thread is open.
+ */
+const DeletedRow = memo(function DeletedRow({
+  messageId,
+  dayLabel,
+  onOpenThread,
+  openThreadId,
+  replyCount,
+  lastReplyAt,
+  repliersKey,
+  hasNew,
+  unsentWaiting,
+  unsentNotSent,
+  threadIsOpen,
+}: RowThread & {
+  /** For bringing it into view (`useListScroll`'s `reveal`). */
+  messageId: string;
+  dayLabel: string | null;
+  onOpenThread: (parentMessageId: string) => Promise<unknown>;
+}) {
+  const hasThreadLine =
+    openThreadId !== null && (replyCount > 0 || unsentWaiting + unsentNotSent > 0);
+  // 20 above the group, the 32-pixel line, a day's 38, the line under it.
+  const estimatedHeight =
+    52 + (dayLabel !== null ? 38 : 0) + (hasThreadLine ? threadLineHeight : 0);
+  return (
+    <li
+      data-message-id={messageId}
+      data-thread-open={threadIsOpen ? "true" : undefined}
+      data-deleted="true"
+      className="px-6 [content-visibility:auto]"
+      style={{ containIntrinsicSize: `auto ${estimatedHeight}px` }}
+    >
+      {dayLabel === null ? null : <DayHeading label={dayLabel} />}
+      <div
+        className={cn(
+          "flex gap-3",
+          threadIsOpen ? "-mx-6 mt-3.5 bg-thread-tint px-6 py-1.5" : "pt-5",
+        )}
+      >
+        <span
+          aria-hidden="true"
+          className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground"
+        >
+          <TrashIcon className="size-[15px]" />
+        </span>
+        <div className="flex max-w-[720px] min-w-0 flex-1 flex-col">
+          <p className="flex h-8 items-center text-muted-foreground">{deletedMessageText}</p>
+          {openThreadId === null ? null : (
+            <ThreadLine
+              parentMessageId={openThreadId}
+              replyCount={replyCount}
+              lastReplyAt={lastReplyAt}
+              repliersKey={repliersKey}
+              hasNew={hasNew}
+              onBand={threadIsOpen}
+              waiting={unsentWaiting}
+              notSent={unsentNotSent}
+              onOpenThread={onOpenThread}
+            />
+          )}
+        </div>
+      </div>
     </li>
   );
 });

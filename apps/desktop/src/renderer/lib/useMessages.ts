@@ -187,6 +187,12 @@ export interface MessageActions {
   readonly retryEdit: (messageId: string) => Promise<unknown>;
   /** Cancel on an edit that was not saved: the message keeps its saved text. */
   readonly cancelEdit: (messageId: string) => Promise<unknown>;
+  /** Delete in the confirmation: deletes the saved message `messageId`. */
+  readonly deleteMessage: (messageId: string) => Promise<unknown>;
+  /** Try again on a delete that was not done. */
+  readonly retryDelete: (messageId: string) => Promise<unknown>;
+  /** Cancel on a delete that was not done: the message stays. */
+  readonly cancelDelete: (messageId: string) => Promise<unknown>;
 }
 
 /**
@@ -224,6 +230,12 @@ export function useMessageActions(
         act(() => window.zeke.retryMessageEdit(accountId, workspaceId, channelId, messageId)),
       cancelEdit: (messageId: string) =>
         act(() => window.zeke.cancelMessageEdit(accountId, workspaceId, channelId, messageId)),
+      deleteMessage: (messageId: string) =>
+        act(() => window.zeke.deleteMessage(accountId, workspaceId, channelId, messageId)),
+      retryDelete: (messageId: string) =>
+        act(() => window.zeke.retryMessageDelete(accountId, workspaceId, channelId, messageId)),
+      cancelDelete: (messageId: string) =>
+        act(() => window.zeke.cancelMessageDelete(accountId, workspaceId, channelId, messageId)),
     }),
     [act, accountId, workspaceId, channelId],
   );

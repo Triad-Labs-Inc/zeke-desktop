@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 import { useMentionPeople } from "../lib/mentionPeople.ts";
-import { focusRowActions, useMessageBarStore } from "../lib/messageBar.ts";
+import { focusRowActions, type MessageBarStore } from "../lib/messageBar.ts";
 import {
   draftNotSavedLine,
   editProblemLine,
@@ -24,6 +24,7 @@ import type { MessageEditing, TypedDraft } from "../lib/useMessageEditing.ts";
 import type { MessageActions, MessagesController } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import type { ComposerMentions } from "./mention-picker.tsx";
+import type { DeleteRequest } from "./message-delete.tsx";
 import { MessageComposer } from "./message-composer.tsx";
 import { MessageText } from "./message-text.tsx";
 import { Button } from "./ui/button.tsx";
@@ -82,6 +83,8 @@ export interface EditBoxPlace {
     savedText: string,
     typed: TypedDraft,
   ) => void;
+  /** Opens the list's delete confirmation: the edit box saved empty (`message-delete.tsx`). */
+  readonly askDelete: (request: DeleteRequest) => void;
 }
 
 export const EditBoxContext = createContext<EditBoxPlace | null>(null);
@@ -94,6 +97,11 @@ export const EditBoxContext = createContext<EditBoxPlace | null>(null);
  * (`toTypedText`). When it closes and nothing else took the focus, the
  * focus goes back to what had it when the edit started, else to the row's
  * More in its bar (`focusRowActions`, which brings the bar).
+ *
+ * With `canDelete` (the person's own message always), saving it empty
+ * opens the list's delete confirmation, the box staying open behind it:
+ * Cancel gives the box's text the focus back, and Delete closes the box,
+ * forgetting what was typed, as the row turns to "Deleting…".
  */
 export function MessageEditBox({
   messageId,
@@ -102,6 +110,7 @@ export function MessageEditBox({
   mentionsKey,
   readerId,
   isPlainReply,
+  canDelete,
 }: {
   messageId: string;
   savedText: string;
@@ -109,6 +118,7 @@ export function MessageEditBox({
   mentionsKey: string | null;
   readerId: string;
   isPlainReply: boolean;
+  canDelete: boolean;
 }) {
   const place = useContext(EditBoxContext);
   const { people } = useMentionPeople();
@@ -179,6 +189,17 @@ export function MessageEditBox({
           onCancel: place.editing.close,
           notSaved: place.editing.notSaved.has(messageId),
           takesFocus,
+          onSaveEmpty: canDelete
+            ? (textBox) =>
+                place.askDelete({
+                  messageId,
+                  returnFocus: textBox,
+                  onConfirmed: () => {
+                    place.editing.drafts.setDraft(messageId, "");
+                    place.editing.close();
+                  },
+                })
+            : null,
         }}
       />
     </div>
@@ -190,18 +211,19 @@ export function MessageEditBox({
  * the main process shows it from the save on (`edits`), and the window
  * until a view of the main process takes over (`shownEditOf`). Its tokens show by
  * the message's own mentions, then the people at hand, since the server
- * has not said yet what it mentions. While it is on its way, a quiet
- * "Saving…" follows it where "(edited)" goes.
+ * has not said yet what it mentions. A quiet `label` follows it where
+ * "(edited)" goes: "Saving…" while it is on its way, or "Deleting…" while
+ * the message is being deleted.
  */
 export function PendingEditText({
   text,
-  saving,
+  label,
   mentionsKey,
   readerId,
   onOpenLink,
 }: {
   text: string;
-  saving: boolean;
+  label: string | null;
   mentionsKey: string | null;
   readerId: string;
   onOpenLink: (url: string) => void;
@@ -212,8 +234,8 @@ export function PendingEditText({
     [people, inChannel, mentionsKey, readerId],
   );
   const after = useMemo(
-    () => (saving ? <span className="text-xs text-muted-foreground">Saving…</span> : null),
-    [saving],
+    () => (label === null ? null : <span className="text-xs text-muted-foreground">{label}</span>),
+    [label],
   );
   return <MessageText text={text} onOpenLink={onOpenLink} mentions={mentions} after={after} />;
 }
@@ -352,9 +374,9 @@ export function DraftNotSavedLine({
 }
 
 /**
- * Whether the E key may start an edit now: no menu or dialog open, and
- * the focus not inside one (a text field is UI SDK's own check: a key
- * typed there is text).
+ * Whether a key of the rows (E, Backspace) may act now: no menu or dialog
+ * open, and the focus not inside one (a text field is UI SDK's own check:
+ * a key typed there is text).
  */
 const nothingOnTop = () => {
   const active = document.activeElement;
@@ -365,11 +387,34 @@ const nothingOnTop = () => {
 };
 
 /**
+ * The message a key of the rows acts on in the list whose rows are in
+ * `inner`: the row holding the focus (the row, its bar or anything in it),
+ * else the row under the pointer (the bar store's), when it is marked
+ * `data-can-edit` or `data-can-delete` (`flag`). `undefined` with a menu
+ * or dialog open, or while the list is hidden (Settings).
+ */
+export const rowUnderKey = (
+  inner: HTMLElement | null,
+  bar: MessageBarStore,
+  flag: "canEdit" | "canDelete",
+): string | undefined => {
+  if (inner === null || inner.closest("[hidden]") !== null || !nothingOnTop()) {
+    return undefined;
+  }
+  const focused = document.activeElement?.closest("[data-message-id]");
+  const row = focused ?? bar.pointedRow();
+  if (!(row instanceof HTMLElement) || !inner.contains(row) || row.dataset[flag] !== "true") {
+    return undefined;
+  }
+  return row.dataset["messageId"];
+};
+
+/**
  * What a list of messages (`content`, the element holding its rows) needs
- * for editing: the rows' {@link ListEditing}, its edit box's
- * {@link EditBoxPlace} for {@link EditBoxContext}, and the list's bar
- * store (`lib/messageBar.ts`, for `MessageBarContext`) with the pointer
- * and focus handlers to put on `content`, which the E key reads too.
+ * for editing: the rows' {@link ListEditing} and its edit box's
+ * {@link EditBoxPlace} for {@link EditBoxContext}. The E key reads the
+ * list's bar store (`bar`, `lib/messageBar.ts`), whose handlers the list
+ * puts on `content`.
  *
  * E starts editing the person's own message whose row has the focus (the
  * row, its bar or anything in it), else the row under the pointer, in this
@@ -391,6 +436,8 @@ export function useListEditing({
   rows,
   actions,
   content,
+  bar,
+  askDelete,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -406,6 +453,9 @@ export function useListEditing({
   rows: ReadonlyArray<{ readonly id: string; readonly text: string }>;
   actions: Pick<MessageActions, "saveEdit" | "retryEdit" | "cancelEdit">;
   content: RefObject<HTMLElement | null>;
+  bar: MessageBarStore;
+  /** Opens the list's delete confirmation (`useListDeleting`). */
+  askDelete: (request: DeleteRequest) => void;
 }) {
   const { start, save, viewArrived, editingId, justSaved, notSaved } = editing;
   const { saveEdit, retryEdit, cancelEdit } = actions;
@@ -434,32 +484,13 @@ export function useListEditing({
       editing,
       save: (messageId, sentText, savedText, typed) =>
         save({ messageId, text: sentText, savedText }, () => saveEdit(messageId, sentText), typed),
+      askDelete,
     }),
-    [entry, channel, messages, mentions, editing, save, saveEdit],
+    [entry, channel, messages, mentions, editing, save, saveEdit, askDelete],
   );
 
-  const bar = useMessageBarStore();
-  const rowToEdit = () => {
-    const inner = content.current;
-    if (
-      blocked !== null ||
-      inner === null ||
-      inner.closest("[hidden]") !== null ||
-      !nothingOnTop()
-    ) {
-      return undefined;
-    }
-    const focused = document.activeElement?.closest("[data-message-id]");
-    const row = focused ?? bar.pointedRow();
-    if (
-      !(row instanceof HTMLElement) ||
-      !inner.contains(row) ||
-      row.dataset["canEdit"] !== "true"
-    ) {
-      return undefined;
-    }
-    return row.dataset["messageId"];
-  };
+  const rowToEdit = () =>
+    blocked === null ? rowUnderKey(content.current, bar, "canEdit") : undefined;
   useShortcut(
     "e",
     () => {
@@ -470,5 +501,5 @@ export function useListEditing({
     },
     { when: () => rowToEdit() !== undefined },
   );
-  return { listEditing, place, bar, pointer: bar.handlers };
+  return { listEditing, place };
 }

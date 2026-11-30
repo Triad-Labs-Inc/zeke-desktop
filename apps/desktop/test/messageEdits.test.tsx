@@ -259,7 +259,11 @@ describe("Edit message in More", () => {
     const user = userEvent.setup();
     const menu = await openMore(user, rowOf(list, "Ask"));
     const items = within(menu).getAllByRole("menuitem");
-    expect(items.map((item) => item.textContent)).toEqual(["Edit messageE", "Copy text"]);
+    expect(items.map((item) => item.textContent?.replace(/[\u2066-\u2069]/g, ""))).toEqual([
+      "Edit messageE",
+      "Copy text",
+      "Delete message…Backspace",
+    ]);
     expect(items[0]?.getAttribute("aria-keyshortcuts")).toBe("E");
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
@@ -289,7 +293,9 @@ describe("Edit message in More", () => {
     expect(within(row).getByRole("button", { name: "Cancel" })).toBeTruthy();
     expect(within(row).getByRole("button", { name: "Save" })).toBeTruthy();
     expect(within(row).queryByRole("button", { name: "Send" })).toBeNull();
-    expect(within(row).getByText("Enter saves. Esc cancels.")).toBeTruthy();
+    expect(
+      within(row).getByText("Enter saves. Esc cancels. Saving it empty asks to delete it."),
+    ).toBeTruthy();
     // The channel's text box stays as it was.
     expect(mainBox().value).toBe("");
   });
@@ -544,8 +550,14 @@ describe("Saving and cancelling", () => {
     expect(callsNamed(zeke, "editMessage")).toEqual([[...at, code.id, "```\nlet x = 1\n"]]);
   });
 
-  it("turns Save off while the text is empty or only spaces, where Enter does nothing", async () => {
-    const zeke = renderEdits();
+  it("turns Save off while empty, Enter doing nothing, on a message the person may not delete", async () => {
+    // Not a case the main process makes today (the person may always
+    // delete their own), but the box must not offer a delete it cannot do.
+    const zeke = renderEdits({
+      messages: messagesView({
+        messages: [fromGrace, { ...mine, canDelete: false, deleteAs: null }, lunch],
+      }),
+    });
     const row = rowOf(await mainList(), "Ask");
     const user = userEvent.setup();
     const box = await editFromMenu(user, row);
@@ -558,7 +570,9 @@ describe("Saving and cancelling", () => {
     await user.keyboard("{Enter}");
     expect(callsNamed(zeke, "editMessage")).toEqual([]);
     expect(editBox(row)).toBeTruthy();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(row.textContent).toContain("Enter saves. Esc cancels.");
+    expect(row.textContent).not.toContain("Saving it empty");
     await user.type(box, "x", { skipClick: true });
     expect(save().hasAttribute("disabled")).toBe(false);
   });

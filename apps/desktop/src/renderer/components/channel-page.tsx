@@ -198,6 +198,7 @@ export function ChannelPage({
     editLastOf(
       shownMessages?.messages ?? [],
       shownMessages?.unsent ?? [],
+      shownMessages?.deletes ?? [],
       editBlocked,
       mainEditing.start,
     );

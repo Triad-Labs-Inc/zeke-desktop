@@ -46,9 +46,9 @@ describe("editLastOf", () => {
       { id: "a", canEdit: true },
       { id: "b", canEdit: false },
     ];
-    assert.isTrue(editLastOf(messages, [], null, start));
-    assert.isFalse(editLastOf(messages, [], "You are offline", start));
-    assert.isFalse(editLastOf([{ id: "b", canEdit: false }], [], null, start));
+    assert.isTrue(editLastOf(messages, [], [], null, start));
+    assert.isFalse(editLastOf(messages, [], [], "You are offline", start));
+    assert.isFalse(editLastOf([{ id: "b", canEdit: false }], [], [], null, start));
     assert.deepStrictEqual(started, ["a"]);
   });
 
@@ -56,9 +56,24 @@ describe("editLastOf", () => {
     const started: Array<string> = [];
     const start = (messageId: string) => started.push(messageId);
     assert.isFalse(
-      editLastOf([{ id: "a", canEdit: true }], [{ clientMessageId: "q-1" }], null, start),
+      editLastOf([{ id: "a", canEdit: true }], [{ clientMessageId: "q-1" }], [], null, start),
     );
     assert.deepStrictEqual(started, []);
+  });
+
+  it("skips a message being deleted, but not one whose delete failed", () => {
+    const started: Array<string> = [];
+    const start = (messageId: string) => started.push(messageId);
+    const messages = [
+      { id: "a", canEdit: true },
+      { id: "b", canEdit: true },
+    ];
+    const deleting = [{ messageId: "b", status: "deleting" }];
+    assert.isTrue(editLastOf(messages, [], deleting, null, start));
+    const failed = [{ messageId: "b", status: "failed" }];
+    assert.isTrue(editLastOf(messages, [], failed, null, start));
+    assert.isFalse(editLastOf([messages[1]!], [], deleting, null, start));
+    assert.deepStrictEqual(started, ["a", "b"]);
   });
 });
 

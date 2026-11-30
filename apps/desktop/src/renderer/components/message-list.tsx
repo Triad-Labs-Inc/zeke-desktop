@@ -4,11 +4,12 @@ import { isConversation, namesInWords, othersIn, placeName } from "../lib/conver
 import { repliersKeyOf, threadExcerpt, unsentRepliesByThread } from "../lib/threads.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { useListScroll } from "../lib/useListScroll.ts";
-import { MessageBarContext } from "../lib/messageBar.ts";
+import { MessageBarContext, useMessageBarStore } from "../lib/messageBar.ts";
 import type { MessageEditing } from "../lib/useMessageEditing.ts";
 import { type MessagesController, messagesOf, useMessageActions } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import type { ComposerMentions } from "./mention-picker.tsx";
+import { DeleteMessageDialog, useListDeleting } from "./message-delete.tsx";
 import { EditBoxContext, useListEditing } from "./message-edit.tsx";
 import {
   CouldNotLoadMessages,
@@ -50,7 +51,9 @@ import {
  *
  * The person's own messages offer "Edit message" in More, and E: the edit
  * box opens in the message's place (`editing`, which the page shares with
- * the text box's Up arrow; `message-edit.tsx`).
+ * the text box's Up arrow; `message-edit.tsx`). A message the person may
+ * delete offers "Delete message…" in More, and Backspace: the list's one
+ * confirmation opens (`message-delete.tsx`).
  *
  * A view about another channel (the main process has not replaced it yet)
  * counts as loading, so it never shows another channel's messages.
@@ -201,7 +204,15 @@ function MessageList({
     reveal: view.reveal,
     onRevealed,
   });
-  const { listEditing, place, bar, pointer } = useListEditing({
+  const bar = useMessageBarStore();
+  const { listDeleting, ask, dialogRef } = useListDeleting({
+    blocked: editBlocked,
+    deletes: view.deletes,
+    actions,
+    content,
+    bar,
+  });
+  const { listEditing, place } = useListEditing({
     entry,
     channel,
     messages,
@@ -212,6 +223,8 @@ function MessageList({
     rows: view.messages,
     actions,
     content,
+    bar,
+    askDelete: ask,
   });
 
   const unsentReplies = useMemo(
@@ -254,7 +267,7 @@ function MessageList({
       className="flex min-h-0 flex-1 flex-col overflow-y-auto [overflow-anchor:none]"
     >
       {/* `mt-auto` keeps a short history at the bottom, next to the text box. */}
-      <div ref={content} className="mt-auto pt-4 pb-4" {...pointer}>
+      <div ref={content} className="mt-auto pt-4 pb-4" {...bar.handlers}>
         {view.messages.length > 0 || view.status === "loaded" || view.hasOlder ? (
           <OlderMessages
             hasOlder={view.hasOlder}
@@ -273,6 +286,7 @@ function MessageList({
                 viewerId={entry.accountId}
                 threadOf={threadOf}
                 editing={listEditing}
+                deleting={listDeleting}
                 onOpenLink={messages.openLink}
                 onOpenThread={actions.openThread}
               />
@@ -296,6 +310,14 @@ function MessageList({
           />
         ) : null}
       </div>
+      <DeleteMessageDialog
+        ref={dialogRef}
+        rows={view.messages}
+        edits={view.edits}
+        viewerId={entry.accountId}
+        content={content}
+        deleteMessage={actions.deleteMessage}
+      />
     </section>
   );
 }

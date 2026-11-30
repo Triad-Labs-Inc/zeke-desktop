@@ -105,14 +105,25 @@ export const isShownByView = (
 
 /**
  * The message the Up arrow in an empty text box edits: the last of
- * `messages` the person may edit, or `undefined` for none.
+ * `messages` the person may edit and is not deleting (`deleting`, the ids
+ * of messages on their way to being deleted), or `undefined` for none. A
+ * deleted message is never editable (`canEdit` is false).
  */
 export const lastEditable = <Message extends { readonly id: string; readonly canEdit: boolean }>(
   messages: ReadonlyArray<Message>,
-): Message | undefined => messages.findLast((message) => message.canEdit);
+  deleting: ReadonlySet<string> = new Set(),
+): Message | undefined =>
+  messages.findLast((message) => message.canEdit && !deleting.has(message.id));
 
-/** The hint under the edit box. */
-export const editHint = "Enter saves. Esc cancels.";
+/**
+ * The hint under the edit box: with `asksToDelete` (the person may delete
+ * the message, which their own they always may), saving it empty asks to
+ * delete it, and the hint says so.
+ */
+export const editHintOf = (asksToDelete: boolean) =>
+  asksToDelete
+    ? "Enter saves. Esc cancels. Saving it empty asks to delete it."
+    : "Enter saves. Esc cancels.";
 
 /**
  * Before the hint, when the main process did not take the last save of
@@ -128,7 +139,8 @@ export const draftNotSavedLine = "Edit not saved. Your text is kept.";
 
 /**
  * The Up arrow in an empty text box: opens the edit box (`start`) on the
- * last of `messages` the person may edit, unless editing is off now
+ * last of `messages` the person may edit and is not deleting (`deletes`,
+ * the view's), unless editing is off now
  * (`blocked`, from {@link editBlockedReason}) or there is none. Nor while
  * the list shows any of the person's messages the server has not saved
  * (`unsent`, which the list draws after `messages`): the newest of theirs
@@ -138,10 +150,14 @@ export const draftNotSavedLine = "Edit not saved. Your text is kept.";
 export const editLastOf = (
   messages: ReadonlyArray<{ readonly id: string; readonly canEdit: boolean }>,
   unsent: ReadonlyArray<unknown>,
+  deletes: ReadonlyArray<{ readonly messageId: string; readonly status: string }>,
   blocked: string | null,
   start: (messageId: string) => void,
 ): boolean => {
-  const last = lastEditable(messages);
+  const deleting = new Set(
+    deletes.filter((entry) => entry.status === "deleting").map((entry) => entry.messageId),
+  );
+  const last = lastEditable(messages, deleting);
   if (blocked !== null || unsent.length > 0 || last === undefined) {
     return false;
   }

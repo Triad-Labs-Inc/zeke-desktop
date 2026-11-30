@@ -192,4 +192,19 @@ describe("Adding a message to the list", () => {
     expect(screen.getByRole("textbox", { name: "Edit message" })).toBeTruthy();
     expect(renders).toHaveBeenCalledTimes(1);
   });
+
+  it("renders no row when the delete confirmation opens", async () => {
+    renderList(manyMessages(loaded));
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const rows = within(list).getAllByRole("listitem");
+    const user = userEvent.setup();
+    // The first person's: the reader's own, which they may delete.
+    await user.hover(rows[1]!);
+    const renders = vi.mocked(formatTime);
+    renders.mockClear();
+    await user.keyboard("{Backspace}");
+    expect(await screen.findByRole("alertdialog")).toBeTruthy();
+    // The dialog's quote formats its time once; no row renders.
+    expect(renders).toHaveBeenCalledTimes(1);
+  });
 });

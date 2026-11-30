@@ -1,0 +1,580 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import type { ChannelsViewEncoded, MessagesViewEncoded, WorkspacesViewEncoded } from "@zeke/shared";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../src/renderer/App.tsx";
+import {
+  adaAccount,
+  emptyChannels,
+  emptyMessages,
+  emptyView,
+  emptyWorkspaces,
+  installDialogShims,
+  stubZeke,
+} from "./fakeZeke.tsx";
+
+/*
+ * Deleting a message in the window: "Delete message…" in More, Backspace,
+ * the confirmation (its words, the quoted message, Cancel and Delete), a
+ * delete on its way and one that failed, a deleted message that keeps its
+ * replies, a thread whose parent is gone, and saving an edit empty. The
+ * fake main process records the calls; a test gives the view the real one
+ * would answer with.
+ */
+
+installDialogShims();
+
+vi.stubEnv("TZ", "UTC");
+const now = new Date("2026-11-25T12:00:00.000Z");
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const engineId = "w-engine";
+const ada = { userId: adaAccount.id, name: "Ada Lovelace" };
+const grace = { userId: "u-grace", name: "Grace Hopper" };
+
+type WorkspaceChannels = NonNullable<ChannelsViewEncoded["workspace"]>;
+type ChannelEncoded = WorkspaceChannels["channels"][number];
+type ChannelMessages = NonNullable<MessagesViewEncoded["channel"]>;
+type MessageEncoded = ChannelMessages["messages"][number];
+type DeleteEncoded = ChannelMessages["deletes"][number];
+
+const workspaces: WorkspacesViewEncoded = {
+  ...emptyWorkspaces,
+  accounts: [
+    {
+      accountId: adaAccount.id,
+      status: "loaded",
+      workspaces: [{ id: engineId, name: "Analytical Engine", role: "admin" }],
+    },
+  ],
+  selected: { accountId: adaAccount.id, workspaceId: engineId },
+};
+
+const general: ChannelEncoded = {
+  id: "c-general",
+  name: "general",
+  visibility: "public",
+  isGeneral: true,
+  isInChannel: true,
+  isCreator: false,
+  memberCount: 3,
+  conversation: null,
+};
+
+const channels: ChannelsViewEncoded = {
+  ...emptyChannels,
+  workspace: {
+    accountId: adaAccount.id,
+    workspaceId: engineId,
+    status: "loaded",
+    channels: [general],
+    selectedChannelId: general.id,
+    viewedChannel: null,
+    people: null,
+    browse: null,
+    candidates: null,
+  },
+};
+
+const message = (
+  sequence: number,
+  text: string,
+  extra: Partial<MessageEncoded> = {},
+  author = grace,
+): MessageEncoded => {
+  const own = author.userId === adaAccount.id;
+  return {
+    id: `m-${sequence}`,
+    sequence,
+    author,
+    isOwn: own,
+    text,
+    sentAt: new Date(now.getTime() - 3_600_000 + sequence * 60_000).toISOString(),
+    event: null,
+    thread: null,
+    reply: null,
+    mentions: null,
+    mentionsReader: false,
+    editedAt: null,
+    change: 0,
+    canEdit: own,
+    deleted: false,
+    canDelete: own,
+    deleteAs: own ? "own" : null,
+    ...extra,
+  };
+};
+
+const fromGrace = message(1, "Shall we ship it?");
+const mine = message(2, "The onboarding plan is in the shared folder", {}, ada);
+/** Grace's, which Ada may delete as an admin of the workspace. */
+const moderated = message(3, "Staging password is in my last DM", {
+  canDelete: true,
+  deleteAs: "moderator",
+});
+
+const thread = {
+  replyCount: 2,
+  lastReplyAt: "2026-11-25T11:30:00.000Z",
+  lastReplySequence: 11,
+  recentRepliers: [grace],
+  following: true,
+  lastSeenSequence: 11,
+  hasNew: false,
+};
+
+/** A deleted message that keeps its place for its two replies, as the main process shows it. */
+const tombstone = message(4, "", {
+  author: null,
+  isOwn: false,
+  canEdit: false,
+  deleted: true,
+  canDelete: false,
+  deleteAs: null,
+  thread,
+});
+
+const messagesView = (extra: Partial<ChannelMessages> = {}): MessagesViewEncoded => ({
+  ...emptyMessages,
+  channel: {
+    accountId: adaAccount.id,
+    workspaceId: engineId,
+    channelId: general.id,
+    status: "loaded",
+    messages: [fromGrace, mine, moderated],
+    hasOlder: false,
+    olderStatus: "idle",
+    unsent: [],
+    unsentReplies: [],
+    thread: null,
+    sendQueueStatus: "idle",
+    queueFull: null,
+    savedOnComputer: true,
+    edits: [],
+    deletes: [],
+    editAvailability: "available",
+    ...extra,
+  },
+});
+
+function renderDeletes(options: Partial<Parameters<typeof stubZeke>[0]> = {}) {
+  const zeke = stubZeke({
+    view: { ...emptyView, accounts: [adaAccount] },
+    workspaces,
+    channels,
+    messages: messagesView(),
+    ...options,
+  });
+  render(<App />);
+  return zeke;
+}
+
+const at = [adaAccount.id, engineId, general.id];
+const mainList = () => screen.findByRole("region", { name: "Messages in #general" });
+const panel = () => screen.findByRole("complementary", { name: "Thread" });
+const mainBox = () =>
+  screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message #general" });
+const rowOf = (list: HTMLElement, text: string) =>
+  within(list)
+    .getAllByRole("listitem")
+    .find((item) => item.textContent?.includes(text))!;
+const callsNamed = (zeke: ReturnType<typeof stubZeke>, name: string) =>
+  zeke.messageCalls.filter((call) => call.name === name).map((call) => call.arguments);
+const deleting = (messageId: string, problem: DeleteEncoded["problem"] = null): DeleteEncoded =>
+  problem === null
+    ? { messageId, status: "deleting", problem: null }
+    : { messageId, status: "failed", problem };
+/** An item's words, without the isolate marks around a key's hint. */
+const wordsOf = (element: Element) => element.textContent?.replace(/[⁦-⁩]/g, "");
+
+/** Opens the More menu of `row` and returns the menu. */
+async function openMore(user: ReturnType<typeof userEvent.setup>, row: HTMLElement) {
+  await user.hover(row);
+  await user.click(
+    within(within(row).getByRole("toolbar", { name: "Message actions" })).getByRole("button", {
+      name: "More",
+    }),
+  );
+  return screen.findByRole("menu");
+}
+
+/** Opens the confirmation of `row` from its More menu and returns it. */
+async function deleteFromMenu(user: ReturnType<typeof userEvent.setup>, row: HTMLElement) {
+  const menu = await openMore(user, row);
+  await user.click(within(menu).getByRole("menuitem", { name: /Delete message/ }));
+  return screen.findByRole("alertdialog");
+}
+
+describe("Delete message… in More", () => {
+  it("is last, after a separator, on the messages the person may delete only", async () => {
+    renderDeletes();
+    const list = await mainList();
+    const user = userEvent.setup();
+    let menu = await openMore(user, rowOf(list, "onboarding"));
+    expect(within(menu).getAllByRole("menuitem").map(wordsOf)).toEqual([
+      "Edit messageE",
+      "Copy text",
+      "Delete message…Backspace",
+    ]);
+    expect(within(menu).getByRole("separator")).toBeTruthy();
+    const item = within(menu).getByRole("menuitem", { name: /Delete message/ });
+    expect(item.getAttribute("aria-keyshortcuts")).toBe("Backspace");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    // Someone else's, as an admin.
+    menu = await openMore(user, rowOf(list, "Staging"));
+    expect(within(menu).getAllByRole("menuitem").map(wordsOf)).toEqual([
+      "Copy text",
+      "Delete message…Backspace",
+    ]);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    menu = await openMore(user, rowOf(list, "Shall we ship it?"));
+    expect(within(menu).getAllByRole("menuitem").map(wordsOf)).toEqual(["Copy text"]);
+    expect(within(menu).queryByRole("separator")).toBeNull();
+  });
+
+  it("is off without a connection, and says why, as Edit is", async () => {
+    const zeke = renderDeletes({ messages: messagesView({ editAvailability: "offline" }) });
+    const list = await mainList();
+    const user = userEvent.setup();
+    const menu = await openMore(user, rowOf(list, "onboarding"));
+    const item = within(menu).getByRole("menuitem", { name: /Delete message/ });
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    expect(item.textContent).toContain("You are offline");
+    await user.click(item);
+    await user.keyboard("{Escape}");
+    await user.hover(rowOf(list, "onboarding"));
+    await user.keyboard("{Backspace}");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(callsNamed(zeke, "deleteMessage")).toEqual([]);
+  });
+});
+
+describe("The confirmation", () => {
+  it("opens with Backspace on the row under the pointer, quoting the message, Cancel first", async () => {
+    renderDeletes();
+    const list = await mainList();
+    const user = userEvent.setup();
+    await user.hover(rowOf(list, "onboarding"));
+    await user.keyboard("{Backspace}");
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByRole("heading", { name: "Delete this message?" })).toBeTruthy();
+    expect(dialog.textContent).toContain("It is removed for everyone and cannot be brought back.");
+    expect(dialog.textContent).not.toContain("is not told");
+    // The message as the row shows it: author, time and text.
+    expect(within(dialog).getByText("Ada Lovelace")).toBeTruthy();
+    expect(within(dialog).getByText("11:02")).toBeTruthy();
+    expect(within(dialog).getByText("The onboarding plan is in the shared folder")).toBeTruthy();
+    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(within(dialog).getByRole("button", { name: "Delete" })).toBeTruthy();
+  });
+
+  it("opens with Delete too, never for someone else's message the person may not delete", async () => {
+    renderDeletes();
+    const list = await mainList();
+    const user = userEvent.setup();
+    await user.hover(rowOf(list, "Shall we ship it?"));
+    await user.keyboard("{Backspace}");
+    await user.keyboard("{Delete}");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await user.hover(rowOf(list, "onboarding"));
+    await user.keyboard("{Delete}");
+    expect(await screen.findByRole("alertdialog")).toBeTruthy();
+  });
+
+  it("never opens while typing in a text box", async () => {
+    renderDeletes();
+    const list = await mainList();
+    const user = userEvent.setup();
+    await user.click(mainBox());
+    await user.type(mainBox(), "ab");
+    await user.hover(rowOf(list, "onboarding"));
+    await user.keyboard("{Backspace}");
+    expect(mainBox().value).toBe("a");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("names the author, and says they are not told, for an owner or admin's delete", async () => {
+    renderDeletes();
+    const list = await mainList();
+    const user = userEvent.setup();
+    const dialog = await deleteFromMenu(user, rowOf(list, "Staging"));
+    expect(
+      within(dialog).getByRole("heading", { name: "Delete Grace Hopper's message?" }),
+    ).toBeTruthy();
+    expect(dialog.textContent).toContain(
+      "It is removed for everyone and cannot be brought back. Grace Hopper is not told.",
+    );
+    expect(within(dialog).getByText("Staging password is in my last DM")).toBeTruthy();
+  });
+
+  it("closes with Cancel, deleting nothing, and the focus goes back to the row's More", async () => {
+    const zeke = renderDeletes();
+    const list = await mainList();
+    const user = userEvent.setup();
+    const dialog = await deleteFromMenu(user, rowOf(list, "onboarding"));
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(callsNamed(zeke, "deleteMessage")).toEqual([]);
+    await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("More"));
+    expect(rowOf(list, "onboarding").contains(document.activeElement)).toBe(true);
+  });
+
+  it("deletes once with Delete and closes when the main process answers", async () => {
+    const zeke = renderDeletes({
+      answerMessages: { deleteMessage: messagesView({ deletes: [deleting(mine.id)] }) },
+    });
+    const list = await mainList();
+    const user = userEvent.setup();
+    const dialog = await deleteFromMenu(user, rowOf(list, "onboarding"));
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(callsNamed(zeke, "deleteMessage")).toEqual([[...at, mine.id]]);
+    // The row says so meanwhile.
+    expect(rowOf(list, "onboarding").textContent).toContain("Deleting…");
+  });
+
+  it("closes when the delete failed at once, the row saying why with Try again", async () => {
+    renderDeletes({
+      answerMessages: {
+        deleteMessage: messagesView({ deletes: [deleting(mine.id, "offline")] }),
+      },
+    });
+    const list = await mainList();
+    const user = userEvent.setup();
+    const dialog = await deleteFromMenu(user, rowOf(list, "onboarding"));
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    const row = rowOf(list, "onboarding");
+    expect(row.textContent).toContain("Not deleted. You are offline.");
+    expect(within(row).getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
+  it("confirms with Enter on Delete", async () => {
+    const zeke = renderDeletes();
+    const list = await mainList();
+    const user = userEvent.setup();
+    const dialog = await deleteFromMenu(user, rowOf(list, "onboarding"));
+    within(dialog).getByRole("button", { name: "Delete" }).focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(callsNamed(zeke, "deleteMessage")).toEqual([[...at, mine.id]]);
+  });
+});
+
+describe("A delete not done yet", () => {
+  it("dims the row, says Deleting…, and offers nothing on it", async () => {
+    renderDeletes({ messages: messagesView({ deletes: [deleting(mine.id)] }) });
+    const list = await mainList();
+    const row = rowOf(list, "onboarding");
+    expect(row.getAttribute("aria-busy")).toBe("true");
+    expect(row.querySelector(".opacity-60")).not.toBeNull();
+    expect(within(row).getByText("Deleting…").closest(".select-none")?.textContent).toBe(
+      " Deleting…",
+    );
+    const user = userEvent.setup();
+    await user.hover(row);
+    expect(within(row).queryByRole("toolbar")).toBeNull();
+    expect(within(row).queryByRole("button", { name: "Message actions" })).toBeNull();
+    await user.keyboard("e");
+    await user.keyboard("{Backspace}");
+    expect(within(row).queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    // Nor the Up arrow: it goes past it.
+    await user.click(mainBox());
+    await user.keyboard("{ArrowUp}");
+    expect(screen.queryByRole("textbox", { name: "Edit message" })).toBeNull();
+  });
+
+  it("says why it failed, with Try again and Cancel", async () => {
+    const zeke = renderDeletes({
+      messages: messagesView({ deletes: [deleting(mine.id, "offline")] }),
+    });
+    const list = await mainList();
+    const row = rowOf(list, "onboarding");
+    expect(row.getAttribute("aria-busy")).toBeNull();
+    expect(row.textContent).toContain("Not deleted. You are offline.");
+    const user = userEvent.setup();
+    await user.click(within(row).getByRole("button", { name: "Try again" }));
+    expect(callsNamed(zeke, "retryMessageDelete")).toEqual([[...at, mine.id]]);
+    await user.click(within(row).getByRole("button", { name: "Cancel" }));
+    expect(callsNamed(zeke, "cancelMessageDelete")).toEqual([[...at, mine.id]]);
+  });
+
+  it("says each reason in its own words", async () => {
+    renderDeletes({ messages: messagesView({ deletes: [deleting(mine.id, "not-allowed")] }) });
+    expect(rowOf(await mainList(), "onboarding").textContent).toContain(
+      "Not deleted. You can no longer delete this message.",
+    );
+  });
+});
+
+describe("A deleted message that keeps its replies", () => {
+  it("says so in its place, with no name, keeping the line that opens its thread", async () => {
+    const zeke = renderDeletes({
+      messages: messagesView({ messages: [fromGrace, tombstone, mine] }),
+    });
+    const list = await mainList();
+    const row = rowOf(list, "This message was deleted.");
+    expect(row.textContent).not.toContain("Deleted account");
+    expect(within(row).queryByRole("time")).toBeNull();
+    const user = userEvent.setup();
+    await user.click(within(row).getByRole("button", { name: /2 replies/ }));
+    expect(callsNamed(zeke, "openThread")).toEqual([[...at, tombstone.id]]);
+    // Nothing else: no bar, no key.
+    await user.hover(row);
+    expect(within(row).queryByRole("toolbar")).toBeNull();
+    expect(within(row).queryByRole("button", { name: "Message actions" })).toBeNull();
+    await user.keyboard("{Backspace}");
+    await user.keyboard("e");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Edit message" })).toBeNull();
+    // The message after it starts a group of its own, its author named.
+    expect(rowOf(list, "onboarding").textContent).toContain("Ada Lovelace");
+  });
+
+  it("shows the same in the thread panel, whose replies and text box still work", async () => {
+    const reply = message(11, "Fixed it", {
+      reply: {
+        parentMessageId: tombstone.id,
+        parentSequence: tombstone.sequence,
+        parentExcerpt: "",
+        parentExcerptCut: false,
+        alsoInChannel: false,
+      },
+    });
+    renderDeletes({
+      messages: messagesView({
+        messages: [fromGrace, tombstone],
+        thread: {
+          parentMessageId: tombstone.id,
+          parent: tombstone,
+          replies: [reply],
+          status: "loaded",
+          hasOlder: false,
+          olderStatus: "idle",
+          unsent: [],
+        },
+      }),
+    });
+    const shown = await panel();
+    const items = within(shown).getAllByRole("listitem");
+    expect(items[0]?.textContent).toBe("This message was deleted.");
+    expect(within(shown).getByText("Fixed it")).toBeTruthy();
+    expect(within(shown).getByRole("textbox", { name: "Reply in thread" })).toBeTruthy();
+  });
+});
+
+describe("A thread whose parent is deleted with no reply left", () => {
+  it("says so in the panel, with Close thread", async () => {
+    const zeke = renderDeletes({
+      messages: messagesView({
+        thread: {
+          parentMessageId: "m-9",
+          parent: null,
+          replies: [],
+          status: "deleted",
+          hasOlder: false,
+          olderStatus: "idle",
+          unsent: [],
+        },
+      }),
+    });
+    const shown = await panel();
+    expect(shown.textContent).toContain("This message was deleted.");
+    expect(shown.textContent).not.toContain("Loading the thread");
+    expect(within(shown).queryByRole("textbox")).toBeNull();
+    const user = userEvent.setup();
+    // The header's X and the line's own button are both Close thread.
+    const closes = within(shown).getAllByRole("button", { name: "Close thread" });
+    expect(closes).toHaveLength(2);
+    await user.click(closes[1]!);
+    await waitFor(() => expect(callsNamed(zeke, "closeThread")).toHaveLength(1));
+  });
+});
+
+describe("Saving an edit empty", () => {
+  it("asks to delete, Cancel back to the box with the focus, Delete deletes and closes it", async () => {
+    const zeke = renderDeletes();
+    const list = await mainList();
+    const user = userEvent.setup();
+    await user.hover(rowOf(list, "onboarding"));
+    await user.keyboard("e");
+    const row = rowOf(list, "onboarding");
+    const box = within(row).getByRole<HTMLTextAreaElement>("textbox", { name: "Edit message" });
+    expect(row.textContent).toContain(
+      "Enter saves. Esc cancels. Saving it empty asks to delete it.",
+    );
+    await user.clear(box);
+    const save = within(row).getByRole("button", { name: "Save" });
+    expect(save.hasAttribute("disabled")).toBe(false);
+    await user.keyboard("{Enter}");
+    let dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByRole("heading", { name: "Delete this message?" })).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    // The box stayed open behind it, empty, and has the focus back.
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    expect(box.value).toBe("");
+    expect(callsNamed(zeke, "editMessage")).toEqual([]);
+    // Save, this time, and Delete.
+    await user.click(save);
+    dialog = await screen.findByRole("alertdialog");
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(callsNamed(zeke, "deleteMessage")).toEqual([[...at, mine.id]]);
+    expect(callsNamed(zeke, "editMessage")).toEqual([]);
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "Edit message" })).toBeNull());
+  });
+
+  it("leaves the thread panel open on Escape in its confirmation", async () => {
+    const reply = message(
+      11,
+      "My reply",
+      {
+        reply: {
+          parentMessageId: fromGrace.id,
+          parentSequence: fromGrace.sequence,
+          parentExcerpt: fromGrace.text,
+          parentExcerptCut: false,
+          alsoInChannel: false,
+        },
+      },
+      ada,
+    );
+    const zeke = renderDeletes({
+      messages: messagesView({
+        messages: [{ ...fromGrace, thread }, mine],
+        thread: {
+          parentMessageId: fromGrace.id,
+          parent: { ...fromGrace, thread },
+          replies: [reply],
+          status: "loaded",
+          hasOlder: false,
+          olderStatus: "idle",
+          unsent: [],
+        },
+      }),
+    });
+    const shown = await panel();
+    const user = userEvent.setup();
+    await deleteFromMenu(user, rowOf(shown, "My reply"));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.getByRole("complementary", { name: "Thread" })).toBeTruthy();
+    expect(callsNamed(zeke, "closeThread")).toEqual([]);
+  });
+});
