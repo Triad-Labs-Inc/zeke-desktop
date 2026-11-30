@@ -320,12 +320,15 @@ describe("Reply in thread", () => {
     expect(screen.getByRole("textbox", { name: "Message #general" })).toBeTruthy();
   });
 
-  it("is reached from the keyboard: its bar shows while anything in the row has the focus", async () => {
+  it("is reached from the keyboard: its bar shows while anything in the row has keyboard focus", async () => {
     renderThreads({ messages: messagesView() });
     const list = await mainList();
     const bar = within(rowOf(list, "Lunch?")).getByRole("toolbar", { name: "Message actions" });
     expect(bar.className).toContain("opacity-0");
-    expect(bar.className).toContain("group-focus-within:opacity-100");
+    expect(bar.className).toContain("group-has-[:focus-visible]:opacity-100");
+    // A focus a click left behind (closing the thread panel puts it back
+    // on Reply in thread) shows no bar, or two rows would show one.
+    expect(bar.className).not.toContain("focus-within");
     expect(bar.className).toContain("group-hover:opacity-100");
     // Unshown, it takes no press meant for the row above it.
     expect(bar.className).toContain("pointer-events-none");

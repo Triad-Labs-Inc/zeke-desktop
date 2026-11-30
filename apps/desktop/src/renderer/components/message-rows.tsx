@@ -491,7 +491,7 @@ const MessageRow = memo(function MessageRow({
         // the bar shows, the row is drawn whole. On screen, it is the same
         // height either way. So is it while its edit box is open, whose
         // popovers open above it.
-        "has-[[aria-expanded=true]]:[content-visibility:visible] focus-within:[content-visibility:visible] hover:[content-visibility:visible]",
+        "has-[[aria-expanded=true]]:[content-visibility:visible] has-[:focus-visible]:[content-visibility:visible] hover:[content-visibility:visible]",
         isEditing && "[content-visibility:visible]",
       )}
       style={{ containIntrinsicSize: `auto ${estimatedHeight}px` }}
@@ -517,7 +517,7 @@ const MessageRow = memo(function MessageRow({
             {/* Not shown, so a screen reader reads who wrote each message. */}
             <span className="sr-only">{name}</span>
             {/*
-             * The time of a grouped message shows on hover or focus. It is
+             * The time of a grouped message shows on hover or keyboard focus. It is
              * always in the layout (and the accessibility tree), only
              * transparent, so showing it moves nothing. Times are 24-hour
              * (`formatTime`), and the widest, "23:59", fits in the avatar's
@@ -526,7 +526,7 @@ const MessageRow = memo(function MessageRow({
              */}
             <time
               dateTime={sentAt}
-              className="flex w-8 shrink-0 justify-end text-[11px]/[22px] whitespace-nowrap text-muted-foreground opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
+              className="flex w-8 shrink-0 justify-end text-[11px]/[22px] whitespace-nowrap text-muted-foreground opacity-0 group-has-[:focus-visible]:opacity-100 group-hover:opacity-100"
             >
               {time}
             </time>
@@ -605,7 +605,7 @@ const MessageRow = memo(function MessageRow({
           <div
             aria-hidden="true"
             className={cn(
-              "absolute -inset-x-6 bottom-0 -z-10 hidden bg-sidebar group-focus-within:block group-hover:block group-has-[[aria-expanded=true]]:block",
+              "absolute -inset-x-6 bottom-0 -z-10 hidden bg-sidebar group-has-[:focus-visible]:block group-hover:block group-has-[[aria-expanded=true]]:block",
               startsGroup ? "top-3.5" : "top-0",
             )}
           />

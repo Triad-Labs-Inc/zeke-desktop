@@ -10,7 +10,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
  * The bar over a message: a small floating row of buttons at the top right
  * of a written message's row (`MessageRow` in `message-rows.tsx`), shown
  * while the pointer is on the row, keyboard focus is in it, or its More
- * menu is open. Its buttons come in as children, in order, left to right:
+ * menu is open. Keyboard focus only (`:focus-visible`): a focus a click
+ * left behind, such as Reply in thread after the thread panel closes,
+ * would otherwise keep the bar while the pointer shows another row's.
+ * Its buttons come in as children, in order, left to right:
  * {@link MessageActionButton}s, a `ToolbarSeparator` between groups, and
  * {@link MessageMoreMenu} last.
  *
@@ -35,7 +38,7 @@ export function MessageActionBar({
       className={cn(
         "absolute gap-0.5 rounded-md border bg-background p-0.5 shadow-xs",
         "pointer-events-none opacity-0",
-        "group-focus-within:pointer-events-auto group-focus-within:opacity-100",
+        "group-has-[:focus-visible]:pointer-events-auto group-has-[:focus-visible]:opacity-100",
         "group-hover:pointer-events-auto group-hover:opacity-100",
         // The More menu open: the bar stays though the pointer left the row.
         "group-has-[[aria-expanded=true]]:pointer-events-auto group-has-[[aria-expanded=true]]:opacity-100",
