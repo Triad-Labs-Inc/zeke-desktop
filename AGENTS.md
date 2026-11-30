@@ -1053,9 +1053,9 @@ touching either side.
   request: the room tells the author's connections alone, those the
   change reaches, a `MessageReacted` (the message, the emoji, who
   reacted), for a notification. Never for a reaction taken back, the
-  author's own, a deleted message or a history line. Whether the author
-  wants it is their app's to decide: the cost is one more short notice to
-  one person per reaction added.
+  author's own, or a message that read shows deleted since. Whether the
+  author wants it is their app's to decide: the cost is one more short
+  notice to one person per reaction added.
 - The room answers who is online (`onlineUsers`, `onlineUserIds` in
   `roomRouting.ts`) for a message's `<!here>`: the people with a live
   connection whose presence is `online`. It changes nothing in the room.

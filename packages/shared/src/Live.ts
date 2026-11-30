@@ -334,9 +334,9 @@ export type LiveMembersChanged = typeof LiveMembersChanged.Type;
  * {@link LiveMessagesChanged} of the channel would reach them, beside the
  * one everyone hears: nobody else learns who reacted to what from it, and
  * the author may read who reacted anyway. Only for a reaction added (a
- * change): never for one taken back, one the author made, a deleted
- * message or a history line. It is a hint for a notification, never a
- * count: an app that does not know it ignores it. Never any text.
+ * change): never for one taken back or one the author made. It is a
+ * hint for a notification, never a count: an app that does not know it
+ * ignores it. Never any text.
  */
 export const LiveMessageReacted = Schema.TaggedStruct("MessageReacted", {
   channelId: ChannelId,

@@ -276,8 +276,8 @@ export type RoomCommand =
       readonly deletedSequence: number | null;
       /** A reaction's change, and nothing else: the notice says so (`reactionOnly`). */
       readonly reactionOnly?: boolean;
-      /** A reaction added to someone else's message; missing for every other change. */
-      readonly reacted?: RoomReaction;
+      /** A reaction added to someone else's message; `null` for every other change. */
+      readonly reacted: RoomReaction | null;
     }
   | {
       readonly kind: "ChannelRead";

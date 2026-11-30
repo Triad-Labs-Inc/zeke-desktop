@@ -796,7 +796,7 @@ const messagesChanged = (
         },
         hears,
       ),
-      ...(reacted === undefined || reacted.reactorUserId === reacted.authorUserId
+      ...(reacted === null
         ? []
         : deliverTo(
             state,

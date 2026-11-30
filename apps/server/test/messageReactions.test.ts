@@ -218,6 +218,7 @@ describe("reacting through the routes", () => {
               countsChanged: false,
               deletedSequence: null,
               reactionOnly: true,
+              reacted: null,
             },
           ]);
           yield* react(team, team.linus, generalId, sent.message.id, "👍", false);
@@ -251,8 +252,7 @@ describe("reacting through the routes", () => {
           takeTold(team);
           yield* react(team, team.ada, generalId, sent.message.id, "🎉");
           const [told] = takeTold(team);
-          assert.strictEqual(told?.kind, "MessagesChanged");
-          assert.isFalse(told !== undefined && "reacted" in told);
+          assert.isTrue(told?.kind === "MessagesChanged" && told.reacted === null);
         }),
       ),
     timeout,

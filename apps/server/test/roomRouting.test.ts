@@ -399,6 +399,7 @@ const edited = (
   mentionsRemoved: false,
   countsChanged: false,
   deletedSequence: null,
+  reacted: null,
   ...extra,
 });
 
@@ -565,7 +566,7 @@ describe("a reaction added to someone's message", () => {
     assert.isTrue(Predicate.isTagged(toAda[1]?.notice, "MessageReacted"));
   });
 
-  it("reaches nobody when the author no longer hears the channel, or reacted themselves", () => {
+  it("reaches nobody when the author no longer hears the channel", () => {
     // Linus is not in the private channel: the change does not reach him, nor this.
     const elsewhere = applyCommand(
       fullRoom(),
@@ -573,13 +574,7 @@ describe("a reaction added to someone's message", () => {
       now,
     );
     assert.deepStrictEqual(recipients(elsewhere, "MessageReacted"), []);
-    const own = applyCommand(
-      fullRoom(),
-      edited(secret, false, { reacted: reactedBy("ada", "ada") }),
-      now,
-    );
-    assert.deepStrictEqual(recipients(own, "MessageReacted"), []);
-    assert.deepStrictEqual(recipients(own, "MessagesChanged"), ["ada-1", "grace-1"]);
+    assert.deepStrictEqual(recipients(elsewhere, "MessagesChanged"), ["ada-1", "grace-1"]);
   });
 });
 
