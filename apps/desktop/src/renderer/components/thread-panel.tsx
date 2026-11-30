@@ -1,6 +1,14 @@
 import type { ChannelMessagesViewEncoded } from "@zeke/shared";
 import { XIcon } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { alsoSendLabel, isConversation, placeName } from "../lib/conversations.ts";
 import type { SendQueueLine } from "../lib/sendQueueLine.ts";
 import { editLastOf } from "../lib/messageEdits.ts";
@@ -366,6 +374,9 @@ function ThreadReplies({
     older: { hasOlder: thread.hasOlder, status: thread.olderStatus, load: loadOlder },
   });
   const edits = messages.view?.channel?.edits ?? noEdits;
+  // The same array until the next view, which is how the edit box's list
+  // tells that a view arrived.
+  const rows = useMemo(() => [parent, ...thread.replies], [parent, thread.replies]);
   const { listEditing, place, pointer } = useListEditing({
     entry,
     channel,
@@ -374,6 +385,7 @@ function ThreadReplies({
     editing,
     blocked: editBlocked,
     edits,
+    rows,
     actions,
     content,
   });

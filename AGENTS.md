@@ -1360,10 +1360,12 @@ explained in the file named:
   out per message, and a newer text waits behind it and goes whatever
   the first's answer. The main process owns the text until the answer;
   the window draws `channel.edits` and each row's `canEdit` and
-  `editedAt`, and, from the render that closes the box until the save's
-  call answers, the text it just saved (`justSaved`, `shownEditOf`), so
-  the old text never shows for a frame. An answer applies wherever the window is meanwhile (cache,
-  and state if on screen).
+  `editedAt`, and, from the render that closes the box, the text it just
+  saved (`justSaved`, `shownEditOf`) until a view takes over: one that
+  shows the edit, or any view after the save's answer (the view holding
+  the edit can arrive a frame after the answer), so the old text never
+  shows for a frame. An answer applies wherever the window is meanwhile
+  (cache, and state if on screen).
 - In the window, each list (the main list, the thread panel) has one
   edit box at a time (`useMessageEditing`), window state that a channel
   change forgets, with drafts of its own, never the message box's

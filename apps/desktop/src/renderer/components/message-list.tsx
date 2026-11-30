@@ -208,6 +208,7 @@ function MessageList({
     editing,
     blocked: editBlocked,
     edits: view.edits,
+    rows: view.messages,
     actions,
     content,
   });

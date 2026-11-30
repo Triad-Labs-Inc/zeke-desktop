@@ -90,6 +90,19 @@ export const shownEditOf = (
 };
 
 /**
+ * Whether the view itself now shows what `saved`, an edit just saved, is
+ * about: it names the edit, or the message no longer holds the text it
+ * was edited from, or is not there.
+ */
+export const isShownByView = (
+  saved: JustSavedEdit,
+  messages: ReadonlyArray<{ readonly id: string; readonly text: string }>,
+  edits: ReadonlyArray<{ readonly messageId: string }>,
+): boolean =>
+  edits.some((edit) => edit.messageId === saved.messageId) ||
+  messages.find((message) => message.id === saved.messageId)?.text !== saved.savedText;
+
+/**
  * The message the Up arrow in an empty text box edits: the last of
  * `messages` the person may edit, or `undefined` for none.
  */

@@ -11,7 +11,7 @@ import {
   useState,
 } from "react";
 import { useMentionPeople } from "../lib/mentionPeople.ts";
-import { editProblemLine, type JustSavedEdit } from "../lib/messageEdits.ts";
+import { editProblemLine, isShownByView, type JustSavedEdit } from "../lib/messageEdits.ts";
 import { dayAndTime } from "../lib/messageGroups.ts";
 import { mentionNamesOf, toTypedText, unsentMentionNames } from "../lib/mentions.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
@@ -317,6 +317,7 @@ export function useListEditing({
   editing,
   blocked,
   edits,
+  rows,
   actions,
   content,
 }: {
@@ -327,11 +328,19 @@ export function useListEditing({
   editing: MessageEditing;
   blocked: string | null;
   edits: ReadonlyArray<MessageEditViewEncoded>;
+  /**
+   * The list's messages as the view gives them, the same array until the
+   * next view: a new one tells that a view arrived.
+   */
+  rows: ReadonlyArray<{ readonly id: string; readonly text: string }>;
   actions: Pick<MessageActions, "saveEdit" | "retryEdit" | "cancelEdit">;
   content: RefObject<HTMLElement | null>;
 }) {
-  const { start, save, editingId, justSaved } = editing;
+  const { start, save, viewArrived, editingId, justSaved } = editing;
   const { saveEdit, retryEdit, cancelEdit } = actions;
+  useEffect(() => {
+    viewArrived((saved) => isShownByView(saved, rows, edits));
+  }, [viewArrived, rows, edits]);
   const listEditing = useMemo<ListEditing>(
     () => ({
       editingId,

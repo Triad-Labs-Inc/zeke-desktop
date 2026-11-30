@@ -28,9 +28,9 @@ export interface DraftStore {
  * - {@link opener} is what had the focus when the box opened, for the
  *   focus to go back to once it closes.
  * - {@link save} closes the box and, in the same render, shows the text
- *   saved ({@link justSaved}) until the main process answers the save,
- *   which brings that edit in its view: the box never gives way to the
- *   old text for a frame. Another place forgets it too.
+ *   saved ({@link justSaved}) until a view of the main process takes
+ *   over ({@link viewArrived}): the box never gives way to the old text
+ *   for a frame. Another place forgets it too.
  */
 export interface MessageEditing {
   /** The message whose edit box is open, or `null`. */
@@ -38,11 +38,21 @@ export interface MessageEditing {
   readonly start: (messageId: string) => void;
   readonly close: () => void;
   /**
-   * Closes the box, shows `edit` as just saved and runs `call`, the save;
-   * `edit` stops showing once `call` settles, whatever its answer.
+   * Closes the box, shows `edit` as just saved and runs `call`, the save,
+   * which says whether the main process took it (its answer's view names
+   * the edit). One it did not take stops showing at once.
    */
-  readonly save: (edit: JustSavedEdit, call: () => Promise<unknown>) => void;
-  /** The edits saved here whose save has not answered yet, by message id. */
+  readonly save: (edit: JustSavedEdit, call: () => Promise<boolean>) => void;
+  /**
+   * For each view of the main process the list draws: forgets the edits
+   * just saved that the view now speaks for. That is one the view shows
+   * itself (`isShownByView`), and any whose save has answered: the answer
+   * is not the moment to forget, since the view that holds the edit can
+   * reach the window a frame after it, but every view after the answer is
+   * at least as new as it.
+   */
+  readonly viewArrived: (isShownByView: (edit: JustSavedEdit) => boolean) => void;
+  /** The edits saved here that no view speaks for yet, by message id. */
   readonly justSaved: ReadonlyMap<string, JustSavedEdit>;
   readonly drafts: DraftStore;
   readonly opener: () => Element | null;
@@ -92,15 +102,26 @@ export function useMessageEditing(placeKey: string): MessageEditing {
     edits: ReadonlyMap<string, JustSavedEdit>;
   }>({ placeKey, edits: nothingSaved });
   const opener = useRef<Element | null>(null);
-  const editing = useMemo(
-    () => ({
+  // The edits just saved whose save has answered. By identity, so a later
+  // save of the same message is not taken for the earlier one.
+  const answered = useRef(new WeakSet<JustSavedEdit>());
+  const editing = useMemo(() => {
+    const forget = (isOver: (edit: JustSavedEdit) => boolean) =>
+      setSaved((current) => {
+        if (current.placeKey !== placeKey) {
+          return current;
+        }
+        const edits = new Map([...current.edits].filter(([, edit]) => !isOver(edit)));
+        return edits.size === current.edits.size ? current : { placeKey, edits };
+      });
+    return {
       drafts: draftsInMemory(),
       start: (messageId: string) => {
         opener.current = document.activeElement;
         setOpen({ placeKey, messageId });
       },
       close: () => setOpen({ placeKey, messageId: null }),
-      save: (edit: JustSavedEdit, call: () => Promise<unknown>) => {
+      save: (edit: JustSavedEdit, call: () => Promise<boolean>) => {
         setOpen({ placeKey, messageId: null });
         setSaved((current) => ({
           placeKey,
@@ -109,22 +130,22 @@ export function useMessageEditing(placeKey: string): MessageEditing {
             edit,
           ),
         }));
-        const forget = () =>
-          setSaved((current) => {
-            // Only this save's own entry: a later save of the message replaced it.
-            if (current.placeKey !== placeKey || current.edits.get(edit.messageId) !== edit) {
-              return current;
+        void call().then(
+          (taken) => {
+            if (taken) {
+              answered.current.add(edit);
+            } else {
+              forget((other) => other === edit);
             }
-            const edits = new Map(current.edits);
-            edits.delete(edit.messageId);
-            return { placeKey, edits };
-          });
-        void call().then(forget, forget);
+          },
+          () => forget((other) => other === edit),
+        );
       },
+      viewArrived: (isShownByView: (edit: JustSavedEdit) => boolean) =>
+        forget((edit) => answered.current.has(edit) || isShownByView(edit)),
       opener: () => opener.current,
-    }),
-    [placeKey],
-  );
+    };
+  }, [placeKey]);
   const editingId = open.placeKey === placeKey ? open.messageId : null;
   const justSaved = saved.placeKey === placeKey ? saved.edits : nothingSaved;
   return useMemo(() => ({ ...editing, editingId, justSaved }), [editing, editingId, justSaved]);

@@ -220,6 +220,9 @@ async function editFromMenu(user: ReturnType<typeof userEvent.setup>, row: HTMLE
   return waitFor(() => editBox(row));
 }
 
+/** What the row of the "Lunch" message reads now. */
+const lunchRowText = async () => rowOf(await mainList(), "Lunch").textContent;
+
 describe("Edit message in More", () => {
   it("is first in the menu of the person's own messages only, with its key", async () => {
     renderEdits();
@@ -574,7 +577,7 @@ describe("An edit not saved yet", () => {
 
     /** Edits `lunchAt` to "Lunch at noon today" while `editMessage` waits for `answer`. */
     async function saveUnanswered() {
-      renderEdits({ messages: messagesView({ messages: [fromGrace, lunchAt] }) });
+      const zeke = renderEdits({ messages: messagesView({ messages: [fromGrace, lunchAt] }) });
       const answer = Promise.withResolvers<MessagesViewEncoded>();
       window.zeke.editMessage = () => answer.promise;
       const user = userEvent.setup();
@@ -582,6 +585,7 @@ describe("An edit not saved yet", () => {
       await user.type(box, " today", { skipClick: true });
       await user.keyboard("{Enter}");
       return {
+        zeke,
         answer: async (view: MessagesViewEncoded) => {
           await act(async () => {
             answer.resolve(view);
@@ -597,6 +601,40 @@ describe("An edit not saved yet", () => {
       expect(queryEditBox()).toBeNull();
       expect(row.textContent).toContain("Lunch at noon today");
       expect(within(row).getByText("Saving…")).toBeTruthy();
+    });
+
+    const saving = {
+      messageId: lunchAt.id,
+      text: "Lunch at noon today",
+      status: "saving",
+      problem: null,
+    } as const;
+
+    it("keeps the new text when the view that holds the edit comes after the answer", async () => {
+      const { zeke, answer } = await saveUnanswered();
+      // As the main process does: a view from before the edit, then the
+      // answer (not drawn, since a view came while the call was out), and
+      // only then the view that holds the edit.
+      act(() => zeke.pushMessages(messagesView({ messages: [fromGrace, lunchAt] })));
+      expect(await lunchRowText()).toContain("Lunch at noon today");
+      await answer(messagesView({ messages: [fromGrace, lunchAt], edits: [saving] }));
+      expect(await lunchRowText()).toContain("Lunch at noon today");
+      act(() =>
+        zeke.pushMessages(messagesView({ messages: [fromGrace, lunchAt], edits: [saving] })),
+      );
+      expect(await lunchRowText()).toContain("Lunch at noon today");
+      // Once the save has answered, the next view speaks alone: an edit it
+      // no longer names is over.
+      act(() => zeke.pushMessages(messagesView({ messages: [fromGrace, lunchAt] })));
+      expect(await lunchRowText()).not.toContain("today");
+    });
+
+    it("shows the saved text again when the main process did not take the save", async () => {
+      const { answer } = await saveUnanswered();
+      await answer(messagesView({ messages: [fromGrace, lunchAt] }));
+      const row = rowOf(await mainList(), "Lunch");
+      expect(row.textContent).not.toContain("today");
+      expect(within(row).queryByText("Saving…")).toBeNull();
     });
 
     it("gives way to the answer: an edit that failed says so", async () => {
