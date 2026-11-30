@@ -1,4 +1,5 @@
 import {
+  type FileDownloadStatus,
   type FileRendition,
   type MessageFilePlace,
   type MessageFilesView,
@@ -7,25 +8,8 @@ import {
   wholeImageAsPreviewMaxSize,
   wholeImageMaxPixels,
 } from "@zeke/shared";
-import {
-  type FileKind,
-  filePreviewMaxSize,
-  isPreviewKind,
-  type PreviewKind,
-} from "@zeke/shared/messageFileRules";
-import {
-  Clock,
-  Context,
-  Deferred,
-  Effect,
-  FiberMap,
-  Layer,
-  Ref,
-  Result,
-  Schema,
-  Semaphore,
-} from "effect";
-import { imageHeaderBytes, type ImageSize, imageSizeOf } from "@zeke/shared/imageSizes";
+import type { FileKind, PreviewKind } from "@zeke/shared/messageFileRules";
+import { Clock, Context, Deferred, Effect, FiberMap, Layer, Ref, Result, Semaphore } from "effect";
 import path from "node:path";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
@@ -33,7 +17,7 @@ import { Cache } from "../cache/Cache.ts";
 import type { ChannelKey } from "../channelKey.ts";
 import { Messages } from "../messages/Messages.ts";
 import type { HeldFile } from "../messages/messagesState.ts";
-import { type FileBody, type FileReadFailure, ServerApi, ServerUnreachable } from "../ServerApi.ts";
+import { type FileReadFailure, ServerApi, ServerUnreachable } from "../ServerApi.ts";
 import {
   followRefusals,
   noTokenDoubts,
@@ -41,9 +25,15 @@ import {
   type TokenDoubts,
   tokenWorked,
 } from "../tokenDoubts.ts";
-import { nextChunk, removeStaleDownloads, writeDownload } from "./downloadFiles.ts";
+import { removeStaleDownloads, writeDownload } from "./downloadFiles.ts";
 import {
-  bodyStallMillis,
+  exactBody,
+  PreviewRefused,
+  readImageHead,
+  readPreviewBody,
+  resumedBody,
+} from "./fileStreams.ts";
+import {
   downloadProgressInterval,
   type FilesState,
   filesViewOf,
@@ -51,8 +41,6 @@ import {
   fileRetryPause,
   refusedKeyOf,
   noFiles,
-  isDrawablePreview,
-  previewBodyTimeout,
   previewFetchesAtOnce,
   safeDownloadName,
   withDownload,
@@ -96,7 +84,7 @@ import {
  *   it, and closing the view cancels the request.
  * - A whole image (a tile's or the large view's) reaches the window only
  *   once its own header, read from the stream's first bytes
- *   ({@link readImageHead}), says a size within the rendition's bound
+ *   (`readImageHead` in `fileStreams.ts`), says a size within the rendition's bound
  *   (`wholeImageMaxPixels`): the uploader's width and height are claims,
  *   and may be missing. One that says none or more is `refused` for the
  *   run, and the stream goes on from the bytes read, with no second
@@ -161,16 +149,6 @@ type PreviewFetch =
   | { readonly kind: "unavailable" };
 
 /**
- * A preview whose own header says no size, or more than the window may
- * decode (`isDrawablePreview`): the same bytes would come again, so it is
- * refused for the run, never waited for.
- */
-class PreviewRefused extends Schema.TaggedError<
-  PreviewRefused,
-  { readonly brand: unique symbol }
->()("PreviewRefused", {}) {}
-
-/**
  * What a failed read of a file says: the token refused, the connection,
  * or else gone for the person (the file, its channel or its workspace is
  * not there for them, or the server refuses it: asking again would get
@@ -182,206 +160,6 @@ const classifyReadFailure = (failure: FileReadFailure): "gone" | "refused" | "co
     : failure instanceof ServerUnreachable
       ? "connection"
       : "gone";
-
-/**
- * The whole body of a preview, at most `filePreviewMaxSize` bytes of one
- * of the preview kinds as the server's `content-type` names it, exactly
- * as many as its `content-length` says when it says (a proxy may drop
- * it); any other answer is unexpected, and the body is cancelled.
- */
-const readPreviewBody = (body: FileBody) =>
-  Effect.gen(function* () {
-    const kind = body.kind;
-    if (
-      !isPreviewKind(kind) ||
-      body.size === 0 ||
-      (body.size !== undefined && body.size > filePreviewMaxSize)
-    ) {
-      body.cancel();
-      return yield* new ServerUnreachable({ reason: "unexpected-answer" });
-    }
-    const limit = body.size ?? filePreviewMaxSize;
-    const bytes = yield* Effect.tryPromise({
-      try: async () => {
-        const reader = body.body.getReader();
-        const chunks: Array<Uint8Array> = [];
-        let received = 0;
-        while (true) {
-          const chunk = await reader.read();
-          if (chunk.done) {
-            break;
-          }
-          if (received + chunk.value.length > limit) {
-            await reader.cancel();
-            throw new Error("longer than said");
-          }
-          chunks.push(chunk.value);
-          received += chunk.value.length;
-        }
-        if (received === 0 || (body.size !== undefined && received !== body.size)) {
-          throw new Error("shorter than said");
-        }
-        const joined = new Uint8Array(received);
-        let at = 0;
-        for (const chunk of chunks) {
-          joined.set(chunk, at);
-          at += chunk.length;
-        }
-        return joined;
-      },
-      catch: () => new ServerUnreachable({ reason: "network" }),
-    }).pipe(
-      Effect.timeoutOrElse({
-        duration: previewBodyTimeout,
-        orElse: () => Effect.fail(new ServerUnreachable({ reason: "timeout" })),
-      }),
-      Effect.onError(() => Effect.sync(body.cancel)),
-    );
-    // Never decoded here: its header must say a size the window may decode.
-    if (!isDrawablePreview(imageSizeOf(bytes))) {
-      return yield* new PreviewRefused();
-    }
-    return { kind, bytes };
-  });
-
-/**
- * A whole image's body as the window's `<img>` reads it: exactly `size`
- * bytes (the file's, from its message), else it breaks, so a body a proxy
- * cut short, compressed or lengthened never passes for the picture. It
- * breaks too once the server sends nothing for {@link bodyStallMillis},
- * or the window reads nothing for as long, so a stream never holds its
- * slot for good. `ended` runs once, however it ends.
- */
-export const exactBody = (
-  body: FileBody,
-  size: number,
-  ended: () => void,
-  stallMillis = bodyStallMillis,
-): ReadableStream<Uint8Array> => {
-  const reader = body.body.getReader();
-  let received = 0;
-  let over = false;
-  let idle: ReturnType<typeof setTimeout> | undefined;
-  const end = () => {
-    clearTimeout(idle);
-    if (!over) {
-      over = true;
-      ended();
-    }
-  };
-  const stop = () => {
-    body.cancel();
-    reader.cancel().catch(() => {});
-    end();
-  };
-  return new ReadableStream<Uint8Array>({
-    start(controller) {
-      idle = setTimeout(() => {
-        stop();
-        controller.error(new Error("The picture was not read."));
-      }, stallMillis);
-    },
-    async pull(controller) {
-      clearTimeout(idle);
-      try {
-        const chunk = await nextChunk(reader, stallMillis);
-        if (chunk.done) {
-          if (received !== size) {
-            throw new Error("shorter than said");
-          }
-          end();
-          controller.close();
-          return;
-        }
-        received += chunk.value.length;
-        if (received > size) {
-          throw new Error("longer than said");
-        }
-        controller.enqueue(chunk.value);
-      } catch {
-        stop();
-        controller.error(new Error("The picture did not arrive whole."));
-        return;
-      }
-      // The window reads on, or the stream stops.
-      idle = setTimeout(() => {
-        stop();
-        controller.error(new Error("The picture was not read."));
-      }, stallMillis);
-    },
-    cancel: stop,
-  });
-};
-
-/** What {@link readImageHead} read of a whole image's stream before it answers. */
-interface ImageHead {
-  /** The size the image's own header says, or `null` for none in what was read. */
-  readonly imageSize: ImageSize | null;
-  /** The bytes read, in order: the stream goes on after them. */
-  readonly chunks: ReadonlyArray<Uint8Array>;
-  /** Whether the stream ended within them. */
-  readonly done: boolean;
-  /** Reads on after them. */
-  readonly reader: ReadableStreamDefaultReader<Uint8Array>;
-}
-
-/**
- * Reads the first bytes of a whole image's body until its header says a
- * size (`imageSizeOf`), at most `imageHeaderBytes` (or the file's `size`,
- * when smaller) or the stream's end, each chunk within `stallMillis`.
- * Fails as the connection when the stream breaks or stalls; the body is
- * then cancelled.
- */
-export const readImageHead = (body: FileBody, size: number, stallMillis = bodyStallMillis) =>
-  Effect.tryPromise({
-    try: async (): Promise<ImageHead> => {
-      const reader = body.body.getReader();
-      const chunks: Array<Uint8Array> = [];
-      const enough = Math.min(imageHeaderBytes, size);
-      let head = new Uint8Array(0);
-      while (true) {
-        const imageSize = imageSizeOf(head);
-        if (imageSize !== null || head.length >= enough) {
-          return { imageSize, chunks, done: false, reader };
-        }
-        const chunk = await nextChunk(reader, stallMillis);
-        if (chunk.done) {
-          return { imageSize: null, chunks, done: true, reader };
-        }
-        chunks.push(chunk.value);
-        // Only up to the header's bound is joined, so this stays small.
-        const joined = new Uint8Array(Math.min(head.length + chunk.value.length, enough));
-        joined.set(head);
-        joined.set(chunk.value.subarray(0, joined.length - head.length), head.length);
-        head = joined;
-      }
-    },
-    catch: () => new ServerUnreachable({ reason: "network" }),
-  }).pipe(Effect.onError(() => Effect.sync(body.cancel)));
-
-/** The body `head` came from, whole again: the bytes read, then the rest of the stream. */
-const resumedBody = (body: FileBody, head: ImageHead): FileBody => ({
-  ...body,
-  body: new ReadableStream<Uint8Array>({
-    start(controller) {
-      for (const chunk of head.chunks) {
-        controller.enqueue(chunk);
-      }
-      if (head.done) {
-        controller.close();
-      }
-    },
-    async pull(controller) {
-      const chunk = await head.reader.read();
-      if (chunk.done) {
-        controller.close();
-      } else {
-        controller.enqueue(chunk.value);
-      }
-    },
-    cancel: () => head.reader.cancel(),
-  }),
-});
 
 const makeMessageFiles = Effect.gen(function* () {
   const accounts = yield* Accounts;
@@ -702,6 +480,29 @@ const makeMessageFiles = Effect.gen(function* () {
         : yield* servePreview(place, held);
     });
 
+  /**
+   * Writes where the download of `fileId` stands: the one way a download's
+   * status is set, whoever sets it (a press, the download's own steps).
+   */
+  const setDownload = (
+    accountId: string,
+    fileId: string,
+    size: number,
+    status: FileDownloadStatus,
+    received: number,
+    savedName?: string,
+  ) =>
+    update((current) =>
+      withDownload(current, {
+        accountId,
+        fileId,
+        size,
+        status,
+        received,
+        ...(savedName === undefined ? {} : { savedName }),
+      }),
+    );
+
   /** Sends one download's progress to the window, at most every `downloadProgressInterval`. */
   const progressOf = (place: MessageFilePlace, size: number) => {
     // When the window was last sent this download's progress.
@@ -726,9 +527,8 @@ const makeMessageFiles = Effect.gen(function* () {
   const runDownload = (place: MessageFilePlace, held: HeldFile, session: SignedInSession) =>
     Effect.gen(function* () {
       const size = held.file.size;
-      const base = { accountId: place.accountId, fileId: place.fileId, size };
-      const setStatus = (status: "downloading" | "done" | "failed" | "gone", received: number) =>
-        update((current) => withDownload(current, { ...base, status, received }));
+      const setStatus = (status: FileDownloadStatus, received: number, savedName?: string) =>
+        setDownload(place.accountId, place.fileId, size, status, received, savedName);
       yield* setStatus("downloading", 0);
       const folder = yield* downloadsFolder.folder;
       if (folder === undefined) {
@@ -799,14 +599,7 @@ const makeMessageFiles = Effect.gen(function* () {
       }
       // The latest copy: what Show in Finder shows, and what it is named for.
       savedPaths.set(fileKeyOf(place.accountId, place.fileId), outcome.path);
-      yield* update((current) =>
-        withDownload(current, {
-          ...base,
-          status: "done",
-          received: size,
-          savedName: path.basename(outcome.path),
-        }),
-      );
+      yield* setStatus("done", size, path.basename(outcome.path));
       return yield* downloadsFolder.showInFolder(outcome.path);
     });
 
@@ -823,17 +616,16 @@ const makeMessageFiles = Effect.gen(function* () {
         );
         return;
       }
-      const base = { accountId: place.accountId, fileId: place.fileId, size: held.file.size };
+      const setStatus = (status: FileDownloadStatus) =>
+        setDownload(place.accountId, place.fileId, held.file.size, status, 0);
       if ((yield* Ref.get(state)).unavailable.has(key)) {
-        yield* update((current) => withDownload(current, { ...base, status: "gone", received: 0 }));
+        yield* setStatus("gone");
         return;
       }
       // The person asked: a token refused by itself is tried all the same.
       const session = yield* sessionFor(place.accountId, true);
       if (session === undefined) {
-        yield* update((current) =>
-          withDownload(current, { ...base, status: "failed", received: 0 }),
-        );
+        yield* setStatus("failed");
         return;
       }
       yield* FiberMap.run(downloads, key, runDownload(place, held, session), {

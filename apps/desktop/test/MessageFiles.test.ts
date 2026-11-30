@@ -23,9 +23,9 @@ import { Cache } from "../src/main/cache/Cache.ts";
 import { cacheFileName, previewsFolderName } from "../src/main/cache/cacheFiles.ts";
 import { answerFileRequest } from "../src/main/messageFiles/fileProtocol.ts";
 import { fileRetryPause } from "../src/main/messageFiles/messageFileLists.ts";
+import { exactBody } from "../src/main/messageFiles/fileStreams.ts";
 import {
   DownloadsFolder,
-  exactBody,
   MessageFiles,
   MessageFilesListener,
 } from "../src/main/messageFiles/MessageFiles.ts";
