@@ -104,13 +104,18 @@ export const FileKind = Schema.Literals(fileKinds);
 
 /** What each problem of `fileNameProblem` says when the server refuses a name. */
 const nameProblemMessages = {
-  empty: "A file needs a name with at least one character that is not a space.",
+  empty: "A file needs a name with at least one character that is not a space or a dot.",
   "too-long": `A file name holds at most ${fileNameMaxLength} characters.`,
   "not-allowed":
-    "A file name cannot hold control characters, line separators or text direction controls.",
+    "A file name cannot hold control characters, line separators, text direction or zero-width characters, or a slash or backslash.",
+  spacing:
+    "A file name cannot start or end with a space, hold two spaces in a row, or any space but a plain one. cleanFileName fixes the name.",
 } as const;
 
-/** A file's name as the person's computer gave it; see `fileNameProblem`. */
+/**
+ * A file's name as the app sends it: the computer's name passed through
+ * `cleanFileName` first; see `fileNameProblem` for what is refused.
+ */
 export const FileName = Schema.String.check(
   Schema.makeFilter((name: string) => {
     const problem = fileNameProblem(name);

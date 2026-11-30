@@ -3,6 +3,7 @@ import { Effect, Exit, Schema } from "effect";
 import {
   detectFileKind,
   fileNameMaxLength,
+  cleanFileName,
   fileNameProblem,
   filePieceSize,
   isPreviewKind,
@@ -69,18 +70,21 @@ describe("pieces", () => {
 });
 
 describe("file names", () => {
-  it("may hold anything but controls, separators and direction marks", () => {
+  it("may hold anything but controls, path separators, direction and zero-width characters, and odd spacing", () => {
     for (const name of [
       "photo.png",
-      "../../etc/passwd",
       "rapport d'été.pdf",
       "名前.txt",
       '"a".txt',
+      ".hidden",
+      "CON",
+      "a b.txt",
     ]) {
       assert.strictEqual(fileNameProblem(name), undefined, name);
     }
-    assert.strictEqual(fileNameProblem(""), "empty");
-    assert.strictEqual(fileNameProblem("   "), "empty");
+    for (const name of ["", "   ", ".", "..", "..."]) {
+      assert.strictEqual(fileNameProblem(name), "empty", JSON.stringify(name));
+    }
     assert.strictEqual(fileNameProblem("a".repeat(fileNameMaxLength + 1)), "too-long");
     for (const name of [
       "a\r\nb",
@@ -90,10 +94,72 @@ describe("file names", () => {
       "a\u2028b",
       "photo\u202egnp.exe",
       "a\u2066b",
+      "a\u061cb",
+      "a\u200eb",
+      "a\u200fb",
+      "\u200b",
+      "a\u200cb",
+      "a\u200db",
+      "a\u2060b",
+      "\ufeffa",
       "a\ud800b",
+      "../../x",
+      "a/b",
+      "a\\b",
     ]) {
       assert.strictEqual(fileNameProblem(name), "not-allowed", JSON.stringify(name));
     }
+    for (const name of [
+      `invoice.pdf${" ".repeat(200)}.exe`,
+      " a.txt",
+      "a.txt ",
+      "a  b",
+      "a\u00a0b",
+      "a\u3000b",
+      "a\tb",
+    ]) {
+      // A tab is a control too: refused as not allowed, before the spacing.
+      assert.include(["spacing", "not-allowed"], fileNameProblem(name), JSON.stringify(name));
+    }
+    assert.strictEqual(fileNameProblem(`invoice.pdf${" ".repeat(200)}.exe`), "spacing");
+    assert.strictEqual(fileNameProblem("a\u00a0b"), "spacing");
+  });
+
+  it("are cleaned into names the server takes, but an empty one", () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ["photo.png", "photo.png"],
+      ["../../x", "x"],
+      ["C:\\Users\\ada\\b.txt", "b.txt"],
+      ["dir/", ""],
+      [`invoice.pdf${" ".repeat(200)}.exe`, "invoice.pdf .exe"],
+      ["  a \t\n b  ", "a b"],
+      ["a\u00a0\u3000b", "a b"],
+      ["photo\u202egnp.exe", "photognp.exe"],
+      ["a\u061cb\u200e\u200f\u2066c", "abc"],
+      ["\u200b", ""],
+      ["\ufeffa\u2060b\u200c\u200d", "ab"],
+      ["a\u0000b\u007f", "ab"],
+      ["a\u2028b", "a b"],
+      ["a\ud800b", "a\ufffdb"],
+      ["..", ".."],
+      ["CON", "CON"],
+      [".bashrc", ".bashrc"],
+    ];
+    for (const [name, expected] of cases) {
+      const cleaned = cleanFileName(name);
+      assert.strictEqual(cleaned, expected, JSON.stringify(name));
+      assert.include([undefined, "empty"], fileNameProblem(cleaned), JSON.stringify(name));
+      // Cleaning is done once: a clean name stays as it is.
+      assert.strictEqual(cleanFileName(cleaned), cleaned);
+    }
+    // Too long: cut in the stem, keeping the extension, never inside a character.
+    const long = cleanFileName(`${"é😀".repeat(200)}.tar.gz`);
+    assert.isAtMost(long.length, fileNameMaxLength);
+    assert.isTrue(long.endsWith(".gz"));
+    assert.isTrue(long.isWellFormed());
+    assert.strictEqual(fileNameProblem(long), undefined);
+    const noExtension = cleanFileName("a".repeat(fileNameMaxLength + 10));
+    assert.strictEqual(noExtension, "a".repeat(fileNameMaxLength));
   });
 
   it.effect("are checked when an upload starts, with the size and an image's sides", () =>

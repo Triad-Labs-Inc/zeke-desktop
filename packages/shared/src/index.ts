@@ -200,12 +200,14 @@ export {
   unsentUploadsRemovePath,
 } from "./MessageFiles.ts";
 export {
+  cleanFileName,
   detectFileKind,
   fileContentTypes,
   fileKinds,
   fileKindSniffLength,
   fileNameMaxLength,
   fileNameProblem,
+  type FileNameProblem,
   filePieceSize,
   filePreviewMaxSize,
   fileUploadsPerMinute,

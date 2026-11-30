@@ -554,8 +554,15 @@ describe("uploading and sending a file", () => {
           assert.strictEqual(decodeURIComponent(encoded), name);
           assert.include(disposition, `filename="rapport _final_ _t_ (1).txt"`);
 
-          // Refused at the start: control characters, a long name, sizes.
+          // Refused at the start: control, direction and zero-width
+          // characters, a path, spaces hiding an extension, a name of dots,
+          // a long name, sizes.
           for (const body of [
+            { name: String.fromCharCode(0x200b), size: 1 },
+            { name: "../../x", size: 1 },
+            { name: "a\\b", size: 1 },
+            { name: `invoice.pdf${" ".repeat(200)}.exe`, size: 1 },
+            { name: "..", size: 1 },
             { name: `a${String.fromCharCode(13, 10)}Set-Cookie: x`, size: 1 },
             { name: `a${String.fromCharCode(0x202e)}gnp.exe`, size: 1 },
             { name: "a".repeat(256), size: 1 },

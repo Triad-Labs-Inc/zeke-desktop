@@ -119,7 +119,7 @@ const filesUnavailable = new WorkspacesUnavailable({
 const storeFailure = { FileStoreUnavailable: () => Effect.fail(filesUnavailable) };
 
 const invalidStartRequest = new InvalidWorkspaceRequest({
-  message: `Send JSON like { "name": "…", "size": <bytes, 1 to ${maxFileSize}> }, with "width" and "height" for an image, and a name of at most ${fileNameMaxLength} characters with no control characters.`,
+  message: `Send JSON like { "name": "…", "size": <bytes, 1 to ${maxFileSize}> }, with "width" and "height" for an image, and a name of at most ${fileNameMaxLength} characters as cleanFileName leaves it: no control, direction or zero-width characters, no slash or backslash, single plain spaces only.`,
 });
 
 const bytesRequired = new InvalidWorkspaceRequest({

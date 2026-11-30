@@ -156,34 +156,102 @@ export const pieceLengthOf = (size: number, piece: number, pieceSize: number) =>
 };
 
 /**
- * Characters a file name may not hold: the C0 and C1 controls and DEL,
- * the line and paragraph separators, and the text direction controls,
- * which could make a name read as another (`photo<RLO>gpj.exe`).
+ * Characters a file name may not hold: the controls (`Cc`: C0, C1, DEL),
+ * the format characters (`Cf`: every text direction control, U+061C,
+ * U+200E and U+200F, U+202A to U+202E, U+2066 to U+2069, and the
+ * zero-width ones, U+200B to U+200D, U+2060, U+FEFF), and the line and
+ * paragraph separators. A direction control can make a name read as
+ * another (`photo<RLO>gpj.exe`); a zero-width one makes a name that looks
+ * empty or like another's. (A ZWJ emoji sequence loses its joiners in
+ * {@link cleanFileName}, and shows as its separate emoji.)
  */
-const forbiddenNameCharacters =
-  // oxlint-disable-next-line no-control-regex -- matching controls is the point
-  /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+const forbiddenNameCharacter = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
+const forbiddenNameCharacters = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
+const formatCharacters = /\p{Cf}/gu;
+const pathSeparator = /[/\\]/;
+
+/** The longest extension {@link cleanFileName} keeps when it cuts a name. */
+const keptExtensionMaxLength = 16;
 
 /** Why a file name cannot be used. */
-export type FileNameProblem = "empty" | "too-long" | "not-allowed";
+export type FileNameProblem = "empty" | "too-long" | "not-allowed" | "spacing";
+
+/**
+ * `name` made into one the server takes, for an app to apply to the name
+ * the computer gave before it starts an upload, so an honest app is never
+ * refused for a name it could fix:
+ *
+ * 1. a lone surrogate becomes U+FFFD;
+ * 2. only the base name is kept: everything up to the last `/` or `\`
+ *    goes (`../../x` is `x`, `C:\a\b.txt` is `b.txt`);
+ * 3. format characters (direction controls, zero-width ones) go;
+ * 4. every run of whitespace (tabs, line breaks, no-break and wide spaces
+ *    included) becomes one space, and the ends are trimmed, so no run of
+ *    spaces can push `.exe` out of sight;
+ * 5. what controls remain go;
+ * 6. a name longer than {@link fileNameMaxLength} is cut in its stem,
+ *    keeping its extension (up to 16 characters), never inside a character.
+ *
+ * The result can still be refused as `empty` (nothing left, or only
+ * dots): the app then names the file itself, say `file`. It does not touch
+ * Windows device names (`CON`, `aux.txt`) or leading dots: those are only
+ * a problem when a file is saved, so the app's save step handles them.
+ * `fileNameProblem(cleanFileName(name))` is `undefined` or `empty`.
+ */
+export const cleanFileName = (name: string): string => {
+  const base = name.toWellFormed().split(/[/\\]/).at(-1) ?? "";
+  const cleaned = base
+    .replace(formatCharacters, "")
+    .replace(/\s+/gu, " ")
+    .replace(forbiddenNameCharacters, "")
+    .trim();
+  if (cleaned.length <= fileNameMaxLength) {
+    return cleaned;
+  }
+  const dot = cleaned.lastIndexOf(".");
+  const extension =
+    dot > 0 && cleaned.length - dot <= keptExtensionMaxLength ? cleaned.slice(dot) : "";
+  const stem = Array.from(extension === "" ? cleaned : cleaned.slice(0, dot));
+  let cut = "";
+  for (const character of stem) {
+    if (cut.length + character.length + extension.length > fileNameMaxLength) {
+      break;
+    }
+    cut += character;
+  }
+  return `${cut.trimEnd()}${extension}`;
+};
 
 /**
  * What is wrong with `name` as a file's name, or `undefined` when it can
- * be used. A name is only ever shown and offered as the download's name:
- * it never names a path or a key in storage, so slashes and dots are
- * fine. It is refused when it is empty or only whitespace, longer than
- * {@link fileNameMaxLength}, not well-formed UTF-16, or holds a character
- * of {@link forbiddenNameCharacters}.
+ * be used. A name is only ever shown and offered as the download's name,
+ * never a path or a key in storage, but it is shown to other people, so
+ * the server refuses what could mislead them:
+ *
+ * - `not-allowed`: not well-formed UTF-16, a character of
+ *   {@link forbiddenNameCharacter} (controls, direction and zero-width
+ *   characters, line separators), or a path separator (`/`, `\`);
+ * - `empty`: nothing but whitespace, or only dots (`.`, `..`);
+ * - `too-long`: longer than {@link fileNameMaxLength};
+ * - `spacing`: whitespace at either end, a run of two or more, or any
+ *   whitespace but a plain space.
+ *
+ * Every one of them but `empty` is what {@link cleanFileName} fixes, so an
+ * app that cleans a name first is refused only for an empty one.
  */
 export const fileNameProblem = (name: string): FileNameProblem | undefined => {
-  if (!name.isWellFormed() || forbiddenNameCharacters.test(name)) {
+  if (!name.isWellFormed() || forbiddenNameCharacter.test(name) || pathSeparator.test(name)) {
     return "not-allowed";
   }
-  if (name.trim().length === 0) {
+  const trimmed = name.trim();
+  if (trimmed.length === 0 || /^\.+$/.test(trimmed)) {
     return "empty";
   }
   if (name.length > fileNameMaxLength) {
     return "too-long";
+  }
+  if (trimmed !== name || /\s\s/u.test(name) || /[^\S ]/u.test(name)) {
+    return "spacing";
   }
   return undefined;
 };
