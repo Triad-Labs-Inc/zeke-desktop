@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import { Database, type DatabaseError, drizzleOf, toDatabaseError } from "./Database.ts";
 import type { ChannelAccess, NoChannelAccess } from "./channels.ts";
 import { checkCanRead } from "./messageRows.ts";
-import { messages, threadReads, workspaceMembers } from "./schema.ts";
+import { isShownRow, messages, threadReads, workspaceMembers } from "./schema.ts";
 import { ParentMessageNotFound } from "./threads.ts";
 import { activeMember, uuidShape } from "./workspaces.ts";
 
@@ -97,15 +97,16 @@ export const markThreadRead = (
         readonly last_seen_sequence: string | number | null;
       }>(
         sql`with parent as (
-          select m.workspace_id, m.channel_id, m.id, m.author_user_id,
-            coalesce(m.last_reply_sequence, 0) as last_reply_sequence
-          from ${messages} as m
-          where m.workspace_id = ${access.workspaceId}::uuid
-            and m.channel_id = ${access.channelId}::uuid
-            and m.id = ${input.parentMessageId}::uuid
-            and m.kind = 'text'
-            and m.parent_message_id is null
-            and (m.deleted_at is null or m.reply_count > 0)
+          select ${messages.workspaceId} as workspace_id, ${messages.channelId} as channel_id,
+            ${messages.id} as id, ${messages.authorUserId} as author_user_id,
+            coalesce(${messages.lastReplySequence}, 0) as last_reply_sequence
+          from ${messages}
+          where ${messages.workspaceId} = ${access.workspaceId}::uuid
+            and ${messages.channelId} = ${access.channelId}::uuid
+            and ${messages.id} = ${input.parentMessageId}::uuid
+            and ${messages.kind} = 'text'
+            and ${messages.parentMessageId} is null
+            and ${isShownRow}
             and exists (
               select 1 from ${workspaceMembers}
               where ${workspaceMembers.workspaceId} = ${access.workspaceId}::uuid
