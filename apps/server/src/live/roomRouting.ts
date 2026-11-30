@@ -58,7 +58,15 @@ export type {
  * about access: notices carry no message text, and the app reads everything
  * through the server's routes, which check Postgres again. So a stale note
  * can leak at most "something happened in channel X", "someone is typing"
- * or "someone is online", and only until the next check.
+ * or "someone is online", and only until the next check. One notice says
+ * more: `MessageReacted` tells a message's author who reacted to it, with
+ * which emoji, and the message's id, so an author just removed from a
+ * private channel whose note is still stale can learn that much of a
+ * reaction added meanwhile. That is accepted: it lasts only until the
+ * removal's own `NotesRefreshed` (or `AccessEnded`) lands, or at worst the
+ * check deadline; it carries no text; and the author could read the very
+ * same reactions on their own message a moment before. Nothing cheaper
+ * stops it: the room holds no other answer about access.
  *
  * Notes are read by different requests and can arrive out of order: a
  * connect or a check reads a note and then calls the room, and a write's
