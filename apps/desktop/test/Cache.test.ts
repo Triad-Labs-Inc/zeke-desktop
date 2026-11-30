@@ -1184,6 +1184,93 @@ describe("what an edit leaves on the disk", () => {
   );
 });
 
+describe("what a delete leaves on the disk", () => {
+  it.effect("leaves no text of a deleted message, nor its excerpt on a reply, in any file", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const parentText = "zq-deleted-parent-text-71540";
+      const ownText = "zq-deleted-own-text-71541";
+      yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          const summary = {
+            replyCount: 1,
+            lastReplyAt: message(generalId, 3).createdAt,
+            lastReplySequence: 3,
+            recentRepliers: [],
+            following: false,
+            lastSeenSequence: 0,
+          };
+          const parent: Message = {
+            ...message(generalId, 2),
+            text: `${parentText} parent`,
+            thread: summary,
+          };
+          const alsoSent: Message = {
+            ...message(generalId, 3),
+            reply: {
+              parentMessageId: parent.id,
+              parentSequence: parent.sequence,
+              parentExcerpt: parent.text,
+              parentExcerptCut: false,
+              alsoInChannel: true,
+              thread: summary,
+            },
+          };
+          const own = { ...message(generalId, 4), text: `${ownText} own` };
+          yield* cache.saveMessages(
+            keyOf(generalId),
+            stretchOf([message(generalId, 1), parent, alsoSent, own]),
+          );
+          // Copied into the main file, as a checkpoint at any time would.
+          const raw = rawFile(folder);
+          raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+          raw.close();
+          assert.isTrue(markerOnDisk(folder, parentText));
+          assert.isTrue(markerOnDisk(folder, ownText));
+          // A delete's answer, or the catch-up of changes: the parent stays a
+          // tombstone with its reply, the other leaves; the log is truncated
+          // a moment later, as after an edit.
+          const deletedAt = DateTime.makeUnsafe(Date.UTC(2026, 10, 30));
+          const tombstone = (of: Message, change: number, thread: Message["thread"]): Message => ({
+            ...of,
+            text: "",
+            author: null,
+            mentions: null,
+            editedAt: null,
+            reply: null,
+            thread,
+            change,
+            deletedAt,
+          });
+          yield* cache.saveChanges(
+            keyOf(generalId),
+            [tombstone(parent, 1, summary), tombstone(own, 2, null)],
+            { from: 0, reached: 2 },
+          );
+          assert.isTrue(markerOnDisk(folder, parentText));
+          yield* TestClock.adjust("1 second");
+          assert.strictEqual(walSize(folder), 0);
+          assert.isFalse(markerOnDisk(folder, parentText));
+          assert.isFalse(markerOnDisk(folder, ownText));
+          const newest = cachedMessages(yield* cache.newestMessages(keyOf(generalId), 50));
+          assert.deepStrictEqual(
+            newest.map((entry) => [entry.sequence, entry.text]),
+            [
+              [1, message(generalId, 1).text],
+              [2, ""],
+              [3, message(generalId, 3).text],
+            ],
+          );
+          assert.strictEqual(newest[2]?.reply?.parentExcerpt, "");
+        }),
+      );
+      assert.isFalse(markerOnDisk(folder, parentText));
+      assert.isFalse(markerOnDisk(folder, ownText));
+    }),
+  );
+});
+
 /** An error as `node:sqlite` throws it. */
 const sqliteError = (errcode: number, errstr: string) =>
   Object.assign(new Error("a message that may hold values"), {

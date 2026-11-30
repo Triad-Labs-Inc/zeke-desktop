@@ -783,6 +783,50 @@ describe("deletes in the cache", () => {
     database.close();
   });
 
+  it("keep a deleted message's text, and a deleted parent's excerpt, in no row, also after the file is opened again", () => {
+    const { filePath, database } = openFile();
+    const parentText = "zq-deleted-parent-text-63018";
+    const replyText = "zq-deleted-reply-text-63019";
+    const parent = { ...written(1), text: `${parentText} and more` };
+    // Sixty replies shown in the main list, more than a page, and plain ones.
+    const replies = Array.from({ length: 120 }, (_, index) =>
+      replyTo(parent, index + 2, index + 1, index % 2 === 0),
+    );
+    const own = { ...written(122), text: `${replyText} too` };
+    database.saveMessages(engine, generalId, pageAt([parent], 1, 0));
+    database.saveMessages(engine, generalId, feed([...replies, own], 1));
+    /** The rows of the file, every column, that hold `marker` anywhere. */
+    const rowsHolding = (marker: string) => {
+      const raw = new DatabaseSync(filePath);
+      try {
+        return raw
+          .prepare("SELECT * FROM messages")
+          .all()
+          .filter((row) => Object.values(row).some((value) => String(value).includes(marker)));
+      } finally {
+        raw.close();
+      }
+    };
+    assert.lengthOf(rowsHolding(parentText), 1 + 60);
+    assert.lengthOf(rowsHolding(replyText), 1);
+    database.takeTextOverwritten();
+    database.saveChanges(
+      engine,
+      generalId,
+      [deletedCopy(parent, 1, threadOf(120, 121)), deletedCopy(own, 2)],
+      { from: 0, reached: 2 },
+    );
+    // Written over: `Cache.ts` truncates the write-ahead log after it.
+    assert.isTrue(database.takeTextOverwritten());
+    assert.deepStrictEqual(rowsHolding(parentText), []);
+    assert.deepStrictEqual(rowsHolding(replyText), []);
+    database.close();
+    const reopened = openCacheDatabase(filePath);
+    assert.deepStrictEqual(rowsHolding(parentText), []);
+    assert.deepStrictEqual(rowsHolding(replyText), []);
+    reopened.close();
+  });
+
   it("take a deleted reply out of its thread, and its parent's summary back, which a stale page cannot move forward again", () => {
     const { database } = openFile();
     const parent = { ...written(1), thread: threadOf(2, 3) };
