@@ -1265,6 +1265,33 @@ describe("uploads nothing will send", () => {
     );
   });
 
+  it.effect("keep their record when the removal gets an answer that is not the server's", () => {
+    const world = adaWorld();
+    const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(10));
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+        const ready = yield* waitForAll(world.draft, "ready", 1);
+        const [held] = draftIn(ready, world.draft)?.attachments ?? [];
+        const fileId = uploadNamed(world, "notes.txt")?.id ?? "-";
+        // A proxy's page, or a 500: the server may still hold the upload.
+        world.files.faults.push({
+          method: "DELETE",
+          pathEnd: fileId,
+          answer: { status: 500, body: "Oops" },
+        });
+        yield* attachments.remove(world.draft, held?.id ?? "");
+        yield* waitForServer(() => fileRequests(world, "DELETE", fileId).length === 1);
+        yield* settleALot;
+        const records = yield* (yield* Cache).openUploads(ada.id);
+        assert.deepStrictEqual(
+          records.map((record) => record.fileId),
+          [fileId],
+        );
+      }),
+    );
+  });
+
   it.effect("starts no upload of an account while it signs out", () => {
     const world = adaWorld();
     const first = writeTestFile(world.folder, "first.txt", patternBytes(10, 1));

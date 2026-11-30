@@ -451,7 +451,7 @@ describe("uploads nothing will send", () => {
     [new FileNotFound({ message: "" }), "done"],
     [new ChannelNotFound({ message: "" }), "done"],
     [new WorkspaceNotFound({ message: "" }), "done"],
-    [new ServerUnreachable({ reason: "unexpected-answer" }), "done"],
+    [new ServerUnreachable({ reason: "unexpected-answer" }), "wait"],
     [new ServerUnreachable({ reason: "network" }), "wait"],
     [new ServerUnreachable({ reason: "unavailable" }), "wait"],
     [new NotSignedIn({ message: "" }), "sign-in"],

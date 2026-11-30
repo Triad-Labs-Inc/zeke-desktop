@@ -576,16 +576,17 @@ export const uploadsToRemove = <Prepared>(
 
 /**
  * What a failed removal of an open upload means for its record: `wait`
- * (no connection, a timeout, the server busy: kept, tried again once the
- * server answers), `sign-in` (a 401: kept while `Accounts` checks the
- * token), or `done` (forgotten): the server no longer holds it for the
- * person (sent, removed, swept, the channel or the workspace gone for
- * them), or answered what the app cannot act on, which the server's own
- * sweep of uploads never sent resolves a day after the upload started.
+ * (no connection, a timeout, the server busy, or an answer that is not our
+ * server's, such as a proxy's page or a 500: kept, tried again at the
+ * account's next sweep, which runs only on its triggers, so a server that
+ * always answers so is never asked in a loop), `sign-in` (a 401: kept
+ * while `Accounts` checks the token), or `done` (forgotten): the server
+ * no longer holds it for the person (sent, removed, swept, the channel or
+ * the workspace gone for them), or refused it in words of its own.
  */
 export const removalOutcome = (failure: FileCallFailure): "done" | "wait" | "sign-in" => {
   if (failure instanceof ServerUnreachable) {
-    return failure.reason === "unexpected-answer" ? "done" : "wait";
+    return "wait";
   }
   return failure instanceof NotSignedIn ? "sign-in" : "done";
 };
