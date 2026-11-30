@@ -188,8 +188,9 @@ const bytesOfResponse = (response: Response) =>
   Effect.promise(async () => new Uint8Array(await response.arrayBuffer()));
 
 /**
- * A one-piece file of `bytes` uploaded and completed by `session`: its
- * view as the complete route answers it.
+ * A one-piece file of `bytes` uploaded and completed by `session` (from
+ * the app installation `installationId`, when given): its view as the
+ * complete route answers it.
  */
 const upload = (
   team: Team,
@@ -197,10 +198,11 @@ const upload = (
   channelId: string,
   bytes: Uint8Array<ArrayBuffer>,
   name = "file.bin",
+  installationId?: string,
 ) =>
   Effect.gen(function* () {
     const started = yield* expectJson(
-      yield* start(team, session, channelId, { name, size: bytes.length }),
+      yield* start(team, session, channelId, { name, size: bytes.length, installationId }),
       200,
       FileUploadStarted,
     );
@@ -1168,10 +1170,15 @@ const uploadUncompleted = (
   session: TestSession,
   channelId: string,
   bytes: Uint8Array<ArrayBuffer>,
+  installationId?: string,
 ) =>
   Effect.gen(function* () {
     const started = yield* expectJson(
-      yield* start(team, session, channelId, { name: "file.bin", size: bytes.length }),
+      yield* start(team, session, channelId, {
+        name: "file.bin",
+        size: bytes.length,
+        installationId,
+      }),
       200,
       FileUploadStarted,
     );
@@ -1473,19 +1480,60 @@ describe("completing", () => {
   );
 });
 
+/** `POST` the unsent uploads remove route with `body` as JSON, as Linus by default. */
+const removeUnsent = (
+  team: Team,
+  body: unknown,
+  headers: Record<string, string> = jsonHeaders(team.linus.token),
+) =>
+  team.fetch(unsentUploadsRemovePath, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+  });
+
 describe("removing one's own unsent uploads", () => {
   it.live(
-    "removes every unsent upload of the person's but those kept, in every workspace, and nothing else",
+    "removes every unsent upload of the installation's but those kept, in every workspace, and nothing else",
     () =>
       withTeam((team) =>
         Effect.gen(function* () {
           const generalId = yield* generalOf(team);
-          // Linus: two unsent uploads here, one still uploading, one kept,
-          // one sent, and one in a workspace of his own.
-          const unsent = yield* upload(team, team.linus, generalId, bytesOf("unsent"));
-          const uploading = yield* uploadUncompleted(team, team.linus, generalId, pngBytes);
-          const kept = yield* upload(team, team.linus, generalId, bytesOf("kept"));
-          const sent = yield* upload(team, team.linus, generalId, bytesOf("sent"));
+          const installation = crypto.randomUUID();
+          // Linus, from this installation: two unsent uploads here, one
+          // still uploading, one kept, one sent, and one in a workspace of
+          // his own.
+          const unsent = yield* upload(
+            team,
+            team.linus,
+            generalId,
+            bytesOf("unsent"),
+            "file.bin",
+            installation,
+          );
+          const uploading = yield* uploadUncompleted(
+            team,
+            team.linus,
+            generalId,
+            pngBytes,
+            installation,
+          );
+          const kept = yield* upload(
+            team,
+            team.linus,
+            generalId,
+            bytesOf("kept"),
+            "file.bin",
+            installation,
+          );
+          const sent = yield* upload(
+            team,
+            team.linus,
+            generalId,
+            bytesOf("sent"),
+            "file.bin",
+            installation,
+          );
           yield* expectJson(
             yield* send(team, team.linus, generalId, { fileIds: [sent.id] }),
             200,
@@ -1510,34 +1558,53 @@ describe("removing one's own unsent uploads", () => {
             team.linus,
             ownGeneral,
             bytesOf("elsewhere"),
+            "file.bin",
+            installation,
           );
-          // Grace's unsent upload is hers alone.
-          const graces = yield* upload(team, team.grace, generalId, bytesOf("grace"));
+          // An upload started with no installation id waits for the sweep.
+          const unnamed = yield* upload(team, team.linus, generalId, bytesOf("unnamed"));
+          // Grace's unsent upload is hers alone, even from the same id.
+          const graces = yield* upload(
+            team,
+            team.grace,
+            generalId,
+            bytesOf("grace"),
+            "file.bin",
+            installation,
+          );
 
-          const removeUnsent = (
-            body: unknown,
-            headers: Record<string, string> = jsonHeaders(team.linus.token),
-          ) =>
-            team.fetch(unsentUploadsRemovePath, {
-              method: "POST",
-              headers,
-              body: JSON.stringify(body),
-            });
-          // The CSRF rule and the bound on `keep`.
+          // The CSRF rule, the bound on `keep`, and the installation id,
+          // which is required and must be a UUID.
           yield* expectJson(
-            yield* removeUnsent({ keep: [] }, bearer(team.linus.token)),
+            yield* removeUnsent(
+              team,
+              { installationId: installation, keep: [] },
+              bearer(team.linus.token),
+            ),
             400,
             InvalidWorkspaceRequest,
           );
           yield* expectJson(
-            yield* removeUnsent({
+            yield* removeUnsent(team, {
+              installationId: installation,
               keep: Array.from({ length: maxKeptUploads + 1 }, () => crypto.randomUUID()),
             }),
             400,
             InvalidWorkspaceRequest,
           );
+          yield* expectJson(yield* removeUnsent(team, { keep: [] }), 400, InvalidWorkspaceRequest);
+          yield* expectJson(
+            yield* removeUnsent(team, { installationId: "not-a-uuid", keep: [] }),
+            400,
+            InvalidWorkspaceRequest,
+          );
+          yield* expectJson(
+            yield* removeUnsent(team, { installationId: null, keep: [] }),
+            400,
+            InvalidWorkspaceRequest,
+          );
           const answer = yield* expectJson(
-            yield* removeUnsent({ keep: [kept.id] }),
+            yield* removeUnsent(team, { installationId: installation, keep: [kept.id] }),
             200,
             UnsentUploadsRemoved,
           );
@@ -1546,22 +1613,11 @@ describe("removing one's own unsent uploads", () => {
             removed: 3,
             remaining: 0,
           });
-          const statuses = yield* onDatabase(
-            team.database,
-            messageFileStatusesForTests([
-              unsent.id,
-              uploading,
-              elsewhere.id,
-              kept.id,
-              sent.id,
-              graces.id,
-            ]),
-          );
+          const ids = [unsent.id, uploading, elsewhere.id, kept.id, sent.id, unnamed.id, graces.id];
+          const statuses = yield* onDatabase(team.database, messageFileStatusesForTests(ids));
           assert.deepStrictEqual(
-            [unsent.id, uploading, elsewhere.id, kept.id, sent.id, graces.id].map((id) =>
-              statuses.get(id),
-            ),
-            ["removing", "removing", "removing", "ready", "ready", "ready"],
+            ids.map((id) => statuses.get(id)),
+            ["removing", "removing", "removing", "ready", "ready", "ready", "ready"],
           );
           // Their bytes went (the test rooms run the background inline),
           // and their unfinished upload was aborted.
@@ -1574,12 +1630,118 @@ describe("removing one's own unsent uploads", () => {
           assert.strictEqual(team.memoryFiles.uploads.size, 0);
           // The rest still serve.
           assert.strictEqual((yield* download(team, team.linus, generalId, kept.id)).status, 200);
+          assert.strictEqual(
+            (yield* download(team, team.linus, generalId, unnamed.id)).status,
+            200,
+          );
           assert.strictEqual((yield* download(team, team.grace, generalId, sent.id)).status, 200);
           assert.strictEqual((yield* download(team, team.grace, generalId, graces.id)).status, 200);
           // Nothing left: a second call removes nothing.
           assert.deepStrictEqual(
-            yield* expectJson(yield* removeUnsent({ keep: [kept.id] }), 200, UnsentUploadsRemoved),
+            yield* expectJson(
+              yield* removeUnsent(team, { installationId: installation, keep: [kept.id] }),
+              200,
+              UnsentUploadsRemoved,
+            ),
             { _tag: "UnsentUploadsRemoved", removed: 0, remaining: 0 },
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "one installation's call leaves the same person's uploads on another installation alone",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const computerA = crypto.randomUUID();
+          const computerB = crypto.randomUUID();
+          // Computer A: a file attached to a draft, and one still uploading.
+          const attached = yield* upload(
+            team,
+            team.linus,
+            generalId,
+            bytesOf("attached"),
+            "file.bin",
+            computerA,
+          );
+          const midUpload = yield* expectJson(
+            yield* start(team, team.linus, generalId, {
+              name: "big.bin",
+              size: filePieceSize + 1,
+              installationId: computerA,
+            }),
+            200,
+            FileUploadStarted,
+          );
+          yield* expectJson(
+            yield* putPiece(
+              team,
+              team.linus,
+              generalId,
+              midUpload.fileId,
+              1,
+              new Uint8Array(filePieceSize),
+            ),
+            200,
+            FilePieceStored,
+          );
+          // Computer B: one left behind by a crash.
+          const leftOnB = yield* upload(
+            team,
+            team.linus,
+            generalId,
+            bytesOf("left on B"),
+            "file.bin",
+            computerB,
+          );
+
+          // B starts, with no drafts of its own.
+          assert.deepStrictEqual(
+            yield* expectJson(
+              yield* removeUnsent(team, { installationId: computerB, keep: [] }),
+              200,
+              UnsentUploadsRemoved,
+            ),
+            { _tag: "UnsentUploadsRemoved", removed: 1, remaining: 0 },
+          );
+          const afterB = yield* onDatabase(
+            team.database,
+            messageFileStatusesForTests([attached.id, midUpload.fileId, leftOnB.id]),
+          );
+          assert.deepStrictEqual(
+            [afterB.get(attached.id), afterB.get(midUpload.fileId), afterB.get(leftOnB.id)],
+            ["ready", "uploading", "removing"],
+          );
+          // A goes on: its last piece is stored, and it sends its draft.
+          yield* expectJson(
+            yield* putPiece(team, team.linus, generalId, midUpload.fileId, 2, new Uint8Array(1)),
+            200,
+            FilePieceStored,
+          );
+          yield* expectJson(
+            yield* send(team, team.linus, generalId, { fileIds: [attached.id] }),
+            200,
+            MessageSent,
+          );
+          // A's own call, keeping nothing, removes A's unsent upload.
+          assert.deepStrictEqual(
+            yield* expectJson(
+              yield* removeUnsent(team, { installationId: computerA, keep: [] }),
+              200,
+              UnsentUploadsRemoved,
+            ),
+            { _tag: "UnsentUploadsRemoved", removed: 1, remaining: 0 },
+          );
+          const afterA = yield* onDatabase(
+            team.database,
+            messageFileStatusesForTests([attached.id, midUpload.fileId]),
+          );
+          assert.deepStrictEqual(
+            [afterA.get(attached.id), afterA.get(midUpload.fileId)],
+            ["ready", "removing"],
           );
         }),
       ),

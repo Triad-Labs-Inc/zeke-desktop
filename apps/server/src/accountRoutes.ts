@@ -31,11 +31,14 @@ import { tellNotificationSettingsChanged } from "./tellRooms.ts";
  *   may be left out, by an app from before it: the value stored stays.
  * - `POST /api/me/unsent-uploads/remove` with `RemoveUnsentUploadsRequest`
  *   (`content-type: application/json`): removes the person's own uploads
- *   not sent, in every workspace, except the ids in `keep` (the ones the
+ *   not sent that the calling app's installation (`installationId`)
+ *   started, in every workspace, except the ids in `keep` (the ones that
  *   app's queued messages and drafts still need), and answers
  *   `UnsentUploadsRemoved`. Keyed by the session's person alone, like the
- *   settings: it names no workspace, touches no one else's upload and no
- *   sent file, and answers counts only. The bytes go in the background.
+ *   settings: it names no workspace, touches no one else's upload, no
+ *   upload of the person's other installations and no sent file, and
+ *   answers counts only. The installation id is never logged. The bytes
+ *   go in the background.
  *
  * Only these exact paths; any other method on one is 404, like any route
  * the server does not have. Sign-in comes first, then the body. Success is
@@ -79,7 +82,7 @@ const saveSettings = Effect.gen(function* () {
 const unsentRemovedPerCall = 100;
 
 const invalidKeepRequest = new InvalidWorkspaceRequest({
-  message: `Send JSON like { "keep": ["<file id>", …] }, with at most ${maxKeptUploads} ids.`,
+  message: `Send JSON like { "installationId": "<uuid>", "keep": ["<file id>", …] }, with at most ${maxKeptUploads} ids.`,
 });
 
 const encodeUnsentRemoved = HttpServerResponse.schemaJson(UnsentUploadsRemoved);
@@ -89,6 +92,7 @@ const removeUnsentUploads = Effect.gen(function* () {
   const user = yield* (yield* Auth).currentUser;
   const body = yield* decodeJsonBody(RemoveUnsentUploadsRequest, invalidKeepRequest);
   const { removed, remaining } = yield* (yield* MessageFiles).startRemovingUnsentOf(user.id, {
+    installationId: body.installationId,
     keep: body.keep,
     limit: unsentRemovedPerCall,
   });

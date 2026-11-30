@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "4aedb723-fb12-411f-a2c8-9175da02fc42",
+  "id": "b7d32727-b2ac-420f-8350-d9d6e1b5d651",
   "prevIds": [
     "f137a2d4-31fd-4936-8b30-4928a19740a8"
   ],
@@ -548,6 +548,22 @@
         "notNull": true,
         "dimensions": 0,
         "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "installation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
         "generated": null,
         "identity": null,
         "entityType": "columns"

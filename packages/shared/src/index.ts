@@ -189,6 +189,7 @@ export {
   FileUploadCompleted,
   FileUploadRemoved,
   FileUploadStarted,
+  InstallationId,
   MessageFile,
   maxKeptUploads,
   RemoveUnsentUploadsRequest,

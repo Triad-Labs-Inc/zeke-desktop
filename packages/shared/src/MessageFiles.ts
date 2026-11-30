@@ -19,7 +19,8 @@ import {
  *    {@link channelFilesPath} with {@link StartFileUploadRequest}: its
  *    name and size, and for an image the width and height the app read.
  *    The answer, {@link FileUploadStarted}, gives the file's id, the size
- *    of a piece and how many pieces to send.
+ *    of a piece and how many pieces to send. The body also carries the
+ *    app's {@link InstallationId} (see below).
  * 2. `PUT` each piece to {@link filePiecePath}, numbered from 1, its raw
  *    bytes as the body with `content-type: application/octet-stream`:
  *    every piece but the last is exactly `pieceSize` bytes, the last holds
@@ -44,10 +45,19 @@ import {
  * (`DELETE`) every upload it will not send: a file taken out of a draft, a
  * draft discarded, an app quitting cleanly. No route lists a person's open
  * uploads; instead, at its start and at each sign-in, an app `POST`s
- * {@link unsentUploadsRemovePath} with the ids its queued messages and
- * drafts still need, which removes every other unsent upload of the
- * person, in every workspace, so uploads a crash left behind give back
- * their places.
+ * {@link unsentUploadsRemovePath} with its installation id and the ids
+ * its queued messages and drafts still need, which removes every other
+ * unsent upload that installation started for the person, in every
+ * workspace, so uploads a crash left behind give back their places.
+ *
+ * The installation id ({@link InstallationId}) is a random UUID an app
+ * makes once per installation and keeps: it carries nothing about the
+ * person or the machine (never derived from hardware), and only scopes
+ * that removal to the uploads of the installation calling it, so the same
+ * person's other computer, with drafts this one knows nothing of, keeps
+ * its uploads. The server stores it on the upload's row, never logs it
+ * and never answers it in any read. An upload started without one is
+ * never removed by that call, only by the sweep a day after its start.
  *
  * Reading: `GET` {@link channelFilePath} and {@link filePreviewPath}, with
  * the session as for every route, answer the bytes to whoever can read
@@ -97,9 +107,10 @@ export const filePreviewPath = (workspaceId: string, channelId: string, fileId: 
 
 /**
  * `POST` with {@link RemoveUnsentUploadsRequest} (`content-type:
- * application/json`): removes the signed-in person's own uploads not sent,
- * in every workspace, except those in `keep`; answers
- * {@link UnsentUploadsRemoved}. Keyed by the session's person alone.
+ * application/json`): removes the signed-in person's own uploads not sent
+ * that the installation `installationId` started, in every workspace,
+ * except those in `keep`; answers {@link UnsentUploadsRemoved}. Keyed by
+ * the session's person alone.
  */
 export const unsentUploadsRemovePath = "/api/me/unsent-uploads/remove";
 
@@ -138,6 +149,16 @@ export const FileSize = Schema.Int.check(
   Schema.isLessThanOrEqualTo(maxFileSize),
 );
 
+/**
+ * An app installation's id: a random UUID it made once, never derived from
+ * hardware, carrying nothing about the person or the machine. It scopes
+ * {@link RemoveUnsentUploadsRequest} to the uploads that installation
+ * started; the server never logs it or answers it back.
+ */
+export const InstallationId = Schema.String.check(Schema.isUUID());
+
+export type InstallationId = typeof InstallationId.Type;
+
 /** An image's width or height, as the app read it: for layout only. */
 const ImageSide = Schema.Int.check(
   Schema.isGreaterThanOrEqualTo(1),
@@ -147,13 +168,17 @@ const ImageSide = Schema.Int.check(
 /**
  * The JSON body of `POST` {@link channelFilesPath}. `width` and `height`
  * go together, for an image only; the server keeps them only when the
- * bytes turn out to be an image. Other fields are ignored.
+ * bytes turn out to be an image. `installationId` is the app's
+ * {@link InstallationId}: optional, so an app without one still uploads,
+ * but only an upload that names one is removed by
+ * {@link RemoveUnsentUploadsRequest}. Other fields are ignored.
  */
 export const StartFileUploadRequest = Schema.Struct({
   name: FileName,
   size: FileSize,
   width: Schema.optionalKey(ImageSide),
   height: Schema.optionalKey(ImageSide),
+  installationId: Schema.optionalKey(InstallationId),
 }).check(
   Schema.makeFilter((body) =>
     (body.width === undefined) !== (body.height === undefined)
@@ -225,12 +250,16 @@ export type FilePreviewStored = typeof FilePreviewStored.Type;
 export const maxKeptUploads = 50;
 
 /**
- * The JSON body of `POST` {@link unsentUploadsRemovePath}: the uploads the
- * app still needs (those of its queued messages and drafts), at most
- * {@link maxKeptUploads}. Every other upload of the person not sent is
- * removed. Other fields are ignored.
+ * The JSON body of `POST` {@link unsentUploadsRemovePath}: the calling
+ * app's {@link InstallationId}, required, and the uploads it still needs
+ * (those of its queued messages and drafts), at most
+ * {@link maxKeptUploads}. Every other upload of the person not sent that
+ * this installation started is removed; those of other installations, and
+ * those started with no installation id, are not. Other fields are
+ * ignored.
  */
 export const RemoveUnsentUploadsRequest = Schema.Struct({
+  installationId: InstallationId,
   keep: Schema.Array(FileId).check(Schema.isMaxLength(maxKeptUploads)),
 });
 

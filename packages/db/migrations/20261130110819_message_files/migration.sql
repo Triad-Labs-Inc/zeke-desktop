@@ -16,6 +16,7 @@ CREATE TABLE "message_files" (
 	"pieces" jsonb DEFAULT '{}' NOT NULL,
 	"piece_writes" integer DEFAULT 0 NOT NULL,
 	"preview_writes" smallint DEFAULT 0 NOT NULL,
+	"installation_id" uuid,
 	"message_id" uuid,
 	"position" integer,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,

@@ -1025,6 +1025,10 @@ export type MessageFileStatus = (typeof messageFileStatuses)[number];
  *   the preview the upload took, each counted before its bytes are
  *   stored, so the bytes one upload makes the server write stay bounded
  *   (`fileWritesPerPiece`, `maxPreviewWrites`).
+ * - `installation_id` is the installation of the app that started the
+ *   upload, as it said (a random id it made once, carrying nothing about
+ *   the person or the machine), null when it said none. Only removing
+ *   that installation's unsent uploads reads it; no read answers it.
  * - `message_id` is null until a send attaches the file, with its
  *   `position` in the message (0 to 9) and `attached_at`; then it never
  *   changes. The foreign key to `messages` refuses to delete a message
@@ -1062,6 +1066,7 @@ export const messageFiles = pgTable(
       .notNull(),
     pieceWrites: integer("piece_writes").default(0).notNull(),
     previewWrites: smallint("preview_writes").default(0).notNull(),
+    installationId: uuid("installation_id"),
     messageId: uuid("message_id"),
     position: integer("position"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -1084,7 +1089,8 @@ export const messageFiles = pgTable(
     // foreign key to `users` when a user is deleted.
     index("message_files_uploader_idx").on(table.uploaderUserId, table.createdAt),
     // The uploader's open uploads (not sent and not being removed: still
-    // uploading, or complete and waiting to be sent), counted at each start.
+    // uploading, or complete and waiting to be sent), counted at each start
+    // and removed by one installation (`startRemovingUnsentUploadsOf`).
     index("message_files_open_idx")
       .on(table.uploaderUserId)
       .where(sql`${table.messageId} is null and ${table.status} <> 'removing'`),

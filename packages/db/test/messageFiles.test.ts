@@ -101,6 +101,7 @@ const makeTeam = Effect.gen(function* () {
         size: input.size ?? 10,
         width: 4,
         height: 3,
+        installationId: null,
       });
       yield* recordUploadId(access, { fileId, uploadId: `upload-${fileId}` });
       yield* recordPiece(access, {
@@ -176,6 +177,7 @@ describe("starting an upload", () => {
             size: 5,
             width: null,
             height: null,
+            installationId: null,
           });
           const row = yield* rowOf(fileId);
           assert.strictEqual(row?.status, "uploading");
@@ -194,7 +196,13 @@ describe("starting an upload", () => {
           const open = yield* createChannel(owner, { name: "open", visibility: "public" });
           const viewer = yield* team.accessOf(team.linus, open.id);
           const refused = yield* Effect.result(
-            startFileUpload(viewer, { name: "a", size: 1, width: null, height: null }),
+            startFileUpload(viewer, {
+              name: "a",
+              size: 1,
+              width: null,
+              height: null,
+              installationId: null,
+            }),
           );
           assert.isTrue(Result.isFailure(refused));
           if (Result.isFailure(refused)) {
@@ -206,13 +214,25 @@ describe("starting an upload", () => {
           const completed: Array<string> = [];
           for (let index = 1; index < maxOpenUploads; index += 1) {
             if (index % 2 === 0) {
-              yield* startFileUpload(access, { name: "a", size: 1, width: null, height: null });
+              yield* startFileUpload(access, {
+                name: "a",
+                size: 1,
+                width: null,
+                height: null,
+                installationId: null,
+              });
             } else {
               completed.push(yield* team.upload(team.ada, team.generalId, { kind: null }));
             }
           }
           const startOne = Effect.result(
-            startFileUpload(access, { name: "a", size: 1, width: null, height: null }),
+            startFileUpload(access, {
+              name: "a",
+              size: 1,
+              width: null,
+              height: null,
+              installationId: null,
+            }),
           );
           const tooMany = yield* startOne;
           assert.isTrue(Result.isFailure(tooMany));
@@ -224,7 +244,13 @@ describe("starting an upload", () => {
           yield* team.send(team.ada, team.generalId, "", [completed[0] ?? ""]);
           assert.isTrue(Result.isSuccess(yield* startOne));
           yield* failsWith(
-            startFileUpload(access, { name: "a", size: 1, width: null, height: null }),
+            startFileUpload(access, {
+              name: "a",
+              size: 1,
+              width: null,
+              height: null,
+              installationId: null,
+            }),
             "UploadLimitReached",
           );
           yield* startRemovingUpload(access, completed[1] ?? "");
@@ -239,11 +265,18 @@ describe("starting an upload", () => {
               size: 1,
               width: null,
               height: null,
+              installationId: null,
             });
             yield* startRemovingUpload(linusAccess, started.fileId);
           }
           const tooFast = yield* Effect.result(
-            startFileUpload(linusAccess, { name: "a", size: 1, width: null, height: null }),
+            startFileUpload(linusAccess, {
+              name: "a",
+              size: 1,
+              width: null,
+              height: null,
+              installationId: null,
+            }),
           );
           assert.isTrue(Result.isFailure(tooFast));
           if (Result.isFailure(tooFast)) {
@@ -261,7 +294,13 @@ describe("starting an upload", () => {
             yield* forgetFiles(deleted.removedFiles.map((file) => file.fileId));
           }
           const stillCounted = yield* Effect.result(
-            startFileUpload(graceAccess, { name: "a", size: 1, width: null, height: null }),
+            startFileUpload(graceAccess, {
+              name: "a",
+              size: 1,
+              width: null,
+              height: null,
+              installationId: null,
+            }),
           );
           assert.isTrue(Result.isFailure(stillCounted));
           if (Result.isFailure(stillCounted)) {
@@ -286,6 +325,7 @@ describe("pieces, the preview and completing", () => {
             size: 20,
             width: 10,
             height: 10,
+            installationId: null,
           });
           // Pieces stored at the same moment keep each other's tags.
           yield* Effect.all(
@@ -404,7 +444,13 @@ describe("starts at the same moment", () => {
           const starts = yield* Effect.all(
             Array.from({ length: maxOpenUploads + 5 }, () =>
               Effect.result(
-                startFileUpload(access, { name: "a", size: 1, width: null, height: null }),
+                startFileUpload(access, {
+                  name: "a",
+                  size: 1,
+                  width: null,
+                  height: null,
+                  installationId: null,
+                }),
               ),
             ),
             { concurrency: "unbounded" },
@@ -416,7 +462,13 @@ describe("starts at the same moment", () => {
           }
           // Someone else's starts are not held to that person's count.
           const ada = yield* team.accessOf(team.ada, team.generalId);
-          yield* startFileUpload(ada, { name: "a", size: 1, width: null, height: null });
+          yield* startFileUpload(ada, {
+            name: "a",
+            size: 1,
+            width: null,
+            height: null,
+            installationId: null,
+          });
         }),
       ),
     timeout,
@@ -438,6 +490,7 @@ describe("bounded writes", () => {
             size: filePieceSize + 1,
             width: null,
             height: null,
+            installationId: null,
           });
           // Before the store's upload is recorded, nothing is written.
           yield* failsWith(startPieceWrite(access, fileId), "MessageFileNotReady");

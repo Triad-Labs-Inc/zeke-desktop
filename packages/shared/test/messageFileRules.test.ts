@@ -171,7 +171,15 @@ describe("file names", () => {
         width: 2,
         height: 3,
       });
+      const installationId = crypto.randomUUID();
+      assert.deepStrictEqual(yield* decode({ name: "a", size: 1, installationId }), {
+        name: "a",
+        size: 1,
+        installationId,
+      });
       for (const body of [
+        { name: "a", size: 1, installationId: "not-a-uuid" },
+        { name: "a", size: 1, installationId: null },
         { name: "a", size: 0 },
         { name: "a", size: maxFileSize + 1 },
         { name: "a", size: 1.5 },

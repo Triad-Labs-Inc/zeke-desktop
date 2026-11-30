@@ -143,6 +143,7 @@ export class MessageFiles extends Context.Service<
         readonly size: number;
         readonly width: number | null;
         readonly height: number | null;
+        readonly installationId: string | null;
       },
     ) => Effect.Effect<
       { readonly fileId: string },
@@ -237,13 +238,18 @@ export class MessageFiles extends Context.Service<
     ) => Effect.Effect<FileObjects, FileNotFound | WorkspacesUnavailable>;
 
     /**
-     * Starts removing the signed-in person's own unsent uploads not in
-     * `keep`, in every workspace (`startRemovingUnsentUploadsOf`): what
-     * the store may hold for those removed, and how many are left.
+     * Starts removing the signed-in person's own unsent uploads that the
+     * installation `installationId` started and that are not in `keep`,
+     * in every workspace (`startRemovingUnsentUploadsOf`): what the store
+     * may hold for those removed, and how many are left.
      */
     readonly startRemovingUnsentOf: (
       userId: string,
-      input: { readonly keep: ReadonlyArray<string>; readonly limit: number },
+      input: {
+        readonly installationId: string;
+        readonly keep: ReadonlyArray<string>;
+        readonly limit: number;
+      },
     ) => Effect.Effect<
       { readonly removed: ReadonlyArray<FileObjects>; readonly remaining: number },
       WorkspacesUnavailable

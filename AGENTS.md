@@ -371,7 +371,10 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    (`packages/db/src/notificationSettings.ts`). Removing one's own unsent
    uploads in every workspace (`startRemovingUnsentUploadsOf`, behind
    `POST /api/me/unsent-uploads/remove`) is keyed the same way: only the
-   session's user id, only that person's uploads not sent. The last is the message
+   session's user id, only that person's uploads not sent, and only those
+   the calling app's installation started (`installation_id`, a random id
+   the app made once, carrying nothing about the person or the machine,
+   never logged or answered back). The last is the message
    files sweep (`markUnsentFilesRemoving`, `markFilesOfDeletedRemoving`,
    `listFilesToForget`, `forgetFiles` in `packages/db/src/messageFileRemoval.ts`):
    it acts for nobody, only on rows past a fixed age or of deleted

@@ -189,6 +189,7 @@ const startUpload = (rawWorkspaceId: string, rawChannelId: string) =>
       size: body.size,
       width: body.width ?? null,
       height: body.height ?? null,
+      installationId: body.installationId ?? null,
     });
     const key = fileKeys(access.workspaceId, fileId).file;
     const uploadId = yield* store.startUpload(key).pipe(

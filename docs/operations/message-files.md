@@ -54,10 +54,21 @@ front of the Worker. A throttle there would only slow honest apps scrolling
 a channel.
 
 An app that crashed with uploads open would hold their places for a day:
-`POST /api/me/unsent-uploads/remove` (`unsentUploadsRemovePath`) with the
-ids its queued messages and drafts still need removes every other unsent
-upload of the person, in every workspace. The desktop app calls it at its
-start and at each sign-in.
+`POST /api/me/unsent-uploads/remove` (`unsentUploadsRemovePath`) with its
+installation id and the ids its queued messages and drafts still need
+removes every other unsent upload that installation started for the
+person, in every workspace. The desktop app calls it at its start and at
+each sign-in.
+
+The installation id is a random UUID an app makes once per installation
+and sends when it starts an upload (`installationId` in
+`StartFileUploadRequest`, optional) and with that call (required). It
+carries nothing about the person or the machine (never derived from
+hardware); it only keeps one computer's call from removing what the same
+person is uploading or has attached on another. It is stored on the row
+(`message_files.installation_id`), never logged and never answered in any
+read. An upload started without one is never removed by that call, only by
+the sweep a day after its start.
 
 There is no storage cap, for a workspace or a person, and that has a plain
 consequence: the open limit bounds only what waits unsent (20 × 100 MiB,
@@ -179,7 +190,7 @@ but expect those errors and do not read them as a new fault.
 The plan creates `MessageFilesBucket` (with its lifecycle rule, protected
 like the releases bucket), binds it to the Worker `Server`, attaches the Cron
 Trigger `23 * * * *` to `Server`, and applies the one message files
-migration, `20261130102137_message_files`, before the Worker is uploaded.
+migration, `20261130110819_message_files`, before the Worker is uploaded.
 The R2 subscription the releases bucket needs covers it; the deploy token's
 **Workers R2 Storage** permission covers its creation.
 

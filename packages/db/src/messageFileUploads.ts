@@ -105,8 +105,10 @@ const uploadCounts = (db: EffectPgDatabase | Transaction, userId: string) =>
  * person's own ({@link lockUploadsOf}), so starts at the same moment take
  * turns and none passes a limit another just reached.
  *
- * The name, size and dimensions are saved as given: the server checks
- * them first (`StartFileUploadRequest` in `@zeke/shared`).
+ * The name, size, dimensions and installation id are saved as given: the
+ * server checks them first (`StartFileUploadRequest` in `@zeke/shared`).
+ * The installation id is read only by
+ * {@link startRemovingUnsentUploadsOf}.
  */
 export const startFileUpload = (
   access: ChannelAccess,
@@ -115,6 +117,7 @@ export const startFileUpload = (
     readonly size: number;
     readonly width: number | null;
     readonly height: number | null;
+    readonly installationId: string | null;
   },
 ): Effect.Effect<
   { readonly fileId: string },
@@ -146,6 +149,7 @@ export const startFileUpload = (
             size: input.size,
             width: input.width,
             height: input.height,
+            installationId: input.installationId,
           })
           .returning({ id: messageFiles.id })
           .pipe(Effect.mapError(toDatabaseError));
@@ -576,15 +580,21 @@ export const startRemovingUpload = (
 /**
  * Starts removing, for the signed-in person `userId`, at most `limit` of
  * their own unsent uploads (still uploading, or complete and not sent)
- * that are not in `keep`, across every workspace and channel: marks them
- * `removing` and answers what the store may hold for them, for the server
- * to delete, and how many such uploads are left (counted up to `limit`).
- * Two statements through `message_files_open_idx`, the update and the
- * count; rows another statement holds (a send attaching one at this
- * moment) are skipped, and counted as left. An
- * app calls it at its start and at a sign-in with the uploads its queued
- * messages and drafts still need, so uploads a crash left behind give
- * back their open-upload places.
+ * started by the app installation `installationId` and not in `keep`,
+ * across every workspace and channel: marks them `removing` and answers
+ * what the store may hold for them, for the server to delete, and how
+ * many such uploads are left (counted up to `limit`). Two statements
+ * through `message_files_open_idx` (the person's open uploads, filtered
+ * by installation), the update and the count; rows another statement
+ * holds (a send attaching one at this moment) are skipped, and counted as
+ * left. An app calls it at its start and at a sign-in with the uploads
+ * its queued messages and drafts still need, so uploads a crash left
+ * behind give back their open-upload places.
+ *
+ * Only that installation's: the same person on another computer has
+ * drafts and sends this app knows nothing of, so their uploads are never
+ * touched here. An upload started with no installation id is left to the
+ * sweep, a day after it started.
  *
  * Like the account's notification settings, it is keyed by the person
  * alone, never a workspace: it takes the user id from the session only,
@@ -593,13 +603,21 @@ export const startRemovingUpload = (
  */
 export const startRemovingUnsentUploadsOf = (
   userId: string,
-  input: { readonly keep: ReadonlyArray<string>; readonly limit: number },
+  input: {
+    readonly installationId: string;
+    readonly keep: ReadonlyArray<string>;
+    readonly limit: number;
+  },
 ): Effect.Effect<
   { readonly removed: ReadonlyArray<FileObjects>; readonly remaining: number },
   DatabaseError,
   Database
 > =>
   Effect.gen(function* () {
+    // The server checks the id first; anything else names no installation.
+    if (!uuidShape.test(input.installationId)) {
+      return { removed: [], remaining: 0 };
+    }
     const drizzle = drizzleOf(yield* Database);
     const keep = input.keep
       .filter((fileId) => uuidShape.test(fileId))
@@ -608,6 +626,7 @@ export const startRemovingUnsentUploadsOf = (
       eq(messageFiles.uploaderUserId, userId),
       isNull(messageFiles.messageId),
       ne(messageFiles.status, "removing"),
+      eq(messageFiles.installationId, input.installationId),
       keep.length === 0 ? undefined : notInArray(messageFiles.id, keep),
     );
     const chosen = drizzle
