@@ -1,7 +1,7 @@
 import type { DraftPlace } from "@zeke/shared";
 import { type ClipboardEvent, useEffect, useMemo } from "react";
-import { pastedFileName } from "./fileWords.ts";
 import type { NamedPerson } from "./mentions.ts";
+import { filesOfPaste } from "./pastedFiles.ts";
 import {
   type AttachmentEncoded,
   draftAttachmentsOf,
@@ -59,8 +59,9 @@ export interface ComposerFiles {
   /**
    * A paste that carries files (a screenshot, files copied in the Finder)
    * adds them to the box and pastes no text, nothing while `sending`; a
-   * paste of text is the text area's own. A picture with no useful name
-   * gets one (`pastedFileName`).
+   * paste of text is the text area's own, also when it brings a picture
+   * of that text (cells copied from Numbers or Excel): the rule is
+   * `filesOfPaste` in `pastedFiles.ts`.
    */
   readonly pasteFiles: (event: ClipboardEvent<HTMLTextAreaElement>, sending: boolean) => void;
 }
@@ -154,20 +155,19 @@ export function useComposerFiles({
       return outcome !== "not-queued";
     },
     pasteFiles: (event, sending) => {
-      const pasted = Array.from(event.clipboardData.files);
-      if (pasted.length === 0) {
+      const added = filesOfPaste(
+        Array.from(event.clipboardData.types),
+        Array.from(event.clipboardData.files),
+        (file) => window.zeke.fileHasPath(file),
+        new Date(),
+      );
+      if (added === null) {
         return;
       }
       event.preventDefault();
-      if (sending) {
-        return;
+      if (!sending) {
+        void actions.addFiles(place, added);
       }
-      const now = new Date();
-      const named = pasted.map((file) => {
-        const name = pastedFileName(file.name, file.type, now);
-        return name === file.name ? file : new File([file], name, { type: file.type });
-      });
-      void actions.addFiles(place, named);
     },
   };
 }

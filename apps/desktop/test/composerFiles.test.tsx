@@ -333,6 +333,30 @@ describe("Pasting", () => {
     expect(names[1]).toBe("Northwind renewal.pdf");
   });
 
+  it("pastes the text, and adds nothing, when a picture of that text comes with it", async () => {
+    const zeke = show();
+    const box = await textBox();
+    const pasted = fireEvent.paste(box, {
+      clipboardData: {
+        files: [new File(["png"], "image.png", { type: "image/png" })],
+        types: ["text/plain", "text/html", "Files"],
+      },
+    });
+    expect(pasted).toBe(true);
+    expect(callsOf(zeke, "addDroppedFiles")).toEqual([]);
+  });
+
+  it("adds files copied in the Finder, though their names come as text too", async () => {
+    const zeke = show({ filesWithPaths: ["Northwind renewal.pdf"] });
+    const box = await textBox();
+    const pasted = fireEvent.paste(box, {
+      clipboardData: { files: [pdf()], types: ["Files", "text/plain"] },
+    });
+    expect(pasted).toBe(false);
+    await waitFor(() => expect(callsOf(zeke, "addDroppedFiles")).toHaveLength(1));
+    expect(callsOf(zeke, "addDroppedFiles")[0]!.args).toEqual([["Northwind renewal.pdf"]]);
+  });
+
   it("leaves a paste of text to the text box", async () => {
     const zeke = show();
     const box = await textBox();

@@ -1001,6 +1001,13 @@ export interface ZekeApi {
    */
   addDroppedFiles(draft: DraftPlace, files: ReadonlyArray<File>): Promise<AttachmentsViewEncoded>;
   /**
+   * Whether a dropped or pasted `File` is a file on the disk: the preload
+   * reads its path (`webUtils.getPathForFile`), which never reaches the
+   * window. A paste of text with only pathless files is a paste of text
+   * (`filesOfPaste` in `renderer/lib/pastedFiles.ts`).
+   */
+  fileHasPath(file: File): boolean;
+  /**
    * Hands over the preview of the image attachment `attachmentId` (its
    * `wantsPreview`): a PNG, JPEG or WebP of at most 256 KB the window drew
    * from the image's own bytes, with the image's full width and height, or

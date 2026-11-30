@@ -387,6 +387,8 @@ export function stubZeke(
     attachmentsSend?: { outcome: AttachmentsSendOutcome; clientMessageId: string | null };
     /** What `readAttachmentImage` answers; `null` by default. */
     attachmentImage?: Uint8Array | null;
+    /** The names of the files `fileHasPath` says are on the disk; none by default. */
+    filesWithPaths?: ReadonlyArray<string>;
     titleBar?: TitleBar;
     /** Answers the ask whether the window is full screen; defaults to not. */
     isFullScreen?: ZekeApi["isFullScreen"];
@@ -874,6 +876,7 @@ export function stubZeke(
       ),
     setAttachmentPreview: (draft, attachmentId, preview, width, height) =>
       respondAttachments("setAttachmentPreview", draft, attachmentId, preview, width, height),
+    fileHasPath: (file) => options.filesWithPaths?.includes(file.name) === true,
     readAttachmentImage: (draft, attachmentId) => {
       attachmentCalls.push({ name: "readAttachmentImage", draft, args: [attachmentId] });
       return Promise.resolve(options.attachmentImage ?? null);

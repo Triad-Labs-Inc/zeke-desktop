@@ -363,6 +363,7 @@ const api: ZekeApi = {
     handedFilesOf(files.slice(0, handedFilesMaxCount), (file) =>
       webUtils.getPathForFile(file),
     ).then((handed) => ipcRenderer.invoke(IpcChannel.addFiles, { draft, files: handed })),
+  fileHasPath: (file) => webUtils.getPathForFile(file) !== "",
   setAttachmentPreview: (draft, attachmentId, preview, width, height) =>
     ipcRenderer.invoke(IpcChannel.setAttachmentPreview, {
       draft,
