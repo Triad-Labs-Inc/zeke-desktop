@@ -81,6 +81,19 @@ import path from "node:path";
  *   Deleted in the background right after the move
  *   ({@link deleteFilesMovedToDeletion}); what the app quit before
  *   deleting is deleted at the next start.
+ * - `<hash>.previews`, a folder: the account's image previews
+ *   (`previewFiles.ts`), server copies like the rest of its file.
+ *   Created by the first preview kept (`Cache.savePreview`), only while
+ *   the account's file holds the message's run and the account is not
+ *   forgotten. Inside it, a run's folder is deleted once no channel names
+ *   the run, and a message's folder once the message is read deleted.
+ *   Moved to deletion with the account's files when the person signs out
+ *   or removes the account ({@link moveAccountFilesToDeletion}), and
+ *   alone when the account loses its token (its server copies go, its
+ *   queue stays).
+ *   At start-up: kept for an account saved with a token; moved to
+ *   deletion for any other, also when no other file of it is left
+ *   ({@link previewsFolderNamesIn}).
  * - A newer layout's file, under the account's name or a kept name.
  *   Written by a newer version of the app, before a downgrade. That app
  *   reads it back once it runs again, so this app never deletes or changes
@@ -129,6 +142,12 @@ const keptNameParts = (fileName: string, name: string) => {
   const match = new RegExp(`^${hashOf(fileName)}\\.kept-(\\d{13})-(\\d+)\\.sqlite$`).exec(name);
   return match === null ? undefined : { time: Number(match[1]), n: Number(match[2]) };
 };
+
+/** The account's folder of image previews (see the top of this file and `previewFiles.ts`). */
+export const previewsFolderName = (fileName: string) => `${hashOf(fileName)}.previews`;
+
+/** An account's previews folder, as {@link previewsFolderName} names it. */
+const previewsFolderPattern = /^([0-9a-f]{32})\.previews$/;
 
 /** A complete queue-only file, waiting to take the place of the account's file (see the top of this file). */
 export const queueFileName = (fileName: string) => `${hashOf(fileName)}.queue.sqlite`;
@@ -335,11 +354,13 @@ export const moveToDeletion = (folder: string, fileName: string) => {
 
 /**
  * Moves every file of an account to deletion (its file, its queue-only
- * files, its kept files, newer layouts' included), with their side files:
+ * files, its kept files, newer layouts' included, and its previews
+ * folder), with their side files:
  * the person signed out, or removed the account.
  */
 export const moveAccountFilesToDeletion = (folder: string, fileName: string) => {
   moveToDeletion(folder, fileName);
+  moveToDeletion(folder, previewsFolderName(fileName));
   moveToDeletion(folder, queueWritingFileName(fileName));
   moveToDeletion(folder, queueFileName(fileName));
   for (const kept of keptCacheFiles(folder, fileName)) {
@@ -362,6 +383,21 @@ export const accountFileNamesIn = (folder: string): ReadonlySet<string> => {
   return fileNames;
 };
 
+/**
+ * The {@link cacheFileName} of every account with a previews folder in the
+ * folder. Throws when the folder is there but cannot be read.
+ */
+export const previewsFolderNamesIn = (folder: string): ReadonlySet<string> => {
+  const fileNames = new Set<string>();
+  for (const name of namesIn(folder)) {
+    const hash = previewsFolderPattern.exec(name)?.[1];
+    if (hash !== undefined) {
+      fileNames.add(`${hash}.sqlite`);
+    }
+  }
+  return fileNames;
+};
+
 /** Deletes the files moved to deletion, without holding up the main process. */
 export const deleteFilesMovedToDeletion = async (folder: string) => {
   let names: ReadonlyArray<string>;
@@ -375,7 +411,8 @@ export const deleteFilesMovedToDeletion = async (folder: string) => {
   }
   for (const name of names) {
     if (name.endsWith(asideSuffix)) {
-      await rm(path.join(folder, name), { force: true });
+      // A previews folder moved to deletion is a folder.
+      await rm(path.join(folder, name), { force: true, recursive: true });
     }
   }
 };

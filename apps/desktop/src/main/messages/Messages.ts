@@ -138,6 +138,8 @@ import {
   confirmToken,
   droppedSequencesOf,
   heldMessage,
+  type HeldFile,
+  heldFileIn,
   isOnScreen,
   markOffline,
   markSending,
@@ -2808,6 +2810,8 @@ const makeMessages = Effect.gen(function* () {
       Ref.get(state).pipe(Effect.map((current) => newestLoadedIn(current, key))),
     newestPostsIn: (key) =>
       Ref.get(state).pipe(Effect.map((current) => newestPostsIn(current, key))),
+    heldFile: (key, messageId, fileId) =>
+      Ref.get(state).pipe(Effect.map((current) => heldFileIn(current, key, messageId, fileId))),
     loadOlder,
     openThread: (accountId, workspaceId, channelId, parentMessageId) =>
       Effect.gen(function* () {
@@ -2927,6 +2931,16 @@ export class Messages extends Context.Service<
      * landed in the box they typed in.
      */
     newestPostsIn(key: ChannelKey): Effect.Effect<NewestPosts | undefined>;
+    /**
+     * The file `fileId` of message `messageId` of `key` as the window shows
+     * it (`heldFileIn`), or `undefined`: for the files of messages, which
+     * read or save only a file the window shows. No request.
+     */
+    heldFile(
+      key: ChannelKey,
+      messageId: string,
+      fileId: string,
+    ): Effect.Effect<HeldFile | undefined>;
     /** Loads the page before the first loaded message, if there are older ones. */
     loadOlder(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
     /**

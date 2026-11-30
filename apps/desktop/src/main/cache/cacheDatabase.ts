@@ -432,6 +432,15 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     ),
     forgetDroppedRun: database.prepare("DELETE FROM dropped_runs WHERE run_id = ?"),
 
+    // The previews kept on the disk (`previewFiles.ts`) belong to a run's
+    // message: found by the primary key, so one row is read.
+    messageFiles: database.prepare(
+      `SELECT message_id AS messageId, deleted_at AS deletedAt, files
+       FROM messages WHERE run_id = ? AND sequence = ?`,
+    ),
+    // Every channel's run: the channels table is small (one row per channel).
+    runIds: database.prepare("SELECT run_id AS runId FROM channels"),
+
     checkpoint: database.prepare("PRAGMA wal_checkpoint(TRUNCATE)"),
 
     // The send queue is small (its caps are in `@zeke/shared/unsentMessages`)
@@ -957,6 +966,44 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
      */
     forgetWorkspace: (workspaceId: string) =>
       inTransaction(database, () => deleteWorkspaceRows(workspaceId)),
+
+    /**
+     * The run a preview of `fileId` belongs to: the channel's current run,
+     * when it holds the message at `sequence` with that id, not deleted,
+     * sent with that file; `undefined` otherwise (`previewFiles.ts`).
+     */
+    previewRunOf: (
+      workspaceId: string,
+      channelId: string,
+      message: { readonly id: string; readonly sequence: number },
+      fileId: string,
+    ): string | undefined => {
+      const run = runOf(workspaceId, channelId);
+      if (run === undefined) {
+        return undefined;
+      }
+      const row = statements.messageFiles.get(run.runId, message.sequence);
+      if (
+        row === undefined ||
+        textOf(row["messageId"]) !== message.id ||
+        row["deletedAt"] !== null ||
+        row["files"] === null
+      ) {
+        return undefined;
+      }
+      const files = jsonColumn(row["files"]);
+      const holdsFile =
+        Array.isArray(files) &&
+        files.some(
+          (file: unknown) =>
+            typeof file === "object" && file !== null && "id" in file && file.id === fileId,
+        );
+      return holdsFile ? run.runId : undefined;
+    },
+
+    /** The run every channel of the file names now. */
+    runIds: (): ReadonlySet<string> =>
+      new Set(statements.runIds.all().map((row) => textOf(row["runId"]))),
 
     /** Whether some dropped run still has messages to delete. */
     hasDroppedRuns: () => statements.firstDroppedRun.get() !== undefined,

@@ -28,6 +28,7 @@ import {
   desktopCodeExchangePath,
   EditMessageRequest,
   fileCompletePath,
+  fileContentTypes,
   FileNotFound,
   FileNotReady,
   FilePieceStored,
@@ -120,6 +121,7 @@ import {
   workspacesPath,
 } from "@zeke/shared";
 import { Context, type DateTime, type Duration, Effect, Layer, Schema } from "effect";
+import { fileKinds, type FileKind } from "@zeke/shared/messageFileRules";
 import type { SignInCodeContents } from "./accounts/signInCode.ts";
 import {
   cannotReply,
@@ -310,6 +312,28 @@ export type FileCallFailure =
   | TooManyUploads
   | TooManyOpenUploads
   | TooManyFileWrites;
+
+/**
+ * Every way reading a file of a message can fail: a workspace call's
+ * failures, the channel not being there for the person, and the one
+ * `FileNotFound` for any file they may not read (a deleted message's, a
+ * removed one, an unknown id).
+ */
+export type FileReadFailure = WorkspaceCallFailure | ChannelNotFound | FileNotFound;
+
+/**
+ * A file's bytes as the server started to answer them, not yet read: the
+ * kind its `content-type` names (only one of the four image types, else
+ * `null` for `application/octet-stream`; any other answer is refused as
+ * unexpected), its length, and the body to read once. `cancel` stops the
+ * request; a reader that stops early calls it.
+ */
+export interface FileBody {
+  readonly kind: FileKind | null;
+  readonly size: number;
+  readonly body: ReadableStream<Uint8Array>;
+  readonly cancel: () => void;
+}
 
 /**
  * Every way an edit can fail: a channel call's failures (a 403
@@ -851,6 +875,21 @@ export class ServerApi extends Context.Service<
       keep: ReadonlyArray<string>,
     ): Effect.Effect<UnsentUploadsRemoved, AccountSettingsCallFailure>;
 
+    /**
+     * Starts reading a file of a message, at `GET …/files/<fileId>`, or its
+     * preview with `part: "preview"` (`GET …/files/<fileId>/preview`): the
+     * answer's headers, with the body still to read (see {@link FileBody}).
+     * Only the headers are bound by the request's timeout; the reader
+     * decides how long the body may take.
+     */
+    readFile(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      fileId: string,
+      part: "file" | "preview",
+    ): Effect.Effect<FileBody, FileReadFailure>;
+
     /** What an invite code is for, from `POST /api/invites/preview`. No token. */
     previewInvite(code: string): Effect.Effect<InvitePreview, InvitePreviewFailure>;
 
@@ -995,6 +1034,20 @@ const failureFor = <Refusal extends { readonly _tag: RefusalTag }>(
   return refusal ?? unexpectedAnswer;
 };
 
+/**
+ * The kind a file's `content-type` names, exactly as the server writes it
+ * from the kind it detected (`fileContentTypes`): one of the four image
+ * types, `null` for `application/octet-stream`, `undefined` for anything
+ * else, which no answer of our server holds.
+ */
+const kindOfContentType = (contentType: string | null): FileKind | null | undefined => {
+  const type = contentType?.split(";")[0]?.trim().toLowerCase();
+  if (type === "application/octet-stream") {
+    return null;
+  }
+  return fileKinds.find((kind) => fileContentTypes[kind] === type);
+};
+
 /** What every file route can refuse with, besides a role and a bad request. */
 const fileRefusals = [
   noSuchWorkspace,
@@ -1079,6 +1132,70 @@ const makeServerApi = ({
         );
       }
       return yield* decode(body).pipe(Effect.mapError(() => unexpectedAnswer));
+    });
+
+  /**
+   * Starts a `GET` of a file's bytes at `path` and answers its headers,
+   * leaving the body to the caller (see `FileBody`). A refusal's body is
+   * read to tell our server's tag from a proxy's page, as
+   * `sendReadingRefusals` does. The request has an abort controller of its
+   * own, not the fiber's: the body outlives this call, and `cancel` or an
+   * interruption before the headers stops it.
+   */
+  const openFileBody = (path: string, token: string): Effect.Effect<FileBody, FileReadFailure> =>
+    Effect.gen(function* () {
+      if (serverAddress === undefined) {
+        return yield* new ServerUnreachable({ reason: "no-server" });
+      }
+      const url = new URL(path, serverAddress);
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      const answer = yield* Effect.tryPromise({
+        try: async () => {
+          const response = await fetch(url, {
+            method: "GET",
+            headers: { origin, accept: "*/*", ...bearer(token) },
+            credentials: "omit",
+            // A redirect could carry the bearer token somewhere else.
+            redirect: "error",
+            signal: controller.signal,
+          });
+          if (response.status === 200 && response.body !== null) {
+            return { status: 200, response, body: undefined };
+          }
+          if (!isRefusalStatus(response.status)) {
+            response.body?.cancel().catch(() => {});
+            return { status: response.status, response: undefined, body: undefined };
+          }
+          const body: unknown = await response.json().catch(() => undefined);
+          return { status: response.status, response: undefined, body };
+        },
+        catch: () => new ServerUnreachable({ reason: "network" }),
+      }).pipe(
+        Effect.timeoutOrElse({
+          duration: requestTimeout,
+          orElse: () => Effect.fail(new ServerUnreachable({ reason: "timeout" })),
+        }),
+        Effect.onError(() => Effect.sync(cancel)),
+      );
+      const response = answer.response;
+      const body = response?.body ?? null;
+      if (response === undefined || body === null) {
+        return yield* failureFor(answer.status, answer.body, [
+          ...notAllowedOrInvalid,
+          noSuchWorkspace,
+          noSuchChannel,
+          noSuchFile,
+        ]);
+      }
+      const kind = kindOfContentType(response.headers.get("content-type"));
+      const length = response.headers.get("content-length");
+      const size = length !== null && /^(0|[1-9][0-9]{0,15})$/.test(length) ? Number(length) : NaN;
+      if (kind === undefined || !Number.isSafeInteger(size)) {
+        cancel();
+        return yield* unexpectedAnswer;
+      }
+      return { kind, size, body: body as ReadableStream<Uint8Array>, cancel } satisfies FileBody;
     });
 
   /**
@@ -1457,6 +1574,13 @@ const makeServerApi = ({
           decodeUnsentUploadsRemoved,
         );
       }),
+    readFile: (token, workspaceId, channelId, fileId, part) =>
+      openFileBody(
+        part === "file"
+          ? channelFilePath(workspaceId, channelId, fileId)
+          : filePreviewPath(workspaceId, channelId, fileId),
+        token,
+      ),
 
     editMessage: (token, workspaceId, channelId, messageId, text, editId) =>
       Effect.gen(function* () {
