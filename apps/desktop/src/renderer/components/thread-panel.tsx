@@ -13,6 +13,7 @@ import { alsoSendLabel, isConversation, placeName } from "../lib/conversations.t
 import type { SendQueueLine } from "../lib/sendQueueLine.ts";
 import { barAttribute, focusRowActions, MessageBarContext } from "../lib/messageBar.ts";
 import { editLastOf } from "../lib/messageEdits.ts";
+import { isInsidePopup } from "../lib/modalDialog.ts";
 import { repliesCount } from "../lib/threads.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { useListScroll } from "../lib/useListScroll.ts";
@@ -141,10 +142,15 @@ export function ThreadPanel({
     // the picker only. UI SDK marks the picker's text box as a list's
     // owner (`aria-haspopup="listbox"`), with `data-open` while the list is
     // open; the box keeps the Textarea's own `data-slot`. An Escape from
-    // inside an edit box (its text, its popovers) is the edit's.
+    // inside an edit box is the edit's, and one from inside a popover,
+    // dialog or menu is theirs (`isInsidePopup`): the edit box's emoji
+    // picker and link box render outside the box, so the edit box alone
+    // would not cover them, and the Escape that closes them would close
+    // the panel and lose the edit.
     if (
       event.key !== "Escape" ||
       event.nativeEvent.isComposing ||
+      isInsidePopup(event.target) ||
       (event.target instanceof Element &&
         (event.target.matches('textarea[aria-haspopup="listbox"][data-open]') ||
           event.target.closest("[data-message-edit]") !== null))

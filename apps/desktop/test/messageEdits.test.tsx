@@ -1120,6 +1120,42 @@ describe("In the thread panel", () => {
     expect(callsNamed(zeke, "closeThread")).toHaveLength(1);
   });
 
+  it("leaves Escape in the edit box's emoji picker or link box to them, keeping the panel and the edit", async () => {
+    // The emoji picker measures its rows; jsdom lays nothing out.
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const zeke = renderEdits({ messages: withThread });
+    const shown = await panel();
+    const user = userEvent.setup();
+    const box = await editFromMenu(user, rowOf(shown, "On it"));
+    await user.click(within(rowOf(shown, "On it")).getByRole("button", { name: "Add an emoji" }));
+    const emoji = await screen.findByRole("dialog", { name: "Add an emoji" });
+    act(() => within(emoji).getByRole("searchbox", { name: "Search emoji" }).focus());
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(editBox(rowOf(shown, "On it"))).toBe(box);
+    expect(callsNamed(zeke, "closeThread")).toEqual([]);
+
+    act(() => box.focus());
+    fireEvent.keyDown(box, { key: "k", ctrlKey: true });
+    const link = await screen.findByRole("dialog", { name: "Add a link" });
+    act(() => within(link).getByRole("textbox", { name: "Link address" }).focus());
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(editBox(rowOf(shown, "On it"))).toBe(box);
+    expect(callsNamed(zeke, "closeThread")).toEqual([]);
+    // The edit's own Escape, then the panel's.
+    await user.keyboard("{Escape}");
+    expect(queryEditBox()).toBeNull();
+    expect(callsNamed(zeke, "closeThread")).toEqual([]);
+  });
+
   it("edits the person's last reply with Up arrow in its empty text box", async () => {
     renderEdits({ messages: withThread });
     const shown = await panel();

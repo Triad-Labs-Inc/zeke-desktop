@@ -55,6 +55,7 @@ import { queueFullLine, type SendQueueLine } from "../lib/sendQueueLine.ts";
 import { isConversation } from "../lib/conversations.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { editHint, editNotSavedLine } from "../lib/messageEdits.ts";
+import { isInsidePopup } from "../lib/modalDialog.ts";
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
 import type { DraftStore, TypedDraft } from "../lib/useMessageEditing.ts";
 import { draftKeyOf, type MessagesController, messagesOf } from "../lib/useMessages.ts";
@@ -178,8 +179,10 @@ export interface ComposerEdit {
  * and keeps what is typed in `edit.drafts`, never the channel's draft. Its
  * bottom row ends with Cancel and Save in place of Send; Enter saves, with
  * the same key rules as sending, and Escape anywhere in the box cancels,
- * after the picker and the popovers have had it (the thread panel leaves an Escape from inside
- * `[data-message-edit]` alone). Save sends what the box shows after the
+ * after the picker and the popovers have had it (the thread panel leaves
+ * alone an Escape from inside `[data-message-edit]` or from inside a
+ * popover, `isInsidePopup`, since the box's popovers render outside the
+ * box). Save sends what the box shows after the
  * mention conversion, as Send does; unchanged since it opened, it only
  * closes. While the box is empty or only spaces, Save is off and Enter
  * does nothing. `@channel` or `@here` the saved text did not count
@@ -589,12 +592,7 @@ export function MessageComposer({
     }
     const composingNow =
       composing.current || event.nativeEvent.isComposing || event.keyCode === 229;
-    const openedFromBox =
-      event.target instanceof Element &&
-      event.target.closest(
-        '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
-      ) !== null;
-    if (composingNow || picker.isOpen() || linkTarget !== null || openedFromBox) {
+    if (composingNow || picker.isOpen() || linkTarget !== null || isInsidePopup(event.target)) {
       return;
     }
     event.preventDefault();
@@ -654,8 +652,10 @@ export function MessageComposer({
 
   return (
     <div
-      // For the thread panel: an Escape from inside an edit box (its text,
-      // its popovers) is the box's, never the panel's.
+      // For the thread panel: an Escape from inside an edit box is the
+      // box's, never the panel's. The box's popovers render outside it,
+      // so the panel also leaves alone an Escape from inside any popover
+      // (`isInsidePopup`).
       data-message-edit={edit === undefined ? undefined : "true"}
       onKeyDown={onEditKeyDown}
       className={cn(
