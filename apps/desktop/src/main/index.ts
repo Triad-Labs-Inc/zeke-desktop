@@ -42,7 +42,7 @@ import { type ServerChoice, serverAddressFor } from "./accounts/serverAddress.ts
 import { appId } from "./appIdentity.ts";
 import { startAppearance } from "./appearance/electronServices.ts";
 import { Attachments } from "./attachments/Attachments.ts";
-import { Installation } from "./attachments/installation.ts";
+import { Installation, installationFilePath } from "./attachments/installation.ts";
 import {
   type AttachmentsIpcHandlers,
   makeAttachmentsIpcHandlers,
@@ -311,8 +311,8 @@ const servicesLayer = (
       server,
       electronAttachmentsListener(appPageUrl()),
       electronFileChooser,
-      // At the root of the user-data folder: it belongs to the installation.
-      Installation.layerFromFile(path.join(app.getPath("userData"), "installation.json")),
+      // Per server, as the accounts are: each server gets an id of its own.
+      Installation.layerFromFile(installationFilePath(app.getPath("userData"), storageFolder)),
     ]),
   );
   const join = Join.layer.pipe(Layer.provide([server, electronJoinListener(appPageUrl())]));

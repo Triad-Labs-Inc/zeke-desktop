@@ -2,12 +2,15 @@ import { InstallationId } from "@zeke/shared";
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { writePrivateFile } from "../privateFile.ts";
 
 /**
  * This installation's id (`InstallationId`): a random UUID made once, at
- * the first run that needs it, and kept in `installation.json` at the root
- * of the user-data folder, for every server. It carries nothing about the
+ * the first run that needs it, and kept in `installation.json` in the
+ * server's own storage folder ({@link installationFilePath}), so a
+ * development run that switches servers sends each server an id of its
+ * own, as it keeps each its own accounts. It carries nothing about the
  * person or the machine (never derived from hardware). Every upload starts
  * with it, and the removal of unsent uploads names it, so one computer's
  * removal never takes what the same person is uploading on another
@@ -30,6 +33,15 @@ export class Installation extends Context.Service<Installation, { readonly id: s
       ),
     );
 }
+
+/**
+ * Where the id is kept for a server: `installation.json` in its storage
+ * folder (`storageFolder`, from `serverAddress.ts`) under the user-data
+ * folder `userData`, beside its `accounts.json`. The build's own server's
+ * folder is the user-data folder itself.
+ */
+export const installationFilePath = (userData: string, storageFolder: string) =>
+  path.join(userData, storageFolder, "installation.json");
 
 const InstallationFile = Schema.Struct({
   version: Schema.Literal(1),

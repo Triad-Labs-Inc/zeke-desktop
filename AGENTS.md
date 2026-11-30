@@ -1267,14 +1267,15 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
 - `accounts.json`, `workspace-selection.json`, `channel-selection.json`
   and the `cache` folder are kept per server, so a token only ever goes to the server that issued
   it: every saved token is checked at start-up, and another server's 401
-  would drop it. The build's own server keeps them in the user-data folder;
+  would drop it. So is `installation.json`, the installation's id its
+  uploads carry (`installationFilePath`), so each server gets an id of
+  its own. The build's own server keeps them in the user-data folder;
   any other origin gets `servers/<hash>` there (`serverAddress.ts`). A run
   with no server sends no token anywhere. `appearance.json`, the theme,
-  `updates.json`, whether updates download automatically, and
+  `updates.json`, whether updates download automatically,
   `mac-options.json`, whether Zeke keeps running with its window closed,
-  `composer.json`, the message box's formatting row, recent emoji and
-  reaction counts, and `installation.json`, the installation's id its
-  uploads carry, hold nothing of an account's, so they sit at the root of the user-data
+  and `composer.json`, the message box's formatting row, recent emoji and
+  reaction counts, hold nothing of an account's, so they sit at the root of the user-data
   folder for every server.
 - Never put `productName` in `apps/desktop/package.json`: it names the
   data folder and Keychain item, so a development run would share the
@@ -1801,7 +1802,7 @@ values of the window's `draftKeyOf`. The traps:
   keep, and never while an upload starts (`startsLock`: a start whose id
   is not in the state yet would be removed). Both the starts and that
   call name this installation's id (`Installation`, a random UUID kept
-  in `installation.json`, never logged), so the server removes only what
+  in `installation.json` per server, never logged), so the server removes only what
   this installation started, never the same person's uploads on another
   computer.
 - A send with files is queued once every file is ready; until then the
