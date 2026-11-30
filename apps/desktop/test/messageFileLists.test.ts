@@ -1,0 +1,226 @@
+import { describe, expect, it } from "vitest";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach } from "vitest";
+import { temporaryDownloadPrefix, writeDownload } from "../src/main/messageFiles/downloadFiles.ts";
+import {
+  downloadNameMaxBytes,
+  fileKeyOf,
+  fileRetryPause,
+  noFiles,
+  numberedName,
+  safeDownloadName,
+  withLoaded,
+  withRetried,
+  withUnavailable,
+  withWaiting,
+} from "../src/main/messageFiles/messageFileLists.ts";
+
+/**
+ * The rules of the files of saved messages (`messageFileLists.ts`): the
+ * names downloads get, and what is remembered of a file; and writing a
+ * download (`downloadFiles.ts`) on a real temporary folder.
+ */
+
+const folders: Array<string> = [];
+const makeFolder = () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "zeke-downloads-"));
+  folders.push(folder);
+  return folder;
+};
+
+afterEach(() => {
+  for (const folder of folders.splice(0)) {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+const utf8Length = (text: string) => new TextEncoder().encode(text).length;
+
+describe("safeDownloadName", () => {
+  it("keeps an ordinary name as it is", () => {
+    expect(safeDownloadName("Quarterly report (final).pdf")).toBe("Quarterly report (final).pdf");
+    expect(safeDownloadName("café ☕.png")).toBe("café ☕.png");
+  });
+
+  it("never lets a name be a path", () => {
+    expect(safeDownloadName("../../x")).toBe("_.._x");
+    expect(safeDownloadName("a/b")).toBe("a_b");
+    expect(safeDownloadName("a\\b")).toBe("a_b");
+    expect(safeDownloadName("a:b")).toBe("a_b");
+    expect(safeDownloadName("/etc/passwd")).toBe("_etc_passwd");
+    expect(safeDownloadName("..")).toBe("download");
+  });
+
+  it("takes out control characters and direction controls", () => {
+    expect(safeDownloadName("evil\u0000name\n.txt")).toBe("evil_name_.txt");
+    expect(safeDownloadName("photo‮gpj.exe")).toBe("photo_gpj.exe");
+    expect(safeDownloadName("line break")).toBe("line_break");
+  });
+
+  it("makes no hidden file, and no device name", () => {
+    expect(safeDownloadName(".bashrc")).toBe("bashrc");
+    expect(safeDownloadName("  . notes.txt . ")).toBe("notes.txt");
+    expect(safeDownloadName("CON.txt")).toBe("_CON.txt");
+    expect(safeDownloadName("nul")).toBe("_nul");
+  });
+
+  it("gives an empty name one", () => {
+    expect(safeDownloadName("")).toBe("download");
+    expect(safeDownloadName("   ")).toBe("download");
+    expect(safeDownloadName("...")).toBe("download");
+  });
+
+  it("cuts a very long name, keeping its extension and whole characters", () => {
+    const long = safeDownloadName(`${"é".repeat(300)}.pdf`);
+    expect(utf8Length(long)).toBeLessThanOrEqual(downloadNameMaxBytes);
+    expect(long.endsWith("é.pdf")).toBe(true);
+    const emoji = safeDownloadName(`${"🙂".repeat(100)}.tar`);
+    expect(utf8Length(emoji)).toBeLessThanOrEqual(downloadNameMaxBytes);
+    expect(emoji.isWellFormed()).toBe(true);
+    expect(emoji.endsWith(".tar")).toBe(true);
+  });
+});
+
+describe("numberedName", () => {
+  it("numbers a copy as Finder does", () => {
+    expect(numberedName("report.pdf", 0)).toBe("report.pdf");
+    expect(numberedName("report.pdf", 2)).toBe("report (2).pdf");
+    expect(numberedName("README", 1)).toBe("README (1)");
+  });
+});
+
+describe("what is remembered of a file", () => {
+  it("a gone file stops waiting and never waits again", () => {
+    const waiting = withWaiting(noFiles, "ada", "file", 0);
+    const gone = withUnavailable(waiting, "ada", "file");
+    expect(gone.waiting.size).toBe(0);
+    expect(gone.unavailable.has(fileKeyOf("ada", "file"))).toBe(true);
+    expect(withWaiting(gone, "ada", "file", 5)).toBe(gone);
+  });
+
+  it("a waiting picture loads again only past the pause, and once loaded stops waiting", () => {
+    const waiting = withWaiting(noFiles, "ada", "file", 1000);
+    const early = withRetried(
+      waiting,
+      (entry) => 1000 + fileRetryPause - 1 - entry.since >= fileRetryPause,
+    );
+    expect(early).toBe(waiting);
+    const retried = withRetried(
+      waiting,
+      (entry) => 1000 + fileRetryPause - entry.since >= fileRetryPause,
+    );
+    expect(retried.waiting.size).toBe(0);
+    expect(retried.attempt).toBe(1);
+    expect(withLoaded(waiting, "ada", "file").waiting.size).toBe(0);
+  });
+});
+
+/** A body that answers `bytes` in chunks of `chunk`, then breaks when `breakAt` is reached. */
+const bodyOf = (bytes: Uint8Array, chunk: number, breakAt?: number) => {
+  let offset = 0;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (breakAt !== undefined && offset >= breakAt) {
+        controller.error(new TypeError("terminated"));
+        return;
+      }
+      if (offset >= bytes.length) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(bytes.slice(offset, offset + chunk));
+      offset += chunk;
+    },
+  });
+};
+
+const patternOf = (size: number) => {
+  const bytes = new Uint8Array(size);
+  for (let index = 0; index < size; index += 1) bytes[index] = (index * 7) % 251;
+  return bytes;
+};
+
+describe("writeDownload", () => {
+  it("streams a large body to its name, marked before it takes it", async () => {
+    const folder = makeFolder();
+    const bytes = patternOf(20 * 1024 * 1024 + 3);
+    const seen: Array<number> = [];
+    const marked: Array<string> = [];
+    const outcome = await writeDownload({
+      folder,
+      name: "big.bin",
+      size: bytes.length,
+      body: bodyOf(bytes, 64 * 1024),
+      progress: (received) => seen.push(received),
+      beforePlacing: async (temporary) => {
+        marked.push(path.basename(temporary));
+      },
+    });
+    expect(outcome).toEqual({ ok: true, path: path.join(folder, "big.bin") });
+    expect(readFileSync(path.join(folder, "big.bin")).equals(Buffer.from(bytes))).toBe(true);
+    expect(seen.at(-1)).toBe(bytes.length);
+    expect(marked[0]?.startsWith(temporaryDownloadPrefix)).toBe(true);
+    expect(readdirSync(folder)).toEqual(["big.bin"]);
+  });
+
+  it("takes the first free name, never replacing a file", async () => {
+    const folder = makeFolder();
+    writeFileSync(path.join(folder, "a.txt"), "first");
+    writeFileSync(path.join(folder, "a (1).txt"), "second");
+    const outcome = await writeDownload({
+      folder,
+      name: "a.txt",
+      size: 3,
+      body: bodyOf(new Uint8Array([1, 2, 3]), 3),
+      progress: () => {},
+      beforePlacing: async () => {},
+    });
+    expect(outcome).toEqual({ ok: true, path: path.join(folder, "a (2).txt") });
+    expect(readFileSync(path.join(folder, "a.txt"), "utf8")).toBe("first");
+    expect(readFileSync(path.join(folder, "a (1).txt"), "utf8")).toBe("second");
+  });
+
+  it("leaves nothing behind when the body breaks, is short, is long or stalls", async () => {
+    const bytes = patternOf(100_000);
+    const cases = [
+      { body: bodyOf(bytes, 10_000, 50_000), size: bytes.length, problem: "read" },
+      { body: bodyOf(bytes.slice(0, 90_000), 10_000), size: bytes.length, problem: "length" },
+      { body: bodyOf(bytes, 10_000), size: 50_000, problem: "length" },
+      {
+        body: new ReadableStream<Uint8Array>({ pull: () => new Promise(() => {}) }),
+        size: 10,
+        problem: "read",
+      },
+    ];
+    for (const { body, size, problem } of cases) {
+      const folder = makeFolder();
+      const outcome = await writeDownload({
+        folder,
+        name: "x.bin",
+        size,
+        body,
+        progress: () => {},
+        beforePlacing: async () => {},
+        stallMillis: 50,
+      });
+      expect(outcome).toEqual({ ok: false, problem });
+      expect(readdirSync(folder)).toEqual([]);
+    }
+  });
+
+  it("leaves nothing behind when the mark fails", async () => {
+    const folder = makeFolder();
+    const outcome = await writeDownload({
+      folder,
+      name: "x.bin",
+      size: 3,
+      body: bodyOf(new Uint8Array([1, 2, 3]), 3),
+      progress: () => {},
+      beforePlacing: () => Promise.reject(new Error("no")),
+    });
+    expect(outcome).toEqual({ ok: false, problem: "write" });
+    expect(readdirSync(folder)).toEqual([]);
+  });
+});
