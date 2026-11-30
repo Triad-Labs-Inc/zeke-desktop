@@ -697,6 +697,20 @@ describe("where files show", () => {
     );
   });
 
+  it("gives a message of files alone after one with files its own group, counted in its height", async () => {
+    renderFiles([
+      message("m-1", "Text", { files: [photo("f-1", "a.jpg")] }),
+      // The same author, a moment later: its own group all the same.
+      message("m-2", "", { files: [photo("f-2", "b.jpg")] }),
+    ]);
+    const list = await mainList();
+    const row = rowOf(list, "m-2");
+    // Its name shows, not only for screen readers.
+    expect(within(row).getByText("Grace Hopper").classList.contains("sr-only")).toBe(false);
+    // A group's start with no line of text (64 less 22), its picture's 240 and the gap of 6.
+    expect(row.style.containIntrinsicSize).toBe(`auto ${64 - 22 + 6 + 240}px`);
+  });
+
   it("says how many files a copied history left behind, even with no text", async () => {
     renderFiles([
       message("m-1", "", { filesNotCopied: 3 }),

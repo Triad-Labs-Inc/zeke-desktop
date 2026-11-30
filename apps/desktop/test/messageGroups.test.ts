@@ -87,6 +87,42 @@ describe("layoutMessages", () => {
     ]);
   });
 
+  it("starts a group for a message of files alone after one with files, so they never read as one", () => {
+    const file = {
+      id: "f-1",
+      name: "site.jpg",
+      size: 1000,
+      kind: "jpeg" as const,
+      width: 1200,
+      height: 800,
+      hasPreview: true,
+    };
+    const withFiles = (sentAt: string, text: string) => ({
+      ...message(sentAt),
+      text,
+      files: [{ ...file, id: `f-${sequence}` }],
+    });
+    expect(
+      shape([
+        withFiles("2026-11-25T17:00:00.000Z", "The site, this morning"),
+        // Files alone, under files: a group of its own.
+        withFiles("2026-11-25T17:01:00.000Z", ""),
+        // Text with files, under files: still grouped, its text sets it apart.
+        withFiles("2026-11-25T17:02:00.000Z", "And the gate"),
+        // Text alone, under files: grouped.
+        message("2026-11-25T17:03:00.000Z"),
+        // Files alone, under text: grouped.
+        withFiles("2026-11-25T17:04:00.000Z", ""),
+      ]),
+    ).toEqual([
+      [true, "Today"],
+      [true, null],
+      [false, null],
+      [false, null],
+      [false, null],
+    ]);
+  });
+
   it("writes the day in each group's time, with no day lines, when asked", () => {
     const rows = layoutMessages(
       [
