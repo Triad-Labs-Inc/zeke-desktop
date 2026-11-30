@@ -433,6 +433,29 @@ const cut = (text: string, max: number) => {
         .trimEnd()}…`;
 };
 
+/**
+ * A notification's title: `who` (already a plain name, maybe with words
+ * after it), then "in # channel" for a channel; nothing more for any
+ * conversation, one-to-one or group.
+ */
+const titleIn = (who: string, place: NotifyPlace) =>
+  place.kind === "channel"
+    ? `${who} in ${spacedChannelName(plainName(place.name, "channel"))}`
+    : who;
+
+/**
+ * A message's `text` as a notification's body shows it: plain, each
+ * mention by the name `mentions` gives it ("@unknown" for one it does not
+ * name), trimmed.
+ */
+const plainTextOf = (text: string, mentions: MessageMentions | null) => {
+  const people = mentions?.people ?? [];
+  return plainMessageText(
+    text,
+    (userId) => people.find((person) => person.userId === userId)?.name,
+  ).trim();
+};
+
 /** The body in the text's place, with "Show the message" off: see {@link notificationContent}. */
 const hiddenBodyOf = (facts: ContentFacts) => {
   if (facts.mentionsReader) {
@@ -455,11 +478,7 @@ const hiddenBodyOf = (facts: ContentFacts) => {
  * stay as they are.
  */
 export const notificationContent = (facts: ContentFacts): NotificationContent => {
-  const sender = plainName(facts.authorName ?? "", "Deleted account");
-  const title =
-    facts.place.kind === "channel"
-      ? `${sender} in ${spacedChannelName(plainName(facts.place.name, "channel"))}`
-      : sender;
+  const title = titleIn(plainName(facts.authorName ?? "", "Deleted account"), facts.place);
   if (!facts.showMessage) {
     return {
       title,
@@ -467,12 +486,11 @@ export const notificationContent = (facts: ContentFacts): NotificationContent =>
       body: hiddenBodyOf(facts),
     };
   }
-  const people = facts.mentions?.people ?? [];
-  const text = plainMessageText(
-    facts.text,
-    (userId) => people.find((person) => person.userId === userId)?.name,
-  );
-  return { title, subtitle: facts.workspaceName, body: cut(text.trim(), bodyMaxLength) };
+  return {
+    title,
+    subtitle: facts.workspaceName,
+    body: cut(plainTextOf(facts.text, facts.mentions), bodyMaxLength),
+  };
 };
 
 /**
@@ -623,16 +641,9 @@ export const reactionContent = (facts: ReactionContentFacts): NotificationConten
     others <= 0 ? name : `${name} and ${String(others)} ${others === 1 ? "other" : "others"}`;
   const single = others <= 0 && group.emoji.length === 1;
   const verb = single ? `reacted ${group.emoji[0] ?? ""}` : "reacted";
-  const title =
-    facts.place.kind === "channel"
-      ? `${who} ${verb} in ${spacedChannelName(plainName(facts.place.name, "channel"))}`
-      : `${who} ${verb}`;
-  const people = facts.mentions?.people ?? [];
+  const title = titleIn(`${who} ${verb}`, facts.place);
   const text = facts.showMessage
-    ? `To your message: ${plainMessageText(
-        facts.text,
-        (userId) => people.find((person) => person.userId === userId)?.name,
-      ).trim()}`
+    ? `To your message: ${plainTextOf(facts.text, facts.mentions)}`
     : "";
   const emoji = `${group.emoji.slice(0, reactionEmojiShown).join(" ")}${
     group.emoji.length > reactionEmojiShown ? " …" : ""
