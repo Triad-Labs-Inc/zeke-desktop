@@ -15,6 +15,7 @@ import {
   adaAccount,
   emptyChannels,
   emptyLive,
+  emptyMembers,
   emptyMessages,
   emptyView,
   emptyWorkspaces,
@@ -53,6 +54,12 @@ const like = {
     const typer = mount(buttonPrimitive, {}, "<root></root>");
     box.focus();
     await act(() => typer.type(text));
+    typer.unmount();
+  },
+  keys: async (box: HTMLElement, ...names: Array<string>) => {
+    const typer = mount(buttonPrimitive, {}, "<root></root>");
+    box.focus();
+    await act(() => typer.keys(...names));
     typer.unmount();
   },
 };
@@ -367,6 +374,70 @@ describe("Saving and cancelling", () => {
     expect(callsNamed(zeke, "editMessage")).toEqual([
       [...at, mine.id, "Ask <@u-grace> and <@u-gone> now?"],
     ]);
+  });
+
+  it("offers the mention picker in the box, and saves a picked person as their token", async () => {
+    const member = (who: { userId: string; name: string }) => ({
+      ...who,
+      email: `${who.userId}@example.invalid`,
+      image: null,
+      role: "member" as const,
+      isYou: who.userId === ada.userId,
+      accessEndsAt: null,
+      joinedAt: "2026-11-01T00:00:00.000Z",
+      accessEnded: false,
+    });
+    const zeke = renderEdits({
+      members: {
+        ...emptyMembers,
+        workspace: {
+          accountId: adaAccount.id,
+          workspaceId: engineId,
+          status: "loaded",
+          members: [member(ada), member(grace)],
+          invites: null,
+          createdInvite: null,
+        },
+      },
+    });
+    const user = userEvent.setup();
+    const box = await editFromMenu(user, rowOf(await mainList(), "Ask"));
+    await like.type(box, " with @Gra");
+    const list = await screen.findByRole("listbox");
+    expect(within(list).getAllByRole("option")).toHaveLength(1);
+    await like.keys(box, "Enter");
+    await waitFor(() =>
+      expect(box.value).toBe("Ask @Grace Hopper and <@u-gone> now with @Grace Hopper "),
+    );
+    // The picker took that Enter: nothing saved yet.
+    expect(callsNamed(zeke, "editMessage")).toEqual([]);
+    await like.keys(box, "Enter");
+    await waitFor(() =>
+      expect(callsNamed(zeke, "editMessage")).toEqual([
+        [...at, mine.id, "Ask <@u-grace> and <@u-gone> now with <@u-grace> "],
+      ]),
+    );
+  });
+
+  it("gives the focus back after Save to what had it before, else to the row's More", async () => {
+    renderEdits();
+    const user = userEvent.setup();
+    await mainList();
+    // Opened by Up arrow from the message box: back there.
+    await user.click(mainBox());
+    await user.keyboard("{ArrowUp}");
+    await user.type(editBox(rowOf(await mainList(), "Ask")), "!", { skipClick: true });
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(document.activeElement).toBe(mainBox()));
+    // Opened from More, whose menu is gone: the row's More, its bar brought back.
+    const own = rowOf(await mainList(), "Ask");
+    const box = await editFromMenu(user, own);
+    await user.type(box, "?", { skipClick: true });
+    await user.unhover(own);
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(own).getByRole("button", { name: "More" })),
+    );
   });
 
   it("keeps two people of the same name apart, saved unchanged or changed", async () => {
