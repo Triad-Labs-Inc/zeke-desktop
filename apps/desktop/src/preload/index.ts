@@ -384,17 +384,6 @@ const api: ZekeApi = {
     Promise.all(files.slice(0, handedFilesMaxCount).map(handedFileOf)).then((handed) =>
       ipcRenderer.invoke(IpcChannel.addFiles, { draft, files: handed }),
     ),
-  addPastedFile: (draft, name, bytes) =>
-    ipcRenderer.invoke(IpcChannel.addFiles, {
-      draft,
-      files: [
-        {
-          name,
-          size: bytes.byteLength,
-          bytes: bytes.byteLength <= maxFileSize ? new Uint8Array(bytes) : null,
-        },
-      ],
-    }),
   setAttachmentPreview: (draft, attachmentId, preview, width, height) =>
     ipcRenderer.invoke(IpcChannel.setAttachmentPreview, {
       draft,

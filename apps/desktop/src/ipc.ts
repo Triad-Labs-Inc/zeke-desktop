@@ -992,15 +992,6 @@ export interface ZekeApi {
    */
   addDroppedFiles(draft: DraftPlace, files: ReadonlyArray<File>): Promise<AttachmentsViewEncoded>;
   /**
-   * Adds bytes pasted from the clipboard to the box of `draft` as one
-   * file named `name` (an empty name gets "Pasted image.png" and the like).
-   */
-  addPastedFile(
-    draft: DraftPlace,
-    name: string,
-    bytes: ArrayBuffer,
-  ): Promise<AttachmentsViewEncoded>;
-  /**
    * Hands over the preview of the image attachment `attachmentId` (its
    * `wantsPreview`): a PNG, JPEG or WebP of at most 256 KB the window drew
    * from the image's own bytes, with the image's full width and height, or

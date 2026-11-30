@@ -300,7 +300,6 @@ export const noAttachmentsView: AttachmentsViewEncoded = { _tag: "AttachmentsVie
 type AttachmentsCall =
   | "chooseFiles"
   | "addDroppedFiles"
-  | "addPastedFile"
   | "setAttachmentPreview"
   | "readAttachmentImage"
   | "removeAttachment"
@@ -872,7 +871,6 @@ export function stubZeke(
         draft,
         files.map((file) => file.name),
       ),
-    addPastedFile: (draft, name, bytes) => respondAttachments("addPastedFile", draft, name, bytes),
     setAttachmentPreview: (draft, attachmentId, preview, width, height) =>
       respondAttachments("setAttachmentPreview", draft, attachmentId, preview, width, height),
     readAttachmentImage: (draft, attachmentId) => {

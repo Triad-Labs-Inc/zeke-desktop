@@ -121,8 +121,11 @@ export const checkPath = (rawPath: string): Effect.Effect<CheckedPath> =>
     }
   });
 
-/** The name a pasted image gets when the clipboard gave none. */
-export const pastedFileName = (kind: FileKind | null) =>
+/**
+ * The name bytes handed over with no usable name of their own get (an
+ * empty one, or one the server would refuse): named for their kind.
+ */
+export const fallbackFileName = (kind: FileKind | null) =>
   kind === null ? "Pasted file" : `Pasted image.${kind === "jpeg" ? "jpg" : kind}`;
 
 /**
@@ -143,7 +146,7 @@ export const checkPasted = (name: string, size: number, bytes: Uint8Array | null
   const usable = name.trim().length > 0 && fileNameProblem(name) === undefined;
   return {
     kind: "file",
-    name: usable ? name : pastedFileName(fileKind),
+    name: usable ? name : fallbackFileName(fileKind),
     size,
     fileKind,
     source: tooLarge || bytes === null ? null : { kind: "bytes", bytes },
