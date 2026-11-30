@@ -1441,12 +1441,17 @@ explained in the file named:
   Backspace and Delete, which open the delete confirmation, and only
   with the focus in that list or nowhere (`rowUnderKey` in
   `lib/rowKeys.ts`, the guards of all three: never the row being edited).
-  A box closes once its message is gone, deleted or being deleted.
+  A box closes once its message is gone, deleted or being deleted, and
+  with its row gone the focus goes to the list's text box or the list,
+  never the page, where a Backspace would ask to delete. A failed line
+  is announced (`role="alert"`) only when it appears on a row already
+  drawn (`useAnnouncedLine`), so opening a channel announces none.
 - In the window, each list has one delete confirmation
   (`DeleteMessageDialog`, opened through its ref by `useListDeleting`):
   a row only asks for it, so opening it renders the dialog and no row.
-  It shows the message as the list's view does now, closes if it is
-  deleted elsewhere, and stays open saying so when the main process does
+  It shows the message as the list's view does now, closes for good if
+  it is deleted elsewhere or stops being the person's to delete, and
+  stays open saying so when the main process does
   not take the delete (`deleteNotTaken`). It closes when the main process
   answers (at once), and the focus then
   goes to the list's text box (`listTextBox`), or to the row's More when
@@ -1468,17 +1473,21 @@ explained in the file named:
   its `MessagesChanged` (every app hears it at once; notices meanwhile
   join that pass), and at once after each live open and passed check, for
   every channel of the workspace whose cached `changes_known` is behind,
-  one channel at a time, at most `maxCachedChannelsPerPass` a pass, a pass
-  that left channels behind starting the next `cachedPassSpacingMillis`
-  later, the workspace's pass coalesced (a failure of the channel's own
-  moves on to the next, `endsCachedPass`); past
-  `maxChangeCatchUpDistance` its cached run is dropped with no request.
-  A thread whose load answers `MessageNotFound` for a parent the app
-  held turns `deleted`, as its deleted copy would make it. A page can end between a deleted reply and its parent's
-  restamp, so each catch-up hands the cache the sequences it read
-  deleted on earlier pages (`deletedBefore` of `Cache.saveChanges`). What
-  it costs: no request while nothing changed; one `?changedAfter=`
-  request per changed channel that has a cached run, per
+  one channel at a time, at most `maxCachedChannelsPerPass` a pass, each
+  pass starting after the last channel the one before handled, a pass
+  that left channels behind and moved one forward starting the next
+  `cachedPassSpacingMillis` later (`cachedPassMovedForward`: one that
+  moved none waits for the next notice or live check, or skipped writes
+  would ask the same for ever), the workspace's pass coalesced (a
+  failure of the channel's own moves on to the next, `endsCachedPass`);
+  past `maxChangeCatchUpDistance` its cached run is dropped with no
+  request. A thread whose load answers `MessageNotFound` for a parent
+  the app held turns `deleted`, as its deleted copy would make it. A
+  page can end between a deleted reply and its parent's restamp, so
+  each catch-up hands the cache the sequences it read deleted on
+  earlier pages (`deletedBefore` of `Cache.saveChanges`). What it
+  costs: no request while nothing changed; one `?changedAfter=` request
+  per changed channel that has a cached run, per
   `messageChangesMaxLimit` changes.
 
 ### Sending offline in the desktop app
@@ -1544,9 +1553,14 @@ account with an explicit state). The traps that cross files:
   as the channel's messages; it is queued only while its thread is open,
   but sends, and is tried again, with the thread closed. Its excerpt
   follows the parent's edits and delete (`updateQueuedExcerpts` in
-  `Cache.ts`), so the parent's earlier text stays in no queue row; once
-  a run is emptied or replaced fresh, the channel's queued replies keep
-  only the excerpts of parents that page holds (`resetQueuedExcerpts`).
+  `Cache.ts`), so the parent's earlier text stays in no queue row. Once
+  a run is emptied or replaced (a fresh page, or any page that reaches
+  past it or lies past it), the channel's queued replies keep only the
+  excerpts of parents that page holds (`resetQueuedExcerpts`), since a
+  delete in the part dropped is never read; a later page or thread page
+  that carries a parent gives its replies the excerpt back. Excerpts
+  are taken from the parent as the saved run then holds it, the newer
+  copy by `change`, never a stale read's.
 - The queue is the person's own writing and outlives a lost token: a
   401, a token for someone else, a token that cannot be decrypted, an
   unreadable accounts file and Linux's one-run sign-ins delete the server
