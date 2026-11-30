@@ -27,7 +27,8 @@ import { cn } from "../lib/utils.ts";
  * Only the name is taken from data, as React text.
  *
  * `after` (the "(edited)" mark) goes at the end of the last line of text,
- * inline after a space, or on a line of its own after a code block.
+ * inline after a space, or on a line of its own after a code block; it is
+ * not part of the text, so a selection (and its copy) leaves it out.
  *
  * Memoised, so a long list parses and renders again only the messages
  * whose text changed. Pass an `onOpenLink` and `mentions` that keep their
@@ -58,7 +59,9 @@ export const MessageText = memo(function MessageText({
       {blocks.map((block, index) =>
         renderBlock(block, index, onOpenLink, mentions, index === last ? after : null),
       )}
-      {after !== null && (last === -1 || lastIsCode) ? <p>{after}</p> : null}
+      {after !== null && (last === -1 || lastIsCode) ? (
+        <p className="select-none">{after}</p>
+      ) : null}
     </div>
   );
 });
@@ -79,8 +82,9 @@ function renderBlock(
   mentions: MentionNames,
   after: ReactNode,
 ): ReactNode {
-  // At the end of the block's last line, after a space.
-  const trailing = after === null ? null : <> {after}</>;
+  // At the end of the block's last line, after a space, both out of any
+  // selection: copying the message gives its text alone.
+  const trailing = after === null ? null : <span className="select-none"> {after}</span>;
   switch (block.kind) {
     case "code-block":
       return (

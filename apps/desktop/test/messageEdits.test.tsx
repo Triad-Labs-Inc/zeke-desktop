@@ -788,6 +788,27 @@ describe("(edited)", () => {
     expect(rowOf(await mainList(), "Shall we ship it?").textContent).not.toContain("(edited)");
   });
 
+  it("is left out of a selection of the text, as Saving… is, with the space before it", async () => {
+    const edited = message(4, "Fixed *typo*", { editedAt: "2026-11-25T10:31:00.000Z" });
+    const code = message(5, "```\nlet x = 1\n```", { editedAt: "2026-11-25T10:31:00.000Z" });
+    renderEdits({
+      messages: messagesView({
+        messages: [fromGrace, mine, edited, code],
+        edits: [edit("saving")],
+      }),
+    });
+    const list = await mainList();
+    // `user-select: none`, which a copy from Chromium skips; after a code
+    // block, on a line of its own with no space.
+    for (const [row, words, shown] of [
+      [rowOf(list, "Fixed"), "(edited)", " (edited)"],
+      [rowOf(list, "let x"), "(edited)", "(edited)"],
+      [rowOf(list, "Ask"), "Saving…", " Saving…"],
+    ] as const) {
+      expect(within(row).getByText(words).closest(".select-none")?.textContent).toBe(shown);
+    }
+  });
+
   it("is a button the keyboard reaches, named by when, with no warning from UI SDK", async () => {
     const warn = vi.spyOn(console, "warn");
     const error = vi.spyOn(console, "error");
