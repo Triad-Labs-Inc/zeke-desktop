@@ -39,6 +39,12 @@ import {
  *    started. `DELETE` {@link channelFilePath} removes it before then (the
  *    remove button, or cancelling).
  *
+ * An upload holds one of the person's open-upload slots (`maxOpenUploads`)
+ * from its start until it is sent or removed, so an app must remove
+ * (`DELETE`) every upload it will not send: a file taken out of a draft, a
+ * draft discarded, an app quitting cleanly. No route lists a person's open
+ * uploads.
+ *
  * Reading: `GET` {@link channelFilePath} and {@link filePreviewPath}, with
  * the session as for every route, answer the bytes to whoever can read
  * the channel, for a file of a message shown there.
