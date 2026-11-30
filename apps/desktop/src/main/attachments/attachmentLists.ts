@@ -15,7 +15,7 @@ import {
 } from "@zeke/shared";
 import { formatFileSize } from "@zeke/shared/fileSizes";
 import {
-  type FileKind as MessageFileKind,
+  type FileKind,
   filePieceSize,
   maxFileSize,
   maxFilesPerMessage,
@@ -136,7 +136,7 @@ export interface Attachment {
   readonly name: string;
   readonly size: number;
   /** What the first bytes say the file is (`detectFileKind`); `null` for any other file. */
-  readonly kind: MessageFileKind | null;
+  readonly kind: FileKind | null;
   /** `null` for a file `too-large`, which is never read. */
   readonly source: AttachmentSource | null;
   /**
@@ -157,7 +157,7 @@ export interface Attachment {
    */
   readonly pieceSize: number;
   /** The kind the server read from piece 1; `null` before it, and for a file that is no image. */
-  readonly serverKind: MessageFileKind | null;
+  readonly serverKind: FileKind | null;
   /** The file as the server completed it, once `ready`. */
   readonly file: MessageFile | null;
   /** Whether the upload still waits for the window's preview. */
@@ -246,7 +246,7 @@ export interface NewAttachment {
   readonly id: string;
   readonly name: string;
   readonly size: number;
-  readonly kind: MessageFileKind | null;
+  readonly kind: FileKind | null;
   readonly source: AttachmentSource | null;
 }
 

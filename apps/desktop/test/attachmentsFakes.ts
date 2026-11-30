@@ -12,7 +12,7 @@ import {
   StartFileUploadRequest,
   unsentUploadsRemovePath,
 } from "@zeke/shared";
-import type { FileKind as MessageFileKind } from "@zeke/shared/messageFileRules";
+import type { FileKind } from "@zeke/shared/messageFileRules";
 import { Effect, Layer, Option, Schema } from "effect";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -80,7 +80,7 @@ export interface FakeUpload {
   status: "uploading" | "ready" | "removing";
   /** Each piece's bytes, by its number from 1. */
   readonly pieces: Map<number, Uint8Array>;
-  kind: MessageFileKind | null;
+  kind: FileKind | null;
   preview: Uint8Array | null;
   /** The message it was sent with, once sent. */
   messageId: string | null;
