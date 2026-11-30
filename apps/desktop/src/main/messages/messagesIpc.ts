@@ -117,6 +117,8 @@ export type MessagesIpcHandlers = Record<
 export const makeMessagesIpcHandlers = Effect.gen(function* () {
   const messages = yield* Messages;
   const composerChoices = yield* ComposerChoices;
+  // Where a quick reaction's count is written, apart from the answer.
+  const scope = yield* Effect.scope;
 
   // The view is already encoded; see `Messages.view`.
   const answer = (action: Effect.Effect<void>) => action.pipe(Effect.andThen(messages.view));
@@ -280,10 +282,11 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
         .pipe(
           // Only a press that sends an add counts toward the quick reactions,
           // and only of an emoji this runtime knows: the quick list stays
-          // strict (`ComposerChoices`).
+          // strict (`ComposerChoices`). Counted apart, so the answer never
+          // waits for `composer.json` to be written.
           Effect.flatMap((sentAdd) =>
             sentAdd && isReactionEmoji(request.emoji)
-              ? composerChoices.rememberReaction(request.emoji)
+              ? Effect.asVoid(Effect.forkIn(composerChoices.rememberReaction(request.emoji), scope))
               : Effect.void,
           ),
         ),

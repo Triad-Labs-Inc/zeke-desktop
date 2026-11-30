@@ -52,6 +52,8 @@ const refuseNextSends = (world: TestWorld, count: number) =>
 
 /** The reactions counted toward the quick reactions, by emoji, in order. */
 const counted: Array<string> = [];
+/** When set, each count waits for it, as a slow write of `composer.json` would. */
+const countGate: { held: Promise<void> | undefined } = { held: undefined };
 
 /** The message box's choices, counting reactions into {@link counted}. */
 const countingComposerChoices = Layer.succeed(
@@ -60,7 +62,10 @@ const countingComposerChoices = Layer.succeed(
     view: Effect.die("not used"),
     setFormattingShown: () => Effect.void,
     rememberEmoji: () => Effect.void,
-    rememberReaction: (emoji) => Effect.sync(() => void counted.push(emoji)),
+    rememberReaction: (emoji) =>
+      Effect.promise(() => countGate.held ?? Promise.resolve()).pipe(
+        Effect.andThen(Effect.sync(() => void counted.push(emoji))),
+      ),
   }),
 );
 
@@ -309,6 +314,9 @@ describe("Messages IPC handlers", () => {
               world.server.requests.some((request) => request.path.includes("/reactions/")),
             );
             assert.deepStrictEqual(counted, []);
+            // The count waits for a slow write; the answer does not.
+            const write = Promise.withResolvers<void>();
+            countGate.held = write.promise;
             const shown = Schema.decodeUnknownSync(MessagesView)(
               yield* handlers[IpcChannel.setReaction]({
                 ...onScreen,
@@ -321,7 +329,11 @@ describe("Messages IPC handlers", () => {
               shown.channel?.messages[0]?.reactions.map((reaction) => reaction.emoji),
               ["❤️"],
             );
+            assert.deepStrictEqual(counted, []);
+            countGate.held = undefined;
+            write.resolve();
             // A press that sends an add counts toward the quick reactions.
+            yield* waitForMessages(() => counted.length > 0);
             assert.deepStrictEqual(counted, ["❤️"]);
             yield* waitForMessages(() => hello.reactions.length === 1);
             assert.deepStrictEqual(
