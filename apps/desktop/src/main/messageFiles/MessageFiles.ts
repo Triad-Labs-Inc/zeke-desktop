@@ -39,7 +39,7 @@ import {
   filesViewOf,
   fileKeyOf,
   fileRetryPause,
-  refusedKeyOf,
+  renditionKeyOf,
   noFiles,
   previewFetchesAtOnce,
   safeDownloadName,
@@ -161,6 +161,13 @@ const classifyReadFailure = (failure: FileReadFailure): "gone" | "refused" | "co
       ? "connection"
       : "gone";
 
+/**
+ * Which rendition a whole image serves: a tile's (`preview`, for an image
+ * with no preview, bounded by `maxSize`) or the large view's (`image`).
+ */
+const renditionOf = (maxSize: number | undefined): FileRendition =>
+  maxSize === undefined ? "image" : "preview";
+
 const makeMessageFiles = Effect.gen(function* () {
   const accounts = yield* Accounts;
   const messages = yield* Messages;
@@ -243,8 +250,17 @@ const makeMessageFiles = Effect.gen(function* () {
       yield* Ref.update(tokenDoubts, (doubts) => tokenWorked(doubts, session.token));
     });
 
-  /** Remembers what a failed read of `fileId` says, and what the window shows for it. */
-  const readFailed = (session: SignedInSession, fileId: string, failure: FileReadFailure) =>
+  /**
+   * Remembers what a failed read of `rendition` of `fileId` says, and what
+   * the window shows for it: gone is the whole file's, waiting only that
+   * rendition's, so a large view that failed never marks the tile.
+   */
+  const readFailed = (
+    session: SignedInSession,
+    fileId: string,
+    rendition: FileRendition,
+    failure: FileReadFailure,
+  ) =>
     Effect.gen(function* () {
       const kind = classifyReadFailure(failure);
       if (kind === "gone") {
@@ -256,15 +272,15 @@ const makeMessageFiles = Effect.gen(function* () {
         yield* refuse(session, false);
       }
       const now = yield* Clock.currentTimeMillis;
-      yield* update((current) => withWaiting(current, session.accountId, fileId, now));
+      yield* update((current) => withWaiting(current, session.accountId, fileId, rendition, now));
       return "waiting" as const;
     });
 
   /** The account cannot ask now (its sign-in is being checked): the picture waits. */
-  const waitForSession = (accountId: string, fileId: string) =>
+  const waitForSession = (accountId: string, fileId: string, rendition: FileRendition) =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
-      yield* update((current) => withWaiting(current, accountId, fileId, now));
+      yield* update((current) => withWaiting(current, accountId, fileId, rendition, now));
       return unavailable;
     });
 
@@ -279,7 +295,7 @@ const makeMessageFiles = Effect.gen(function* () {
     Effect.gen(function* () {
       const session = yield* sessionFor(place.accountId, false);
       if (session === undefined) {
-        return yield* waitForSession(place.accountId, place.fileId);
+        return yield* waitForSession(place.accountId, place.fileId, renditionOf(maxSize));
       }
       // The slot is given back here unless a stream took it, which gives
       // it back as it ends.
@@ -303,17 +319,17 @@ const makeMessageFiles = Effect.gen(function* () {
     streams: () => void,
   ) =>
     Effect.gen(function* () {
+      const rendition = renditionOf(maxSize);
       const opened = yield* server
         .readFile(session.token, place.workspaceId, place.channelId, place.fileId, "file")
         .pipe(Effect.result);
       if (Result.isFailure(opened)) {
-        const failed = yield* readFailed(session, place.fileId, opened.failure);
+        const failed = yield* readFailed(session, place.fileId, rendition, opened.failure);
         return failed === "gone" ? notFound : unavailable;
       }
       yield* worked(session);
       const body = opened.success;
       const size = held.file.size;
-      const rendition: FileRendition = maxSize === undefined ? "image" : "preview";
       // Served only as the kind the server detected, which the message and
       // the answer must both say, and with the file's length, which the
       // answer's must be when it says one.
@@ -330,7 +346,7 @@ const makeMessageFiles = Effect.gen(function* () {
       // decode, whatever the uploader said.
       const head = yield* readImageHead(body, size).pipe(Effect.result);
       if (Result.isFailure(head)) {
-        const failed = yield* readFailed(session, place.fileId, head.failure);
+        const failed = yield* readFailed(session, place.fileId, rendition, head.failure);
         return failed === "gone" ? notFound : unavailable;
       }
       const imageSize = head.success.imageSize;
@@ -345,7 +361,7 @@ const makeMessageFiles = Effect.gen(function* () {
         );
         return notFound;
       }
-      yield* update((current) => withLoaded(current, place.accountId, place.fileId));
+      yield* update((current) => withLoaded(current, place.accountId, place.fileId, rendition));
       streams();
       const stream = exactBody(resumedBody(body, head.success), size, () =>
         runForkHere(Semaphore.release(wholeSlots, 1)),
@@ -358,7 +374,7 @@ const makeMessageFiles = Effect.gen(function* () {
     Effect.gen(function* (): Effect.fn.Return<PreviewFetch> {
       const session = yield* sessionFor(place.accountId, false);
       if (session === undefined) {
-        yield* waitForSession(place.accountId, place.fileId);
+        yield* waitForSession(place.accountId, place.fileId, "preview");
         return { kind: "unavailable" };
       }
       const read = yield* server
@@ -377,7 +393,7 @@ const makeMessageFiles = Effect.gen(function* () {
           );
           return { kind: "not-found" };
         }
-        const failed = yield* readFailed(session, place.fileId, read.failure);
+        const failed = yield* readFailed(session, place.fileId, "preview", read.failure);
         return failed === "gone" ? { kind: "not-found" } : { kind: "unavailable" };
       }
       yield* worked(session);
@@ -389,7 +405,7 @@ const makeMessageFiles = Effect.gen(function* () {
         read.success.kind,
         read.success.bytes,
       );
-      yield* update((current) => withLoaded(current, place.accountId, place.fileId));
+      yield* update((current) => withLoaded(current, place.accountId, place.fileId, "preview"));
       return { kind: "ok", preview: read.success.kind, bytes: read.success.bytes };
     });
 
@@ -432,7 +448,7 @@ const makeMessageFiles = Effect.gen(function* () {
       const key: ChannelKey = place;
       const kept = yield* cache.readPreview(key, held.message, place.fileId);
       if (kept !== undefined) {
-        yield* update((current) => withLoaded(current, place.accountId, place.fileId));
+        yield* update((current) => withLoaded(current, place.accountId, place.fileId, "preview"));
         return {
           status: "ok",
           kind: kept.kind,
@@ -464,7 +480,7 @@ const makeMessageFiles = Effect.gen(function* () {
       if (
         held.file.kind === null ||
         current.unavailable.has(fileKeyOf(place.accountId, place.fileId)) ||
-        current.refused.has(refusedKeyOf(place.accountId, place.fileId, rendition))
+        current.refused.has(renditionKeyOf(place.accountId, place.fileId, rendition))
       ) {
         return notFound;
       }

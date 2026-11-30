@@ -24,6 +24,7 @@ import { cacheFileName, previewsFolderName } from "../src/main/cache/cacheFiles.
 import { answerFileRequest } from "../src/main/messageFiles/fileProtocol.ts";
 import { fileRetryPause } from "../src/main/messageFiles/messageFileLists.ts";
 import { exactBody } from "../src/main/messageFiles/fileStreams.ts";
+import { fileStateOf } from "../src/renderer/lib/messageFiles.ts";
 import {
   DownloadsFolder,
   MessageFiles,
@@ -538,9 +539,14 @@ describe("Message pictures through the app's scheme", () => {
         }),
       );
       assert.strictEqual(failedAnswer.status, 503);
-      assert.deepStrictEqual(waitingView.waiting, [{ accountId: ada.id, fileId: setup.photo.id }]);
+      assert.deepStrictEqual(waitingView.waiting, [
+        { accountId: ada.id, fileId: setup.photo.id, rendition: "preview" },
+      ]);
       assert.strictEqual(earlyView.waiting.length, 1);
-      assert.strictEqual(retried.attempt, waitingView.attempt + 1);
+      assert.deepStrictEqual(waitingView.attempts, []);
+      assert.deepStrictEqual(retried.attempts, [
+        { accountId: ada.id, fileId: setup.photo.id, attempt: 1 },
+      ]);
       assert.strictEqual(again.status, 200);
       assert.deepStrictEqual(bytesOf(again), Array.from(setup.previewBytes));
       assert.strictEqual(fileRequests(setup, "GET", "/preview").length, 2);
@@ -634,7 +640,9 @@ describe("Message pictures through the app's scheme", () => {
         }),
       );
       assert.strictEqual(answer.status, 503);
-      assert.deepStrictEqual(view.waiting, [{ accountId: ada.id, fileId: setup.photo.id }]);
+      assert.deepStrictEqual(view.waiting, [
+        { accountId: ada.id, fileId: setup.photo.id, rendition: "preview" },
+      ]);
       assert.deepStrictEqual(keptPreviews(setup), []);
     }),
   );
@@ -790,7 +798,34 @@ describe("Message pictures through the app's scheme", () => {
         }),
       );
       assert.deepStrictEqual(view.waiting, []);
-      assert.strictEqual(view.attempt, 1);
+      assert.deepStrictEqual(view.attempts, [
+        { accountId: ada.id, fileId: setup.photo.id, attempt: 1 },
+      ]);
+    }),
+  );
+
+  it.effect("a whole image that failed leaves the file's tile alone", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const view = yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          setup.files.faults.push({
+            method: "GET",
+            pathEnd: setup.photo.id,
+            answer: { status: 503, body: { _tag: "Unavailable", message: "Not now." } },
+          });
+          assert.strictEqual(
+            (yield* askScheme(messageFileUrl(setup.photoPlace, "image"))).status,
+            503,
+          );
+          return yield* files.view;
+        }),
+      );
+      // Only the large view's rendition waits: the tile shows on.
+      assert.deepStrictEqual(view.waiting, [
+        { accountId: ada.id, fileId: setup.photo.id, rendition: "image" },
+      ]);
+      assert.isFalse(fileStateOf(view, ada.id, setup.photo.id).waiting);
     }),
   );
 });

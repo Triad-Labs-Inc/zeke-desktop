@@ -12,6 +12,7 @@ import {
   numberedName,
   safeDownloadName,
   withLoaded,
+  withRefused,
   withRetried,
   withUnavailable,
   withWaiting,
@@ -117,15 +118,16 @@ describe("numberedName", () => {
 
 describe("what is remembered of a file", () => {
   it("a gone file stops waiting and never waits again", () => {
-    const waiting = withWaiting(noFiles, "ada", "file", 0);
-    const gone = withUnavailable(waiting, "ada", "file");
+    const waiting = withWaiting(noFiles, "ada", "file", "preview", 0);
+    const both = withWaiting(waiting, "ada", "file", "image", 0);
+    const gone = withUnavailable(both, "ada", "file");
     expect(gone.waiting.size).toBe(0);
     expect(gone.unavailable.has(fileKeyOf("ada", "file"))).toBe(true);
-    expect(withWaiting(gone, "ada", "file", 5)).toBe(gone);
+    expect(withWaiting(gone, "ada", "file", "preview", 5)).toBe(gone);
   });
 
   it("a waiting picture loads again only past the pause, and once loaded stops waiting", () => {
-    const waiting = withWaiting(noFiles, "ada", "file", 1000);
+    const waiting = withWaiting(noFiles, "ada", "file", "preview", 1000);
     const early = withRetried(
       waiting,
       (entry) => 1000 + fileRetryPause - 1 - entry.since >= fileRetryPause,
@@ -136,8 +138,32 @@ describe("what is remembered of a file", () => {
       (entry) => 1000 + fileRetryPause - entry.since >= fileRetryPause,
     );
     expect(retried.waiting.size).toBe(0);
-    expect(retried.attempt).toBe(1);
-    expect(withLoaded(waiting, "ada", "file").waiting.size).toBe(0);
+    expect([...retried.attempts.values()]).toEqual([
+      { accountId: "ada", fileId: "file", attempt: 1 },
+    ]);
+    expect(withLoaded(waiting, "ada", "file", "preview").waiting.size).toBe(0);
+  });
+
+  it("waits per rendition, and counts attempts per file, once per retry", () => {
+    const tile = withWaiting(noFiles, "ada", "photo", "preview", 0);
+    const both = withWaiting(tile, "ada", "photo", "image", 0);
+    const other = withWaiting(both, "ada", "other", "preview", 0);
+    expect(other.waiting.size).toBe(3);
+    // The large view loaded: the tile still waits.
+    const viewLoaded = withLoaded(other, "ada", "photo", "image");
+    expect([...viewLoaded.waiting.values()].map((entry) => entry.rendition)).toEqual([
+      "preview",
+      "preview",
+    ]);
+    // Both renditions of one file retried: its attempt grows once, the other file's not at all.
+    const retried = withRetried(other, (entry) => entry.fileId === "photo");
+    expect([...retried.attempts.values()]).toEqual([
+      { accountId: "ada", fileId: "photo", attempt: 1 },
+    ]);
+    expect(withRetried(retried, (entry) => entry.fileId === "photo")).toBe(retried);
+    // Refusing a rendition stops that rendition's wait alone.
+    const refused = withRefused(other, { accountId: "ada", fileId: "photo", rendition: "image" });
+    expect(refused.waiting.size).toBe(2);
   });
 });
 

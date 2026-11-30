@@ -271,8 +271,8 @@ const withFiles = (): MessageEncoded[] => {
 
 const downloading = (received: number) => ({
   unavailable: [],
-  waiting: [{ accountId: adaAccount.id, fileId: "f-2" }],
-  attempt: received,
+  waiting: [{ accountId: adaAccount.id, fileId: "f-2", rendition: "preview" as const }],
+  attempts: [{ accountId: adaAccount.id, fileId: "f-2", attempt: received }],
   downloads: [
     {
       accountId: adaAccount.id,
@@ -286,7 +286,11 @@ const downloading = (received: number) => ({
 });
 
 /** A download's progress alone: no picture's state changes with it. */
-const onlyProgress = (received: number) => ({ ...downloading(received), attempt: 0, waiting: [] });
+const onlyProgress = (received: number) => ({
+  ...downloading(received),
+  attempts: [],
+  waiting: [],
+});
 
 describe("Adding a message to the list", () => {
   it("renders only the new row when a push adds one message", async () => {
@@ -548,6 +552,25 @@ describe("Adding a message to the list", () => {
     expect(rendersOf("f-report")).toBe(2);
     // The pictures' state did not change: no tile rendered.
     expect(["f-1", "f-2", "f-3"].map(rendersOf)).toEqual([0, 0, 0]);
+  });
+
+  it("renders only the tile of the file retried when its attempt grows", async () => {
+    const zeke = renderList(withFiles());
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const fileRenders = vi.mocked(useFileState);
+    fileRenders.mockClear();
+    act(() =>
+      zeke.pushMessageFiles({
+        ...onlyProgress(0),
+        downloads: [],
+        attempts: [{ accountId: adaAccount.id, fileId: "f-2", attempt: 1 }],
+      }),
+    );
+    const rendersOf = (fileId: string) =>
+      fileRenders.mock.calls.filter(([, id]) => id === fileId).length;
+    expect(rendersOf("f-2")).toBeGreaterThan(0);
+    expect(["f-1", "f-3", "f-report"].map(rendersOf)).toEqual([0, 0, 0]);
+    expect(within(list).getByRole("button", { name: "Open f-2.jpg" })).toBeTruthy();
   });
 
   it("renders no row when a picture opens large, moves on or closes", async () => {

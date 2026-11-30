@@ -321,7 +321,7 @@ export interface AttachmentsCallRecord {
 export const noMessageFilesView: MessageFilesViewEncoded = {
   unavailable: [],
   waiting: [],
-  attempt: 0,
+  attempts: [],
   downloads: [],
   refused: [],
 };

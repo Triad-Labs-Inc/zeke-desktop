@@ -208,9 +208,13 @@ export interface MessagePlace {
 export interface FileState {
   /** The server no longer has it for the person: "This file is no longer available." */
   readonly unavailable: boolean;
-  /** Its picture waits for the connection. */
+  /**
+   * Its tile's picture (the `preview` rendition) waits for the
+   * connection. A large view that failed never sets it: the viewer has a
+   * failed state of its own.
+   */
   readonly waiting: boolean;
-  /** Grows when pictures that waited should load again. */
+  /** Grows when this file's pictures that waited should load again. */
   readonly attempt: number;
   /** This run's download of it, if any. */
   readonly download: FileDownloadEncoded | undefined;
@@ -241,8 +245,9 @@ export const fileStateOf = (
   const matches = isFile(accountId, fileId);
   return {
     unavailable: view?.unavailable.some(matches) ?? false,
-    waiting: view?.waiting.some(matches) ?? false,
-    attempt: view?.attempt ?? 0,
+    waiting:
+      view?.waiting.some((entry) => matches(entry) && entry.rendition === "preview") ?? false,
+    attempt: view?.attempts.find(matches)?.attempt ?? 0,
     download: view?.downloads.find(matches),
     tileRefused:
       view?.refused.some((entry) => matches(entry) && entry.rendition === "preview") ?? false,

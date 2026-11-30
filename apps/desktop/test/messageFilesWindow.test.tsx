@@ -260,7 +260,9 @@ describe("pictures in a saved message", () => {
 
   it("offers Try again for a picture waiting for the connection, and shows it once the server answers", async () => {
     const zeke = renderFiles([message("m-1", "Wait", { files: [photo("f-1", "wait.jpg")] })], {
-      messageFiles: filesView({ waiting: [{ accountId: adaAccount.id, fileId: "f-1" }] }),
+      messageFiles: filesView({
+        waiting: [{ accountId: adaAccount.id, fileId: "f-1", rendition: "preview" }],
+      }),
     });
     const list = await mainList();
     expect(within(list).getByText("Could not load.")).toBeTruthy();
@@ -272,7 +274,11 @@ describe("pictures in a saved message", () => {
       accountId: adaAccount.id,
       fileId: "f-1",
     });
-    act(() => zeke.pushMessageFiles(filesView({ attempt: 1 })));
+    act(() =>
+      zeke.pushMessageFiles(
+        filesView({ attempts: [{ accountId: adaAccount.id, fileId: "f-1", attempt: 1 }] }),
+      ),
+    );
     expect(within(list).getByRole("button", { name: "Open wait.jpg" })).toBeTruthy();
   });
 
@@ -297,7 +303,11 @@ describe("pictures in a saved message", () => {
     const list = await mainList();
     fireEvent.error(within(list).getByRole("img", { name: "fail.jpg" }));
     expect(within(list).getByText("Could not load.")).toBeTruthy();
-    act(() => zeke.pushMessageFiles(filesView({ attempt: 1 })));
+    act(() =>
+      zeke.pushMessageFiles(
+        filesView({ attempts: [{ accountId: adaAccount.id, fileId: "f-1", attempt: 1 }] }),
+      ),
+    );
     expect(within(list).getByRole("img", { name: "fail.jpg" }).getAttribute("src")).toBe(
       `${messageFileUrl(placeOf("m-1", "f-1"), "preview")}?attempt=1`,
     );

@@ -134,8 +134,11 @@ describe("what the window knows of a file", () => {
   it("reads gone, waiting and the download of a file through its account only", () => {
     const view = {
       unavailable: [{ accountId: "a-1", fileId: "f-1" }],
-      waiting: [{ accountId: "a-1", fileId: "f-2" }],
-      attempt: 2,
+      waiting: [
+        { accountId: "a-1", fileId: "f-2", rendition: "preview" as const },
+        { accountId: "a-1", fileId: "f-4", rendition: "image" as const },
+      ],
+      attempts: [{ accountId: "a-1", fileId: "f-2", attempt: 2 }],
       downloads: [
         { accountId: "a-2", fileId: "f-1", status: "done" as const, received: 1, size: 1 },
       ],
@@ -150,6 +153,8 @@ describe("what the window knows of a file", () => {
       download: undefined,
     });
     expect(fileStateOf(view, "a-1", "f-2")).toMatchObject({ waiting: true, attempt: 2 });
+    // A large view that failed never marks the tile, and the attempt is the file's own.
+    expect(fileStateOf(view, "a-1", "f-4")).toMatchObject({ waiting: false, attempt: 0 });
     expect(fileStateOf(view, "a-2", "f-1").download?.status).toBe("done");
     expect(fileStateOf(view, "a-1", "f-3")).toMatchObject({
       tileRefused: true,

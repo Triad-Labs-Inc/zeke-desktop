@@ -80,14 +80,16 @@ export type FileDownloadView = typeof FileDownloadView.Type;
  * - `unavailable`: files the server answered it no longer has for the
  *   person (their message deleted, the file removed), this run: a tile or
  *   card says "This file is no longer available." and loads nothing.
- * - `waiting`: files whose picture could not be loaded for want of the
- *   connection: a tile shows a placeholder with Try again
- *   (`retryMessageFile`), and loads again by itself once the server
- *   answers the account again, when the file leaves this list and
- *   `attempt` grows.
- * - `attempt`: grows each time pictures that waited should load again; the
- *   window adds it to the address (`?attempt=<n>`) of a picture that
- *   failed, so the `<img>` asks again.
+ * - `waiting`: pictures that could not be loaded for want of the
+ *   connection, each for its rendition: a tile (`preview`) shows a
+ *   placeholder with Try again (`retryMessageFile`); the large view
+ *   (`image`) has its own failed state, and its tile is left alone. Each
+ *   loads again by itself once the server answers the account again, when
+ *   it leaves this list and its file's attempt grows.
+ * - `attempts`: per file, how often its pictures that waited should load
+ *   again (none listed is 0); the window adds it to the address
+ *   (`?attempt=<n>`) of a picture that failed, so the `<img>` asks again.
+ *   Per file, so a retry renders that file's tile alone.
  * - `downloads`: this run's downloads (see {@link FileDownloadStatus}).
  * - `refused`: pictures the main process will not hand the window this
  *   run, for what their own header says (no size, or one past the
@@ -98,8 +100,20 @@ export type FileDownloadView = typeof FileDownloadView.Type;
  */
 export const MessageFilesView = Schema.Struct({
   unavailable: Schema.Array(FileOfAccount),
-  waiting: Schema.Array(FileOfAccount),
-  attempt: Schema.Int,
+  waiting: Schema.Array(
+    Schema.Struct({
+      accountId: AccountId,
+      fileId: FileId,
+      rendition: Schema.Literals(fileRenditions),
+    }),
+  ),
+  attempts: Schema.Array(
+    Schema.Struct({
+      accountId: AccountId,
+      fileId: FileId,
+      attempt: Schema.Int,
+    }),
+  ),
   downloads: Schema.Array(FileDownloadView),
   refused: Schema.Array(
     Schema.Struct({

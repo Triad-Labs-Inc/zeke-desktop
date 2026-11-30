@@ -14,11 +14,14 @@ import { cleanFileName } from "@zeke/shared/messageFileRules";
  *   longer available." A file is named by its account and its id.
  * - A picture that could not load for want of the connection (no
  *   connection, a timeout, a 5xx, a 401 while the account is checked
- *   again) is `waiting`: it loads again once the server answers the
- *   account again (`Messages.followReachable`), no sooner than
- *   {@link fileRetryPause} after it failed, or at the person's Try again.
- *   So a server that fails one route while it answers others is asked
- *   again at most once per pause, never in a loop.
+ *   again) is `waiting`, for that rendition alone: a large view that
+ *   failed never marks the file's tile, which may well show its saved
+ *   preview. It loads again once the server answers the account again
+ *   (`Messages.followReachable`), no sooner than {@link fileRetryPause}
+ *   after it failed, or at the person's Try again, and its file's attempt
+ *   grows (per file, so the window renders that file's tile alone). So a
+ *   server that fails one route while it answers others is asked again at
+ *   most once per pause, never in a loop.
  * - A picture refused for what its own header says (no size, or one past
  *   its bound: {@link isDrawablePreview}, `wholeImageMaxPixels`) is `refused`
  *   for that rendition for the rest of the run: nothing asks for it
@@ -85,11 +88,19 @@ export interface Refused {
   readonly rendition: FileRendition;
 }
 
-/** A picture that waits for the connection, since `since` (milliseconds). */
+/** A picture (one rendition of a file) that waits for the connection, since `since` (milliseconds). */
 export interface Waiting {
   readonly accountId: string;
   readonly fileId: string;
+  readonly rendition: FileRendition;
   readonly since: number;
+}
+
+/** How often a file's pictures that waited were loaded again. */
+export interface Attempt {
+  readonly accountId: string;
+  readonly fileId: string;
+  readonly attempt: number;
 }
 
 export interface FilesState {
@@ -98,47 +109,52 @@ export interface FilesState {
     string,
     { readonly accountId: string; readonly fileId: string }
   >;
-  /** By {@link fileKeyOf}. */
+  /** By {@link renditionKeyOf}. */
   readonly waiting: ReadonlyMap<string, Waiting>;
-  readonly attempt: number;
+  /** By {@link fileKeyOf}; a file not here is at attempt 0. */
+  readonly attempts: ReadonlyMap<string, Attempt>;
   /** By {@link fileKeyOf}. */
   readonly downloads: ReadonlyMap<string, Download>;
-  /** By {@link refusedKeyOf}. */
+  /** By {@link renditionKeyOf}. */
   readonly refused: ReadonlyMap<string, Refused>;
 }
 
 export const noFiles: FilesState = {
   unavailable: new Map(),
   waiting: new Map(),
-  attempt: 0,
+  attempts: new Map(),
   downloads: new Map(),
   refused: new Map(),
 };
 
-/** A rendition of a file of an account, as `FilesState.refused` keys it. */
-export const refusedKeyOf = (accountId: string, fileId: string, rendition: FileRendition) =>
+/** A rendition of a file of an account, as `FilesState.refused` and `waiting` key it. */
+export const renditionKeyOf = (accountId: string, fileId: string, rendition: FileRendition) =>
   `${fileKeyOf(accountId, fileId)} ${rendition}`;
 
 /** The view the window gets. */
 export const filesViewOf = (state: FilesState): MessageFilesView => ({
   unavailable: [...state.unavailable.values()],
-  waiting: [...state.waiting.values()].map(({ accountId, fileId }) => ({ accountId, fileId })),
-  attempt: state.attempt,
+  waiting: [...state.waiting.values()].map(({ accountId, fileId, rendition }) => ({
+    accountId,
+    fileId,
+    rendition,
+  })),
+  attempts: [...state.attempts.values()],
   downloads: [...state.downloads.values()],
   refused: [...state.refused.values()],
 });
 
 /**
  * The `rendition` of the file was refused for what its own header says:
- * never asked for again this run, and it waits no more.
+ * never asked for again this run, and that rendition waits no more.
  */
 export const withRefused = (state: FilesState, refused: Refused): FilesState => {
-  const key = refusedKeyOf(refused.accountId, refused.fileId, refused.rendition);
+  const key = renditionKeyOf(refused.accountId, refused.fileId, refused.rendition);
   if (state.refused.has(key)) {
     return state;
   }
   const waiting = new Map(state.waiting);
-  waiting.delete(fileKeyOf(refused.accountId, refused.fileId));
+  waiting.delete(key);
   return { ...state, refused: new Map(state.refused).set(key, refused), waiting };
 };
 
@@ -152,8 +168,11 @@ export const withUnavailable = (
   if (state.unavailable.has(key)) {
     return state;
   }
-  const waiting = new Map(state.waiting);
-  waiting.delete(key);
+  const waiting = new Map(
+    [...state.waiting].filter(
+      ([, entry]) => entry.accountId !== accountId || entry.fileId !== fileId,
+    ),
+  );
   return {
     ...state,
     unavailable: new Map(state.unavailable).set(key, { accountId, fileId }),
@@ -161,26 +180,32 @@ export const withUnavailable = (
   };
 };
 
-/** The file's picture failed for the connection at `now`. */
+/** The file's `rendition` failed for the connection at `now`. */
 export const withWaiting = (
   state: FilesState,
   accountId: string,
   fileId: string,
+  rendition: FileRendition,
   now: number,
 ): FilesState => {
-  const key = fileKeyOf(accountId, fileId);
-  if (state.waiting.has(key) || state.unavailable.has(key)) {
+  const key = renditionKeyOf(accountId, fileId, rendition);
+  if (state.waiting.has(key) || state.unavailable.has(fileKeyOf(accountId, fileId))) {
     return state;
   }
   return {
     ...state,
-    waiting: new Map(state.waiting).set(key, { accountId, fileId, since: now }),
+    waiting: new Map(state.waiting).set(key, { accountId, fileId, rendition, since: now }),
   };
 };
 
-/** The file's picture loaded: it no longer waits. */
-export const withLoaded = (state: FilesState, accountId: string, fileId: string): FilesState => {
-  const key = fileKeyOf(accountId, fileId);
+/** The file's `rendition` loaded: it no longer waits. */
+export const withLoaded = (
+  state: FilesState,
+  accountId: string,
+  fileId: string,
+  rendition: FileRendition,
+): FilesState => {
+  const key = renditionKeyOf(accountId, fileId, rendition);
   if (!state.waiting.has(key)) {
     return state;
   }
@@ -191,21 +216,29 @@ export const withLoaded = (state: FilesState, accountId: string, fileId: string)
 
 /**
  * The waiting pictures `isRetried` names load again: they leave `waiting`
- * and `attempt` grows. The very same state when none does.
+ * and the attempt of each of their files grows, once per file. The very
+ * same state when none does.
  */
 export const withRetried = (
   state: FilesState,
   isRetried: (entry: Waiting) => boolean,
 ): FilesState => {
   const waiting = new Map(state.waiting);
+  const attempts = new Map(state.attempts);
+  const files = new Map<string, { readonly accountId: string; readonly fileId: string }>();
   for (const [key, entry] of state.waiting) {
     if (isRetried(entry)) {
       waiting.delete(key);
+      files.set(fileKeyOf(entry.accountId, entry.fileId), entry);
     }
   }
-  return waiting.size === state.waiting.size
-    ? state
-    : { ...state, waiting, attempt: state.attempt + 1 };
+  if (files.size === 0) {
+    return state;
+  }
+  for (const [key, { accountId, fileId }] of files) {
+    attempts.set(key, { accountId, fileId, attempt: (attempts.get(key)?.attempt ?? 0) + 1 });
+  }
+  return { ...state, waiting, attempts };
 };
 
 /** The download of a file, set or replaced. */
@@ -225,11 +258,13 @@ export const withoutAccounts = (
     ...state,
     unavailable: keep(state.unavailable),
     waiting: keep(state.waiting),
+    attempts: keep(state.attempts),
     downloads: keep(state.downloads),
     refused: keep(state.refused),
   };
   return next.unavailable.size === state.unavailable.size &&
     next.waiting.size === state.waiting.size &&
+    next.attempts.size === state.attempts.size &&
     next.downloads.size === state.downloads.size &&
     next.refused.size === state.refused.size
     ? state
