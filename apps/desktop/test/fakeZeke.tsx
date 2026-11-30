@@ -985,6 +985,8 @@ export function stubZeke(
       for (const listener of composerChoiceListeners) listener(view);
     },
     attachmentCalls,
+    /** How many listeners follow the attachments' pushes now. */
+    attachmentListenerCount: () => attachmentListeners.size,
     pushAttachments(view: AttachmentsViewEncoded) {
       currentAttachments = view;
       for (const listener of attachmentListeners) listener(view);

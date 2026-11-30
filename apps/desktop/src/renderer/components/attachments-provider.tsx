@@ -113,10 +113,6 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // Every view the main process pushes; the answers to calls are followed
-  // where they are made, below.
-  useEffect(() => window.zeke.onAttachmentsChanged(keeper.follow), [keeper]);
-
   const actions = useMemo((): AttachmentActions => {
     const { current } = work;
     const call = async (made: () => Promise<AttachmentsViewEncoded>) => {

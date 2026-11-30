@@ -426,6 +426,12 @@ describe("The tray", () => {
     ]);
   });
 
+  it("follows the main process's pushes with one listener for the whole window", async () => {
+    const zeke = show({ attachments: draftWith([attachment("a-1", "report.pdf")]) });
+    await screen.findByRole("button", { name: "Remove report.pdf" });
+    expect(zeke.attachmentListenerCount()).toBe(1);
+  });
+
   it("takes a file out with its remove button", async () => {
     const zeke = show({ attachments: draftWith([attachment("a-1", "report.pdf")]) });
     await userEvent.setup().click(await screen.findByRole("button", { name: "Remove report.pdf" }));
