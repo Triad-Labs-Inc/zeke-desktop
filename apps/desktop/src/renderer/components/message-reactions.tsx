@@ -3,7 +3,6 @@ import { SmilePlusIcon } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { MessageBarStore } from "../lib/messageBar.ts";
 import {
-  offersRetry,
   pickedReaction,
   quickReactionLabel,
   reactBlockedReason,
@@ -20,6 +19,7 @@ import { useRowsBlocked } from "../lib/rowsBlocked.ts";
 import { cn } from "../lib/utils.ts";
 import { EmojiPickerPanel, emojiPopoverClass } from "./composer-emoji.tsx";
 import { barButtonClass } from "./message-actions.tsx";
+import { FailedChangeLine, useAnnouncedLines } from "./message-edit.tsx";
 import { Button } from "./ui/button.tsx";
 import { createPopoverController, Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
 import { Toggle } from "./ui/toggle.tsx";
@@ -440,10 +440,12 @@ export function BarReactions({
 
 /**
  * Under a message, one line per press of a reaction that did not take,
- * in the look of a failed edit's: the emoji and why ("Reaction not
- * added. You are offline."), Try again (`retryReaction`), and Dismiss,
- * which leaves the pill as the server has it. A message with too many
- * different emoji offers no Try again (`offersRetry`).
+ * the failed edit's line (`FailedChangeLine`): the emoji and why
+ * ("Reaction not added. You are offline."), Try again (`retryReaction`;
+ * also when the message held the most different emoji, since someone may
+ * have taken one back since), and Dismiss, which leaves the pill as the
+ * server has it. A line is announced only when it appears on a row
+ * already drawn (`useAnnouncedLines`), as the edit's is.
  */
 export function ReactionFailureLines({
   messageId,
@@ -452,64 +454,31 @@ export function ReactionFailureLines({
   onDismiss,
 }: {
   messageId: string;
-  failuresKey: string;
+  /** `null` while there is none: mounted with its row, so it knows which lines were there first. */
+  failuresKey: string | null;
   onRetry: (messageId: string, emoji: string) => Promise<unknown>;
   onDismiss: (messageId: string, emoji: string) => Promise<unknown>;
 }) {
-  const failures = useMemo(() => reactionFailuresOf(failuresKey), [failuresKey]);
+  const failures = useMemo(
+    () => (failuresKey === null ? [] : reactionFailuresOf(failuresKey)),
+    [failuresKey],
+  );
+  const announced = useAnnouncedLines(failures.map((failure) => failure.emoji));
   return failures.map((failure) => (
-    <ReactionFailureLine
+    <FailedChangeLine
       key={failure.emoji}
       messageId={messageId}
-      emoji={failure.emoji}
-      line={reactionProblemLine(failure)}
-      retry={offersRetry(failure.problem)}
-      onRetry={onRetry}
-      onDismiss={onDismiss}
+      line={
+        <>
+          <span className="text-sm/[18px]">{failure.emoji}</span> {reactionProblemLine(failure)}
+        </>
+      }
+      announce={announced.has(failure.emoji)}
+      retrying="Trying again"
+      onRetry={() => onRetry(messageId, failure.emoji)}
+      onCancel={() => onDismiss(messageId, failure.emoji)}
+      cancelLabel="Dismiss"
+      cancelling="Dismissing"
     />
   ));
-}
-
-function ReactionFailureLine({
-  messageId,
-  emoji,
-  line,
-  retry,
-  onRetry,
-  onDismiss,
-}: {
-  messageId: string;
-  emoji: string;
-  line: string;
-  retry: boolean;
-  onRetry: (messageId: string, emoji: string) => Promise<unknown>;
-  onDismiss: (messageId: string, emoji: string) => Promise<unknown>;
-}) {
-  const reasonId = useId();
-  return (
-    <div className="flex flex-wrap items-center gap-2 pt-0.5">
-      <p id={reasonId} className="text-xs/[18px] text-destructive">
-        <span className="text-sm/[18px]">{emoji}</span> {line}
-      </p>
-      {retry ? (
-        <Button
-          variant="outline"
-          className="px-2 py-0.5"
-          aria-describedby={reasonId}
-          pendingAnnouncement="Trying again"
-          onClick={() => onRetry(messageId, emoji)}
-        >
-          Try again
-        </Button>
-      ) : null}
-      <Button
-        variant="ghost"
-        className="px-2 py-0.5"
-        aria-describedby={reasonId}
-        onClick={() => onDismiss(messageId, emoji)}
-      >
-        Dismiss
-      </Button>
-    </div>
-  );
 }

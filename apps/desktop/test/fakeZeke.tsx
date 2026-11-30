@@ -488,8 +488,7 @@ export function stubZeke(
   };
   const composerChoiceListeners = new Set<(view: ComposerChoicesViewEncoded) => void>();
   const composerChoiceCalls: Array<
-    | { name: "setFormattingShown"; shown: boolean }
-    | { name: "rememberEmoji"; emoji: string }
+    { name: "setFormattingShown"; shown: boolean } | { name: "rememberEmoji"; emoji: string }
   > = [];
   let currentMacOptions = options.macOptions ?? notOnMac;
   const macOptionListeners = new Set<(view: MacOptionsViewEncoded) => void>();

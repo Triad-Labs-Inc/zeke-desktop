@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type {
   ChannelsViewEncoded,
@@ -615,7 +615,7 @@ describe("A press that did not take", () => {
     expect(callsNamed(zeke, "dismissReactionFailure")).toEqual([[...at, "m-1", "👍"]]);
   });
 
-  it("offers only Dismiss when the message has too many different emoji", async () => {
+  it("offers Try again too when the message had too many different emoji", async () => {
     renderReactions({
       messages: messagesView({
         reactionFailures: [failed({ emoji: "🚀", problem: "too-many" })],
@@ -626,8 +626,30 @@ describe("A press that did not take", () => {
     expect(row.textContent).toContain(
       "🚀 Reaction not added. A message holds up to 20 different emoji.",
     );
-    expect(within(row).queryByRole("button", { name: "Try again" })).toBeNull();
+    // Someone may have taken one back since.
+    expect(within(row).getByRole("button", { name: "Try again" })).toBeTruthy();
     expect(within(row).getByRole("button", { name: "Dismiss" })).toBeTruthy();
+  });
+
+  it("is announced only when it appears on a row already drawn", async () => {
+    const zeke = renderReactions({
+      messages: messagesView({ reactionFailures: [failed({})] }),
+    });
+    const list = await mainList();
+    // There when the channel opened: read with its row.
+    expect(rowOf(list, "Northwind").textContent).toContain("👍 Reaction not added.");
+    expect(within(rowOf(list, "Northwind")).queryByRole("alert")).toBeNull();
+    act(() =>
+      zeke.pushMessages(
+        messagesView({ reactionFailures: [failed({}), failed({ emoji: "🎉", on: false })] }),
+      ),
+    );
+    // Only the one that came while the person looks.
+    expect(
+      within(rowOf(list, "Northwind"))
+        .getAllByRole("alert")
+        .map((line) => line.textContent),
+    ).toEqual(["🎉 Reaction not removed. You are offline."]);
   });
 
   it("shows under a message that has no pills left", async () => {

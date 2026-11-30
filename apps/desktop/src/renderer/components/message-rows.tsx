@@ -769,14 +769,12 @@ const MessageRow = memo(function MessageRow({
               onReact={onReact}
             />
           ) : null}
-          {reactionFailuresKey === null || deleting ? null : (
-            <ReactionFailureLines
-              messageId={messageId}
-              failuresKey={reactionFailuresKey}
-              onRetry={onRetryReaction}
-              onDismiss={onDismissReaction}
-            />
-          )}
+          <ReactionFailureLines
+            messageId={messageId}
+            failuresKey={deleting ? null : reactionFailuresKey}
+            onRetry={onRetryReaction}
+            onDismiss={onDismissReaction}
+          />
           {openThreadId === null ? null : (
             <ThreadLine
               parentMessageId={openThreadId}

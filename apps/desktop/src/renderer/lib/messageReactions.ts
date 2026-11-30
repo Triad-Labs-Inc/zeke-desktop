@@ -13,7 +13,7 @@ import { maxReactionsPerMessage, reactionEmojiOf } from "@zeke/shared/reactionEm
 /** One pill's reaction, as a row reads it back from {@link reactionsKeyOf}. */
 export type ShownReaction = Pick<MessageReactionView, "emoji" | "count" | "reacted" | "people">;
 
-/** One failed press, as a row reads it back from {@link reactionFailuresKeyOf}. */
+/** One failed press, as a row reads it back from {@link reactionFailuresOf}. */
 export type ShownReactionFailure = Pick<ReactionFailureView, "emoji" | "on" | "problem">;
 
 /**
@@ -199,11 +199,3 @@ export const reactionProblemLine = ({ on, problem }: Omit<ShownReactionFailure, 
       ? `Zeke could not ${on ? "add" : "remove"} it.`
       : problemSentences[problem]
   }`;
-
-/**
- * Whether a failed press offers Try again. Always, but for `too-many`:
- * the message already carries the most different emoji, so the same
- * press would be refused again until someone takes one back; the line
- * says so, and offers only Dismiss.
- */
-export const offersRetry = (problem: ReactionProblem) => problem !== "too-many";

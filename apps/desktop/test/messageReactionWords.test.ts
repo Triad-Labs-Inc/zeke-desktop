@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  offersRetry,
   pickedReaction,
   reactBlockedReason,
   reactionFailuresByMessage,
@@ -138,11 +137,5 @@ describe("The line under a press that did not take", () => {
     expect(reactionProblemLine({ on: false, problem: "offline" })).toBe(
       "Reaction not removed. You are offline.",
     );
-  });
-
-  it("offers Try again for every problem but too many emoji", () => {
-    expect(offersRetry("offline")).toBe(true);
-    expect(offersRetry("not-done")).toBe(true);
-    expect(offersRetry("too-many")).toBe(false);
   });
 });

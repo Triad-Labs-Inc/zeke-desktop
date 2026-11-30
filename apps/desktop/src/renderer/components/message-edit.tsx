@@ -1,6 +1,7 @@
 import type { ChannelMessagesViewEncoded } from "@zeke/shared";
 import {
   createContext,
+  type ReactNode,
   type RefObject,
   useContext,
   useEffect,
@@ -305,14 +306,30 @@ export const useAnnouncedLine = (shown: boolean): boolean => {
 };
 
 /**
- * Under a message whose edit or delete was not done, where an unsent
- * message says why it was not sent: `line`, the reason, announced when it
- * comes while the list is shown (`role="alert"`, with `announce`, from
- * {@link useAnnouncedLine}); Try again (asks again: the same text, or the
- * delete), with `retrying` announced while it is out; for an edit, Edit
- * (`onEdit`: back into the box with the text not saved, so nothing typed
- * is lost); and Cancel (the message stays as it is saved). The buttons are
- * described by the reason.
+ * {@link useAnnouncedLine} for a row's several lines of one kind, each
+ * named by a key (a reaction's emoji): of the keys `shown` now, those to
+ * be announced. A key there since the row was first drawn is not, until
+ * its line goes and comes back.
+ */
+export const useAnnouncedLines = (shown: ReadonlyArray<string>): ReadonlySet<string> => {
+  const [sinceFirstDraw, setSinceFirstDraw] = useState<ReadonlySet<string>>(() => new Set(shown));
+  const kept = [...sinceFirstDraw].filter((key) => shown.includes(key));
+  if (kept.length < sinceFirstDraw.size) {
+    setSinceFirstDraw(new Set(kept));
+  }
+  return new Set(shown.filter((key) => !sinceFirstDraw.has(key)));
+};
+
+/**
+ * Under a message whose edit, delete or reaction was not done, where an
+ * unsent message says why it was not sent: `line`, the reason, announced
+ * when it comes while the list is shown (`role="alert"`, with `announce`,
+ * from {@link useAnnouncedLine}); Try again (asks again: the same text,
+ * the delete, the press), with `retrying` announced while it is out; for
+ * an edit, Edit (`onEdit`: back into the box with the text not saved, so
+ * nothing typed is lost); and Cancel (the message stays as it is saved),
+ * or another word for it (`cancelLabel`, `cancelling`: a reaction's
+ * Dismiss). The buttons are described by the reason.
  *
  * Try again and Cancel make the line go. The focus they held then goes
  * back to the row's actions (its More, `focusRowActions`, which brings the
@@ -329,14 +346,18 @@ export function FailedChangeLine({
   onRetry,
   onEdit,
   onCancel,
+  cancelLabel = "Cancel",
+  cancelling = "Cancelling",
 }: {
   messageId: string;
-  line: string;
+  line: ReactNode;
   announce: boolean;
   retrying: string;
   onRetry: (messageId: string) => Promise<unknown>;
   onEdit?: ((messageId: string) => void) | undefined;
   onCancel: (messageId: string) => Promise<unknown>;
+  cancelLabel?: string;
+  cancelling?: string;
 }) {
   const reasonId = useId();
   const wrapper = useRef<HTMLDivElement>(null);
@@ -397,10 +418,10 @@ export function FailedChangeLine({
         variant="ghost"
         className="px-2 py-0.5"
         aria-describedby={reasonId}
-        pendingAnnouncement="Cancelling"
+        pendingAnnouncement={cancelling}
         onClick={press(onCancel)}
       >
-        Cancel
+        {cancelLabel}
       </Button>
     </div>
   );
