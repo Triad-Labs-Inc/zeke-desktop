@@ -286,6 +286,12 @@ export type LiveChangedMessage = typeof LiveChangedMessage.Type;
  * in neither count. A sequence names no person and holds no text, and
  * everyone who hears the channel reads its sequences. An app that does not
  * know the field asks, as before.
+ *
+ * `reactionOnly` is `true` when the change is a reaction added or taken
+ * back, and nothing else: it changes no text, no count and no mention, so
+ * an app may wait a moment before reading it, and read a burst of
+ * reactions at once. An edit's or a delete's notice never carries it, and
+ * an app that does not know it reads at once, as before.
  */
 export const LiveMessagesChanged = Schema.TaggedStruct("MessagesChanged", {
   channelId: ChannelId,
@@ -295,6 +301,7 @@ export const LiveMessagesChanged = Schema.TaggedStruct("MessagesChanged", {
   mentionsRemoved: Schema.optionalKey(Schema.Boolean),
   countsChanged: Schema.optionalKey(Schema.Boolean),
   deletedSequence: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  reactionOnly: Schema.optionalKey(Schema.Boolean),
 });
 
 export type LiveMessagesChanged = typeof LiveMessagesChanged.Type;

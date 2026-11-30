@@ -51,6 +51,7 @@ import {
   cachedChangeStep,
   cachedChannelsBehind,
   cachedPassDelayMillis,
+  reactionReadDelayMillis,
   cachedPassMovedForward,
   cachedPassSpacingMillis,
   type ChangeCatchUpStep,
@@ -340,6 +341,9 @@ const makeMessages = Effect.gen(function* () {
   // already set is left as it is, so notices meanwhile join that pass
   // (`catchUpCachedChangesAfter`).
   const cachedPassTimers = yield* FiberMap.make<string>();
+  // One timer per channel for the read a reaction's notice asks for, by
+  // `channelKeyText`; notices meanwhile join it (`messagesChanged`).
+  const reactionReadTimers = yield* FiberMap.make<string>();
   // The last channel each workspace's pass handled, where the next starts
   // (`cachedChannelsBehind`).
   const cachedPassResume = new Map<string, string>();
@@ -836,12 +840,28 @@ const makeMessages = Effect.gen(function* () {
       yield* catchUp;
     });
 
-  const messagesChanged = (key: ChannelKey, change: number) =>
+  const messagesChanged = (key: ChannelKey, change: number, reactionOnly = false) =>
     Effect.gen(function* () {
       // Not told to the window: the number is not in the view.
       const current = yield* Ref.updateAndGet(state, (latest) =>
         raiseLatestChange(latest, key, change),
       );
+      if (isOnScreen(current, key) && reactionOnly) {
+        // A reaction alone: one read a moment later for every reaction
+        // heard meanwhile, at a random time so apps do not read together
+        // (`reactionReadDelayMillis`). A read already set is left as it is.
+        const delay = yield* Random.nextIntBetween(
+          reactionReadDelayMillis.min,
+          reactionReadDelayMillis.max,
+        );
+        yield* FiberMap.run(
+          reactionReadTimers,
+          channelKeyText(key),
+          Effect.sleep(delay).pipe(Effect.andThen(catchUpChanges)),
+          { onlyIfMissing: true },
+        );
+        return;
+      }
       if (isOnScreen(current, key)) {
         yield* catchUpChanges;
         return;
@@ -2707,12 +2727,15 @@ export class Messages extends Context.Service<
     channelAdvanced(key: ChannelKey, sequence: number): Effect.Effect<void>;
     /**
      * The live connection says messages channel `key` already had changed
-     * (an edit): its latest change is at least `change`. Noted for any
-     * channel, so one opened later knows its cached run is behind; for
-     * the channel on screen, the changes are caught up (`changeCatchUp.ts`),
-     * and this waits for it. A number already reached does nothing.
+     * (an edit, a delete, a reaction): its latest change is at least
+     * `change`. Noted for any channel, so one opened later knows its cached
+     * run is behind; for the channel on screen, the changes are caught up
+     * (`changeCatchUp.ts`), and this waits for it, unless the notice said
+     * `reactionOnly`: then the read starts a moment later
+     * (`reactionReadDelayMillis`) and this does not wait. A number already
+     * reached does nothing.
      */
-    messagesChanged(key: ChannelKey, change: number): Effect.Effect<void>;
+    messagesChanged(key: ChannelKey, change: number, reactionOnly?: boolean): Effect.Effect<void>;
     /**
      * A live connection to `workspaceId` with `session` opened, or passed a
      * check: once the server answers, the account's waiting messages go;

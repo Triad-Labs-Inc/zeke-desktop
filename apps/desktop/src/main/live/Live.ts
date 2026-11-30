@@ -89,7 +89,8 @@ import { makeOwnSignals } from "./ownSignals.ts";
  * - `MessagesChanged` (messages a channel had changed: an edit or a
  *   delete) → `Messages.messagesChanged`, which notes the channel's latest
  *   change and catches up the changes of the channel on screen (a deleted
- *   message leaves it there); `Unread`, which asks for the workspace's
+ *   message leaves it there; a reaction's alone, `reactionOnly`, a moment
+ *   later); `Unread`, which asks for the workspace's
  *   counts again when the change added or took away a mention, or a delete
  *   may have changed a count (`countsChanged`); and `Notifications`, which
  *   may show a mention an edit added, as for a new message. The
@@ -516,7 +517,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
           [
             unread.messagesChanged(key, notice),
             notifications.messagesChanged(key, notice),
-            messages.messagesChanged(key, notice.change),
+            messages.messagesChanged(key, notice.change, notice.reactionOnly === true),
           ],
           { concurrency: "unbounded", discard: true },
         ),

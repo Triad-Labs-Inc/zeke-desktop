@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { channelMessagesPath, messageReactionPath, type MessagesViewEncoded } from "@zeke/shared";
 import { Effect, Logger, Random } from "effect";
+import { TestClock } from "effect/testing";
 import { afterEach } from "vitest";
 import type { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
@@ -160,10 +161,18 @@ afterEach(() => {
   logged.length = 0;
 });
 
-/** The room tells Ada's app that messages of `channelId` changed, up to `change`. */
-const tellChanged = (setup: AdaWorld, channelId: string, change: number) => {
+/**
+ * The room tells Ada's app that messages of `channelId` changed, up to
+ * `change`; with `reactionOnly`, as a reaction's notice says.
+ */
+const tellChanged = (setup: AdaWorld, channelId: string, change: number, reactionOnly = false) => {
   for (const socket of setup.room.openSockets(setup.engine)) {
-    socket.notify({ _tag: "MessagesChanged", channelId, change });
+    socket.notify({
+      _tag: "MessagesChanged",
+      channelId,
+      change,
+      ...(reactionOnly ? { reactionOnly: true } : {}),
+    });
   }
 };
 
@@ -352,6 +361,47 @@ describe("Reacting to a message", () => {
         }),
       );
     }),
+  );
+
+  it.effect(
+    "reads a burst of others' reactions once per window: 20 notices in four seconds, 3 reads",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, hello, general, messageRoutes } = setup;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const before = changeReads(world).length;
+            // One notice every 200 ms for four seconds, as people react.
+            // With every pause at its middle value, each read comes
+            // 1.5 seconds after the first notice it covers: at 1.5 s
+            // (notices 0 to 1.4 s), 3.1 s (1.6 to 3.0 s) and 4.7 s (3.2 to
+            // 3.8 s).
+            for (let index = 0; index < 20; index += 1) {
+              messageRoutes.react(hello, grace, "👍", index % 2 === 0);
+              tellChanged(setup, general.id, hello.change ?? 0, true);
+              yield* settleALot;
+              if (index === 0) {
+                // The read waits: nothing at once.
+                assert.strictEqual(changeReads(world).length, before);
+              }
+              yield* TestClock.adjust("200 millis");
+              yield* settleALot;
+            }
+            yield* TestClock.adjust("2 seconds");
+            yield* settleALot;
+            yield* waitForPills(hello, []);
+            assert.strictEqual(changeReads(world).length - before, 3);
+            // An edit's notice still reads at once.
+            messageRoutes.react(hello, grace, "👍", true);
+            tellChanged(setup, general.id, hello.change ?? 0);
+            yield* waitForPills(hello, [["👍", 1, false]]);
+            assert.strictEqual(changeReads(world).length - before, 4);
+          }),
+        );
+      }),
   );
 
   it.effect("costs nothing when its own notice comes before its answer", () =>

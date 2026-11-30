@@ -42,7 +42,15 @@ import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
  * - While that is past the changes the channel on screen knows
  *   (`changesKnown`, the rule of `messageRuns.ts`), it reads
  *   `messagesChangedAfterPath` from there ({@link startChangeCatchUp}),
- *   one load at a time, page after page while `hasMore`. Each changed
+ *   one load at a time, page after page while `hasMore`. After a notice
+ *   that says it is a reaction alone (`reactionOnly`), not at once but a
+ *   random {@link reactionReadDelayMillis} later, timed from the first
+ *   such notice: the notices heard meanwhile join that one read, so a
+ *   burst of reactions is one read per app per window however long it
+ *   lasts, and the apps showing the channel do not all read in the same
+ *   instant. The person's own reaction shows at once from its answer; an
+ *   edit's or a delete's notice still reads at once (and covers the
+ *   reactions before it). Each changed
  *   message the app holds takes the newer copy by `change`; one it does
  *   not hold is left out, but the number moves all the same
  *   ({@link finishChangeCatchUp}). Another channel is caught up when it
@@ -105,6 +113,13 @@ export const maxCachedChannelsPerPass = 10;
  * asks for starts, at random (see the top).
  */
 export const cachedPassDelayMillis = { min: 1_000, max: 30_000 } as const;
+
+/**
+ * The window, in milliseconds, after a reaction's notice (`reactionOnly`)
+ * within which the channel on screen reads its changes, at random (see
+ * the top).
+ */
+export const reactionReadDelayMillis = { min: 1_000, max: 2_000 } as const;
 
 /** How long after a pass that left channels behind the next starts (see the top). */
 export const cachedPassSpacingMillis = 5_000;

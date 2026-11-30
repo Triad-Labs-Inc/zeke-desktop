@@ -171,6 +171,7 @@ describe("reacting through the routes", () => {
               mentionsRemoved: false,
               countsChanged: false,
               deletedSequence: null,
+              reactionOnly: true,
             },
           ]);
           // Again: the same answer, no number, nothing told.
@@ -383,6 +384,7 @@ describe("reacting through the routes", () => {
               mentionsRemoved: false,
               countsChanged: false,
               deletedSequence: null,
+              reactionOnly: true,
             },
           );
           // A reply carries its own, read in its thread.
