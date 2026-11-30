@@ -242,3 +242,20 @@ export const readWhole = (
   }
   return Effect.promise(() => readUnchanged(source, 0, source.size).catch(() => undefined));
 };
+
+/**
+ * Whether `source` can still be read as it was when it was added, to
+ * upload it again: pasted bytes always can; a file on the disk must still
+ * open as a regular file of the size and age it had. Never fails.
+ */
+export const isSourceUnchanged = (source: AttachmentSource): Effect.Effect<boolean> => {
+  if (source.kind === "bytes") {
+    return Effect.succeed(true);
+  }
+  return Effect.promise(() =>
+    readUnchanged(source, 0, 0).then(
+      (bytes) => bytes !== undefined,
+      () => false,
+    ),
+  );
+};

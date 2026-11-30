@@ -9,7 +9,18 @@ import {
   isPreviewKind,
   piecesOf,
 } from "@zeke/shared";
-import { Context, Deferred, Effect, FiberMap, Layer, Ref, Result, Schema, Semaphore } from "effect";
+import {
+  Clock,
+  Context,
+  Deferred,
+  Effect,
+  FiberMap,
+  Layer,
+  Ref,
+  Result,
+  Schema,
+  Semaphore,
+} from "effect";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
@@ -31,6 +42,7 @@ import {
   draftKeyOf,
   draftOf,
   failedWith,
+  isUploadAging,
   isUsableStart,
   type LeftOut,
   type NewAttachment,
@@ -41,23 +53,27 @@ import {
   sendReadiness,
   startedOver,
   tooManyUploadsPause,
+  uploadRefreshCheckMillis,
   uploadsAtOnce,
   type WaitReason,
   waitingFor,
   withAdded,
   withAttachment,
   withDraft,
+  withNeedsAddingAgain,
   withoutAttachment,
   withoutDrafts,
   withQueuedNow,
   withReread,
   withSendEnded,
   withSendEndedTaken,
+  withUploadAgain,
 } from "./attachmentLists.ts";
 import {
   checkPasted,
   checkPath,
   type CheckedPath,
+  isSourceUnchanged,
   readPiece,
   readWhole,
   SourceUnreadable,
@@ -452,11 +468,12 @@ const makeAttachments = Effect.gen(function* () {
         .pipe(Effect.result);
       // A preview is a nicety: one the server did not take is dropped, and
       // the upload goes on (a 401 or a channel gone shows in its next call).
-      yield* changeAttachment(key, id, (now) => ({
-        ...now,
-        preview: null,
-        previewStored: Result.isSuccess(stored),
-      }));
+      // One it took is kept, for an upload started again (`withUploadAgain`).
+      yield* changeAttachment(key, id, (now) =>
+        Result.isSuccess(stored)
+          ? { ...now, previewStored: true }
+          : { ...now, preview: null, previewStored: false },
+      );
     }).pipe(Effect.catch(() => Effect.void));
 
   /**
@@ -480,6 +497,8 @@ const makeAttachments = Effect.gen(function* () {
         yield* Semaphore.withPermit(startsLock)(
           Effect.uninterruptible(
             Effect.gen(function* () {
+              // Taken before the call: the server's sweep counts from its start.
+              const startedAt = yield* Clock.currentTimeMillis;
               const started = yield* server.startFileUpload(
                 token,
                 workspaceId,
@@ -499,6 +518,7 @@ const makeAttachments = Effect.gen(function* () {
               yield* changeAttachment(key, id, (now) => ({
                 ...now,
                 fileId: started.fileId,
+                startedAt,
                 piecesStored: 0,
                 pieceSize: started.pieceSize,
                 serverKind: null,
@@ -553,7 +573,6 @@ const makeAttachments = Effect.gen(function* () {
           waitingFor: null,
           problem: null,
           file: completed.file,
-          preview: null,
           wantsPreview: false,
         })),
       );
@@ -909,6 +928,69 @@ const makeAttachments = Effect.gen(function* () {
     }),
   );
 
+  /**
+   * Uploads again every attachment of the drafts `pick` names (and, with
+   * `only`, only those) whose upload is old enough that the server's sweep
+   * is near (`isUploadAging`): from its path, still unchanged, or its
+   * pasted bytes, the old upload removed; or, when its file changed or went
+   * away, it needs adding again (`withNeedsAddingAgain`). The caller holds
+   * `sendLock`, so no send queues the old upload meanwhile. Returns the
+   * keys of the drafts it changed.
+   */
+  const refreshAgedUploads = (
+    pick: (key: string) => boolean,
+    only?: ReadonlyArray<string>,
+  ): Effect.Effect<ReadonlyArray<string>> =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const changed = new Set<string>();
+      for (const [key, draft] of (yield* Ref.get(state)).drafts) {
+        if (!pick(key)) {
+          continue;
+        }
+        for (const attachment of draft.attachments) {
+          if (
+            !isUploadAging(attachment, now) ||
+            (only !== undefined && !only.includes(attachment.id)) ||
+            attachment.fileId === null
+          ) {
+            continue;
+          }
+          const unchanged =
+            attachment.source !== null && (yield* isSourceUnchanged(attachment.source));
+          // Its upload stops; one starting finishes recording its id first.
+          yield* FiberMap.remove(jobs, attachment.id);
+          yield* update((held) =>
+            withAttachment(
+              held,
+              key,
+              attachment.id,
+              unchanged ? withUploadAgain : withNeedsAddingAgain,
+            ),
+          );
+          yield* removals.removeSoon(draft.place, attachment.fileId);
+          if (unchanged) {
+            yield* startUpload(key, attachment.id, false);
+          }
+          changed.add(key);
+        }
+      }
+      return [...changed];
+    });
+
+  // Every few minutes, so a draft left open past a day still sends its
+  // files; a send checks its own files first too (`send`).
+  yield* Effect.forkIn(
+    Effect.forever(
+      Effect.sleep(uploadRefreshCheckMillis).pipe(
+        Effect.andThen(refreshAgedUploads(() => true).pipe(Semaphore.withPermit(sendLock))),
+        // A send that waited for a file that now needs adding again ends.
+        Effect.flatMap((keys) => Effect.forEach(keys, settleSend, { discard: true })),
+      ),
+    ),
+    scope,
+  );
+
   const send = (
     place: DraftPlace,
     text: string,
@@ -917,14 +999,19 @@ const makeAttachments = Effect.gen(function* () {
   ): Effect.Effect<AttachmentsSendResult> =>
     Effect.gen(function* () {
       const key = draftKeyOf(place);
-      const draft = draftOf(yield* Ref.get(state), place);
-      if (draft.sending !== null) {
+      const asked = draftOf(yield* Ref.get(state), place);
+      if (asked.sending !== null) {
         return sendResult("busy", null);
       }
-      const chosen = sendableIds(draft, attachmentIds);
+      const chosen = sendableIds(asked, attachmentIds);
       if (chosen.length === 0 && text.trim().length === 0) {
         return sendResult("nothing-to-send", null);
       }
+      // Files whose upload is near the server's sweep go again first; the
+      // send then waits for them like any upload, or has a problem when one
+      // needs adding again.
+      yield* refreshAgedUploads((candidate) => candidate === key, chosen);
+      const draft = draftOf(yield* Ref.get(state), place);
       if (!canSendChosen(draft, chosen)) {
         return sendResult("has-problems", null);
       }

@@ -175,6 +175,7 @@ const attachment = (
   status: "ready",
   uploadedBytes: 2.4 * megabyte,
   problem: null,
+  canRetry: extra.status === "failed",
   wantsPreview: false,
   ...extra,
 });
@@ -476,6 +477,24 @@ describe("The tray", () => {
     expect(callsOf(zeke, "retryAttachment")).toEqual([
       { name: "retryAttachment", draft: channelBox, args: ["a-1"] },
     ]);
+  });
+
+  it("offers no Try again on a file that needs adding again, only Remove", async () => {
+    show({
+      attachments: draftWith(
+        [
+          attachment("a-1", "notes.txt", {
+            status: "failed",
+            problem: "This file needs adding again.",
+            canRetry: false,
+          }),
+        ],
+        { canSend: false },
+      ),
+    });
+    expect(await screen.findByText("This file needs adding again.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Try again/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Remove notes.txt" })).toBeTruthy();
   });
 
   it("follows the main process's pushes with one listener for the whole window", async () => {

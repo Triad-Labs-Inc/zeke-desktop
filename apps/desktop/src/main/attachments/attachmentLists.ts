@@ -24,6 +24,7 @@ import {
   pieceLengthOf,
   piecesOf,
   storeMinPieceSize,
+  uploadRefreshAfterHours,
 } from "@zeke/shared/messageFileRules";
 import type { OpenUpload } from "../cache/cacheDatabase.ts";
 import type { UnsentMessage } from "../cache/unsentMessages.ts";
@@ -79,6 +80,17 @@ import { type FileCallFailure, ServerUnreachable } from "../ServerApi.ts";
  *   the box takes no other send meanwhile; a file of it that fails, or is
  *   removed, ends the wait and the files stay in the tray with the problem.
  *   A file `too-large` or `failed` stops Send ({@link canSendDraft}).
+ * - The server removes an upload never sent a day after it started, so an
+ *   upload of a draft left open longer would fail at Send ("Its files are
+ *   no longer on the server"). Each upload keeps when it started
+ *   (`startedAt`); before a send, and every {@link uploadRefreshCheckMillis},
+ *   a file whose upload is older than `uploadRefreshAfterHours`
+ *   ({@link isUploadAging}) is uploaded again from its path or its pasted
+ *   bytes, and the old upload removed ({@link withUploadAgain}); a send
+ *   waits for it like any upload. A file on the disk that changed or went
+ *   away meanwhile cannot be: it is `failed` with "This file needs adding
+ *   again." ({@link withNeedsAddingAgain}), which offers no Try again and
+ *   stops Send until it is removed.
  */
 
 /** How many uploads run at once over the whole app; each holds one piece (8 MiB) in memory at a time. */
@@ -96,6 +108,17 @@ export const tooManyUploadsPause = 20_000;
  */
 export const progressPushInterval = 250;
 
+/** How old, in milliseconds, an upload of a draft grows before its file is uploaded again ({@link isUploadAging}). */
+export const uploadRefreshAgeMillis = uploadRefreshAfterHours * 60 * 60 * 1000;
+
+/**
+ * How often, in milliseconds, the drafts are checked for uploads to send
+ * again: often enough that one is sent again well before the server's
+ * sweep, an hour after `uploadRefreshAgeMillis`. A check costs no request
+ * unless something is that old.
+ */
+export const uploadRefreshCheckMillis = 10 * 60 * 1000;
+
 /** How many removals of open uploads go to the server at once. */
 export const removalsAtOnce = 3;
 
@@ -112,7 +135,8 @@ export const unsentRemovalMaxCalls = 5;
 export type WaitReason = "turn" | "offline" | "sign-in" | "too-many";
 
 /** Why an attachment is `too-large` or `failed`. */
-export type AttachmentProblem = "too-large" | "upload-failed" | "not-allowed" | "too-many-open";
+export type AttachmentProblem =
+  "too-large" | "upload-failed" | "not-allowed" | "too-many-open" | "needs-adding-again";
 
 /**
  * Where an attachment's bytes come from: a file on the disk, read a piece
@@ -147,6 +171,11 @@ export interface Attachment {
   readonly problem: AttachmentProblem | null;
   /** The server's id for its upload, once started; kept to go on after a failure. */
   readonly fileId: string | null;
+  /**
+   * When its upload started, by the app's clock in milliseconds, once the
+   * server answered the start; `null` with no upload on the server.
+   */
+  readonly startedAt: number | null;
   /** How many pieces the server holds, in order from the first. */
   readonly piecesStored: number;
   /**
@@ -160,7 +189,10 @@ export interface Attachment {
   readonly file: MessageFile | null;
   /** Whether the upload still waits for the window's preview. */
   readonly wantsPreview: boolean;
-  /** The window's preview, until the server stores it. */
+  /**
+   * The window's preview: kept after the server stored it, so an upload
+   * started again ({@link withUploadAgain}) stores it again.
+   */
   readonly preview: Uint8Array | null;
   readonly previewStored: boolean;
   /** The image's size as the window decoded it, for the start; `null` when not known. */
@@ -298,6 +330,7 @@ const attachmentOf = (added: NewAttachment): Attachment => {
     waitingFor: tooLarge ? null : "turn",
     problem: tooLarge ? "too-large" : null,
     fileId: null,
+    startedAt: null,
     piecesStored: 0,
     pieceSize: filePieceSize,
     serverKind: null,
@@ -422,8 +455,50 @@ export const problemSentence = (attachment: Attachment): string | null => {
   if (attachment.problem === "too-many-open") {
     return `You have ${maxOpenUploads} files waiting to be sent. Send or remove some, then try again.`;
   }
+  if (attachment.problem === "needs-adding-again") {
+    return needsAddingAgainSentence;
+  }
   return null;
 };
+
+/** The problem of a file whose upload grew old and that cannot be read again as it was. */
+export const needsAddingAgainSentence = "This file needs adding again.";
+
+/** Whether the tray offers Try again on `attachment`: a failed upload, unless only adding the file again helps. */
+export const canRetryAttachment = (attachment: Attachment) =>
+  attachment.status === "failed" && attachment.problem !== "needs-adding-again";
+
+/**
+ * Whether the upload of `attachment` is old enough, at `now`, to send its
+ * file again before the server's sweep removes it: started on the server
+ * at least `uploadRefreshAgeMillis` ago, and waiting, uploading or ready
+ * (a failed one goes on only at Try again, which starts it over if the
+ * server no longer holds it).
+ */
+export const isUploadAging = (attachment: Attachment, now: number) =>
+  attachment.fileId !== null &&
+  attachment.startedAt !== null &&
+  now - attachment.startedAt >= uploadRefreshAgeMillis &&
+  (attachment.status === "waiting" ||
+    attachment.status === "uploading" ||
+    attachment.status === "ready");
+
+/**
+ * `attachment`, whose upload grew old, to upload again from nothing: the
+ * same file (its path, unchanged, or its pasted bytes), waiting its turn,
+ * its preview and size kept to go with the new upload. The caller removes
+ * the old upload.
+ */
+export const withUploadAgain = (attachment: Attachment): Attachment =>
+  waitingFor({ ...startedOver(attachment), file: null }, "turn");
+
+/**
+ * `attachment`, whose upload grew old and whose file changed or went away
+ * on the disk: nothing on the server (the caller removes the old upload),
+ * and `failed` until the person removes it and adds the file again.
+ */
+export const withNeedsAddingAgain = (attachment: Attachment): Attachment =>
+  failedWith({ ...startedOver(attachment), file: null }, "needs-adding-again");
 
 /**
  * Whether the files of `draft` may be sent or waited for: none is
@@ -738,6 +813,7 @@ export const withReread = (
 export const startedOver = (attachment: Attachment): Attachment => ({
   ...attachment,
   fileId: null,
+  startedAt: null,
   piecesStored: 0,
   pieceSize: filePieceSize,
   serverKind: null,
@@ -784,6 +860,7 @@ const draftView = <Prepared>(
     status: attachment.status,
     uploadedBytes: uploadedBytesOf(attachment),
     problem: problemSentence(attachment),
+    canRetry: canRetryAttachment(attachment),
     wantsPreview: attachment.wantsPreview,
   })),
   notice: draft.notice,

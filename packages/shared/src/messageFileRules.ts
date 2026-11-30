@@ -95,6 +95,21 @@ export const fileUploadsPerMinute = 30;
 export const maxOpenUploads = 20;
 
 /**
+ * How long, in hours, the server keeps an upload never sent: its sweep
+ * removes it a day after it started. The server's own constant
+ * (`unsentFileLifetimeHours` in `@zeke/db`) is checked against this one.
+ */
+export const unsentUploadLifetimeHours = 24;
+
+/**
+ * How old, in hours, an upload in a draft may grow before the desktop app
+ * uploads its file again, removing the old one: an hour short of the
+ * server's sweep ({@link unsentUploadLifetimeHours}), so a draft left open
+ * past a day still sends its files.
+ */
+export const uploadRefreshAfterHours = unsentUploadLifetimeHours - 1;
+
+/**
  * How many times, on average, each piece of an upload may be stored: a
  * file of `n` pieces takes at most `n` times this many piece writes, a
  * piece sent again and one the store failed included. It bounds the bytes

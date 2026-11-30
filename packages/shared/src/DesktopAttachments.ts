@@ -79,6 +79,12 @@ export const AttachmentView = Schema.Struct({
   /** Why it is `too-large` or `failed`, as a sentence for people; `null` otherwise. */
   problem: Schema.NullOr(Schema.String),
   /**
+   * Whether the tile offers Try again: a `failed` upload, unless only
+   * removing the file and adding it again helps ("This file needs adding
+   * again.": its upload grew old and the file changed on the disk).
+   */
+  canRetry: Schema.Boolean,
+  /**
    * Whether the main process waits for the window's preview of this
    * image (`setAttachmentPreview`) before it starts the upload: the window
    * makes one from the image's bytes and calls it, or calls it with no

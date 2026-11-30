@@ -20,12 +20,15 @@ import {
   type Attachment,
   attachmentsViewOf,
   type AttachmentsState,
+  canRetryAttachment,
   canSendChosen,
   canSendDraft,
   classifyUploadFailure,
   draftKeyOf,
   draftOf,
+  isUploadAging,
   isUsableStart,
+  needsAddingAgainSentence,
   type NewAttachment,
   noAttachments,
   problemSentence,
@@ -33,14 +36,17 @@ import {
   sendableIds,
   sendReadiness,
   uploadedBytesOf,
+  uploadRefreshAgeMillis,
   uploadsToRemove,
   withAdded,
   withAttachment,
   withDraft,
+  withNeedsAddingAgain,
   withoutAttachment,
   withQueuedNow,
   withReread,
   withSendEnded,
+  withUploadAgain,
 } from "../src/main/attachments/attachmentLists.ts";
 import { RequestNotEncoded, ServerUnreachable } from "../src/main/ServerApi.ts";
 
@@ -438,5 +444,59 @@ describe("uploads nothing will send", () => {
     [new NotSignedIn({ message: "" }), "sign-in"],
   ] as const)("say what a failed removal means for its record (%o)", (failure, outcome) => {
     expect(removalOutcome(failure)).toBe(outcome);
+  });
+});
+
+/** Attachment 0 of `state`, ready, its upload started on the server at `startedAt`. */
+const started = (state: State, startedAt: number): Attachment => {
+  const [first] = draftOf(
+    withAttachment(ready(state, "attachment-0"), draftKeyOf(place), "attachment-0", (held) => ({
+      ...held,
+      fileId: "file-0",
+      startedAt,
+      piecesStored: 1,
+      preview: new Uint8Array([1]),
+      previewStored: true,
+      width: 64,
+      height: 48,
+    })),
+    place,
+  ).attachments;
+  if (first === undefined) throw new Error("No attachment");
+  return first;
+};
+
+describe("an upload near the server's sweep", () => {
+  it("is old enough to go again from `uploadRefreshAgeMillis` after it started", () => {
+    const attachment = started(added(1).state, 1000);
+    expect(isUploadAging(attachment, 1000 + uploadRefreshAgeMillis - 1)).toBe(false);
+    expect(isUploadAging(attachment, 1000 + uploadRefreshAgeMillis)).toBe(true);
+    // A failed one goes on only at Try again; one with nothing on the server has no age.
+    expect(isUploadAging({ ...attachment, status: "failed" }, Infinity)).toBe(false);
+    expect(isUploadAging({ ...attachment, fileId: null, startedAt: null }, Infinity)).toBe(false);
+  });
+
+  it("goes again from nothing, its preview and size kept for the new upload", () => {
+    const again = withUploadAgain(started(added(1).state, 0));
+    expect(again).toMatchObject({
+      status: "waiting",
+      waitingFor: "turn",
+      fileId: null,
+      startedAt: null,
+      piecesStored: 0,
+      file: null,
+      previewStored: false,
+      width: 64,
+      height: 48,
+    });
+    expect(again.preview).toEqual(new Uint8Array([1]));
+  });
+
+  it("needs adding again when its file changed: failed, with no Try again", () => {
+    const failed = withNeedsAddingAgain(started(added(1).state, 0));
+    expect(failed).toMatchObject({ status: "failed", fileId: null, problem: "needs-adding-again" });
+    expect(problemSentence(failed)).toBe(needsAddingAgainSentence);
+    expect(canRetryAttachment(failed)).toBe(false);
+    expect(canRetryAttachment({ ...failed, problem: "upload-failed" })).toBe(true);
   });
 });

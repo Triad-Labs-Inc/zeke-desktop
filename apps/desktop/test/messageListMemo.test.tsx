@@ -212,6 +212,7 @@ const progress = (uploadedBytes: number) => ({
           status: "uploading" as const,
           uploadedBytes,
           problem: null,
+          canRetry: false,
           wantsPreview: false,
         },
       ],

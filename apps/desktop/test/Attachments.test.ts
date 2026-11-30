@@ -18,10 +18,13 @@ import path from "node:path";
 import { afterEach } from "vitest";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
 import {
+  needsAddingAgainSentence,
   previewWaitMillis,
   tooManyUploadsPause,
   unsentRemovalMaxCalls,
   uploadFailedSentence,
+  uploadRefreshAgeMillis,
+  uploadRefreshCheckMillis,
 } from "../src/main/attachments/attachmentLists.ts";
 import { Attachments } from "../src/main/attachments/Attachments.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
@@ -1262,6 +1265,127 @@ describe("sending with files", () => {
       }),
     );
   });
+});
+
+describe("a draft left open near the server's sweep", () => {
+  it.effect(
+    "uploads its file again from the disk, removing the old upload, and sends the new one",
+    () => {
+      const world = adaWorld();
+      const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+          yield* waitForAll(world.draft, "ready", 1);
+          const [first] = world.files.uploads;
+          // Not yet: an hour before the age, nothing goes again.
+          yield* TestClock.adjust(uploadRefreshAgeMillis - 60 * 60 * 1000);
+          yield* settleALot;
+          assert.strictEqual(fileRequests(world, "POST", "/files").length, 1);
+          // The next check past the age uploads it again.
+          yield* TestClock.adjust(60 * 60 * 1000 + uploadRefreshCheckMillis);
+          yield* waitForServer(() => world.files.uploads[1]?.status === "ready");
+          const ready = yield* waitForAll(world.draft, "ready", 1);
+          assert.strictEqual(first?.status, "removing");
+          const second = world.files.uploads[1];
+          assert.deepStrictEqual(
+            second === undefined ? undefined : world.files.bytesOf(second),
+            patternBytes(100),
+          );
+          const ids = draftIn(ready, world.draft)?.attachments.map(({ id }) => id) ?? [];
+          assert.strictEqual(
+            (yield* attachments.send(world.draft, "A day later", ids, false)).outcome,
+            "queued",
+          );
+          yield* waitForMessages((view) =>
+            (view.channel?.messages ?? []).some((message) => message.text === "A day later"),
+          );
+          assert.deepStrictEqual(sendBodies(world).at(-1)?.fileIds, [second?.id ?? ""]);
+        }),
+      );
+    },
+  );
+
+  it.effect("goes again, with its preview, from pasted bytes the app still holds", () => {
+    const world = adaWorld();
+    const bytes = pngBytes(2000);
+    const preview = pngBytes(300);
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [
+          { kind: "bytes", name: "", size: bytes.length, bytes },
+        ]);
+        const [held] = draftIn(yield* attachments.view, world.draft)?.attachments ?? [];
+        yield* attachments.setPreview(world.draft, held?.id ?? "", preview, 64, 48);
+        yield* waitForAll(world.draft, "ready", 1);
+        yield* TestClock.adjust(uploadRefreshAgeMillis + uploadRefreshCheckMillis);
+        yield* waitForServer(() => world.files.uploads[1]?.status === "ready");
+        assert.deepInclude(world.files.uploads[1], { width: 64, height: 48, kind: "png" });
+        assert.deepStrictEqual(world.files.uploads[1]?.preview, preview);
+        assert.strictEqual(world.files.uploads[0]?.status, "removing");
+      }),
+    );
+  });
+
+  it.effect(
+    "says a file that changed on the disk needs adding again, with no Try again, and keeps Send off",
+    () => {
+      const world = adaWorld();
+      const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+          const ready = yield* waitForAll(world.draft, "ready", 1);
+          const ids = draftIn(ready, world.draft)?.attachments.map(({ id }) => id) ?? [];
+          writeTestFile(world.folder, "notes.txt", patternBytes(120, 3));
+          yield* TestClock.adjust(uploadRefreshAgeMillis + uploadRefreshCheckMillis);
+          const failed = yield* waitForAll(world.draft, "failed", 1);
+          assert.deepInclude(draftIn(failed, world.draft)?.attachments[0], {
+            problem: needsAddingAgainSentence,
+            canRetry: false,
+          });
+          assert.isFalse(draftIn(failed, world.draft)?.canSend);
+          yield* waitForServer(() => world.files.uploads[0]?.status === "removing");
+          assert.strictEqual(fileRequests(world, "POST", "/files").length, 1);
+          assert.strictEqual(
+            (yield* attachments.send(world.draft, "Late", ids, false)).outcome,
+            "has-problems",
+          );
+          // Removed, the draft sends again.
+          yield* attachments.remove(world.draft, ids[0] ?? "");
+          assert.isUndefined(draftIn(yield* attachments.view, world.draft));
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "checks a send's files first: one past the age goes again, and the send waits for it",
+    () => {
+      const world = adaWorld();
+      const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          // Started between two checks, so the send comes before the next one.
+          yield* TestClock.adjust(uploadRefreshCheckMillis / 2);
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+          const ready = yield* waitForAll(world.draft, "ready", 1);
+          const ids = draftIn(ready, world.draft)?.attachments.map(({ id }) => id) ?? [];
+          yield* TestClock.adjust(uploadRefreshAgeMillis + 60 * 1000);
+          assert.strictEqual(fileRequests(world, "POST", "/files").length, 1);
+          const sent = yield* attachments.send(world.draft, "Just in time", ids, false);
+          assert.strictEqual(sent.outcome, "waiting-for-files");
+          yield* waitForMessages((view) =>
+            (view.channel?.messages ?? []).some((message) => message.text === "Just in time"),
+          );
+          assert.strictEqual(world.files.uploads[0]?.status, "removing");
+          assert.deepStrictEqual(sendBodies(world).at(-1)?.fileIds, [
+            world.files.uploads[1]?.id ?? "",
+          ]);
+        }),
+      );
+    },
+  );
 });
 
 /** Waits until `done` holds of the fake server, letting background work run. */

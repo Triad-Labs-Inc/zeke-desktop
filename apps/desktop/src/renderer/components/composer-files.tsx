@@ -81,7 +81,7 @@ function UploadBar({ attachment }: { attachment: AttachmentEncoded }) {
  *   waiting shows no bar (the offline line under the box says why).
  * - Too large or failed, it is a file tile with the destructive outline
  *   and the problem: too large says its size and the limit, failed offers
- *   Try again, always.
+ *   Try again (`canRetry`), except a file that needs adding again.
  *
  * Each has a remove button at its top right, named for its file.
  * `focusText` gives the focus back to the box's text once a removed
@@ -118,7 +118,7 @@ export function AttachmentTray({
                 name={attachment.name}
                 problem
                 detail={
-                  attachment.status === "failed" ? (
+                  attachment.canRetry ? (
                     <>
                       {attachment.problem}{" "}
                       <Button
