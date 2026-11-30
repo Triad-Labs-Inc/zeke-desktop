@@ -1,4 +1,5 @@
 import { messagePageMaxLimit, threadExcerptLength } from "@zeke/shared";
+import { maxReactionPeopleNamed } from "@zeke/shared/reactionEmoji";
 import { canReadChannel } from "@zeke/shared/workspacePermissions";
 import {
   and,
@@ -20,6 +21,7 @@ import { latestChangeOf, latestSequenceOf } from "./latestSequence.ts";
 import {
   type MessageKind,
   messageMentions,
+  messageReactions,
   messages,
   type PeopleAddedEvent,
   type StoredMentions,
@@ -100,6 +102,19 @@ export interface ChannelMessageMentions {
   readonly here: boolean;
 }
 
+/**
+ * One emoji's reactions on a message, as the person reading sees them:
+ * how many reacted, whether the reader did, and up to
+ * `maxReactionPeopleNamed` of the others (never the reader), in the order
+ * they reacted, with their names now.
+ */
+export interface ChannelMessageReaction {
+  readonly emoji: string;
+  readonly count: number;
+  readonly reacted: boolean;
+  readonly people: ReadonlyArray<{ readonly userId: string; readonly name: string }>;
+}
+
 /** A message as the channel's history shows it. */
 export interface ChannelMessage {
   readonly id: string;
@@ -138,6 +153,11 @@ export interface ChannelMessage {
    * with no `reply` either (see `messageDeletes.ts`).
    */
   readonly deletedAt: Date | null;
+  /**
+   * Its reactions, one per emoji, in order of first use (the earliest
+   * reaction of each emoji still there, ties by the emoji); empty with none.
+   */
+  readonly reactions: ReadonlyArray<ChannelMessageReaction>;
 }
 
 /**
@@ -182,6 +202,45 @@ const seenSequenceOf = (parentMessageId: SQLWrapper, userId: string) => sql`(
   select ${threadReads.lastSeenSequence} from ${threadReads}
   where ${threadReads.parentMessageId} = ${parentMessageId}
     and ${threadReads.userId} = ${userId}
+)`;
+
+/**
+ * The reactions of message `messageId` as `readerId` sees them, as JSON:
+ * `[{ emoji, count, reacted, people: [{ userId, name }] }]` in order of
+ * first use, or `null` with none. Each part is a range of the primary key
+ * `(message_id, emoji, user_id)`: the message's rows, grouped by emoji, and
+ * for each emoji the first `maxReactionPeopleNamed` others by when they
+ * reacted, each name from `users` by its primary key (the user's foreign
+ * key keeps a row's account there). It walks every reaction row of the
+ * message (at most `maxReactionsPerMessage` emoji, each once per person),
+ * and names at most `maxReactionPeopleNamed` people per emoji.
+ */
+const reactionsOf = (messageId: SQLWrapper, readerId: string) => sql<unknown>`(
+  select json_agg(json_build_object(
+      'emoji', grouped.emoji, 'count', grouped.count, 'reacted', grouped.reacted,
+      'people', (
+        select coalesce(
+          json_agg(json_build_object('userId', named.user_id, 'name', named.name)
+            order by named.created_at, named.user_id),
+          '[]'::json)
+        from (
+          select other.user_id, other.created_at, person.name
+          from ${messageReactions} as other
+          join ${users} as person on person.id = other.user_id
+          where other.message_id = ${messageId} and other.emoji = grouped.emoji
+            and other.user_id <> ${readerId}
+          order by other.created_at, other.user_id
+          limit ${sql.raw(String(maxReactionPeopleNamed))}
+        ) as named
+      ))
+    order by grouped.first_at, grouped.emoji)
+  from (
+    select reaction.emoji, count(*) as count, min(reaction.created_at) as first_at,
+      bool_or(reaction.user_id = ${readerId}) as reacted
+    from ${messageReactions} as reaction
+    where reaction.message_id = ${messageId}
+    group by reaction.emoji
+  ) as grouped
 )`;
 
 /** The columns a read takes from the message's own row. */
@@ -252,6 +311,8 @@ export interface MessageRow {
   readonly editedAt: Date | null;
   readonly change: number | null;
   readonly deletedAt: Date | null;
+  /** The reactions read with it ({@link reactionsOf}), unchecked; `null` with none. */
+  readonly reactions: unknown;
 }
 
 /**
@@ -285,6 +346,17 @@ const ThreadRepliersRow = Schema.Array(
 );
 
 const decodeThreadRepliers = Schema.decodeUnknownSync(ThreadRepliersRow);
+
+const ReactionsRow = Schema.Array(
+  Schema.Struct({
+    emoji: Schema.String,
+    count: Schema.Int,
+    reacted: Schema.Boolean,
+    people: Schema.Array(Schema.Struct({ userId: Schema.String, name: Schema.String })),
+  }),
+);
+
+const decodeReactions = Schema.decodeUnknownSync(ReactionsRow);
 
 const decodeStoredMentions = Schema.decodeUnknownSync(StoredMentionsRow);
 const decodeMentionPeople = Schema.decodeUnknownSync(MentionPeopleRow);
@@ -488,6 +560,8 @@ export const toChannelMessages = (
         editedAt: deleted ? null : row.editedAt,
         change: row.change,
         deletedAt: row.deletedAt,
+        // A deleted message has none: its delete deleted them.
+        reactions: row.reactions === null || deleted ? [] : decodeReactions(row.reactions),
       };
     });
   });
@@ -540,6 +614,10 @@ const inOrder = (order: PageOrder, column: SQLWrapper) =>
  * with the change of the edit that added it (their `message_mentions` row,
  * one left join by its primary key). No extra round trip per page,
  * and no query per message.
+ *
+ * So are the reactions ({@link reactionsOf}): for each of the page's rows,
+ * one range of `message_reactions`' primary key, after the limit, so a
+ * message with no reaction costs one index probe that finds nothing.
  *
  * So are the threads: for a parent with replies, and for a reply's parent,
  * the recent repliers with their current names ({@link recentRepliersOf})
@@ -630,6 +708,7 @@ export const selectMessages = (
       ) end`,
       mentionsReader: sql<boolean>`${readerMentions.messageId} is not null`,
       mentionChange: readerMentions.change,
+      reactions: reactionsOf(page.id, access.userId),
     })
     .from(page)
     .leftJoin(users, eq(users.id, page.authorUserId))

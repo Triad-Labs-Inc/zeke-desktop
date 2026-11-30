@@ -1,5 +1,6 @@
 import type {
   ChannelAccess,
+  ChannelMessage,
   DeletedMessage,
   EditedMessage,
   PeopleAddedToConversation,
@@ -174,6 +175,29 @@ export const tellMessageEdited = (access: ChannelAccess, edited: EditedMessage) 
               mentions: edited.mentionRows,
             },
       mentionsRemoved: edited.mentionsRemoved,
+      countsChanged: false,
+      deletedSequence: null,
+    });
+  });
+
+/**
+ * A reaction was added or taken back: the channel's latest change is now
+ * the message's (`message.change`), routed as an edit's notice is, with no
+ * mention, no count and never an emoji or an id. Called only when the
+ * request changed something.
+ */
+export const tellReactionChanged = (access: ChannelAccess, message: ChannelMessage) =>
+  Effect.gen(function* () {
+    if (message.change === null) {
+      return;
+    }
+    yield* (yield* Rooms).tell(access.workspaceId, {
+      kind: "MessagesChanged",
+      channelId: access.channelId,
+      change: message.change,
+      isPublic: access.visibility === "public",
+      mentioned: null,
+      mentionsRemoved: false,
       countsChanged: false,
       deletedSequence: null,
     });

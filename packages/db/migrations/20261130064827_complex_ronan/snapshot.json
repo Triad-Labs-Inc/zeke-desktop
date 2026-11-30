@@ -1,0 +1,296 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "83294d6e-01e2-485b-913e-0d23898bf05c",
+  "prevIds": [
+    "4a7ced02-c90c-4da6-966c-fe37239615c0"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "message_reactions"
+      ],
+      "writes": [
+        "s|tbl|public.message_reactions",
+        "n|tbl|public.message_reactions",
+        "e|tbl|public.message_reactions",
+        "n|rel|public.message_reactions",
+        "n|type|public.message_reactions",
+        "n|rel|public.message_reactions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "message_reactions",
+        "message_reactions_user_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.message_reactions_user_id_idx",
+        "n|idx|public.message_reactions_user_id_idx",
+        "e|idx|public.message_reactions_user_id_idx",
+        "n|rel|public.message_reactions_user_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.message_reactions",
+        "n|sch|public",
+        "n|col|public.message_reactions.user_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "message_reactions"
+      ],
+      "writes": [
+        "s|fk|public.message_reactions.message_reactions_user_id_users_id_fkey",
+        "n|fk|public.message_reactions.message_reactions_user_id_users_id_fkey",
+        "e|fk|public.message_reactions.message_reactions_user_id_users_id_fkey",
+        "n|con|public.message_reactions.message_reactions_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.message_reactions",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.message_reactions.user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "message_reactions"
+      ],
+      "writes": [
+        "s|fk|public.message_reactions.message_reactions_message_fkey",
+        "n|fk|public.message_reactions.message_reactions_message_fkey",
+        "e|fk|public.message_reactions.message_reactions_message_fkey",
+        "n|con|public.message_reactions.message_reactions_message_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.message_reactions",
+        "n|sch|public",
+        "n|tbl|public.messages",
+        "n|sch|public",
+        "n|col|public.message_reactions.message_id",
+        "n|col|public.message_reactions.channel_id",
+        "n|col|public.messages.id",
+        "n|col|public.messages.channel_id",
+        "e|uniqueness|public.messages.channel_id.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "message_reactions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_reactions",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_reactions",
+        "name": "channel_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_reactions",
+        "name": "message_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_reactions",
+        "name": "emoji",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_reactions",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_reactions",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_reactions",
+        "name": "message_reactions_user_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_reactions",
+        "name": "message_reactions_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_reactions",
+        "name": "message_reactions_message_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "message_id",
+          "channel_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "messages",
+        "columnsTo": [
+          "id",
+          "channel_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_reactions",
+        "name": "message_reactions_pkey",
+        "columns": [
+          "message_id",
+          "emoji",
+          "user_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_reactions",
+        "name": "message_reactions_emoji_check",
+        "value": "octet_length(\"emoji\") between 1 and 128",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

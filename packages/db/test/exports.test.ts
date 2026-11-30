@@ -22,9 +22,12 @@ describe("@zeke/db exports", () => {
       "InviteNotValid",
       "MessageNotDeletable",
       "MessageNotEditable",
+      "MessageNotReactable",
       "NoChannelAccess",
       "NotAWorkspaceMember",
       "ParentMessageNotFound",
+      "ReactedMessageNotFound",
+      "ReactionLimitReached",
       "ReplyNotAllowed",
       "TooManyMentions",
       "WorkspaceInviteNotFound",
@@ -81,6 +84,7 @@ describe("@zeke/db exports", () => {
       "sendMessage",
       "setChannelNotify",
       "setGuestAccessEnd",
+      "setReaction",
       "startConversation",
     ]);
   });

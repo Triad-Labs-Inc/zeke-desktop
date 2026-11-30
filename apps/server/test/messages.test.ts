@@ -12,6 +12,8 @@ import {
   joinChannelPath,
   MessageDeleted,
   MessageEdited,
+  MessageReactionChanged,
+  messageReactionPath,
   MessageNotFound,
   MessagePage,
   messagesAfterPath,
@@ -159,6 +161,7 @@ describe("the message routes", () => {
               editedAt: null,
               change: null,
               deletedAt: null,
+              reactions: [],
             },
           );
 
@@ -859,7 +862,10 @@ describe("paths and methods the message routes do not serve", () => {
 });
 
 /** A `DELETE` as the person whose token this is, with the JSON content type. */
-const deleteRequest = (token: string) => ({ method: "DELETE", headers: jsonHeaders(token) });
+const deleteRequest = (token: string, method = "DELETE") => ({
+  method,
+  headers: jsonHeaders(token),
+});
 
 /** A valid send body with `text`. */
 const body = (text: string) => ({ clientMessageId: crypto.randomUUID(), text });
@@ -1029,11 +1035,37 @@ describe("the text of a message", () => {
             WorkspacesUnavailable,
           );
 
+          // A reaction, a refused one (a deleted message) and a failed one:
+          // neither the emoji nor an id is logged.
+          const reactionPath = messageReactionPath(team.workspaceId, generalId, parentId, "🦩");
+          yield* expectJson(
+            yield* working(reactionPath, deleteRequest(team.linus.token, "PUT")),
+            200,
+            MessageReactionChanged,
+          );
+          yield* expectJson(
+            yield* working(
+              messageReactionPath(team.workspaceId, generalId, sentReply.message.id, "🦩"),
+              deleteRequest(team.linus.token, "PUT"),
+            ),
+            404,
+            MessageNotFound,
+          );
+          yield* expectJson(
+            yield* failing(reactionPath, deleteRequest(team.linus.token)),
+            503,
+            WorkspacesUnavailable,
+          );
+
           const everything = [...logLines, ...consoleLines].join("\n");
           assert.include(everything, "A workspace query failed: connection failed");
-          // The room was told of the saved message, the reply, the edit and
-          // the delete, and its failure logged, without the text on either path.
-          assert.strictEqual(recorded.told.length, 4);
+          // The room was told of the saved message, the reply, the edit, the
+          // delete and the reaction, and its failure logged, without the
+          // text on either path.
+          assert.strictEqual(recorded.told.length, 5);
+          assert.notInclude(everything, "🦩");
+          assert.notInclude(everything, encodeURIComponent("🦩"));
+          assert.notInclude(JSON.stringify(recorded.told), "🦩");
           assert.notInclude(everything, sentReply.message.id);
           assert.notInclude(everything, parentId);
           assert.include(everything, "Telling a room about a change failed.");

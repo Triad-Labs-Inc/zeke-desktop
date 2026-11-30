@@ -13,7 +13,7 @@ import {
 import { type ChannelAccess, lockChannel, type NoChannelAccess } from "./channels.ts";
 import { latestChangeOf } from "./latestSequence.ts";
 import { type ChannelMessage, selectMessages, toChannelMessages } from "./messageRows.ts";
-import { isNotDeleted, messageMentions, messages } from "./schema.ts";
+import { isNotDeleted, messageMentions, messageReactions, messages } from "./schema.ts";
 import { type NotAWorkspaceMember, uuidShape } from "./workspaces.ts";
 
 /**
@@ -34,6 +34,9 @@ import { type NotAWorkspaceMember, uuidShape } from "./workspaces.ts";
  *   when read, never stored, so it goes too;
  * - its `message_mentions` rows, so the mention counts that counted it
  *   drop with no rule of their own;
+ * - its reactions (`message_reactions` rows), so a tombstone shown for its
+ *   thread carries none, and nobody can react to it again
+ *   (`messageReactions.ts` refuses a deleted message);
  * - for a reply, its place in the parent's thread summary
  *   (`reply_count`, the last reply, the recent repliers).
  *
@@ -120,7 +123,8 @@ export interface DeletedMessage {
  *    {@link MessageNotDeletable} (`not-allowed`).
  *
  * Then the row loses its text, mentions, `edited_at` and `edit_id` and gets
- * `deleted_at`, its `message_mentions` rows are deleted, and it takes the
+ * `deleted_at`, its `message_mentions` and `message_reactions` rows are
+ * deleted (each one range of its primary key), and it takes the
  * channel's next change number, under the channel's lock as an edit does.
  * For a reply, its parent's summary is worked out again from the replies
  * left ({@link uncountReply}) and the parent takes the change number after
@@ -186,6 +190,10 @@ export const deleteMessage = (
             ),
           )
           .returning({ userId: messageMentions.userId })
+          .pipe(Effect.mapError(toDatabaseError));
+        yield* tx
+          .delete(messageReactions)
+          .where(eq(messageReactions.messageId, row.id))
           .pipe(Effect.mapError(toDatabaseError));
         const deleted = yield* tx
           .update(messages)
