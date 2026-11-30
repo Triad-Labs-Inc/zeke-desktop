@@ -1,17 +1,13 @@
 import {
-  ChannelNotFound,
   ConversationPersonGone,
   type MessageViewEncoded,
-  MessageNotFound,
-  NotSignedIn,
   type ReactionFailureView,
   type ReactionProblem,
   TooManyReactions,
-  WorkspaceActionNotAllowed,
-  WorkspaceNotFound,
 } from "@zeke/shared";
 import { type ChannelKey, channelKeyText, isSameChannel } from "../channelKey.ts";
-import { type SetReactionFailure, ServerUnreachable } from "../ServerApi.ts";
+import type { SetReactionFailure } from "../ServerApi.ts";
+import { classifyMessageChangeFailure } from "./messageEdits.ts";
 
 /**
  * The rules of the person's reactions, as pure functions over
@@ -378,8 +374,8 @@ export const withReactionWishesShown = <
  * - `place-gone`: the channel or the workspace is gone for the person: it
  *   is taken away as for a load, and the wish ends.
  *
- * A failure the route never answers in its own way (`RequestNotEncoded`,
- * a bug in the app) is `not-done`.
+ * The refusals only a reaction gets are read here; the rest is the edit's
+ * and the delete's own reading (`classifyMessageChangeFailure`).
  */
 export type ReactionFailureOutcome =
   | { readonly kind: "failed"; readonly problem: ReactionProblem }
@@ -388,30 +384,11 @@ export type ReactionFailureOutcome =
   | { readonly kind: "place-gone" };
 
 export const classifyReactionFailure = (failure: SetReactionFailure): ReactionFailureOutcome => {
-  if (failure instanceof ServerUnreachable) {
-    // `unavailable` is a 502, 503, 504 or 429: come back later, as for no
-    // connection. An answer the app did not expect is not that.
-    return failure.reason === "unexpected-answer"
-      ? { kind: "failed", problem: "not-done" }
-      : { kind: "failed", problem: "offline" };
-  }
-  if (failure instanceof NotSignedIn) {
-    return { kind: "sign-in" };
-  }
-  if (failure instanceof MessageNotFound) {
-    return { kind: "gone" };
-  }
   if (failure instanceof TooManyReactions) {
     return { kind: "failed", problem: "too-many" };
   }
   if (failure instanceof ConversationPersonGone) {
     return { kind: "failed", problem: "person-left" };
   }
-  if (failure instanceof WorkspaceActionNotAllowed) {
-    return { kind: "failed", problem: "not-allowed" };
-  }
-  if (failure instanceof ChannelNotFound || failure instanceof WorkspaceNotFound) {
-    return { kind: "place-gone" };
-  }
-  return { kind: "failed", problem: "not-done" };
+  return classifyMessageChangeFailure(failure);
 };
