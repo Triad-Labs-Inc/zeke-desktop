@@ -100,7 +100,8 @@ export const EditBoxContext = createContext<EditBoxPlace | null>(null);
  * own messages are edited, which they may always delete), the box staying
  * open behind it: Cancel gives the box's text the focus back, and Delete
  * closes the box, forgetting what was typed, as the row turns to
- * "Deleting…".
+ * "Deleting…". A message that may be empty (`savesEmpty`: it has files)
+ * saves its empty text instead, keeping its files.
  */
 export function MessageEditBox({
   messageId,
@@ -109,6 +110,7 @@ export function MessageEditBox({
   mentionsKey,
   readerId,
   isPlainReply,
+  savesEmpty,
 }: {
   messageId: string;
   savedText: string;
@@ -116,6 +118,7 @@ export function MessageEditBox({
   mentionsKey: string | null;
   readerId: string;
   isPlainReply: boolean;
+  savesEmpty: boolean;
 }) {
   const place = useContext(EditBoxContext);
   const { people } = useMentionPeople();
@@ -188,6 +191,7 @@ export function MessageEditBox({
           savedTypedText: texts.saved.text,
           start: texts.start,
           isPlainReply,
+          savesEmpty,
           drafts: place.editing.drafts,
           onSave: (sentText, typed) => place.save(messageId, sentText, savedText, typed),
           onCancel: place.editing.close,

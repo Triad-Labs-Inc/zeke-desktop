@@ -15,6 +15,7 @@ import {
   WorkspaceNotFound,
 } from "@zeke/shared";
 import { safeLinkUrl } from "@zeke/shared/messageLinks";
+import { savesEmptyText } from "@zeke/shared/messageText";
 import {
   Clock,
   Context,
@@ -2584,6 +2585,9 @@ const makeMessages = Effect.gen(function* () {
         if (
           message === undefined ||
           (!editing && message.text === text) ||
+          // Empty only for a message that stays one without text (it has
+          // files): any other is deleted, never edited to nothing.
+          (text.trim().length === 0 && !savesEmptyText(message)) ||
           // Once a delete is asked, no edit of the message starts.
           isDeleteAsked(current.deletes, key, messageId)
         ) {
@@ -3053,8 +3057,9 @@ export class Messages extends Context.Service<
      * server apart from this call, and leaves once saved, the message then
      * showing the server's copy. Never queued for later: with no
      * connection it fails, for Try again. Does nothing for a channel not on
-     * screen, a message not held there or not the person's, or the text it
-     * already has.
+     * screen, a message not held there or not the person's, the text it
+     * already has, or an empty text (only spaces too) for a message that
+     * may not be empty (`savesEmptyText`: one with files may).
      */
     editMessage(
       accountId: string,

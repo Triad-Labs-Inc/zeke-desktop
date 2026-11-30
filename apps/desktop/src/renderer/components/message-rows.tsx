@@ -4,6 +4,7 @@ import {
   type MessageViewEncoded,
   type OlderMessagesStatus,
 } from "@zeke/shared";
+import { savesEmptyText } from "@zeke/shared/messageText";
 import { ChevronRightIcon, MessageSquareIcon, TrashIcon } from "lucide-react";
 import { memo, type ReactNode, useId, useMemo } from "react";
 import { historyLineText } from "../lib/conversations.ts";
@@ -237,6 +238,7 @@ export function MessageRows({
         editProblem={edit?.problem ?? null}
         draftNotSaved={editing.notSaved.has(message.id)}
         isPlainReply={message.reply !== null && !message.reply.alsoInChannel}
+        savesEmpty={savesEmptyText(message)}
         onEdit={editing.onEdit}
         onRetryEdit={editing.onRetry}
         onCancelEdit={editing.onCancel}
@@ -529,6 +531,7 @@ const MessageRow = memo(function MessageRow({
   editProblem,
   draftNotSaved,
   isPlainReply,
+  savesEmpty,
   onEdit,
   onRetryEdit,
   onCancelEdit,
@@ -580,6 +583,8 @@ const MessageRow = memo(function MessageRow({
   draftNotSaved: boolean;
   /** A reply shown only in its thread, for the edit box's broadcast warning. */
   isPlainReply: boolean;
+  /** Whether its text may be saved empty (`savesEmptyText`: it has files). */
+  savesEmpty: boolean;
   onEdit: (messageId: string) => void;
   onRetryEdit: (messageId: string) => Promise<unknown>;
   onCancelEdit: (messageId: string) => Promise<unknown>;
@@ -727,6 +732,7 @@ const MessageRow = memo(function MessageRow({
               mentionsKey={mentionsKey}
               readerId={readerId}
               isPlainReply={isPlainReply}
+              savesEmpty={savesEmpty}
             />
           ) : pendingText === null ? (
             <MessageText text={text} onOpenLink={onOpenLink} mentions={mentions} after={edited} />

@@ -57,7 +57,7 @@ import { answered, handOver, shownText, startComposer, typeText } from "../lib/c
 import { queueFullLine, type SendQueueLine } from "../lib/sendQueueLine.ts";
 import { isConversation } from "../lib/conversations.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
-import { editHint, editNotSavedLine } from "../lib/messageEdits.ts";
+import { editHintOf, editNotSavedLine } from "../lib/messageEdits.ts";
 import { isInsidePopup } from "../lib/modalDialog.ts";
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
 import type { DraftStore, TypedDraft } from "../lib/useMessageEditing.ts";
@@ -95,6 +95,12 @@ export interface ComposerEdit {
   readonly start: { readonly text: string; readonly picked: ReadonlyArray<NamedPerson> };
   /** Whether the message is a reply shown only in its thread: `@channel` and `@here` ask nothing there. */
   readonly isPlainReply: boolean;
+  /**
+   * Whether the message may be saved with no text (`savesEmptyText`: it
+   * has files): Save then saves the empty text in place of asking to
+   * delete it.
+   */
+  readonly savesEmpty: boolean;
   /** Where the box keeps what was typed, by message id (`MessageEditing.drafts`). */
   readonly drafts: DraftStore;
   /**
@@ -109,9 +115,10 @@ export interface ComposerEdit {
   /** Cancel, Escape, or Save with the text unchanged: the box closes. */
   readonly onCancel: () => void;
   /**
-   * Save with the text empty or only spaces: asks to delete the message,
-   * the person's own, which they may always delete (`textBox`, the box's
-   * text, takes the focus back if they do not).
+   * Save with the text empty or only spaces, for a message that may not be
+   * (not `savesEmpty`): asks to delete the message, the person's own,
+   * which they may always delete (`textBox`, the box's text, takes the
+   * focus back if they do not).
    */
   readonly onSaveEmpty: (textBox: HTMLTextAreaElement | null) => void;
 }
@@ -210,7 +217,8 @@ export interface ComposerEdit {
  * mention conversion, as Send does; unchanged since it opened, it only
  * closes. Empty or only spaces, Save asks to delete the message
  * (`edit.onSaveEmpty`: only their own is edited, which they may always
- * delete), and the hint says so. `@channel` or `@here` the saved text did not count
+ * delete), and the hint says so; a message with files
+ * (`edit.savesEmpty`) saves the empty text instead, keeping its files. `@channel` or `@here` the saved text did not count
  * (`mentionClaimsOf`) asks first, as a send does, in the words of saving. It reports no typing, and under it is a hint of
  * the keys in place of the quiet line.
  */
@@ -475,8 +483,11 @@ function ComposerBox({
   // one the server counts.
   const picked = pickedStillIn(text, drafts.pickedOf(draftKey));
   const sentText = toSentText(text, picked, mentions.inChannel);
-  // With files, a message may have no text.
-  const problem = messageTextProblem(sentText, { withFiles: hasFiles });
+  // With files, a message may have no text: one being sent, or one being
+  // edited that has files (`edit.savesEmpty`).
+  const problem = messageTextProblem(sentText, {
+    withFiles: hasFiles || edit?.savesEmpty === true,
+  });
   const tooLongBy = sentText.length - messageMaxLength;
   const tooManyPeople = mentionsTooMany(sentText);
   const canSend =
@@ -487,7 +498,7 @@ function ComposerBox({
     // A file too large or failed holds Send until it is removed or tried again.
     (files === null || files.canSend);
   // An edit is never sending or capped: only the text decides. Empty, it
-  // asks to delete the message.
+  // asks to delete the message, unless the message may be empty.
   const savesEmpty = problem === "empty" && edit !== undefined;
   const canSave = (problem === undefined || savesEmpty) && !tooManyPeople;
 
@@ -563,7 +574,7 @@ function ComposerBox({
 
   /**
    * Saves what the edit box holds as the message's new text: empty, it
-   * asks to delete the message; unchanged, it only closes; with a broadcast
+   * asks to delete the message (one that may be empty saves it); unchanged, it only closes; with a broadcast
    * the saved text did not count, after the warning when it needs one.
    */
   const save = (confirmed = false) => {
@@ -953,10 +964,10 @@ function ComposerBox({
           <span role="alert" className="text-destructive">
             {editNotSavedLine}
           </span>{" "}
-          {editHint}
+          {editHintOf(edit.savesEmpty)}
         </p>
       ) : (
-        <p className="text-xs/4 text-muted-foreground">{editHint}</p>
+        <p className="text-xs/4 text-muted-foreground">{editHintOf(edit.savesEmpty)}</p>
       )}
     </div>
   );
