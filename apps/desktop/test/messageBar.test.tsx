@@ -142,6 +142,28 @@ describe("The row whose bar holds the focus", () => {
     expect(store.barOf("b")).toBe("shown");
   });
 
+  it("keeps the bar Tab gave the focus when Tab scrolls another row under a resting pointer", async () => {
+    const store = createMessageBarStore();
+    render(<List store={store} ids={["a", "b", "c"]} />);
+    const user = userEvent.setup();
+    fireEvent.pointerOver(rowOf("a"), { clientX: 5, clientY: 5 });
+    expect(store.barOf("a")).toBe("shown");
+    // Tab into row a's bar, then on to row b's.
+    await user.tab();
+    await user.tab();
+    expect(barIn("b")?.contains(document.activeElement)).toBe(true);
+    expect(store.barOf("b")).toBe("shown");
+    // The list scrolls: row c comes under the pointer, which did not move.
+    fireEvent.pointerOver(rowOf("c"), { clientX: 5, clientY: 5 });
+    expect(store.barOf("b")).toBe("shown");
+    expect(store.barOf("c")).toBeNull();
+    expect(store.pointedRow()).toBe(rowOf("c"));
+    // A real move is the pointer's again.
+    fireEvent.pointerOver(rowOf("c"), { clientX: 5, clientY: 9 });
+    expect(store.barOf("c")).toBe("shown");
+    expect(store.barOf("b")).toBe("hidden");
+  });
+
   it("goes on with Tab from the hidden bar, never from the top of the page", async () => {
     const store = createMessageBarStore();
     render(<List store={store} ids={["a", "b"]} />);

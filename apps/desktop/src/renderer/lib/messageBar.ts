@@ -149,6 +149,11 @@ export function createMessageBarStore(): MessageBarStore {
   let pointerLast = true;
   /** Where the pointer was at its last event over the list. */
   let pointerAt = { x: Number.NaN, y: Number.NaN };
+  /**
+   * Whether Tab, in the list, was the last input before the pointer's last
+   * move: a Tab can scroll the list under a pointer that rests.
+   */
+  let tabLast = false;
   let menuOpen: string | null = null;
   /**
    * The row holding the focus: in its bar or stand-in, or keyboard focus
@@ -293,6 +298,16 @@ export function createMessageBarStore(): MessageBarStore {
         // take the bar from the focus a key just gave it.
         const moved = event.clientX !== pointerAt.x || event.clientY !== pointerAt.y;
         pointerAt = { x: event.clientX, y: event.clientY };
+        if (moved) {
+          tabLast = false;
+        } else if (tabLast && row !== pointed) {
+          // Tab scrolled the list under a resting pointer: another row
+          // came under it, but the pointer did not move, and the focus Tab
+          // gave keeps the bar.
+          pointed = row;
+          settle();
+          return;
+        }
         if (row !== pointed || (!pointerLast && moved)) {
           pointed = row;
           pointerLast = true;
@@ -363,6 +378,7 @@ export function createMessageBarStore(): MessageBarStore {
         settle();
       },
       onKeyDown: (event) => {
+        tabLast = event.key === "Tab";
         // A key pressed in a bar the pointer hid: the person works it from
         // the keyboard, so it shows again.
         if (
