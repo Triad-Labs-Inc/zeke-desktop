@@ -288,8 +288,9 @@ A pnpm workspace run by Turborepo.
   schema, the committed migrations that drizzle-kit generates from it, and
   the database connection, and the routing notes of live delivery
   (`routingNotes.ts`), and what each person has seen of a thread
-  (`threadReads.ts`), and message files' rows (`messageFiles.ts`). It exports operations and keeps its tables
-  private, so the checks of design decision 1 live in one place. Better
+  (`threadReads.ts`), and message files' rows (`messageFiles.ts`). It
+  exports operations and keeps its tables private, so the checks of design
+  decision 1 live in one place. Better
   Auth's tables live here too, and reach Better Auth only through
   `makeAuthDatabase`. The server imports it; the desktop app never does,
   because it talks to the server. `@zeke/db/testing` holds helpers only
@@ -361,11 +362,15 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    on one channel's data takes the `ChannelAccess` that only
    `findChannelAccess` builds, never a bare channel id. Resolve the
    workspace, the member and the role from our rows and the session, whatever
-   a WebSocket event or model output claims. The one exception is the
+   a WebSocket event or model output claims. One exception is the
    account's notification settings (`notification_settings`): they belong
    to the account, not to a workspace, so their row is keyed by the user
    alone, and only the session's user id reaches it
-   (`packages/db/src/notificationSettings.ts`).
+   (`packages/db/src/notificationSettings.ts`). The other is the message
+   files sweep (`markUnsentFilesRemoving`, `markFilesOfDeletedRemoving`,
+   `listFilesToForget`, `forgetFiles` in `packages/db/src/messageFiles.ts`):
+   it acts for nobody, only on rows past a fixed age or of deleted
+   messages, and answers ids only.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -733,7 +738,8 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   `messageRows.ts` is how a row reads as a message, for both.
 - A send always writes a `text` entry; besides its text, only
   `parentMessageId`, `alsoInChannel` and `fileIds` in its body count, and
-  other fields are ignored. Only `addConversationPeople` writes a history line.
+  other fields are ignored. Only `addConversationPeople` writes a history
+  line.
 - A send locks the sender's member row, then the channel row, and gives
   out the next sequence under that lock, in the insert's transaction
   (`sendMessage` in `packages/db/src/messages.ts` says why). The
@@ -891,35 +897,25 @@ What is stored where, the limits and the costs are in
 `docs/operations/message-files.md`; the steps an app takes are the header
 of `packages/shared/src/MessageFiles.ts`. The traps:
 
-- Nothing is orphaned only while the order at the top of
-  `packages/db/src/messageFiles.ts` holds: a row before any byte, no byte
-  for a row not `uploading`, bytes deleted before the row, an unsent
-  upload's row kept `removing` for `removalGraceMinutes` first. Keep it in
-  every new path that writes or deletes bytes.
+- Keep the order at the top of `packages/db/src/messageFiles.ts` in
+  every path that writes or deletes bytes: a row before any byte, no byte
+  for a row not `uploading`, bytes deleted before the row. A delete of a
+  message marks its files `removing` and sets its `file_count` to 0 in the
+  same transaction: a deleted row with a count above 0 is what the sweep
+  takes for one a Worker from before files deleted.
 - No foreign key may cascade a row away while its bytes are stored: a sent
   file's key refuses its message's deletion, and an unsent upload has no
   key to its channel or workspace. Code that ever deletes messages,
   channels, workspaces or users' files must remove their bytes first (the
   tests' clean-up deletes the rows, its store being in memory).
-- The sweep's operations (`markUnsentFilesRemoving`, `listFilesToForget`,
-  `forgetFiles`) are the one place rows are touched without a
-  `ChannelAccess`: they act for nobody, on rows past a fixed age, and
-  answer ids only.
-- A file's kind is read from its first piece's bytes, never its name or a
-  client's word, and only those four kinds are served inline; every
-  download keeps `nosniff`, the sandbox policy and `private, no-store`
-  (`fileRoutes.ts`). A key is made from ids only (`fileKeys`).
 - A piece and a preview carry raw bytes, so their CSRF rule is
   `content-type: application/octet-stream`, never JSON: a page on another
   site cannot send it without a preflight. A piece streams to the store
   held to its exact length (`limitPiece`); never buffer one whole.
 - A message's files are read in the page's one statement only for a row
   sent with some (`messages.file_count`): a send without files and a page
-  of messages without files cost nothing more. A tombstone answers none.
-- The deleted message's files go in the background (`Rooms.inBackground`),
-  never delaying or failing the delete; the sweep finishes a removal that
-  failed. Never log a file's name, bytes or id.
-- There is no virus scanning.
+  of messages without files cost nothing more.
+- Never log a file's name, bytes or id.
 
 ### Conversations on the server
 
@@ -977,7 +973,9 @@ conversation functions in `workspacePermissions.ts`. The traps:
   id and the original's (`copyIdOf`), so the statement needs no join of
   the copies to themselves, which Postgres runs as a nested loop over the
   whole history when it guesses the conversation small. The copy limit
-  counts replies.
+  counts replies. No file is copied: a message of files alone is left out
+  with its thread, so the copy's sequences can have gaps, and a thread
+  that loses a reply has its summary worked out again.
 - A reply is an entry like any other: it brings a hidden conversation
   back and moves it up the list. It can never be a conversation's first
   entry (its parent is there before it), so the first-entry path ignores

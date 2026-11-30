@@ -41,9 +41,11 @@ database a Worker gets, and the deploy's order),
 `apps/server/src/downloads/releasesBucket.ts` (the bucket the Mac app's
 releases live in) and `apps/server/src/files/messageFilesBucket.ts` (the
 private bucket of message files, with the hourly sweep's Cron Trigger:
-`message-files.md`). `alchemy dev` and every other stage are unchanged by
-it: they never create or ask for anything at PlanetScale, have no bucket,
-and answer 404 at `/download`.
+`message-files.md`). `alchemy dev` and every other stage never create or
+ask for anything at PlanetScale, have no releases bucket, and answer 404
+at `/download`. `alchemy dev` gets a message files bucket of its own,
+Alchemy's local stand-in on this machine's disk; every other stage has no
+database and so no message files bucket.
 
 **The releases bucket**, `zeke-desktop-releases`, holds every published
 DMG, update zip and feed of the Mac app (`releases.md`). It is protected
