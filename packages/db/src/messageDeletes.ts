@@ -49,6 +49,11 @@ import { type NotAWorkspaceMember, uuidShape } from "./workspaces.ts";
  * replies shows as "This message was deleted." until its last reply goes,
  * which hides it too.
  *
+ * A copy of a conversation's history that Add people made earlier
+ * (`historyCopy.ts`) is a message of its own, in its own conversation:
+ * deleting the original leaves the copy, which is deleted there, by its
+ * own delete.
+ *
  * Nothing here logs, or puts in an error, the text of a message.
  */
 

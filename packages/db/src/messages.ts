@@ -79,9 +79,10 @@ import {
  *
  * Nothing here edits or deletes a message (an edit is `messageEdits.ts`,
  * a delete `messageDeletes.ts`), and a message stays when its author
- * leaves the channel or the workspace: its author's name comes from `users`, which they keep. The
- * pages carry the channel's latest change beside its latest sequence, and
- * {@link listMessagesChangedAfter} reads the rows changed since a number.
+ * leaves the channel or the workspace: its author's name comes from
+ * `users`, which they keep. The pages carry the channel's latest change
+ * beside its latest sequence, and {@link listMessagesChangedAfter} reads
+ * the rows changed since a number.
  *
  * A conversation is a channel row too (`conversations.ts`), so all of this
  * serves it unchanged. Its history lines (`people-added` entries, written
