@@ -92,7 +92,8 @@ export const EditBoxContext = createContext<EditBoxPlace | null>(null);
  * as names from the message's own mentions, then the people at hand
  * (`toTypedText`). When it closes and nothing else took the focus, the
  * focus goes back to what had it when the edit started, else to the row's
- * More in its bar (`focusRowActions`, which brings the bar).
+ * More in its bar (`focusRowActions`, which brings the bar), else, the row
+ * gone, to the list's text box or the list (`listTextBox`, `listScroller`).
  *
  * Saving it empty opens the list's delete confirmation (only the person's
  * own messages are edited, which they may always delete), the box staying
@@ -145,6 +146,9 @@ export function MessageEditBox({
   );
   useEffect(() => {
     const row = wrapper.current?.closest("li");
+    // Found now: once the row has left (its message deleted elsewhere), it
+    // leads nowhere.
+    const scroller = listScroller(wrapper.current);
     return () => {
       // After the box has gone and whatever comes next has taken the focus.
       queueMicrotask(() => {
@@ -152,10 +156,14 @@ export function MessageEditBox({
         if (active !== null && active !== document.body && active.isConnected) {
           return;
         }
-        if (opener instanceof HTMLElement && opener.isConnected) {
+        if (opener instanceof HTMLElement && opener !== document.body && opener.isConnected) {
           opener.focus();
-        } else if (row?.isConnected === true) {
-          focusRowActions(row, "More");
+        } else if (row?.isConnected === true && focusRowActions(row, "More")) {
+          return;
+        } else if (scroller?.isConnected === true) {
+          // Never the page's body, where a Backspace meant for the text
+          // would ask to delete the row under the pointer.
+          (listTextBox(scroller) ?? scroller).focus();
         }
       });
     };

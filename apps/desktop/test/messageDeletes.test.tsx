@@ -788,6 +788,12 @@ describe("An edit box and deleting", () => {
     // Deleted on Ada's other computer.
     act(() => zeke.pushMessages(messagesView({ messages: [fromGrace, moderated] })));
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "Edit message" })).toBeNull());
+    // Its row is gone: the focus goes to the message box, never the page,
+    // so a Backspace meant for the text asks to delete nothing.
+    await waitFor(() => expect(document.activeElement).toBe(mainBox()));
+    await user.hover(rowOf(list, "Staging"));
+    await user.keyboard("{Backspace}");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
   });
 
   it("closes when a delete of its message is under way", async () => {
