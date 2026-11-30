@@ -708,7 +708,9 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   messages") came later: a `PUT` may leave it out (an older app), which
   keeps the value stored, and the upsert names only the columns sent, so
   the Worker from before it, after a rollback, never resets it either
-  (`SavedNotificationSettings`).
+  (`SavedNotificationSettings`); an app whose server answered without it
+  leaves it out of its saves until the person changes it (`saveRequestOf`
+  in `settingsLists.ts`).
 - `channel_members.last_read_sequence` is the person's read position
   (`packages/db/src/readPositions.ts` says the rules). Every insert into
   `channel_members` sets where it starts on purpose: a join, an add or
@@ -1056,6 +1058,13 @@ touching either side.
   reaction taken back, the author's own, or a message that read shows
   deleted since. Whether the author wants it is their app's to decide:
   the cost is one more short notice to one person per reaction added.
+- During a deploy an older Worker can call a newer room and the reverse.
+  A field added to a room command reads as none when missing (`?? null`,
+  or falsy as `reactionOnly`, in `roomRouting.ts`, with a test of each
+  older shape), and a room ignores a command kind it does not know
+  (`applyCommand`). Rooms before this rule (the code before `MessagesChanged`) take an unknown kind for
+  `SessionEnded` of no session: nothing is delivered, and the apps' next
+  check reloads what was missed.
 - The room answers who is online (`onlineUsers`, `onlineUserIds` in
   `roomRouting.ts`) for a message's `<!here>`: the people with a live
   connection whose presence is `online`. It changes nothing in the room.
@@ -2089,11 +2098,18 @@ The traps:
   answers (`pendingNotify` in `unreadLists.ts`).
 - A reaction to the person's message (`MessageReacted`, only the author
   hears it) is a fact of `notifyDecision` with its own row in the table
-  at the top of `notificationRules.ts`. Reactions to one message within
-  a minute make one notification (`withReaction`), replaced in place
-  under one `id` (`Notifier.show`), from the minute's one read of the
-  message (`openReactionGroup`). It never counts on the Dock or as
-  unread.
+  at the top of `notificationRules.ts`, and so is what is remembered of
+  the message (`ReactionMemoryFacts`), gathered and decided under the one
+  reaction lock the notification is shown under. One person notifies
+  once per message for the run, whatever the emoji
+  (`withReactorNotified`, bounded per account). Reactions to one message
+  within a minute make one notification (`withReaction`), replaced in
+  place under one `id` (`Notifier.show`; on macOS and Windows by the id
+  alone, never closed first: Electron's `close()` removes by that id),
+  from the minute's one read of the message (`openReactionGroup`); one
+  read is out per message, and a read with nothing to notify is
+  remembered for the minute (`withReadAsNothing`). It never counts on the
+  Dock or as unread.
 - Never log what a notification says, a name or an id;
   `test/Notifications.test.ts` checks the captured logs.
 
