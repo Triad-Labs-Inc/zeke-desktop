@@ -4,7 +4,8 @@ import { formatFileSize } from "@zeke/shared/fileSizes";
  * How a file reads in the window, as pure functions: its type word, its
  * line under the name ("PDF · 2.4 MB"), and a long name cut in the middle
  * so its ending stays. The message box's tray uses them, and so does every
- * other place that names a file (an unsent message's files).
+ * other place that names a file (an unsent message's files, a saved
+ * message's file cards).
  */
 
 /** The longest extension read as a type word; a longer "extension" is part of the name. */
@@ -38,6 +39,12 @@ export function fileDetail(name: string, size: number): string {
  * name in 13px medium beside its 36px icon) before it is cut.
  */
 export const tileNameLength = 22;
+
+/**
+ * How many characters of a name fit on a saved message's file card (340
+ * wide, the same face, a 28-pixel icon at its right) before it is cut.
+ */
+export const cardNameLength = 32;
 
 /**
  * `name` cut in the middle with "…" to at most `max` characters, so its
@@ -97,6 +104,10 @@ export function attachmentLabel(attachment: {
 }): string {
   return `${attachment.name}, ${attachmentStateWords(attachment.status, attachment.uploadedBytes, attachment.size)}`;
 }
+
+/** How far a download is, in whole percent, by the same rule as {@link uploadPercent}. */
+export const downloadPercent = (received: number, size: number): number =>
+  uploadPercent(received, size);
 
 /** The extension a pasted image gets from its type. */
 const pastedExtensions: Readonly<Record<string, string>> = {

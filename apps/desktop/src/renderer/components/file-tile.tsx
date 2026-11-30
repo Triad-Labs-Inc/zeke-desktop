@@ -1,15 +1,68 @@
-import { FileIcon, FileTextIcon } from "lucide-react";
+import { DownloadIcon, FileIcon, FileTextIcon } from "lucide-react";
 import type { ReactNode } from "react";
-import { fileDetail, middleCut } from "../lib/fileWords.ts";
+import { cardNameLength, fileDetail, middleCut, tileNameLength } from "../lib/fileWords.ts";
 import { cn } from "../lib/utils.ts";
+import { Button } from "./ui/button.tsx";
 
 /**
- * A file named on a 228 by 64 tile: a 36-pixel icon, its name cut in the
- * middle (`middleCut`, the whole name in its tooltip) and `detail` under
- * it ("PDF · 2.4 MB"), or for a file with a problem, the problem, in the
- * destructive colour with its outline, on two lines when it needs them. `children` go on top (the tray's
- * remove button and progress bar). The tray uses it, and so does an
- * unsent message's row. Presentational: it draws what it is given.
+ * How a file that is not a picture is named, wherever it shows: a
+ * 36-pixel icon tile, its name in 13px medium cut in the middle
+ * (`middleCut`, the whole name in its tooltip) and `detail` under it ("PDF
+ * · 2.4 MB"), or for a file with a problem, the problem, in the
+ * destructive colour. {@link FileTile} (the message box's tray, an unsent
+ * message) and {@link FileCard} (a saved message) both draw it, so the
+ * icon and the words are one.
+ */
+function FileFace({
+  name,
+  detail,
+  problem,
+  dimmed,
+  raised = false,
+  nameLength = tileNameLength,
+}: {
+  name: string;
+  detail: ReactNode;
+  problem: boolean;
+  dimmed: boolean;
+  /** The icon tile on the surface colour with its border: a card pointed at. */
+  raised?: boolean;
+  /** How many characters of the name fit before it is cut. */
+  nameLength?: number;
+}) {
+  const Icon = problem ? FileIcon : FileTextIcon;
+  return (
+    <div className={cn("flex min-w-0 flex-1 items-center gap-2.5", dimmed && "opacity-55")}>
+      <span
+        aria-hidden="true"
+        className={cn(
+          "flex size-9 shrink-0 items-center justify-center rounded-md border border-transparent [&_svg]:size-[18px]",
+          problem ? "bg-destructive/10 text-destructive" : "bg-secondary text-foreground",
+          raised &&
+            !problem &&
+            "group-hover/card:border-border group-hover/card:bg-background group-has-focus-visible/card:border-border group-has-focus-visible/card:bg-background",
+        )}
+      >
+        <Icon />
+      </span>
+      <span className="flex min-w-0 flex-col">
+        <span title={name} className="truncate text-[13px]/[18px] font-medium">
+          {middleCut(name, nameLength)}
+        </span>
+        <span className={cn("text-xs/4", problem ? "text-destructive" : "text-muted-foreground")}>
+          {detail}
+        </span>
+      </span>
+    </div>
+  );
+}
+
+/**
+ * A file named on a 228 by 64 tile ({@link FileFace}), or for a file with
+ * a problem, the problem, with the destructive outline. `children` go on
+ * top (the tray's remove button and progress bar). The tray uses it, and
+ * so does an unsent message's row. Presentational: it draws what it is
+ * given.
  */
 export function FileTile({
   name,
@@ -24,7 +77,6 @@ export function FileTile({
   dimmed?: boolean;
   children?: ReactNode;
 }) {
-  const Icon = problem ? FileIcon : FileTextIcon;
   return (
     <div
       className={cn(
@@ -35,25 +87,7 @@ export function FileTile({
         problem && "border-destructive",
       )}
     >
-      <div className={cn("flex min-w-0 flex-1 items-center gap-2.5", dimmed && "opacity-55")}>
-        <span
-          aria-hidden="true"
-          className={cn(
-            "flex size-9 shrink-0 items-center justify-center rounded-md [&_svg]:size-[18px]",
-            problem ? "bg-destructive/10 text-destructive" : "bg-secondary text-foreground",
-          )}
-        >
-          <Icon />
-        </span>
-        <span className="flex min-w-0 flex-col">
-          <span title={name} className="truncate text-[13px]/[18px] font-medium">
-            {middleCut(name)}
-          </span>
-          <span className={cn("text-xs/4", problem ? "text-destructive" : "text-muted-foreground")}>
-            {detail}
-          </span>
-        </span>
-      </div>
+      <FileFace name={name} detail={detail} problem={problem} dimmed={dimmed} />
       {children}
     </div>
   );
@@ -62,7 +96,7 @@ export function FileTile({
 /**
  * Files of a message not saved yet, by name, type and size, as
  * {@link FileTile}s: an unsent message's row and "Messages not sent" show
- * them so. How a saved message shows its files is drawn elsewhere.
+ * them so. A saved message shows its files with `message-files.tsx`.
  */
 export function FileTileList({
   files,
@@ -80,5 +114,89 @@ export function FileTileList({
         </li>
       ))}
     </ul>
+  );
+}
+
+/**
+ * A saved message's file that is not a picture, on a 340 by 56 card
+ * ({@link FileFace}) with a 1px border. With `onPress`, the whole card is
+ * one button named `pressLabel`; pointed at, or holding the keyboard's
+ * focus, the card takes the strong border and the sidebar's paper
+ * background, and a download icon shows at its right. `trailing` stands
+ * in for that icon (Show in Finder), and `footer` lies along its bottom
+ * (a download's bar). Without `onPress` (a file no longer available) it
+ * offers nothing. Presentational: `message-files.tsx` decides what it
+ * says.
+ */
+export function FileCard({
+  name,
+  detail,
+  problem = false,
+  dimmed = false,
+  pressLabel,
+  onPress,
+  pressDisabled = false,
+  trailing,
+  footer,
+}: {
+  name: string;
+  detail: ReactNode;
+  problem?: boolean;
+  dimmed?: boolean;
+  pressLabel?: string;
+  onPress?: () => unknown;
+  /** The card's button is there but does nothing now (a download on its way). */
+  pressDisabled?: boolean;
+  trailing?: ReactNode;
+  footer?: ReactNode;
+}) {
+  const pressable = onPress !== undefined;
+  return (
+    <div
+      data-file-card=""
+      className={cn(
+        "group/card relative flex h-14 w-[340px] max-w-full shrink-0 items-center gap-2.5 rounded-lg border pr-2.5 pl-3",
+        problem && "border-destructive",
+        pressable &&
+          !problem &&
+          "hover:border-border-strong hover:bg-sidebar has-focus-visible:border-border-strong has-focus-visible:bg-sidebar",
+      )}
+    >
+      {pressable ? (
+        // The card's own button lies under its content, so the whole card
+        // takes the press and `trailing` stays a button of its own.
+        <Button
+          variant="ghost"
+          aria-label={pressLabel}
+          disabled={pressDisabled}
+          onClick={onPress}
+          className="absolute inset-0 size-full rounded-lg hover:bg-transparent focus-visible:-outline-offset-2 data-disabled:opacity-100"
+        />
+      ) : null}
+      <div className="pointer-events-none flex min-w-0 flex-1 items-center gap-2.5">
+        <FileFace
+          name={name}
+          detail={detail}
+          problem={problem}
+          dimmed={dimmed}
+          raised
+          nameLength={cardNameLength}
+        />
+      </div>
+      {trailing ?? (pressable && !pressDisabled ? <DownloadMark /> : null)}
+      {footer}
+    </div>
+  );
+}
+
+/** The download icon at a card's right, shown while it is pointed at or focused. */
+function DownloadMark() {
+  return (
+    <span
+      aria-hidden="true"
+      className="pointer-events-none flex size-7 shrink-0 items-center justify-center rounded-md bg-sidebar-accent opacity-0 group-hover/card:opacity-100 group-has-focus-visible/card:opacity-100 [&_svg]:size-4"
+    >
+      <DownloadIcon />
+    </span>
   );
 }

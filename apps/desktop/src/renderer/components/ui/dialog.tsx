@@ -47,20 +47,30 @@ type DialogContentProps = Omit<
   className?: string;
   children?: ReactNode;
   showCloseButton?: boolean;
+  /**
+   * `centered` (the default): a box in the middle of the window over a dim
+   * backdrop. `window`: the content covers the whole window itself, with
+   * no box, border or padding of its own and no backdrop (a picture
+   * opened large); it brings its own close button.
+   */
+  layout?: "centered" | "window";
 };
 
 function DialogContent({
   className,
   children,
   showCloseButton = true,
+  layout = "centered",
   ...props
 }: DialogContentProps) {
   return (
     <>
-      <DialogOverlay />
+      {layout === "centered" ? <DialogOverlay /> : null}
       <DialogContentPrimitive
         className={cn(
-          "window-no-drag fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border bg-background p-6 text-foreground sm:max-w-lg",
+          layout === "centered"
+            ? "window-no-drag fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border bg-background p-6 text-foreground sm:max-w-lg"
+            : "window-no-drag fixed inset-0 z-50 flex h-full max-h-none w-full max-w-none flex-col bg-background text-foreground",
           className,
         )}
         {...props}
