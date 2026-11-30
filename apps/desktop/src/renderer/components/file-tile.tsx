@@ -3,7 +3,7 @@ import { DownloadIcon, FileIcon, FileTextIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { cardNameLength, fileDetail, middleCut, tileNameLength } from "../lib/fileWords.ts";
 import { cn } from "../lib/utils.ts";
-import { Button } from "./ui/button.tsx";
+import { PlainButton } from "./ui/button.tsx";
 
 /**
  * How a file that is not a picture is named, wherever it shows: a
@@ -190,7 +190,7 @@ export function FileCard({
         // The card's own button lies under its content, so the whole card
         // takes the press and `trailing` stays a button of its own. It
         // takes the pointer, so it shows the whole name on hover.
-        <Button
+        <PlainButton
           variant="ghost"
           aria-label={pressLabel}
           title={name}

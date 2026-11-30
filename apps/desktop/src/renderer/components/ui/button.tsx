@@ -122,4 +122,40 @@ function Button({ className, variant, size, ...props }: ButtonProps) {
   );
 }
 
-export { Button, buttonVariants };
+type PlainButtonProps = Omit<ComponentProps<"button">, "type" | "disabled"> &
+  VariantProps<typeof buttonVariants> & {
+    /** Does nothing, and says so, but keeps the focus (as ui-sdk's Button does). */
+    disabled?: boolean;
+  };
+
+/**
+ * {@link Button}'s look on a plain `<button>`, with no ui-sdk part behind
+ * it: for a button a list mounts many times over, such as a message's
+ * picture or file card, where mounting a ui-sdk Button each time was most
+ * of the cost of opening a channel of them (`test/messageListBenchmark.test.tsx`).
+ * It has no pending state; `disabled` keeps the button focusable
+ * (`aria-disabled`), so a press that disables it never drops the focus.
+ */
+function PlainButton({
+  className,
+  variant,
+  size,
+  disabled = false,
+  onClick,
+  ...props
+}: PlainButtonProps) {
+  return (
+    <button
+      type="button"
+      data-variant={variant ?? "default"}
+      data-size={size ?? "default"}
+      aria-disabled={disabled ? true : undefined}
+      data-disabled={disabled ? "" : undefined}
+      className={cn(buttonVariants({ variant, size }), className)}
+      onClick={disabled ? undefined : onClick}
+      {...props}
+    />
+  );
+}
+
+export { Button, buttonVariants, PlainButton };

@@ -21,7 +21,7 @@ import {
   usePictureTries,
 } from "../lib/useMessageFiles.ts";
 import { FileCard } from "./file-tile.tsx";
-import { Button } from "./ui/button.tsx";
+import { Button, PlainButton } from "./ui/button.tsx";
 import { Progress } from "./ui/progress.tsx";
 
 /**
@@ -148,7 +148,8 @@ function MessageImage({
   }
   const source = previewSourceOf(file);
   return (
-    <Button
+    // A plain button: a channel of pictures mounts one per tile.
+    <PlainButton
       variant="ghost"
       aria-label={`Open ${file.name}`}
       title={file.name}
@@ -179,7 +180,7 @@ function MessageImage({
           className="size-full object-cover"
         />
       )}
-    </Button>
+    </PlainButton>
   );
 }
 
