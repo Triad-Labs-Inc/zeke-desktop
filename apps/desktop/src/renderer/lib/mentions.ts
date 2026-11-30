@@ -250,6 +250,49 @@ export const toSentText = (
   return result;
 };
 
+/**
+ * A saved message's text as the text box shows it for editing, the other
+ * way round from {@link toSentText}: each person's token that counts
+ * becomes `@` and their name as {@link writtenName} writes it, remembered
+ * as picked, and in a channel (`inChannel`) `<!channel>` and `<!here>`
+ * become their words, so sending it unchanged gives the same tokens back.
+ * `names` holds the names at hand (the message's own mentions first).
+ *
+ * A token stays as it is, written out, where its words would not turn
+ * back into it: a person `names` does not know (an account deleted since),
+ * one with a letter or digit right before or after it (`toSentText` would
+ * read that as part of a word), and `<!channel>` or `<!here>` in a
+ * conversation. Such a token is never turned into plain words: what the
+ * box shows is what is sent.
+ */
+export const toTypedText = (
+  sent: string,
+  names: ReadonlyMap<string, string>,
+  inChannel: boolean,
+): { readonly text: string; readonly picked: ReadonlyArray<NamedPerson> } => {
+  const source = sent.replaceAll(/\r\n?/g, "\n");
+  const picked = new Map<string, NamedPerson>();
+  let text = "";
+  let from = 0;
+  for (const { token, start, end } of countedMentions(source)) {
+    const standsAlone = !isWordCharacter(source[start - 1]) && !isWordCharacter(source[end]);
+    let words: string | undefined;
+    if (standsAlone && token.kind === "person") {
+      const name = names.get(token.userId);
+      if (name !== undefined) {
+        const written = writtenName(name);
+        words = `@${written}`;
+        picked.set(token.userId, { userId: token.userId, name: written });
+      }
+    } else if (standsAlone && inChannel) {
+      words = token.kind === "channel" ? "@channel" : "@here";
+    }
+    text += source.slice(from, start) + (words ?? source.slice(start, end));
+    from = end;
+  }
+  return { text: text + source.slice(from), picked: [...picked.values()] };
+};
+
 /** Words that may become a token, and the token. */
 interface Candidate {
   readonly words: string;

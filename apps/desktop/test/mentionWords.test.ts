@@ -9,6 +9,7 @@ import {
   pickedStillIn,
   plainExcerpt,
   toSentText,
+  toTypedText,
   unsentMentionNames,
   writtenName,
 } from "../src/renderer/lib/mentions.ts";
@@ -92,6 +93,38 @@ describe("toSentText", () => {
   it("keeps only the picked names still written", () => {
     assert.deepStrictEqual(pickedStillIn("hi @Ada Lovelace", [ada, adaL, grace]), [ada, adaL]);
     assert.deepStrictEqual(pickedStillIn("hi", [ada]), []);
+  });
+});
+
+describe("toTypedText", () => {
+  const names = new Map([
+    [adaL.userId, adaL.name],
+    [grace.userId, grace.name],
+    ["u-odd", "<@x> \\me"],
+  ]);
+
+  it("shows names for the tokens, remembers them as picked, and gives the same text back", () => {
+    const sent = "*Hi* <@u-adal>, ask <@u-grace> and <!here>\n> <@u-odd> too";
+    const typed = toTypedText(sent, names, true);
+    assert.strictEqual(
+      typed.text,
+      "*Hi* @Ada Lovelace, ask @Grace Hopper and @here\n> @\\<\\@x> \\\\me too",
+    );
+    assert.deepStrictEqual(
+      typed.picked.map((person) => person.userId),
+      [adaL.userId, grace.userId, "u-odd"],
+    );
+    assert.strictEqual(toSentText(typed.text, typed.picked, true), sent);
+  });
+
+  it("keeps a token as written where its words would not turn back into it", () => {
+    // Someone not at hand, a token joined to a word, a broadcast in a
+    // conversation, and a token in code, which is no mention.
+    const sent = "<@u-gone> x<@u-grace> <!channel> `<@u-adal>`";
+    const typed = toTypedText(sent, names, false);
+    assert.strictEqual(typed.text, sent);
+    assert.deepStrictEqual(typed.picked, []);
+    assert.strictEqual(toSentText(typed.text, typed.picked, false), sent);
   });
 });
 

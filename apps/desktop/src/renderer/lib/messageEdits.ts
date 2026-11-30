@@ -1,0 +1,72 @@
+import type {
+  ChannelMessagesViewEncoded,
+  EditAvailability,
+  MessageEditProblem,
+} from "@zeke/shared";
+
+/**
+ * Editing the person's messages in the window, as pure functions: whether
+ * Edit is offered now and why not, what a failed edit says, which message
+ * the Up arrow edits, and the hint under the edit box. The main process
+ * owns the edit from Save on (`messageEdits.ts` there); the window owns
+ * only the open edit box (`useMessageEditing.ts`).
+ */
+
+type MessageEditViewEncoded = ChannelMessagesViewEncoded["edits"][number];
+
+/**
+ * Why editing cannot start now, for the disabled "Edit message" item, or
+ * `null` when it can. Editing needs the server: the main process says so
+ * (`editAvailability`), and a live connection that is reconnecting counts
+ * as offline too.
+ */
+export const editBlockedReason = (
+  availability: EditAvailability | undefined,
+  reconnecting: boolean,
+): string | null => {
+  if (availability === "unconfirmed") {
+    return "Checking your sign-in";
+  }
+  if (availability === "offline" || reconnecting) {
+    return "You are offline";
+  }
+  return null;
+};
+
+/** What a failed edit says under its message, after "Not saved." */
+const problemSentences: Readonly<Record<MessageEditProblem, string>> = {
+  offline: "You are offline.",
+  "sign-in": "Zeke is checking your sign-in.",
+  "not-allowed": "You can no longer edit this message.",
+  "person-left": "This person is no longer in the workspace.",
+  invalid: "The new text is too long or only spaces.",
+  "not-done": "Zeke could not save it.",
+};
+
+/** The line under a message whose edit was not saved: "Not saved. You are offline." */
+export const editProblemLine = (problem: MessageEditProblem | null) =>
+  `Not saved. ${problemSentences[problem ?? "not-done"]}`;
+
+/** The edits of a view by message id, for the rows. */
+export const editsById = (
+  edits: ReadonlyArray<MessageEditViewEncoded>,
+): ReadonlyMap<string, MessageEditViewEncoded> =>
+  new Map(edits.map((edit) => [edit.messageId, edit]));
+
+/**
+ * The message the Up arrow in an empty text box edits: the last of
+ * `messages` the person may edit, or `undefined` for none.
+ */
+export const lastEditable = <Message extends { readonly id: string; readonly canEdit: boolean }>(
+  messages: ReadonlyArray<Message>,
+): Message | undefined => messages.findLast((message) => message.canEdit);
+
+/**
+ * The hint under the edit box. `deletesWhenEmpty` once saving an empty
+ * text asks to delete the message (the box's `onSaveEmpty`); until then
+ * an empty Save keeps the box open and says nothing more.
+ */
+export const editHint = (deletesWhenEmpty: boolean) =>
+  deletesWhenEmpty
+    ? "Enter saves. Esc cancels. Saving it empty asks to delete it."
+    : "Enter saves. Esc cancels.";
