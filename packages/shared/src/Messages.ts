@@ -716,6 +716,28 @@ export class TooManyReactions extends Schema.TaggedError<
 >()("TooManyReactions", { message: Schema.String }) {}
 
 /**
+ * The most reaction requests (adds and take-backs, those that change
+ * nothing too) one person may make in one workspace in any
+ * {@link reactionToggleWindowSeconds}; the next is refused with
+ * {@link ReactingTooFast} until the window ends. Each one costs a write
+ * under the channel's lock and a read on every app showing the channel,
+ * so a loop of toggles would cost everyone else.
+ */
+export const reactionToggleLimit = 30;
+
+/** The window {@link reactionToggleLimit} counts in. */
+export const reactionToggleWindowSeconds = 10;
+
+/**
+ * Past {@link reactionToggleLimit}: the server answers 429 with this tag,
+ * which the desktop app reads as a refusal, never as a server that is down.
+ */
+export class ReactingTooFast extends Schema.TaggedError<
+  ReactingTooFast,
+  { readonly brand: unique symbol }
+>()("ReactingTooFast", { message: Schema.String }) {}
+
+/**
  * The message named as a thread's parent is not a message of this channel:
  * it does not exist, or it is in another channel or workspace. Reading a
  * thread answers the same for a parent that is a reply or a history line,

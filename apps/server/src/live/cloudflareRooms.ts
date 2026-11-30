@@ -26,5 +26,7 @@ export const roomsFromNamespace = (rooms: Cloudflare.DurableObject<Room>) =>
     check: (workspaceId, input) => rooms.getByName(workspaceId).check(input).pipe(inWorker),
     tell: (workspaceId, command) => rooms.getByName(workspaceId).tell(command).pipe(inWorker),
     online: (workspaceId) => rooms.getByName(workspaceId).onlineUsers().pipe(inWorker),
+    admitReaction: (workspaceId, userId) =>
+      rooms.getByName(workspaceId).admitReaction(userId).pipe(inWorker),
     inBackground: (effect) => Cloudflare.waitUntil(effect).pipe(inWorker),
   });

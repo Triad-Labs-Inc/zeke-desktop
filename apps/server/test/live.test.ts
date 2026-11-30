@@ -15,6 +15,8 @@ import {
   leaveWorkspacePath,
   LiveChecked,
   liveCheckPath,
+  MessageReactionChanged,
+  messageReactionPath,
   MemberList,
   liveSocketPath,
   MessageSent,
@@ -800,6 +802,61 @@ describe("a room that cannot say who is online", () => {
           const everything = logLines.join("\n");
           assert.include(everything, "Asking a room who is online failed.");
           assert.include(everything, "Asking a room who is online failed: it timed out.");
+          assert.notInclude(everything, team.workspaceId);
+          assert.notInclude(everything, "exploded");
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("a room that cannot count a reaction", () => {
+  it.live(
+    "lets the reaction through, logged without ids",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const sent = yield* expectJson(
+            yield* team.fetch(
+              channelMessagesPath(team.workspaceId, generalId),
+              jsonRequest("POST", team.ada.token, {
+                clientMessageId: crypto.randomUUID(),
+                text: "react to me",
+              }),
+            ),
+            200,
+            MessageSent,
+          );
+          const logLines: Array<string> = [];
+          const reactWith = (rooms: Rooms["Service"], emoji: string) =>
+            Effect.gen(function* () {
+              const started = Date.now();
+              const response = yield* fetchWithRooms(
+                team,
+                rooms,
+                logLines,
+              )(messageReactionPath(team.workspaceId, generalId, sent.message.id, emoji), {
+                method: "PUT",
+                headers: jsonHeaders(team.linus.token),
+              });
+              yield* expectJson(response, 200, MessageReactionChanged);
+              return Date.now() - started;
+            });
+          yield* reactWith(
+            makeRecordingRooms({
+              admitReaction: () => Effect.die(new Error(`room ${team.workspaceId} exploded`)),
+            }).rooms,
+            "👍",
+          );
+          const hung = yield* reactWith(
+            makeRecordingRooms({ admitReaction: () => Effect.never }).rooms,
+            "🎉",
+          );
+          assert.isBelow(hung, 2_500);
+          const everything = logLines.join("\n");
+          assert.include(everything, "Asking a room to count a reaction failed.");
+          assert.include(everything, "Asking a room to count a reaction failed: it timed out.");
           assert.notInclude(everything, team.workspaceId);
           assert.notInclude(everything, "exploded");
         }),

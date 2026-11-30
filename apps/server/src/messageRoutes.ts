@@ -13,6 +13,7 @@ import {
   MessageEdited,
   MessagePage,
   MessageReactionChanged,
+  ReactingTooFast,
   formatCharacterCount,
   messageMaxLength,
   messagePageMaxLimit,
@@ -112,6 +113,11 @@ import {
  *   history line is 403 `WorkspaceActionNotAllowed`; someone who may not
  *   post there gets the send's refusals; a new emoji on a message that
  *   carries `maxReactionsPerMessage` already is 409 `TooManyReactions`.
+ *   Before the write the room counts the request (`Rooms.admitReaction`,
+ *   one call to the room per reaction, which fails open): past
+ *   `reactionToggleLimit` per `reactionToggleWindowSeconds` for the
+ *   person in the workspace, 429 `ReactingTooFast`, checked after the
+ *   emoji and before the message.
  *   Only a request that changed something tells the room
  *   `MessagesChanged`, with the change the message took.
  * - `GET messages/<messageId>/replies`, with an optional `before` and
@@ -187,6 +193,10 @@ const invalidSendRequest = new InvalidWorkspaceRequest({
 
 const invalidEditRequest = new InvalidWorkspaceRequest({
   message: `Send JSON like { "text": "…" } with a text of 1 to ${formatCharacterCount(messageMaxLength)} characters that is not only whitespace and holds no NUL character or lone surrogate.`,
+});
+
+const reactingTooFast = new ReactingTooFast({
+  message: "You are reacting too fast. Try again in a moment.",
 });
 
 const invalidReactionRequest = new InvalidWorkspaceRequest({
@@ -445,6 +455,9 @@ const setReaction = (
       rawEmoji.length > maxRawEmojiSegmentLength ? null : reactionEmojiOf(decodeSegment(rawEmoji));
     if (emoji === null) {
       return yield* invalidReactionRequest;
+    }
+    if (!(yield* (yield* Rooms).admitReaction(access.workspaceId, access.userId))) {
+      return yield* reactingTooFast;
     }
     const set = yield* (yield* Messages).react(access, { messageId: rawMessageId, emoji, on });
     if (set.change !== null) {

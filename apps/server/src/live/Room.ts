@@ -4,6 +4,7 @@ import { Clock, Effect, Option } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { type MessageLimiter, readClientMessage } from "./clientMessages.ts";
+import { admitReactionOf, type ReactionWindow } from "./reactionLimits.ts";
 import {
   connectionHeader,
   decodeConnectRequest,
@@ -53,12 +54,13 @@ import {
  *   alarm forgets it, and notes without a connection are dropped on
  *   construction (`rebuildRoom`).
  *
- * The rate limits live in memory only; hibernation just resets them. So
+ * The rate limits live in memory only, the connections' and each person's
+ * reaction requests' (`reactionLimits.ts`); hibernation just resets them. So
  * does `sweptAt`, the time of the last sweep for silent connections: each
  * wake sweeps first.
  *
  * Only the Worker reaches a room: the upgrade it forwards, and the `tell`,
- * `check` and `onlineUsers` RPC methods. Nothing here logs a message's text, an id or a
+ * `check`, `onlineUsers` and `admitReaction` RPC methods. Nothing here logs a message's text, an id or a
  * notice.
  */
 
@@ -97,6 +99,7 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
     return Effect.gen(function* () {
       const sockets = new Map<string, Cloudflare.WebSocket>();
       const limiters = new Map<string, MessageLimiter>();
+      const reactionWindows = new Map<string, ReactionWindow>();
 
       // `ping` is answered by the runtime itself, without waking the room.
       yield* roomState.setWebSocketAutoResponse(
@@ -278,6 +281,16 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
         onlineUsers: () =>
           Effect.gen(function* () {
             return onlineUserIds(state, yield* Clock.currentTimeMillis);
+          }),
+
+        /**
+         * Whether one more reaction request of `userId` is within their
+         * limit (`reactionLimits.ts`); counts it. Asked by the Worker
+         * before the write, with a user id read from the session.
+         */
+        admitReaction: (userId: string) =>
+          Effect.gen(function* () {
+            return admitReactionOf(reactionWindows, userId, yield* Clock.currentTimeMillis);
           }),
 
         /** The check route's fresh note for one person and session. */

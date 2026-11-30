@@ -1,6 +1,7 @@
 import {
   ConversationPersonGone,
   type MessageViewEncoded,
+  ReactingTooFast,
   type ReactionFailureView,
   type ReactionProblem,
   TooManyReactions,
@@ -389,6 +390,9 @@ export const classifyReactionFailure = (failure: SetReactionFailure): ReactionFa
   }
   if (failure instanceof ConversationPersonGone) {
     return { kind: "failed", problem: "person-left" };
+  }
+  if (failure instanceof ReactingTooFast) {
+    return { kind: "failed", problem: "too-fast" };
   }
   return classifyMessageChangeFailure(failure);
 };

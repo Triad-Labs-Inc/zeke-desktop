@@ -612,6 +612,8 @@ export type MessageDeleteView = typeof MessageDeleteView.Type;
  * - `person-left`: a one-to-one whose other person left the workspace.
  * - `too-many`: the message already carries the most different emoji
  *   (`maxReactionsPerMessage`, 20); one of those may still be added.
+ * - `too-fast`: the person made more reaction requests in the workspace
+ *   than the server takes in a short while (`reactionToggleLimit`).
  * - `not-done`: an answer the app did not expect.
  */
 export const ReactionProblem = Schema.Literals([
@@ -620,6 +622,7 @@ export const ReactionProblem = Schema.Literals([
   "not-allowed",
   "person-left",
   "too-many",
+  "too-fast",
   "not-done",
 ]);
 

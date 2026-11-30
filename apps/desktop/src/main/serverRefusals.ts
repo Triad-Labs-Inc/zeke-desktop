@@ -6,6 +6,7 @@ import {
   InviteNotFound,
   MemberNotFound,
   MessageNotFound,
+  ReactingTooFast,
   refusalStatuses,
   ReplyNotAllowed,
   TooManyReactions,
@@ -95,6 +96,11 @@ export const cannotReply = new ReplyNotAllowed({ message: "This message cannot b
 /** Only a reaction answers it: the message carries the most different emoji already. */
 export const tooManyReactions = new TooManyReactions({
   message: "This message has the most different reactions it can carry.",
+});
+
+/** Only a reaction answers it: the person made too many reaction requests in a short while (429). */
+export const reactingTooFast = new ReactingTooFast({
+  message: "You are reacting too fast. Try again in a moment.",
 });
 
 /** Only creating and renaming a channel answer it: another channel has the name. */

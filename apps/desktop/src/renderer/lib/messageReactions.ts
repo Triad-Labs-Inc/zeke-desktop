@@ -210,6 +210,7 @@ const problemSentences: Readonly<Record<Exclude<ReactionProblem, "not-done">, st
   "not-allowed": "You cannot react to messages here.",
   "person-left": "This person is no longer in the workspace.",
   "too-many": `${reactionsFullReason}.`,
+  "too-fast": "You are reacting too fast. Try again in a moment.",
 };
 
 /**

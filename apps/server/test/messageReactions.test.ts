@@ -18,6 +18,8 @@ import {
   MessageSent,
   OpenedConversation,
   conversationsPath,
+  ReactingTooFast,
+  reactionToggleLimit,
   ThreadPage,
   threadRepliesPath,
   TooManyReactions,
@@ -439,6 +441,43 @@ describe("reacting through the routes", () => {
           const gone = yield* reactRaw(team, team.linus, generalId, sent.message.id, "😙", false);
           assert.strictEqual(gone.status, 404);
           assert.strictEqual(yield* bodyText(gone), missing);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "refuses a member's toggles past the limit with 429 ReactingTooFast, counted by the room before the write",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const sent = yield* send(team, team.ada, generalId, "toggle");
+          team.recordedRooms.reactionAsks.splice(0);
+          for (let toggle = 0; toggle < reactionToggleLimit; toggle += 1) {
+            yield* react(team, team.linus, generalId, sent.message.id, "👍", toggle % 2 === 0);
+          }
+          takeTold(team);
+          const refused = yield* expectJson(
+            yield* reactRaw(team, team.linus, generalId, sent.message.id, "🎉"),
+            429,
+            ReactingTooFast,
+          );
+          assert.strictEqual(refused.message, "You are reacting too fast. Try again in a moment.");
+          // Nothing was written, and nobody was told.
+          assert.deepStrictEqual(takeTold(team), []);
+          const [message] = (yield* mainList(team, team.ada, generalId)).messages;
+          assert.deepStrictEqual(message?.reactions, []);
+          // Someone else in the workspace is not held back.
+          yield* react(team, team.ada, generalId, sent.message.id, "🎉");
+          assert.deepStrictEqual(
+            team.recordedRooms.reactionAsks.map((ask) => ask.workspaceId === team.workspaceId),
+            Array.from({ length: reactionToggleLimit + 2 }, () => true),
+          );
+          // A request refused before the emoji is read is not counted.
+          const invalid = yield* reactRaw(team, team.ada, generalId, sent.message.id, "ok");
+          assert.strictEqual(invalid.status, 400);
+          assert.lengthOf(team.recordedRooms.reactionAsks, reactionToggleLimit + 2);
         }),
       ),
     timeout,

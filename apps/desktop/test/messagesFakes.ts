@@ -357,10 +357,17 @@ export const installMessageRoutes = (
    * `reactionGate`, when set, holds each reaction's answer, after it is
    * saved, until it resolves. `newerEmoji` are emoji the server's runtime
    * knows and this one does not, which it takes as they are.
+   * `reactionLimited`, when set, answers every reaction 429: with our
+   * server's `ReactingTooFast` tag (`ours`), or with a proxy's page.
    */
-  const hooks: { reactionGate: Promise<void> | undefined; newerEmoji: Set<string> } = {
+  const hooks: {
+    reactionGate: Promise<void> | undefined;
+    newerEmoji: Set<string>;
+    reactionLimited: "ours" | "proxy" | undefined;
+  } = {
     reactionGate: undefined,
     newerEmoji: new Set(),
+    reactionLimited: undefined,
   };
 
   /** Each person's seen position in each thread, by `readKey` of the parent's id and the person. */
@@ -867,6 +874,11 @@ export const installMessageRoutes = (
       !canReadChannel({ role, visibility: channel.visibility, isInChannel })
     ) {
       return notFound("ChannelNotFound");
+    }
+    if (hooks.reactionLimited !== undefined) {
+      return hooks.reactionLimited === "ours"
+        ? json(429, { _tag: "ReactingTooFast", message: "Slow down." })
+        : new Response("Too many requests", { status: 429 });
     }
     if (
       (method !== "PUT" && method !== "DELETE") ||

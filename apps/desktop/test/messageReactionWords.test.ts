@@ -138,6 +138,9 @@ describe("The line under a press that did not take", () => {
     expect(reactionProblemLine({ on: false, problem: "offline" })).toBe(
       "Reaction not removed. You are offline.",
     );
+    expect(reactionProblemLine({ on: true, problem: "too-fast" })).toBe(
+      "Reaction not added. You are reacting too fast. Try again in a moment.",
+    );
   });
 });
 

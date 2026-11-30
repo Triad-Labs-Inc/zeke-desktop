@@ -49,6 +49,7 @@ import {
   MessageDeleted,
   MessageReactionChanged,
   messageReactionPath,
+  type ReactingTooFast,
   type TooManyReactions,
   MessageEdited,
   MessageNotFound,
@@ -113,6 +114,7 @@ import {
   noSuchWorkspace,
   notAllowedOrInvalid,
   personGone,
+  reactingTooFast,
   refusalTagOf,
   tooManyReactions,
   withSentence,
@@ -275,10 +277,14 @@ export type DeleteMessageFailure = ChannelsCallFailure | MessageNotFound;
  * failures (a 403 `WorkspaceActionNotAllowed` for someone who may not post
  * there, or a history line), a one-to-one whose other person left, a
  * message that is not a message of the channel (any more), and a new emoji
- * past the message's most.
+ * past the message's most, and too many reaction requests in a short while.
  */
 export type SetReactionFailure =
-  ChannelsCallFailure | ConversationPersonGone | MessageNotFound | TooManyReactions;
+  | ChannelsCallFailure
+  | ConversationPersonGone
+  | MessageNotFound
+  | TooManyReactions
+  | ReactingTooFast;
 
 /**
  * Every way reading a thread can fail: a channel call's failures, and a
@@ -807,7 +813,16 @@ const failureFor = <Refusal extends { readonly _tag: RefusalTag }>(
       return new NotSignedIn({ message: "Sign in to continue." });
     // The server, or a proxy in front of it, says to come back later: a
     // send keeps waiting for as long as it takes (see `sendQueue.ts`).
-    case 429:
+    // Only a 429 with the tag of a 429 refusal the call lists (a reaction's
+    // `ReactingTooFast`) is that refusal: a proxy's 429 is not ours.
+    case 429: {
+      const tag = refusalTagOf(body);
+      const tooFast = refusals.find(
+        ({ _tag: candidateTag }) =>
+          candidateTag === tag && refusalStatuses[candidateTag] === status,
+      );
+      return tooFast ?? new ServerUnreachable({ reason: "unavailable" });
+    }
     case 502:
     case 503:
     case 504:
@@ -1242,7 +1257,14 @@ const makeServerApi = ({
           sendReadingRefusals(
             path,
             bodylessJsonRequest(on ? "PUT" : "DELETE", bearer(token)),
-            [noSuchWorkspace, noSuchChannel, personGone, noSuchMessage, tooManyReactions],
+            [
+              noSuchWorkspace,
+              noSuchChannel,
+              personGone,
+              noSuchMessage,
+              tooManyReactions,
+              reactingTooFast,
+            ],
             decodeMessageReactionChanged,
           ),
         ),

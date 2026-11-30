@@ -628,6 +628,40 @@ describe("Reacting to a message", () => {
     }),
   );
 
+  it.effect(
+    "says when the server refuses reacting too fast, and takes a proxy's 429 as offline",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, hello, messageRoutes } = setup;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            messageRoutes.hooks.reactionLimited = "ours";
+            yield* react(setup, hello, "🎉");
+            const refused = yield* waitForMessages(
+              (view) => (view.channel?.reactionFailures.length ?? 0) > 0,
+            );
+            assert.deepStrictEqual(refused.channel?.reactionFailures, [
+              { messageId: hello.id, emoji: "🎉", on: true, problem: "too-fast" },
+            ]);
+            assert.deepStrictEqual(pillsOf(refused, hello), []);
+            messageRoutes.hooks.reactionLimited = "proxy";
+            yield* react(setup, hello, "👀");
+            const proxied = yield* waitForMessages(
+              (view) =>
+                view.channel?.reactionFailures.some((failure) => failure.emoji === "👀") === true,
+            );
+            assert.strictEqual(
+              proxied.channel?.reactionFailures.find((failure) => failure.emoji === "👀")?.problem,
+              "offline",
+            );
+          }),
+        );
+      }),
+  );
+
   it.effect("shows reactions on the open thread's replies, and takes a press there", () =>
     Effect.gen(function* () {
       const setup = adaWorld();
