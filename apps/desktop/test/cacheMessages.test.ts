@@ -1149,6 +1149,28 @@ describe("reactions in the cache", () => {
     database.close();
   });
 
+  it("read back an emoji this runtime does not know", () => {
+    const { database } = openFile();
+    const first = written(1);
+    database.saveMessages(engine, generalId, pageAt([first], 1, 0));
+    // A ZWJ sequence no Unicode names yet, which a newer server may store.
+    const unknown = {
+      emoji: "\u{1F408}\u200D\u{1F984}",
+      count: 1,
+      reacted: false,
+      people: [grace],
+    };
+    database.saveChanges(engine, generalId, [reactedTo(first, [unknown], 1)], {
+      from: 0,
+      reached: 1,
+    });
+    assert.deepStrictEqual(
+      cachedMessages(database.newestMessages(engine, generalId, 50))[0]?.reactions,
+      [unknown],
+    );
+    database.close();
+  });
+
   it("keep the runs of a file of layout 10: its rows had no reactions", () => {
     const { filePath, database } = openFile();
     database.saveMessages(engine, generalId, pageAt([written(1), written(2)], 2, 0));

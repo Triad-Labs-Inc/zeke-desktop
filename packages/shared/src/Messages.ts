@@ -8,11 +8,7 @@ import {
   threadExcerptLength,
 } from "./messageText.ts";
 import { maxMentionedPeople } from "./mentionTokens.ts";
-import {
-  isReactionEmoji,
-  maxReactionPeopleNamed,
-  maxReactionsPerMessage,
-} from "./reactionEmoji.ts";
+import { isReactionEmoji, isShownEmoji } from "./reactionEmoji.ts";
 import { maxRecentRepliers } from "./threadSummaries.ts";
 import { ChannelNotify } from "./NotificationSettings.ts";
 import { unreadCountCap } from "./unreadCounts.ts";
@@ -359,9 +355,24 @@ export const MessageMentions = Schema.Struct({
 
 export type MessageMentions = typeof MessageMentions.Type;
 
-/** A reaction's emoji: one RGI emoji in its canonical form (`reactionEmoji.ts`). */
+/**
+ * A reaction's emoji as input: one RGI emoji in its canonical form
+ * (`reactionEmoji.ts`). Only where an emoji arrives (the server's route,
+ * the window's press, `composer.json`); what is read takes
+ * {@link ShownEmoji}.
+ */
 export const ReactionEmoji = Schema.String.check(
   Schema.makeFilter((value) => isReactionEmoji(value) || "a reaction's emoji"),
+);
+
+/**
+ * A reaction's emoji as read, already stored by the server: only its shape
+ * (`isShownEmoji`: non-empty, at most `maxReactionEmojiLength` code
+ * units, no control character), never the runtime's Unicode tables, so an
+ * emoji newer than this app's runtime still reads, and shows as text.
+ */
+export const ShownEmoji = Schema.String.check(
+  Schema.makeFilter((value) => isShownEmoji(value) || "an emoji"),
 );
 
 /**
@@ -381,16 +392,20 @@ export type MessageReactionPerson = typeof MessageReactionPerson.Type;
  *
  * - `count`: how many people reacted with it, exactly (1 or more).
  * - `reacted`: whether the reader is one of them.
- * - `people`: up to {@link maxReactionPeopleNamed} of the others, never the
+ * - `people`: up to `maxReactionPeopleNamed` of the others, never the
  *   reader, in the order they reacted, for the tooltip ("Lauren, Varun,
  *   Priya and you", then "and 6 others": the others are `count` less the
  *   people named, less one when `reacted`).
+ *
+ * Read with the loose rules on purpose: {@link ShownEmoji}, and no cap on
+ * `count` or `people`, so a server whose rules widen later (a newer emoji,
+ * more people named) never makes an installed app refuse a page.
  */
 export const MessageReaction = Schema.Struct({
-  emoji: ReactionEmoji,
-  count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  emoji: ShownEmoji,
+  count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   reacted: Schema.Boolean,
-  people: Schema.Array(MessageReactionPerson).check(Schema.isMaxLength(maxReactionPeopleNamed)),
+  people: Schema.Array(MessageReactionPerson),
 });
 
 export type MessageReaction = typeof MessageReaction.Type;
@@ -493,14 +508,12 @@ export const Message = Schema.TaggedStruct("Message", {
    * Its reactions ({@link MessageReaction}), one per emoji, in order of
    * first use: by the earliest reaction of each emoji still there, ties by
    * the emoji, so a pill moves only when everyone who reacted before it
-   * takes theirs back. At most {@link maxReactionsPerMessage}. Every
-   * server since reactions sends it (empty with none, and for a deleted
-   * message); missing from one from before (a rollback), which reads as
-   * none.
+   * takes theirs back. At most `maxReactionsPerMessage` today, not
+   * checked on read (see {@link MessageReaction}). Every server since
+   * reactions sends it (empty with none, and for a deleted message);
+   * missing from one from before (a rollback), which reads as none.
    */
-  reactions: Schema.optionalKey(
-    Schema.Array(MessageReaction).check(Schema.isMaxLength(maxReactionsPerMessage)),
-  ),
+  reactions: Schema.optionalKey(Schema.Array(MessageReaction)),
 });
 
 export type Message = typeof Message.Type;
@@ -694,7 +707,7 @@ export const reactionRefusals = {
 
 /**
  * A new emoji on a message that already carries
- * {@link maxReactionsPerMessage} different ones. The server answers 409.
+ * `maxReactionsPerMessage` different ones. The server answers 409.
  * Adding one of those emoji is still allowed.
  */
 export class TooManyReactions extends Schema.TaggedError<

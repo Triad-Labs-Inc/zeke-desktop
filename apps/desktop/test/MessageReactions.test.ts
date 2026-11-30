@@ -292,6 +292,37 @@ describe("Reacting to a message", () => {
     }),
   );
 
+  it.effect("shows an emoji this runtime does not know, as a newer server may store", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, hello, question, general, plans, messageRoutes } = setup;
+      // A ZWJ sequence no Unicode names yet: this app's rule refuses it.
+      const unknown = "\u{1F408}\u200D\u{1F984}";
+      messageRoutes.react(hello, grace, unknown, true);
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const view = yield* (yield* Messages).view;
+          assert.strictEqual(view.channel?.status, "loaded");
+          assert.deepStrictEqual(pillsOf(view, hello), [[unknown, 1, false]]);
+          // Through a catch-up of changes, and back from the cache.
+          messageRoutes.react(question, grace, unknown, true);
+          tellChanged(setup, general.id, question.change ?? 0);
+          yield* waitForPills(question, [[unknown, 1, false]]);
+          yield* showChannel(setup, plans.id);
+          world.server.mode = "down";
+          yield* (yield* Channels).select(ada.id, setup.engine, general.id);
+          const back = yield* waitForMessages(
+            (current) =>
+              current.channel?.channelId === general.id && pillsOf(current, hello)?.length === 1,
+          );
+          assert.deepStrictEqual(pillsOf(back, question), [[unknown, 1, false]]);
+        }),
+      );
+    }),
+  );
+
   it.effect("costs nothing when its own notice comes before its answer", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

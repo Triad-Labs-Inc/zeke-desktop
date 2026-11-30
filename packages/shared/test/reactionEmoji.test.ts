@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { Result, Schema } from "effect";
 import { MessageReaction } from "../src/Messages.ts";
-import { isReactionEmoji, maxReactionEmojiLength, reactionEmojiOf } from "../src/reactionEmoji.ts";
+import {
+  isReactionEmoji,
+  isShownEmoji,
+  maxReactionEmojiLength,
+  reactionEmojiOf,
+} from "../src/reactionEmoji.ts";
 
 /**
  * The reaction emoji rule. Every RGI emoji being its own canonical form is
@@ -75,18 +80,33 @@ describe("reactionEmojiOf", () => {
 describe("MessageReaction", () => {
   const decode = Schema.decodeUnknownResult(MessageReaction);
 
-  it("reads a reaction and refuses an emoji not in canonical form", () => {
+  it("reads by shape: a form the strict rule refuses, a zero count, more people", () => {
     const reaction = { emoji: "❤️", count: 2, reacted: true, people: [{ userId: "u", name: "U" }] };
     expect(Result.isSuccess(decode(reaction))).toBe(true);
-    expect(Result.isFailure(decode({ ...reaction, emoji: "❤" }))).toBe(true);
-    expect(Result.isFailure(decode({ ...reaction, count: 0 }))).toBe(true);
+    // Stored by a server whose rules may differ: shown as it is.
+    expect(Result.isSuccess(decode({ ...reaction, emoji: "❤" }))).toBe(true);
+    expect(Result.isSuccess(decode({ ...reaction, count: 0 }))).toBe(true);
     expect(
-      Result.isFailure(
+      Result.isSuccess(
         decode({
           ...reaction,
           people: Array.from({ length: 11 }, (_, index) => ({ userId: `u${index}`, name: "N" })),
         }),
       ),
     ).toBe(true);
+    expect(Result.isFailure(decode({ ...reaction, count: -1 }))).toBe(true);
+    expect(Result.isFailure(decode({ ...reaction, count: 1.5 }))).toBe(true);
+  });
+});
+
+describe("isShownEmoji", () => {
+  it("checks only the shape: non-empty, short, no control character", () => {
+    expect(isShownEmoji("👍")).toBe(true);
+    expect(isShownEmoji("\u{1F408}\u200D\u{1F984}")).toBe(true);
+    expect(isShownEmoji("❤")).toBe(true);
+    expect(isShownEmoji("")).toBe(false);
+    expect(isShownEmoji("👍\n")).toBe(false);
+    expect(isShownEmoji("\u0000")).toBe(false);
+    expect(isShownEmoji("x".repeat(maxReactionEmojiLength + 1))).toBe(false);
   });
 });

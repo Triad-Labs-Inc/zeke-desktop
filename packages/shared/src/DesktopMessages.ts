@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { MessageId, ReactionEmoji } from "./Messages.ts";
+import { MessageId, ReactionEmoji, ShownEmoji } from "./Messages.ts";
 
 /**
  * What the desktop window may know about the messages of the channel on
@@ -134,7 +134,8 @@ export type MessageMentionsView = typeof MessageMentionsView.Type;
  *   and `reacted`, never `people`.
  */
 export const MessageReactionView = Schema.Struct({
-  emoji: ReactionEmoji,
+  /** As the server stored it: only its shape is checked (`ShownEmoji`). */
+  emoji: ShownEmoji,
   count: Schema.Int,
   reacted: Schema.Boolean,
   people: Schema.Array(MessageAuthorView),

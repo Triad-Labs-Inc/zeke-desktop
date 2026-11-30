@@ -40,7 +40,7 @@ export const maxReactionsPerMessage = 20;
  */
 export const maxReactionPeopleNamed = 10;
 
-const variationSelector = "️";
+const variationSelector = "\uFE0F";
 const rgiEmoji = /^\p{RGI_Emoji}$/v;
 const emoji = /^\p{Emoji}$/u;
 const emojiPresentation = /^\p{Emoji_Presentation}$/u;
@@ -73,3 +73,18 @@ export const reactionEmojiOf = (value: string): string | null => {
 
 /** Whether `value` is a reaction's emoji exactly as stored: valid and already canonical. */
 export const isReactionEmoji = (value: string) => reactionEmojiOf(value) === value;
+
+const controlCharacter = /\p{Cc}/u;
+
+/**
+ * Whether `value` can be shown as a reaction's emoji that someone else
+ * already stored: a non-empty string of at most
+ * {@link maxReactionEmojiLength} UTF-16 code units with no control
+ * character. Only its shape, on purpose: {@link isReactionEmoji} reads
+ * the runtime's Unicode tables, and a server whose runtime knows an emoji
+ * newer than an installed app's would otherwise store a reaction that
+ * makes that app refuse every page holding it. Input (a request, a press,
+ * a saved choice) takes the strict rule; what is read takes this one.
+ */
+export const isShownEmoji = (value: string) =>
+  value.length > 0 && value.length <= maxReactionEmojiLength && !controlCharacter.test(value);

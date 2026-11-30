@@ -92,6 +92,7 @@ export {
   MessageReactionPerson,
   messageReactionPath,
   ReactionEmoji,
+  ShownEmoji,
   reactionRefusals,
   TooManyReactions,
   MessageReply,
