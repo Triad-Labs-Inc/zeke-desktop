@@ -136,8 +136,8 @@ export const largeViewMaxBytes = 50 * 1024 * 1024;
  * image's own header before it hands the window a byte and refuses one
  * that says no size or a larger one (`wholeImageMaxPixels`, then
  * `FileState.wholeRefused`). A header that lies about the real decode
- * (a GIF's logical screen size bounds its frames only weakly) stays the
- * browser's to survive, within those bytes.
+ * stays the browser's to survive, within those bytes (a GIF has a size
+ * only once its first frame fits the screen it states: `gifSize`).
  */
 export const isTooLargeToShow = (file: Pick<MessageFileValues, "size" | "width" | "height">) =>
   file.size > largeViewMaxBytes ||

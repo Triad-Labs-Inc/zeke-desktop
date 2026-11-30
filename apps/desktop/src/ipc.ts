@@ -1025,7 +1025,7 @@ export interface ZekeApi {
   /**
    * Whether a dropped or pasted `File` is a file on the disk: the preload
    * reads its path (`webUtils.getPathForFile`), which never reaches the
-   * window. A paste of text with only pathless files is a paste of text
+   * window. A paste of plain text with only pathless files is a paste of text
    * (`filesOfPaste` in `renderer/lib/pastedFiles.ts`).
    */
   fileHasPath(file: File): boolean;

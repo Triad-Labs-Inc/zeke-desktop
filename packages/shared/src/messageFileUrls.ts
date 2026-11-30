@@ -76,9 +76,9 @@ export const largeViewMaxPixels = 100_000_000;
  * process reads the header of the stream's first bytes and refuses an
  * image whose header says no size or a larger one, whatever the uploader
  * said: the uploader's width and height are claims, and may be missing.
- * What a header says can still be a lie about the real decode (a GIF's
- * logical screen size is a weak bound on its frames); that much is the
- * browser's to survive.
+ * What a header says can still be a lie about the real decode; that much
+ * is the browser's to survive (a GIF has a size only once its first frame
+ * fits the screen it states: `gifSize`).
  */
 export const wholeImageMaxPixels = (rendition: FileRendition): number =>
   rendition === "preview" ? wholeImageAsPreviewMaxPixels : largeViewMaxPixels;

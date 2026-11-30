@@ -1890,8 +1890,9 @@ In the window (`useComposerFiles.ts`, `composer-files.tsx`,
   when the attachment leaves every draft; an icon until then, or when
   there is none. The Content Security Policy allows `blob:` images for
   it (`electron.vite.config.ts`), and nothing else.
-- A paste of text that brings pathless files (a picture of copied cells)
-  pastes the text; files with a path are added as the very `File`
+- A paste of plain text that brings pathless files (a picture of copied
+  cells) pastes the text; HTML alone (a browser's Copy Image) does not
+  count, so its picture is added; files with a path are added as the very `File`
   (`filesOfPaste`, with `fileHasPath` from the preload, which never hands
   the window a path).
 - One window listener takes `dragover` and `drop` from the browser
@@ -1986,9 +1987,9 @@ identity`), and an answer with no exact `content-length` (a proxy
   never decode gigabytes. The window's own preview maker decodes the
   person's file only when its header says at most
   `previewDecodeMaxPixels` (`@zeke/shared/messageFileRules`). What is left: a
-  header that lies about the real decode within those bytes (a GIF's
-  logical screen size bounds its frames only weakly) is the browser's to
-  survive.
+  header that lies about the real decode within those bytes is the
+  browser's to survive (a GIF has a size only once its first frame is
+  seen to end inside the screen it states: `gifSize`).
 - A whole image streams from the server to the `<img>` and is kept
   nowhere; closing the large view cancels its request: a cancelled
   answer aborts the server's read and frees its slot. At most
