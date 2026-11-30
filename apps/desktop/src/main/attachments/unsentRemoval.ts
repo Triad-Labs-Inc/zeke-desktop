@@ -31,6 +31,9 @@ import type { UploadTokens } from "./uploadTokens.ts";
  * - Never with more to keep than `maxKeptUploads`: the server would
  *   remove some of them, so the record's own removals and the server's
  *   sweep do it.
+ * - It is asked again after a start whose answer may have been lost
+ *   (`askAgain`): the server may hold an upload the app never learned
+ *   of, which holds one of the person's open uploads until removed.
  * - A call that cannot reach the server waits for the server's next
  *   answer to the account (`takeWaiting`); a 401 waits for `Accounts`;
  *   any other answer (an older server without the route, a refusal) ends
@@ -51,6 +54,12 @@ export interface UnsentRemoval {
    * is then forgotten: the server's next answer to the account asks again.
    */
   takeWaiting(accountId: string): boolean;
+  /**
+   * An ask is due again for `accountId`: a start whose answer may have
+   * been lost left an upload no record names. It waits for the server's
+   * next answer to the account, as an ask that could not reach it does.
+   */
+  askAgain(accountId: string): void;
 }
 
 export const makeUnsentRemoval = (options: {
@@ -122,5 +131,9 @@ export const makeUnsentRemoval = (options: {
       }
     },
     takeWaiting: (accountId) => waiting.delete(accountId),
+    askAgain: (accountId) => {
+      done.delete(accountId);
+      waiting.add(accountId);
+    },
   };
 };

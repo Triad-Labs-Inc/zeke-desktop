@@ -45,6 +45,8 @@ import {
   isUploadAging,
   isUsableStart,
   type LeftOut,
+  lostStartRemovalGapMillis,
+  mayHaveLostStart,
   type NewAttachment,
   noAttachments,
   previewWaitMillis,
@@ -346,6 +348,35 @@ const makeAttachments = Effect.gen(function* () {
       );
     });
 
+  // When each account last asked again for the removal after a lost start.
+  const lostStartAsked = new Map<string, number>();
+
+  /**
+   * A start of `accountId` may have lost its answer: the server may hold
+   * an upload the app never learned of, so the installation-wide removal is
+   * asked again (`unsentRemoval.askAgain`), at the server's next answer to
+   * the account, at most once per `lostStartRemovalGapMillis`: a loss
+   * sooner after the last ask waits for the gap to end.
+   */
+  const startAnswerLost = (accountId: string) =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const last = lostStartAsked.get(accountId);
+      const wait = last === undefined ? 0 : Math.max(0, last + lostStartRemovalGapMillis - now);
+      yield* FiberMap.run(
+        retryTimers,
+        `lost-start ${accountId}`,
+        Effect.sleep(wait).pipe(
+          Effect.andThen(Clock.currentTimeMillis),
+          Effect.map((asked) => {
+            lostStartAsked.set(accountId, asked);
+            unsentRemoval.askAgain(accountId);
+          }),
+        ),
+        { onlyIfMissing: true },
+      );
+    });
+
   /** After `TooManyUploads`: the waiting ones start again after a pause. */
   const scheduleAfterTooMany = (accountId: string) =>
     FiberMap.run(
@@ -636,6 +667,12 @@ const makeAttachments = Effect.gen(function* () {
         return;
       }
       yield* Effect.logWarning(`Uploading a file failed: ${describeFailure(failure)}`);
+      if (
+        mayHaveLostStart(failure) &&
+        attachmentIn(yield* Ref.get(state), key, id)?.fileId === null
+      ) {
+        yield* startAnswerLost(place.accountId);
+      }
       const outcome = classifyUploadFailure(failure);
       switch (outcome.kind) {
         case "wait":

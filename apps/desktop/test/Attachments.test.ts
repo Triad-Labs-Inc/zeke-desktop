@@ -18,6 +18,7 @@ import path from "node:path";
 import { afterEach } from "vitest";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
 import {
+  lostStartRemovalGapMillis,
   needsAddingAgainSentence,
   previewWaitMillis,
   tooManyUploadsPause,
@@ -1619,6 +1620,51 @@ describe("uploads nothing will send", () => {
           yield* messages.refresh;
           yield* settleALot;
           assert.strictEqual(calls(), 2);
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "are removed on the server after a start whose answer was lost, asked again at most once per gap",
+    () => {
+      const world = adaWorld();
+      const calls = () =>
+        world.world.server.requests.filter((request) => request.path === unsentUploadsRemovePath)
+          .length;
+      const first = writeTestFile(world.folder, "first.txt", patternBytes(10, 1));
+      const second = writeTestFile(world.folder, "second.txt", patternBytes(10, 2));
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* waitForServer(() => calls() === 1);
+          // The server starts the upload, but its answer never comes back.
+          world.files.lostAnswers.push({ method: "POST", pathEnd: "/files" });
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: first }]);
+          yield* waitForAttachments((view) => draftIn(view, world.draft)?.offline === true);
+          yield* TestClock.adjust(firstSendRetryPause);
+          yield* waitForAll(world.draft, "ready", 1);
+          // The upload the app never learned of is removed; the one it holds is kept.
+          yield* waitForServer(() => world.files.uploads[0]?.status === "removing");
+          assert.strictEqual(calls(), 2);
+          assert.strictEqual(world.files.uploads[1]?.status, "ready");
+          // A second loss soon after waits for the gap before asking again.
+          world.files.lostAnswers.push({ method: "POST", pathEnd: "/files" });
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: second }]);
+          yield* waitForAttachments((view) => draftIn(view, world.draft)?.offline === true);
+          yield* TestClock.adjust(firstSendRetryPause);
+          yield* waitForAll(world.draft, "ready", 2);
+          yield* settleALot;
+          assert.strictEqual(calls(), 2);
+          assert.strictEqual(world.files.uploads[2]?.status, "uploading");
+          yield* TestClock.adjust(lostStartRemovalGapMillis);
+          // Asked at the server's next answer to the account.
+          yield* (yield* Messages).refresh;
+          yield* waitForServer(() => world.files.uploads[2]?.status === "removing");
+          assert.strictEqual(calls(), 3);
+          assert.deepStrictEqual(statusesIn(yield* attachments.view, world.draft), [
+            "ready",
+            "ready",
+          ]);
         }),
       );
     },

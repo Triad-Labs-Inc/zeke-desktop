@@ -119,6 +119,22 @@ export const uploadRefreshAgeMillis = uploadRefreshAfterHours * 60 * 60 * 1000;
  */
 export const uploadRefreshCheckMillis = 10 * 60 * 1000;
 
+/**
+ * At least how long, in milliseconds, between two asks to remove the
+ * person's unsent uploads that follow a start whose answer was lost: a
+ * flaky network in a long session asks a few times, never in a loop.
+ */
+export const lostStartRemovalGapMillis = 5 * 60 * 1000;
+
+/**
+ * Whether `failure`, to the start of an upload, may have lost the answer
+ * of a start the server did: no connection or a timeout, after which the
+ * server can hold an upload whose id the app never got.
+ */
+export const mayHaveLostStart = (failure: FileCallFailure) =>
+  failure instanceof ServerUnreachable &&
+  (failure.reason === "network" || failure.reason === "timeout");
+
 /** How many removals of open uploads go to the server at once. */
 export const removalsAtOnce = 3;
 
