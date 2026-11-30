@@ -93,8 +93,15 @@ import { type ChannelKey, channelKeyText } from "../channelKey.ts";
  *
  * | What is remembered of the message                  | Then                            |
  * | -------------------------------------------------- | ------------------------------- |
+ * | this reactor already notified of it, any emoji     | no                              |
  * | its group is open (younger than a minute)          | notify from the group, no read  |
  * | none of that                                       | read it                         |
+ *
+ * So one person reacting to one message notifies once, whatever the emoji
+ * and however often they take it back and add it again: nobody can make
+ * the author's computer ping at will. That is remembered for the run, up
+ * to {@link notifiedReactorsPerAccount} pairs of message and reactor per
+ * account, the oldest forgotten first ({@link withReactorNotified}).
  *
  * Read, the message must be the person's, still there and not a history
  * line, with the reaction still on it ({@link stillReacted}).
@@ -235,6 +242,8 @@ export interface NotifyFacts {
 
 /** What the service remembers of reactions to one message: see the top of this file. */
 export interface ReactionMemoryFacts {
+  /** This reactor already notified the person of this message, with any emoji. */
+  readonly reactorNotified: boolean;
   /** A group of the message is open: a reaction joins it, shown from what it kept. */
   readonly groupOpen: boolean;
 }
@@ -295,6 +304,9 @@ export const notifyDecision = (rule: NotifyRule, facts: NotifyFacts): NotifyAnsw
     const memory = facts.reactionMemory;
     if (memory === undefined) {
       return "recall";
+    }
+    if (memory.reactorNotified) {
+      return "no";
     }
     if (message !== undefined) {
       return !message.isHistoryLine &&
@@ -655,6 +667,8 @@ export const withReaction = (
 ): {
   readonly group: ReactionGroup;
   readonly replaces: boolean;
+  /** Whether the group changed: false for a reactor and an emoji it holds already. */
+  readonly changed: boolean;
   readonly groups: ReactionGroups;
 } => {
   const next = new Map([...groups].filter(([, group]) => isOpen(group, now)));
@@ -679,7 +693,47 @@ export const withReaction = (
             : [...known.emoji, reaction.emoji],
         };
   next.set(groupKey, group);
-  return { group, replaces: known !== undefined, groups: next };
+  const changed =
+    known === undefined || group.reactors !== known.reactors || group.emoji !== known.emoji;
+  return { group, replaces: known !== undefined, changed, groups: next };
+};
+
+/**
+ * Who already notified the person of which message: per account, the
+ * pairs of message and reactor ({@link notifiedReactorKey}), oldest first.
+ */
+export type NotifiedReactors = ReadonlyMap<string, ReadonlySet<string>>;
+
+/** How many pairs of message and reactor are remembered per account, for the run. */
+export const notifiedReactorsPerAccount = 5_000;
+
+/** The pair of `reactorUserId` and the message `messageId` of `key`. */
+const notifiedReactorKey = (key: ChannelKey, messageId: string, reactorUserId: string) =>
+  JSON.stringify([key.workspaceId, key.channelId, messageId, reactorUserId]);
+
+/** Whether `reactorUserId` already notified `key`'s account of message `messageId`. */
+export const hasReactorNotified = (
+  notified: NotifiedReactors,
+  key: ChannelKey,
+  messageId: string,
+  reactorUserId: string,
+) => notified.get(key.accountId)?.has(notifiedReactorKey(key, messageId, reactorUserId)) ?? false;
+
+/**
+ * `notified` with `reactorUserId` remembered as having notified `key`'s
+ * account of message `messageId`, keeping at most
+ * {@link notifiedReactorsPerAccount} per account, the oldest forgotten.
+ */
+export const withReactorNotified = (
+  notified: NotifiedReactors,
+  key: ChannelKey,
+  messageId: string,
+  reactorUserId: string,
+): NotifiedReactors => {
+  const pair = notifiedReactorKey(key, messageId, reactorUserId);
+  const pairs = [...(notified.get(key.accountId) ?? [])].filter((known) => known !== pair);
+  pairs.push(pair);
+  return new Map(notified).set(key.accountId, new Set(pairs.slice(-notifiedReactorsPerAccount)));
 };
 
 /** What a reaction's notification is made from. */

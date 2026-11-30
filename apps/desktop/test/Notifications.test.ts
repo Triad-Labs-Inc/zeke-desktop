@@ -1542,6 +1542,9 @@ const reacts = (
   tellReacted(setup, workspaceId, message, reactor, emoji);
 };
 
+/** Someone else in the workspace, as far as reactions go. */
+const priya: TestUser = { id: "priya-id", name: "Priya", email: "priya@test.invalid" };
+
 /** What a shown notification says, without its click. */
 const said = (shown: AdaWorld["notifier"]["shown"][number] | undefined) =>
   shown === undefined
@@ -1758,17 +1761,63 @@ describe("Reactions to Ada's messages", () => {
             );
             assert.isDefined(first?.id);
 
-            // A minute after the first: a new notification.
+            // A minute after the first: a new notification, for someone new.
             yield* TestClock.adjust(reactionGroupMillis);
-            reacts(setup, engine, mine, grace, "🚀");
+            reacts(setup, engine, mine, priya, "🚀");
             yield* waitUntil("a new one", () => notifier.shown.length === 5);
             assert.deepStrictEqual(said(notifier.shown[4]), {
-              title: "Grace reacted 🚀 in # plans",
+              title: "Priya reacted 🚀 in # plans",
               subtitle: "Analytical Engine",
               body: "To your message: Ship it",
               silent: false,
             });
             assert.notStrictEqual(notifier.shown[4]?.id, first?.id);
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "notify of one person once per message, whatever the emoji and however often taken back and added again",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, notifier, engine, plans, messageRoutes } = setup;
+        const mine = messageRoutes.post(plans, ada, "Ping me");
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            reacts(setup, engine, mine, grace, "🎉");
+            yield* waitUntil("the first", () => notifier.shown.length === 1);
+            assert.isFalse(notifier.shown[0]?.silent);
+            const reads = messageReads(world, plans).length;
+            // Add, take back, add again, within the minute and after it.
+            for (const later of [0, reactionGroupMillis, 10 * reactionGroupMillis]) {
+              yield* TestClock.adjust(later);
+              messageRoutes.react(mine, grace, "🎉", false);
+              reacts(setup, engine, mine, grace, "🎉");
+              yield* settleALot;
+            }
+            // A second emoji from the same person, after the minute too.
+            reacts(setup, engine, mine, grace, "👍");
+            yield* settleALot;
+            assert.lengthOf(notifier.shown, 1, "nothing shown again, sounded or not");
+            assert.lengthOf(messageReads(world, plans), reads, "and nothing read again");
+
+            // Someone else still notifies, with a sound: the minute has passed.
+            reacts(setup, engine, mine, linus, "🎉");
+            yield* waitUntil("Linus's", () => notifier.shown.length === 2);
+            assert.deepStrictEqual(said(notifier.shown[1]), {
+              title: "Linus reacted 🎉 in # plans",
+              subtitle: "Analytical Engine",
+              body: "To your message: Ping me",
+              silent: false,
+            });
+            // Grace's second emoji within Linus's minute changes nothing either.
+            reacts(setup, engine, mine, grace, "🚀");
+            yield* settleALot;
+            assert.lengthOf(notifier.shown, 2);
           }),
         );
       }),

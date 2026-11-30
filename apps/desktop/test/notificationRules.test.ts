@@ -26,6 +26,8 @@ import {
   type ReactionMemoryFacts,
   openReactionGroup,
   withoutReactionGroup,
+  hasReactorNotified,
+  notifiedReactorsPerAccount,
   type ReadMessageFacts,
   reactionGroupKey,
   reactionGroupMillis,
@@ -33,6 +35,7 @@ import {
   stillReacted,
   withNoted,
   withReaction,
+  withReactorNotified,
 } from "../src/main/notifications/notificationRules.ts";
 import {
   emptyUnread,
@@ -582,7 +585,7 @@ const adaMessage: ReadMessageFacts = {
 };
 
 /** Nothing remembered of the reactions to a message. */
-const nothingRemembered: ReactionMemoryFacts = { groupOpen: false };
+const nothingRemembered: ReactionMemoryFacts = { reactorNotified: false, groupOpen: false };
 
 /**
  * What a reaction comes to under `settings`, once its place is known,
@@ -685,6 +688,10 @@ describe("Whether a reaction to the person's message notifies", () => {
     assert.strictEqual(placed({}), "read-it");
     // A group open: shown from what it kept, with no read.
     assert.strictEqual(placed({ groupOpen: true }), "notify");
+    // A reactor who already notified of this message: never again, read or not.
+    assert.strictEqual(placed({ reactorNotified: true }), "no");
+    assert.strictEqual(placed({ reactorNotified: true, groupOpen: true }), "no");
+    assert.strictEqual(placed({ reactorNotified: true }, adaMessage), "no");
     // A read decides even with a group open: this reaction may be gone.
     assert.strictEqual(
       placed({ groupOpen: true }, { ...adaMessage, reactionStillThere: false }),
@@ -826,6 +833,34 @@ describe("Reactions to one message within a minute", () => {
     // Its timer forgets it, unless a newer group took its place.
     assert.strictEqual(withoutReactionGroup(second.groups, groupKey, "id-1").size, 0);
     assert.strictEqual(withoutReactionGroup(second.groups, groupKey, "id-0"), second.groups);
+  });
+
+  it("say when a reaction changes nothing in its group", () => {
+    const first = withReaction(new Map(), groupKey, priya(), 0, "id-1", reacted);
+    assert.isTrue(first.changed);
+    const same = withReaction(first.groups, groupKey, priya(), 10, "unused", reacted);
+    assert.isTrue(same.replaces);
+    assert.isFalse(same.changed);
+    assert.isTrue(withReaction(first.groups, groupKey, priya("👍"), 10, "unused", reacted).changed);
+  });
+
+  it("remember who notified of which message, per account, up to a bound", () => {
+    const other = { ...key, accountId: grace };
+    let notified = withReactorNotified(new Map(), key, "m1", "priya");
+    assert.isTrue(hasReactorNotified(notified, key, "m1", "priya"));
+    assert.isFalse(hasReactorNotified(notified, key, "m2", "priya"));
+    assert.isFalse(hasReactorNotified(notified, key, "m1", "linus"));
+    assert.isFalse(hasReactorNotified(notified, other, "m1", "priya"));
+    assert.isFalse(hasReactorNotified(notified, { ...key, channelId: "d" }, "m1", "priya"));
+    // Past the bound, the oldest pair is forgotten first.
+    for (let index = 0; index < notifiedReactorsPerAccount - 1; index += 1) {
+      notified = withReactorNotified(notified, key, `n${String(index)}`, "priya");
+    }
+    assert.isTrue(hasReactorNotified(notified, key, "m1", "priya"));
+    notified = withReactorNotified(notified, key, "last", "priya");
+    assert.isFalse(hasReactorNotified(notified, key, "m1", "priya"));
+    assert.isTrue(hasReactorNotified(notified, key, "n0", "priya"));
+    assert.strictEqual(notified.get(ada)?.size, notifiedReactorsPerAccount);
   });
 
   it("keep each message, and each account, apart", () => {
