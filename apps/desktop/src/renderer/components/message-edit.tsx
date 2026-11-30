@@ -288,9 +288,27 @@ export function EditedMark({ editedAt }: { editedAt: string }) {
 }
 
 /**
+ * Whether a line under a message is to be announced when it shows
+ * (`shown`): only one that appears on a row already drawn, a failure that
+ * happens while the person looks at the list. A line there since its row
+ * was first drawn (a channel opened on failures already there, a row
+ * loaded later) is read with its row, not announced, or opening a channel
+ * would announce every one. Once such a line goes, the next one announces.
+ * Set during render, React's way to adjust state from what it renders.
+ */
+export const useAnnouncedLine = (shown: boolean): boolean => {
+  const [sinceFirstDraw, setSinceFirstDraw] = useState(shown);
+  if (sinceFirstDraw && !shown) {
+    setSinceFirstDraw(false);
+  }
+  return shown && !sinceFirstDraw;
+};
+
+/**
  * Under a message whose edit or delete was not done, where an unsent
  * message says why it was not sent: `line`, the reason, announced when it
- * comes (`role="alert"`); Try again (asks again: the same text, or the
+ * comes while the list is shown (`role="alert"`, with `announce`, from
+ * {@link useAnnouncedLine}); Try again (asks again: the same text, or the
  * delete), with `retrying` announced while it is out; for an edit, Edit
  * (`onEdit`: back into the box with the text not saved, so nothing typed
  * is lost); and Cancel (the message stays as it is saved). The buttons are
@@ -306,6 +324,7 @@ export function EditedMark({ editedAt }: { editedAt: string }) {
 export function FailedChangeLine({
   messageId,
   line,
+  announce,
   retrying,
   onRetry,
   onEdit,
@@ -313,6 +332,7 @@ export function FailedChangeLine({
 }: {
   messageId: string;
   line: string;
+  announce: boolean;
   retrying: string;
   onRetry: (messageId: string) => Promise<unknown>;
   onEdit?: ((messageId: string) => void) | undefined;
@@ -347,7 +367,11 @@ export function FailedChangeLine({
   };
   return (
     <div ref={wrapper} className="flex flex-wrap items-center gap-2 pt-0.5">
-      <p id={reasonId} role="alert" className="text-xs/[18px] text-destructive">
+      <p
+        id={reasonId}
+        role={announce ? "alert" : undefined}
+        className="text-xs/[18px] text-destructive"
+      >
         {line}
       </p>
       <Button
@@ -386,19 +410,25 @@ export function FailedChangeLine({
  * Under a message whose save the main process did not take while the
  * person had moved on to another edit box in the list: what they typed is
  * kept as the message's draft, and Edit opens the box on it, which says
- * "Not saved. Try again." too.
+ * "Not saved. Try again." too. Announced as {@link FailedChangeLine} is.
  */
 export function DraftNotSavedLine({
   messageId,
+  announce,
   onEdit,
 }: {
   messageId: string;
+  announce: boolean;
   onEdit: (messageId: string) => void;
 }) {
   const reasonId = useId();
   return (
     <div className="flex flex-wrap items-center gap-2 pt-0.5">
-      <p id={reasonId} role="alert" className="text-xs/[18px] text-destructive">
+      <p
+        id={reasonId}
+        role={announce ? "alert" : undefined}
+        className="text-xs/[18px] text-destructive"
+      >
         {draftNotSavedLine}
       </p>
       <Button

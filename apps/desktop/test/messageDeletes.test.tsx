@@ -837,12 +837,14 @@ const failedEdit: EditEncoded = {
 
 describe("The focus after Try again and Cancel on a line that says why", () => {
   it("announces a failed delete, and goes to the message box after Try again (the row is on its way out)", async () => {
-    renderDeletes({
-      messages: messagesView({ deletes: [deleting(mine.id, "offline")] }),
+    const zeke = renderDeletes({
+      messages: messagesView({ deletes: [deleting(mine.id)] }),
       answerMessages: { retryMessageDelete: messagesView({ deletes: [deleting(mine.id)] }) },
     });
     const list = await mainList();
     const row = rowOf(list, "onboarding");
+    // It fails while the list is shown: announced.
+    act(() => zeke.pushMessages(messagesView({ deletes: [deleting(mine.id, "offline")] })));
     expect(within(row).getByRole("alert").textContent).toBe("Not deleted. You are offline.");
     const user = userEvent.setup();
     await user.click(within(row).getByRole("button", { name: "Try again" }));
@@ -850,6 +852,29 @@ describe("The focus after Try again and Cancel on a line that says why", () => {
       expect(within(row).queryByRole("button", { name: "Try again" })).toBeNull(),
     );
     await waitFor(() => expect(document.activeElement).toBe(mainBox()));
+  });
+
+  it("does not announce the lines already there when the channel opens, but one that comes after", async () => {
+    const zeke = renderDeletes({
+      messages: messagesView({
+        edits: [failedEdit],
+        deletes: [deleting(moderated.id, "offline")],
+      }),
+    });
+    const list = await mainList();
+    // Both lines are there to read with their rows, and announce nothing.
+    expect(rowOf(list, "edited").textContent).toContain("Not saved.");
+    expect(rowOf(list, "Staging").textContent).toContain("Not deleted.");
+    expect(within(list).queryByRole("alert")).toBeNull();
+    // The failed delete is tried again and fails again: that one is announced.
+    act(() => zeke.pushMessages(messagesView({ edits: [failedEdit] })));
+    act(() =>
+      zeke.pushMessages(
+        messagesView({ edits: [failedEdit], deletes: [deleting(moderated.id, "offline")] }),
+      ),
+    );
+    expect(within(rowOf(list, "Staging")).getByRole("alert").textContent).toContain("Not deleted.");
+    expect(within(rowOf(list, "edited")).queryByRole("alert")).toBeNull();
   });
 
   it("goes to the row's More after Cancel on a failed delete", async () => {
@@ -865,9 +890,13 @@ describe("The focus after Try again and Cancel on a line that says why", () => {
   });
 
   it("announces a failed edit, and goes to the row's More after Try again or Cancel", async () => {
-    const zeke = renderDeletes({ messages: messagesView({ edits: [failedEdit] }) });
+    const zeke = renderDeletes({
+      messages: messagesView({ edits: [{ ...failedEdit, status: "saving", problem: null }] }),
+    });
     const list = await mainList();
     const row = () => rowOf(list, "edited");
+    // It fails while the list is shown: announced.
+    act(() => zeke.pushMessages(messagesView({ edits: [failedEdit] })));
     expect(within(row()).getByRole("alert").textContent).toContain("Not saved.");
     const user = userEvent.setup();
     await user.click(within(row()).getByRole("button", { name: "Try again" }));

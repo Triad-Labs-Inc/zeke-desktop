@@ -54,6 +54,7 @@ import {
   type ListEditing,
   MessageEditBox,
   PendingEditText,
+  useAnnouncedLine,
 } from "./message-edit.tsx";
 import { MessageText } from "./message-text.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
@@ -574,6 +575,12 @@ const MessageRow = memo(function MessageRow({
   const onBand = threadIsOpen || isEditing;
   const name = authorName ?? deletedAccountName;
   const mentions = useMemo(() => mentionNamesOf(mentionsKey, readerId), [mentionsKey, readerId]);
+  const editFailedShown = editStatus === "failed" && !isEditing;
+  const draftLineShown = !editFailedShown && draftNotSaved && !isEditing;
+  const deleteFailedShown = deleteStatus === "failed" && !isEditing;
+  const announceEditFailed = useAnnouncedLine(editFailedShown);
+  const announceDraftLine = useAnnouncedLine(draftLineShown);
+  const announceDeleteFailed = useAnnouncedLine(deleteFailedShown);
   const hasThreadLine =
     openThreadId !== null && (replyCount > 0 || unsentWaiting + unsentNotSent > 0);
   const estimatedHeight =
@@ -684,22 +691,24 @@ const MessageRow = memo(function MessageRow({
               onOpenLink={onOpenLink}
             />
           )}
-          {editStatus === "failed" && !isEditing ? (
+          {editFailedShown ? (
             <FailedChangeLine
               messageId={messageId}
               line={editProblemLine(editProblem)}
+              announce={announceEditFailed}
               retrying="Saving"
               onRetry={onRetryEdit}
               onEdit={onEdit}
               onCancel={onCancelEdit}
             />
-          ) : draftNotSaved && !isEditing ? (
-            <DraftNotSavedLine messageId={messageId} onEdit={onEdit} />
+          ) : draftLineShown ? (
+            <DraftNotSavedLine messageId={messageId} announce={announceDraftLine} onEdit={onEdit} />
           ) : null}
-          {deleteStatus === "failed" && !isEditing ? (
+          {deleteFailedShown ? (
             <FailedChangeLine
               messageId={messageId}
               line={deleteProblemLine(deleteProblem)}
+              announce={announceDeleteFailed}
               retrying="Deleting"
               onRetry={onRetryDelete}
               onCancel={onCancelDelete}
