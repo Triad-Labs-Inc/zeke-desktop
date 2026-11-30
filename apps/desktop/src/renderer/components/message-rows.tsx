@@ -5,7 +5,7 @@ import {
   type OlderMessagesStatus,
 } from "@zeke/shared";
 import { ChevronRightIcon, MessageSquareIcon, TrashIcon } from "lucide-react";
-import { memo, type ReactNode, useId, useMemo } from "react";
+import { createContext, memo, type ReactNode, useContext, useId, useMemo } from "react";
 import { historyLineText } from "../lib/conversations.ts";
 import {
   deletedMessageText,
@@ -168,7 +168,13 @@ export function MessageRows({
     () => layoutMessages(messages, undefined, days, newAfterSequence),
     [messages, days, newAfterSequence],
   );
-  return layout.map(({ message, startsGroup, dayLabel, startsNew, when }) => {
+  // Why Edit and Delete are off, read by the one bar mounted (`RowBar`),
+  // so a connection that drops or returns renders no row.
+  const blocked = useMemo<RowsBlocked>(
+    () => ({ edit: editing.blocked, delete: deleting.blocked }),
+    [editing.blocked, deleting.blocked],
+  );
+  const rows = layout.map(({ message, startsGroup, dayLabel, startsNew, when }) => {
     if (message.deleted) {
       return (
         <DeletedRow
@@ -200,9 +206,6 @@ export function MessageRows({
         startsNew={startsNew}
         editedAt={message.editedAt}
         canEdit={canEdit}
-        // Only the rows that may be edited take the reason, so a change of
-        // it renders no one else's.
-        editBlocked={canEdit ? editing.blocked : null}
         isEditing={message.id === editing.editingId}
         pendingText={edit?.text ?? null}
         editStatus={edit?.status ?? null}
@@ -213,8 +216,6 @@ export function MessageRows({
         onRetryEdit={editing.onRetry}
         onCancelEdit={editing.onCancel}
         canDelete={canDelete}
-        // As for Edit: only the rows that may be deleted take the reason.
-        deleteBlocked={canDelete ? deleting.blocked : null}
         deleteStatus={pendingDelete?.status ?? null}
         deleteProblem={pendingDelete?.problem ?? null}
         onDelete={deleting.onDelete}
@@ -239,7 +240,21 @@ export function MessageRows({
       />
     );
   });
+  return <RowsBlockedContext value={blocked}>{rows}</RowsBlockedContext>;
 }
+
+/** Why Edit and Delete are off in a list now (`ListEditing.blocked`, `ListDeleting.blocked`). */
+interface RowsBlocked {
+  readonly edit: string | null;
+  readonly delete: string | null;
+}
+
+/**
+ * {@link RowsBlocked} of the list, provided by {@link MessageRows} and read
+ * only by the bar (`RowBar`), which is mounted on one row at a time: a
+ * change of it renders that bar, never the memoised rows.
+ */
+const RowsBlockedContext = createContext<RowsBlocked>({ edit: null, delete: null });
 
 /**
  * The person's messages the server has not saved yet, after the loaded
@@ -480,7 +495,6 @@ const MessageRow = memo(function MessageRow({
   threadIsOpen,
   editedAt,
   canEdit,
-  editBlocked,
   isEditing,
   pendingText,
   editStatus,
@@ -491,7 +505,6 @@ const MessageRow = memo(function MessageRow({
   onRetryEdit,
   onCancelEdit,
   canDelete,
-  deleteBlocked,
   deleteStatus,
   deleteProblem,
   onDelete,
@@ -522,8 +535,6 @@ const MessageRow = memo(function MessageRow({
   editedAt: string | null;
   /** Whether the window offers Edit on it (`offersEdit`): their own, with no delete of it out or failed. */
   canEdit: boolean;
-  /** Why Edit is off now, or `null`; always `null` on a message not the person's. */
-  editBlocked: string | null;
   /** Whether its edit box is open in this list. */
   isEditing: boolean;
   /** The text of its edit not saved yet, or `null` for none. */
@@ -539,8 +550,6 @@ const MessageRow = memo(function MessageRow({
   onCancelEdit: (messageId: string) => Promise<unknown>;
   /** Whether the person may delete it: their own, or someone else's as an owner or admin. */
   canDelete: boolean;
-  /** Why Delete is off now, or `null`; always `null` on a message the person may not delete. */
-  deleteBlocked: string | null;
   /** Where the person's delete of it stands, or `null` for none. */
   deleteStatus: "deleting" | "failed" | null;
   deleteProblem: ListDeleting["deletes"][number]["problem"];
@@ -737,9 +746,7 @@ const MessageRow = memo(function MessageRow({
             }
             openThreadId={openThreadId}
             canEdit={canEdit}
-            editBlocked={editBlocked}
             canDelete={canDelete}
-            deleteBlocked={deleteBlocked}
             text={text}
             pendingText={pendingText}
             mentionsKey={mentionsKey}
@@ -759,12 +766,12 @@ const MessageRow = memo(function MessageRow({
 /**
  * The bar over a message, as {@link MessageRow} fills it: "Reply in
  * thread" with an `openThreadId`, then More, whose menu has "Edit message"
- * on the person's own (`canEdit`; off, with the reason, while
- * `editBlocked`), then "Copy text", which copies the text the row shows:
+ * on the person's own (`canEdit`; off, with the reason, while editing is
+ * blocked, which it reads from the list's `RowsBlockedContext`), then "Copy text", which copies the text the row shows:
  * an edit not saved yet (`pendingText`) when there is one, then, on a
  * message the person may delete (`canDelete`), a separator and "Delete
  * message…" in the destructive colour, with its key's hint (Backspace, ⌫
- * on a Mac); off with the reason while `deleteBlocked`, as Edit is. It
+ * on a Mac); off with the reason while deleting is blocked, as Edit is. It
  * opens the list's confirmation. Mounted on one row at a time
  * (`lib/messageBar.ts`), so a button added here costs one row, not the
  * whole list.
@@ -775,9 +782,7 @@ function RowBar({
   className,
   openThreadId,
   canEdit,
-  editBlocked,
   canDelete,
-  deleteBlocked,
   text,
   pendingText,
   mentionsKey,
@@ -792,9 +797,7 @@ function RowBar({
   className: string;
   openThreadId: string | null;
   canEdit: boolean;
-  editBlocked: string | null;
   canDelete: boolean;
-  deleteBlocked: string | null;
   text: string;
   pendingText: string | null;
   mentionsKey: string | null;
@@ -804,6 +807,9 @@ function RowBar({
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
 }) {
   const { people, inChannel } = useMentionPeople();
+  const blocked = useContext(RowsBlockedContext);
+  const editBlocked = canEdit ? blocked.edit : null;
+  const deleteBlocked = canDelete ? blocked.delete : null;
   const deleteKey = useShortcutHint("backspace");
   // As the row draws it (`PendingEditText` for an edit not saved yet).
   const copiedText = () =>

@@ -68,7 +68,10 @@ const manyMessages = (count: number): MessageEncoded[] =>
     };
   });
 
-const messagesView = (messages: MessageEncoded[]): MessagesViewEncoded => ({
+const messagesView = (
+  messages: MessageEncoded[],
+  extra: Partial<NonNullable<MessagesViewEncoded["channel"]>> = {},
+): MessagesViewEncoded => ({
   ...emptyMessages,
   channel: {
     accountId: adaAccount.id,
@@ -88,6 +91,7 @@ const messagesView = (messages: MessageEncoded[]): MessagesViewEncoded => ({
     deletes: [],
     editAvailability: "available",
     moderates: false,
+    ...extra,
   },
 });
 
@@ -98,7 +102,7 @@ const messagesView = (messages: MessageEncoded[]): MessagesViewEncoded => ({
  */
 const loaded = 200;
 
-function renderList(messages: MessageEncoded[]) {
+function renderList(messages: MessageEncoded[], moderates = false) {
   const zeke = stubZeke({
     view: { ...emptyView, accounts: [adaAccount] },
     workspaces: {
@@ -138,7 +142,7 @@ function renderList(messages: MessageEncoded[]) {
         candidates: null,
       },
     },
-    messages: messagesView(messages),
+    messages: messagesView(messages, { moderates }),
   });
   render(<App />);
   return zeke;
@@ -206,4 +210,32 @@ describe("Adding a message to the list", () => {
     // The dialog's quote formats its time once; no row renders.
     expect(renders).toHaveBeenCalledTimes(1);
   });
+
+  for (const moderates of [false, true]) {
+    it(`renders no row when the connection drops and returns, ${moderates ? "for an owner or admin" : "for a member"}`, async () => {
+      const messages = manyMessages(loaded);
+      const zeke = renderList(messages, moderates);
+      const list = await screen.findByRole("region", { name: "Messages in #general" });
+      const rows = within(list).getAllByRole("listitem");
+      const user = userEvent.setup();
+      // The bar on one of the reader's own rows, which every reader may edit and delete.
+      await user.hover(rows[1]!);
+      const renders = vi.mocked(formatTime);
+      renders.mockClear();
+      act(() =>
+        zeke.pushMessages(messagesView(messages, { moderates, editAvailability: "offline" })),
+      );
+      act(() =>
+        zeke.pushMessages(messagesView(messages, { moderates, editAvailability: "available" })),
+      );
+      act(() =>
+        zeke.pushMessages(messagesView(messages, { moderates, editAvailability: "offline" })),
+      );
+      expect(renders).not.toHaveBeenCalled();
+      // The bar mounted says why, from the list's reason.
+      await user.click(within(rows[1]!).getByRole("button", { name: "More" }));
+      const item = await screen.findByRole("menuitem", { name: /Delete message/ });
+      expect(item.textContent).toContain("You are offline");
+    });
+  }
 });
