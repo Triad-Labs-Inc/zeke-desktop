@@ -65,7 +65,7 @@ import {
   ReactionPills,
 } from "./message-reactions.tsx";
 import { MessageText } from "./message-text.tsx";
-import { FileTileList } from "./composer-files.tsx";
+import { FileTileList } from "./file-tile.tsx";
 import { filesKeyOf, filesOfKey } from "../lib/messageFiles.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { AvatarGroup } from "./ui/avatar.tsx";

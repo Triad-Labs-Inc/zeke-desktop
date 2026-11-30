@@ -15,14 +15,12 @@ import {
   draftAttachmentsOf,
   draftPlaceKey,
   FileDragContext,
+  fileDropAttribute,
   type WaitingText,
 } from "../lib/useAttachments.ts";
 import { useMainProcessView } from "../lib/useMainProcessView.ts";
 
 const getAttachments = () => window.zeke.getAttachments();
-
-/** The attribute of an element that takes dropped files (`useFileDrop` in `file-drop.tsx`). */
-export const fileDropAttribute = "data-file-drop";
 
 /**
  * Follows the main process's attachments view for the whole window and

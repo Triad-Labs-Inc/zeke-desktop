@@ -4,7 +4,7 @@ import { goneDeleteBatch, messagesCount } from "@zeke/shared/unsentMessages";
 import { useId, useState } from "react";
 import { threadExcerpt, withExcerpt } from "../lib/threads.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
-import { FileTileList } from "./composer-files.tsx";
+import { FileTileList } from "./file-tile.tsx";
 import { MessageText } from "./message-text.tsx";
 import {
   AlertDialog,
