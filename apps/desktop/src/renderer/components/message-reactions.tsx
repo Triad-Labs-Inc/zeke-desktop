@@ -160,7 +160,10 @@ export function ListReactionPicker({
     picker.close();
     if (press !== null) {
       onReact(messageId, press.emoji, press.on);
-      rememberEmoji(picked);
+      // Only a pick that reacts is a use; one that takes back is not.
+      if (press.on) {
+        rememberEmoji(picked);
+      }
     }
   };
   return (

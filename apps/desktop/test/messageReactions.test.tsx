@@ -392,6 +392,16 @@ describe("The pills under a message", () => {
     expect(zeke.composerChoiceCalls).toEqual([{ name: "rememberEmoji", emoji: picked }]);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(document.activeElement).toBe(add);
+    // A pick of an emoji Ada reacted with takes hers back: no use of it.
+    await user.click(add);
+    const again = await screen.findByRole("dialog", { name: "Add reaction" });
+    const recentAgain = await within(again).findByRole("group", { name: "Recently used" });
+    const party = within(recentAgain)
+      .getAllByRole("button")
+      .find((button) => button.textContent === "🎉");
+    await user.click(party!);
+    expect(callsNamed(zeke, "setReaction").at(-1)).toEqual([...at, "m-1", "🎉", false]);
+    expect(zeke.composerChoiceCalls).toEqual([{ name: "rememberEmoji", emoji: picked }]);
   });
 
   it("show in the thread panel too, on the parent and the replies", async () => {
