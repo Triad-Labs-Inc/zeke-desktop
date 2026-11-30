@@ -901,6 +901,107 @@ describe("what a clean-up leaves on the disk", () => {
   );
 });
 
+describe("what layout 9 leaves on the disk", () => {
+  it.live("leaves no excerpt a plain reply kept in any file, after a read opened the file", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const kept = "zq-kept-plain-excerpt-55120";
+      yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveMessages(keyOf(generalId), stretchOf(range(generalId, 1, 3)));
+        }),
+      );
+      // As an app of layout 8 left it: a plain reply with its excerpt, in the main file.
+      const raw = rawFile(folder);
+      raw.exec(`
+        UPDATE messages SET parent_message_id = 'p', parent_sequence = 1,
+          parent_excerpt = '${kept}' WHERE sequence = 3;
+        PRAGMA user_version = 8;
+      `);
+      raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      raw.close();
+      assert.isTrue(markerOnDisk(folder, kept));
+      yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* cache.newestMessages(keyOf(generalId), 50);
+          yield* waitUntil(
+            () => !markerOnDisk(folder, kept),
+            "The emptied excerpt stayed on the disk.",
+          );
+        }),
+      );
+    }),
+  );
+});
+
+describe("what an edit leaves on the disk", () => {
+  it.live(
+    "leaves no earlier text of an edited message, nor of its parent's excerpt, in any file",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const earlier = "zq-earlier-edited-text-90311";
+        const reread = "zq-earlier-reread-text-90312";
+        yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            const parent = { ...message(generalId, 2), text: `${earlier} parent` };
+            const other = { ...message(generalId, 3), text: `${reread} other` };
+            const alsoSent: Message = {
+              ...message(generalId, 4),
+              reply: {
+                parentMessageId: parent.id,
+                parentSequence: parent.sequence,
+                parentExcerpt: parent.text,
+                parentExcerptCut: false,
+                alsoInChannel: true,
+                thread: {
+                  replyCount: 1,
+                  lastReplyAt: message(generalId, 4).createdAt,
+                  lastReplySequence: 4,
+                  recentRepliers: [],
+                  following: false,
+                  lastSeenSequence: 0,
+                },
+              },
+            };
+            yield* cache.saveMessages(
+              keyOf(generalId),
+              stretchOf([message(generalId, 1), parent, other, alsoSent]),
+            );
+            // Copied into the main file, as a checkpoint at any time would.
+            const raw = rawFile(folder);
+            raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+            raw.close();
+            assert.isTrue(markerOnDisk(folder, earlier));
+            // An edit's answer, or the catch-up of changes: the text and the
+            // reply's excerpt are written over, and the log is truncated.
+            yield* cache.saveChanges(keyOf(generalId), [{ ...parent, text: "Fixed", change: 1 }], {
+              from: 0,
+              reached: 1,
+            });
+            assert.isFalse(markerOnDisk(folder, earlier));
+            // A page that brings a newer copy writes over the text the same way.
+            yield* cache.saveMessages(
+              keyOf(generalId),
+              stretchOf([{ ...other, text: "Also fixed", change: 2 }]),
+            );
+            assert.isFalse(markerOnDisk(folder, reread));
+            const newest = cachedMessages(yield* cache.newestMessages(keyOf(generalId), 50));
+            assert.deepStrictEqual(newest.map((entry) => entry.text).slice(1, 3), [
+              "Fixed",
+              "Also fixed",
+            ]);
+            assert.strictEqual(newest[3]?.reply?.parentExcerpt, "Fixed");
+          }),
+        );
+        assert.isFalse(markerOnDisk(folder, earlier));
+        assert.isFalse(markerOnDisk(folder, reread));
+      }),
+  );
+});
+
 /** An error as `node:sqlite` throws it. */
 const sqliteError = (errcode: number, errstr: string) =>
   Object.assign(new Error("a message that may hold values"), {

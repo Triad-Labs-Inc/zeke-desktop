@@ -432,7 +432,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           movedToDeletion: false,
           rowsRemoved: false,
         };
-        const outcome = { removed: false };
+        const outcome = { removed: false, textOverwritten: false };
         const result = yield* Effect.sync((): A => {
           const target = connect(accountId, options.create, now, problems);
           if (target.kind === "none") {
@@ -462,6 +462,9 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           } else {
             done = applied;
           }
+          // A text written over and not taken by `write` (a step that
+          // brought the layout up to date when the file opened, for a read).
+          outcome.textOverwritten = database.takeTextOverwritten();
           if (done.ok) {
             return done.value;
           }
@@ -479,8 +482,9 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           connections.set(accountId, rebuild(accountId, kind, now, problems));
           return options.fallback;
         });
-        if (problems.rowsRemoved) {
-          // Queued text left the file: it leaves the write-ahead log too.
+        if (problems.rowsRemoved || outcome.textOverwritten) {
+          // Queued text left the file, or older text was written over: it
+          // leaves the write-ahead log too (the retry timer truncates it).
           pending.markCheckpointDue(accountId);
         }
         if (problems.passing !== undefined) {
@@ -608,7 +612,8 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
      * when nothing waits to be deleted after it, the write-ahead log is
      * truncated at once, so what it removed (a workspace's or a channel's
      * name) leaves the files; otherwise the deletion job does that when it
-     * ends.
+     * ends. The same for a write that put a newer text over an older one
+     * (`takeTextOverwritten`): an edit's earlier text leaves the files.
      */
     const write = (
       accountId: string,
@@ -616,7 +621,9 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
       work: (database: CacheDatabase) => boolean,
     ) =>
       withFile(accountId, { create, fallback: undefined }, (database) => {
-        if (work(database)) {
+        const removed = work(database);
+        // A text written over (an edit) leaves the log the same way.
+        if (database.takeTextOverwritten() || removed) {
           pending.markCheckpointDue(accountId);
         }
         checkpointIfDue(accountId, database);

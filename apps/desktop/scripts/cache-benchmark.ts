@@ -496,6 +496,24 @@ try {
         );
       },
     );
+    // `Cache.ts` truncates the write-ahead log after a write that put a
+    // newer text over an older one (`takeTextOverwritten`), so the earlier
+    // text leaves the files.
+    record(
+      "replies channel: save an edit of one message, then truncate the write-ahead log",
+      20,
+      (run) => {
+        change += 1;
+        database.saveChanges(
+          threadsWorkspaceId,
+          threadsChannelId,
+          [{ ...parents[run]!, text: `Edited ${change}`, change }],
+          { from: change - 1, reached: change },
+        );
+        database.takeTextOverwritten();
+        database.checkpoint();
+      },
+    );
     record("replies channel: save an older main-list page (50)", 50, (run) => {
       const before = parentCount - run * 10;
       database.saveMessages(

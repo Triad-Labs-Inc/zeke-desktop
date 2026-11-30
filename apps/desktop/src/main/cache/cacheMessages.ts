@@ -152,6 +152,10 @@ export const messageRowStatements = {
       thread_following, thread_seen FROM messages
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND parent_message_id IS NULL
       AND reply_count > 0`,
+  // What a row holds that a newer copy may write over (`insert`), so the
+  // write-ahead log is truncated after it (see `makeMessageRows`).
+  heldText: `SELECT text, parent_excerpt, change FROM messages
+    WHERE run_id = ? AND sequence = ? AND message_id = ?`,
   // A row edited in a run about to be replaced, to keep the newer copy.
   editedIn: `SELECT text, edited_at, mentions, mentions_reader, change FROM messages
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND change > 0`,
@@ -250,7 +254,14 @@ const claimOf = (
   last,
 });
 
-export const makeMessageRows = (database: DatabaseSync) => {
+/**
+ * The statements on message rows of `database`. `noteTextOverwritten` is
+ * called after a write that put a newer text over a row's (an edit, or an
+ * excerpt of an edited parent): the older text is then still in the
+ * write-ahead log and the pages it replaced, until `Cache.ts` truncates the
+ * log, as after a removal.
+ */
+export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () => void) => {
   const statements = {
     newestMainList: database.prepare(messageRowStatements.newestMainList),
     mainListBefore: database.prepare(messageRowStatements.mainListBefore),
@@ -265,6 +276,7 @@ export const makeMessageRows = (database: DatabaseSync) => {
     applyChange: database.prepare(messageRowStatements.applyChange),
     replyExcerpts: database.prepare(messageRowStatements.replyExcerpts),
     editedIn: database.prepare(messageRowStatements.editedIn),
+    heldText: database.prepare(messageRowStatements.heldText),
     saveAuthor: database.prepare(messageRowStatements.saveAuthor),
   };
 
@@ -274,6 +286,22 @@ export const makeMessageRows = (database: DatabaseSync) => {
    */
   const insert = (runId: string, message: Message) => {
     const { reply } = message;
+    const excerpt = reply === null ? null : reply.alsoInChannel ? reply.parentExcerpt : "";
+    // Only an edited copy can write over a text, and only a reply in the
+    // main list over an excerpt: one lookup by the primary key for those.
+    const change = message.change ?? 0;
+    if (change > 0 || reply?.alsoInChannel === true) {
+      const held = statements.heldText.get(runId, message.sequence, message.id);
+      if (
+        held !== undefined &&
+        ((change > numberOf(held["change"]) && held["text"] !== message.text) ||
+          (held["parent_excerpt"] !== null &&
+            held["parent_excerpt"] !== "" &&
+            held["parent_excerpt"] !== excerpt))
+      ) {
+        noteTextOverwritten();
+      }
+    }
     statements.insert.run(
       runId,
       message.sequence,
@@ -286,7 +314,7 @@ export const makeMessageRows = (database: DatabaseSync) => {
       reply?.parentMessageId ?? null,
       reply?.parentSequence ?? null,
       // A plain reply keeps no excerpt (see the top of this file).
-      reply === null ? null : reply.alsoInChannel ? reply.parentExcerpt : "",
+      excerpt,
       reply?.alsoInChannel === true && reply.parentExcerptCut ? 1 : 0,
       reply?.alsoInChannel === true ? 1 : 0,
       ...summaryColumns(reply === null ? message.thread : reply.thread),
@@ -294,7 +322,7 @@ export const makeMessageRows = (database: DatabaseSync) => {
       message.mentions === null ? null : JSON.stringify(encodeMentions(message.mentions)),
       message.mentionsReader ? 1 : 0,
       editedAtOf(message),
-      message.change ?? 0,
+      change,
     );
     if (message.author !== null) {
       statements.saveAuthor.run(message.author.userId, message.author.name);
@@ -317,8 +345,8 @@ export const makeMessageRows = (database: DatabaseSync) => {
       readonly mentionsReader: number;
       readonly change: number;
     },
-  ) =>
-    statements.applyChange.run(
+  ) => {
+    const { changes } = statements.applyChange.run(
       columns.text,
       columns.editedAt,
       columns.mentions,
@@ -329,12 +357,26 @@ export const makeMessageRows = (database: DatabaseSync) => {
       messageId,
       columns.change,
     );
+    if (Number(changes) > 0) {
+      noteTextOverwritten();
+    }
+  };
 
   /** Every reply of `parentId` in the main list of the run `runId` takes the excerpt of `parentText`. */
   const rewriteExcerpts = (runId: string, parentId: string, parentText: string) => {
     const { excerpt, cut } = excerptOf(parentText);
     const cutColumn = cut ? 1 : 0;
-    statements.replyExcerpts.run(excerpt, cutColumn, runId, parentId, excerpt, cutColumn);
+    const { changes } = statements.replyExcerpts.run(
+      excerpt,
+      cutColumn,
+      runId,
+      parentId,
+      excerpt,
+      cutColumn,
+    );
+    if (Number(changes) > 0) {
+      noteTextOverwritten();
+    }
   };
 
   /**

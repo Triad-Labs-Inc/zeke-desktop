@@ -1643,7 +1643,10 @@ Each file's header has the details; the traps:
   (`secure_delete` covers the main file, not older pages in `-wal`):
   `Cache.ts` runs it when the chunked deletion ends, or right after a
   removal that left nothing to delete, and reads its `busy` column: it
-  does not throw when it could not truncate.
+  does not throw when it could not truncate. Text written over (an
+  edit, an edited parent's excerpt, a layout step) leaves the same way:
+  a write that does it says so (`takeTextOverwritten`), and `Cache.ts`
+  truncates after it.
 - Failures are classified (`classifyCacheFailure`): a damaged file, not a
   database, or a layout it cannot bring up to date is kept aside and
   built again through one seam, `keepUnusableCacheFile` (if that fails

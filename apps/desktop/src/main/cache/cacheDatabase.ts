@@ -195,8 +195,12 @@ const refuseNewerLayout = (filePath: string) => {
   }
 };
 
-/** Brings the file's layout up to date, or throws when it cannot. */
-const migrate = (database: DatabaseSync) => {
+/**
+ * Brings the file's layout up to date, or throws when it cannot. Returns
+ * whether it ran any step: a step may write over text (layout 9 empties
+ * excerpts), which the write-ahead log keeps until it is truncated.
+ */
+const migrate = (database: DatabaseSync): boolean => {
   const version = layoutOf(database);
   if (version > cacheLayoutVersion) {
     throw new CacheFileUnusable("newer-layout");
@@ -220,6 +224,7 @@ const migrate = (database: DatabaseSync) => {
       database.exec(`PRAGMA user_version = ${from + 1}`);
     });
   }
+  return version < cacheLayoutVersion;
 };
 
 /** What {@link CacheDatabase.saveMessages} did; for tests and the benchmark. */
@@ -299,7 +304,11 @@ const durably = <A>(database: DatabaseSync, work: () => A): A => {
  * the deleted text is in none of the cache's files (`-shm` holds only an
  * index). Until then it is still in the `-wal` file, and, as for any
  * deleted file, the file system may keep the freed blocks on the disk
- * until it reuses them.
+ * until it reuses them. Text written over (an edit, an edited parent's
+ * excerpt on its replies) leaves the same way: the older copy of its page
+ * stays in the main file and the `-wal` file until that checkpoint, which
+ * `Cache.ts` runs after such a write too
+ * ({@link CacheDatabase.takeTextOverwritten}).
  *
  * `maxPageCount` is for tests only: the most pages the file may grow to,
  * so a test can fill it as a full disk would. The app never passes it.
@@ -320,8 +329,7 @@ export const openCacheDatabase = (
       // A whole number from a test, never from outside.
       database.exec(`PRAGMA max_page_count = ${Math.trunc(options.maxPageCount)}`);
     }
-    migrate(database);
-    return makeCacheDatabase(database);
+    return makeCacheDatabase(database, migrate(database));
   } catch (error) {
     database.close();
     throw error;
@@ -335,7 +343,12 @@ const asFreshAs = <A extends { readonly latestChange?: number | undefined }>(
 ): A | undefined =>
   stretch === undefined ? undefined : { ...stretch, latestChange: changesKnown };
 
-const makeCacheDatabase = (database: DatabaseSync) => {
+const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
+  // Whether a write since the last `takeTextOverwritten` put a newer text
+  // over an older one (see `makeMessageRows`); a step that brought the
+  // layout up to date counts too.
+  let textOverwritten = migrated;
+
   const statements = {
     workspaces: database.prepare(
       "SELECT workspace_id AS id, name, role FROM workspaces ORDER BY position",
@@ -445,7 +458,9 @@ const makeCacheDatabase = (database: DatabaseSync) => {
     );
   };
 
-  const rows = makeMessageRows(database);
+  const rows = makeMessageRows(database, () => {
+    textOverwritten = true;
+  });
 
   /**
    * The channel's current run, its span (`undefined` while it is empty)
@@ -535,6 +550,20 @@ const makeCacheDatabase = (database: DatabaseSync) => {
      * throwing, and the caller tries again later.
      */
     checkpoint: (): boolean => numberOf(statements.checkpoint.get()?.["busy"]) === 0,
+
+    /**
+     * Whether a write since the last call put a newer text over an older
+     * one: an edit of a message, an excerpt of an edited parent, or a step
+     * that brought the layout up to date. The older text is still in the
+     * write-ahead log, and in the main file's pages it replaced until the
+     * log is copied back, so the caller truncates the log as after a
+     * removal ({@link openCacheDatabase} says why that is enough). Resets.
+     */
+    takeTextOverwritten: (): boolean => {
+      const taken = textOverwritten;
+      textOverwritten = false;
+      return taken;
+    },
 
     /** The account's workspaces, in the server's order; empty when none are cached. */
     workspaces: (): ReadonlyArray<WorkspaceView> => decodeWorkspaces(statements.workspaces.all()),
