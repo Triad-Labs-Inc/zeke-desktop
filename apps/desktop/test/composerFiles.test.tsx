@@ -172,7 +172,7 @@ const attachment = (
   size: 2.4 * megabyte,
   kind: null,
   status: "ready",
-  sent: 2.4 * megabyte,
+  uploadedBytes: 2.4 * megabyte,
   problem: null,
   wantsPreview: false,
   ...extra,
@@ -192,7 +192,7 @@ const draftWith = (
       offline: false,
       canSend: true,
       sending: null,
-      lastSend: null,
+      sendEnded: null,
       ...extra,
     },
   ],
@@ -373,14 +373,14 @@ describe("The tray", () => {
   it("dims an uploading file with its named progress, and shows none while it waits", async () => {
     const zeke = show({
       attachments: draftWith([
-        attachment("a-1", "report.pdf", { status: "uploading", sent: 0.96 * megabyte }),
+        attachment("a-1", "report.pdf", { status: "uploading", uploadedBytes: 0.96 * megabyte }),
       ]),
     });
     const bar = await screen.findByRole("progressbar", { name: "Uploading report.pdf" });
     expect(bar.getAttribute("aria-valuenow")).toBe("40");
     act(() =>
       zeke.pushAttachments(
-        draftWith([attachment("a-1", "report.pdf", { status: "waiting", sent: 0 })]),
+        draftWith([attachment("a-1", "report.pdf", { status: "waiting", uploadedBytes: 0 })]),
       ),
     );
     expect(screen.queryByRole("progressbar")).toBeNull();
@@ -461,9 +461,12 @@ describe("The lines under the box", () => {
 
   it("say uploads wait while offline", async () => {
     show({
-      attachments: draftWith([attachment("a-1", "report.pdf", { status: "waiting", sent: 0 })], {
-        offline: true,
-      }),
+      attachments: draftWith(
+        [attachment("a-1", "report.pdf", { status: "waiting", uploadedBytes: 0 })],
+        {
+          offline: true,
+        },
+      ),
     });
     expect(
       await screen.findByText(
@@ -474,10 +477,10 @@ describe("The lines under the box", () => {
 });
 
 /** A draft whose file is still uploading, with a send waiting for it or ended. */
-const waitingView = (lastSend: DraftEncoded["lastSend"], sending: DraftEncoded["sending"]) =>
-  draftWith([attachment("a-1", "report.pdf", { status: "uploading", sent: 10 })], {
+const waitingView = (sendEnded: DraftEncoded["sendEnded"], sending: DraftEncoded["sending"]) =>
+  draftWith([attachment("a-1", "report.pdf", { status: "uploading", uploadedBytes: 10 })], {
     sending,
-    lastSend,
+    sendEnded,
     canSend: sending === null,
   });
 
@@ -486,7 +489,7 @@ describe("Sending with files", () => {
     const zeke = show({
       attachments: draftWith([
         attachment("a-1", "report.pdf"),
-        attachment("a-2", "notes.txt", { status: "uploading", sent: 10 }),
+        attachment("a-2", "notes.txt", { status: "uploading", uploadedBytes: 10 }),
       ]),
     });
     const box = await textBox();
@@ -603,7 +606,7 @@ describe("Image previews", () => {
             kind: "png",
             size: photo.size,
             status: "waiting",
-            sent: 0,
+            uploadedBytes: 0,
             wantsPreview: true,
           }),
         ]),

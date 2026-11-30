@@ -30,7 +30,7 @@ import {
   problemSentence,
   sendableIds,
   sendReadiness,
-  sentBytesOf,
+  uploadedBytesOf,
   withAdded,
   withAttachment,
   withDraft,
@@ -116,7 +116,7 @@ describe("adding files", () => {
     expect(large).toMatchObject({
       status: "too-large",
       problem: "too-large",
-      previewWanted: false,
+      wantsPreview: false,
     });
     expect(small).toMatchObject({ status: "waiting", waitingFor: "turn" });
     expect(result.toUpload).toEqual(["attachment-2"]);
@@ -138,7 +138,7 @@ describe("adding files", () => {
       [{ ...newFile(1), kind: "png" }, newFile(2)],
       noneLeftOut,
     );
-    expect(draftOf(result.state, place).attachments.map((one) => one.previewWanted)).toEqual([
+    expect(draftOf(result.state, place).attachments.map((one) => one.wantsPreview)).toEqual([
       true,
       false,
     ]);
@@ -223,7 +223,7 @@ describe("sending", () => {
     expect(ended).toMatchObject({
       attachments: [],
       sending: null,
-      lastSend: { clientMessageId: "message-1", queued: true },
+      sendEnded: { clientMessageId: "message-1", queued: true },
     });
   });
 
@@ -247,7 +247,7 @@ describe("sending", () => {
     const removed = withoutAttachment(waiting, key, "attachment-0");
     expect(draftOf(removed, place)).toMatchObject({
       sending: null,
-      lastSend: { clientMessageId: "message-1", queued: false },
+      sendEnded: { clientMessageId: "message-1", queued: false },
     });
   });
 
@@ -263,11 +263,11 @@ describe("sending", () => {
     expect(canSendChosen(draft, ["attachment-1"])).toBe(true);
     expect(canSendChosen(draft, ["attachment-0", "attachment-1"])).toBe(false);
     const queued = withQueuedNow(
-      { ...draft, lastSend: { clientMessageId: "before", queued: false } },
+      { ...draft, sendEnded: { clientMessageId: "before", queued: false } },
       ["attachment-1"],
     );
     expect(queued.attachments.map((attachment) => attachment.id)).toEqual(["attachment-0"]);
-    expect(queued.lastSend).toBeNull();
+    expect(queued.sendEnded).toBeNull();
   });
 
   it("blocks Send for a file too large or failed, and for a send waiting already", () => {
@@ -316,10 +316,10 @@ describe("the view", () => {
     );
     const [attachment] = draftOf(state, place).attachments;
     if (attachment === undefined) throw new Error("No attachment");
-    expect(sentBytesOf(attachment)).toBe(0);
-    expect(sentBytesOf({ ...attachment, piecesStored: 2 })).toBe(2 * filePieceSize);
-    expect(sentBytesOf({ ...attachment, piecesStored: 3 })).toBe(2 * filePieceSize + 3);
-    expect(sentBytesOf({ ...attachment, status: "ready" })).toBe(2 * filePieceSize + 3);
+    expect(uploadedBytesOf(attachment)).toBe(0);
+    expect(uploadedBytesOf({ ...attachment, piecesStored: 2 })).toBe(2 * filePieceSize);
+    expect(uploadedBytesOf({ ...attachment, piecesStored: 3 })).toBe(2 * filePieceSize + 3);
+    expect(uploadedBytesOf({ ...attachment, status: "ready" })).toBe(2 * filePieceSize + 3);
   });
 
   it("lists only drafts that hold something, with the account's offline fact", () => {

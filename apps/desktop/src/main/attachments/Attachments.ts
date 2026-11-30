@@ -504,7 +504,7 @@ const makeAttachments = Effect.gen(function* () {
           problem: null,
           file: completed.file,
           preview: null,
-          previewWanted: false,
+          wantsPreview: false,
         })),
       );
     });
@@ -669,10 +669,10 @@ const makeAttachments = Effect.gen(function* () {
         yield* Deferred.await(answer).pipe(Effect.timeoutOption(previewWaitMillis));
         previewAnswers.delete(id);
         const waited = attachmentIn(yield* Ref.get(state), key, id);
-        if (waited?.previewWanted === true) {
+        if (waited?.wantsPreview === true) {
           // The window did not answer in time: the upload goes without.
           yield* update((now) =>
-            withAttachment(now, key, id, (held) => ({ ...held, previewWanted: false })),
+            withAttachment(now, key, id, (held) => ({ ...held, wantsPreview: false })),
           );
         }
       }
@@ -770,7 +770,7 @@ const makeAttachments = Effect.gen(function* () {
         return [result.toUpload, result.state] as const;
       });
       for (const id of toUpload) {
-        if (attachmentIn(yield* Ref.get(state), key, id)?.previewWanted === true) {
+        if (attachmentIn(yield* Ref.get(state), key, id)?.wantsPreview === true) {
           previewAnswers.set(id, yield* Deferred.make<void>());
         }
       }
@@ -905,7 +905,7 @@ const makeAttachments = Effect.gen(function* () {
       }
       // Some still upload: the message waits for them (`settleSend`).
       yield* update((now) =>
-        withDraft(now, key, { ...draftOf(now, place), sending, lastSend: null }),
+        withDraft(now, key, { ...draftOf(now, place), sending, sendEnded: null }),
       );
       return sendResult("waiting-for-files", clientMessageId);
     }).pipe(Semaphore.withPermit(sendLock));
@@ -979,10 +979,10 @@ const makeAttachments = Effect.gen(function* () {
       yield* update((now) =>
         withAttachment(now, draftKeyOf(place), id, (held) =>
           held.previewStored || held.status === "ready"
-            ? { ...held, previewWanted: false }
+            ? { ...held, wantsPreview: false }
             : {
                 ...held,
-                previewWanted: false,
+                wantsPreview: false,
                 preview: usable ? preview : null,
                 // The size goes with the start, so only before it.
                 ...(held.fileId === null && sized ? { width, height } : {}),

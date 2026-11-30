@@ -142,7 +142,7 @@ export interface Attachment {
   /** The file as the server completed it, once `ready`. */
   readonly file: MessageFile | null;
   /** Whether the upload still waits for the window's preview. */
-  readonly previewWanted: boolean;
+  readonly wantsPreview: boolean;
   /** The window's preview, until the server stores it. */
   readonly preview: Uint8Array | null;
   readonly previewStored: boolean;
@@ -168,7 +168,7 @@ export interface Draft<Prepared> {
   readonly attachments: ReadonlyArray<Attachment>;
   readonly notice: string | null;
   readonly sending: PendingSend<Prepared> | null;
-  readonly lastSend: { readonly clientMessageId: string; readonly queued: boolean } | null;
+  readonly sendEnded: { readonly clientMessageId: string; readonly queued: boolean } | null;
 }
 
 /** Every draft holding something, by {@link draftKeyOf}, and the accounts offline for uploads. */
@@ -191,7 +191,7 @@ const emptyDraft = <Prepared>(place: DraftPlace): Draft<Prepared> => ({
   attachments: [],
   notice: null,
   sending: null,
-  lastSend: null,
+  sendEnded: null,
 });
 
 /** Whether a draft holds nothing worth keeping: it then leaves the state. */
@@ -199,7 +199,7 @@ const isEmpty = <Prepared>(draft: Draft<Prepared>) =>
   draft.attachments.length === 0 &&
   draft.notice === null &&
   draft.sending === null &&
-  draft.lastSend === null;
+  draft.sendEnded === null;
 
 /** `state` with the draft of `key` replaced by `draft`, or left out when it holds nothing. */
 export const withDraft = <Prepared>(
@@ -295,7 +295,7 @@ const attachmentOf = (added: NewAttachment): Attachment => {
     pieceSize: filePieceSize,
     serverKind: null,
     file: null,
-    previewWanted: !tooLarge && added.kind !== null,
+    wantsPreview: !tooLarge && added.kind !== null,
     preview: null,
     previewStored: false,
     width: null,
@@ -380,22 +380,22 @@ export const withoutAttachment = <Prepared>(
     ...(endsSend && draft.sending !== null
       ? {
           sending: null,
-          lastSend: { clientMessageId: draft.sending.clientMessageId, queued: false },
+          sendEnded: { clientMessageId: draft.sending.clientMessageId, queued: false },
         }
       : {}),
   });
 };
 
 /** How many bytes of `attachment` the server holds, for the progress. */
-export const sentBytesOf = (attachment: Attachment) => {
+export const uploadedBytesOf = (attachment: Attachment) => {
   if (attachment.status === "ready") {
     return attachment.size;
   }
-  let sent = 0;
+  let uploaded = 0;
   for (let piece = 1; piece <= attachment.piecesStored; piece += 1) {
-    sent += pieceLengthOf(attachment.size, piece, attachment.pieceSize);
+    uploaded += pieceLengthOf(attachment.size, piece, attachment.pieceSize);
   }
-  return Math.min(sent, attachment.size);
+  return Math.min(uploaded, attachment.size);
 };
 
 /** A failed upload's problem; the window's tile adds its Try again button. */
@@ -454,7 +454,7 @@ export const withQueuedNow = <Prepared>(
   return {
     ...draft,
     attachments: draft.attachments.filter((attachment) => !taken.has(attachment.id)),
-    lastSend: null,
+    sendEnded: null,
   };
 };
 
@@ -526,7 +526,7 @@ export const withSendEnded = <Prepared>(
       ? draft.attachments.filter((attachment) => !sent.has(attachment.id))
       : draft.attachments,
     sending: null,
-    lastSend: { clientMessageId: draft.sending.clientMessageId, queued },
+    sendEnded: { clientMessageId: draft.sending.clientMessageId, queued },
   };
 };
 
@@ -692,9 +692,9 @@ const draftView = <Prepared>(
     size: attachment.size,
     kind: attachment.kind,
     status: attachment.status,
-    sent: sentBytesOf(attachment),
+    uploadedBytes: uploadedBytesOf(attachment),
     problem: problemSentence(attachment),
-    wantsPreview: attachment.previewWanted,
+    wantsPreview: attachment.wantsPreview,
   })),
   notice: draft.notice,
   offline: offline.has(draft.place.accountId),
@@ -703,7 +703,7 @@ const draftView = <Prepared>(
     draft.sending === null
       ? null
       : { clientMessageId: draft.sending.clientMessageId, text: draft.sending.text },
-  lastSend: draft.lastSend,
+  sendEnded: draft.sendEnded,
 });
 
 /** The view the window gets: every draft holding something. */

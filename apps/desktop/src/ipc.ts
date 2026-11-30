@@ -1029,7 +1029,7 @@ export interface ZekeApi {
    * (those the tray shows) to the box of `draft`; `alsoInChannel` is a
    * reply box's "Also send to". `queued` clears the box as a text-only
    * send does; `waiting-for-files` keeps the text in the box, which takes
-   * no other send, until the draft's `lastSend` with this id says how it
+   * no other send, until the draft's `sendEnded` with this id says how it
    * ended.
    */
   sendWithAttachments(

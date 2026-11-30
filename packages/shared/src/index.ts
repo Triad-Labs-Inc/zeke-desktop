@@ -257,7 +257,7 @@ export {
   AttachmentStatus,
   AttachmentsSendAnswer,
   type AttachmentsSendAnswerEncoded,
-  AttachmentsSendEndView,
+  AttachmentsSendEndedView,
   AttachmentsSendingView,
   AttachmentsSendOutcome,
   AttachmentsSendRequest,

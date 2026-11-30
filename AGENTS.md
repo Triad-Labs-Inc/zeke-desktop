@@ -1775,7 +1775,7 @@ values of the window's `draftKeyOf`. The traps:
   nothing may hold up a quit). The server's sweep removes the rest.
 - A send with files is queued once every file is ready; until then the
   box keeps its text and takes no other send (`DraftAttachmentsView.sending`,
-  then `lastSend`), so a channel's messages keep their order. It goes
+  then `sendEnded`), so a channel's messages keep their order. It goes
   into `Messages`' send queue through `prepareSend` (checked when the
   person pressed Send) and `queuePrepared`; `Messages` does not depend on
   `Attachments`, and tells it when the server answered an account
@@ -1822,7 +1822,7 @@ In the window (`composer-files.tsx`, `file-drop.tsx`,
   drag region; where the person cannot post, there is none.
 - A send that waits for its files keeps the box's typed text in the
   provider (`rememberWaiting`), so the box can go and come back meanwhile;
-  `lastSend` then empties it or puts the text back (`putBack`). The edit
+  `sendEnded` then empties it or puts the text back (`putBack`). The edit
   box has none of this: an edit never changes a message's files.
 
 ### Live delivery in the desktop app

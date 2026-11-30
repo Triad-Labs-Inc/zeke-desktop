@@ -233,7 +233,7 @@ describe("attaching a file", () => {
           name: "notes.txt",
           size: 1000,
           kind: null,
-          sent: 1000,
+          uploadedBytes: 1000,
           problem: null,
         });
         const [upload] = world.files.uploads;
@@ -331,7 +331,7 @@ describe("attaching a file", () => {
           assert.deepInclude(draft?.attachments[0], {
             status: "too-large",
             problem: "312 MB. The most is 100 MB.",
-            sent: 0,
+            uploadedBytes: 0,
           });
           assert.isFalse(draft?.canSend);
           assert.isFalse(world.files.uploads.some((upload) => upload.name === "film.mov"));
@@ -530,7 +530,7 @@ describe("an attachment's upload", () => {
           const failed = draftIn(yield* waitForAll(world.draft, "failed", 1), world.draft);
           assert.deepInclude(failed?.attachments[0], {
             problem: uploadFailedSentence,
-            sent: filePieceSize,
+            uploadedBytes: filePieceSize,
           });
           assert.isFalse(failed?.canSend);
           yield* attachments.retry(world.draft, failed?.attachments[0]?.id ?? "");
@@ -911,12 +911,12 @@ describe("sending with files", () => {
           gate.open();
           const ended = yield* waitForAttachments(
             (view) =>
-              draftIn(view, world.draft)?.lastSend?.clientMessageId === sent.clientMessageId,
+              draftIn(view, world.draft)?.sendEnded?.clientMessageId === sent.clientMessageId,
           );
           assert.deepInclude(draftIn(ended, world.draft), {
             attachments: [],
             sending: null,
-            lastSend: { clientMessageId: sent.clientMessageId ?? "", queued: true },
+            sendEnded: { clientMessageId: sent.clientMessageId ?? "", queued: true },
           });
           yield* waitForMessages((view) =>
             (view.channel?.messages ?? []).some(
@@ -950,10 +950,10 @@ describe("sending with files", () => {
         gate.open();
         const ended = yield* waitForAttachments(
           (view) =>
-            draftIn(view, world.draft)?.lastSend !== null &&
-            draftIn(view, world.draft)?.lastSend !== undefined,
+            draftIn(view, world.draft)?.sendEnded !== null &&
+            draftIn(view, world.draft)?.sendEnded !== undefined,
         );
-        assert.deepInclude(draftIn(ended, world.draft)?.lastSend, {
+        assert.deepInclude(draftIn(ended, world.draft)?.sendEnded, {
           clientMessageId: sent.clientMessageId ?? "",
           queued: false,
         });

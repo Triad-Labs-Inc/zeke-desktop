@@ -134,7 +134,7 @@ function RemoveButton({ name, onRemove }: { name: string; onRemove: () => Promis
 
 /** An upload's bar, 4 high, along the bottom of a tray item. */
 function UploadBar({ attachment }: { attachment: AttachmentEncoded }) {
-  const percent = uploadPercent(attachment.sent, attachment.size);
+  const percent = uploadPercent(attachment.uploadedBytes, attachment.size);
   return (
     <Progress
       tone="overlay"

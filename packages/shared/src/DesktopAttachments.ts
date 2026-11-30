@@ -42,7 +42,7 @@ export type DraftPlace = typeof DraftPlace.Type;
  *   (`DraftAttachmentsView.offline`), for the account's sign-in to be
  *   confirmed, or for the server's limit on uploads to pass; it starts by
  *   itself.
- * - `uploading`: on its way; `sent` says how far.
+ * - `uploading`: on its way; `uploadedBytes` says how far.
  * - `ready`: on the server, ready to send.
  * - `failed`: the upload stopped; `problem` says why, and Try again
  *   (`retryAttachment`) starts it again.
@@ -73,7 +73,7 @@ export const AttachmentView = Schema.Struct({
   kind: Schema.NullOr(FileKind),
   status: AttachmentStatus,
   /** How many of its bytes the server holds, for the progress: 0 to `size`. */
-  sent: Schema.Int,
+  uploadedBytes: Schema.Int,
   /** Why it is `too-large` or `failed`, as a sentence for people; `null` otherwise. */
   problem: Schema.NullOr(Schema.String),
   /**
@@ -91,7 +91,7 @@ export type AttachmentView = typeof AttachmentView.Type;
  * A send waiting for its files: the person pressed Send while some were
  * still uploading. The message is queued, with this id, as soon as they
  * are all ready; meanwhile the box keeps the text and takes no other
- * send. When it ends, `lastSend` says how.
+ * send. When it ends, `sendEnded` says how.
  */
 export const AttachmentsSendingView = Schema.Struct({
   clientMessageId: Schema.String,
@@ -106,12 +106,12 @@ export type AttachmentsSendingView = typeof AttachmentsSendingView.Type;
  * text, as after any send); otherwise an upload failed or was removed, and
  * its files are back in the tray with the problem.
  */
-export const AttachmentsSendEndView = Schema.Struct({
+export const AttachmentsSendEndedView = Schema.Struct({
   clientMessageId: Schema.String,
   queued: Schema.Boolean,
 });
 
-export type AttachmentsSendEndView = typeof AttachmentsSendEndView.Type;
+export type AttachmentsSendEndedView = typeof AttachmentsSendEndedView.Type;
 
 /** One text box's attachments. Only drafts that hold something are listed. */
 export const DraftAttachmentsView = Schema.Struct({
@@ -136,7 +136,7 @@ export const DraftAttachmentsView = Schema.Struct({
    */
   canSend: Schema.Boolean,
   sending: Schema.NullOr(AttachmentsSendingView),
-  lastSend: Schema.NullOr(AttachmentsSendEndView),
+  sendEnded: Schema.NullOr(AttachmentsSendEndedView),
 });
 
 export type DraftAttachmentsView = typeof DraftAttachmentsView.Type;

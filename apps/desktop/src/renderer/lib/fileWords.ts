@@ -63,11 +63,11 @@ export function middleCut(name: string, max = tileNameLength): string {
 }
 
 /** How far an upload is, in whole percent, 0 to 100 (an empty file is done). */
-export function uploadPercent(sent: number, size: number): number {
+export function uploadPercent(uploadedBytes: number, size: number): number {
   if (size <= 0) {
     return 100;
   }
-  return Math.min(100, Math.max(0, Math.floor((sent / size) * 100)));
+  return Math.min(100, Math.max(0, Math.floor((uploadedBytes / size) * 100)));
 }
 
 /** The extension a pasted image gets from its type. */

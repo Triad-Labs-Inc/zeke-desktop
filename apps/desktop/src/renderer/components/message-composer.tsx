@@ -345,7 +345,7 @@ export function MessageComposer({
   const attachments = files?.attachments ?? [];
   const hasFiles = attachments.length > 0;
   // A send waiting for its files to finish uploading: the box shows its
-  // text, read-only, until the main process says how it ended (`lastSend`).
+  // text, read-only, until the main process says how it ended (`sendEnded`).
   const waiting = files?.sending ?? null;
   const waitingText =
     waiting === null
@@ -353,24 +353,24 @@ export function MessageComposer({
       : (attachmentActions.waitingText(waiting.clientMessageId)?.text ?? waiting.text);
   const sending = state.handedOver !== null || waiting !== null;
   const boxText = waitingText ?? shownText(state);
-  const lastSendId = files?.lastSend?.clientMessageId;
-  const lastSendQueued = files?.lastSend?.queued;
+  const sendEndedId = files?.sendEnded?.clientMessageId;
+  const sendEndedQueued = files?.sendEnded?.queued;
   useEffect(() => {
-    if (lastSendId === undefined) {
+    if (sendEndedId === undefined) {
       return;
     }
-    const typed = attachmentActions.takeWaiting(lastSendId);
+    const typed = attachmentActions.takeWaiting(sendEndedId);
     if (typed === undefined) {
       return;
     }
-    if (lastSendQueued === true) {
+    if (sendEndedQueued === true) {
       onQueued?.();
     } else {
       // Not queued (a file failed or was removed): the text is the box's
       // draft again, editable, with the files back in the tray.
       messages.putBack(draftKey, typed.text, typed.picked);
     }
-  }, [lastSendId, lastSendQueued, attachmentActions, onQueued, messages, draftKey]);
+  }, [sendEndedId, sendEndedQueued, attachmentActions, onQueued, messages, draftKey]);
   // An edit is never queued: the queue's caps do not apply to it.
   const cap = edit === undefined ? (view?.queueFull ?? null) : null;
 
@@ -562,7 +562,7 @@ export function MessageComposer({
    * Queued, the box empties as after any send. Some still uploading, the
    * main process queues the message once they are ready: the box shows
    * the text read-only meanwhile (`waiting`), and the effect below empties
-   * it or puts the text back when `lastSend` says how it ended. Anything
+   * it or puts the text back when `sendEnded` says how it ended. Anything
    * else puts the text back, as a send that was not queued does.
    */
   const sendWithFiles = async (sent: string, sentPicked: ReadonlyArray<NamedPerson>) => {

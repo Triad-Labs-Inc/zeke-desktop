@@ -180,8 +180,8 @@ function renderList(messages: MessageEncoded[], moderates = false) {
   return zeke;
 }
 
-/** The channel's box holding one file on its way, `sent` bytes of 1000 sent. */
-const progress = (sent: number) => ({
+/** The channel's box holding one file on its way, `uploadedBytes` of its 1000 uploaded. */
+const progress = (uploadedBytes: number) => ({
   _tag: "AttachmentsView" as const,
   drafts: [
     {
@@ -198,7 +198,7 @@ const progress = (sent: number) => ({
           size: 1000,
           kind: null,
           status: "uploading" as const,
-          sent,
+          uploadedBytes,
           problem: null,
           wantsPreview: false,
         },
@@ -207,7 +207,7 @@ const progress = (sent: number) => ({
       offline: false,
       canSend: true,
       sending: null,
-      lastSend: null,
+      sendEnded: null,
     },
   ],
 });

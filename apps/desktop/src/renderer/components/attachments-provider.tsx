@@ -176,9 +176,9 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
         return answer;
       },
       rememberWaiting: (draft, clientMessageId, typed) => {
-        const lastSend = draftAttachmentsOf(current.view, draft)?.lastSend;
-        if (lastSend?.clientMessageId === clientMessageId) {
-          return lastSend.queued;
+        const sendEnded = draftAttachmentsOf(current.view, draft)?.sendEnded;
+        if (sendEnded?.clientMessageId === clientMessageId) {
+          return sendEnded.queued;
         }
         current.waiting.set(clientMessageId, typed);
         return null;
