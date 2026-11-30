@@ -34,6 +34,8 @@ import { Unread } from "../unread/Unread.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import { makeLoadFailures } from "./loadFailures.ts";
 import {
+  cachedChangeStep,
+  cachedChannelsBehind,
   type ChangeCatchUpStep,
   finishChangeCatchUp,
   reachedBy,
@@ -46,6 +48,7 @@ import {
   forgetChannel,
   forgetWorkspace,
   keepLatestKnownOf,
+  latestChangeOf,
   raiseLatestChange,
   raiseLatestKnown,
   raiseLatestKnownOfWorkspace,
@@ -749,6 +752,91 @@ const makeMessages = Effect.gen(function* () {
       // Not told to the window: the number is not in the view.
       yield* Ref.update(state, (current) => raiseLatestChange(current, key, change));
       yield* catchUpChanges;
+      yield* catchUpCachedChanges(key.accountId, key.workspaceId);
+    });
+
+  /**
+   * Catches up, into the cache alone, the changes of the cached channels
+   * of a workspace that are not on screen (see `changeCatchUp.ts`): one
+   * channel at a time, at most `maxCachedChannelsPerPass` a pass, in the
+   * background, and at most one more pass asked while one runs.
+   */
+  const catchUpCachedChanges = (accountId: string, workspaceId: string) =>
+    coalesced(
+      `cached changes ${accountId} ${workspaceId}`,
+      Effect.gen(function* () {
+        const cached = yield* cache.changesKnownOfRuns(accountId, workspaceId);
+        const behind = cachedChannelsBehind(yield* Ref.get(state), accountId, workspaceId, cached);
+        for (const { key, known } of behind) {
+          if (!(yield* catchUpCachedChannel(key, known))) {
+            return;
+          }
+        }
+      }),
+    );
+
+  /**
+   * Catches the cached run of channel `key`, not on screen, up from the
+   * changes it knows (`known`) to the latest heard of, page after page,
+   * into the cache alone (`cachedChangeStep`). It stops once the channel
+   * comes on screen (its own catch-up takes over), without a session it
+   * may use, after a failure, or after a page that took it no further.
+   * Returns whether the pass may go on to the next channel (no failure).
+   */
+  const catchUpCachedChannel = (key: ChannelKey, known: number): Effect.Effect<boolean> =>
+    Effect.gen(function* () {
+      let from = known;
+      for (;;) {
+        const current = yield* Ref.get(state);
+        const step = isOnScreen(current, key)
+          ? undefined
+          : cachedChangeStep(from, latestChangeOf(current, key));
+        if (step === undefined) {
+          return true;
+        }
+        if (step.kind === "drop") {
+          yield* cache.emptyRun(key);
+          return true;
+        }
+        const session = yield* sendingSession(key.accountId, false);
+        if (session === undefined) {
+          return false;
+        }
+        const load = { ...key, token: session.token };
+        const channelSavesBefore = yield* cache.channelSaves(key.accountId, key.workspaceId);
+        const answer = yield* server
+          .listMessagesChangedAfter(session.token, key.workspaceId, key.channelId, {
+            changedAfter: from,
+            limit: messageChangesMaxLimit,
+          })
+          .pipe(Effect.result);
+        if (Result.isFailure(answer)) {
+          // Nothing of the state is this load's: only what it found gone.
+          yield* loadFailed(
+            "Catching up changes to a saved channel",
+            load,
+            channelSavesBefore,
+            answer.failure,
+            (unchanged) => [undefined, unchanged] as const,
+          );
+          // `loadFailed` repairs only what a late answer found gone.
+          if (answer.failure instanceof NotSignedIn) {
+            yield* repairAfter(key, session.token, answer.failure);
+          }
+          return false;
+        }
+        const reached = reachedBy(answer.success);
+        yield* cache.saveChanges(key, answer.success.messages, { from, reached });
+        // Not told to the window: the number is not in the view.
+        yield* Ref.update(state, (latest) =>
+          raiseLatestChange(latest, key, answer.success.latestChange),
+        );
+        yield* noteSuccess(key.accountId, session.token);
+        if (reached <= from) {
+          return true;
+        }
+        from = reached;
+      }
     });
 
   /**
@@ -848,6 +936,7 @@ const makeMessages = Effect.gen(function* () {
       yield* Ref.update(state, (current) =>
         raiseLatestKnownOfWorkspace(current, session.accountId, workspaceId, sequences),
       );
+      yield* catchUpCachedChanges(session.accountId, workspaceId);
       if (!onScreenHere) {
         return answer.success;
       }

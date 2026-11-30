@@ -344,6 +344,15 @@ export const openCacheDatabase = (
   }
 };
 
+/**
+ * The channels of a workspace whose run holds messages, and how far their
+ * changes are known: through `channels_workspace_id_idx`, so only that
+ * workspace's channel rows are looked at (`test/cacheMessages.test.ts`
+ * checks the plan).
+ */
+export const changesKnownOfRunsSql = `SELECT channel_id AS id, changes_known AS changesKnown
+  FROM channels WHERE workspace_id = ? AND run_first IS NOT NULL`;
+
 /** `stretch`, read from a run, as fresh as the run's changes are known. */
 const asFreshAs = <A extends { readonly latestChange?: number | undefined }>(
   stretch: A | undefined,
@@ -379,6 +388,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     runsOf: database.prepare(
       "SELECT channel_id AS id, run_id AS runId FROM channels WHERE workspace_id = ?",
     ),
+    changesKnownOfRuns: database.prepare(changesKnownOfRunsSql),
     runOf: database.prepare(
       `SELECT run_id AS runId, run_first AS first, run_last AS last, changes_known AS changesKnown
        FROM channels WHERE channel_id = ? AND workspace_id = ?`,
@@ -821,6 +831,36 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
           }
         }
         return current;
+      }),
+
+    /**
+     * How far the changes are known (`changes_known`) of each channel of
+     * `workspaceId` whose run holds messages, by channel id: one small
+     * statement over the workspace's channel rows, for the catch-up of
+     * changes of the channels not on screen (`changeCatchUp.ts`).
+     */
+    changesKnownOfRuns: (workspaceId: string): ReadonlyMap<string, number> =>
+      new Map(
+        statements.changesKnownOfRuns
+          .all(workspaceId)
+          .map((row) => [textOf(row["id"]), numberOf(row["changesKnown"])] as const),
+      ),
+
+    /**
+     * Drops the channel's run, if it holds messages, for an empty one that
+     * knows nothing: its rows are deleted in the background (`dropped_runs`),
+     * and the next open loads the channel from the server. For a run whose
+     * changes are too far behind to catch up. Returns whether it dropped one.
+     */
+    emptyRun: (workspaceId: string, channelId: string) =>
+      inTransaction(database, () => {
+        const run = runOf(workspaceId, channelId);
+        if (run?.span === undefined) {
+          return false;
+        }
+        statements.setRun.run(randomUUID(), null, null, 0, channelId);
+        statements.dropRun.run(run.runId);
+        return true;
       }),
 
     /**

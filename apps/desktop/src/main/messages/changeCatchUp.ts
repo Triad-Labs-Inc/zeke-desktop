@@ -40,7 +40,18 @@ import { withoutReplies, withParentDeleted } from "./openThread.ts";
  *   not hold is left out, but the number moves all the same
  *   ({@link finishChangeCatchUp}). Another channel is caught up when it
  *   is opened, from what it knows in the cache against what the app heard
- *   since: nothing is fetched for a channel not on screen.
+ *   since.
+ * - A channel not on screen whose cached run is behind the latest change
+ *   heard is caught up into the cache alone, so a delete's text leaves the
+ *   file there too, and a channel opened offline shows the tombstone:
+ *   after a `MessagesChanged` for it, and after each live open or passed
+ *   check for every channel of the workspace (its `channel-sequences`).
+ *   One channel at a time, at most {@link maxCachedChannelsPerPass} a
+ *   pass (the rest at the next), each from its cached `changes_known`
+ *   ({@link cachedChannelsBehind}); past {@link maxChangeCatchUpDistance}
+ *   its cached run is dropped with no request, and the next open loads it
+ *   ({@link cachedChangeStep}). A workspace's pass is coalesced
+ *   (`makeCoalesced`): a storm of notices starts at most one more.
  * - More than {@link maxChangeCatchUpDistance} behind (an old cache file,
  *   or a long sleep), one newest page replaces the run instead (`fresh`),
  *   as `maxCatchUpDistance` does for messages: older messages then load on
@@ -57,9 +68,9 @@ import { withoutReplies, withParentDeleted } from "./openThread.ts";
  *   parent is dropped turns `deleted` ({@link withChangedMessagesIn}).
  *
  * What it costs: no request while nothing changed (the numbers come with
- * answers the app asks for anyway); otherwise one request per channel on
- * screen or opened that changed, per {@link messageChangesMaxLimit}
- * changes.
+ * answers the app asks for anyway); otherwise one request per changed
+ * channel on screen, opened, or holding a cached run, per
+ * {@link messageChangesMaxLimit} changes.
  */
 
 /**
@@ -67,6 +78,53 @@ import { withoutReplies, withParentDeleted } from "./openThread.ts";
  * page; past this one newest page replaces the run (see the top).
  */
 export const maxChangeCatchUpDistance = messageChangesMaxLimit * 5;
+
+/** How many channels not on screen one pass catches up at most; the rest wait for the next. */
+export const maxCachedChannelsPerPass = 10;
+
+/**
+ * The channels of a workspace not on screen whose cached run knows fewer
+ * changes than the app heard of, with what each knows (`cached`, from
+ * `Cache.changesKnownOfRuns`), at most {@link maxCachedChannelsPerPass}.
+ */
+export const cachedChannelsBehind = (
+  state: MessagesState,
+  accountId: string,
+  workspaceId: string,
+  cached: ReadonlyMap<string, number>,
+): ReadonlyArray<{ readonly key: ChannelKey; readonly known: number }> => {
+  const onScreen = state.channel?.target;
+  const behind: Array<{ readonly key: ChannelKey; readonly known: number }> = [];
+  for (const [channelId, known] of cached) {
+    const key = { accountId, workspaceId, channelId };
+    if (onScreen !== undefined && isSameChannel(onScreen, key)) {
+      continue;
+    }
+    if (latestChangeOf(state, key) > known) {
+      behind.push({ key, known });
+    }
+    if (behind.length === maxCachedChannelsPerPass) {
+      break;
+    }
+  }
+  return behind;
+};
+
+/**
+ * What catching up a cached channel not on screen does next, from the
+ * changes its run knows and the latest it heard of: nothing when it is up
+ * to date, a page of changes after `from`, or, past
+ * {@link maxChangeCatchUpDistance}, dropping its run with no request.
+ */
+export const cachedChangeStep = (
+  known: number,
+  heard: number,
+): { readonly kind: "changes"; readonly from: number } | { readonly kind: "drop" } | undefined =>
+  heard <= known
+    ? undefined
+    : heard - known > maxChangeCatchUpDistance
+      ? { kind: "drop" }
+      : { kind: "changes", from: known };
 
 /** A catch-up of changes: the changes after `from`, to run with `token`. */
 export interface StartedChangeLoad extends StartedMessagesLoad {

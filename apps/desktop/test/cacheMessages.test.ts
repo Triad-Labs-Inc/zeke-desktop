@@ -3,7 +3,7 @@ import type { ChannelView, Message } from "@zeke/shared";
 import { DateTime } from "effect";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach } from "vitest";
-import { openCacheDatabase } from "../src/main/cache/cacheDatabase.ts";
+import { changesKnownOfRunsSql, openCacheDatabase } from "../src/main/cache/cacheDatabase.ts";
 import { cacheFileName, prepareCacheFile } from "../src/main/cache/cacheFiles.ts";
 import { messageRowStatements } from "../src/main/cache/cacheMessages.ts";
 import {
@@ -143,6 +143,33 @@ describe("the statements on message rows", () => {
       raw.close();
       database.close();
     }
+  });
+});
+
+describe("the channels with a run", () => {
+  it("are read through the workspace's index, with how far their changes are known", () => {
+    const { filePath, database } = openFile();
+    const raw = new DatabaseSync(filePath);
+    try {
+      const plan = raw
+        .prepare(`EXPLAIN QUERY PLAN ${changesKnownOfRunsSql}`)
+        .all(null)
+        .map((row) => String(row["detail"]))
+        .join(" | ");
+      assert.include(plan, "channels_workspace_id_idx", plan);
+    } finally {
+      raw.close();
+    }
+    // A channel with no message saved has no run to catch up.
+    assert.deepStrictEqual(database.changesKnownOfRuns(engine), new Map());
+    database.saveMessages(engine, generalId, pageAt([written(1)], 1, 4));
+    assert.deepStrictEqual(database.changesKnownOfRuns(engine), new Map([[generalId, 4]]));
+    // Emptied, it has none again.
+    assert.isTrue(database.emptyRun(engine, generalId));
+    assert.deepStrictEqual(database.changesKnownOfRuns(engine), new Map());
+    assert.isUndefined(database.newestMessages(engine, generalId, 50));
+    assert.isTrue(database.hasDroppedRuns());
+    database.close();
   });
 });
 

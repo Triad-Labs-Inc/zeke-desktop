@@ -2,12 +2,19 @@ import type { Message, MessagePage } from "@zeke/shared";
 import { DateTime } from "effect";
 import { describe, expect, it } from "vitest";
 import type { MessageStretch } from "../src/main/cache/messageRuns.ts";
-import { withChangedMessagesIn } from "../src/main/messages/changeCatchUp.ts";
+import {
+  cachedChangeStep,
+  cachedChannelsBehind,
+  maxCachedChannelsPerPass,
+  maxChangeCatchUpDistance,
+  withChangedMessagesIn,
+} from "../src/main/messages/changeCatchUp.ts";
 import {
   forgetChannel,
   forgetWorkspace,
   keepLatestKnownOf,
   latestKnownOf,
+  raiseLatestChange,
   raiseLatestKnown,
   raiseLatestKnownOfWorkspace,
 } from "../src/main/messages/latestKnown.ts";
@@ -841,5 +848,32 @@ describe("a thread's summary", () => {
     // A feed page read before the delete brings reply 5 and its count.
     const stale = addMessages(deleted, general, feed([replyCounting(5, 1, 3)]));
     expect(stale.channel?.messages[0]?.thread?.replyCount).toBe(2);
+  });
+});
+
+describe("the cached channels not on screen", () => {
+  it("are caught up when behind what was heard, never the one on screen, a bounded number a pass", () => {
+    const loaded = loadedWith(page(range(1, 2), 2, false));
+    const channelIds = Array.from(
+      { length: maxCachedChannelsPerPass + 3 },
+      (_, index) => `20000000-0000-4000-8000-${String(100 + index).padStart(12, "0")}`,
+    );
+    const heard = [general.channelId, ...channelIds].reduce(
+      (state, channelId) => raiseLatestChange(state, { ...general, channelId }, 4),
+      loaded,
+    );
+    const saved = new Map([
+      [general.channelId, 0],
+      ...channelIds.map((channelId) => [channelId, 0] as const),
+      [design.channelId, 0],
+    ]);
+    const behind = cachedChannelsBehind(heard, "ada", general.workspaceId, saved);
+    expect(behind).toHaveLength(maxCachedChannelsPerPass);
+    expect(behind.some(({ key }) => key.channelId === general.channelId)).toBe(false);
+    // Nothing heard past what it knows: nothing to do.
+    expect(behind.some(({ key }) => key.channelId === design.channelId)).toBe(false);
+    expect(cachedChangeStep(4, 4)).toBeUndefined();
+    expect(cachedChangeStep(1, 4)).toEqual({ kind: "changes", from: 1 });
+    expect(cachedChangeStep(0, maxChangeCatchUpDistance + 1)).toEqual({ kind: "drop" });
   });
 });

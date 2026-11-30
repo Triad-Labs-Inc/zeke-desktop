@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { MessagesViewEncoded } from "@zeke/shared";
 import { Effect, Fiber, Logger, Random } from "effect";
+import { TestClock } from "effect/testing";
 import { existsSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
@@ -754,6 +755,136 @@ describe("Deletes from elsewhere", () => {
             inRows: false,
             inLog: false,
           });
+        }),
+      );
+    }),
+  );
+});
+
+describe("Changes in a saved channel not on screen", () => {
+  it.effect(
+    "are caught up into the cache: a delete's and an edit's earlier text leave the file, and it opens offline without them",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, messageRoutes, plans } = setup;
+        const secret = messageRoutes.post(plans, grace, "zq-secret-plan");
+        const kept = messageRoutes.post(plans, grace, "zq-first-draft");
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            // #plans gets a saved run, then another channel comes on screen.
+            yield* showChannel(setup, plans.id);
+            yield* showChannel(setup, setup.general.id);
+            const readsBefore = changeReads(world).length;
+            // Grace deletes one and edits the other, on her computer.
+            messageRoutes.remove(secret);
+            messageRoutes.edit(kept, "zq-second-draft");
+            tellChanged(setup, plans.id, messageRoutes.latestChangeOf(plans.id));
+            yield* settleALot;
+            assert.deepStrictEqual(changeReads(world).slice(readsBefore), [
+              "?changedAfter=0&limit=100",
+            ]);
+            // The write-ahead log is truncated a moment after the text was written over.
+            yield* TestClock.adjust("1 second");
+            yield* settleALot;
+            assert.deepStrictEqual(cacheFileHolds(setup, "zq-secret-plan"), {
+              inRows: false,
+              inLog: false,
+            });
+            assert.deepStrictEqual(cacheFileHolds(setup, "zq-first-draft"), {
+              inRows: false,
+              inLog: false,
+            });
+            // Offline, #plans opens from the file as it is now.
+            world.server.mode = "down";
+            yield* (yield* Channels).select(ada.id, setup.engine, plans.id);
+            const offline = yield* waitForMessages(
+              (view) =>
+                view.channel?.channelId === plans.id &&
+                view.channel.messages.some((message) => message.text === "zq-second-draft"),
+            );
+            assert.isUndefined(rowOf(offline, secret));
+            assert.isFalse(logged.some((line) => line.includes("zq-") || line.includes(secret.id)));
+          }),
+        );
+      }),
+  );
+
+  it.effect("ask nothing when nothing changed, and one read for a storm of notices", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, messageRoutes, plans, engine, token } = setup;
+      const plan = messageRoutes.post(plans, grace, "A plan");
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* showChannel(setup, plans.id);
+          yield* showChannel(setup, setup.general.id);
+          const readsBefore = changeReads(world).length;
+          yield* (yield* Messages).catchUpWorkspace({ accountId: ada.id, token }, engine);
+          yield* settleALot;
+          assert.lengthOf(changeReads(world).slice(readsBefore), 0);
+          // Edits arrive one by one, their notices while the first read is out.
+          const held = holdRequests(
+            world,
+            `/api/workspaces/${engine}/channels/${plans.id}/messages`,
+            {
+              count: 1,
+            },
+          );
+          messageRoutes.edit(plan, "Plan one");
+          tellChanged(setup, plans.id, messageRoutes.latestChangeOf(plans.id));
+          yield* waitUntil("the read out", () => held.held() === 1);
+          for (let index = 2; index <= 6; index += 1) {
+            messageRoutes.edit(plan, `Plan ${index}`);
+            tellChanged(setup, plans.id, messageRoutes.latestChangeOf(plans.id));
+          }
+          yield* settleALot;
+          held.release();
+          yield* settleALot;
+          // The read out, answered once released, holds every edit: the
+          // pass the notices asked for meanwhile finds nothing left to read.
+          assert.lengthOf(changeReads(world).slice(readsBefore), 1);
+          assert.isFalse(cacheFileHolds(setup, "Plan one").inRows);
+          assert.isTrue(cacheFileHolds(setup, "Plan 6").inRows);
+        }),
+      );
+    }),
+  );
+
+  it.effect("too far behind, drop the saved run with no request, and the next open loads it", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, messageRoutes, plans, engine, token } = setup;
+      const plan = messageRoutes.post(plans, grace, "zq-old-plan");
+      const other = messageRoutes.post(plans, grace, "zq-other-plan");
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* showChannel(setup, plans.id);
+          yield* showChannel(setup, setup.general.id);
+          for (let index = 0; index <= maxChangeCatchUpDistance; index += 1) {
+            messageRoutes.edit(plan, `Version ${index}`);
+          }
+          messageRoutes.remove(other);
+          const readsBefore = changeReads(world).length;
+          yield* (yield* Messages).catchUpWorkspace({ accountId: ada.id, token }, engine);
+          yield* settleALot;
+          yield* TestClock.adjust("1 second");
+          yield* settleALot;
+          assert.lengthOf(changeReads(world).slice(readsBefore), 0);
+          assert.deepStrictEqual(cacheFileHolds(setup, "zq-other-plan"), {
+            inRows: false,
+            inLog: false,
+          });
+          assert.isFalse(cacheFileHolds(setup, "zq-old-plan").inRows);
+          const opened = yield* showChannel(setup, plans.id);
+          assert.isUndefined(rowOf(opened, other));
+          assert.strictEqual(rowOf(opened, plan)?.text, `Version ${maxChangeCatchUpDistance}`);
         }),
       );
     }),

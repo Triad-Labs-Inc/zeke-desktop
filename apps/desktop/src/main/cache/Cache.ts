@@ -1147,6 +1147,26 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           });
           yield* updateQueuedExcerpts(key, current);
         }),
+      changesKnownOfRuns: (accountId, workspaceId) =>
+        withFile(
+          accountId,
+          { ...read, fallback: new Map<string, number>() },
+          (database): ReadonlyMap<string, number> => {
+            const known = database.changesKnownOfRuns(workspaceId);
+            // A channel whose removal waits is not there to catch up.
+            return new Map(
+              [...known].filter(
+                ([channelId]) => !pending.isHidden(accountId, workspaceId, channelId),
+              ),
+            );
+          },
+        ),
+      emptyRun: (key) =>
+        write(key.accountId, false, (database) => {
+          database.emptyRun(key.workspaceId, key.channelId);
+          // Its rows are deleted with the dropped runs, which truncates after.
+          return false;
+        }),
       saveThreadSeen: (key, parentMessageId, sequence) =>
         write(key.accountId, false, (database) => {
           database.saveThreadSeen(key.workspaceId, key.channelId, parentMessageId, sequence);
@@ -1521,6 +1541,23 @@ export class Cache extends Context.Service<
       covered: { readonly from: number; readonly reached: number } | undefined,
     ): Effect.Effect<void>;
     /**
+     * How far the changes are known of each saved channel of the
+     * workspace whose run holds messages, by channel id (none when the file
+     * cannot be read): for the catch-up of changes of the channels not on
+     * screen, so a delete's text leaves the file there too.
+     */
+    changesKnownOfRuns(
+      accountId: string,
+      workspaceId: string,
+    ): Effect.Effect<ReadonlyMap<string, number>>;
+    /**
+     * Drops the saved run of channel `key` for an empty one, its rows
+     * deleted in the background with the write-ahead log truncated after:
+     * its changes are too far behind to catch up, so the next open loads it
+     * from the server.
+     */
+    emptyRun(key: ChannelKey): Effect.Effect<void>;
+    /**
      * The account's unsent messages, in the order written. The first call
      * for an account reads them from its file; later calls answer from
      * memory.
@@ -1676,6 +1713,8 @@ export class Cache extends Context.Service<
         saveThreadSeen: () => Effect.void,
         saveSummaries: () => Effect.void,
         saveChanges: () => Effect.void,
+        changesKnownOfRuns: () => Effect.succeed(new Map<string, number>()),
+        emptyRun: () => Effect.void,
         unsentMessages: (accountId) => Effect.sync(() => keeper.queueOf(accountId)),
         allUnsent: Effect.sync(() => keeper.all()),
         queueUnread: () => Effect.succeed(false),
