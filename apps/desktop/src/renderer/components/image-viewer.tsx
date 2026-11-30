@@ -54,7 +54,8 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dial
  *
  * The whole picture (`image`) streams from the server through the main
  * process; while it loads, its preview shows scaled up (a spinner for one
- * with none), and a failed load says so with Try again. A file the server
+ * with none: never the tile's address, which would stream the whole image
+ * a second time), and a failed load says so with Try again. A file the server
  * no longer has says so and loads nothing. One too large to load whole
  * (`isTooLargeToShow`) shows its preview only, and says to download it.
  * With reduced motion on, an animated picture (a GIF) opens on its
@@ -337,7 +338,10 @@ function LargePicture({ request, file }: { request: LargeViewRequest; file: Mess
   const address = tries.addressOf(messageFileUrl(place, "image"));
   return (
     <div className="relative flex size-full min-h-0 min-w-0 flex-1 items-center justify-center">
-      {loaded ? null : preview === "none" ? (
+      {/* Only a real preview stands in while it loads: for an image with
+          none, the tile's address serves the whole image, and loading it
+          here too would stream the same picture twice. */}
+      {loaded ? null : preview !== "preview" ? (
         <LoaderCircleIcon
           role="status"
           aria-label="Loading the picture"

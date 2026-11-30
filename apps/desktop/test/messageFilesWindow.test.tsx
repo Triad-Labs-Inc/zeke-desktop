@@ -344,6 +344,20 @@ describe("the large view", () => {
     ).toBeNull();
   });
 
+  it("streams a picture with no preview once: a spinner stands in, never the tile's address", async () => {
+    const user = userEvent.setup();
+    renderFiles([
+      message("m-1", "", {
+        files: [photo("f-1", "small.png", { kind: "png", size: 40_000, hasPreview: false })],
+      }),
+    ]);
+    await user.click(within(await mainList()).getByRole("button", { name: "Open small.png" }));
+    const viewer = await screen.findByRole("dialog", { name: "small.png" });
+    const sources = [...viewer.querySelectorAll("img")].map((image) => image.getAttribute("src"));
+    expect(sources).toEqual([messageFileUrl(placeOf("m-1", "f-1"), "image")]);
+    expect(within(viewer).getByRole("status", { name: "Loading the picture" })).toBeTruthy();
+  });
+
   it("moves through the message's pictures with the arrows and the arrow keys", async () => {
     const user = userEvent.setup();
     renderFiles([three]);
