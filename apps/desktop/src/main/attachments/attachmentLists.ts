@@ -13,6 +13,7 @@ import {
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
+import { draftKeyOf } from "@zeke/shared/draftKeys";
 import { formatFileSize, maxFileSizeWords } from "@zeke/shared/fileSizes";
 import {
   type FileKind,
@@ -33,8 +34,8 @@ import { type FileCallFailure, ServerUnreachable } from "../ServerApi.ts";
  * `Attachments` runs them; the state is in memory only.
  *
  * - A draft is one text box: a channel's, or a thread's reply box
- *   ({@link draftKeyOf}, the same four values as the window's
- *   `draftKeyOf`). It holds at most `maxFilesPerMessage` attachments, in
+ *   ({@link draftKeyOf}, the one key of a box, which the window uses
+ *   too). It holds at most `maxFilesPerMessage` attachments, in
  *   the order attached; a file past that is not added, and counted, so the
  *   window can say "A message holds up to 10 files. 2 were not added."
  *   ({@link withAdded}). A file over `maxFileSize` is kept as `too-large`
@@ -198,11 +199,8 @@ export interface AttachmentsState<Prepared> {
 
 export const noAttachments: AttachmentsState<never> = { drafts: new Map(), offline: new Set() };
 
-/** The key of a draft: the window's `draftKeyOf`, the same four values in the same order. */
-export const draftKeyOf = (place: DraftPlace) => {
-  const channelKey = `${place.accountId} ${place.workspaceId} ${place.channelId}`;
-  return place.parentMessageId === null ? channelKey : `${channelKey} ${place.parentMessageId}`;
-};
+/** The key of a draft: the one key of a message box, the window's too (`@zeke/shared/draftKeys`). */
+export { draftKeyOf };
 
 /** An empty draft of `place`. */
 const emptyDraft = <Prepared>(place: DraftPlace): Draft<Prepared> => ({

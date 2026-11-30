@@ -22,7 +22,7 @@ import type { AccountWorkspace } from "./workspaces.ts";
 type DraftAttachmentsEncoded = AttachmentsViewEncoded["drafts"][number];
 export type AttachmentEncoded = DraftAttachmentsEncoded["attachments"][number];
 
-/** The text box a draft belongs to, as the main process names it: the same four values as `draftKeyOf`. */
+/** The text box a draft belongs to, as the main process names it: the four values of its key (`draftKeyOf`). */
 export function draftPlaceOf(
   entry: AccountWorkspace,
   channel: ChannelEntry,
@@ -47,16 +47,6 @@ export function isSameDraft(
     a.channelId === b.channelId &&
     a.parentMessageId === b.parentMessageId
   );
-}
-
-/** A draft place as one string, for maps. */
-export function draftPlaceKey(draft: {
-  accountId: string;
-  workspaceId: string;
-  channelId: string;
-  parentMessageId: string | null;
-}): string {
-  return `${draft.accountId} ${draft.workspaceId} ${draft.channelId} ${draft.parentMessageId ?? ""}`;
 }
 
 /** The draft's attachments in `view`, or `undefined` when it holds none. */

@@ -3,6 +3,7 @@ import type {
   AttachmentsViewEncoded,
   DraftPlace,
 } from "@zeke/shared";
+import { draftKeyOf } from "@zeke/shared/draftKeys";
 import { fileContentTypes } from "@zeke/shared/messageFileRules";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isFileDrag } from "../lib/fileWords.ts";
@@ -13,7 +14,6 @@ import {
   AttachmentsContext,
   type AttachmentsState,
   draftAttachmentsOf,
-  draftPlaceKey,
   FileDragContext,
   fileDropAttribute,
   type WaitingText,
@@ -49,7 +49,7 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
   const [imageUrls, setImageUrls] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [dragging, setDragging] = useState(false);
   // Drafts with an add of dropped or pasted files still out, by
-  // `draftPlaceKey`: their new ids wait for its answer, which brings the
+  // `draftKeyOf`: their new ids wait for its answer, which brings the
   // `File`s.
   const [addsOut, setAddsOut] = useState<ReadonlyMap<string, number>>(() => new Map());
 
@@ -64,7 +64,7 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
     previewed: new Set<string>(),
     /** What each box typed for a send waiting for its files, by the send's id. */
     waiting: new Map<string, WaitingText>(),
-    /** What each box typed for a send whose call is still out, by `draftPlaceKey`. */
+    /** What each box typed for a send whose call is still out, by `draftKeyOf`. */
     sendsOut: new Map<string, WaitingText>(),
     /** The sends whose end a box took already (`takeSendEnded`), by id. */
     endsTaken: new Set<string>(),
@@ -160,7 +160,7 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
         if (files.length === 0) {
           return;
         }
-        const key = draftPlaceKey(draft);
+        const key = draftKeyOf(draft);
         countAdd(key, 1);
         try {
           const before = new Set(
@@ -192,7 +192,7 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
       retry: (draft, id) => call(() => window.zeke.retryAttachment(draft, id)),
       dismissNotice: (draft) => call(() => window.zeke.dismissAttachmentNotice(draft)),
       send: async (draft, sentText, attachmentIds, alsoInChannel, typed) => {
-        const key = draftPlaceKey(draft);
+        const key = draftKeyOf(draft);
         current.sendsOut.set(key, typed);
         try {
           let answer: AttachmentsSendAnswerEncoded | undefined;
@@ -225,13 +225,13 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
         }
       },
       waitingText: (draft, clientMessageId) =>
-        current.waiting.get(clientMessageId) ?? current.sendsOut.get(draftPlaceKey(draft)),
+        current.waiting.get(clientMessageId) ?? current.sendsOut.get(draftKeyOf(draft)),
       endOf: (draft, clientMessageId) => {
         if (current.endsTaken.has(clientMessageId)) {
           return { kind: "taken-before" };
         }
         const typed = current.waiting.get(clientMessageId);
-        if (typed === undefined && current.sendsOut.has(draftPlaceKey(draft))) {
+        if (typed === undefined && current.sendsOut.has(draftKeyOf(draft))) {
           // The send's own answer is still out: it takes the end itself.
           return { kind: "taken-before" };
         }
@@ -268,7 +268,7 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
         if (image === undefined) {
           // Wait for an add still out for this draft: its answer brings the
           // `File`, and the main process may have no bytes to give for it.
-          if (addsOut.has(draftPlaceKey(place)) || current.asked.has(id)) {
+          if (addsOut.has(draftKeyOf(place)) || current.asked.has(id)) {
             continue;
           }
           current.asked.add(id);

@@ -10,6 +10,7 @@
     "./desktopDownloads": "./src/desktopDownloads.ts",
     "./desktopInvites": "./src/desktopInvites.ts",
     "./desktopSignIn": "./src/desktopSignIn.ts",
+    "./draftKeys": "./src/draftKeys.ts",
     "./fileSizes": "./src/fileSizes.ts",
     "./imageSizes": "./src/imageSizes.ts",
     "./mentionClaims": "./src/mentionClaims.ts",

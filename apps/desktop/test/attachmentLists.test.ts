@@ -1,3 +1,4 @@
+import { draftKeyOf as sharedDraftKeyOf } from "@zeke/shared/draftKeys";
 import { describe, expect, it } from "vitest";
 import {
   ChannelNotFound,
@@ -73,11 +74,8 @@ const added = (count: number, state: State = noAttachments) =>
   );
 
 describe("a draft's key", () => {
-  it("is the window's draft key (`draftKeyOf` in `useMessages.ts`), for a channel's box and a thread's", () => {
-    const channelKey = `${place.accountId} ${place.workspaceId} ${place.channelId}`;
-    expect(draftKeyOf(place)).toBe(channelKey);
-    const parentMessageId = "30000000-0000-4000-8000-000000000001";
-    expect(draftKeyOf({ ...place, parentMessageId })).toBe(`${channelKey} ${parentMessageId}`);
+  it("is the window's draft key: one shared function (`@zeke/shared/draftKeys`)", () => {
+    expect(draftKeyOf).toBe(sharedDraftKeyOf);
   });
 });
 
