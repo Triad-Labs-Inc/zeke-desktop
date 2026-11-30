@@ -1,6 +1,6 @@
 import { cva } from "class-variance-authority";
 import { DownloadIcon, FileIcon, FileTextIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useId } from "react";
 import { cardNameLength, fileDetail, middleCut, tileNameLength } from "../lib/fileWords.ts";
 import { cn } from "../lib/utils.ts";
 import { PlainButton } from "./ui/button.tsx";
@@ -22,6 +22,7 @@ function FileFace({
   raised = false,
   nameLength = tileNameLength,
   nameTitle = true,
+  detailId,
 }: {
   name: string;
   detail: ReactNode;
@@ -33,6 +34,8 @@ function FileFace({
   nameLength?: number;
   /** Whether the name shows whole on hover; off where a button over it does that. */
   nameTitle?: boolean;
+  /** The id of the `detail` line, for a button it describes. */
+  detailId?: string;
 }) {
   const Icon = problem ? FileIcon : FileTextIcon;
   return (
@@ -56,7 +59,10 @@ function FileFace({
         >
           {middleCut(name, nameLength)}
         </span>
-        <span className={cn("text-xs/4", problem ? "text-destructive" : "text-muted-foreground")}>
+        <span
+          id={detailId}
+          className={cn("text-xs/4", problem ? "text-destructive" : "text-muted-foreground")}
+        >
           {detail}
         </span>
       </span>
@@ -153,7 +159,8 @@ const fileCardVariants = cva(
  * background, and a download icon shows at its right. `trailing` stands
  * in for that icon (Show in Finder), and `footer` lies along its bottom
  * (a download's bar). Without `onPress` (a file no longer available) it
- * offers nothing. Presentational: `message-files.tsx` decides what it
+ * offers nothing. The button is described by `detail` (`aria-describedby`):
+ * the kind and size, or where a download stands. Presentational: `message-files.tsx` decides what it
  * says.
  */
 export function FileCard({
@@ -179,6 +186,7 @@ export function FileCard({
   footer?: ReactNode;
 }) {
   const pressable = onPress !== undefined;
+  const detailId = useId();
   return (
     <div
       data-file-card=""
@@ -193,6 +201,7 @@ export function FileCard({
         <PlainButton
           variant="ghost"
           aria-label={pressLabel}
+          aria-describedby={detailId}
           title={name}
           disabled={pressDisabled}
           onClick={onPress}
@@ -214,6 +223,7 @@ export function FileCard({
           raised
           nameLength={cardNameLength}
           nameTitle={!pressable}
+          detailId={detailId}
         />
       </div>
       {trailing ?? (pressable && !pressDisabled ? <DownloadMark /> : null)}

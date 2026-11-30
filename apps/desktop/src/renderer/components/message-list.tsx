@@ -7,6 +7,7 @@ import { useListScroll } from "../lib/useListScroll.ts";
 import { MessageBarContext, useMessageBarStore } from "../lib/messageBar.ts";
 import type { MessageEditing } from "../lib/useMessageEditing.ts";
 import { FilesWidthContext, useFilesWidthStore } from "../lib/filesWidth.ts";
+import { DownloadAnnouncements } from "./message-files.tsx";
 import { filesColumnMaxWidth } from "../lib/messageFiles.ts";
 import { MessagePlaceContext, useMessagePlace } from "../lib/useMessageFiles.ts";
 import { type MessagesController, messagesOf, useMessageActions } from "../lib/useMessages.ts";
@@ -310,28 +311,30 @@ function MessageList({
           <EditBoxContext value={place}>
             <MessagePlaceContext value={filesPlace}>
               <FilesWidthContext value={filesWidth}>
-                <ol>
-                  <MessageRows
-                    messages={view.messages}
-                    newAfterSequence={newAfterSequence}
-                    viewerId={entry.accountId}
-                    threadOf={threadOf}
-                    editing={listEditing}
-                    deleting={listDeleting}
-                    reacting={listReacting}
-                    onOpenLink={messages.openLink}
-                    onOpenThread={actions.openThread}
-                  />
-                  <UnsentRows
-                    viewerId={entry.accountId}
-                    rows={view.unsent}
-                    marksReplies
-                    onRetry={actions.retryUnsent}
-                    onDelete={actions.deleteUnsent}
-                    onOpenLink={messages.openLink}
-                    onOpenThread={actions.openThread}
-                  />
-                </ol>
+                <DownloadAnnouncements>
+                  <ol>
+                    <MessageRows
+                      messages={view.messages}
+                      newAfterSequence={newAfterSequence}
+                      viewerId={entry.accountId}
+                      threadOf={threadOf}
+                      editing={listEditing}
+                      deleting={listDeleting}
+                      reacting={listReacting}
+                      onOpenLink={messages.openLink}
+                      onOpenThread={actions.openThread}
+                    />
+                    <UnsentRows
+                      viewerId={entry.accountId}
+                      rows={view.unsent}
+                      marksReplies
+                      onRetry={actions.retryUnsent}
+                      onDelete={actions.deleteUnsent}
+                      onOpenLink={messages.openLink}
+                      onOpenThread={actions.openThread}
+                    />
+                  </ol>
+                </DownloadAnnouncements>
               </FilesWidthContext>
             </MessagePlaceContext>
           </EditBoxContext>

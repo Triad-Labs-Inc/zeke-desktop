@@ -1,8 +1,20 @@
 import { messageFileUrl, previewSourceOf } from "@zeke/shared/messageFileUrls";
 import { ImageIcon } from "lucide-react";
-import { memo, type CSSProperties, useContext, useMemo } from "react";
+import {
+  memo,
+  type CSSProperties,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { fileDetail, percentOf } from "../lib/fileWords.ts";
 import {
+  downloadDoneWords,
+  downloadFailedWords,
   fileGoneSentence,
   filePlaceOf,
   filesNotCarriedOverWords,
@@ -15,6 +27,8 @@ import {
   tileNotLoadedSentence,
 } from "../lib/messageFiles.ts";
 import {
+  createDownloadAnnouncer,
+  DownloadAnnouncerContext,
   MessagePlaceContext,
   useFileState,
   useMessageFileActions,
@@ -208,6 +222,11 @@ function MessageImage({
  * bottom; once done, it offers Show in Finder and a press saves another
  * copy; once failed, it says so and a press tries again. A file the server
  * no longer has says so and offers nothing.
+ *
+ * The card's button is described by the line under its name ("PDF ·
+ * 2.4 MB", "Downloading… 40%", "Download failed. Try again"), and a card
+ * whose press started the download says once, in its list's polite region
+ * ({@link DownloadAnnouncements}), that it was saved or failed.
  */
 function MessageFileCard({
   place,
@@ -220,8 +239,31 @@ function MessageFileCard({
 }) {
   const state = useFileState(place.accountId, file.id);
   const actions = useMessageFileActions();
+  const announcer = useContext(DownloadAnnouncerContext);
   const download = state.download;
-  const save = () => actions.download(filePlaceOf(place, messageId, file.id));
+  const status = download?.status;
+  // Whether this card's press started the download now on its way: only
+  // then does its list say how it ended (the same file can show in both
+  // lists, and the large view has its own line).
+  const asked = useRef(false);
+  const shownStatus = useRef(status);
+  useEffect(() => {
+    const before = shownStatus.current;
+    shownStatus.current = status;
+    if (!asked.current || before === status || status === "downloading") {
+      return;
+    }
+    asked.current = false;
+    if (status === "done") {
+      announcer?.announce(downloadDoneWords(file.name));
+    } else if (status === "failed" || status === "gone") {
+      announcer?.announce(downloadFailedWords(file.name, status === "gone"));
+    }
+  }, [status, announcer, file.name]);
+  const save = () => {
+    asked.current = true;
+    return actions.download(filePlaceOf(place, messageId, file.id));
+  };
   if (state.unavailable || download?.status === "gone") {
     return <FileCard name={file.name} detail={fileGoneSentence} dimmed />;
   }
@@ -298,5 +340,31 @@ export function FilesNotCarriedOver({ count }: { count: number }) {
   }
   return (
     <p className="pt-0.5 text-xs/[18px] text-muted-foreground">{filesNotCarriedOverWords(count)}</p>
+  );
+}
+
+/**
+ * A list's one polite region for downloads, after `children` (the list's
+ * rows): a card that started a download says there, once, that it was
+ * saved or failed (`DownloadAnnouncerContext`). Each saying is a new node,
+ * so the same words said twice are read twice; only this region renders
+ * for it.
+ */
+export function DownloadAnnouncements({ children }: { children: ReactNode }) {
+  const [announcer] = useState(createDownloadAnnouncer);
+  return (
+    <DownloadAnnouncerContext value={announcer}>
+      {children}
+      <DownloadRegion announcer={announcer} />
+    </DownloadAnnouncerContext>
+  );
+}
+
+function DownloadRegion({ announcer }: { announcer: ReturnType<typeof createDownloadAnnouncer> }) {
+  const said = useSyncExternalStore(announcer.subscribe, announcer.get);
+  return (
+    <div aria-live="polite" data-download-announcements="" className="sr-only">
+      {said.count === 0 ? null : <p key={said.count}>{said.text}</p>}
+    </div>
   );
 }

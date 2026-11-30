@@ -608,6 +608,55 @@ describe("file cards", () => {
     ]);
   });
 
+  it("describes the card's button by its kind and size, and where its download stands", async () => {
+    const zeke = renderFiles([message("m-1", "Signed copy.", { files: [report] })]);
+    const list = await mainList();
+    const card = within(list).getByRole("button", { name: "Download report.pdf" });
+    expect(card.getAttribute("aria-describedby")).not.toBeNull();
+    expect(document.getElementById(card.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "PDF · 2.4 MB",
+    );
+    act(() => zeke.pushMessageFiles(download("downloading", 420)));
+    const busy = within(list).getByRole("button", { name: "Downloading report.pdf" });
+    expect(document.getElementById(busy.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "Downloading… 42%",
+    );
+  });
+
+  it("says once, in the list's one polite region, that a download it started ended", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([
+      message("m-1", "Signed copy.", { files: [report] }),
+      message("m-2", "Another", { files: [{ ...report, id: "f-other", name: "other.pdf" }] }),
+    ]);
+    const list = await mainList();
+    const regions = list.querySelectorAll("[data-download-announcements]");
+    expect(regions).toHaveLength(1);
+    const region = regions[0]!;
+    expect(region.getAttribute("aria-live")).toBe("polite");
+    // A download nobody pressed here (the large view's) says nothing.
+    act(() => zeke.pushMessageFiles(download("downloading", 100)));
+    act(() => zeke.pushMessageFiles(download("done", 1000)));
+    expect(region.textContent).toBe("");
+
+    await user.click(within(list).getByRole("button", { name: "Download report.pdf again" }));
+    for (const received of [100, 420, 900]) {
+      act(() => zeke.pushMessageFiles(download("downloading", received)));
+    }
+    // Nothing for its progress.
+    expect(region.textContent).toBe("");
+    act(() => zeke.pushMessageFiles(download("done", 1000)));
+    expect(region.textContent).toBe("report.pdf downloaded.");
+    // Said once: another view changes nothing.
+    act(() => zeke.pushMessageFiles(download("done", 1000)));
+    expect(region.querySelectorAll("p")).toHaveLength(1);
+
+    await user.click(within(list).getByRole("button", { name: "Download report.pdf again" }));
+    act(() => zeke.pushMessageFiles(download("downloading", 100)));
+    act(() => zeke.pushMessageFiles(download("failed")));
+    expect(region.textContent).toBe("report.pdf could not be downloaded.");
+  });
+
   it("cuts a long name in the middle so its ending stays", async () => {
     renderFiles([
       message("m-1", "Export", {

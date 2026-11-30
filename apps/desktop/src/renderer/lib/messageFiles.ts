@@ -324,6 +324,13 @@ export const pictureNotLoadedSentence = "This picture could not be loaded.";
 /** What the large view says of a picture it will not load whole (`isTooLargeToShow`). */
 export const pictureTooLargeSentence = "This picture is too large to show. Download it instead.";
 
+/** What a list's polite region says once a download its card started is saved. */
+export const downloadDoneWords = (name: string) => `${name} downloaded.`;
+
+/** What it says once such a download failed, or found the file gone. */
+export const downloadFailedWords = (name: string, gone: boolean) =>
+  gone ? `${name} is no longer available.` : `${name} could not be downloaded.`;
+
 /** What a picture's tile says when it did not load, above its Try again. */
 export const tileNotLoadedSentence = "Could not load.";
 

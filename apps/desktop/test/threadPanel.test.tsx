@@ -1091,10 +1091,16 @@ describe("Unsent replies in the panel", () => {
 });
 
 const typingLineIn = (container: HTMLElement) =>
-  container.querySelector("[aria-live=polite]:not([data-file-problems])")?.textContent;
+  container.querySelector(
+    "[aria-live=polite]:not([data-file-problems]):not([data-download-announcements])",
+  )?.textContent;
 const channelTypingLine = () =>
   [
-    ...screen.getByRole("main").querySelectorAll("[aria-live=polite]:not([data-file-problems])"),
+    ...screen
+      .getByRole("main")
+      .querySelectorAll(
+        "[aria-live=polite]:not([data-file-problems]):not([data-download-announcements])",
+      ),
   ].find((element) => !panel().contains(element))?.textContent;
 
 describe("Typing in a thread", () => {

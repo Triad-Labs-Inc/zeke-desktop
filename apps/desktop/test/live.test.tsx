@@ -293,7 +293,11 @@ const renderChannel = (live: LiveViewEncoded) => {
   return zeke;
 };
 const typingLine = () =>
-  screen.getByRole("main").querySelector("[aria-live=polite]:not([data-file-problems])");
+  screen
+    .getByRole("main")
+    .querySelector(
+      "[aria-live=polite]:not([data-file-problems]):not([data-download-announcements])",
+    );
 
 describe("Typing", () => {
   it("says who is typing under the text box, by name, and keeps its place when nobody is", async () => {

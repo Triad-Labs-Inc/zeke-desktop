@@ -250,3 +250,35 @@ export const useUnavailableFiles = (
   );
   return useMemo(() => Array.from(flags, (flag) => flag === "1"), [flags]);
 };
+
+/** What a list's polite region says of a download its card started, and how often it said it. */
+export interface DownloadAnnouncer {
+  readonly announce: (text: string) => void;
+  readonly get: () => { readonly text: string; readonly count: number };
+  readonly subscribe: (listener: () => void) => () => void;
+}
+
+export function createDownloadAnnouncer(): DownloadAnnouncer {
+  let said = { text: "", count: 0 };
+  const listeners = new Set<() => void>();
+  return {
+    announce: (text) => {
+      said = { text, count: said.count + 1 };
+      for (const listener of listeners) {
+        listener();
+      }
+    },
+    get: () => said,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
+
+/**
+ * The list's one polite region for downloads (`DownloadAnnouncements` in
+ * `message-files.tsx`): a file card that started a download says there,
+ * once, that it was saved or failed, never its progress.
+ */
+export const DownloadAnnouncerContext = createContext<DownloadAnnouncer | null>(null);
