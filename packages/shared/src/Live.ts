@@ -460,6 +460,17 @@ export const LiveChannelNotifyChanged = Schema.TaggedStruct("ChannelNotifyChange
 
 export type LiveChannelNotifyChanged = typeof LiveChannelNotifyChanged.Type;
 
+/**
+ * The workspace's Slack connection changed (connected, disconnected, or a
+ * token ended by Slack): read it again (`workspaceSlackPath`). Sent to
+ * every connection in the workspace. It carries nothing: the connection is
+ * read through the ordinary route, and an app that does not know it
+ * ignores it.
+ */
+export const LiveSlackChanged = Schema.TaggedStruct("SlackChanged", {});
+
+export type LiveSlackChanged = typeof LiveSlackChanged.Type;
+
 /** Every notice the room sends to an app, as JSON text. */
 export const LiveNotice = Schema.Union([
   LiveHello,
@@ -472,6 +483,7 @@ export const LiveNotice = Schema.Union([
   LiveNotificationSettingsChanged,
   LiveChannelsChanged,
   LiveMembersChanged,
+  LiveSlackChanged,
   LivePresenceNotice,
   LiveTypingNotice,
   LiveThreadTypingNotice,

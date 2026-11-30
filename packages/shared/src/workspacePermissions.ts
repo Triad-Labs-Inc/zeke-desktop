@@ -22,6 +22,8 @@ import type { WorkspaceRole } from "./Workspaces.ts";
  * - Only the owner makes, changes or removes admins, and only the owner can
  *   create an admin invite link.
  * - Members and guests run nothing. Everyone can see the members list.
+ * - Only the owner and admins connect the workspace to Slack or
+ *   disconnect it; everyone sees whether it is connected.
  * - Anyone but the owner can leave. Nobody changes their own role or removes
  *   themselves through the member routes; leaving is its own action.
  *
@@ -98,6 +100,13 @@ export const canManageMembers = (role: WorkspaceRole) => runsWorkspace(role);
 
 /** Seeing the live invite links and revoking any of them. */
 export const canManageInvites = (role: WorkspaceRole) => runsWorkspace(role);
+
+/**
+ * Connecting the workspace to a Slack workspace and disconnecting it: the
+ * owner and admins. Everyone in the workspace sees whether it is
+ * connected.
+ */
+export const canManageSlack = (role: WorkspaceRole) => runsWorkspace(role);
 
 /**
  * Creating an invite link that gives `inviteRole`. Admin links are the

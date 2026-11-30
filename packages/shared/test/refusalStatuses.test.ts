@@ -15,6 +15,12 @@ import {
   TooManyReactions,
 } from "../src/Messages.ts";
 import { refusalStatuses } from "../src/refusalStatuses.ts";
+import {
+  SlackAlreadyConnected,
+  SlackConnectNotFound,
+  SlackNotSetUp,
+  SlackTeamTaken,
+} from "../src/Slack.ts";
 import { MemberNotFound } from "../src/WorkspaceMembers.ts";
 import {
   InvalidWorkspaceRequest,
@@ -42,6 +48,10 @@ describe("refusalStatuses", () => {
       new TooManyUploads({ message: "" }),
       new TooManyOpenUploads({ message: "" }),
       new TooManyFileWrites({ message: "" }),
+      new SlackNotSetUp({ message: "" }),
+      new SlackConnectNotFound({ message: "" }),
+      new SlackTeamTaken({ message: "" }),
+      new SlackAlreadyConnected({ message: "" }),
     ].map(({ _tag: tag }) => tag);
     assert.deepStrictEqual(Object.keys(refusalStatuses).toSorted(), tags.toSorted());
   });
