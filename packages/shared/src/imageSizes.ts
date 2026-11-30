@@ -4,8 +4,9 @@
  * desktop app to refuse a picture before a browser decodes it (the
  * window's preview maker, and the main process's previews of messages).
  * Only the four kinds a message shows (PNG, JPEG, GIF, WebP); anything
- * else, or a header cut short, is `null`. A JPEG's EXIF orientation is
- * not read: the pixel count is the same either way.
+ * else, or a header cut short, is `null`, and so is a GIF whose first
+ * frame does not fit the size it states (`gifSize`). A JPEG's EXIF
+ * orientation is not read: the pixel count is the same either way.
  */
 
 /** How many first bytes {@link imageSizeOf} reads: enough for a JPEG's header after its metadata. */
@@ -31,8 +32,50 @@ const pngSize = (bytes: Uint8Array, view: DataView): ImageSize | null =>
     ? sizeOrNull(view.getUint32(16), view.getUint32(20))
     : null;
 
-const gifSize = (bytes: Uint8Array, view: DataView): ImageSize | null =>
-  bytes.length >= 10 ? sizeOrNull(view.getUint16(6, true), view.getUint16(8, true)) : null;
+/**
+ * A GIF's size is its logical screen, but only once its first frame is
+ * known to fit it: a browser enlarges the picture to a first frame larger
+ * than the screen, so a GIF that says 1 by 1 can decode to gigabytes. The
+ * first image descriptor is therefore read too, past the colour table and
+ * any extension blocks, and the GIF has no size (`null`) when that frame
+ * is wider or taller than the screen, or is not found in `bytes`. Later
+ * frames are clipped to the screen, so only the first counts.
+ */
+const gifSize = (bytes: Uint8Array, view: DataView): ImageSize | null => {
+  if (bytes.length < 13) {
+    return null;
+  }
+  const screen = sizeOrNull(view.getUint16(6, true), view.getUint16(8, true));
+  if (screen === null) {
+    return null;
+  }
+  const flags = bytes[10]!;
+  // The global colour table, when the flag says there is one: 3 bytes per colour.
+  let at = 13 + ((flags & 0x80) === 0 ? 0 : 3 * 2 ** ((flags & 0x07) + 1));
+  while (at < bytes.length) {
+    const block = bytes[at]!;
+    if (block === 0x2c) {
+      // The image descriptor: left, top, width, height, two bytes each.
+      if (at + 9 > bytes.length) {
+        return null;
+      }
+      const width = view.getUint16(at + 5, true);
+      const height = view.getUint16(at + 7, true);
+      return width > screen.width || height > screen.height ? null : screen;
+    }
+    if (block !== 0x21) {
+      // The trailer before any frame, or bytes that are not a GIF's.
+      return null;
+    }
+    // An extension: its label, then data blocks, each led by its length, until one of length 0.
+    at += 2;
+    while (at < bytes.length && bytes[at] !== 0) {
+      at += 1 + bytes[at]!;
+    }
+    at += 1;
+  }
+  return null;
+};
 
 const webpSize = (bytes: Uint8Array, view: DataView): ImageSize | null => {
   if (bytes.length < 30) {

@@ -22,7 +22,12 @@ describe("a paste", () => {
     expect(
       filesOfPaste(["text/plain", "text/html", "Files"], [picture()], hasPath, now),
     ).toBeNull();
-    expect(filesOfPaste(["text/html", "Files"], [picture()], hasPath, now)).toBeNull();
+  });
+
+  it("of a picture copied in a browser (the picture and an HTML tag, no plain text) adds the picture", () => {
+    const added = filesOfPaste(["text/html", "Files"], [picture()], hasPath, now);
+    expect(added).toHaveLength(1);
+    expect(added![0]!.type).toBe(picture().type);
   });
 
   it("of files copied in the Finder adds them as they are, though their names come as text too", () => {
