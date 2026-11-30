@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  focusAfterPillGone,
   pickedReaction,
   reactBlockedReason,
   reactionFailuresByMessage,
@@ -137,5 +138,19 @@ describe("The line under a press that did not take", () => {
     expect(reactionProblemLine({ on: false, problem: "offline" })).toBe(
       "Reaction not removed. You are offline.",
     );
+  });
+});
+
+describe("focusAfterPillGone", () => {
+  it("names the next pill still there, else the previous, else Add reaction", () => {
+    expect(focusAfterPillGone(["a", "b", "c"], ["a", "b", "c"], "b")).toBeNull();
+    expect(focusAfterPillGone(["a", "b", "c"], ["a", "c"], "b")).toBe(1);
+    // The next went too (someone else's): the one after it.
+    expect(focusAfterPillGone(["a", "b", "c", "d"], ["a", "d"], "b")).toBe(1);
+    expect(focusAfterPillGone(["a", "b", "c"], ["a", "b"], "c")).toBe(1);
+    // Nothing left: Add reaction, after the pills.
+    expect(focusAfterPillGone(["a"], [], "a")).toBe(0);
+    // A pill that came meanwhile does not count as a neighbour.
+    expect(focusAfterPillGone(["a"], ["z"], "a")).toBe(1);
   });
 });

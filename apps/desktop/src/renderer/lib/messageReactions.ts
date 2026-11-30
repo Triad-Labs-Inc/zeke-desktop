@@ -129,6 +129,29 @@ export const reactorsWords = ({ count, reacted, people }: ShownReaction): string
 export const reactionPillLabel = ({ emoji, count, reacted }: ShownReaction): string =>
   `${emoji}, ${plural(count, "reaction", "reactions")}${reacted ? ", including yours" : ""}`;
 
+/**
+ * Where the focus goes when the pill of `pressed`, which the person
+ * pressed in the row of pills `before` (its emoji in order), is gone from
+ * `after`: the index of the button in the new row, its pills then Add
+ * reaction (`after.length`): the next pill of `before` still there, else
+ * the previous one, else Add reaction. `null` while `pressed` is still
+ * there.
+ */
+export const focusAfterPillGone = (
+  before: ReadonlyArray<string>,
+  after: ReadonlyArray<string>,
+  pressed: string,
+): number | null => {
+  if (after.includes(pressed)) {
+    return null;
+  }
+  const at = before.indexOf(pressed);
+  const next = before.slice(at + 1).find((emoji) => after.includes(emoji));
+  const previous = before.slice(0, Math.max(0, at)).findLast((emoji) => after.includes(emoji));
+  const target = next ?? previous;
+  return target === undefined ? after.length : after.indexOf(target);
+};
+
 /** A quick reaction's name in the bar: the same in both states, as a toggle's should be. */
 export const quickReactionLabel = (emoji: string) => `React with ${emoji}`;
 

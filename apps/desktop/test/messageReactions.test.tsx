@@ -268,6 +268,42 @@ describe("The pills under a message", () => {
     expect(zeke.composerChoiceCalls).toEqual([]);
   });
 
+  it("keep the focus when a pill the person pressed goes: the next, the previous, then the bar", async () => {
+    const mine = message(3, "Lunch at noon?", {
+      reactions: [reaction("🍕", 1, true), reaction("🥗", 1, true), reaction("🌮", 1, true)],
+    });
+    const viewWith = (reactions: ReadonlyArray<ReactionEncoded>) =>
+      messagesView({ messages: [renewed, plain, { ...mine, reactions: [...reactions] }] });
+    const zeke = renderReactions({ messages: viewWith(mine.reactions) });
+    const list = await mainList();
+    const user = userEvent.setup();
+    const pills = () => pillsOf(rowOf(list, "Lunch"));
+    // From the keyboard: the middle pill, taken back, goes; the next one has the focus.
+    within(pills()!).getByRole("button", { name: "🥗, 1 reaction, including yours" }).focus();
+    await user.keyboard("{Enter}");
+    expect(callsNamed(zeke, "setReaction").at(-1)).toEqual([...at, "m-3", "🥗", false]);
+    act(() => zeke.pushMessages(viewWith([reaction("🍕", 1, true), reaction("🌮", 1, true)])));
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      "🌮, 1 reaction, including yours",
+    );
+    // The last one, with the mouse: the previous one.
+    await user.click(within(pills()!).getByRole("button", { name: /^🌮/ }));
+    act(() => zeke.pushMessages(viewWith([reaction("🍕", 1, true)])));
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      "🍕, 1 reaction, including yours",
+    );
+    // The only one: the row of pills goes, and Add reaction in the bar has it.
+    await user.keyboard(" ");
+    act(() => zeke.pushMessages(viewWith([])));
+    expect(pills()).toBeNull();
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Add reaction"),
+    );
+    expect(within(barOf(rowOf(list, "Lunch"))).getByRole("button", { name: "Add reaction" })).toBe(
+      document.activeElement,
+    );
+  });
+
   it("show who reacted in a tooltip: the emoji, then the names", async () => {
     renderReactions();
     const list = await mainList();

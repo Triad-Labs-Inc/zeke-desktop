@@ -1,8 +1,9 @@
 import type { ChannelMessagesViewEncoded, MessageViewEncoded } from "@zeke/shared";
 import { SmilePlusIcon } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import type { MessageBarStore } from "../lib/messageBar.ts";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { focusRowActions, type MessageBarStore } from "../lib/messageBar.ts";
 import {
+  focusAfterPillGone,
   pickedReaction,
   quickReactionLabel,
   reactBlockedReason,
@@ -303,9 +304,10 @@ export function ReactionPills({
   const [tooltip] = useState(() => createTooltipController<ShownReaction>());
   const reasonId = useId();
   const described = canReact && blocked !== null;
+  const { wrapper, notePress } = useFocusAfterPillGone(reactions);
   return (
     // 6 pixels under the text, as the design has it.
-    <div className="pt-1.5">
+    <div ref={wrapper} className="pt-1.5">
       <Toolbar
         aria-label="Reactions"
         aria-describedby={described ? reasonId : undefined}
@@ -323,7 +325,10 @@ export function ReactionPills({
                 pressed={reaction.reacted}
                 disabled={!canReact || blocked !== null}
                 aria-label={reactionPillLabel(reaction)}
-                onPressedChange={(on) => onReact(messageId, reaction.emoji, on)}
+                onPressedChange={(on) => {
+                  notePress(reaction.emoji);
+                  onReact(messageId, reaction.emoji, on);
+                }}
                 // Someone who only reads the channel sees the pills as
                 // they are, not dimmed: nothing is wrong, they just do
                 // not press.
@@ -372,6 +377,62 @@ export function ReactionPills({
     </div>
   );
 }
+
+/**
+ * Keeps the focus when a pill the person pressed goes (their reaction was
+ * its last): a pill keyed by its emoji unmounts with the focus, which
+ * would drop it on the page's body. Then the focus goes to the next pill,
+ * else the previous one, else Add reaction (`focusAfterPillGone`); when
+ * the last pill goes, the whole row of pills goes, and the focus goes to
+ * the row's actions, Add reaction in its bar (`focusRowActions`, which
+ * brings the bar through its stand-in). Only while nothing else took the
+ * focus meanwhile.
+ */
+function useFocusAfterPillGone(reactions: ReadonlyArray<ShownReaction>) {
+  const wrapper = useRef<HTMLDivElement>(null);
+  const emojis = useMemo(() => reactions.map((reaction) => reaction.emoji), [reactions]);
+  // The row's emoji as last drawn, and the pill pressed last with the row then.
+  const shown = useRef(emojis);
+  const pressed = useRef<{ readonly emoji: string; readonly before: ReadonlyArray<string> } | null>(
+    null,
+  );
+  const notePress = useCallback((emoji: string) => {
+    pressed.current = { emoji, before: shown.current };
+  }, []);
+  useLayoutEffect(() => {
+    shown.current = emojis;
+    const press = pressed.current;
+    const target = press === null ? null : focusAfterPillGone(press.before, emojis, press.emoji);
+    if (target === null) {
+      return;
+    }
+    pressed.current = null;
+    if (focusLost()) {
+      wrapper.current?.querySelectorAll<HTMLElement>("button")[target]?.focus();
+    }
+  }, [emojis]);
+  useEffect(() => {
+    const row = wrapper.current?.closest("li");
+    return () => {
+      if (pressed.current === null) {
+        return;
+      }
+      // After the row of pills has gone and whatever comes next took the focus.
+      queueMicrotask(() => {
+        if (focusLost() && row?.isConnected === true) {
+          focusRowActions(row, "Add reaction");
+        }
+      });
+    };
+  }, []);
+  return { wrapper, notePress };
+}
+
+/** Whether the focus is nowhere: on the page's body, or on an element gone. */
+const focusLost = () => {
+  const active = document.activeElement;
+  return active === null || active === document.body || !active.isConnected;
+};
 
 /**
  * The reactions' part of the bar over a message, left to right: the three
