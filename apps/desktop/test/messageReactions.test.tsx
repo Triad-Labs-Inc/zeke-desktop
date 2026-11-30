@@ -209,6 +209,19 @@ function renderReactions(options: Partial<Parameters<typeof stubZeke>[0]> = {}) 
 }
 
 const at = [adaAccount.id, engineId, general.id];
+
+/**
+ * The emoji the picker's Enter would pick once its search for "grinning"
+ * has settled: the picker applies a search's results in the background
+ * (an idle callback, at most 100 ms later), so a footer read as soon as it
+ * says "Grinning" can belong to an earlier letter's results.
+ */
+const settledPick = async (dialog: HTMLElement) => {
+  const footer = dialog.querySelector("[data-slot=emoji-picker-footer]");
+  await waitFor(() => expect(footer?.textContent).toMatch(/Grinning/));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 150)));
+  return footer?.firstElementChild?.textContent ?? "";
+};
 const mainList = (name = "general") =>
   screen.findByRole("region", { name: `Messages in #${name}` });
 const rowOf = (list: HTMLElement, text: string) =>
@@ -346,9 +359,7 @@ describe("The pills under a message", () => {
     const search = within(dialog).getByRole("searchbox", { name: "Search emoji" });
     await waitFor(() => expect(document.activeElement).toBe(search));
     await user.type(search, "grinning");
-    const footer = dialog.querySelector("[data-slot=emoji-picker-footer]");
-    await waitFor(() => expect(footer?.textContent).toMatch(/Grinning/));
-    const picked = footer?.firstElementChild?.textContent ?? "";
+    const picked = await settledPick(dialog);
     expect(picked).not.toBe("");
     await user.keyboard("{Enter}");
     expect(callsNamed(zeke, "setReaction")).toEqual([[...at, "m-1", picked, true]]);
@@ -476,9 +487,7 @@ describe("The bar over a message", () => {
     // Off the list: an emoji under the pointer becomes the active one.
     await user.hover(search);
     await user.type(search, "grinning");
-    const footer = dialog.querySelector("[data-slot=emoji-picker-footer]");
-    await waitFor(() => expect(footer?.textContent).toMatch(/Grinning/));
-    const picked = footer?.firstElementChild?.textContent ?? "";
+    const picked = await settledPick(dialog);
     await user.keyboard("{Enter}");
     expect(callsNamed(zeke, "setReaction")).toEqual([[...at, "m-2", picked, true]]);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
