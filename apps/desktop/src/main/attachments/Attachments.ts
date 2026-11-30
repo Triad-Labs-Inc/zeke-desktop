@@ -468,18 +468,22 @@ const makeAttachments = Effect.gen(function* () {
    * `accountId` that nothing will send (`uploadsToRemove`), at most
    * `sweepMaxRemovals` at a time, with its `signed-in` token not refused.
    * Not while the account's queue may hold messages this run has not read
-   * (`Cache.queueUnread`): their files would look unneeded.
+   * (`Cache.queueUnread`): their files would look unneeded. Goes on with
+   * the rest only while a run forgets some record, so records the disk
+   * will not let go (busy, full) are not asked about again and again.
    */
   const sweep = (accountId: string): Effect.Effect<void> =>
     coalesced(
       `sweep ${accountId}`,
       Effect.gen(function* () {
         const session = yield* sessionFor(accountId, false);
-        if (
-          session === undefined ||
-          signingOut.has(session.token) ||
-          (yield* cache.queueUnread(accountId))
-        ) {
+        if (session === undefined || signingOut.has(session.token)) {
+          return;
+        }
+        // Read first: the first read of the file this run reads its queue,
+        // which `queueUnread` then counts.
+        yield* cache.unsentMessages(accountId);
+        if (yield* cache.queueUnread(accountId)) {
           return;
         }
         const records = yield* cache.openUploads(accountId);
@@ -497,7 +501,7 @@ const makeAttachments = Effect.gen(function* () {
         const left = batch.length > 0 && (yield* removeOnServer(session, batch));
         if (left || leftovers.length > batch.length) {
           swept.delete(accountId);
-          if (!left) {
+          if (!left && (yield* cache.openUploads(accountId)).length < records.length) {
             yield* sweep(accountId);
           }
         } else {
