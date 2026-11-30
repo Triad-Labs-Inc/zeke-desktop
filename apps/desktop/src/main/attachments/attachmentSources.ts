@@ -8,7 +8,7 @@ import {
 } from "@zeke/shared/messageFileRules";
 import { Effect, Schema } from "effect";
 import { constants } from "node:fs";
-import { open, realpath, stat } from "node:fs/promises";
+import { type FileHandle, open, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type { AttachmentSource } from "./attachmentLists.ts";
 
@@ -46,9 +46,29 @@ export class SourceUnreadable extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("SourceUnreadable", {}) {}
 
+/**
+ * Opens `filePath` to read, never blocking: a FIFO or a device put in the
+ * file's place after it was checked would make a plain `open` wait for
+ * ever. The handle must still be a regular file, checked on the handle
+ * itself (not the name, which can change again); else it is closed and
+ * this throws. The caller closes the handle.
+ */
+const openRegularFile = async (filePath: string): Promise<FileHandle> => {
+  const handle = await open(filePath, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    if (!(await handle.stat()).isFile()) {
+      throw new Error("not a file");
+    }
+    return handle;
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+};
+
 /** The first bytes of the file at `realPath`, at most `fileKindSniffLength`. */
 const firstBytesOf = async (realPath: string) => {
-  const handle = await open(realPath, constants.O_RDONLY);
+  const handle = await openRegularFile(realPath);
   try {
     const buffer = new Uint8Array(fileKindSniffLength);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
@@ -149,10 +169,10 @@ export const readPiece = (
   }
   return Effect.tryPromise({
     try: async () => {
-      const handle = await open(source.path, constants.O_RDONLY);
+      const handle = await openRegularFile(source.path);
       try {
         const now = await handle.stat();
-        if (!now.isFile() || now.size !== source.size || now.mtimeMs !== source.modifiedAt) {
+        if (now.size !== source.size || now.mtimeMs !== source.modifiedAt) {
           throw new Error("changed");
         }
         const buffer = new Uint8Array(length);
@@ -190,7 +210,7 @@ export const readWhole = (
   }
   return Effect.promise(async () => {
     try {
-      const handle = await open(source.path, constants.O_RDONLY);
+      const handle = await openRegularFile(source.path);
       try {
         const now = await handle.stat();
         if (now.size !== source.size || now.mtimeMs !== source.modifiedAt) {
