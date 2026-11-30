@@ -125,7 +125,9 @@ export interface FileRouteFault {
    * starts as the server's would, and its body breaks after half its bytes.
    * The `no-length` answers come as through a proxy that drops the
    * `content-length`: the whole body, half of it ending cleanly (`-short`),
-   * or the body with 300 KiB more after it (`-long`).
+   * or the body with 300 KiB more after it (`-long`). `held`: the answer
+   * starts with its first 64 KiB, then holds the rest until the request is
+   * aborted or its body cancelled (each such answer is in `held`).
    */
   readonly answer:
     | "network"
@@ -133,6 +135,7 @@ export interface FileRouteFault {
     | "no-length"
     | "no-length-short"
     | "no-length-long"
+    | "held"
     | { readonly status: number; readonly body: unknown };
 }
 
@@ -146,6 +149,8 @@ export const installFileRoutes = (
   const faults: Array<FileRouteFault> = [];
   /** Called before each file request is answered, with its method and path. */
   const watchers: Array<(method: string, path: string) => void | Promise<void>> = [];
+  /** The `held` answers given, each saying whether its read was stopped. */
+  const held: Array<{ readonly stopped: () => boolean }> = [];
 
   const fileOf = (upload: FakeUpload): FakeMessageFile => ({
     id: upload.id,
@@ -211,6 +216,7 @@ export const installFileRoutes = (
       (fault) => fault.method === method && url.pathname.endsWith(fault.pathEnd),
     );
     let cut = false;
+    let holds = false;
     let noLength: "whole" | "short" | "long" | undefined;
     if (faultAt !== -1) {
       const [fault] = faults.splice(faultAt, 1);
@@ -219,6 +225,8 @@ export const installFileRoutes = (
       }
       if (fault?.answer === "cut") {
         cut = true;
+      } else if (fault?.answer === "held") {
+        holds = true;
       } else if (fault?.answer === "no-length") {
         noLength = "whole";
       } else if (fault?.answer === "no-length-short") {
@@ -404,6 +412,29 @@ export const installFileRoutes = (
               : new Uint8Array([...served, ...new Uint8Array(300 * 1024)]);
         return new Response(body, { status: 200, headers: withoutLength });
       }
+      if (holds) {
+        let stopped = false;
+        const stop = Promise.withResolvers<void>();
+        const end = () => {
+          stopped = true;
+          stop.resolve();
+        };
+        init?.signal?.addEventListener("abort", end);
+        held.push({ stopped: () => stopped });
+        const first = served.slice(0, 64 * 1024);
+        const holding = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(first);
+          },
+          // Nothing more comes until the read is stopped.
+          async pull(controller) {
+            await stop.promise;
+            controller.error(new TypeError("aborted"));
+          },
+          cancel: end,
+        });
+        return new Response(holding, { status: 200, headers: answerHeaders });
+      }
       if (!cut) {
         return new Response(served.slice(), { status: 200, headers: answerHeaders });
       }
@@ -570,6 +601,7 @@ export const installFileRoutes = (
   return {
     uploads,
     faults,
+    held,
     lostAnswers,
     watchers,
     settings,

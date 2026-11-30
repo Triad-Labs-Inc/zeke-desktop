@@ -627,6 +627,44 @@ describe("Message pictures through the app's scheme", () => {
     }),
   );
 
+  it.effect("stops the server's read and gives its slot back when the window drops a picture", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const address = messageFileUrl(setup.photoPlace, "image");
+      const ask = answerFileRequest(
+        { method: "GET", url: address, headers: new Headers() },
+        appPageUrl,
+      );
+      const [stoppedBefore, reachedWhileFull, stoppedAfter, last] = yield* run(setup, () =>
+        Effect.gen(function* () {
+          for (let i = 0; i < 4; i += 1) {
+            setup.files.faults.push({ method: "GET", pathEnd: setup.photo.id, answer: "held" });
+          }
+          // Four pictures stream, each holding its slot.
+          const streaming = yield* Effect.forEach([1, 2, 3, 4], () => ask);
+          const fifth = yield* Effect.forkChild(ask);
+          yield* settleALot;
+          const reached = fileRequests(setup, "GET", setup.photo.id).length;
+          const before = setup.files.held.map((answer) => answer.stopped());
+          // The window drops the first `<img>`: Chromium cancels its body.
+          yield* Effect.promise(() => streaming[0]!.body!.cancel());
+          const fifthAnswer = yield* Fiber.join(fifth);
+          const after = setup.files.held.map((answer) => answer.stopped());
+          for (const response of streaming.slice(1)) {
+            yield* Effect.promise(() => response.body!.cancel());
+          }
+          return [before, reached, after, fifthAnswer.status] as const;
+        }),
+      );
+      assert.deepStrictEqual(stoppedBefore, [false, false, false, false]);
+      assert.strictEqual(reachedWhileFull, 4);
+      // The cancelled picture's request was aborted, and the fifth took its slot.
+      assert.deepStrictEqual(stoppedAfter, [true, false, false, false]);
+      assert.strictEqual(last, 200);
+      assert.strictEqual(fileRequests(setup, "GET", setup.photo.id).length, 5);
+    }),
+  );
+
   it.effect("refuses a preview of no length past the most a preview holds", () =>
     Effect.gen(function* () {
       const setup = adaWorld();
