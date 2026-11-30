@@ -1754,6 +1754,102 @@ describe("Reactions to Ada's messages", () => {
       }),
   );
 
+  it.effect(
+    "with the reactor and the author both signed in here, notify the author's account alone",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, notifier, engine, plans, messageRoutes } = setup;
+        const adaToken = [...world.server.sessions.keys()][0] ?? "";
+        const graceToken = world.server.addSession(grace);
+        world.file.contents = JSON.stringify({
+          version: 1,
+          accounts: [
+            { ...ada, encryptedToken: sealForTest(adaToken) },
+            { ...grace, encryptedToken: sealForTest(graceToken) },
+          ],
+        });
+        const adas = messageRoutes.post(plans, ada, "Ada's plan");
+        const graces = messageRoutes.post(plans, grace, "Grace's plan");
+        /** The notice to every connection here, both accounts': more than the room sends. */
+        const tellEveryone = (message: FakeMessage, reactor: TestUser, emoji: string) => {
+          messageRoutes.react(message, reactor, emoji, true);
+          for (const socket of setup.room.openSockets(engine)) {
+            socket.notify({
+              _tag: "MessageReacted",
+              channelId: message.channelId,
+              messageId: message.id,
+              sequence: message.sequence,
+              emoji,
+              reactorUserId: reactor.id,
+              change: message.change ?? 1,
+            });
+          }
+        };
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            yield* settleALot;
+            // Grace, here, reacts to Ada's message: Ada's account alone notifies.
+            tellEveryone(adas, grace, "🎉");
+            yield* waitUntil("Ada's", () => notifier.shown.length === 1);
+            yield* settleALot;
+            assert.lengthOf(notifier.shown, 1);
+            assert.strictEqual(notifier.shown[0]?.title, "Grace reacted 🎉 in # plans");
+            // Grace's own account never even read it: she is the reactor.
+            assert.lengthOf(messageReads(world, plans), 1);
+            assert.isTrue(
+              world.server.requests
+                .filter((request) => request.path.includes("&limit=1"))
+                .every((request) => request.headers["authorization"] === `Bearer ${adaToken}`),
+            );
+
+            // And the other way round: Grace's account alone.
+            tellEveryone(graces, ada, "👍");
+            yield* waitUntil("Grace's", () => notifier.shown.length === 2);
+            yield* settleALot;
+            assert.lengthOf(notifier.shown, 2);
+            assert.strictEqual(notifier.shown[1]?.title, "Ada reacted 👍 in # plans");
+            assert.lengthOf(messageReads(world, plans), 2);
+          }),
+          4,
+        );
+      }),
+  );
+
+  it.effect(
+    "show nothing more once another computer turned them off, with a group still open",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, notifier, engine, plans, messageRoutes } = setup;
+        const mine = messageRoutes.post(plans, ada, "Ship it");
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            reacts(setup, engine, mine, grace, "🎉");
+            yield* waitUntil("the first", () => notifier.shown.length === 1);
+            // Ada switches them off on her other computer: the room tells this one.
+            liveWorld.savedSettings.set(ada.id, {
+              ...defaultNotificationSettings,
+              notifyReactions: false,
+            });
+            for (const socket of setup.room.openSockets(engine)) {
+              socket.notify({ _tag: "NotificationSettingsChanged" });
+            }
+            yield* waitForAdaSettings((account) => !account.notifyReactions);
+            // Within the group's minute: nothing replaces the first.
+            reacts(setup, engine, mine, linus, "👍");
+            reacts(setup, engine, mine, mary, "🚀");
+            yield* settleALot;
+            assert.lengthOf(notifier.shown, 1);
+          }),
+        );
+      }),
+  );
+
   it.effect("show none until Ada's settings are known", () =>
     Effect.gen(function* () {
       const setup = adaWorld();
