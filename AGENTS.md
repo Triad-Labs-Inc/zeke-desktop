@@ -197,7 +197,9 @@ A pnpm workspace run by Turborepo.
   from them. See "The window's components and tokens" below. The messages
   are `message-list.tsx` (the main list), `thread-panel.tsx` (the open
   thread) and `message-rows.tsx`, the rows both draw, with
-  `message-actions.tsx`, the bar over a message and its More menu;
+  `message-actions.tsx`, the bar over a message and its More menu, and
+  `message-edit.tsx`, editing a message in its place (its rules in
+  `lib/messageEdits.ts`, the open edit box in `lib/useMessageEditing.ts`);
   `lib/useListScroll.ts` is how both scroll, and `lib/threads.ts` the
   words about threads. `lib/mentions.ts` holds the rules of mentions in
   the window (how a token shows, what the text box sends, who the
@@ -1355,6 +1357,20 @@ explained in the file named:
   the window draws `channel.edits` and each row's `canEdit` and
   `editedAt`. An answer applies wherever the window is meanwhile (cache,
   and state if on screen).
+- In the window, the edit box is the message box itself
+  (`MessageComposer` with `edit`), drawn in the row in place of the
+  text, never a second box to keep in step. Each list (the main list,
+  the thread panel) has one at a time (`useMessageEditing`), window
+  state that a channel change forgets; its drafts are its own, never the
+  message box's `draftOf`. Only the editing row consumes its context
+  (`EditBoxContext`), so rows stay memoised plain values and opening a
+  box renders that row alone (`test/messageListMemo.test.tsx`). A
+  token whose person is not at hand stays written out in the box
+  (`toTypedText`), so an unchanged save gives it back. An empty Save
+  saves nothing and calls `onSaveEmpty`, the seam for asking to delete;
+  the hint under the box mentions deleting only once it is passed
+  (`editHint`). The E key is one shortcut per list that reads the row
+  under the pointer from a ref, never per-row state.
 - "Changes known through N" (`changesKnown`, the cache's
   `changes_known`) is kept beside the run, decided the same in state and
   cache by `changesKnownAfter` and `changesKnownAfterFeed` in
@@ -1947,6 +1963,11 @@ traps:
 - Formatting and the mention rules run at a press or a key, so each reads
   the draft a bounded number of times however many lines or people
   (`test/formattingWork.test.ts` counts the parser's calls).
+- An edit box is the same box (`edit`), with the same keys, except that
+  Enter saves, Escape cancels once the picker and the popovers had it,
+  and Up arrow in an empty message box edits the person's last message
+  (`onEditLast`). The thread panel leaves an Escape from inside
+  `[data-message-edit]` to the box.
 
 ### Guests
 
@@ -2285,8 +2306,13 @@ Editing a message (the route, the change numbers, `?changedAfter=`,
 against the local Postgres. The desktop main process's side (the edit
 and its queue, the catch-up of changes, layout 8 of the cache and its
 migration, the notice in `Unread` and `Notifications`) has run only with
-the fake server, the fake room and real SQLite files under Node; the
-window does not draw edits yet. Against `pnpm alchemy dev`, between two
+the fake server, the fake room and real SQLite files under Node. The
+window's side ("Edit message" in More, E, Up arrow, the edit box in the
+message's place, "Saving…", the failed line, "(edited)" and its
+tooltip) has run only in jsdom: the box's look on the band in both
+themes, its scrolling into view in a long list, the focus coming back
+after Save, and E with a real keyboard are for a maintainer to confirm
+on a Mac. Against `pnpm alchemy dev`, between two
 computers, and the one-time step of a large cache file to layout 8 (it
 builds `messages_also_sent_idx` over every message) are for a maintainer
 to confirm on a Mac.
