@@ -84,6 +84,8 @@ const makeDownloads = () => {
     marked: [] as Array<string>,
     /** Whether the mark can be set, as `xattr` failing says no. */
     canMark: true,
+    /** When set, marking waits for it. */
+    markGate: undefined as Promise<void> | undefined,
   };
   const layer = Layer.succeed(
     DownloadsFolder,
@@ -91,10 +93,12 @@ const makeDownloads = () => {
       folder: Effect.sync(() => downloads.folder),
       showInFolder: (filePath) => Effect.sync(() => downloads.shown.push(filePath)),
       markDownloaded: (filePath) =>
-        Effect.sync(() => {
-          if (downloads.canMark) downloads.marked.push(filePath);
-          return downloads.canMark;
-        }),
+        Effect.promise(() => downloads.markGate ?? Promise.resolve()).pipe(
+          Effect.map(() => {
+            if (downloads.canMark) downloads.marked.push(filePath);
+            return downloads.canMark;
+          }),
+        ),
     }),
   );
   return Object.assign(downloads, { layer });
@@ -958,6 +962,33 @@ describe("Downloads", () => {
         }),
       );
       assert.sameMembers(readdirSync(folder), ["report.pdf", fresh, staleFolder, notOurs]);
+    }),
+  );
+
+  it.effect("saves nothing for an account signed out while its download was placed", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const gate = Promise.withResolvers<void>();
+      setup.downloads.markGate = gate.promise;
+      const leftover = () => readdirSync(setup.downloads.folder);
+      yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          yield* files.downloadFile(setup.reportPlace);
+          // Written whole, it waits for its mark.
+          yield* waitUntil(
+            () => leftover().length === 1 && setup.downloads.marked.length === 0,
+            "the download was written",
+          );
+          yield* settleALot;
+          yield* (yield* Accounts).signOut(ada.id);
+          yield* settleALot;
+          gate.resolve();
+          yield* waitUntil(() => leftover().length === 0, "the temporary file went");
+          yield* settleALot;
+        }),
+      );
+      assert.deepStrictEqual(leftover(), []);
+      assert.deepStrictEqual(setup.downloads.shown, []);
     }),
   );
 

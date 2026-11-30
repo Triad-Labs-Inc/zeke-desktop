@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -16,6 +16,19 @@ import {
   withUnavailable,
   withWaiting,
 } from "../src/main/messageFiles/messageFileLists.ts";
+
+/** Which paths `rm` refuses, to make the tidying after a placed download fail. */
+const fsControl = vi.hoisted(() => ({ refuseRm: undefined as RegExp | undefined }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    rm: (target: string, options?: Parameters<typeof actual.rm>[1]) =>
+      fsControl.refuseRm?.test(path.basename(target)) === true
+        ? Promise.reject(Object.assign(new Error("busy"), { code: "EBUSY" }))
+        : actual.rm(target, options),
+  };
+});
 
 /**
  * The rules of the files of saved messages (`messageFileLists.ts`): the
@@ -208,6 +221,39 @@ describe("writeDownload", () => {
       expect(outcome).toEqual({ ok: false, problem });
       expect(readdirSync(folder)).toEqual([]);
     }
+  });
+
+  it("is done once the file has its name, even when its temporary name cannot go", async () => {
+    const folder = makeFolder();
+    fsControl.refuseRm = /^\.zeke-download-/;
+    try {
+      const outcome = await writeDownload({
+        folder,
+        name: "x.bin",
+        size: 3,
+        body: bodyOf(new Uint8Array([1, 2, 3]), 3),
+        progress: () => {},
+        beforePlacing: async () => {},
+      });
+      expect(outcome).toEqual({ ok: true, path: path.join(folder, "x.bin") });
+    } finally {
+      fsControl.refuseRm = undefined;
+    }
+  });
+
+  it("places nothing once it is no longer wanted", async () => {
+    const folder = makeFolder();
+    const outcome = await writeDownload({
+      folder,
+      name: "x.bin",
+      size: 3,
+      body: bodyOf(new Uint8Array([1, 2, 3]), 3),
+      progress: () => {},
+      beforePlacing: async () => {},
+      stillWanted: async () => false,
+    });
+    expect(outcome).toEqual({ ok: false, problem: "stopped" });
+    expect(readdirSync(folder)).toEqual([]);
   });
 
   it("leaves nothing behind when the mark fails", async () => {

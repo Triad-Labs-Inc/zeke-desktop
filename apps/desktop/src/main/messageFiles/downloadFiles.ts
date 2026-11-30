@@ -46,7 +46,7 @@ export const removeStaleDownloads = async (folder: string, now: number): Promise
 };
 
 /** Why a download did not complete; never a name, a path or bytes. */
-export type DownloadProblem = "read" | "write" | "length" | "name" | "mark";
+export type DownloadProblem = "read" | "write" | "length" | "name" | "mark" | "stopped";
 
 export type DownloadOutcome =
   | { readonly ok: true; readonly path: string }
@@ -75,8 +75,6 @@ const placeUnderFreeName = async (folder: string, temporary: string, name: strin
     const candidate = path.join(folder, numberedName(name, n));
     try {
       await link(temporary, candidate);
-      await rm(temporary, { force: true });
-      return candidate;
     } catch (error) {
       if (isCode(error, "EEXIST")) {
         continue;
@@ -84,15 +82,20 @@ const placeUnderFreeName = async (folder: string, temporary: string, name: strin
       if (!isCode(error, "EPERM") && !isCode(error, "ENOTSUP") && !isCode(error, "ENOSYS")) {
         throw error;
       }
+      const taken = await stat(candidate).then(
+        () => true,
+        () => false,
+      );
+      if (!taken) {
+        await rename(temporary, candidate);
+        return candidate;
+      }
+      continue;
     }
-    const taken = await stat(candidate).then(
-      () => true,
-      () => false,
-    );
-    if (!taken) {
-      await rename(temporary, candidate);
-      return candidate;
-    }
+    // The file has its name: the temporary one going is only tidying, and
+    // a failure there (left for the next run's sweep) is no failed download.
+    await rm(temporary, { force: true }).catch(() => {});
+    return candidate;
   }
   return undefined;
 };
@@ -113,6 +116,8 @@ export const writeDownload = async (options: {
   readonly body: ReadableStream<Uint8Array>;
   readonly progress: (received: number) => void;
   readonly beforePlacing: (temporary: string) => Promise<void>;
+  /** Asked last, before the file takes its name: whether it is still wanted (not signed out). */
+  readonly stillWanted?: () => Promise<boolean>;
   readonly stallMillis?: number;
 }): Promise<DownloadOutcome> => {
   const temporary = path.join(options.folder, `${temporaryDownloadPrefix}${randomUUID()}`);
@@ -172,6 +177,10 @@ export const writeDownload = async (options: {
     // Not marked: never placed, so nothing unmarked takes a name.
     await rm(temporary, { force: true }).catch(() => {});
     return { ok: false, problem: "mark" };
+  }
+  if (options.stillWanted !== undefined && !(await options.stillWanted().catch(() => false))) {
+    await rm(temporary, { force: true }).catch(() => {});
+    return { ok: false, problem: "stopped" };
   }
   try {
     const placed = await placeUnderFreeName(options.folder, temporary, options.name);

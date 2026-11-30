@@ -603,6 +603,11 @@ const makeMessageFiles = Effect.gen(function* () {
                 throw new Error("not marked");
               }
             }),
+          // Signed out (or removed) while it was written: never saved.
+          stillWanted: () =>
+            signal.aborted
+              ? Promise.resolve(false)
+              : runPromiseHere(isShownAccount(place.accountId)),
         });
       });
       if (!outcome.ok) {
@@ -644,6 +649,12 @@ const makeMessageFiles = Effect.gen(function* () {
         onlyIfMissing: true,
       });
     });
+
+  /** Whether `accountId` is an account the window shows: not signed out, not removed. */
+  const isShownAccount = (accountId: string) =>
+    Effect.map(accounts.view, (view) =>
+      view.accounts.some((account) => account.id === accountId && account.status !== "signed-out"),
+    );
 
   /** Follows the accounts: one signed out or removed is forgotten; a refused token confirmed again goes on, once. */
   const accountsChanged = Effect.gen(function* () {
