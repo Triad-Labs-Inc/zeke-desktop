@@ -916,6 +916,11 @@ of `packages/shared/src/MessageFiles.ts`. The traps:
   sent with some (`messages.file_count`): a send without files and a page
   of messages without files cost nothing more.
 - Never log a file's name, bytes or id.
+- A file's kind comes only from its first bytes (`detectFileKind`), and
+  only PNG, JPEG, GIF and WebP are ever served inline; every download keeps
+  `nosniff`, the sandbox policy and `private, no-store`. Object keys are
+  made from ids only (`fileKeys`). An unsent upload stays `removing` for
+  `removalGraceMinutes` before its row goes.
 
 ### Conversations on the server
 
