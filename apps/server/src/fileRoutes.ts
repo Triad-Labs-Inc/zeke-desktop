@@ -446,13 +446,15 @@ const readFile = (
     const keys = fileKeys(access.workspaceId, file.fileId);
     const served =
       part === "file"
-        ? { key: keys.file, size: file.size, kind: file.kind }
+        ? { key: keys.file, size: file.size, kind: file.kind, name: file.name }
         : file.preview === null
           ? undefined
           : {
               key: keys.preview(file.preview.number),
               size: file.preview.size,
               kind: file.preview.kind,
+              // A neutral name: a preview is the app's own picture, not the file.
+              name: `preview.${file.preview.kind}`,
             };
     if (served === undefined) {
       return yield* fileNotFound;
@@ -479,7 +481,7 @@ const readFile = (
       ...downloadHeaders,
       "content-type":
         served.kind === null ? "application/octet-stream" : fileContentTypes[served.kind],
-      "content-disposition": contentDispositionOf(image ? "inline" : "attachment", file.name),
+      "content-disposition": contentDispositionOf(image ? "inline" : "attachment", served.name),
       "accept-ranges": "bytes",
       "content-length": String(span === undefined ? served.size : span.length),
       ...(span === undefined ? {} : { "content-range": contentRangeOf(span, served.size) }),

@@ -51,7 +51,16 @@ import {
  *
  * Reading: `GET` {@link channelFilePath} and {@link filePreviewPath}, with
  * the session as for every route, answer the bytes to whoever can read
- * the channel, for a file of a message shown there.
+ * the channel, for a file of a message shown there. A preview answers
+ * under a neutral name (`preview.<kind>`), never the file's.
+ *
+ * What an app must not trust when it shows a file: a preview is checked
+ * only by its first bytes (its kind) and its size, never decoded, so it
+ * may be any picture, or a broken one, from the uploader's app; and
+ * `width` and `height` are the uploader's claim, bounded only by
+ * `maxImageSide`, never read from the bytes. Before drawing a preview or
+ * an image, an app bounds the decoded dimensions (and refuses a picture
+ * past them), and clamps the declared size it lays out with.
  *
  * Every refusal is a tagged body: {@link FileNotFound} (404) for any file
  * the person may not act on, {@link FileNotReady} (409) for their own file

@@ -353,6 +353,11 @@ describe("uploading and sending a file", () => {
           assert.strictEqual(preview.status, 200);
           assertDownloadHeaders(preview);
           assert.strictEqual(preview.headers.get("content-type"), "image/webp");
+          // Under a neutral name, never the file's.
+          assert.strictEqual(
+            preview.headers.get("content-disposition"),
+            `inline; filename="preview.webp"; filename*=UTF-8''preview.webp`,
+          );
           assert.deepStrictEqual(yield* bytesOfResponse(preview), webpBytes);
 
           // The newest page carries it.
