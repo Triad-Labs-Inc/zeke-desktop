@@ -37,6 +37,14 @@ const buttonVariants = cva(
         // caller gives its size and colour. Only the focus outline shows
         // it is a button. Use it with the `inline` size.
         inline: "inline rounded-xs font-normal",
+        // Add reaction beside reactions' pills (with the `pill` size): an
+        // outline on no background, its icon in the secondary colour, the
+        // focus outline inside its border as a pill's. Off, it still takes
+        // the pointer, so its tooltip can say why.
+        reaction: [
+          "border border-border text-muted-foreground hover:bg-accent hover:text-accent-foreground",
+          "focus-visible:-outline-offset-2 data-disabled:pointer-events-auto",
+        ],
         // The message box's Send: `default` while it can send; while it
         // cannot, no background and a pale icon, at full opacity (also
         // while pending, which is disabled too) so that colour is the one

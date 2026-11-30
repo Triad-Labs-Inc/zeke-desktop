@@ -218,13 +218,11 @@ function AddReactionButton({
   fromBar,
   picker,
   blocked,
-  className,
 }: {
   messageId: string;
   fromBar: boolean;
   picker: ReactionPicker;
   blocked: string | null;
-  className: string;
 }) {
   return (
     <Tooltip>
@@ -243,15 +241,10 @@ function AddReactionButton({
                       variant="ghost"
                       size="icon-sm"
                       aria-label="Add reaction"
-                      className={className}
+                      className={barButtonClass}
                     />
                   ) : (
-                    <Button
-                      variant="outline"
-                      size="pill"
-                      aria-label="Add reaction"
-                      className={className}
-                    />
+                    <Button variant="reaction" size="pill" aria-label="Add reaction" />
                   )
                 }
               />
@@ -348,9 +341,6 @@ export function ReactionPills({
             fromBar={false}
             picker={picker}
             blocked={reactBlockedReason(reactions, null, blocked)}
-            // Its focus outline inside its border, as a pill's: the row clips
-            // what is drawn outside it (`content-visibility`).
-            className="border-border bg-transparent text-muted-foreground focus-visible:-outline-offset-2 data-disabled:pointer-events-auto"
           />
         ) : null}
       </Toolbar>
@@ -476,7 +466,6 @@ export function BarReactions({
                   disabled={off !== null}
                   aria-label={label}
                   onPressedChange={(on) => onReact(messageId, emoji, on)}
-                  className="data-disabled:pointer-events-auto"
                 />
               }
             >
@@ -493,7 +482,6 @@ export function BarReactions({
         fromBar
         picker={picker}
         blocked={reactBlockedReason(reactions, null, blocked)}
-        className={cn(barButtonClass, "data-disabled:pointer-events-auto")}
       />
     </>
   );

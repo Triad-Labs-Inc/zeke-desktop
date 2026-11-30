@@ -26,6 +26,7 @@ const toggleVariants = cva(
         // mention ink, semibold. The emoji is text, drawn by the system's
         // font. Its focus outline is drawn inside its border, so a row that
         // clips what is drawn outside it (`content-visibility`) shows all of it.
+        // Off, it still takes the pointer, so its tooltip shows who reacted.
         pill: [
           "rounded-full border border-muted bg-muted font-medium text-foreground",
           "focus-visible:-outline-offset-2",
@@ -35,10 +36,13 @@ const toggleVariants = cva(
           "data-disabled:pointer-events-auto",
         ],
         // A quick reaction in the bar over a message: an emoji on a 28-pixel
-        // square, outlined in clay while the person has reacted with it.
+        // square (with the `icon` size), outlined in clay while the person
+        // has reacted with it. Off, it still takes the pointer, so its
+        // tooltip can say why.
         emoji: [
-          "rounded-sm text-[15px]/[18px] font-normal",
+          "text-[15px]/[18px] font-normal",
           "data-pressed:bg-clay/10 data-pressed:inset-ring data-pressed:inset-ring-clay",
+          "data-disabled:pointer-events-auto",
         ],
       },
       size: {
