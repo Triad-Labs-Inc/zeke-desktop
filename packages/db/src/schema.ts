@@ -12,6 +12,7 @@ import {
   maxFilesPerMessage,
   maxFileSize,
   maxImageSide,
+  maxPreviewWrites,
   previewKinds,
 } from "@zeke/shared/messageFileRules";
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
@@ -1017,6 +1018,10 @@ export type MessageFileStatus = (typeof messageFileStatuses)[number];
  *   the store gave one and once it completed; `pieces` maps each piece
  *   stored (`"1"`, `"2"`, …) to the tag the store answered, so completing
  *   never trusts the app with them.
+ * - `piece_writes` and `preview_writes` count the writes of pieces and of
+ *   the preview the upload took, each counted before its bytes are
+ *   stored, so the bytes one upload makes the server write stay bounded
+ *   (`fileWritesPerPiece`, `maxPreviewWrites`).
  * - `message_id` is null until a send attaches the file, with its
  *   `position` in the message (0 to 9) and `attached_at`; then it never
  *   changes. The foreign key to `messages` refuses to delete a message
@@ -1051,6 +1056,8 @@ export const messageFiles = pgTable(
       .$type<Readonly<Record<string, string>>>()
       .default(sql`'{}'::jsonb`)
       .notNull(),
+    pieceWrites: integer("piece_writes").default(0).notNull(),
+    previewWrites: smallint("preview_writes").default(0).notNull(),
     messageId: uuid("message_id"),
     position: integer("position"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -1109,6 +1116,10 @@ export const messageFiles = pgTable(
     check(
       "message_files_attached_check",
       sql`(${table.messageId} is null) = (${table.position} is null) and (${table.messageId} is null) = (${table.attachedAt} is null) and (${table.position} is null or ${table.position} between 0 and ${sql.raw(String(maxFilesPerMessage - 1))}) and (${table.messageId} is null or ${table.status} <> 'uploading')`,
+    ),
+    check(
+      "message_files_writes_check",
+      sql`${table.pieceWrites} >= 0 and ${table.previewWrites} between 0 and ${sql.raw(String(maxPreviewWrites))}`,
     ),
     check(
       "message_files_removing_check",

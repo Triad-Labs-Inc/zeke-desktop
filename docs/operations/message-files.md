@@ -106,7 +106,7 @@ background after the commit.
 The plan creates `MessageFilesBucket` (with its lifecycle rule, protected
 like the releases bucket), binds it to the Worker `Server`, attaches the Cron
 Trigger `23 * * * *` to `Server`, and applies the one message files
-migration, `20261130093533_message_files`, before the Worker is uploaded.
+migration, `20261130101538_message_files`, before the Worker is uploaded.
 The R2 subscription the releases bucket needs covers it; the deploy token's
 **Workers R2 Storage** permission covers its creation.
 

@@ -63,6 +63,23 @@ export const fileUploadsPerMinute = 30;
  */
 export const maxOpenUploads = 20;
 
+/**
+ * How many times, on average, each piece of an upload may be stored: a
+ * file of `n` pieces takes at most `n` times this many piece writes, a
+ * piece sent again and one the store failed included. It bounds the bytes
+ * one upload can make the server write to a few times its size. Past it a
+ * piece is refused with `TooManyFileWrites` (409): the app removes the
+ * upload and starts it again.
+ */
+export const fileWritesPerPiece = 5;
+
+/**
+ * How many times one upload's preview may be stored, failed writes
+ * included. Past it a preview is refused with `TooManyFileWrites` (409);
+ * the file still completes and sends, without a new preview.
+ */
+export const maxPreviewWrites = 5;
+
 /** The kinds of file a message shows inline: decided from the bytes, never the name. */
 export const fileKinds = ["png", "jpeg", "gif", "webp"] as const;
 

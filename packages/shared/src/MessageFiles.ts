@@ -53,7 +53,8 @@ import {
  * the person may not act on, {@link FileNotReady} (409) for their own file
  * in the wrong step, {@link TooManyUploads} (429, too many starts in a
  * minute: wait and start again) and {@link TooManyOpenUploads} (409, too
- * many uploads not sent: send or remove one first), and the usual
+ * many uploads not sent: send or remove one first), {@link TooManyFileWrites}
+ * (409, an upload's pieces or preview stored too many times), and the usual
  * `InvalidWorkspaceRequest` (400) for a body or piece that breaks a rule.
  */
 
@@ -247,3 +248,16 @@ export class TooManyOpenUploads extends Schema.TaggedError<
   TooManyOpenUploads,
   { readonly brand: unique symbol }
 >()("TooManyOpenUploads", { message: Schema.String }) {}
+
+/**
+ * The person's upload took as many writes as it may: of its pieces
+ * (`fileWritesPerPiece` for each piece, a piece sent again or one the
+ * store failed included) or of its preview (`maxPreviewWrites`). The
+ * server answers 409, and waiting does not clear it. For a piece, the app
+ * removes the upload and starts it again; for a preview, it completes the
+ * file without one.
+ */
+export class TooManyFileWrites extends Schema.TaggedError<
+  TooManyFileWrites,
+  { readonly brand: unique symbol }
+>()("TooManyFileWrites", { message: Schema.String }) {}

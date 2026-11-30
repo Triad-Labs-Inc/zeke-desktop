@@ -19,6 +19,7 @@ describe("@zeke/db exports", () => {
       "DeletedMessageNotFound",
       "EditEmptiesMessage",
       "EditedMessageNotFound",
+      "FileWritesUsedUp",
       "InvalidGuestAccessEnd",
       "InviteNotValid",
       "MessageFileNotFound",
@@ -102,6 +103,8 @@ describe("@zeke/db exports", () => {
       "setReaction",
       "startConversation",
       "startFileUpload",
+      "startPieceWrite",
+      "startPreviewWrite",
       "startRemovingUpload",
     ]);
   });

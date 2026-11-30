@@ -31,7 +31,10 @@ import {
   MessageSent,
   OpenedConversation,
   fileUploadsPerMinute,
+  fileWritesPerPiece,
   maxOpenUploads,
+  maxPreviewWrites,
+  TooManyFileWrites,
   TooManyOpenUploads,
   TooManyUploads,
   WorkspaceActionNotAllowed,
@@ -1158,6 +1161,63 @@ const uploadUncompleted = (
     );
     return started.fileId;
   });
+
+describe("bounded writes", () => {
+  it.live(
+    "a piece or a preview sent too many times is refused before its bytes are stored",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const started = yield* expectJson(
+            yield* start(team, team.linus, generalId, { name: "a.png", size: pngBytes.length }),
+            200,
+            FileUploadStarted,
+          );
+          // One piece: `fileWritesPerPiece` writes of it, then no more.
+          for (let write = 0; write < fileWritesPerPiece; write += 1) {
+            yield* expectJson(
+              yield* putPiece(team, team.linus, generalId, started.fileId, 1, pngBytes),
+              200,
+              FilePieceStored,
+            );
+          }
+          const fileKey = fileKeys(team.workspaceId, started.fileId).file;
+          const tagOfPiece = () => [...team.memoryFiles.uploads.values()][0]?.pieces.get(1)?.tag;
+          const before = tagOfPiece();
+          yield* expectJson(
+            yield* putPiece(team, team.linus, generalId, started.fileId, 1, pngBytes),
+            409,
+            TooManyFileWrites,
+          );
+          // Nothing was stored for the refused write.
+          assert.strictEqual(tagOfPiece(), before);
+          // A preview: `maxPreviewWrites` writes, then no more.
+          for (let write = 0; write < maxPreviewWrites; write += 1) {
+            yield* expectJson(
+              yield* putPreview(team, team.linus, generalId, started.fileId, webpBytes),
+              200,
+              FilePreviewStored,
+            );
+          }
+          yield* expectJson(
+            yield* putPreview(team, team.linus, generalId, started.fileId, webpBytes),
+            409,
+            TooManyFileWrites,
+          );
+          // The file still completes, with the preview it has.
+          const done = yield* expectJson(
+            yield* complete(team, team.linus, generalId, started.fileId),
+            200,
+            FileUploadCompleted,
+          );
+          assert.isTrue(done.file.hasPreview);
+          assert.isTrue(team.memoryFiles.objects.has(fileKey));
+        }),
+      ),
+    timeout,
+  );
+});
 
 describe("completing", () => {
   it.live(

@@ -1,5 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
-import { fileUploadsPerMinute, maxOpenUploads } from "@zeke/shared/messageFileRules";
+import {
+  filePieceSize,
+  fileUploadsPerMinute,
+  fileWritesPerPiece,
+  maxOpenUploads,
+  maxPreviewWrites,
+} from "@zeke/shared/messageFileRules";
 import { eq, inArray, sql } from "drizzle-orm";
 import { Effect, Predicate, Result } from "effect";
 import { drizzleOf, inTransaction, toDatabaseError } from "../src/Database.ts";
@@ -35,6 +41,8 @@ import {
   sendMessage,
   startConversation,
   startFileUpload,
+  startPieceWrite,
+  startPreviewWrite,
   startRemovingUpload,
   UploadLimitReached,
   WorkspaceRoleNotAllowed,
@@ -90,7 +98,12 @@ const makeTeam = Effect.gen(function* () {
         height: 3,
       });
       yield* recordUploadId(access, { fileId, uploadId: `upload-${fileId}` });
-      yield* recordPiece(access, { fileId, piece: 1, tag: "tag-1", kind: input.kind ?? "png" });
+      yield* recordPiece(access, {
+        fileId,
+        piece: 1,
+        tag: "tag-1",
+        kind: input.kind === undefined ? "png" : input.kind,
+      });
       if (input.ready !== false) {
         yield* markFileReady(access, fileId);
       }
@@ -113,6 +126,16 @@ const makeTeam = Effect.gen(function* () {
     send,
   };
 });
+
+/** Runs `effect`, expecting it to fail with an error tagged `tag`. */
+const failsWith = <A, E, R>(effect: Effect.Effect<A, E, R>, tag: string) =>
+  Effect.gen(function* () {
+    const result = yield* Effect.result(effect);
+    assert.isTrue(
+      Result.isFailure(result) && Predicate.isTagged(result.failure, tag),
+      `expected a failure tagged ${tag}`,
+    );
+  });
 
 const rowOf = (fileId: string) =>
   Effect.gen(function* () {
@@ -336,6 +359,63 @@ describe("pieces, the preview and completing", () => {
             [null, null, null, null],
           );
           assert.isFalse((yield* findOwnUpload(access, changed)).hasPreview);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("bounded writes", () => {
+  it.live(
+    "counts every piece and preview write before its bytes, up to the limits",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const access = yield* team.accessOf(team.ada, team.generalId);
+          // Two pieces: at most `fileWritesPerPiece` writes each, counted
+          // together, the writes at the same moment included.
+          const { fileId } = yield* startFileUpload(access, {
+            name: "big.bin",
+            size: filePieceSize + 1,
+            width: null,
+            height: null,
+          });
+          // Before the store's upload is recorded, nothing is written.
+          yield* failsWith(startPieceWrite(access, fileId), "MessageFileNotReady");
+          yield* recordUploadId(access, { fileId, uploadId: "u-1" });
+          const limit = fileWritesPerPiece * 2;
+          const writes = yield* Effect.all(
+            Array.from({ length: limit + 3 }, () => Effect.result(startPieceWrite(access, fileId))),
+            { concurrency: "unbounded" },
+          );
+          assert.strictEqual(writes.filter(Result.isSuccess).length, limit);
+          for (const refused of writes.filter(Result.isFailure)) {
+            assert.isTrue(Predicate.isTagged(refused.failure, "FileWritesUsedUp"));
+          }
+          // Someone else's upload is the one not-found, before any count.
+          const linus = yield* team.accessOf(team.linus, team.generalId);
+          yield* failsWith(startPieceWrite(linus, fileId), "MessageFileNotFound");
+
+          // A preview: only for an image while uploading, `maxPreviewWrites` times.
+          const image = yield* team.upload(team.ada, team.generalId, { ready: false });
+          const previews = yield* Effect.all(
+            Array.from({ length: maxPreviewWrites + 2 }, () =>
+              Effect.result(startPreviewWrite(access, image)),
+            ),
+            { concurrency: "unbounded" },
+          );
+          assert.strictEqual(previews.filter(Result.isSuccess).length, maxPreviewWrites);
+          for (const refused of previews.filter(Result.isFailure)) {
+            assert.isTrue(Predicate.isTagged(refused.failure, "FileWritesUsedUp"));
+          }
+          const notImage = yield* team.upload(team.ada, team.generalId, {
+            kind: null,
+            ready: false,
+          });
+          yield* failsWith(startPreviewWrite(access, notImage), "MessageFileNotReady");
+          yield* markFileReady(access, image);
+          yield* failsWith(startPreviewWrite(access, image), "MessageFileNotReady");
         }),
       ),
     timeout,

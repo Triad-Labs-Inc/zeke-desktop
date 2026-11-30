@@ -1,9 +1,12 @@
 import {
+  filePieceSize,
   fileUploadsPerMinute,
+  fileWritesPerPiece,
   type FileKind,
   type PreviewKind,
   maxFilesPerMessage,
   maxOpenUploads,
+  maxPreviewWrites,
 } from "@zeke/shared/messageFileRules";
 import { canPostInChannel } from "@zeke/shared/workspacePermissions";
 import { and, asc, eq, inArray, isNotNull, isNull, lt, ne, sql } from "drizzle-orm";
@@ -101,6 +104,15 @@ export class MessageFileNotReady extends Schema.TaggedError<
 >()("MessageFileNotReady", {
   reason: Schema.Literals(["not-uploading", "still-uploading"]),
 }) {}
+
+/**
+ * The person's own upload took as many writes of its pieces, or of its
+ * preview, as it may (`fileWritesPerPiece`, `maxPreviewWrites`).
+ */
+export class FileWritesUsedUp extends Schema.TaggedError<
+  FileWritesUsedUp,
+  { readonly brand: unique symbol }
+>()("FileWritesUsedUp", {}) {}
 
 /** The person started too many uploads in the last minute, or has too many open. */
 export class UploadLimitReached extends Schema.TaggedError<
@@ -298,6 +310,41 @@ export const recordUploadId = (
 const PiecesRow = Schema.Record(Schema.String, Schema.String);
 const decodePieces = Schema.decodeUnknownSync(PiecesRow);
 
+/** The columns of {@link OwnUpload}. */
+const ownUploadColumns = {
+  id: messageFiles.id,
+  size: messageFiles.size,
+  kind: messageFiles.kind,
+  status: messageFiles.status,
+  uploadId: messageFiles.uploadId,
+  previewSize: messageFiles.previewSize,
+  pieces: messageFiles.pieces,
+};
+
+const toOwnUpload = (row: {
+  readonly id: string;
+  readonly size: number;
+  readonly kind: FileKind | null;
+  readonly status: "uploading" | "ready";
+  readonly uploadId: string | null;
+  readonly previewSize: number | null;
+  readonly pieces: unknown;
+}): OwnUpload => {
+  const pieces = new Map<number, string>();
+  for (const [piece, tag] of Object.entries(decodePieces(row.pieces))) {
+    pieces.set(Number(piece), tag);
+  }
+  return {
+    fileId: row.id,
+    size: row.size,
+    kind: row.kind,
+    status: row.status,
+    uploadId: row.uploadId,
+    hasPreview: row.previewSize !== null,
+    pieces,
+  };
+};
+
 /**
  * The person's own upload `fileId` in the channel, not sent, as a piece,
  * the preview or completing it needs, checked again on every request:
@@ -319,35 +366,124 @@ export const findOwnUpload = (
     yield* checkFileId(fileId);
     const drizzle = drizzleOf(yield* Database);
     const [row] = yield* drizzle
-      .select({
-        id: messageFiles.id,
-        size: messageFiles.size,
-        kind: messageFiles.kind,
-        status: messageFiles.status,
-        uploadId: messageFiles.uploadId,
-        previewSize: messageFiles.previewSize,
-        pieces: messageFiles.pieces,
-      })
+      .select(ownUploadColumns)
       .from(messageFiles)
       .where(and(ownFile(access, fileId), isNull(messageFiles.messageId)))
       .pipe(Effect.mapError(toDatabaseError));
     if (row === undefined || row.status === "removing") {
       return yield* new MessageFileNotFound();
     }
-    const pieces = new Map<number, string>();
-    for (const [piece, tag] of Object.entries(decodePieces(row.pieces))) {
-      pieces.set(Number(piece), tag);
-    }
-    return {
-      fileId: row.id,
-      size: row.size,
-      kind: row.kind,
-      status: row.status,
-      uploadId: row.uploadId,
-      hasPreview: row.previewSize !== null,
-      pieces,
-    };
+    return toOwnUpload({ ...row, status: row.status });
   }).pipe(Effect.withSpan("findOwnUpload"));
+
+/**
+ * The most piece writes an upload of `size` bytes may take
+ * (`fileWritesPerPiece` for each of its pieces), as SQL over the row.
+ */
+const pieceWritesLimit = sql`${fileWritesPerPiece} * ((${messageFiles.size} + ${filePieceSize - 1}) / ${filePieceSize})`;
+
+/**
+ * Counts one more piece write of the person's upload `fileId`, before the
+ * server stores the piece's bytes, and answers the upload as
+ * {@link findOwnUpload} does: one statement, so pieces sent at the same
+ * moment are each counted. Only for their own unsent upload still
+ * `uploading` with the store's upload recorded, and only below
+ * `fileWritesPerPiece` writes for each of its pieces; a write counts
+ * whether or not its bytes then reach the store. Otherwise nothing is
+ * counted, and a second read says why: {@link WorkspaceRoleNotAllowed},
+ * {@link MessageFileNotFound}, {@link MessageFileNotReady}
+ * (`not-uploading`, also before the store's upload is recorded), or
+ * {@link FileWritesUsedUp}.
+ */
+export const startPieceWrite = (
+  access: ChannelAccess,
+  fileId: string,
+): Effect.Effect<
+  OwnUpload,
+  | WorkspaceRoleNotAllowed
+  | MessageFileNotFound
+  | MessageFileNotReady
+  | FileWritesUsedUp
+  | DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    yield* checkCanPost(access);
+    yield* checkFileId(fileId);
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .update(messageFiles)
+      .set({ pieceWrites: sql`${messageFiles.pieceWrites} + 1` })
+      .where(
+        and(
+          ownFile(access, fileId),
+          isNull(messageFiles.messageId),
+          eq(messageFiles.status, "uploading"),
+          isNotNull(messageFiles.uploadId),
+          sql`${messageFiles.pieceWrites} < ${pieceWritesLimit}`,
+        ),
+      )
+      .returning(ownUploadColumns)
+      .pipe(Effect.mapError(toDatabaseError));
+    if (row !== undefined && row.status !== "removing") {
+      return toOwnUpload({ ...row, status: row.status });
+    }
+    const upload = yield* findOwnUpload(access, fileId);
+    if (upload.status !== "uploading" || upload.uploadId === null) {
+      return yield* new MessageFileNotReady({ reason: "not-uploading" });
+    }
+    return yield* new FileWritesUsedUp();
+  }).pipe(Effect.withSpan("startPieceWrite"));
+
+/**
+ * Counts one more preview write of the person's upload `fileId`, before
+ * the server stores the preview's bytes: one statement, only for their
+ * own unsent upload still `uploading` whose first piece showed an image,
+ * and only below `maxPreviewWrites`. Otherwise nothing is counted, and a
+ * second read says why: {@link WorkspaceRoleNotAllowed},
+ * {@link MessageFileNotFound}, {@link MessageFileNotReady}
+ * (`not-uploading`, also for a file that is not an image), or
+ * {@link FileWritesUsedUp}.
+ */
+export const startPreviewWrite = (
+  access: ChannelAccess,
+  fileId: string,
+): Effect.Effect<
+  void,
+  | WorkspaceRoleNotAllowed
+  | MessageFileNotFound
+  | MessageFileNotReady
+  | FileWritesUsedUp
+  | DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    yield* checkCanPost(access);
+    yield* checkFileId(fileId);
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .update(messageFiles)
+      .set({ previewWrites: sql`${messageFiles.previewWrites} + 1` })
+      .where(
+        and(
+          ownFile(access, fileId),
+          isNull(messageFiles.messageId),
+          eq(messageFiles.status, "uploading"),
+          isNotNull(messageFiles.kind),
+          lt(messageFiles.previewWrites, maxPreviewWrites),
+        ),
+      )
+      .returning({ id: messageFiles.id })
+      .pipe(Effect.mapError(toDatabaseError));
+    if (rows.length > 0) {
+      return yield* Effect.void;
+    }
+    const upload = yield* findOwnUpload(access, fileId);
+    if (upload.status !== "uploading" || upload.kind === null) {
+      return yield* new MessageFileNotReady({ reason: "not-uploading" });
+    }
+    return yield* new FileWritesUsedUp();
+  }).pipe(Effect.withSpan("startPreviewWrite"));
 
 /**
  * Records piece `piece` of the person's upload `fileId`, stored with the

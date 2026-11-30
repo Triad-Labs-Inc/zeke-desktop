@@ -138,6 +138,7 @@ export {
 } from "./messageReactions.ts";
 export { type MentionRowsWritten, TooManyMentions } from "./mentions.ts";
 export {
+  FileWritesUsedUp,
   findOwnFileState,
   findOwnUpload,
   findReadableFile,
@@ -157,6 +158,8 @@ export {
   recordPreview,
   recordUploadId,
   startFileUpload,
+  startPieceWrite,
+  startPreviewWrite,
   startRemovingUpload,
   UploadLimitReached,
 } from "./messageFiles.ts";

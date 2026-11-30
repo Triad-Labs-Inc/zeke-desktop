@@ -18,6 +18,8 @@ import {
   recordPreview,
   recordUploadId,
   startFileUpload,
+  startPieceWrite,
+  startPreviewWrite,
   startRemovingUpload,
 } from "@zeke/db";
 import {
@@ -25,8 +27,11 @@ import {
   FileNotFound,
   FileNotReady,
   fileUploadsPerMinute,
+  fileWritesPerPiece,
   maxOpenUploads,
+  maxPreviewWrites,
   type MessageFile,
+  TooManyFileWrites,
   TooManyOpenUploads,
   TooManyUploads,
   WorkspaceActionNotAllowed,
@@ -88,6 +93,18 @@ const tooManyOpen = new TooManyOpenUploads({
   message: `You have ${maxOpenUploads} files uploaded or uploading that are not sent yet. Send or remove some, then add this one again.`,
 });
 
+const pieceWritesUsedUp = new TooManyFileWrites({
+  message: `This upload's pieces were sent more than ${fileWritesPerPiece} times each. Remove it and add the file again.`,
+});
+
+const previewWritesUsedUp = new TooManyFileWrites({
+  message: `This upload's preview was sent ${maxPreviewWrites} times already. Complete the file without a new one.`,
+});
+
+export const previewNotTaken = new FileNotReady({
+  message: "Only an image takes a preview, after its first piece and before it is complete.",
+});
+
 /** The answer to a piece, a preview or completing for an upload already complete or removed. */
 export const uploadNotOpen = new FileNotReady({
   message: "This upload is already complete, or it was removed.",
@@ -141,6 +158,40 @@ export class MessageFiles extends Context.Service<
       access: ChannelAccess,
       fileId: string,
     ) => Effect.Effect<OwnUpload, WorkspaceActionNotAllowed | FileNotFound | WorkspacesUnavailable>;
+
+    /**
+     * Counts a piece write before its bytes are stored, and answers the
+     * upload: 403 or the one 404 as `findOwnUpload`, 409 `FileNotReady`
+     * once not uploading, 409 `TooManyFileWrites` past its writes.
+     */
+    readonly startPieceWrite: (
+      access: ChannelAccess,
+      fileId: string,
+    ) => Effect.Effect<
+      OwnUpload,
+      | WorkspaceActionNotAllowed
+      | FileNotFound
+      | FileNotReady
+      | TooManyFileWrites
+      | WorkspacesUnavailable
+    >;
+
+    /**
+     * Counts a preview write before its bytes are stored: 403 or the one
+     * 404, 409 `FileNotReady` for a file not uploading or not an image,
+     * 409 `TooManyFileWrites` past its writes.
+     */
+    readonly startPreviewWrite: (
+      access: ChannelAccess,
+      fileId: string,
+    ) => Effect.Effect<
+      void,
+      | WorkspaceActionNotAllowed
+      | FileNotFound
+      | FileNotReady
+      | TooManyFileWrites
+      | WorkspacesUnavailable
+    >;
 
     /** Records a stored piece, and for the first its kind: 409 once not uploading. */
     readonly recordPiece: (
@@ -209,6 +260,8 @@ export class MessageFiles extends Context.Service<
     start: () => Effect.fail(workspacesUnavailable),
     recordUploadId: () => Effect.fail(workspacesUnavailable),
     findOwnUpload: () => Effect.fail(workspacesUnavailable),
+    startPieceWrite: () => Effect.fail(workspacesUnavailable),
+    startPreviewWrite: () => Effect.fail(workspacesUnavailable),
     recordPiece: () => Effect.fail(workspacesUnavailable),
     recordPreview: () => Effect.fail(workspacesUnavailable),
     markReady: () => Effect.fail(workspacesUnavailable),
@@ -238,6 +291,22 @@ export class MessageFiles extends Context.Service<
         run(recordUploadId(access, input)).pipe(Effect.catchTags(databaseFailures)),
       findOwnUpload: (access, fileId) =>
         run(findOwnUpload(access, fileId)).pipe(Effect.catchTags(ownUploadFailures)),
+      startPieceWrite: (access, fileId) =>
+        run(startPieceWrite(access, fileId)).pipe(
+          Effect.catchTags({
+            ...ownUploadFailures,
+            MessageFileNotReady: () => Effect.fail(uploadNotOpen),
+            FileWritesUsedUp: () => Effect.fail(pieceWritesUsedUp),
+          }),
+        ),
+      startPreviewWrite: (access, fileId) =>
+        run(startPreviewWrite(access, fileId)).pipe(
+          Effect.catchTags({
+            ...ownUploadFailures,
+            MessageFileNotReady: () => Effect.fail(previewNotTaken),
+            FileWritesUsedUp: () => Effect.fail(previewWritesUsedUp),
+          }),
+        ),
       recordPiece: (access, input) =>
         run(recordPiece(access, input)).pipe(Effect.catchTags(notUploadingFailures)),
       recordPreview: (access, input) =>

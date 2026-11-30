@@ -38,7 +38,13 @@ import {
   privateResponse,
   requireJsonContentType,
 } from "./jsonRoutes.ts";
-import { fileNotFound, MessageFiles, toMessageFile, uploadNotOpen } from "./MessageFiles.ts";
+import {
+  fileNotFound,
+  MessageFiles,
+  previewNotTaken,
+  toMessageFile,
+  uploadNotOpen,
+} from "./MessageFiles.ts";
 import { signedInAccess } from "./signedInRequests.ts";
 
 /**
@@ -53,11 +59,14 @@ import { signedInAccess } from "./signedInRequests.ts";
  * - `PUT files/<fileId>/pieces/<n>`, the piece's raw bytes: stores piece
  *   `n` (1 to `pieces`), exactly its length, streamed to the store; the
  *   first piece decides the file's kind from its bytes. Answers
- *   `FilePieceStored`.
+ *   `FilePieceStored`. Each write is counted before its bytes are stored
+ *   (`fileWritesPerPiece` for each piece of the file, all told): past it,
+ *   409 `TooManyFileWrites`.
  * - `PUT files/<fileId>/preview`, raw image bytes: the app's own preview of
  *   an image, while uploading and after piece 1: a PNG, JPEG or WebP (by
  *   its bytes) of at most `filePreviewMaxSize`. Answers
- *   `FilePreviewStored`.
+ *   `FilePreviewStored`. At most `maxPreviewWrites` writes, counted
+ *   before the bytes are stored: past it, 409 `TooManyFileWrites`.
  * - `POST files/<fileId>/complete`, no body: finishes the upload once
  *   every piece is stored. Answers `FileUploadCompleted`, also to a
  *   complete sent again (or two at once) while the file is not sent, so a
@@ -123,10 +132,6 @@ const invalidPiece = new InvalidWorkspaceRequest({
 
 const invalidPreview = new InvalidWorkspaceRequest({
   message: `A preview is a PNG, JPEG or WebP image of at most ${filePreviewMaxSize} bytes.`,
-});
-
-const previewNotTaken = new FileNotReady({
-  message: "Only an image takes a preview, after its first piece and before it is complete.",
 });
 
 const piecesMissing = new FileNotReady({
@@ -224,12 +229,13 @@ const storePiece = (
     yield* requireOctetStream;
     const files = yield* MessageFiles;
     const store = yield* FileStore;
-    const upload = yield* files.findOwnUpload(access, rawFileId);
-    if (upload.status !== "uploading" || upload.uploadId === null) {
-      return yield* uploadNotOpen;
-    }
     const piece = readPieceNumber(rawPiece);
-    if (piece === undefined || piece > piecesOf(upload.size, filePieceSize)) {
+    if (piece === undefined) {
+      return yield* invalidPiece;
+    }
+    // Counted before any byte is stored, whatever becomes of this one.
+    const upload = yield* files.startPieceWrite(access, rawFileId);
+    if (upload.uploadId === null || piece > piecesOf(upload.size, filePieceSize)) {
       return yield* invalidPiece;
     }
     const length = pieceLengthOf(upload.size, piece, filePieceSize);
@@ -302,12 +308,10 @@ const storePreview = (rawWorkspaceId: string, rawChannelId: string, rawFileId: s
       return yield* invalidPreview;
     }
     // Reading the body takes as long as the app takes to send it: the row
-    // is checked again before anything is written, so a preview is not
-    // stored for an upload removed or completed meanwhile.
-    const current = yield* files.findOwnUpload(access, upload.fileId);
-    if (current.status !== "uploading" || current.kind === null) {
-      return yield* previewNotTaken;
-    }
+    // is checked again, and the write counted, before anything is written,
+    // so a preview is not stored for an upload removed or completed
+    // meanwhile.
+    yield* files.startPreviewWrite(access, upload.fileId);
     const key = fileKeys(access.workspaceId, upload.fileId).preview;
     yield* store.put(key, bytes.value).pipe(Effect.catchTags(storeFailure));
     // And after the write, in the statement that records it: should the
