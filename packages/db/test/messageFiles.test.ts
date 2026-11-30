@@ -386,6 +386,36 @@ describe("pieces, the preview and completing", () => {
   );
 });
 
+describe("starts at the same moment", () => {
+  it.live(
+    "take turns, so none passes a limit another just reached",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const access = yield* team.accessOf(team.linus, team.generalId);
+          const starts = yield* Effect.all(
+            Array.from({ length: maxOpenUploads + 5 }, () =>
+              Effect.result(
+                startFileUpload(access, { name: "a", size: 1, width: null, height: null }),
+              ),
+            ),
+            { concurrency: "unbounded" },
+          );
+          assert.strictEqual(starts.filter(Result.isSuccess).length, maxOpenUploads);
+          for (const refused of starts.filter(Result.isFailure)) {
+            assert.instanceOf(refused.failure, UploadLimitReached);
+            assert.propertyVal(refused.failure, "reason", "open");
+          }
+          // Someone else's starts are not held to that person's count.
+          const ada = yield* team.accessOf(team.ada, team.generalId);
+          yield* startFileUpload(ada, { name: "a", size: 1, width: null, height: null });
+        }),
+      ),
+    timeout,
+  );
+});
+
 describe("bounded writes", () => {
   it.live(
     "counts every piece and preview write before its bytes, up to the limits",

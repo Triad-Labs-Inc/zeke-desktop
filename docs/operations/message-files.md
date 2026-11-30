@@ -37,9 +37,15 @@ headers), `packages/shared/src/MessageFiles.ts` (the steps an app takes) and
 most 256 KiB; 30 uploads started a minute per person (`fileUploadsPerMinute`,
 past it 429 `TooManyUploads`) and 20 open at once (`maxOpenUploads`, past it
 409 `TooManyOpenUploads`). An upload is open from its start
-until it is sent or removed, complete ones waiting to be sent included, so
-one person can hold at most 20 × 100 MiB of files nobody else can see,
-for at most a day each. No workspace storage cap.
+until it is sent or removed, complete ones waiting to be sent included.
+Both limits are checked and the row inserted under a lock of the person's
+own, so starts at the same moment cannot pass them together.
+
+There is no storage cap, for a workspace or a person, and that has a plain
+consequence: the open limit bounds only what waits unsent (20 × 100 MiB,
+each gone a day after its start), not what is kept. A person can send files
+to their own notes, which nobody else reads, at the start rate (30 × 100 MiB
+a minute), and those are kept for ever, like any sent file.
 
 ## Who can read
 

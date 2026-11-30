@@ -16,6 +16,7 @@ import {
   Database,
   type DatabaseError,
   drizzleOf,
+  inTransaction,
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
@@ -220,6 +221,24 @@ export const uploadCountsStatement = (userId: string) =>
       limit ${maxOpenUploads + 1}
     ) as open) as open`;
 
+/**
+ * The space of the advisory locks the upload limits take, apart from any
+ * other advisory lock: the first key of `pg_advisory_xact_lock(int, int)`.
+ */
+const uploadLimitLockSpace = 7301;
+
+/**
+ * Takes the person's upload-limit lock for the rest of the transaction
+ * `tx`: a Postgres advisory lock keyed by their user id (its `hashtext`;
+ * two people whose ids share a hash only take turns), in a space of its
+ * own. It locks no row, so it holds back nothing but the person's other
+ * starts.
+ */
+const lockUploadsOf = (tx: Transaction, userId: string) =>
+  tx
+    .execute(sql`select pg_advisory_xact_lock(${uploadLimitLockSpace}, hashtext(${userId}))`)
+    .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+
 const uploadCounts = (db: EffectPgDatabase | Transaction, userId: string) =>
   db.execute<{ readonly recent: string | number; readonly open: string | number }>(
     uploadCountsStatement(userId),
@@ -233,9 +252,10 @@ const uploadCounts = (db: EffectPgDatabase | Transaction, userId: string) =>
  * {@link WorkspaceRoleNotAllowed}. Past `fileUploadsPerMinute` starts in
  * the last minute or `maxOpenUploads` open uploads (uploading, or complete
  * and not sent: a finished upload left unsent holds its place until it is
- * sent, removed or swept), it fails with {@link UploadLimitReached}. The counts are read under no lock: two
- * starts at the same moment can both pass, which a limit of this kind
- * allows.
+ * sent, removed or swept), it fails with {@link UploadLimitReached}. The
+ * counts and the insert run in one transaction under a lock of the
+ * person's own ({@link lockUploadsOf}), so starts at the same moment take
+ * turns and none passes a limit another just reached.
  *
  * The name, size and dimensions are saved as given: the server checks
  * them first (`StartFileUploadRequest` in `@zeke/shared`).
@@ -256,32 +276,37 @@ export const startFileUpload = (
   Effect.gen(function* () {
     yield* checkCanPost(access);
     const drizzle = drizzleOf(yield* Database);
-    const [counts] = yield* uploadCounts(drizzle, access.userId).pipe(
-      Effect.mapError(toDatabaseError),
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        yield* lockUploadsOf(tx, access.userId);
+        const [counts] = yield* uploadCounts(tx, access.userId).pipe(
+          Effect.mapError(toDatabaseError),
+        );
+        if (Number(counts?.recent ?? 0) >= fileUploadsPerMinute) {
+          return yield* new UploadLimitReached({ reason: "per-minute" });
+        }
+        if (Number(counts?.open ?? 0) >= maxOpenUploads) {
+          return yield* new UploadLimitReached({ reason: "open" });
+        }
+        const [row] = yield* tx
+          .insert(messageFiles)
+          .values({
+            workspaceId: access.workspaceId,
+            channelId: access.channelId,
+            uploaderUserId: access.userId,
+            name: input.name,
+            size: input.size,
+            width: input.width,
+            height: input.height,
+          })
+          .returning({ id: messageFiles.id })
+          .pipe(Effect.mapError(toDatabaseError));
+        if (row === undefined) {
+          return yield* Effect.die(new Error("Starting an upload returned no row."));
+        }
+        return { fileId: row.id };
+      }),
     );
-    if (Number(counts?.recent ?? 0) >= fileUploadsPerMinute) {
-      return yield* new UploadLimitReached({ reason: "per-minute" });
-    }
-    if (Number(counts?.open ?? 0) >= maxOpenUploads) {
-      return yield* new UploadLimitReached({ reason: "open" });
-    }
-    const [row] = yield* drizzle
-      .insert(messageFiles)
-      .values({
-        workspaceId: access.workspaceId,
-        channelId: access.channelId,
-        uploaderUserId: access.userId,
-        name: input.name,
-        size: input.size,
-        width: input.width,
-        height: input.height,
-      })
-      .returning({ id: messageFiles.id })
-      .pipe(Effect.mapError(toDatabaseError));
-    if (row === undefined) {
-      return yield* Effect.die(new Error("Starting an upload returned no row."));
-    }
-    return { fileId: row.id };
   }).pipe(Effect.withSpan("startFileUpload"));
 
 /**
