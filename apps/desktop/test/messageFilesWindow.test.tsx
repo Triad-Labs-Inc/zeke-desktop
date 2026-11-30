@@ -284,6 +284,17 @@ describe("pictures in a saved message", () => {
     expect(within(list).getByRole("button", { name: "Open wait.jpg" })).toBeTruthy();
   });
 
+  it("leaves a tile alone when only its large view failed for the connection", async () => {
+    renderFiles([message("m-1", "Big", { files: [photo("f-1", "big.jpg")] })], {
+      messageFiles: filesView({
+        waiting: [{ accountId: adaAccount.id, fileId: "f-1", rendition: "image" }],
+      }),
+    });
+    const list = await mainList();
+    expect(within(list).getByRole("img", { name: "big.jpg" })).toBeTruthy();
+    expect(within(list).queryByText("Could not load.")).toBeNull();
+  });
+
   it("draws a placeholder, asking nothing again, for a tile's picture the main process refused", async () => {
     const zeke = renderFiles([message("m-1", "Huge", { files: [photo("f-1", "huge.png")] })]);
     const list = await mainList();
