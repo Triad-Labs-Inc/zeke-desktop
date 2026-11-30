@@ -109,6 +109,7 @@ import {
 import {
   confirmToken,
   droppedSequencesOf,
+  heldMessage,
   isOnScreen,
   markOffline,
   markSending,
@@ -212,11 +213,7 @@ export const notices = {
  * edit, in the main list or the open thread; `undefined` otherwise.
  */
 const editableOnScreen = (current: MessagesState, messageId: string) => {
-  const { channel, thread } = current;
-  const found =
-    channel?.messages.find((message) => message.id === messageId) ??
-    (thread?.parent?.id === messageId ? thread.parent : undefined) ??
-    thread?.replies.find((message) => message.id === messageId);
+  const found = heldMessage(current, messageId);
   return found?.canEdit === true ? found : undefined;
 };
 
@@ -227,11 +224,7 @@ const editableOnScreen = (current: MessagesState, messageId: string) => {
  * there); `undefined` otherwise.
  */
 const deletableOnScreen = (current: MessagesState, messageId: string, moderates: boolean) => {
-  const { channel, thread } = current;
-  const found =
-    channel?.messages.find((message) => message.id === messageId) ??
-    (thread?.parent?.id === messageId ? thread.parent : undefined) ??
-    thread?.replies.find((message) => message.id === messageId);
+  const found = heldMessage(current, messageId);
   return found !== undefined && deleteAsOf(found, moderates) !== null ? found : undefined;
 };
 
@@ -1861,6 +1854,32 @@ const makeMessages = Effect.gen(function* () {
     );
 
   /**
+   * What a failed edit or delete of `key` with `token` (`outcome`, as
+   * `classifyMessageChangeFailure` reads it) does besides ending it: no
+   * connection marks the account offline until something answers, as
+   * after a send that got no answer; any other refusal is an answer; a 401
+   * stops the token until `Accounts`, which decides what it means, checks
+   * it again. A message or place gone is each caller's own.
+   */
+  const noteChangeFailure = (
+    key: ChannelKey,
+    token: string,
+    outcome: { readonly kind: string; readonly problem?: string },
+  ) =>
+    Effect.gen(function* () {
+      if (outcome.kind === "failed") {
+        if (outcome.problem === "offline") {
+          yield* updateState((current) => markOffline(current, key.accountId, true));
+        } else {
+          yield* serverAnswered(key.accountId);
+        }
+      } else if (outcome.kind === "sign-in") {
+        yield* updateState((current) => refuseToken(current, token));
+        yield* checkAccountsLater;
+      }
+    });
+
+  /**
    * Sends the edit `request`, and each newer text that waited behind it,
    * one at a time (`finishEdit`), and records each answer. It runs apart
    * from the window's call, which answers at once with the edit `saving`.
@@ -1905,21 +1924,12 @@ const makeMessages = Effect.gen(function* () {
         const failure = answer.failure;
         yield* Effect.logWarning(`Editing a message failed: ${describeFailure(failure)}`);
         const outcome = classifyEditFailure(failure);
+        yield* noteChangeFailure(key, session.token, outcome);
         switch (outcome.kind) {
           case "failed":
-            if (outcome.problem === "offline") {
-              // The account counts as offline until something answers, as
-              // after a send that got no answer.
-              yield* updateState((current) => markOffline(current, key.accountId, true));
-            } else {
-              yield* serverAnswered(key.accountId);
-            }
             next = yield* finish(sent, outcome);
             break;
           case "sign-in":
-            // `Accounts` decides what the 401 means.
-            yield* updateState((current) => refuseToken(current, session.token));
-            yield* checkAccountsLater;
             next = yield* finish(sent, { kind: "failed", problem: "sign-in" });
             break;
           case "gone":
@@ -2004,23 +2014,14 @@ const makeMessages = Effect.gen(function* () {
       const failure = answer.failure;
       yield* Effect.logWarning(`Deleting a message failed: ${describeFailure(failure)}`);
       const outcome = classifyMessageChangeFailure(failure);
+      yield* noteChangeFailure(key, session.token, outcome);
       switch (outcome.kind) {
         case "failed":
-          if (outcome.problem === "offline") {
-            // The account counts as offline until something answers, as
-            // after a send that got no answer.
-            yield* updateState((current) => markOffline(current, key.accountId, true));
-          } else {
-            yield* serverAnswered(key.accountId);
-          }
           yield* finishDeleting(request, outcome);
           // A notice heard while the delete was out waited for it.
           yield* catchUpChanges;
           return;
         case "sign-in":
-          // `Accounts` decides what the 401 means.
-          yield* updateState((current) => refuseToken(current, session.token));
-          yield* checkAccountsLater;
           yield* finishDeleting(request, { kind: "failed", problem: "sign-in" });
           return;
         case "gone":

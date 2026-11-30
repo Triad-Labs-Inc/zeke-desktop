@@ -14,7 +14,7 @@ import { latestChangeOf, raiseLatestChange } from "./latestKnown.ts";
 import { hasDeleteOut, withoutMessagesGone } from "./messageDeletes.ts";
 import { hasEditOut } from "./messageEdits.ts";
 import { type StartedMessagesLoad, startNewestLoad, withSummariesFrom } from "./messageLists.ts";
-import type { MessagesState } from "./messagesState.ts";
+import { heldMessage, type MessagesState } from "./messagesState.ts";
 import {
   type DroppedMessages,
   newerMessage,
@@ -354,10 +354,7 @@ export const withMessageGone = (
     return state;
   }
   const heard = raiseLatestChange(state, key, (channel.changesKnown ?? 0) + 1);
-  const held =
-    channel.messages.find((message) => message.id === messageId) ??
-    (thread?.parent?.id === messageId ? thread.parent : undefined) ??
-    thread?.replies.find((message) => message.id === messageId);
+  const held = heldMessage(state, messageId);
   if (held === undefined || (held.thread !== null && held.reply === null)) {
     return heard;
   }

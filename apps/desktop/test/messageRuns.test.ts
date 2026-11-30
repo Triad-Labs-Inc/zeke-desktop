@@ -13,6 +13,7 @@ import {
   newestPageStretch,
   runAfter,
   sentStretch,
+  summaryGoesWhole,
   threadPageClaim,
 } from "../src/main/cache/messageRuns.ts";
 
@@ -267,5 +268,86 @@ describe("what a run knows of its changes", () => {
     expect(sentStretch(message(3)).latestChange).toBeUndefined();
     expect(joinRun({ first: 1, last: 2 }, newestPageStretch(newest))).toBe("merge");
     expect(joinRun({ first: 1, last: 2 }, newestPageStretch(newest, true))).toBe("replace");
+  });
+});
+
+describe("Whether a parent's copy brings its thread's summary whole", () => {
+  // [what is held, the copy, whether the held last reply is known deleted, the answer, why]
+  const cases: ReadonlyArray<
+    readonly [
+      held: { change: number; lastReply: number | undefined },
+      copy: { change: number; lastReply: number | undefined },
+      heldLastReplyDeleted: boolean,
+      whole: boolean,
+      why: string,
+    ]
+  > = [
+    // The held last reply known deleted: any changed copy naming another last reply.
+    [
+      { change: 3, lastReply: 9 },
+      { change: 1, lastReply: 7 },
+      true,
+      true,
+      "older change, another reply",
+    ],
+    [{ change: 3, lastReply: 9 }, { change: 5, lastReply: undefined }, true, true, "no reply left"],
+    [
+      { change: 3, lastReply: 9 },
+      { change: 0, lastReply: 7 },
+      true,
+      false,
+      "never changed: read before",
+    ],
+    [
+      { change: 3, lastReply: 9 },
+      { change: 5, lastReply: 9 },
+      true,
+      false,
+      "still names the deleted one",
+    ],
+    // A held summary with no last reply: the deleted flag cannot apply.
+    [
+      { change: 3, lastReply: undefined },
+      { change: 4, lastReply: 2 },
+      true,
+      true,
+      "newer, held none",
+    ],
+    [
+      { change: 3, lastReply: undefined },
+      { change: 3, lastReply: 2 },
+      true,
+      false,
+      "not newer, held none",
+    ],
+    // Otherwise only a newer copy that names no earlier last reply.
+    [{ change: 3, lastReply: 9 }, { change: 4, lastReply: 9 }, false, true, "newer, same reply"],
+    [{ change: 3, lastReply: 9 }, { change: 4, lastReply: 12 }, false, true, "newer, later reply"],
+    [
+      { change: 3, lastReply: 9 },
+      { change: 4, lastReply: 7 },
+      false,
+      false,
+      "newer, earlier reply",
+    ],
+    [
+      { change: 3, lastReply: 9 },
+      { change: 4, lastReply: undefined },
+      false,
+      false,
+      "newer, no reply",
+    ],
+    [{ change: 3, lastReply: 9 }, { change: 3, lastReply: 12 }, false, false, "same change"],
+    [{ change: 3, lastReply: 9 }, { change: 2, lastReply: 12 }, false, false, "older change"],
+    [
+      { change: 0, lastReply: undefined },
+      { change: 1, lastReply: undefined },
+      false,
+      true,
+      "newer, none either side",
+    ],
+  ];
+  it.each(cases)("%o over %o, deleted %s: %s (%s)", (held, copy, deleted, whole) => {
+    expect(summaryGoesWhole(held, copy, deleted)).toBe(whole);
   });
 });

@@ -160,6 +160,20 @@ export const confirmToken = (state: MessagesState, token: string | undefined): M
   return { ...state, refusedTokens };
 };
 
+/**
+ * Message `messageId` as the state holds it for the channel on screen: in
+ * the main list, else as the open thread's parent, else among its replies;
+ * `undefined` when it holds none.
+ */
+export const heldMessage = (state: MessagesState, messageId: string) => {
+  const { channel, thread } = state;
+  return (
+    channel?.messages.find((message) => message.id === messageId) ??
+    (thread?.parent?.id === messageId ? thread.parent : undefined) ??
+    thread?.replies.find((message) => message.id === messageId)
+  );
+};
+
 /** Whether `key` is the channel on screen, whatever token it is loaded with. */
 export const isOnScreen = (state: MessagesState, key: ChannelKey) =>
   state.channel !== undefined && isSameChannel(state.channel.target, key);
