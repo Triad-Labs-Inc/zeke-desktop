@@ -42,7 +42,7 @@ import {
   workspacesPath,
   type MessageFile,
 } from "@zeke/shared";
-import { Effect, Logger } from "effect";
+import { Deferred, Effect, Logger } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
 import { Auth } from "../src/Auth.ts";
 import { authFromBetterAuth } from "../src/betterAuth.ts";
@@ -60,8 +60,8 @@ import { Messages } from "../src/Messages.ts";
 import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
-import { Workspaces } from "../src/Workspaces.ts";
-import type { TestSession } from "./testBetterAuth.ts";
+import { Workspaces, workspacesUnavailable } from "../src/Workspaces.ts";
+import { makeTestFetch, type TestSession } from "./testBetterAuth.ts";
 import {
   bearer,
   bodyText,
@@ -423,14 +423,20 @@ describe("uploading and sending a file", () => {
           const stored = team.memoryFiles.objects.get(fileKeys(team.workspaceId, fileId).file);
           assert.strictEqual(stored?.length, size);
           assert.strictEqual(stored?.[size - 1], 3);
-          // Nothing more once complete: a piece, a preview, completing again.
+          // Nothing more once complete: a piece, a preview. Completing
+          // again answers the file, as a retry after a lost answer needs.
           yield* expectJson(yield* piece(2, new Uint8Array(10)), 409, FileNotReady);
           yield* expectJson(
             yield* putPreview(team, team.ada, generalId, fileId, webpBytes),
             409,
             FileNotReady,
           );
-          yield* expectJson(yield* complete(team, team.ada, generalId, fileId), 409, FileNotReady);
+          const again = yield* expectJson(
+            yield* complete(team, team.ada, generalId, fileId),
+            200,
+            FileUploadCompleted,
+          );
+          assert.deepStrictEqual(again.file, done.file);
           // Not an image: a download, by its bytes.
           const served = yield* download(team, team.ada, generalId, fileId);
           assertDownloadHeaders(served);
@@ -1106,6 +1112,187 @@ describe("nothing is orphaned", () => {
           assert.isFalse(rows.has(file.id));
           assert.strictEqual(rows.get(kept.id), "ready");
           assert.isTrue(team.memoryFiles.objects.has(fileKeys(team.workspaceId, kept.id).file));
+        }),
+      ),
+    timeout,
+  );
+});
+
+/** A `fetch` to the Worker of `team` with its message files service replaced by `messageFiles`. */
+const fetchWithFiles = (team: Team, messageFiles: MessageFiles["Service"]) =>
+  makeTestFetch(authFromBetterAuth(team.betterAuth), {
+    workspaces: team.workspaces,
+    channels: team.channels,
+    conversations: team.conversations,
+    messages: team.messages,
+    messageFiles,
+    fileStore: team.memoryFiles.store,
+    routingNotes: team.routingNotes,
+    rooms: team.rooms,
+  });
+
+/** A one-piece upload of `bytes` by `session`, every piece stored, not completed: its id. */
+const uploadUncompleted = (
+  team: Team,
+  session: TestSession,
+  channelId: string,
+  bytes: Uint8Array<ArrayBuffer>,
+) =>
+  Effect.gen(function* () {
+    const started = yield* expectJson(
+      yield* start(team, session, channelId, { name: "file.bin", size: bytes.length }),
+      200,
+      FileUploadStarted,
+    );
+    yield* expectJson(
+      yield* putPiece(team, session, channelId, started.fileId, 1, bytes),
+      200,
+      FilePieceStored,
+    );
+    return started.fileId;
+  });
+
+describe("completing", () => {
+  it.live(
+    "twice at once keeps the file: both answer it, and it downloads",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const fileId = yield* uploadUncompleted(team, team.linus, generalId, pngBytes);
+          // Both completes read the row before either goes on, as an app
+          // retrying after a timeout while the first is still in flight.
+          let reads = 0;
+          const bothRead = yield* Deferred.make<void>();
+          const gated = fetchWithFiles(team, {
+            ...team.messageFiles,
+            findOwnUpload: (access, id) =>
+              team.messageFiles.findOwnUpload(access, id).pipe(
+                Effect.tap(() =>
+                  Effect.suspend(() => {
+                    reads += 1;
+                    return reads === 2 ? Deferred.succeed(bothRead, undefined) : Effect.void;
+                  }),
+                ),
+                Effect.tap(() => Deferred.await(bothRead)),
+              ),
+          });
+          const completeOnce = gated(fileCompletePath(team.workspaceId, generalId, fileId), {
+            method: "POST",
+            headers: jsonHeaders(team.linus.token),
+          }).pipe(Effect.flatMap((response) => expectJson(response, 200, FileUploadCompleted)));
+          const [first, second] = yield* Effect.all([completeOnce, completeOnce], {
+            concurrency: "unbounded",
+          });
+          assert.deepStrictEqual(first?.file, second?.file);
+          assert.deepStrictEqual(
+            team.memoryFiles.objects.get(fileKeys(team.workspaceId, fileId).file),
+            pngBytes,
+          );
+          const served = yield* download(team, team.linus, generalId, fileId);
+          assert.strictEqual(served.status, 200);
+          assert.deepStrictEqual(yield* bytesOfResponse(served), pngBytes);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "again after a lost answer answers the file until it is sent, then the 404",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const fileId = yield* uploadUncompleted(team, team.linus, generalId, pngBytes);
+          const first = yield* expectJson(
+            yield* complete(team, team.linus, generalId, fileId),
+            200,
+            FileUploadCompleted,
+          );
+          const retried = yield* expectJson(
+            yield* complete(team, team.linus, generalId, fileId),
+            200,
+            FileUploadCompleted,
+          );
+          assert.deepStrictEqual(retried, first);
+          yield* expectJson(
+            yield* send(team, team.linus, generalId, { fileIds: [fileId] }),
+            200,
+            MessageSent,
+          );
+          yield* expectJson(
+            yield* complete(team, team.linus, generalId, fileId),
+            404,
+            FileNotFound,
+          );
+          // Sent, its bytes stay.
+          assert.isTrue(team.memoryFiles.objects.has(fileKeys(team.workspaceId, fileId).file));
+          // Removed, a complete gets the 404 too, and nothing stays.
+          const removedId = yield* uploadUncompleted(team, team.linus, generalId, pngBytes);
+          yield* team.fetch(channelFilePath(team.workspaceId, generalId, removedId), {
+            method: "DELETE",
+            headers: jsonHeaders(team.linus.token),
+          });
+          yield* expectJson(
+            yield* complete(team, team.linus, generalId, removedId),
+            404,
+            FileNotFound,
+          );
+          assert.isFalse(team.memoryFiles.objects.has(fileKeys(team.workspaceId, removedId).file));
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a database failure after the store completed deletes nothing, and a retry answers the file",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const fileKey = (fileId: string) => fileKeys(team.workspaceId, fileId).file;
+          // The update never reached the database.
+          const lost = yield* uploadUncompleted(team, team.linus, generalId, pngBytes);
+          const failing = fetchWithFiles(team, {
+            ...team.messageFiles,
+            markReady: () => Effect.fail(workspacesUnavailable),
+          });
+          const refused = yield* failing(fileCompletePath(team.workspaceId, generalId, lost), {
+            method: "POST",
+            headers: jsonHeaders(team.linus.token),
+          });
+          assert.strictEqual(refused.status, 503);
+          assert.isTrue(team.memoryFiles.objects.has(fileKey(lost)));
+          yield* expectJson(
+            yield* complete(team, team.linus, generalId, lost),
+            200,
+            FileUploadCompleted,
+          );
+          // The update committed, and only its answer failed.
+          const committed = yield* uploadUncompleted(team, team.linus, generalId, pngBytes);
+          const timedOut = fetchWithFiles(team, {
+            ...team.messageFiles,
+            markReady: (access, fileId) =>
+              team.messageFiles
+                .markReady(access, fileId)
+                .pipe(Effect.andThen(Effect.fail(workspacesUnavailable))),
+          });
+          const late = yield* timedOut(fileCompletePath(team.workspaceId, generalId, committed), {
+            method: "POST",
+            headers: jsonHeaders(team.linus.token),
+          });
+          assert.strictEqual(late.status, 503);
+          assert.isTrue(team.memoryFiles.objects.has(fileKey(committed)));
+          yield* expectJson(
+            yield* complete(team, team.linus, generalId, committed),
+            200,
+            FileUploadCompleted,
+          );
+          for (const fileId of [lost, committed]) {
+            const served = yield* download(team, team.linus, generalId, fileId);
+            assert.strictEqual(served.status, 200);
+            assert.deepStrictEqual(yield* bytesOfResponse(served), pngBytes);
+          }
         }),
       ),
     timeout,

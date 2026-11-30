@@ -1,3 +1,4 @@
+import type { ChannelAccess } from "@zeke/db";
 import {
   detectFileKind,
   fileContentTypes,
@@ -58,7 +59,10 @@ import { signedInAccess } from "./signedInRequests.ts";
  *   its bytes) of at most `filePreviewMaxSize`. Answers
  *   `FilePreviewStored`.
  * - `POST files/<fileId>/complete`, no body: finishes the upload once
- *   every piece is stored. Answers `FileUploadCompleted`.
+ *   every piece is stored. Answers `FileUploadCompleted`, also to a
+ *   complete sent again (or two at once) while the file is not sent, so a
+ *   retry after a lost answer learns it worked; once removed, or sent, the
+ *   one 404.
  * - `DELETE files/<fileId>`, no body: the uploader removes an upload not
  *   sent. Answers `FileUploadRemoved`.
  * - `GET files/<fileId>` and `GET files/<fileId>/preview`: the bytes, to
@@ -317,6 +321,31 @@ const storePreview = (rawWorkspaceId: string, rawChannelId: string, rawFileId: s
     );
   });
 
+/**
+ * The answer to a complete that found its upload no longer `uploading`,
+ * from the row read again: complete already (another complete won, or
+ * this is a retry after a lost answer) answers the file, so completing is
+ * idempotent while the file is not sent; sent since, it is no longer an
+ * unsent upload and gets the usual 404. Gone or being removed, the bytes
+ * a complete may have just finished are deleted (a delete of a missing
+ * key costs nothing), and the answer is the 404. Only a row that says so
+ * deletes anything: a failed read deletes nothing and answers 503.
+ */
+const settleCompleted = (access: ChannelAccess, fileId: string) =>
+  Effect.gen(function* () {
+    const files = yield* MessageFiles;
+    const state = yield* files.findOwnState(access, fileId);
+    if (state.status === "ready") {
+      return state.sent ? yield* fileNotFound : state.file;
+    }
+    if (state.status === "uploading") {
+      return yield* filesUnavailable;
+    }
+    const keys = fileKeys(access.workspaceId, fileId);
+    yield* (yield* FileStore).remove([keys.file, keys.preview]).pipe(Effect.ignore);
+    return yield* fileNotFound;
+  });
+
 /** `POST …/files/<fileId>/complete`. */
 const completeUpload = (rawWorkspaceId: string, rawChannelId: string, rawFileId: string) =>
   Effect.gen(function* () {
@@ -325,7 +354,16 @@ const completeUpload = (rawWorkspaceId: string, rawChannelId: string, rawFileId:
     const files = yield* MessageFiles;
     const store = yield* FileStore;
     const upload = yield* files.findOwnUpload(access, rawFileId);
-    if (upload.status !== "uploading" || upload.uploadId === null) {
+    if (upload.status === "ready") {
+      return yield* encodeCompleted(
+        {
+          _tag: "FileUploadCompleted",
+          file: toMessageFile(yield* settleCompleted(access, upload.fileId)),
+        },
+        privateResponse,
+      );
+    }
+    if (upload.uploadId === null) {
       return yield* uploadNotOpen;
     }
     // The tags come from our rows, never from the app.
@@ -350,8 +388,11 @@ const completeUpload = (rawWorkspaceId: string, rawChannelId: string, rawFileId:
       ),
     );
     const file = yield* files.markReady(access, upload.fileId).pipe(
-      // Removed meanwhile: the file just finished is not left behind.
-      Effect.tapError(() => store.remove([keys.file, keys.preview]).pipe(Effect.ignore)),
+      // No longer uploading: another complete won, or it was removed
+      // meanwhile. The row decides whether the bytes stay. A database
+      // failure is not caught here: it deletes nothing (the update may
+      // have committed), and a retry finds the row as it is.
+      Effect.catchTag("FileNotReady", () => settleCompleted(access, upload.fileId)),
     );
     return yield* encodeCompleted(
       { _tag: "FileUploadCompleted", file: toMessageFile(file) },

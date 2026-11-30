@@ -51,6 +51,7 @@ describe("@zeke/db exports", () => {
       "findConversation",
       "findInviteByCodeHash",
       "findNotificationSettings",
+      "findOwnFileState",
       "findOwnUpload",
       "findReadableFile",
       "findRoutingNote",

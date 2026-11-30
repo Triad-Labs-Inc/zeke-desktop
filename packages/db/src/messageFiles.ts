@@ -474,9 +474,11 @@ const toFileDetails = (row: {
 /**
  * Marks the person's upload `fileId` `ready`, once the server completed it
  * in the store, and forgets the store's upload id and its pieces' tags;
- * answers the file. An upload removed meanwhile is not changed:
- * {@link MessageFileNotReady} (`not-uploading`), and the server deletes
- * the file it just completed.
+ * answers the file. A row no longer `uploading` is not changed:
+ * {@link MessageFileNotReady} (`not-uploading`), and the server reads it
+ * again ({@link findOwnFileState}) to learn whether the file it just
+ * completed is a live one (another complete won) or is to be deleted
+ * (removed meanwhile).
  */
 export const markFileReady = (
   access: ChannelAccess,
@@ -501,6 +503,47 @@ export const markFileReady = (
     }
     return toFileDetails(row);
   }).pipe(Effect.withSpan("markFileReady"));
+
+/**
+ * Where the person's own file `fileId` of the channel is now, read again
+ * after a step of theirs found it no longer `uploading` (two completes at
+ * once, a retry after a lost answer):
+ *
+ * - `gone`: no row, or `removing`: whatever that step stored goes;
+ * - `uploading`: still (the step failed for another reason);
+ * - `ready`: complete, with the file, and whether it was sent since.
+ *
+ * Asks no permission and changes nothing: it only tells the caller
+ * whether its bytes are a live file's.
+ */
+export type OwnFileState =
+  | { readonly status: "gone" }
+  | { readonly status: "uploading" }
+  | { readonly status: "ready"; readonly sent: boolean; readonly file: MessageFileDetails };
+
+/** See {@link OwnFileState}. One statement by the file's primary key. */
+export const findOwnFileState = (
+  access: ChannelAccess,
+  fileId: string,
+): Effect.Effect<OwnFileState, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!uuidShape.test(fileId)) {
+      return { status: "gone" } as const;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .select({ ...fileColumns, status: messageFiles.status, messageId: messageFiles.messageId })
+      .from(messageFiles)
+      .where(ownFile(access, fileId))
+      .pipe(Effect.mapError(toDatabaseError));
+    if (row === undefined || row.status === "removing") {
+      return { status: "gone" } as const;
+    }
+    if (row.status === "uploading") {
+      return { status: "uploading" } as const;
+    }
+    return { status: "ready", sent: row.messageId !== null, file: toFileDetails(row) } as const;
+  }).pipe(Effect.withSpan("findOwnFileState"));
 
 /**
  * Starts removing the person's upload `fileId`, not sent: marks it

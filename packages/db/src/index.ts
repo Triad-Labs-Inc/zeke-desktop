@@ -138,8 +138,10 @@ export {
 } from "./messageReactions.ts";
 export { type MentionRowsWritten, TooManyMentions } from "./mentions.ts";
 export {
+  findOwnFileState,
   findOwnUpload,
   findReadableFile,
+  type OwnFileState,
   type FileObjects,
   forgetFiles,
   listFilesToForget,

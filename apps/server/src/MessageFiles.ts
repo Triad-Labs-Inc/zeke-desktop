@@ -2,6 +2,7 @@ import {
   type ChannelAccess,
   type Database,
   type FileObjects,
+  findOwnFileState,
   findOwnUpload,
   findReadableFile,
   forgetFiles,
@@ -10,6 +11,7 @@ import {
   markFilesOfDeletedRemoving,
   markUnsentFilesRemoving,
   type MessageFileDetails,
+  type OwnFileState,
   type OwnUpload,
   type ReadableFile,
   recordPiece,
@@ -163,6 +165,12 @@ export class MessageFiles extends Context.Service<
       fileId: string,
     ) => Effect.Effect<MessageFileDetails, FileNotReady | WorkspacesUnavailable>;
 
+    /** Where the person's own file is now, read again after a step found it moved on. */
+    readonly findOwnState: (
+      access: ChannelAccess,
+      fileId: string,
+    ) => Effect.Effect<OwnFileState, WorkspacesUnavailable>;
+
     /** Starts removing the person's own unsent upload: the one 404 for anything else. */
     readonly startRemoving: (
       access: ChannelAccess,
@@ -204,6 +212,7 @@ export class MessageFiles extends Context.Service<
     recordPiece: () => Effect.fail(workspacesUnavailable),
     recordPreview: () => Effect.fail(workspacesUnavailable),
     markReady: () => Effect.fail(workspacesUnavailable),
+    findOwnState: () => Effect.fail(workspacesUnavailable),
     startRemoving: () => Effect.fail(workspacesUnavailable),
     findReadable: () => Effect.fail(workspacesUnavailable),
     forget: () => Effect.fail(workspacesUnavailable),
@@ -235,6 +244,8 @@ export class MessageFiles extends Context.Service<
         run(recordPreview(access, input)).pipe(Effect.catchTags(notUploadingFailures)),
       markReady: (access, fileId) =>
         run(markFileReady(access, fileId)).pipe(Effect.catchTags(notUploadingFailures)),
+      findOwnState: (access, fileId) =>
+        run(findOwnFileState(access, fileId)).pipe(Effect.catchTags(databaseFailures)),
       startRemoving: (access, fileId) =>
         run(startRemovingUpload(access, fileId)).pipe(Effect.catchTags(notFoundFailures)),
       findReadable: (access, fileId) =>
