@@ -5,6 +5,7 @@ import {
   type PointerEvent,
   useCallback,
   useContext,
+  useEffect,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -72,6 +73,8 @@ export interface MessageBarStore {
    * tab stop). `undefined` for no; answers once.
    */
   readonly takeFocusRequest: (messageId: string) => { readonly label: string | null } | undefined;
+  /** The list unmounted: a read of the focus still waiting is not done. */
+  readonly dispose: () => void;
   /** Spread on the element holding the list's rows. */
   readonly handlers: {
     readonly onPointerOver: (event: PointerEvent<HTMLElement>) => void;
@@ -165,6 +168,8 @@ export function createMessageBarStore(): MessageBarStore {
   let shown: string | null = null;
   let hidden: string | null = null;
   let focusRequest: { readonly messageId: string; readonly label: string | null } | null = null;
+  /** The read of the focus once a closed More menu is done, while it waits. */
+  let menuCloseTimer: ReturnType<typeof setTimeout> | undefined;
   const listeners = new Map<string, Set<() => void>>();
 
   const stateOf = (messageId: string): MessageBarState =>
@@ -271,13 +276,19 @@ export function createMessageBarStore(): MessageBarStore {
           // for an item that moved it out of the list.
           barFocus = messageId;
           focused = messageId;
-          setTimeout(() => {
+          clearTimeout(menuCloseTimer);
+          menuCloseTimer = setTimeout(() => {
+            menuCloseTimer = undefined;
             readFocusNow();
             settle();
           });
         }
       }
       settle();
+    },
+    dispose: () => {
+      clearTimeout(menuCloseTimer);
+      menuCloseTimer = undefined;
     },
     takeFocusRequest: (messageId) => {
       if (focusRequest?.messageId !== messageId) {
@@ -401,6 +412,7 @@ export const MessageBarContext = createContext<MessageBarStore | null>(null);
 /** A bar store for one list, kept for the list's life. */
 export function useMessageBarStore(): MessageBarStore {
   const [store] = useState(() => createMessageBarStore());
+  useEffect(() => store.dispose, [store]);
   return store;
 }
 

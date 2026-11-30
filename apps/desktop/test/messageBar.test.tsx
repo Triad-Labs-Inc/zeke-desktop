@@ -2,7 +2,8 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { MessageSquareIcon } from "lucide-react";
-import { afterEach, describe, expect, it } from "vitest";
+import { useEffect } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   MessageActionBar,
   MessageActionButton,
@@ -15,6 +16,7 @@ import {
   MessageBarContext,
   type MessageBarStore,
   useMessageBar,
+  useMessageBarStore,
 } from "../src/renderer/lib/messageBar.ts";
 import { installDialogShims } from "./fakeZeke.tsx";
 
@@ -314,5 +316,42 @@ describe("A request for the focus", () => {
     await user.hover(rowOf("b"));
     expect(store.barOf("b")).toBe("shown");
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "After the list" }));
+  });
+});
+
+/** A list with its own store (`useMessageBarStore`), handed to the test. */
+function ListWithItsStore({ onStore }: { onStore: (store: MessageBarStore) => void }) {
+  const store = useMessageBarStore();
+  useEffect(() => {
+    onStore(store);
+  }, [onStore, store]);
+  return <List store={store} ids={["a"]} />;
+}
+
+describe("The list going away", () => {
+  it("leaves no read of the focus waiting after a More menu closed", () => {
+    vi.useFakeTimers();
+    try {
+      const stores: Array<MessageBarStore> = [];
+      const { unmount } = render(<ListWithItsStore onStore={(store) => stores.push(store)} />);
+      const store = stores[0]!;
+      const told = vi.fn<() => void>();
+      store.subscribe("a", told);
+      // The menu closes with the focus outside the list: the store counts
+      // it as back on More, and reads the page a task later.
+      act(() => {
+        store.menuOpenChanged("a", true);
+        store.menuOpenChanged("a", false);
+      });
+      expect(store.barOf("a")).toBe("shown");
+      told.mockClear();
+      unmount();
+      vi.runAllTimers();
+      // Nothing read or told after the list went.
+      expect(told).not.toHaveBeenCalled();
+      expect(store.barOf("a")).toBe("shown");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

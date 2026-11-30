@@ -180,9 +180,9 @@ export interface ComposerEdit {
  * bottom row ends with Cancel and Save in place of Send; Enter saves, with
  * the same key rules as sending, and Escape anywhere in the box cancels,
  * after the picker and the popovers have had it (the thread panel leaves
- * alone an Escape from inside `[data-message-edit]` or from inside a
- * popover, `isInsidePopup`, since the box's popovers render outside the
- * box). Save sends what the box shows after the
+ * alone an Escape from inside `[data-message-edit]`, and one from inside
+ * any open popup, `isInsidePopup`, since that Escape is the popup's,
+ * wherever it renders). Save sends what the box shows after the
  * mention conversion, as Send does; unchanged since it opened, it only
  * closes. While the box is empty or only spaces, Save is off and Enter
  * does nothing. `@channel` or `@here` the saved text did not count
@@ -653,9 +653,8 @@ export function MessageComposer({
   return (
     <div
       // For the thread panel: an Escape from inside an edit box is the
-      // box's, never the panel's. The box's popovers render outside it,
-      // so the panel also leaves alone an Escape from inside any popover
-      // (`isInsidePopup`).
+      // box's, never the panel's. (It also leaves alone an Escape from
+      // inside any open popup, `isInsidePopup`: that one is the popup's.)
       data-message-edit={edit === undefined ? undefined : "true"}
       onKeyDown={onEditKeyDown}
       className={cn(

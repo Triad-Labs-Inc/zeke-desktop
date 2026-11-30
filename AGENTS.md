@@ -2009,9 +2009,9 @@ traps:
   edits the person's last message (`onEditLast`). `@channel` or `@here`
   the saved text did not count (`mentionClaimsOf`) asks first, in the
   words of saving. The thread panel leaves an Escape from inside
-  `[data-message-edit]` to the box, and one from inside any dialog, menu
-  or list box to it (`isInsidePopup`): the box's emoji picker and link
-  box render outside the box.
+  `[data-message-edit]` to the box, and one pressed inside any open
+  dialog, menu or list box to that popup, wherever it renders
+  (`isInsidePopup`).
 
 ### Guests
 

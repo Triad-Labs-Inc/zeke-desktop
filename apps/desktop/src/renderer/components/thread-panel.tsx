@@ -142,11 +142,10 @@ export function ThreadPanel({
     // the picker only. UI SDK marks the picker's text box as a list's
     // owner (`aria-haspopup="listbox"`), with `data-open` while the list is
     // open; the box keeps the Textarea's own `data-slot`. An Escape from
-    // inside an edit box is the edit's, and one from inside a popover,
-    // dialog or menu is theirs (`isInsidePopup`): the edit box's emoji
-    // picker and link box render outside the box, so the edit box alone
-    // would not cover them, and the Escape that closes them would close
-    // the panel and lose the edit.
+    // inside an edit box is the edit's, and one pressed inside an open
+    // popover, dialog or menu is that popup's, wherever it renders
+    // (`isInsidePopup`): it closes the popup alone, never the panel and
+    // an edit open in it.
     if (
       event.key !== "Escape" ||
       event.nativeEvent.isComposing ||
