@@ -1,11 +1,19 @@
 import type { MessageFilePlaceView, MessageFilesViewEncoded } from "@zeke/shared";
-import { createContext, useCallback, useContext, useMemo, useSyncExternalStore } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { placeName } from "./conversations.ts";
 import {
   type FileState,
   fileStateOf,
   type MessageFileValues,
   type MessagePlace,
+  pictureAddress,
   sameFileState,
 } from "./messageFiles.ts";
 import type { ChannelEntry } from "./useChannels.ts";
@@ -179,3 +187,24 @@ export const useFileState = (accountId: string, fileId: string): FileState => {
     () => store?.fileStateOf(accountId, fileId) ?? noFileState,
   );
 };
+
+/**
+ * The tries of one picture's `<img>` (a tile's, or the large view's): its
+ * attempt is the view's (`fileAttempt`, which grows when pictures that
+ * waited load again) plus the person's own Try agains, and it counts as
+ * failed only for the attempt that failed, so a new attempt loads again.
+ */
+export function usePictureTries(fileAttempt: number) {
+  const [tries, setTries] = useState(0);
+  const [failedAt, setFailedAt] = useState<number | null>(null);
+  const attempt = fileAttempt + tries;
+  return {
+    failed: failedAt === attempt,
+    /** {@link pictureAddress} for this picture's tries. */
+    addressOf: (base: string) => pictureAddress(base, failedAt !== null, attempt),
+    /** The `<img>`'s `onError`. */
+    loadFailed: () => setFailedAt(attempt),
+    /** The person's Try again. */
+    tryAgain: () => setTries((current) => current + 1),
+  };
+}

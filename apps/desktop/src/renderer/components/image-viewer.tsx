@@ -7,7 +7,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { type KeyboardEvent, type MouseEvent, useState } from "react";
-import { downloadPercent } from "../lib/fileWords.ts";
+import { percentOf } from "../lib/fileWords.ts";
 import { deletedAccountName } from "../lib/messageGroups.ts";
 import { useNow } from "../lib/useNow.ts";
 import {
@@ -15,17 +15,16 @@ import {
   filePlaceOf,
   largeViewLine,
   type MessageFileValues,
+  pictureNotLoadedSentence,
 } from "../lib/messageFiles.ts";
 import {
   type LargeViewRequest,
   useFileState,
   useMessageFileActions,
+  usePictureTries,
 } from "../lib/useMessageFiles.ts";
 import { Button } from "./ui/button.tsx";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog.tsx";
-
-/** What the large view says when the whole picture did not load. */
-export const pictureNotLoadedSentence = "This picture could not be loaded.";
 
 /**
  * A message's picture opened large, over the whole window: the window's
@@ -184,7 +183,7 @@ function ViewerDownload({ request, file }: { request: LargeViewRequest; file: Me
     return (
       <Button variant="secondary" size="md" disabled>
         <LoaderCircleIcon aria-hidden="true" className="animate-spin" />
-        Downloading… {downloadPercent(download.received, download.size)}%
+        Downloading… {percentOf(download.received, download.size)}%
       </Button>
     );
   }
@@ -225,12 +224,9 @@ function ViewerDownload({ request, file }: { request: LargeViewRequest; file: Me
 function LargePicture({ request, file }: { request: LargeViewRequest; file: MessageFileValues }) {
   const state = useFileState(request.place.accountId, file.id);
   const actions = useMessageFileActions();
-  const [tries, setTries] = useState(0);
+  const tries = usePictureTries(state.attempt);
   const [loaded, setLoaded] = useState(false);
-  const [failedAt, setFailedAt] = useState<number | null>(null);
   const place = filePlaceOf(request.place, request.messageId, file.id);
-  // Each try of the picture is a new address, so the `<img>` asks again.
-  const attempt = state.attempt + tries;
   if (state.unavailable) {
     return (
       <div className="flex min-w-0 flex-1 items-center justify-center">
@@ -238,7 +234,7 @@ function LargePicture({ request, file }: { request: LargeViewRequest; file: Mess
       </div>
     );
   }
-  if (failedAt === attempt) {
+  if (tries.failed) {
     return (
       <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-3">
         <p role="alert" className="text-muted-foreground">
@@ -248,7 +244,7 @@ function LargePicture({ request, file }: { request: LargeViewRequest; file: Mess
           variant="secondary"
           size="md"
           onClick={() => {
-            setTries((current) => current + 1);
+            tries.tryAgain();
             return actions.retry(request.place.accountId, file.id);
           }}
         >
@@ -258,7 +254,7 @@ function LargePicture({ request, file }: { request: LargeViewRequest; file: Mess
     );
   }
   const preview = previewSourceOf(file);
-  const address = messageFileUrl(place, "image") + (failedAt === null ? "" : `?attempt=${attempt}`);
+  const address = tries.addressOf(messageFileUrl(place, "image"));
   return (
     <div className="relative flex size-full min-h-0 min-w-0 flex-1 items-center justify-center">
       {loaded ? null : preview === "none" ? (
@@ -284,7 +280,7 @@ function LargePicture({ request, file }: { request: LargeViewRequest; file: Mess
         onLoad={() => setLoaded(true)}
         onError={() => {
           setLoaded(false);
-          setFailedAt(attempt);
+          tries.loadFailed();
         }}
         className={
           loaded

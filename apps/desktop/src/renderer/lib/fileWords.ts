@@ -69,12 +69,12 @@ export function middleCut(name: string, max = tileNameLength): string {
   return `${characters.slice(0, head).join("")}…${characters.slice(characters.length - tail).join("")}`;
 }
 
-/** How far an upload is, in whole percent, 0 to 100 (an empty file is done). */
-export function uploadPercent(uploadedBytes: number, size: number): number {
+/** How far an upload or a download is, in whole percent, 0 to 100 (an empty file is done). */
+export function percentOf(doneBytes: number, size: number): number {
   if (size <= 0) {
     return 100;
   }
-  return Math.min(100, Math.max(0, Math.floor((uploadedBytes / size) * 100)));
+  return Math.min(100, Math.max(0, Math.floor((doneBytes / size) * 100)));
 }
 
 /**
@@ -87,7 +87,7 @@ export function attachmentStateWords(
   size: number,
 ): string {
   if (status === "uploading") {
-    return `uploading ${uploadPercent(uploadedBytes, size)}%`;
+    return `uploading ${percentOf(uploadedBytes, size)}%`;
   }
   if (status === "failed") {
     return "upload failed";
@@ -104,10 +104,6 @@ export function attachmentLabel(attachment: {
 }): string {
   return `${attachment.name}, ${attachmentStateWords(attachment.status, attachment.uploadedBytes, attachment.size)}`;
 }
-
-/** How far a download is, in whole percent, by the same rule as {@link uploadPercent}. */
-export const downloadPercent = (received: number, size: number): number =>
-  uploadPercent(received, size);
 
 /** The extension a pasted image gets from its type. */
 const pastedExtensions: Readonly<Record<string, string>> = {

@@ -1,7 +1,7 @@
 import { messageFileUrl, previewSourceOf } from "@zeke/shared/messageFileUrls";
 import { ImageIcon } from "lucide-react";
-import { memo, type CSSProperties, useContext, useMemo, useState } from "react";
-import { downloadPercent, fileDetail } from "../lib/fileWords.ts";
+import { memo, type CSSProperties, useContext, useMemo } from "react";
+import { fileDetail, percentOf } from "../lib/fileWords.ts";
 import {
   fileGoneSentence,
   filePlaceOf,
@@ -12,11 +12,13 @@ import {
   type MessagePlace,
   singleImageBox,
   splitFiles,
+  tileNotLoadedSentence,
 } from "../lib/messageFiles.ts";
 import {
   MessagePlaceContext,
   useFileState,
   useMessageFileActions,
+  usePictureTries,
 } from "../lib/useMessageFiles.ts";
 import { FileCard } from "./file-tile.tsx";
 import { Button } from "./ui/button.tsx";
@@ -86,7 +88,7 @@ export const MessageFiles = memo(function MessageFiles({
  * process's `zeke-file:` address (`previewSourceOf` says which bytes), or
  * for one with no picture small enough to show, a placeholder. A file the
  * server no longer has says so and loads nothing; a picture that waits for
- * the connection, or failed to load, says "Could not load." with Try
+ * the connection, or failed to load, says {@link tileNotLoadedSentence} with Try
  * again, and loads again by itself when the view's `attempt` grows.
  */
 function MessageImage({
@@ -109,11 +111,8 @@ function MessageImage({
   const file = images[index]!;
   const state = useFileState(place.accountId, file.id);
   const actions = useMessageFileActions();
-  const [tries, setTries] = useState(0);
-  const [failedAt, setFailedAt] = useState<number | null>(null);
+  const tries = usePictureTries(state.attempt);
   const size: CSSProperties = { width: box.width, height: box.height };
-  // Each try is a new address, so the `<img>` asks again.
-  const attempt = state.attempt + tries;
 
   if (state.unavailable) {
     return (
@@ -125,20 +124,20 @@ function MessageImage({
       </div>
     );
   }
-  if (state.waiting || failedAt === attempt) {
+  if (state.waiting || tries.failed) {
     return (
       <div
         style={size}
         className="flex max-w-full flex-col items-center justify-center gap-0.5 rounded-lg bg-secondary px-3 text-center text-xs/4 text-muted-foreground"
       >
-        <span>Could not load.</span>
+        <span>{tileNotLoadedSentence}</span>
         <Button
           variant="inline"
           size="inline"
           className="text-xs/4 font-medium text-foreground underline decoration-1"
           aria-label={`Try again: ${file.name}`}
           onClick={() => {
-            setTries((current) => current + 1);
+            tries.tryAgain();
             return actions.retry(place.accountId, file.id);
           }}
         >
@@ -171,15 +170,12 @@ function MessageImage({
         <ImageIcon aria-hidden="true" className="text-muted-foreground" />
       ) : (
         <img
-          src={
-            messageFileUrl(filePlaceOf(place, messageId, file.id), source) +
-            (failedAt === null ? "" : `?attempt=${attempt}`)
-          }
+          src={tries.addressOf(messageFileUrl(filePlaceOf(place, messageId, file.id), source))}
           alt={file.name}
           loading="lazy"
           decoding="async"
           draggable={false}
-          onError={() => setFailedAt(attempt)}
+          onError={tries.loadFailed}
           className="size-full object-cover"
         />
       )}
@@ -212,7 +208,7 @@ function MessageFileCard({
     return <FileCard name={file.name} detail={fileGoneSentence} dimmed />;
   }
   if (download?.status === "downloading") {
-    const percent = downloadPercent(download.received, download.size);
+    const percent = percentOf(download.received, download.size);
     return (
       <FileCard
         name={file.name}
@@ -221,8 +217,10 @@ function MessageFileCard({
         onPress={save}
         pressDisabled
         footer={
+          // Hidden from screen readers: the card's button names it, and
+          // its words say how far.
           <Progress
-            aria-label={`Downloading ${file.name}`}
+            aria-hidden="true"
             value={percent}
             max={100}
             getValueLabel={() => `${percent}%`}
@@ -258,7 +256,7 @@ function MessageFileCard({
             size="md"
             // Above the card's own button, which lies under the card's content.
             className="relative shrink-0"
-            aria-label={`Show ${file.name} in Finder`}
+            aria-label={`Show in Finder: ${file.name}`}
             onClick={() => actions.showInFinder(place.accountId, file.id)}
           >
             Show in Finder

@@ -465,13 +465,11 @@ describe("file cards", () => {
     act(() => zeke.pushMessageFiles(download("downloading", 420)));
     expect(within(list).getByText("Downloading… 42%")).toBeTruthy();
     expect(
-      within(list)
-        .getByRole("progressbar", { name: "Downloading report.pdf" })
-        .getAttribute("aria-valuenow"),
+      within(list).getByRole("progressbar", { hidden: true }).getAttribute("aria-valuenow"),
     ).toBe("42");
 
     act(() => zeke.pushMessageFiles(download("done", 1000)));
-    await user.click(within(list).getByRole("button", { name: "Show report.pdf in Finder" }));
+    await user.click(within(list).getByRole("button", { name: "Show in Finder: report.pdf" }));
     expect(zeke.messageFileCalls).toContainEqual({
       name: "showDownloadedFile",
       accountId: adaAccount.id,

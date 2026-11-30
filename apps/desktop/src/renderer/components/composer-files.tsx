@@ -1,7 +1,7 @@
 import type { DraftPlace } from "@zeke/shared";
 import { ClockIcon, ImageIcon, PlusIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { attachmentLabel, fileDetail, uploadPercent } from "../lib/fileWords.ts";
+import { attachmentLabel, fileDetail, percentOf } from "../lib/fileWords.ts";
 import { type AttachmentEncoded, useAttachmentActions } from "../lib/useAttachments.ts";
 import type { ComposerFiles } from "../lib/useComposerFiles.ts";
 import { FileTile } from "./file-tile.tsx";
@@ -57,7 +57,7 @@ function RemoveButton({ name, onRemove }: { name: string; onRemove: () => Promis
 
 /** An upload's bar, 4 high, along the bottom edge of a tray item, in its rounded corners. */
 function UploadBar({ attachment }: { attachment: AttachmentEncoded }) {
-  const percent = uploadPercent(attachment.uploadedBytes, attachment.size);
+  const percent = percentOf(attachment.uploadedBytes, attachment.size);
   return (
     <Progress
       tone="overlay"

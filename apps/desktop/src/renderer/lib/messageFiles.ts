@@ -244,6 +244,20 @@ export const filePlaceOf = (
 /** The sentence a file the server no longer has shows, on its tile, card or in the large view. */
 export const fileGoneSentence = "This file is no longer available.";
 
+/** What the large view says when the whole picture did not load. */
+export const pictureNotLoadedSentence = "This picture could not be loaded.";
+
+/** What a picture's tile says when it did not load, above its Try again. */
+export const tileNotLoadedSentence = "Could not load.";
+
+/**
+ * The address a picture's `<img>` loads: `base` as it is for a first
+ * load, then with `?attempt=` once a load failed, so each try is a new
+ * address and the `<img>` asks again.
+ */
+export const pictureAddress = (base: string, failedOnce: boolean, attempt: number): string =>
+  failedOnce ? `${base}?attempt=${attempt}` : base;
+
 /**
  * The line under the large view's name: "Ada Lovelace in #general ·
  * today at 10:12 · 2 of 3", with "N of M" only for a message of more than

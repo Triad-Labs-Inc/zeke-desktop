@@ -5,7 +5,7 @@ import {
   isFileDrag,
   middleCut,
   pastedFileName,
-  uploadPercent,
+  percentOf,
 } from "../src/renderer/lib/fileWords.ts";
 
 /** How a file reads in the window (`lib/fileWords.ts`). */
@@ -57,11 +57,11 @@ describe("a long name cut in the middle", () => {
 
 describe("an upload's percent", () => {
   it("is whole, between 0 and 100", () => {
-    expect(uploadPercent(0, 1000)).toBe(0);
-    expect(uploadPercent(399, 1000)).toBe(39);
-    expect(uploadPercent(1000, 1000)).toBe(100);
-    expect(uploadPercent(2000, 1000)).toBe(100);
-    expect(uploadPercent(0, 0)).toBe(100);
+    expect(percentOf(0, 1000)).toBe(0);
+    expect(percentOf(399, 1000)).toBe(39);
+    expect(percentOf(1000, 1000)).toBe(100);
+    expect(percentOf(2000, 1000)).toBe(100);
+    expect(percentOf(0, 0)).toBe(100);
   });
 });
 
