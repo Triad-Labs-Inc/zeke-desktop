@@ -437,6 +437,10 @@ export const toChannelMessages = (
     }
     return rows.map((row, index): ChannelMessage => {
       const event = events[index] ?? null;
+      // A tombstone answers no text, mentions or edit, whatever its row
+      // holds: a Worker from before deleting, running during a rollback,
+      // may let its author edit it, and that text must never be served.
+      const deleted = row.deletedAt !== null;
       return {
         id: row.id,
         channelId: row.channelId,
@@ -448,10 +452,10 @@ export const toChannelMessages = (
         // message names nobody: the row keeps its author only for the
         // thread's followers and a send's retry (`messageDeletes.ts`).
         author:
-          row.authorUserId === null || row.authorName === null || row.deletedAt !== null
+          row.authorUserId === null || row.authorName === null || deleted
             ? null
             : { userId: row.authorUserId, name: row.authorName, image: row.authorImage },
-        text: row.text,
+        text: deleted ? "" : row.text,
         createdAt: row.createdAt,
         event:
           event === null
@@ -478,10 +482,10 @@ export const toChannelMessages = (
         // A deleted reply is read only to be dropped: its thread may be gone
         // with it, and its parent is read beside it with the new summary.
         reply: row.deletedAt === null ? toReply(row, access.userId) : null,
-        mentions: decodeMentions(row),
-        mentionsReader: row.mentionsReader,
+        mentions: deleted ? null : decodeMentions(row),
+        mentionsReader: deleted ? false : row.mentionsReader,
         mentionChange: row.mentionChange,
-        editedAt: row.editedAt,
+        editedAt: deleted ? null : row.editedAt,
         change: row.change,
         deletedAt: row.deletedAt,
       };

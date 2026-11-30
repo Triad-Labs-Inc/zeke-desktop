@@ -242,6 +242,37 @@ describe("deleting a message", () => {
   );
 
   it.live(
+    "answers a tombstone with no text, mentions or edit, whatever its row holds",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const sent = yield* team.send(team.ada, team.generalId, "soon gone");
+          yield* team.remove(team.ada, team.generalId, sent.message.id);
+          // What a Worker from before deleting could write during a
+          // rollback: the author edits the tombstone.
+          const drizzle = drizzleOf(yield* Database);
+          yield* drizzle
+            .update(messages)
+            .set({
+              text: `back ${personToken(team.linus)}`,
+              mentions: { userIds: [team.linus], channel: false, here: false },
+              editedAt: new Date(),
+            })
+            .where(eq(messages.id, sent.message.id));
+          const changed = yield* team.changes(team.linus, team.generalId);
+          const tombstone = changed.messages.find((message) => message.id === sent.message.id);
+          assert.instanceOf(tombstone?.deletedAt, Date);
+          assert.strictEqual(tombstone?.text, "");
+          assert.isNull(tombstone?.mentions);
+          assert.isNull(tombstone?.editedAt);
+          assert.isFalse(tombstone?.mentionsReader);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
     "is for the author anywhere, and for owners and admins in a channel only",
     () =>
       atLocalDatabase(
