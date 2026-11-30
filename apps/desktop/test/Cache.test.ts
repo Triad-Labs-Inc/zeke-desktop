@@ -1066,6 +1066,44 @@ describe("what an edit leaves on the disk", () => {
     }),
   );
 
+  it.effect(
+    "truncates the log half a second after an edit, while the retry timer waits a minute",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const marker = "zq-backed-off-edit-30120";
+        yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(keyOf(generalId), stretchOf(range(generalId, 1, 3)));
+            // A reader holds the log up: every truncation fails, and the retry
+            // timer's pause grows to its longest.
+            const reader = rawFile(folder);
+            reader.exec("BEGIN");
+            reader.prepare("SELECT count(*) AS count FROM workspaces").get();
+            yield* editsInABurst(folder, cache, `${marker}-held`, 1);
+            for (let second = 0; second < 70; second += 1) {
+              yield* TestClock.adjust("1 second");
+            }
+            assert.isTrue(markerOnDisk(folder, `${marker}-held-1`));
+            reader.exec("COMMIT");
+            reader.close();
+            // An edit now: its own timer truncates the log, well before the
+            // retry timer's next try, a minute away.
+            yield* cache.saveChanges(
+              keyOf(generalId),
+              [{ ...message(generalId, 2), text: `${marker}-new`, change: 2 }],
+              { from: 1, reached: 2 },
+            );
+            assert.isAbove(walSize(folder), 0);
+            yield* TestClock.adjust("1 second");
+            assert.strictEqual(walSize(folder), 0);
+            assert.isFalse(markerOnDisk(folder, `${marker}-held-1`));
+          }),
+        );
+      }),
+  );
+
   it.effect("truncates the log a truncation waits for when the cache closes", () =>
     Effect.gen(function* () {
       const folder = makeCacheFolder();

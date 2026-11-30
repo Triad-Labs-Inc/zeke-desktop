@@ -159,6 +159,13 @@ const pauseBetweenChunks = "2 millis";
 const firstRetryPause = 500;
 const longestRetryPause = 60_000;
 
+/**
+ * The pause before the log is truncated after a text was written over
+ * (`truncateSoon`), whatever the retry timer's pause is by then: long
+ * enough to take a burst of edits in one truncation.
+ */
+const overwrittenTruncatePause = "500 millis";
+
 /** What a call on an account's file reports, for `withFile` to act on and log after it. */
 type Problems = SettleReport;
 
@@ -220,6 +227,8 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
     const retrying = new Set<string>();
     /** The forgotten accounts whose files a timer is trying to clear. */
     const retryingClear = new Set<string>();
+    /** The accounts whose log `truncateSoon` will truncate. */
+    const truncatingSoon = new Set<string>();
 
     /**
      * Whether the account's queue waits to be written to its file
@@ -491,6 +500,9 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           // leaves the write-ahead log too (the retry timer truncates it).
           pending.markCheckpointDue(accountId);
         }
+        if (outcome.textOverwritten) {
+          yield* truncateSoon(accountId);
+        }
         if (problems.passing !== undefined) {
           const last = passingLogged.get(accountId);
           if (last === undefined || now - last >= passingLogInterval) {
@@ -565,6 +577,35 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
       }).pipe(Effect.ensuring(Effect.sync(() => retrying.delete(accountId))));
 
     /**
+     * Truncates the account's log once, {@link overwrittenTruncatePause}
+     * from now, after a text was written over: one truncation for a burst
+     * (a call while one waits adds nothing), apart from the retry timer,
+     * whose pause may have grown to {@link longestRetryPause} meanwhile and
+     * would leave the earlier text in the `-wal` file that long. A
+     * truncation it cannot do (a reader holds the log up) stays due, for
+     * the retry timer; quitting truncates what is due (`truncateDueLogs`).
+     */
+    const truncateSoon = (accountId: string) =>
+      Effect.gen(function* () {
+        if (truncatingSoon.has(accountId)) {
+          return;
+        }
+        truncatingSoon.add(accountId);
+        yield* Effect.forkIn(
+          Effect.sleep(overwrittenTruncatePause).pipe(
+            Effect.andThen(Effect.sync(() => truncatingSoon.delete(accountId))),
+            Effect.andThen(
+              withFile(accountId, { create: false, fallback: undefined }, (database) =>
+                checkpointIfDue(accountId, database),
+              ),
+            ),
+            Effect.ensuring(Effect.sync(() => truncatingSoon.delete(accountId))),
+          ),
+          scope,
+        );
+      });
+
+    /**
      * Deletes the messages of the account's dropped runs, a chunk at a
      * time, pausing between chunks so the main process stays responsive,
      * then truncates the write-ahead log, so the deleted text is in none
@@ -620,28 +661,33 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
      *
      * A write that put a newer text over an older one
      * (`takeTextOverwritten`: an edit, an edited parent's excerpt) only
-     * marks the truncation due, for the retry timer (`retryPending`, its
-     * first pause about half a second): a truncation syncs the whole file
-     * with `checkpoint_fullfsync`, about 8 milliseconds on a Mac's disk, on
-     * the main process, and a burst of edits by others would pay that once
-     * per edit. The timer truncates once for the burst, and quitting
-     * truncates whatever is still due (`truncateDueLogs`).
+     * marks the truncation due, for a timer of its own (`truncateSoon`,
+     * about half a second): a truncation syncs the whole file with
+     * `checkpoint_fullfsync`, about 8 milliseconds on a Mac's disk, on the
+     * main process, and a burst of edits by others would pay that once per
+     * edit. The timer truncates once for the burst, and quitting truncates
+     * whatever is still due (`truncateDueLogs`).
      */
     const write = (
       accountId: string,
       create: boolean,
       work: (database: CacheDatabase) => boolean,
     ) =>
-      withFile(accountId, { create, fallback: undefined }, (database, applied) => {
+      withFile(accountId, { create, fallback: false }, (database, applied) => {
         const removed = work(database);
-        if (database.takeTextOverwritten()) {
+        const overwritten = database.takeTextOverwritten();
+        if (overwritten) {
           pending.markCheckpointDue(accountId);
         }
         if (removed || applied.removed) {
           pending.markCheckpointDue(accountId);
           checkpointIfDue(accountId, database);
         }
-      }).pipe(Effect.andThen(startDeletingIfDropped(accountId)));
+        return overwritten;
+      }).pipe(
+        Effect.flatMap((overwritten) => (overwritten ? truncateSoon(accountId) : Effect.void)),
+        Effect.andThen(startDeletingIfDropped(accountId)),
+      );
 
     /**
      * Truncates now every open file's write-ahead log that a truncation
@@ -1520,8 +1566,9 @@ export class Cache extends Context.Service<
     startDeletingDropped(accountIds: ReadonlyArray<string>): Effect.Effect<void>;
     /**
      * For quitting, synchronous: truncates now each write-ahead log a
-     * truncation waits for (a text written over waits up to the retry
-     * timer's pause), so no earlier text is left in a `-wal` file.
+     * truncation waits for (a text written over waits about half a
+     * second, longer while a reader holds the log up), so no earlier text
+     * is left in a `-wal` file.
      */
     readonly truncateDueLogs: Effect.Effect<void>;
   }
