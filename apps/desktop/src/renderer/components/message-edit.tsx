@@ -201,8 +201,8 @@ export function PendingEditText({
 }
 
 /** "Today at 10:31" as the middle of a sentence: "today at 10:31", "23 Nov at 10:31". */
-const editedWhen = (editedAt: string) => {
-  const words = dayAndTime(editedAt, new Date());
+const editedWhen = (editedAt: string, now: Date) => {
+  const words = dayAndTime(editedAt, now);
   return words.startsWith("Today") || words.startsWith("Yesterday")
     ? words.charAt(0).toLowerCase() + words.slice(1)
     : words;
@@ -216,11 +216,24 @@ const editedWhen = (editedAt: string) => {
  * its `aria-labelledby` at the tooltip's text, which is always in the
  * page), so a screen reader reads "Edited today at 10:31" once, and UI SDK
  * finds the trigger named.
+ *
+ * The row keeps the mark while `editedAt` stays (it is memoised), which
+ * can be past midnight: "today" is worked out again each time the tooltip
+ * opens, from the clock then, so it never says "today" of yesterday when
+ * it shows.
  */
 export function EditedMark({ editedAt }: { editedAt: string }) {
-  const when = editedWhen(editedAt);
+  const [now, setNow] = useState(() => new Date());
+  const when = editedWhen(editedAt, now);
   return (
-    <Tooltip type="label">
+    <Tooltip
+      type="label"
+      onOpenChange={(open) => {
+        if (open) {
+          setNow(new Date());
+        }
+      }}
+    >
       <TooltipTrigger
         render={<Button variant="inline" size="inline" className="text-xs text-muted-foreground" />}
       >

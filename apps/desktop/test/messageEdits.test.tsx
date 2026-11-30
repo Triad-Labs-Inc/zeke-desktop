@@ -800,6 +800,18 @@ describe("(edited)", () => {
     expect(rowOf(await mainList(), "Shall we ship it?").textContent).not.toContain("(edited)");
   });
 
+  it("says yesterday once midnight has passed, with nothing else changed", async () => {
+    const edited = message(4, "Fixed *typo*", { editedAt: "2026-11-25T10:31:00.000Z" });
+    renderEdits({ messages: messagesView({ messages: [fromGrace, edited] }) });
+    const row = rowOf(await mainList(), "Fixed");
+    const mark = within(row).getByRole("button", { name: "Edited today at 10:31" });
+    vi.setSystemTime(new Date("2026-11-26T09:00:00.000Z"));
+    const user = userEvent.setup();
+    await user.hover(mark);
+    expect(await screen.findByText("Edited yesterday at 10:31")).toBeTruthy();
+    expect(mark.textContent).toBe("(edited)");
+  });
+
   it("is left out of a selection of the text, as Saving… is, with the space before it", async () => {
     const edited = message(4, "Fixed *typo*", { editedAt: "2026-11-25T10:31:00.000Z" });
     const code = message(5, "```\nlet x = 1\n```", { editedAt: "2026-11-25T10:31:00.000Z" });
