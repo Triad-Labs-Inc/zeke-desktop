@@ -106,13 +106,17 @@ type AlertDialogCloseProps = Omit<
 /**
  * The button that agrees, such as Remove. Its `action` runs first; a
  * Promise it returns keeps the dialog open, the button pending, until it
- * settles.
+ * settles. `destructive` for one that deletes.
  */
-function AlertDialogAction({ className, ...props }: AlertDialogCloseProps) {
+function AlertDialogAction({
+  className,
+  variant = "default",
+  ...props
+}: AlertDialogCloseProps & { variant?: "default" | "destructive" }) {
   return (
     <AlertDialogClosePrimitive
       value="confirm"
-      className={cn(buttonVariants(), className)}
+      className={cn(buttonVariants({ variant }), className)}
       {...props}
     />
   );
