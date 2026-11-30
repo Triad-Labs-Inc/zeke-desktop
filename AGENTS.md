@@ -410,7 +410,8 @@ ui-sdk.dev) as the behaviour layer underneath.
   text on it (`--clay-foreground`: a direct message's count, the rail's
   dot, the "NEW" line), and a mention in a message's text with the
   highlight behind a mention of the person and behind `@channel` and
-  `@here` (`--mention`, `--mention-highlight`).
+  `@here` (`--mention`, `--mention-highlight`), and the More menu's
+  lighter shadow (`--shadow-menu-sm`, a `size="sm"` dropdown menu).
 - **Dark mode is a `.dark` class on `<html>`** that follows the operating
   system. It is a class because theme exports put dark values under `.dark`.
   `public/appearance.js`, a classic script in `<head>`, sets it before the
@@ -753,7 +754,8 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   desktop app takes it as known up to there). Do not read it after the
   rows.
 - Length counts UTF-16 code units, as the window does (`messageText.ts`).
-- The send route takes a 64 KiB body, every other route 4 KiB (`messageRoutes.ts`).
+- The send and edit routes take a 64 KiB body, every other route 4 KiB
+  (`messageRoutes.ts`).
 - Never log message text; `apps/server/test/messages.test.ts` checks the
   captured logs.
 - Mentions are tokens in the text (`mentionTokens.ts`: `<@id>`,
@@ -775,7 +777,9 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   conversation history keeps `mentions` and writes no row. An edit
   resolves its new text the same way and adds or deletes only the rows
   that text changes (`rewriteMentionRows` says how), so a mention kept is
-  never counted or told twice.
+  never counted twice; each row it adds keeps the edit's change
+  (`message_mentions.change`, null for a send's), which a read answers
+  as `mentionChange`, so the app tells only the people that edit reached.
 - Unread is worked out when listed, never kept on a send: the send path
   writes nothing for read positions. `channel-sequences` is the one
   source of read state (`lastReadSequence`, and `unreadCount`, counted
@@ -1348,8 +1352,9 @@ explained in the file named:
 - Of two copies of a message, the one with the larger `change` (0 for
   never) is the newer, wherever it comes from (`newerMessage` in
   `messageViews.ts`, the cache's `insert`): never take a row because it
-  arrived later. A reply shown in the main list takes its parent's new
-  excerpt after an edit; a plain reply's, drawn nowhere, stays as read.
+  arrived later. After an edit the cache rewrites its parent's excerpt on
+  the newest `excerptRewriteLimit` (50) replies shown in the main list;
+  an older one, and a plain reply, drawn nowhere, keep the excerpt read.
 - Editing (`messageEdits.ts` says the rules) needs the server: it is
   never queued, fails `offline` with Try again and Cancel, one request is
   out per message, and a newer text waits behind it and goes whatever
@@ -1357,28 +1362,21 @@ explained in the file named:
   the window draws `channel.edits` and each row's `canEdit` and
   `editedAt`. An answer applies wherever the window is meanwhile (cache,
   and state if on screen).
-- In the window, the edit box is the message box itself
-  (`MessageComposer` with `edit`), drawn in the row in place of the
-  text, never a second box to keep in step. Each list (the main list,
-  the thread panel) has one at a time (`useMessageEditing`), window
-  state that a channel change forgets; its drafts are its own, never the
-  message box's `draftOf`. Only the editing row consumes its context
-  (`EditBoxContext`), so rows stay memoised plain values and opening a
-  box renders that row alone (`test/messageListMemo.test.tsx`). A
-  token whose person is not at hand stays written out in the box
-  (`toTypedText`), so an unchanged save gives it back. An empty Save
-  saves nothing and calls `onSaveEmpty`, the seam for asking to delete;
-  the hint under the box mentions deleting only once it is passed
-  (`editHint`). The E key is one shortcut per list that reads the row
-  under the pointer from a ref, never per-row state.
+- In the window, each list (the main list, the thread panel) has one
+  edit box at a time (`useMessageEditing`), window state that a channel
+  change forgets, with drafts of its own, never the message box's
+  `draftOf`; its keys are under "Formatting and emoji in the message
+  box". Only the editing row consumes its context (`EditBoxContext`), so
+  rows stay memoised plain values and opening a box renders that row
+  alone (`test/messageListMemo.test.tsx`). A token whose person is not
+  at hand stays written out in the box (`toTypedText`), so an unchanged
+  save gives it back. The E key is one shortcut per list that reads the
+  row under the pointer from a ref, never per-row state.
 - "Changes known through N" (`changesKnown`, the cache's
-  `changes_known`) is kept beside the run, decided the same in state and
-  cache by `changesKnownAfter` and `changesKnownAfterFeed` in
-  `messageRuns.ts`: only the catch-up of changes and an edit's own answer
-  (when contiguous) move it forward; a run started or replaced takes its
-  page's `latestChange`; a stretch merged lowers it to its own when lower.
-  A wrong rule silently loses edits of rows a page did not carry.
-  `changeCatchUp.ts` reads `?changedAfter=` for the channel on screen
+  `changes_known`) is decided the same in state and cache by the rules in
+  `messageRuns.ts`; a wrong rule silently loses edits of rows a page did
+  not carry.
+- `changeCatchUp.ts` reads `?changedAfter=` for the channel on screen
   while the latest change heard (`latestChanges`: notices, every page's
   and the catch-up's `latestChange`) is past it, one load at a time,
   never while an edit of the person's is out there (its answer moves the
@@ -1898,10 +1896,12 @@ still written, and in a channel `@channel` and `@here`, into tokens
   string (`mentionsKeyOf`) and reads them back itself.
 - A picked name goes in the text escaped (`writtenName`), so no name can
   put a token that counts in the text, even once edited.
-- An edited message's mentions are resolved again by the server; only
-  people the edit newly claims are told (`MessagesChanged`'s `mentions`),
-  and a new mention of a message the person already read past counts in
-  no badge.
+- An edited message's mentions are resolved again by the server. Its
+  `MessagesChanged` says what the edit newly claims, but its `channel` or
+  `here` also covers people told before, so a notification of an edit
+  needs the read message's `mentionChange` to be the notice's `change`
+  (`notifyDecision`). A new mention of a message the person already read
+  past counts in no badge.
 
 ### Formatting and emoji in the message box
 
@@ -1963,10 +1963,14 @@ traps:
 - Formatting and the mention rules run at a press or a key, so each reads
   the draft a bounded number of times however many lines or people
   (`test/formattingWork.test.ts` counts the parser's calls).
-- An edit box is the same box (`edit`), with the same keys, except that
-  Enter saves, Escape cancels once the picker and the popovers had it,
-  and Up arrow in an empty message box edits the person's last message
-  (`onEditLast`). The thread panel leaves an Escape from inside
+- An edit box is the message box itself (`MessageComposer` with `edit`),
+  drawn in the row in place of the text, never a second box to keep in
+  step, with the same keys, except that Enter saves (nothing while the
+  box is empty or blank, when Save is off), Escape cancels once the
+  picker and the popovers had it, and Up arrow in an empty message box
+  edits the person's last message (`onEditLast`). `@channel` or `@here`
+  the saved text did not count (`mentionClaimsOf`) asks first, in the
+  words of saving. The thread panel leaves an Escape from inside
   `[data-message-edit]` to the box.
 
 ### Guests
@@ -2085,13 +2089,6 @@ keys on a Mac keyboard (and that no menu takes them), the row's look in
 both themes, and quotes, lists and code blocks in the message list and
 the thread panel in a real window are for a maintainer to confirm on a
 Mac.
-
-The bar over a message and its More menu (`message-actions.tsx`) have
-run only in jsdom: the bar showing on hover and focus, the row's
-background, the bar not clipped above a row (`content-visibility` is
-turned off while it shows), its look in both themes, and Copy text
-reaching the system clipboard (the page's `navigator.clipboard`) are for
-a maintainer to confirm on a Mac.
 
 The theme picker (`src/main/appearance`, the View menu's theme items and
 the segmented control in Settings) has run only with fakes for Electron
@@ -2301,21 +2298,24 @@ place, no jump while scrolling up through rows not drawn yet),
 `content-visibility`, an input method's Enter and link opening in a real
 Electron window are for a maintainer to confirm on a Mac.
 
-Editing a message (the route, the change numbers, `?changedAfter=`,
-`MessagesChanged` and an edit's mention rows) has run only in tests
-against the local Postgres. The desktop main process's side (the edit
-and its queue, the catch-up of changes, layout 8 of the cache and its
-migration, the notice in `Unread` and `Notifications`) has run only with
-the fake server, the fake room and real SQLite files under Node. The
-window's side ("Edit message" in More, E, Up arrow, the edit box in the
-message's place, "Saving…", the failed line, "(edited)" and its
-tooltip) has run only in jsdom: the box's look on the band in both
-themes, its scrolling into view in a long list, the focus coming back
-after Save, and E with a real keyboard are for a maintainer to confirm
-on a Mac. Against `pnpm alchemy dev`, between two
-computers, and the one-time step of a large cache file to layout 8 (it
-builds `messages_also_sent_idx` over every message) are for a maintainer
-to confirm on a Mac.
+The bar over a message, its More menu (`message-actions.tsx`) and
+editing a message have run only in tests: the route, the change numbers,
+`?changedAfter=`, `MessagesChanged` and an edit's mention rows against
+the local Postgres; the desktop main process's side (the edit and its
+queue, the catch-up of changes, layout 8 of the cache and its migration,
+the notice in `Unread` and `Notifications`) with the fake server, the
+fake room and real SQLite files under Node; and the window's side (the
+bar, "Edit message" in More, E, Up arrow, the edit box in the message's
+place, "Saving…", the failed line, "(edited)" and its tooltip) only in
+jsdom. For a maintainer to confirm on a Mac: the bar showing on hover
+and focus, not clipped above a row (`content-visibility` is turned off
+while it shows), the row's background, the bar, the menu's shadow and
+the edit box on the band in both themes, Copy text reaching the system
+clipboard, the box scrolling into view in a long list, the focus coming
+back after Save, E with a real keyboard, the flow against
+`pnpm alchemy dev` between two computers, and the one-time step of a
+large cache file to layout 8 (it builds `messages_also_sent_idx` over
+every message).
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
