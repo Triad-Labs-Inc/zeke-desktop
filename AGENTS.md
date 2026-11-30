@@ -2570,11 +2570,14 @@ included, and Postgres holding no text. Not seen there yet: a failed
 delete (Try again, and no Edit while it is failed), a delete offline, a
 delete from a second computer, and a system notification skipped for a
 deleted message (a signed build), nor the one-time step of a large
-cache file to layout 10 (one `ALTER TABLE`). Since then, and only in
-jsdom: the scroll position kept when a row leaves (`useListScroll`,
-from measured row positions), the dialog following the list and saying
-a delete was not taken, and the focus after Try again, Cancel and a
-thread's parent deleted elsewhere.
+cache file to layout 10 (one `ALTER TABLE`). Seen there later the same
+day: a row leaving above the view leaves the rows on screen where they
+were (`useListScroll`), Backspace and Delete act only with the focus in
+the list or on the page's body, an edit box survives changes to the
+other list, and the thread panel stays sound after its parent with no
+replies is deleted. Only in jsdom still: the dialog saying a delete was
+not taken, the focus after Try again and Cancel, and a change arriving
+from a second computer while the dialog or an edit box is open.
 
 Reactions run in tests (the server against the local Postgres with the
 plans of the pages that read them, the desktop main process with the
@@ -2585,8 +2588,14 @@ reaction, the pills and their own style, the tooltip, the picker from
 the pill row, the bar and the thread panel, taking a reaction back, the
 quick three following use, an edit keeping reactions, a delete removing
 them, no unread mark from a reaction, the keyboard, twenty emoji, and
-the cache file and Postgres matching. Not seen there yet: the failed
-line, reacting offline, a reaction from a second computer, the `v`
+the cache file and Postgres matching; and later the same day: the focus
+after a pill goes, by keyboard and mouse, the twentieth emoji turning
+off Add reaction and the quick reactions the message does not carry,
+with the reason, the recent emoji in the reaction picker, the quick
+three following use, and a reaction changing nothing of the page
+outside its row. Not seen there yet: any failure line, reacting
+offline, a reaction from a second computer (also while a dialog or an
+edit box is open), the `v`
 flag's `\p{RGI_Emoji}` on the deployed Workers runtime (proven under
 Node 24 and Chromium only), and the one-time step of a large cache file
 to layout 11 (one `ALTER TABLE`).
