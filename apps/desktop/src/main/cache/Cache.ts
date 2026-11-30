@@ -7,6 +7,7 @@ import {
   type CacheDatabase,
   classifyCacheFailure,
   describeCacheError,
+  type OpenUpload,
   openCacheDatabase,
 } from "./cacheDatabase.ts";
 import { isChangedParent } from "./cacheMessages.ts";
@@ -999,12 +1000,18 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           yield* write(key.accountId, false, work);
           return;
         }
+        // Their files are sent: no longer open uploads to remove.
+        const sentFiles = keeper
+          .queueOf(key.accountId)
+          .filter((entry) => ids.has(entry.clientMessageId))
+          .flatMap((entry) => (entry.files ?? []).map((file) => file.id));
         yield* changeQueue(
           key.accountId,
           { create: false },
           (queue) => withoutUnsent(queue, (entry) => isSavedIn(entry, key, ids)),
           (database) => {
             database.deleteUnsent([...ids]);
+            database.forgetOpenUploads(sentFiles);
             return work(database);
           },
         );
@@ -1323,6 +1330,22 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           ),
       ),
       followUnsent: keeper.follow,
+      recordOpenUpload: (accountId, upload) =>
+        write(accountId, true, (database) => {
+          database.recordOpenUpload(upload);
+          return false;
+        }),
+      forgetOpenUploads: (accountId, fileIds) =>
+        fileIds.length === 0
+          ? Effect.void
+          : write(accountId, false, (database) => {
+              database.forgetOpenUploads(fileIds);
+              return false;
+            }),
+      openUploads: (accountId) =>
+        withFile(accountId, { ...read, fallback: [] as ReadonlyArray<OpenUpload> }, (database) =>
+          database.openUploads(),
+        ),
       queueUnsent: (message) =>
         changeQueue(
           message.accountId,
@@ -1738,6 +1761,17 @@ export class Cache extends Context.Service<
      */
     followUnsent(follower: Effect.Effect<void>): Effect.Effect<void>;
     /**
+     * Records an upload of the account's just started on the server
+     * (`open_uploads`, layout 12), so a later start can remove it if
+     * nothing sends it: each holds one of the person's open-upload slots.
+     * A saved message's files are forgotten with it (`saveMessages`).
+     */
+    recordOpenUpload(accountId: string, upload: OpenUpload): Effect.Effect<void>;
+    /** Forgets recorded uploads the server removed or no longer holds. */
+    forgetOpenUploads(accountId: string, fileIds: ReadonlyArray<string>): Effect.Effect<void>;
+    /** The account's recorded open uploads, oldest first; none without a usable file. */
+    openUploads(accountId: string): Effect.Effect<ReadonlyArray<OpenUpload>>;
+    /**
      * Adds a message to the end of its account's queue (or updates the one
      * with its id), in memory at once and on the file. While the account
      * has no usable file it lives in memory for the run.
@@ -1868,6 +1902,10 @@ export class Cache extends Context.Service<
         // a failure to tell the person about.
         unsentNotSaved: Effect.succeed(new Set<string>()),
         followUnsent: keeper.follow,
+        // Nothing is kept for a later start here.
+        recordOpenUpload: () => Effect.void,
+        forgetOpenUploads: () => Effect.void,
+        openUploads: () => Effect.succeed([]),
         queueUnsent: (message) => change(message.accountId, (queue) => withUnsent(queue, message)),
         setUnsentStatus: (accountId, clientMessageId, status, problem) =>
           change(accountId, (queue) => withStatus(queue, clientMessageId, status, problem)),

@@ -475,6 +475,17 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     deleteUnsentOfWorkspace: database.prepare("DELETE FROM unsent_messages WHERE workspace_id = ?"),
     deleteAllUnsent: database.prepare("DELETE FROM unsent_messages"),
     unsentIds: database.prepare("SELECT client_message_id AS id FROM unsent_messages"),
+
+    // The open uploads (`OpenUpload`): a handful at a time, at most the
+    // person's open-upload slots on the server, so reading them all is fine.
+    recordOpenUpload: database.prepare(
+      `INSERT INTO open_uploads (file_id, workspace_id, channel_id) VALUES (?, ?, ?)
+       ON CONFLICT (file_id) DO NOTHING`,
+    ),
+    forgetOpenUpload: database.prepare("DELETE FROM open_uploads WHERE file_id = ?"),
+    openUploads: database.prepare(
+      "SELECT file_id, workspace_id, channel_id FROM open_uploads ORDER BY rowid",
+    ),
   };
 
   /** Inserts or updates one queued message. Inside a transaction or alone. */
@@ -1100,6 +1111,40 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
           ) > 0,
       ),
 
+    /** Records an upload just started on the server; one recorded already stays as it is. */
+    recordOpenUpload: (upload: OpenUpload) => {
+      durably(database, () =>
+        statements.recordOpenUpload.run(upload.fileId, upload.workspaceId, upload.channelId),
+      );
+    },
+
+    /** Forgets uploads sent, removed, or gone on the server; an id not recorded is skipped. */
+    forgetOpenUploads: (fileIds: ReadonlyArray<string>) => {
+      if (fileIds.length === 0) {
+        return;
+      }
+      durably(database, () =>
+        inTransaction(database, () => {
+          for (const fileId of fileIds) {
+            statements.forgetOpenUpload.run(fileId);
+          }
+        }),
+      );
+    },
+
+    /** Every recorded open upload, oldest first; a row not as this app writes it is left out. */
+    openUploads: (): ReadonlyArray<OpenUpload> =>
+      statements.openUploads.all().flatMap((row) => {
+        const fileId = row["file_id"];
+        const workspaceId = row["workspace_id"];
+        const channelId = row["channel_id"];
+        return typeof fileId === "string" &&
+          typeof workspaceId === "string" &&
+          typeof channelId === "string"
+          ? [{ fileId, workspaceId, channelId }]
+          : [];
+      }),
+
     /**
      * Makes the file's queue exactly `queue`, in its order, in one
      * transaction: for when the file may differ from what `Cache.ts` holds
@@ -1126,3 +1171,13 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
 };
 
 export type CacheDatabase = ReturnType<typeof makeCacheDatabase>;
+
+/**
+ * An upload this app started on the server and has not seen sent or
+ * removed (`open_uploads`): the ids to remove it with, nothing more.
+ */
+export interface OpenUpload {
+  readonly workspaceId: string;
+  readonly channelId: string;
+  readonly fileId: string;
+}

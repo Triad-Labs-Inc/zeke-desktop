@@ -700,6 +700,7 @@ describe("edits in the cache", () => {
       ALTER TABLE messages DROP COLUMN deleted_at;
       ALTER TABLE messages DROP COLUMN files;
       ALTER TABLE unsent_messages DROP COLUMN files;
+      DROP TABLE open_uploads;
       PRAGMA user_version = 8;
     `);
     const [before] = raw

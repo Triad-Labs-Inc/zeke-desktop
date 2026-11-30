@@ -65,10 +65,27 @@ export const stretchOf = (messages: ReadonlyArray<Message>): MessageStretch => {
 export const cachedMessages = (stretch: MessageStretch | undefined) => stretch?.messages ?? [];
 
 /**
+ * Takes the cache file at `filePath` back to layout 12, as an app before
+ * the record of open uploads left it: no `open_uploads`.
+ */
+export const toLayout12 = (filePath: string) => {
+  const database = new DatabaseSync(filePath);
+  try {
+    database.exec(`
+      DROP TABLE open_uploads;
+      PRAGMA user_version = 12;
+    `);
+  } finally {
+    database.close();
+  }
+};
+
+/**
  * Takes the cache file at `filePath` back to layout 11, as an app before
  * files left it: no `files` on the messages or the queue.
  */
 export const toLayout11 = (filePath: string) => {
+  toLayout12(filePath);
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`

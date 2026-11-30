@@ -309,6 +309,25 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ALTER TABLE unsent_messages ADD COLUMN files TEXT;
     `);
   },
+  (database) => {
+    // The person's open uploads: each upload this app started on the
+    // server and has not seen sent or removed, by its file id, with its
+    // workspace and channel (the path to remove it). Never a name, a path
+    // or a token. Each holds one of the person's open-upload slots there,
+    // so a start after a crash, a quit or a sign-out that could not reach
+    // the server removes what no queued message still needs
+    // (`Attachments`).
+    //
+    // Runs and the send queue are kept: the table is new and starts
+    // empty, as a file of layout 12 knew of no upload.
+    database.exec(`
+      CREATE TABLE open_uploads (
+        file_id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        channel_id TEXT NOT NULL
+      ) STRICT;
+    `);
+  },
 ];
 
 /**
