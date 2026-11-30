@@ -5,7 +5,7 @@ import {
   messageFileUrl,
   type WorkspacesView,
 } from "@zeke/shared";
-import { Effect, Fiber, Layer, Logger } from "effect";
+import { Effect, Exit, Fiber, Layer, Logger } from "effect";
 import { TestClock } from "effect/testing";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -521,6 +521,71 @@ describe("Message pictures through the app's scheme", () => {
     }),
   );
 
+  it.effect(
+    "asks for the bytes as they are, and reads a picture whose length a proxy dropped",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const [preview, whole, short, long] = yield* run(setup, () =>
+          Effect.gen(function* () {
+            setup.files.faults.push(
+              { method: "GET", pathEnd: "/preview", answer: "no-length" },
+              { method: "GET", pathEnd: setup.photo.id, answer: "no-length" },
+            );
+            const previewAnswer = yield* askScheme(messageFileUrl(setup.photoPlace, "preview"));
+            const wholeAnswer = yield* askScheme(messageFileUrl(setup.photoPlace, "image"));
+            // Cut short or lengthened on the way: never passed off as the picture.
+            setup.files.faults.push({
+              method: "GET",
+              pathEnd: setup.photo.id,
+              answer: "no-length-short",
+            });
+            const shortExit = yield* Effect.exit(
+              askScheme(messageFileUrl(setup.photoPlace, "image")),
+            );
+            setup.files.faults.push({
+              method: "GET",
+              pathEnd: setup.photo.id,
+              answer: "no-length-long",
+            });
+            const longExit = yield* Effect.exit(
+              askScheme(messageFileUrl(setup.photoPlace, "image")),
+            );
+            return [previewAnswer, wholeAnswer, shortExit, longExit] as const;
+          }),
+        );
+        assert.strictEqual(preview.status, 200);
+        assert.deepStrictEqual(bytesOf(preview), Array.from(setup.previewBytes));
+        assert.strictEqual(whole.status, 200);
+        assert.strictEqual(whole.headers.get("content-length"), String(setup.photoBytes.length));
+        assert.deepStrictEqual(bytesOf(whole), Array.from(setup.photoBytes));
+        // The body breaks: the `<img>` gets no picture.
+        assert.isTrue(Exit.isFailure(short));
+        assert.isTrue(Exit.isFailure(long));
+        for (const request of fileRequests(setup, "GET", "")) {
+          assert.strictEqual(request.headers["accept-encoding"], "identity");
+        }
+      }),
+  );
+
+  it.effect("refuses a preview of no length past the most a preview holds", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const [answer, view] = yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          setup.files.faults.push({ method: "GET", pathEnd: "/preview", answer: "no-length-long" });
+          return [
+            yield* askScheme(messageFileUrl(setup.photoPlace, "preview")),
+            yield* files.view,
+          ] as const;
+        }),
+      );
+      assert.strictEqual(answer.status, 503);
+      assert.deepStrictEqual(view.waiting, [{ accountId: ada.id, fileId: setup.photo.id }]);
+      assert.deepStrictEqual(keptPreviews(setup), []);
+    }),
+  );
+
   it.effect("loads again at the person's Try again", () =>
     Effect.gen(function* () {
       const setup = adaWorld();
@@ -781,6 +846,36 @@ describe("Downloads", () => {
       yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 20)));
       assert.deepStrictEqual(readdirSync(setup.downloads.folder), []);
       assert.deepStrictEqual(setup.downloads.shown, []);
+    }),
+  );
+
+  it.effect("saves a file whose length a proxy dropped, when its bytes add up to its size", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const [whole, short] = yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          setup.files.faults.push({ method: "GET", pathEnd: setup.report.id, answer: "no-length" });
+          yield* files.downloadFile(setup.reportPlace);
+          const saved = yield* waitForFiles((view) => view.downloads[0]?.status === "done");
+          setup.files.faults.push({
+            method: "GET",
+            pathEnd: setup.report.id,
+            answer: "no-length-short",
+          });
+          yield* files.downloadFile(setup.reportPlace);
+          const failed = yield* waitForFiles((view) => view.downloads[0]?.status === "failed");
+          return [saved, failed] as const;
+        }),
+      );
+      assert.strictEqual(whole.downloads[0]?.received, setup.reportBytes.length);
+      assert.strictEqual(short.downloads[0]?.status, "failed");
+      // The short one left nothing: only the first copy is there.
+      assert.deepStrictEqual(readdirSync(setup.downloads.folder), ["report.pdf"]);
+      assert.isTrue(
+        readFileSync(path.join(setup.downloads.folder, "report.pdf")).equals(
+          Buffer.from(setup.reportBytes),
+        ),
+      );
     }),
   );
 

@@ -133,35 +133,47 @@ const classifyReadFailure = (failure: FileReadFailure): "gone" | "refused" | "co
 
 /**
  * The whole body of a preview, at most `filePreviewMaxSize` bytes of one
- * of the preview kinds as the server's `content-type` names it; any other
- * answer is unexpected, and the body is cancelled.
+ * of the preview kinds as the server's `content-type` names it, exactly
+ * as many as its `content-length` says when it says (a proxy may drop
+ * it); any other answer is unexpected, and the body is cancelled.
  */
 const readPreviewBody = (body: FileBody) =>
   Effect.gen(function* () {
     const kind = body.kind;
-    if (!isPreviewKind(kind) || body.size === 0 || body.size > filePreviewMaxSize) {
+    if (
+      !isPreviewKind(kind) ||
+      body.size === 0 ||
+      (body.size !== undefined && body.size > filePreviewMaxSize)
+    ) {
       body.cancel();
       return yield* new ServerUnreachable({ reason: "unexpected-answer" });
     }
+    const limit = body.size ?? filePreviewMaxSize;
     const bytes = yield* Effect.tryPromise({
       try: async () => {
         const reader = body.body.getReader();
-        const joined = new Uint8Array(body.size);
+        const chunks: Array<Uint8Array> = [];
         let received = 0;
         while (true) {
           const chunk = await reader.read();
           if (chunk.done) {
             break;
           }
-          if (received + chunk.value.length > body.size) {
+          if (received + chunk.value.length > limit) {
             await reader.cancel();
             throw new Error("longer than said");
           }
-          joined.set(chunk.value, received);
+          chunks.push(chunk.value);
           received += chunk.value.length;
         }
-        if (received !== body.size) {
+        if (received === 0 || (body.size !== undefined && received !== body.size)) {
           throw new Error("shorter than said");
+        }
+        const joined = new Uint8Array(received);
+        let at = 0;
+        for (const chunk of chunks) {
+          joined.set(chunk, at);
+          at += chunk.length;
         }
         return joined;
       },
@@ -175,6 +187,43 @@ const readPreviewBody = (body: FileBody) =>
     );
     return { kind, bytes };
   });
+
+/**
+ * A whole image's body as the window's `<img>` reads it: exactly `size`
+ * bytes (the file's, from its message), else it breaks, so a body a proxy
+ * cut short, compressed or lengthened never passes for the picture.
+ */
+const exactBody = (body: FileBody, size: number): ReadableStream<Uint8Array> => {
+  const reader = body.body.getReader();
+  let received = 0;
+  const stop = () => {
+    body.cancel();
+    reader.cancel().catch(() => {});
+  };
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const chunk = await reader.read();
+        if (chunk.done) {
+          if (received !== size) {
+            throw new Error("shorter than said");
+          }
+          controller.close();
+          return;
+        }
+        received += chunk.value.length;
+        if (received > size) {
+          throw new Error("longer than said");
+        }
+        controller.enqueue(chunk.value);
+      } catch {
+        stop();
+        controller.error(new Error("The picture did not arrive whole."));
+      }
+    },
+    cancel: stop,
+  });
+};
 
 const makeMessageFiles = Effect.gen(function* () {
   const accounts = yield* Accounts;
@@ -277,18 +326,21 @@ const makeMessageFiles = Effect.gen(function* () {
         return failed === "gone" ? notFound : unavailable;
       }
       const body = opened.success;
+      const size = held.file.size;
       // Served only as the kind the server detected, which the message and
-      // the answer must both say.
+      // the answer must both say, and with the file's length, which the
+      // answer's must be when it says one.
       if (
         body.kind === null ||
         body.kind !== held.file.kind ||
-        (maxSize !== undefined && body.size > maxSize)
+        (body.size !== undefined && body.size !== size) ||
+        (maxSize !== undefined && size > maxSize)
       ) {
         body.cancel();
         return notFound;
       }
       yield* update((current) => withLoaded(current, place.accountId, place.fileId));
-      return { status: "ok", kind: body.kind, size: body.size, body: body.body } as const;
+      return { status: "ok", kind: body.kind, size, body: exactBody(body, size) } as const;
     });
 
   /** One fetch of a preview from the server, kept on the disk when the cache may hold it. */
@@ -451,7 +503,8 @@ const makeMessageFiles = Effect.gen(function* () {
         return yield* setStatus("failed", 0);
       }
       const body = opened.success;
-      if (body.size !== size) {
+      // A proxy may drop the length: then the bytes written must add up to it.
+      if (body.size !== undefined && body.size !== size) {
         body.cancel();
         yield* Effect.logWarning(
           "A file could not be downloaded: its length was not the one sent.",

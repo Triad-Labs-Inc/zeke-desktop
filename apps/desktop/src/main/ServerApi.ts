@@ -327,10 +327,17 @@ export type FileReadFailure = WorkspaceCallFailure | ChannelNotFound | FileNotFo
  * `null` for `application/octet-stream`; any other answer is refused as
  * unexpected), its length, and the body to read once. `cancel` stops the
  * request; a reader that stops early calls it.
+ *
+ * The request asks for the bytes as they are (`accept-encoding:
+ * identity`), but a proxy on the way may still compress them or drop the
+ * `content-length`: `size` is then `undefined` (no exact length, or an
+ * encoded body, whose length is not the file's), and the reader checks the
+ * bytes it gets against what it knows (the file's size from its message,
+ * or the most a preview may hold).
  */
 export interface FileBody {
   readonly kind: FileKind | null;
-  readonly size: number;
+  readonly size: number | undefined;
   readonly body: ReadableStream<Uint8Array>;
   readonly cancel: () => void;
 }
@@ -1154,7 +1161,8 @@ const makeServerApi = ({
         try: async () => {
           const response = await fetch(url, {
             method: "GET",
-            headers: { origin, accept: "*/*", ...bearer(token) },
+            // The bytes as they are, so the length is the file's.
+            headers: { origin, accept: "*/*", "accept-encoding": "identity", ...bearer(token) },
             credentials: "omit",
             // A redirect could carry the bearer token somewhere else.
             redirect: "error",
@@ -1190,8 +1198,15 @@ const makeServerApi = ({
       }
       const kind = kindOfContentType(response.headers.get("content-type"));
       const length = response.headers.get("content-length");
-      const size = length !== null && /^(0|[1-9][0-9]{0,15})$/.test(length) ? Number(length) : NaN;
-      if (kind === undefined || !Number.isSafeInteger(size)) {
+      const encoding = response.headers.get("content-encoding");
+      const exact = length !== null && /^(0|[1-9][0-9]{0,15})$/.test(length) ? Number(length) : NaN;
+      // An encoded body is decoded on the way: its length is not the file's.
+      const size =
+        (encoding === null || encoding.trim().toLowerCase() === "identity") &&
+        Number.isSafeInteger(exact)
+          ? exact
+          : undefined;
+      if (kind === undefined) {
         cancel();
         return yield* unexpectedAnswer;
       }

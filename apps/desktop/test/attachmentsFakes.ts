@@ -123,8 +123,17 @@ export interface FileRouteFault {
   /**
    * `network`: the request fails as with no connection; `cut`: the answer
    * starts as the server's would, and its body breaks after half its bytes.
+   * The `no-length` answers come as through a proxy that drops the
+   * `content-length`: the whole body, half of it ending cleanly (`-short`),
+   * or the body with 300 KiB more after it (`-long`).
    */
-  readonly answer: "network" | "cut" | { readonly status: number; readonly body: unknown };
+  readonly answer:
+    | "network"
+    | "cut"
+    | "no-length"
+    | "no-length-short"
+    | "no-length-long"
+    | { readonly status: number; readonly body: unknown };
 }
 
 /** Adds the file routes to `server`, for the channels of `routes`. Call it after `installMessageRoutes`. */
@@ -202,6 +211,7 @@ export const installFileRoutes = (
       (fault) => fault.method === method && url.pathname.endsWith(fault.pathEnd),
     );
     let cut = false;
+    let noLength: "whole" | "short" | "long" | undefined;
     if (faultAt !== -1) {
       const [fault] = faults.splice(faultAt, 1);
       if (fault?.answer === "network") {
@@ -209,6 +219,12 @@ export const installFileRoutes = (
       }
       if (fault?.answer === "cut") {
         cut = true;
+      } else if (fault?.answer === "no-length") {
+        noLength = "whole";
+      } else if (fault?.answer === "no-length-short") {
+        noLength = "short";
+      } else if (fault?.answer === "no-length-long") {
+        noLength = "long";
       } else if (fault !== undefined) {
         return json(fault.answer.status, fault.answer.body);
       }
@@ -378,6 +394,16 @@ export const installFileRoutes = (
         "x-content-type-options": "nosniff",
         "cache-control": "private, no-store",
       };
+      if (noLength !== undefined) {
+        const { "content-length": _, ...withoutLength } = answerHeaders;
+        const body =
+          noLength === "whole"
+            ? served.slice()
+            : noLength === "short"
+              ? served.slice(0, Math.floor(served.length / 2))
+              : new Uint8Array([...served, ...new Uint8Array(300 * 1024)]);
+        return new Response(body, { status: 200, headers: withoutLength });
+      }
       if (!cut) {
         return new Response(served.slice(), { status: 200, headers: answerHeaders });
       }
