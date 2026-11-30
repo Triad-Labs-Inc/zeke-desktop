@@ -9,7 +9,7 @@ import type {
 } from "@zeke/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
-import { notSentLine } from "../src/renderer/components/composer-files.tsx";
+import { filesStillHereSentence, notSentLine } from "../src/renderer/components/composer-files.tsx";
 import { imageWork } from "../src/renderer/lib/imagePreviews.ts";
 import {
   adaAccount,
@@ -605,6 +605,7 @@ describe("Sending with files", () => {
       zeke.pushAttachments(waitingView({ clientMessageId: "before-reload", queued: false }, null)),
     );
     expect(await screen.findByText(notSentLine)).toBeTruthy();
+    expect(screen.getByText(filesStillHereSentence)).toBeTruthy();
     expect(box.readOnly).toBe(false);
     expect(box.value).toBe("");
     // The line stays until dismissed; then the main process stops carrying the end.
@@ -614,6 +615,16 @@ describe("Sending with files", () => {
     expect(callsOf(zeke, "clearAttachmentsSendEnded")).toEqual([
       { name: "clearAttachmentsSendEnded", draft: channelBox, args: ["before-reload"] },
     ]);
+  });
+
+  it("says nothing of files still here when the send ended because the last was removed", async () => {
+    show({
+      attachments: draftWith([], {
+        sendEnded: { clientMessageId: "before-reload", queued: false },
+      }),
+    });
+    expect(await screen.findByText(notSentLine)).toBeTruthy();
+    expect(screen.queryByText(filesStillHereSentence)).toBeNull();
   });
 
   it("gives the text back to edit when the waiting send was not queued", async () => {

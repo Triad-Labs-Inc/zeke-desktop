@@ -195,8 +195,10 @@ const offlineFilesLine =
   "You are offline. Files are added once you are back; text still sends later.";
 
 /** Under the box when a send that waited ended not queued and its text was not known to give back. */
-export const notSentLine =
-  "Your message was not sent, and Zeke could not give its text back. Its files are still here.";
+export const notSentLine = "Your message was not sent, and Zeke could not give its text back.";
+
+/** After `notSentLine`, only while the tray holds files: the send can end because the last went. */
+export const filesStillHereSentence = "Its files are still here.";
 
 /**
  * The lines about a box's files: what the last add left out (until
@@ -224,6 +226,7 @@ export function FileLines({ files }: { files: ComposerFiles }) {
         <p className="flex flex-wrap items-baseline gap-x-2 text-[13px]/5">
           <span role="alert" className="text-destructive">
             {notSentLine}
+            {files.attachments.length > 0 ? <span> {filesStillHereSentence}</span> : null}
           </span>
           <Button
             variant="link"
