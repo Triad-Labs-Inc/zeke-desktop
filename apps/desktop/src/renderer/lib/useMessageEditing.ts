@@ -166,6 +166,10 @@ export function useMessageEditing(placeKey: string): MessageEditing {
     const refused = (edit: JustSavedEdit, typed: TypedDraft) => {
       forget((other) => other === edit);
       if (shown.current.placeKey !== placeKey) {
+        // The person switched place while it was out: the text goes with
+        // the place, as every edit draft does on a channel change (the
+        // drafts live in this place's memo), and the message keeps its
+        // saved text.
         return;
       }
       const openNow = shown.current.editingId;
