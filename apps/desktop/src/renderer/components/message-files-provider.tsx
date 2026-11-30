@@ -1,0 +1,65 @@
+import type { MessageFilesViewEncoded } from "@zeke/shared";
+import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { useMainProcessView } from "../lib/useMainProcessView.ts";
+import {
+  type LargeViewRequest,
+  type MessageFileActions,
+  MessageFileActionsContext,
+  MessageFilesContext,
+} from "../lib/useMessageFiles.ts";
+import { ImageViewer } from "./image-viewer.tsx";
+
+/**
+ * `useMainProcessView` follows views with a `_tag`; the files' view has
+ * none, so it is tagged here on its way in.
+ */
+type TaggedFilesView = MessageFilesViewEncoded & { readonly _tag: "MessageFilesView" };
+
+const tagged = (view: MessageFilesViewEncoded): TaggedFilesView => ({
+  ...view,
+  _tag: "MessageFilesView",
+});
+
+const getMessageFiles = () => window.zeke.getMessageFiles().then(tagged);
+
+const onMessageFilesChanged = (listener: (view: TaggedFilesView) => void) =>
+  window.zeke.onMessageFilesChanged((view) => listener(tagged(view)));
+
+/**
+ * Follows the main process's view of the files of saved messages for the
+ * whole window and hands it out (see `lib/useMessageFiles.ts`), and holds
+ * the window's one large view of a picture ({@link ImageViewer}): opening
+ * it renders this provider and the viewer, never a message row.
+ *
+ * Its children are created by the app shell, so a new view (a download's
+ * progress) renders only what reads the contexts.
+ */
+export function MessageFilesProvider({ children }: { children: ReactNode }) {
+  const { view, act } = useMainProcessView("message files", getMessageFiles, onMessageFilesChanged);
+  const [large, setLarge] = useState<LargeViewRequest | null>(null);
+
+  const actions = useMemo(
+    (): MessageFileActions => ({
+      download: (place) => act(() => window.zeke.downloadMessageFile(place).then(tagged)),
+      showInFinder: (accountId, fileId) =>
+        act(() => window.zeke.showDownloadedFile(accountId, fileId).then(tagged)),
+      retry: (accountId, fileId) =>
+        act(() => window.zeke.retryMessageFile(accountId, fileId).then(tagged)),
+      openLarge: setLarge,
+    }),
+    [act],
+  );
+  const close = useCallback(() => setLarge(null), []);
+
+  return (
+    <MessageFileActionsContext value={actions}>
+      <MessageFilesContext value={view}>
+        {children}
+        {large === null ? null : (
+          // Keyed by the message, so another message's pictures start afresh.
+          <ImageViewer key={large.messageId} request={large} onClose={close} />
+        )}
+      </MessageFilesContext>
+    </MessageFileActionsContext>
+  );
+}

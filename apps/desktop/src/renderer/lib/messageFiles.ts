@@ -1,11 +1,13 @@
+import type { MessageFilePlaceView, MessageFilesViewEncoded } from "@zeke/shared";
 import { fileKinds, type FileKind } from "@zeke/shared/messageFileRules";
+import { dayAndTime } from "./messageGroups.ts";
 
 /**
  * A message's files as the window carries them to a row: one plain string,
  * so a memoised row can take it as a prop and compare it by value, as it
  * takes its mentions (`mentionsKeyOf` in `mentions.ts`), and read back in
- * the row. Plain values only, never bytes; downloading and previews are
- * not drawn yet.
+ * the row. Plain values only, never bytes. Also the pure rules of how a
+ * saved message lays its files out (`message-files.tsx` draws them).
  */
 
 /** One file of a message, as `MessageFileView` holds it. */
@@ -70,4 +72,181 @@ export const filesOfKey = (key: string | null): ReadonlyArray<MessageFileValues>
     files.push({ id, name, size, kind, width, height, hasPreview });
   }
   return files;
+};
+
+/**
+ * Whether `file` shows as a picture: one of the image kinds the server
+ * detected from its bytes. Every other file (an SVG or an HTML page too,
+ * whatever its name says) is a card that downloads.
+ */
+export const isShownAsImage = (file: MessageFileValues): boolean => file.kind !== null;
+
+/** A message's files split as they show: its pictures first, then its cards, each in order. */
+export const splitFiles = (files: ReadonlyArray<MessageFileValues>) => ({
+  images: files.filter(isShownAsImage),
+  others: files.filter((file) => !isShownAsImage(file)),
+});
+
+/** The largest box one picture of a message shows in. */
+export const singleImageMax = { width: 360, height: 280 } as const;
+
+/** The box of a picture whose size the server did not say. */
+export const unknownImageBox = { width: 320, height: 200 } as const;
+
+/** One of several pictures of a message: a tile, cover-cropped. */
+export const imageTile = { width: 150, height: 110 } as const;
+
+/** No side of a single picture's box is narrower than this, however thin the picture. */
+const smallestSide = 40;
+
+/**
+ * The box a message's only picture shows in, from its size: its own shape
+ * within {@link singleImageMax}, never larger than it is, so the row has
+ * its height before the picture loads and nothing jumps; a picture of no
+ * known size gets {@link unknownImageBox}. A very thin picture is
+ * cropped to a box no side of which is under 40 pixels.
+ */
+export const singleImageBox = (
+  width: number | null,
+  height: number | null,
+): { readonly width: number; readonly height: number } => {
+  if (width === null || height === null || width <= 0 || height <= 0) {
+    return unknownImageBox;
+  }
+  const scale = Math.min(singleImageMax.width / width, singleImageMax.height / height, 1);
+  return {
+    width: Math.max(smallestSide, Math.round(width * scale)),
+    height: Math.max(smallestSide, Math.round(height * scale)),
+  };
+};
+
+/** The gap between a message's tiles and cards, and above its files. */
+export const filesGap = 6;
+
+/** A file card's height. */
+export const fileCardHeight = 56;
+
+/**
+ * How many tiles a row of several pictures holds in the estimate: as many
+ * as the message's widest column (720) takes, 4. A narrower window wraps
+ * sooner, and the row grows once drawn.
+ */
+const tilesPerRowEstimate = 4;
+
+/**
+ * The height a message's files take under its text, gap above included,
+ * for the row's estimate (`contain-intrinsic-size`): its one picture's
+ * box, or its tiles' rows, then its cards. 0 for none.
+ */
+export const filesHeightOf = (files: ReadonlyArray<MessageFileValues>): number => {
+  if (files.length === 0) {
+    return 0;
+  }
+  const { images, others } = splitFiles(files);
+  const parts: Array<number> = [];
+  if (images.length === 1) {
+    parts.push(singleImageBox(images[0]!.width, images[0]!.height).height);
+  } else if (images.length > 1) {
+    const rows = Math.ceil(images.length / tilesPerRowEstimate);
+    parts.push(rows * imageTile.height + (rows - 1) * filesGap);
+  }
+  if (others.length > 0) {
+    parts.push(others.length * fileCardHeight + (others.length - 1) * filesGap);
+  }
+  return parts.reduce((sum, part) => sum + filesGap + part, 0);
+};
+
+/**
+ * The line under a message copied into a conversation's shared history
+ * whose files did not come along: "1 file was not carried over.", "3
+ * files were not carried over."
+ */
+export const filesNotCarriedOverWords = (count: number): string =>
+  count === 1 ? "1 file was not carried over." : `${count} files were not carried over.`;
+
+/** The height of that line, for the row's estimate: 18, and 2 above it. */
+export const filesNotCarriedOverHeight = 20;
+
+export type FileDownloadEncoded = MessageFilesViewEncoded["downloads"][number];
+
+/** The channel on screen, as a list of messages hands it to its files. */
+export interface MessagePlace {
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly channelId: string;
+  /** "#general", or a conversation's title (`placeName`). */
+  readonly placeName: string;
+}
+
+/** What the window knows of one file beyond its message. */
+export interface FileState {
+  /** The server no longer has it for the person: "This file is no longer available." */
+  readonly unavailable: boolean;
+  /** Its picture waits for the connection. */
+  readonly waiting: boolean;
+  /** Grows when pictures that waited should load again. */
+  readonly attempt: number;
+  /** This run's download of it, if any. */
+  readonly download: FileDownloadEncoded | undefined;
+}
+
+const isFile =
+  (accountId: string, fileId: string) =>
+  (entry: { readonly accountId: string; readonly fileId: string }) =>
+    entry.accountId === accountId && entry.fileId === fileId;
+
+/** What `view` says of the file `fileId` read through `accountId`. */
+export const fileStateOf = (
+  view: MessageFilesViewEncoded | undefined,
+  accountId: string,
+  fileId: string,
+): FileState => {
+  const matches = isFile(accountId, fileId);
+  return {
+    unavailable: view?.unavailable.some(matches) ?? false,
+    waiting: view?.waiting.some(matches) ?? false,
+    attempt: view?.attempt ?? 0,
+    download: view?.downloads.find(matches),
+  };
+};
+
+/** The ids `messageFileUrl` and `downloadMessageFile` take for a file of a message. */
+export const filePlaceOf = (
+  place: MessagePlace,
+  messageId: string,
+  fileId: string,
+): MessageFilePlaceView => ({
+  accountId: place.accountId,
+  workspaceId: place.workspaceId,
+  channelId: place.channelId,
+  messageId,
+  fileId,
+});
+
+/** The sentence a file the server no longer has shows, on its tile, card or in the large view. */
+export const fileGoneSentence = "This file is no longer available.";
+
+/**
+ * The line under the large view's name: "Ada Lovelace in #general ·
+ * today at 10:12 · 2 of 3", with "N of M" only for a message of more than
+ * one picture.
+ */
+export const largeViewLine = (input: {
+  readonly authorName: string;
+  readonly placeName: string;
+  readonly sentAt: string;
+  readonly index: number;
+  readonly count: number;
+  readonly now: Date;
+}): string => {
+  const when = dayAndTime(input.sentAt, input.now);
+  // Mid-sentence, "Today" and "Yesterday" read in lower case.
+  const inSentence = /^(Today|Yesterday) /.test(when)
+    ? when[0]!.toLowerCase() + when.slice(1)
+    : when;
+  const parts = [`${input.authorName} in ${input.placeName}`, inSentence];
+  if (input.count > 1) {
+    parts.push(`${input.index + 1} of ${input.count}`);
+  }
+  return parts.join(" · ");
 };

@@ -1,0 +1,284 @@
+import { messageFileUrl, previewSourceOf } from "@zeke/shared/messageFileUrls";
+import { ImageIcon } from "lucide-react";
+import { memo, type CSSProperties, useContext, useMemo, useState } from "react";
+import { downloadPercent, fileDetail } from "../lib/fileWords.ts";
+import {
+  fileGoneSentence,
+  filePlaceOf,
+  filesNotCarriedOverWords,
+  filesOfKey,
+  imageTile,
+  type MessageFileValues,
+  type MessagePlace,
+  singleImageBox,
+  splitFiles,
+} from "../lib/messageFiles.ts";
+import {
+  MessagePlaceContext,
+  useFileState,
+  useMessageFileActions,
+} from "../lib/useMessageFiles.ts";
+import { FileCard } from "./file-tile.tsx";
+import { Button } from "./ui/button.tsx";
+import { Progress } from "./ui/progress.tsx";
+
+/**
+ * The files of a saved message, under its text: its pictures first (one
+ * in a box of its own shape up to 360 by 280, several as 150 by 110 tiles
+ * in wrapping rows), then a card for every other file. Memoised on plain
+ * values, like the row that draws it: the row passes its files as one
+ * string (`filesKeyOf`). Only the tiles and cards read the main process's
+ * files view (`useFileState`), so a download's progress renders them
+ * alone, and opening a picture large renders none of them.
+ */
+export const MessageFiles = memo(function MessageFiles({
+  filesKey,
+  messageId,
+  authorName,
+  sentAt,
+}: {
+  filesKey: string | null;
+  messageId: string;
+  /** For the large view's line; `null` for an account that no longer exists. */
+  authorName: string | null;
+  sentAt: string;
+}) {
+  const place = useContext(MessagePlaceContext);
+  const { images, others } = useMemo(() => splitFiles(filesOfKey(filesKey)), [filesKey]);
+  if (place === null || images.length + others.length === 0) {
+    return null;
+  }
+  const picture = { place, messageId, images, authorName, sentAt };
+  return (
+    <div className="flex flex-col gap-1.5 pt-1.5">
+      {images.length === 1 ? (
+        <MessageImage
+          {...picture}
+          index={0}
+          box={singleImageBox(images[0]!.width, images[0]!.height)}
+        />
+      ) : images.length > 1 ? (
+        <ul aria-label="Pictures" className="flex flex-wrap gap-1.5">
+          {images.map((image, index) => (
+            <li key={image.id}>
+              <MessageImage {...picture} index={index} box={imageTile} />
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {others.length === 0 ? null : (
+        <ul aria-label="Files" className="flex flex-col gap-1.5">
+          {others.map((file) => (
+            <li key={file.id}>
+              <MessageFileCard place={place} messageId={messageId} file={file} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+});
+
+/**
+ * One picture of a message, in `box` (reserved before it loads, so the
+ * row never jumps), cover-cropped, radius 8: a button named "Open <name>"
+ * that opens the large view at it. Its picture is an `<img>` of the main
+ * process's `zeke-file:` address (`previewSourceOf` says which bytes), or
+ * for one with no picture small enough to show, a placeholder. A file the
+ * server no longer has says so and loads nothing; a picture that waits for
+ * the connection, or failed to load, says "Could not load." with Try
+ * again, and loads again by itself when the view's `attempt` grows.
+ */
+function MessageImage({
+  place,
+  messageId,
+  images,
+  index,
+  authorName,
+  sentAt,
+  box,
+}: {
+  place: MessagePlace;
+  messageId: string;
+  images: ReadonlyArray<MessageFileValues>;
+  index: number;
+  authorName: string | null;
+  sentAt: string;
+  box: { readonly width: number; readonly height: number };
+}) {
+  const file = images[index]!;
+  const state = useFileState(place.accountId, file.id);
+  const actions = useMessageFileActions();
+  const [tries, setTries] = useState(0);
+  const [failedAt, setFailedAt] = useState<number | null>(null);
+  const size: CSSProperties = { width: box.width, height: box.height };
+  // Each try is a new address, so the `<img>` asks again.
+  const attempt = state.attempt + tries;
+
+  if (state.unavailable) {
+    return (
+      <div
+        style={size}
+        className="flex max-w-full items-center justify-center rounded-lg border bg-secondary px-3 text-center text-xs/4 text-muted-foreground"
+      >
+        {fileGoneSentence}
+      </div>
+    );
+  }
+  if (state.waiting || failedAt === attempt) {
+    return (
+      <div
+        style={size}
+        className="flex max-w-full flex-col items-center justify-center gap-0.5 rounded-lg bg-secondary px-3 text-center text-xs/4 text-muted-foreground"
+      >
+        <span>Could not load.</span>
+        <Button
+          variant="inline"
+          size="inline"
+          className="text-xs/4 font-medium text-foreground underline decoration-1"
+          aria-label={`Try again: ${file.name}`}
+          onClick={() => {
+            setTries((current) => current + 1);
+            return actions.retry(place.accountId, file.id);
+          }}
+        >
+          Try again
+        </Button>
+      </div>
+    );
+  }
+  const source = previewSourceOf(file);
+  return (
+    <Button
+      variant="ghost"
+      aria-label={`Open ${file.name}`}
+      title={file.name}
+      style={size}
+      className="max-w-full overflow-hidden rounded-lg bg-secondary p-0 hover:bg-secondary"
+      onClick={(event) =>
+        actions.openLarge({
+          place,
+          messageId,
+          images,
+          index,
+          authorName,
+          sentAt,
+          opener: event.currentTarget,
+        })
+      }
+    >
+      {source === "none" ? (
+        <ImageIcon aria-hidden="true" className="text-muted-foreground" />
+      ) : (
+        <img
+          src={
+            messageFileUrl(filePlaceOf(place, messageId, file.id), source) +
+            (failedAt === null ? "" : `?attempt=${attempt}`)
+          }
+          alt={file.name}
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          onError={() => setFailedAt(attempt)}
+          className="size-full object-cover"
+        />
+      )}
+    </Button>
+  );
+}
+
+/**
+ * A file that is not a picture, as a {@link FileCard}: a press saves it to
+ * the Downloads folder and shows it in Finder (`downloadMessageFile`).
+ * While it downloads, the card says how far, with a thin bar along its
+ * bottom; once done, it offers Show in Finder and a press saves another
+ * copy; once failed, it says so and a press tries again. A file the server
+ * no longer has says so and offers nothing.
+ */
+function MessageFileCard({
+  place,
+  messageId,
+  file,
+}: {
+  place: MessagePlace;
+  messageId: string;
+  file: MessageFileValues;
+}) {
+  const state = useFileState(place.accountId, file.id);
+  const actions = useMessageFileActions();
+  const download = state.download;
+  const save = () => actions.download(filePlaceOf(place, messageId, file.id));
+  if (state.unavailable || download?.status === "gone") {
+    return <FileCard name={file.name} detail={fileGoneSentence} dimmed />;
+  }
+  if (download?.status === "downloading") {
+    const percent = downloadPercent(download.received, download.size);
+    return (
+      <FileCard
+        name={file.name}
+        detail={`Downloading… ${percent}%`}
+        pressLabel={`Downloading ${file.name}`}
+        onPress={save}
+        pressDisabled
+        footer={
+          <Progress
+            aria-label={`Downloading ${file.name}`}
+            value={percent}
+            max={100}
+            getValueLabel={() => `${percent}%`}
+            className="absolute right-3 bottom-1.5 left-3 w-auto"
+          />
+        }
+      />
+    );
+  }
+  if (download?.status === "failed") {
+    return (
+      <FileCard
+        name={file.name}
+        problem
+        detail="Download failed. Try again"
+        pressLabel={`Try again: download ${file.name}`}
+        onPress={save}
+      />
+    );
+  }
+  return (
+    <FileCard
+      name={file.name}
+      detail={fileDetail(file.name, file.size)}
+      pressLabel={
+        download?.status === "done" ? `Download ${file.name} again` : `Download ${file.name}`
+      }
+      onPress={save}
+      trailing={
+        download?.status === "done" ? (
+          <Button
+            variant="ghost"
+            size="md"
+            // Above the card's own button, which lies under the card's content.
+            className="relative shrink-0"
+            aria-label={`Show ${file.name} in Finder`}
+            onClick={() => actions.showInFinder(place.accountId, file.id)}
+          >
+            Show in Finder
+          </Button>
+        ) : undefined
+      }
+    />
+  );
+}
+
+/**
+ * The line under a message copied into a conversation's shared history
+ * whose files did not come along: "2 files were not carried over.", in the
+ * secondary colour. Nothing for none.
+ */
+export function FilesNotCarriedOver({ count }: { count: number }) {
+  if (count <= 0) {
+    return null;
+  }
+  return (
+    <p className="pt-0.5 text-xs/[18px] text-muted-foreground">{filesNotCarriedOverWords(count)}</p>
+  );
+}

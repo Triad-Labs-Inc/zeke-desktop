@@ -1,0 +1,297 @@
+import { messageFileUrl, previewSourceOf } from "@zeke/shared/messageFileUrls";
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  DownloadIcon,
+  LoaderCircleIcon,
+  XIcon,
+} from "lucide-react";
+import { type KeyboardEvent, type MouseEvent, useState } from "react";
+import { downloadPercent } from "../lib/fileWords.ts";
+import { deletedAccountName } from "../lib/messageGroups.ts";
+import { useNow } from "../lib/useNow.ts";
+import {
+  fileGoneSentence,
+  filePlaceOf,
+  largeViewLine,
+  type MessageFileValues,
+} from "../lib/messageFiles.ts";
+import {
+  type LargeViewRequest,
+  useFileState,
+  useMessageFileActions,
+} from "../lib/useMessageFiles.ts";
+import { Button } from "./ui/button.tsx";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog.tsx";
+
+/** What the large view says when the whole picture did not load. */
+export const pictureNotLoadedSentence = "This picture could not be loaded.";
+
+/**
+ * A message's picture opened large, over the whole window: the window's
+ * one large view, which `MessageFilesProvider` mounts while one is open.
+ *
+ * On the dark theme's surface in both themes: the content carries the
+ * `dark` class, so every token inside it takes its dark value. A top bar
+ * names the file, with "<author> in <place> · <when> · 2 of 3" under it,
+ * and offers Download and a close button; round arrows at the left and
+ * right, and the Left and Right arrow keys, move through the pictures of
+ * that one message (from the last back to the first). Escape, the close
+ * button or a press anywhere but the picture and the buttons closes it,
+ * and the focus goes back to the picture pressed (`opener`).
+ *
+ * The whole picture (`image`) streams from the server through the main
+ * process; while it loads, its preview shows scaled up (a spinner for one
+ * with none), and a failed load says so with Try again. A file the server
+ * no longer has says so and loads nothing.
+ */
+export function ImageViewer({
+  request,
+  onClose,
+}: {
+  request: LargeViewRequest;
+  /** Once it has closed: the provider unmounts it. */
+  onClose: () => void;
+}) {
+  const [open, setOpen] = useState(true);
+  // "today at 10:12" stays true while the view is open past midnight.
+  const now = useNow(60_000);
+  const [index, setIndex] = useState(() =>
+    Math.min(Math.max(request.index, 0), request.images.length - 1),
+  );
+  const count = request.images.length;
+  const file = request.images[index];
+  if (file === undefined) {
+    return null;
+  }
+  const move = (step: number) => setIndex((current) => (current + step + count) % count);
+  const close = () => setOpen(false);
+
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (count < 2 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+      return;
+    }
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      event.preventDefault();
+      move(event.key === "ArrowLeft" ? -1 : 1);
+    }
+  };
+  // A press anywhere but the picture and the buttons is a press outside the picture.
+  const onClick = (event: MouseEvent<HTMLElement>) => {
+    if (event.target instanceof Element && event.target.closest("img, button") === null) {
+      close();
+    }
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) {
+          close();
+        }
+      }}
+      onOpenChangeComplete={(next) => {
+        if (!next) {
+          onClose();
+        }
+      }}
+    >
+      <DialogContent
+        layout="window"
+        showCloseButton={false}
+        initialFocus="content"
+        finalFocus={() =>
+          request.opener !== null && request.opener.isConnected ? request.opener : null
+        }
+        // Under macOS's lights, the strip at the top stays clear (`inset-title-bar`).
+        className="dark inset-title-bar:pt-(--title-bar-height) outline-none"
+        onKeyDown={onKeyDown}
+        onClick={onClick}
+      >
+        <header className="flex h-[52px] shrink-0 items-center justify-between gap-4 pr-4 pl-5">
+          <div className="flex min-w-0 flex-col">
+            <DialogTitle
+              title={file.name}
+              className="truncate font-sans text-[13px]/[18px] font-semibold"
+            >
+              {file.name}
+            </DialogTitle>
+            <DialogDescription className="truncate text-xs/4">
+              {largeViewLine({
+                authorName: request.authorName ?? deletedAccountName,
+                placeName: request.place.placeName,
+                sentAt: request.sentAt,
+                index,
+                count,
+                now: new Date(now),
+              })}
+            </DialogDescription>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <ViewerDownload request={request} file={file} />
+            <Button variant="ghost" size="icon-md" aria-label="Close" onClick={close}>
+              <XIcon aria-hidden="true" />
+            </Button>
+          </div>
+        </header>
+        <div className="flex min-h-0 flex-1 items-center justify-between gap-4 px-5 pb-7">
+          {count > 1 ? (
+            <Button
+              variant="secondary"
+              size="icon-round"
+              aria-label="Previous picture"
+              aria-keyshortcuts="ArrowLeft"
+              onClick={() => move(-1)}
+            >
+              <ChevronLeftIcon aria-hidden="true" />
+            </Button>
+          ) : null}
+          {/* Keyed by the file, so each picture starts loading afresh. */}
+          <LargePicture key={file.id} request={request} file={file} />
+          {count > 1 ? (
+            <Button
+              variant="secondary"
+              size="icon-round"
+              aria-label="Next picture"
+              aria-keyshortcuts="ArrowRight"
+              onClick={() => move(1)}
+            >
+              <ChevronRightIcon aria-hidden="true" />
+            </Button>
+          ) : null}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * The top bar's Download, for the picture shown: it saves the file to the
+ * Downloads folder and shows it in Finder. While it is on its way it says
+ * how far; once done, Show in Finder sits beside it; once it failed, it
+ * says so and the button tries again. Nothing for a file no longer
+ * available.
+ */
+function ViewerDownload({ request, file }: { request: LargeViewRequest; file: MessageFileValues }) {
+  const actions = useMessageFileActions();
+  const state = useFileState(request.place.accountId, file.id);
+  const download = state.download;
+  if (state.unavailable || download?.status === "gone") {
+    return null;
+  }
+  if (download?.status === "downloading") {
+    return (
+      <Button variant="secondary" size="md" disabled>
+        <LoaderCircleIcon aria-hidden="true" className="animate-spin" />
+        Downloading… {downloadPercent(download.received, download.size)}%
+      </Button>
+    );
+  }
+  return (
+    <>
+      {download?.status === "failed" ? (
+        <p role="status" className="pr-1 text-xs/4 text-destructive">
+          Download failed.
+        </p>
+      ) : null}
+      {download?.status === "done" ? (
+        <Button
+          variant="ghost"
+          size="md"
+          onClick={() => actions.showInFinder(request.place.accountId, file.id)}
+        >
+          Show in Finder
+        </Button>
+      ) : null}
+      <Button
+        variant="secondary"
+        size="md"
+        onClick={() => actions.download(filePlaceOf(request.place, request.messageId, file.id))}
+      >
+        <DownloadIcon aria-hidden="true" />
+        {download?.status === "failed" ? "Try again" : "Download"}
+      </Button>
+    </>
+  );
+}
+
+/**
+ * The whole picture, as large as the stage lets it be, its shape kept.
+ * Until it loads, its preview scaled up (or a spinner); a failed load,
+ * "This picture could not be loaded." with Try again, which asks again
+ * with a new `?attempt=`; a file no longer available, the gone sentence.
+ */
+function LargePicture({ request, file }: { request: LargeViewRequest; file: MessageFileValues }) {
+  const state = useFileState(request.place.accountId, file.id);
+  const actions = useMessageFileActions();
+  const [tries, setTries] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+  const [failedAt, setFailedAt] = useState<number | null>(null);
+  const place = filePlaceOf(request.place, request.messageId, file.id);
+  // Each try of the picture is a new address, so the `<img>` asks again.
+  const attempt = state.attempt + tries;
+  if (state.unavailable) {
+    return (
+      <div className="flex min-w-0 flex-1 items-center justify-center">
+        <p className="text-muted-foreground">{fileGoneSentence}</p>
+      </div>
+    );
+  }
+  if (failedAt === attempt) {
+    return (
+      <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-3">
+        <p role="alert" className="text-muted-foreground">
+          {pictureNotLoadedSentence}
+        </p>
+        <Button
+          variant="secondary"
+          size="md"
+          onClick={() => {
+            setTries((current) => current + 1);
+            return actions.retry(request.place.accountId, file.id);
+          }}
+        >
+          Try again
+        </Button>
+      </div>
+    );
+  }
+  const preview = previewSourceOf(file);
+  const address = messageFileUrl(place, "image") + (failedAt === null ? "" : `?attempt=${attempt}`);
+  return (
+    <div className="relative flex size-full min-h-0 min-w-0 flex-1 items-center justify-center">
+      {loaded ? null : preview === "none" ? (
+        <LoaderCircleIcon
+          role="status"
+          aria-label="Loading the picture"
+          className="absolute size-6 animate-spin text-muted-foreground"
+        />
+      ) : (
+        <img
+          src={messageFileUrl(place, preview)}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          className="pointer-events-none absolute inset-0 size-full rounded-md object-contain"
+        />
+      )}
+      <img
+        src={address}
+        alt={file.name}
+        decoding="async"
+        draggable={false}
+        onLoad={() => setLoaded(true)}
+        onError={() => {
+          setLoaded(false);
+          setFailedAt(attempt);
+        }}
+        className={
+          loaded
+            ? "max-h-full max-w-full rounded-md object-contain"
+            : "absolute max-h-full max-w-full opacity-0"
+        }
+      />
+    </div>
+  );
+}
