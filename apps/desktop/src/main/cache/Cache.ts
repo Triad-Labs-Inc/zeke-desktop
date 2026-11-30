@@ -266,15 +266,9 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
     const retryingClear = new Set<string>();
     /** The accounts whose log `truncateSoon` will truncate. */
     const truncatingSoon = new Set<string>();
-    /** A clock that never gives the same time twice, so the previews' use orders strictly. */
-    let lastUse = 0;
     const previews = makePreviewStore({
       folder,
       maxBytes: previewsMaxBytes ?? previewCacheMaxBytes,
-      now: () => {
-        lastUse = Math.max(lastUse + 1, Date.now());
-        return lastUse;
-      },
     });
     /** The accounts whose previews folder was swept of runs no channel names, this run. */
     const previewsSwept = new Set<string>();

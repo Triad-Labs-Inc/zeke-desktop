@@ -100,9 +100,17 @@ export const makePreviewStore = (options: {
   /** The cache folder. */
   readonly folder: string;
   readonly maxBytes: number;
-  readonly now: () => number;
+  /** The wall clock; `Date.now` unless a test gives its own. */
+  readonly now?: () => number;
 }) => {
   const accounts = new Map<string, AccountPreviews>();
+  const clock = options.now ?? Date.now;
+  /** A time that never repeats, so the previews' use orders strictly. */
+  let lastUse = 0;
+  const now = () => {
+    lastUse = Math.max(lastUse + 1, clock());
+    return lastUse;
+  };
 
   const rootOf = (accountId: string) =>
     path.join(options.folder, previewsFolderName(cacheFileName(accountId)));
@@ -172,21 +180,28 @@ export const makePreviewStore = (options: {
     }
   };
 
+  /** Forgets the entry of `key`, then deletes its file, in the background. */
+  const dropEntry = (accountId: string, previews: AccountPreviews, key: string) => {
+    const entry = previews.entries.get(key);
+    forgetEntry(previews, key);
+    if (entry !== undefined) {
+      void rm(fileOf(rootOf(accountId), key, entry.kind), { force: true }).catch(ignore);
+    }
+  };
+
   /** Drops the least recently used previews while the account holds more than the limit. */
   const evict = (accountId: string, previews: AccountPreviews) => {
     if (previews.total <= options.maxBytes) {
       return;
     }
-    const root = rootOf(accountId);
     const oldestFirst = [...previews.entries].toSorted(
       ([, left], [, right]) => left.usedAt - right.usedAt,
     );
-    for (const [key, entry] of oldestFirst) {
+    for (const [key] of oldestFirst) {
       if (previews.total <= options.maxBytes * evictDownTo) {
         break;
       }
-      forgetEntry(previews, key);
-      void rm(fileOf(root, key, entry.kind), { force: true }).catch(ignore);
+      dropEntry(accountId, previews, key);
     }
   };
 
@@ -210,12 +225,12 @@ export const makePreviewStore = (options: {
       if (entry === undefined) {
         return undefined;
       }
-      const now = options.now();
-      entry.usedAt = now;
+      const usedAt = now();
+      entry.usedAt = usedAt;
       const filePath = fileOf(rootOf(accountId), key, entry.kind);
-      if (now - entry.touchedAt >= touchInterval) {
-        entry.touchedAt = now;
-        const time = new Date(now);
+      if (usedAt - entry.touchedAt >= touchInterval) {
+        entry.touchedAt = usedAt;
+        const time = new Date(usedAt);
         void utimes(filePath, time, time).catch(ignore);
       }
       return { path: filePath, kind: entry.kind };
@@ -223,13 +238,7 @@ export const makePreviewStore = (options: {
 
     /** Forgets a preview whose file could not be read: it is asked of the server again. */
     forgetMissing: (accountId: string, runId: string, messageId: string, fileId: string) => {
-      const previews = previewsOf(accountId);
-      const key = keyOf(runId, messageId, fileId);
-      const entry = previews.entries.get(key);
-      forgetEntry(previews, key);
-      if (entry !== undefined) {
-        void rm(fileOf(rootOf(accountId), key, entry.kind), { force: true }).catch(ignore);
-      }
+      dropEntry(accountId, previewsOf(accountId), keyOf(runId, messageId, fileId));
     },
 
     /**
@@ -288,8 +297,8 @@ export const makePreviewStore = (options: {
       }
       previews.writing.delete(temporary);
       forgetEntry(previews, key);
-      const now = options.now();
-      previews.entries.set(key, { kind, size, usedAt: now, touchedAt: now });
+      const writtenAt = now();
+      previews.entries.set(key, { kind, size, usedAt: writtenAt, touchedAt: writtenAt });
       previews.total += size;
       evict(accountId, previews);
       return true;
@@ -351,9 +360,6 @@ export const makePreviewStore = (options: {
     forget: (accountId: string) => {
       accounts.delete(accountId);
     },
-
-    /** For tests: how many bytes of previews the account counts. */
-    totalOf: (accountId: string) => accounts.get(accountId)?.total ?? 0,
   };
 };
 

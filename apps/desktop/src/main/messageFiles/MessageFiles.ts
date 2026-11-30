@@ -304,8 +304,6 @@ const makeMessageFiles = Effect.gen(function* () {
   // rule is `tokenDoubts.ts`). The person's own download uses them.
   const refusedTokens = new Set<string>();
   const tokenDoubts = yield* Ref.make<TokenDoubts>(noTokenDoubts);
-  // When the window was last sent a download's progress.
-  let lastProgressPush = 0;
 
   const publish = Effect.flatMap(Ref.get(state), (current) =>
     listener.changed(filesViewOf(current)),
@@ -555,21 +553,25 @@ const makeMessageFiles = Effect.gen(function* () {
         : yield* servePreview(place, held);
     });
 
-  /** Sends the download's progress to the window, at most every `downloadProgressInterval`. */
-  const progressOf = (place: MessageFilePlace, size: number) => (received: number) => {
-    const now = Date.now();
-    if (now - lastProgressPush < downloadProgressInterval && received < size) {
-      return;
-    }
-    lastProgressPush = now;
-    runForkHere(
-      update((current) => {
-        const download = current.downloads.get(fileKeyOf(place.accountId, place.fileId));
-        return download?.status !== "downloading" || download.received >= received
-          ? current
-          : withDownload(current, { ...download, received });
-      }),
-    );
+  /** Sends one download's progress to the window, at most every `downloadProgressInterval`. */
+  const progressOf = (place: MessageFilePlace, size: number) => {
+    // When the window was last sent this download's progress.
+    let lastPush = 0;
+    return (received: number) => {
+      const now = Date.now();
+      if (now - lastPush < downloadProgressInterval && received < size) {
+        return;
+      }
+      lastPush = now;
+      runForkHere(
+        update((current) => {
+          const download = current.downloads.get(fileKeyOf(place.accountId, place.fileId));
+          return download?.status !== "downloading" || download.received >= received
+            ? current
+            : withDownload(current, { ...download, received });
+        }),
+      );
+    };
   };
 
   const runDownload = (place: MessageFilePlace, held: HeldFile, session: SignedInSession) =>
