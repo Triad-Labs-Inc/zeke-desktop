@@ -738,8 +738,8 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   either must keep the backfill's promise: nothing shows "New" because
   of a deploy.
 - A parent that is not a message of this channel (another channel's,
-  another workspace's, none, and for the thread route a reply or a
-  history line too) is one 404 `MessageNotFound` with one body
+  another workspace's, none, a hidden tombstone, and for the thread
+  route a reply or a history line too) is one 404 `MessageNotFound` with one body
   (`messageNotFound` in `Messages.ts`). Never tell them apart. A reply
   to a reply or a history line is 403 `ReplyNotAllowed`, checked after
   the "join first" 403 for someone only viewing the channel.
@@ -747,7 +747,7 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   replies), through the partial index `messages_main_list_idx`: every
   such query must repeat its condition through `isMainListRow` in
   `schema.ts`, or Postgres cannot use it. The `after` page holds every
-  row. A page chooses its rows from `messages` alone, bounded there, and
+  row but the hidden tombstones (below). A page chooses its rows from `messages` alone, bounded there, and
   joins authors and parents to those rows only (`selectMessages` in
   `messageRows.ts`), so the limit applies before the joins whatever
   Postgres guesses about them.
@@ -801,21 +801,42 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   `packages/db/src/messageEdits.ts`) is the author's alone, asked of
   `canEditMessage` under the send's locks; it keeps nothing of the
   earlier text and moves no sequence, parent or summary. A not-found is
-  the one `MessageNotFound` body. The author's own message that already
-  holds the text sent is answered before the "in the channel" checks, as
-  a send's retry is, never before not-found and not-author. Every change to an existing message
-  (an edit today; delete and reactions later) takes the channel's next
+  the one `MessageNotFound` body, also for a deleted message. The
+  author's own message that already holds the text sent is answered
+  before the "in the channel" checks, as a send's retry is, never before
+  not-found (a deleted message included) and not-author. Every change to
+  an existing message (an edit, a delete; reactions later) takes the
+  channel's next
   `change` under the channel lock (`latestChangeOf`, beside
   `latestSequenceOf`) and stamps the row; every query of changed rows
   repeats `isChangedRow` so `messages_channel_id_change_idx` serves it.
   Pages read `latestChange` before their rows (a thread page before its
   parent), and `?changedAfter=` reads the rows changed since, bounded by
   `messageChangesMaxLimit`.
-- Deleting a message runs the parent foreign key's cascade, one query
-  per row, which scans the whole channel when Postgres' statistics are
-  older than the channel: an operation that deletes many messages must
+- Deleting a message (`DELETE …/messages/<messageId>`, `deleteMessage`
+  in `packages/db/src/messageDeletes.ts`, which lists what goes with it)
+  keeps its row as a tombstone, so its sequence is never given out
+  again and its `change` carries the delete: under the send's locks it
+  clears `text`, `mentions`, `edited_at` and `edit_id`, sets `deleted_at`, deletes
+  its `message_mentions` rows and, for a reply, works its parent's
+  summary out again and stamps the parent too (`uncountReply`). Who may
+  is `canDeleteMessage`: the author always (even without the right to
+  post), owners and admins in a channel, never in a conversation. A
+  tombstone with no reply, and every deleted reply, is hidden: every
+  page, a thread's parent, a new reply's parent and `markThreadRead`
+  repeat `isShownRow` (`schema.ts`), and the unread count
+  `isNotDeleted`, as filters beside `isMainListRow`, never in
+  `messages_main_list_idx`'s condition; a page's limit then walks past
+  hidden rows. Reads answer no author for any tombstone (the row keeps
+  it for the thread's followers and a send's retry); only
+  `?changedAfter=` and the delete's answer carry hidden ones, which is
+  how an app learns to drop them (`isDroppedMessage`). A copied history
+  copies tombstones as tombstones.
+- Removing a `messages` row runs the parent foreign key's cascade, one
+  query per row, which scans the whole channel when Postgres' statistics
+  are older than the channel: an operation that removes many rows must
   plan for it (the tests' clean-up, `deleteWorkspacesOfUserForTests`,
-  runs `analyze messages` first). No shipped operation deletes them.
+  runs `analyze messages` first). No shipped operation removes one.
 
 ### Conversations on the server
 
@@ -973,7 +994,12 @@ touching either side.
   edit retried: its request's `editId` (made per request by the desktop
   app, kept for Try again) is the row's `edit_id`. A same text with no id
   or another, and a message never edited, tell nothing: each telling
-  makes apps ask for counts and can notify again.
+  makes apps ask for counts and can notify again. A deleted message is
+  the one `MessageNotFound` to any edit, its retry too, told to nobody.
+  A delete tells the same notice, never an id, with `countsChanged` (and
+  `mentionsRemoved` when it counted as a mention) so apps ask for fresh
+  counts; the author of a message an owner or admin deleted hears
+  nothing more than anyone.
 - The room answers who is online (`onlineUsers`, `onlineUserIds` in
   `roomRouting.ts`) for a message's `<!here>`: the people with a live
   connection whose presence is `online`. It changes nothing in the room.
@@ -2363,6 +2389,11 @@ benchmark's file of two million messages with its pages in memory,
 where layout 5's `messages_main_list_idx` took 1.6 s), layout 9 drops every run, whose rows are then deleted in the
 background, and the first open after them loads each channel from the
 server.
+
+Deleting a message on the server (the route, tombstones, thread
+summaries, counts, `MessagesChanged` with `countsChanged`) has run only
+in tests against the local Postgres; the desktop app does not delete
+yet.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
