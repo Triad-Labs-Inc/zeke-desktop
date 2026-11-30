@@ -698,7 +698,7 @@ describe("Message pictures through the app's scheme", () => {
           width: 64,
           height: 48,
         });
-        // 5,000 by 5,000: past a tile's 16 megapixels, within the large view's 100.
+        // 5,000 by 5,000: past a tile's 4 megapixels, within the large view's 100.
         const middling = setup.files.sendFile(posted, {
           name: "middling.png",
           bytes: pngBytes(3000, 5_000, 5_000),

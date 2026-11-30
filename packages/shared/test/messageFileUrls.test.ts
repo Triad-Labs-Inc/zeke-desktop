@@ -83,10 +83,10 @@ describe("message file addresses", () => {
     expect(previewSourceOf({ kind: null, size: 10, hasPreview: true, ...sized })).toBe("none");
   });
 
-  it("never shows whole in a tile a small image whose size is said past 16 megapixels", () => {
-    expect(wholeImageAsPreviewMaxPixels).toBe(16 * 1024 * 1024);
+  it("never shows whole in a tile a small image whose size is said past 4 megapixels", () => {
+    expect(wholeImageAsPreviewMaxPixels).toBe(4 * 1024 * 1024);
     const small = { kind: "png" as const, size: 1000, hasPreview: false };
-    expect(previewSourceOf({ ...small, width: 4096, height: 4096 })).toBe("image");
-    expect(previewSourceOf({ ...small, width: 4097, height: 4096 })).toBe("none");
+    expect(previewSourceOf({ ...small, width: 2048, height: 2048 })).toBe("image");
+    expect(previewSourceOf({ ...small, width: 2049, height: 2048 })).toBe("none");
   });
 });

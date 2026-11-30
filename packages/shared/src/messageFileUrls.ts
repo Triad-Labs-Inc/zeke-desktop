@@ -50,13 +50,16 @@ export const wholeImageAsPreviewMaxSize = 2 * 1024 * 1024;
 
 /**
  * The most pixels (width times height) of an image a tile shows whole when
- * it has no preview: 16 megapixels, the most a preview may have in the
- * desktop app. A size past it, said in a few bytes, could still decode to
+ * it has no preview: 4 megapixels (2,048 by 2,048), 16 MB once decoded,
+ * so a channel of ten such tiles stays near 160 MB however large the
+ * pictures. A tile always shows a preview when the file has one; a larger
+ * image with no preview is a placeholder tile, and opens whole only in the
+ * large view. A size past it, said in a few bytes, could decode to
  * gigabytes. The window checks the size the uploader said; the main
  * process checks the size the image's own header says before it hands
  * the window a byte (see {@link wholeImageMaxPixels}).
  */
-export const wholeImageAsPreviewMaxPixels = 16 * 1024 * 1024;
+export const wholeImageAsPreviewMaxPixels = 4 * 1024 * 1024;
 
 /**
  * The most pixels (width times height) of a picture the large view loads
