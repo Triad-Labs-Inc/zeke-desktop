@@ -359,7 +359,6 @@ describe("attaching a file", () => {
         );
         let draft = draftIn(yield* attachments.view, world.draft);
         assert.strictEqual(draft?.attachments.length, 10);
-        assert.strictEqual(draft?.notAdded, 1);
         assert.strictEqual(draft?.notice, "A message holds up to 10 files. 1 was not added.");
         yield* attachments.addFiles(
           world.draft,
@@ -369,7 +368,7 @@ describe("attaching a file", () => {
         assert.strictEqual(draft?.notice, "A message holds up to 10 files. 2 were not added.");
         yield* attachments.dismissNotice(world.draft);
         draft = draftIn(yield* attachments.view, world.draft);
-        assert.deepInclude(draft, { notice: null, notAdded: 0 });
+        assert.deepInclude(draft, { notice: null });
         yield* waitForAll(world.draft, "ready", 10);
       }),
     );

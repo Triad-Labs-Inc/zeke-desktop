@@ -167,7 +167,6 @@ export interface Draft<Prepared> {
   readonly place: DraftPlace;
   readonly attachments: ReadonlyArray<Attachment>;
   readonly notice: string | null;
-  readonly notAdded: number;
   readonly sending: PendingSend<Prepared> | null;
   readonly lastSend: { readonly clientMessageId: string; readonly queued: boolean } | null;
 }
@@ -191,7 +190,6 @@ const emptyDraft = <Prepared>(place: DraftPlace): Draft<Prepared> => ({
   place,
   attachments: [],
   notice: null,
-  notAdded: 0,
   sending: null,
   lastSend: null,
 });
@@ -325,7 +323,6 @@ export const withAdded = <Prepared>(
     ...draft,
     attachments: [...draft.attachments, ...taken],
     notice: addNotice(tooMany, leftOut),
-    notAdded: tooMany,
   };
   return {
     state: withDraft(state, draftKeyOf(place), next),
@@ -700,7 +697,6 @@ const draftView = <Prepared>(
     wantsPreview: attachment.previewWanted,
   })),
   notice: draft.notice,
-  notAdded: draft.notAdded,
   offline: offline.has(draft.place.accountId),
   canSend: canSendDraft(draft),
   sending:

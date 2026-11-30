@@ -189,7 +189,6 @@ const draftWith = (
       draft: channelBox,
       attachments,
       notice: null,
-      notAdded: 0,
       offline: false,
       canSend: true,
       sending: null,
@@ -442,7 +441,6 @@ describe("The lines under the box", () => {
     const zeke = show({
       attachments: draftWith([attachment("a-1", "report.pdf")], {
         notice: "A message holds up to 10 files. 2 were not added.",
-        notAdded: 2,
       }),
     });
     expect(await screen.findByRole("alert")).toHaveProperty(

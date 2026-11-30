@@ -124,8 +124,6 @@ export const DraftAttachmentsView = Schema.Struct({
    * window dismisses it (`dismissAttachmentNotice`) or the next add.
    */
   notice: Schema.NullOr(Schema.String),
-  /** How many files the last add left out for the cap of 10: the count the notice says. */
-  notAdded: Schema.Int,
   /**
    * Whether the account cannot reach the server for uploads right now:
    * the window says "You are offline. Files are added once you are back;

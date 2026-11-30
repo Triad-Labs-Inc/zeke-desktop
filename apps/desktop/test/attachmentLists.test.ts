@@ -85,7 +85,6 @@ describe("adding files", () => {
     let draft = draftOf(first.state, place);
     expect(draft.attachments).toHaveLength(10);
     expect(first.toUpload).toHaveLength(10);
-    expect(draft.notAdded).toBe(1);
     expect(draft.notice).toBe("A message holds up to 10 files. 1 was not added.");
     const second = added(3, first.state);
     draft = draftOf(second.state, place);

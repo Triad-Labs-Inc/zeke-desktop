@@ -204,7 +204,6 @@ const progress = (sent: number) => ({
         },
       ],
       notice: null,
-      notAdded: 0,
       offline: false,
       canSend: true,
       sending: null,

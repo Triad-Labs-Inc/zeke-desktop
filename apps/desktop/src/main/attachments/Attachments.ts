@@ -1028,9 +1028,7 @@ const makeAttachments = Effect.gen(function* () {
       update((now) => {
         const key = draftKeyOf(place);
         const held = now.drafts.get(key);
-        return held === undefined
-          ? now
-          : withDraft(now, key, { ...held, notice: null, notAdded: 0 });
+        return held === undefined ? now : withDraft(now, key, { ...held, notice: null });
       }),
     send,
     readImage,
