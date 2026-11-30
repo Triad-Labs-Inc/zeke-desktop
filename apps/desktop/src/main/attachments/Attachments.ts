@@ -5,28 +5,18 @@ import {
   type DraftPlace,
   filePreviewMaxSize,
   isPreviewKind,
-  maxKeptUploads,
-  NotSignedIn,
   piecesOf,
 } from "@zeke/shared";
 import { Context, Deferred, Effect, FiberMap, Layer, Ref, Result, Schema, Semaphore } from "effect";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
-import type { OpenUpload } from "../cache/cacheDatabase.ts";
 import { isSameChannel } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
 import { makeCoalesced } from "../coalesced.ts";
 import { Messages, type PreparedSend } from "../messages/Messages.ts";
 import { sendRetryPause } from "../messages/sendQueue.ts";
-import { type FileCallFailure, ServerApi, ServerUnreachable } from "../ServerApi.ts";
-import {
-  followRefusals,
-  noTokenDoubts,
-  refusedOnSend,
-  type TokenDoubts,
-  tokenWorked,
-} from "../tokenDoubts.ts";
+import { type FileCallFailure, ServerApi } from "../ServerApi.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import { Installation } from "./installation.ts";
 import {
@@ -40,23 +30,17 @@ import {
   draftOf,
   failedWith,
   isUsableStart,
-  neededUploads,
   type LeftOut,
   type NewAttachment,
   noAttachments,
   previewSourceMaxSize,
   previewWaitMillis,
   progressPushInterval,
-  removalOutcome,
-  removalsAtOnce,
   sendableIds,
   sendReadiness,
   startedOver,
-  sweepMaxRemovals,
   tooManyUploadsPause,
-  unsentRemovalMaxCalls,
   uploadsAtOnce,
-  uploadsToRemove,
   type WaitReason,
   waitingFor,
   withAdded,
@@ -77,6 +61,9 @@ import {
   readWhole,
   SourceUnreadable,
 } from "./attachmentSources.ts";
+import { makeUnsentRemoval } from "./unsentRemoval.ts";
+import { makeUploadSweep } from "./uploadSweep.ts";
+import { makeUploadTokens } from "./uploadTokens.ts";
 
 /**
  * The files attached in the message boxes: each draft's attachments, their
@@ -87,21 +74,18 @@ import {
  * out, a draft dropped while the account can still ask, and, at a clean
  * quit, the drafts' uploads (`removeUnsentUploads`, never waited for).
  *
- * Every upload started is recorded in the account's cache file
- * (`Cache.recordOpenUpload`, ids only) until it is sent, removed, or gone
- * on the server. A sweep (`sweep`) removes every recorded upload that no
- * draft and no queued message needs (`uploadsToRemove`): once per account
- * after start-up, a sign-in or the account confirmed again, after the
- * connection comes back from a failed one, and after every change of the
- * send queue (a queued message with files deleted, or refused for its
- * files). So what a crash, a quit or a lost connection left is removed at
- * the next start. Signing out removes all of the account's recorded
- * uploads before its session ends (`Accounts.beforeSignOut`), since its
- * file goes with it. What none of that reaches, the server's sweep removes
- * a day after the upload started.
+ * Every upload started is recorded in the account's cache file until it
+ * is sent, removed, or gone on the server, and a sweep removes what
+ * nothing will send (`uploadSweep.ts`), after the installation-wide
+ * removal (`unsentRemoval.ts`). So what a crash, a quit or a lost
+ * connection left is removed at the next start. Signing out removes all of
+ * the account's recorded uploads before its session ends
+ * (`Accounts.beforeSignOut`), since its file goes with it. What none of
+ * that reaches, the server's sweep removes a day after the upload started.
  *
- * Every request is made here, with the account's `signed-in` token: the
- * window never holds one, and names attachments only by the ids made here.
+ * Every request is made with the account's `signed-in` token, chosen by
+ * `uploadTokens.ts`: the window never holds one, and names attachments
+ * only by the ids made here.
  * It follows `Accounts`, `Workspaces` and `Channels` to drop the drafts of
  * an account signed out or a channel or workspace gone, and hears from
  * `Messages` when the server answered an account's call (`followReachable`)
@@ -180,17 +164,6 @@ const makeAttachments = Effect.gen(function* () {
   const scope = yield* Effect.scope;
   // One sweep per account at a time, and one more after it when asked meanwhile.
   const coalesced = yield* makeCoalesced(scope);
-  // The accounts swept to the end since start-up, their sign-in, or their
-  // confirmation (`sweep`); one that stopped on the connection or a 401 is not.
-  const swept = new Set<string>();
-  // The accounts whose unsent uploads the server was asked to remove, to
-  // the end, since start-up, their sign-in, or their confirmation
-  // (`removeUnsentOnServer`); cleared with `swept` for an account that is
-  // not `signed-in`.
-  const serverSwept = new Set<string>();
-  // The accounts whose last such ask could not reach the server: the next
-  // answer the server gives the account asks again (`serverAnswered`).
-  const serverSweepWaiting = new Set<string>();
 
   const state = yield* Ref.make<AttachmentsState<PreparedSend>>(noAttachments);
   // Each attachment's upload, by its id, while one runs or waits its turn.
@@ -212,15 +185,27 @@ const makeAttachments = Effect.gen(function* () {
   const failedTries = new Map<string, number>();
   // The window's preview of each image whose upload waits for it.
   const previewAnswers = new Map<string, Deferred.Deferred<void>>();
-  // Tokens the server answered 401 for: not used again by itself until
-  // `Accounts` confirms them again, once; refused again after that, only
-  // the person's Try again uses them (the rule is `tokenDoubts.ts`).
-  const refusedTokens = new Set<string>();
-  const tokenDoubts = yield* Ref.make<TokenDoubts>(noTokenDoubts);
-  // Tokens whose account is signing out (`removeAllBeforeSignOut`): no
-  // upload or sweep starts with one, since its record would go with the
-  // account's file. By token, so a new sign-in of the account goes on.
-  const signingOut = new Set<string>();
+  const tokens = yield* makeUploadTokens(accounts, scope);
+  const unsentRemoval = makeUnsentRemoval({
+    readState: Ref.get(state),
+    cache,
+    server,
+    installation,
+    tokens,
+    sendLock,
+    startsLock,
+    startsPermits: uploadsAtOnce,
+  });
+  const removals = makeUploadSweep({
+    readState: Ref.get(state),
+    cache,
+    server,
+    tokens,
+    unsentRemoval,
+    sendLock,
+    coalesced,
+    scope,
+  });
   // Whether a push of the progress is due on the timer (`publishSoon`).
   let progressPushDue = false;
 
@@ -252,18 +237,6 @@ const makeAttachments = Effect.gen(function* () {
   const update = (
     change: (current: AttachmentsState<PreparedSend>) => AttachmentsState<PreparedSend>,
   ) => Effect.andThen(Ref.update(state, change), publish);
-
-  /** The session to upload with for `accountId`: `signed-in`, and not refused unless the person asked. */
-  const sessionFor = (accountId: string, byPerson: boolean) =>
-    Effect.gen(function* () {
-      const session = (yield* accounts.signedInSessions).find(
-        (candidate) => candidate.accountId === accountId,
-      );
-      if (session === undefined || (!byPerson && refusedTokens.has(session.token))) {
-        return undefined;
-      }
-      return session;
-    });
 
   /** Whether `place`'s channel is the one on screen, where the window may act. */
   const isOnScreen = (place: DraftPlace) =>
@@ -315,8 +288,8 @@ const makeAttachments = Effect.gen(function* () {
         offline.delete(accountId);
         return [true, { ...current, offline }] as const;
       });
-      if (serverSweepWaiting.delete(accountId)) {
-        yield* sweep(accountId);
+      if (unsentRemoval.takeWaiting(accountId)) {
+        yield* removals.sweep(accountId);
       }
       if (!wasOffline) {
         return;
@@ -325,7 +298,7 @@ const makeAttachments = Effect.gen(function* () {
       yield* FiberMap.remove(retryTimers, accountId);
       yield* publish;
       yield* startWaiting(accountId, ["offline"]);
-      yield* sweepIfDue(accountId);
+      yield* removals.sweepIfDue(accountId);
     });
 
   /**
@@ -394,7 +367,7 @@ const makeAttachments = Effect.gen(function* () {
       for (const { draft } of dropped) {
         for (const attachment of draft.attachments) {
           if (attachment.fileId !== null) {
-            yield* removeFromServer(draft.place, attachment.fileId);
+            yield* removals.removeSoon(draft.place, attachment.fileId);
           }
         }
       }
@@ -412,195 +385,11 @@ const makeAttachments = Effect.gen(function* () {
     for (const draft of (yield* Ref.get(state)).drafts.values()) {
       for (const attachment of draft.attachments) {
         if (attachment.fileId !== null) {
-          yield* removeFromServer(draft.place, attachment.fileId);
+          yield* removals.removeSoon(draft.place, attachment.fileId);
         }
       }
     }
   });
-
-  /**
-   * The server answered 401 for `session`'s token: not used again by
-   * itself until `Accounts` confirms it (`tokenDoubts.ts`), which it asks
-   * unless the token is doubted already.
-   */
-  const tokenRefused = (session: SignedInSession) =>
-    Effect.gen(function* () {
-      const doubted = yield* Ref.modify(tokenDoubts, (doubts) => {
-        const refusal = refusedOnSend(doubts, session.token);
-        return [refusal.doubted, refusal.doubts] as const;
-      });
-      refusedTokens.add(session.token);
-      if (!doubted) {
-        yield* Effect.forkIn(accounts.checkAccounts, scope);
-      }
-    });
-
-  /**
-   * Asks the server to remove `uploads` of `session`'s account, a few at a
-   * time, and forgets the record of each it removed or no longer holds
-   * (`removalOutcome`). Returns whether one waits for the connection or a
-   * sign-in, kept to be removed later.
-   */
-  const removeOnServer = (session: SignedInSession, uploads: ReadonlyArray<OpenUpload>) =>
-    Effect.gen(function* () {
-      const outcomes = yield* Effect.forEach(
-        uploads,
-        (upload) =>
-          server
-            .removeFileUpload(session.token, upload.workspaceId, upload.channelId, upload.fileId)
-            .pipe(
-              Effect.result,
-              Effect.map((result) =>
-                Result.isSuccess(result) ? ("done" as const) : removalOutcome(result.failure),
-              ),
-            ),
-        { concurrency: removalsAtOnce },
-      );
-      yield* cache.forgetOpenUploads(
-        session.accountId,
-        uploads.filter((_, index) => outcomes[index] === "done").map((upload) => upload.fileId),
-      );
-      if (outcomes.includes("sign-in")) {
-        yield* tokenRefused(session);
-      }
-      return outcomes.some((outcome) => outcome !== "done");
-    });
-
-  /** Removes the upload `fileId` from the server, if the account can still ask, and waits for it. */
-  const removeFromServerNow = (place: DraftPlace, fileId: string) =>
-    Effect.gen(function* () {
-      const session = yield* sessionFor(place.accountId, true);
-      if (session === undefined) {
-        return;
-      }
-      const left = yield* removeOnServer(session, [
-        { workspaceId: place.workspaceId, channelId: place.channelId, fileId },
-      ]);
-      if (left) {
-        // Kept in the record; the next sweep of the account tries again.
-        swept.delete(place.accountId);
-      }
-    });
-
-  /** Removes the upload `fileId` from the server, in the background, if the account can still ask. */
-  const removeFromServer = (place: DraftPlace, fileId: string) =>
-    Effect.forkIn(removeFromServerNow(place, fileId), scope).pipe(Effect.asVoid);
-
-  /**
-   * Asks the server to remove every unsent upload this installation started
-   * for `session`'s person (`Installation`), in every workspace, but those the account's drafts and queued messages
-   * still need (`neededUploads`), once after start-up, the account's
-   * sign-in or its confirmation: it frees what the record of open uploads
-   * cannot know (a crash before an upload was recorded, a start whose
-   * answer was lost, a cache file reduced or set aside). Asks again while
-   * the answer says some remain, at most `unsentRemovalMaxCalls` times. It
-   * forgets no record: the answer only counts, and the server removes only
-   * this installation's uploads (an id that could not be kept is new each
-   * run, so an older record is not among them). The record's sweep right
-   * after asks about each upload by its id, a 404 counting as done. The
-   * caller has read the queue (never while it is unread). Holds every
-   * permit of `startsLock`, so no start is out while it asks. Not with
-   * more to keep than `maxKeptUploads`: the server would remove some of
-   * them, so the record's own removals and the server's sweep do it.
-   * Waits for the connection (the server's next answer to the account
-   * asks again) or `Accounts` (its confirmation does); any other answer (an older server
-   * without the route, a refusal) ends it for this run.
-   */
-  const removeUnsentOnServer = (session: SignedInSession) =>
-    Effect.gen(function* () {
-      const { accountId } = session;
-      const needed = yield* Effect.gen(function* () {
-        return neededUploads(
-          yield* Ref.get(state),
-          accountId,
-          yield* cache.unsentMessages(accountId),
-        );
-      }).pipe(Semaphore.withPermit(sendLock));
-      if (needed.size > maxKeptUploads) {
-        serverSwept.add(accountId);
-        return;
-      }
-      const keep = [...needed];
-      for (let call = 1; call <= unsentRemovalMaxCalls; call += 1) {
-        const answer = yield* server
-          .removeUnsentUploads(session.token, installation.id, keep)
-          .pipe(Effect.result);
-        if (Result.isFailure(answer)) {
-          const failure = answer.failure;
-          if (failure instanceof NotSignedIn) {
-            yield* tokenRefused(session);
-            return;
-          }
-          if (failure instanceof ServerUnreachable && failure.reason !== "unexpected-answer") {
-            serverSweepWaiting.add(accountId);
-            return;
-          }
-          yield* Effect.logWarning(
-            `Removing the unsent uploads on the server failed: ${describeFailure(failure)}`,
-          );
-          serverSwept.add(accountId);
-          return;
-        }
-        if (answer.success.remaining === 0) {
-          break;
-        }
-      }
-      serverSwept.add(accountId);
-    }).pipe(Semaphore.withPermits(startsLock, uploadsAtOnce));
-
-  /**
-   * Removes on the server, in the background, every recorded upload of
-   * `accountId` that nothing will send (`uploadsToRemove`), at most
-   * `sweepMaxRemovals` at a time, with its `signed-in` token not refused.
-   * Not while the account's queue may hold messages this run has not read
-   * (`Cache.queueUnread`): their files would look unneeded. Goes on with
-   * the rest only while a run forgets some record, so records the disk
-   * will not let go (busy, full) are not asked about again and again.
-   */
-  const sweep = (accountId: string): Effect.Effect<void> =>
-    coalesced(
-      `sweep ${accountId}`,
-      Effect.gen(function* () {
-        const session = yield* sessionFor(accountId, false);
-        if (session === undefined || signingOut.has(session.token)) {
-          return;
-        }
-        // Read first: the first read of the file this run reads its queue,
-        // which `queueUnread` then counts.
-        yield* cache.unsentMessages(accountId);
-        if (yield* cache.queueUnread(accountId)) {
-          return;
-        }
-        if (!serverSwept.has(accountId)) {
-          yield* removeUnsentOnServer(session);
-        }
-        const records = yield* cache.openUploads(accountId);
-        // Read after the records, under the send's lock: an upload
-        // recorded or queued meanwhile is among what they hold.
-        const leftovers = yield* Effect.gen(function* () {
-          return uploadsToRemove(
-            records,
-            yield* Ref.get(state),
-            accountId,
-            yield* cache.unsentMessages(accountId),
-          );
-        }).pipe(Semaphore.withPermit(sendLock));
-        const batch = leftovers.slice(0, sweepMaxRemovals);
-        const left = batch.length > 0 && (yield* removeOnServer(session, batch));
-        if (left || leftovers.length > batch.length) {
-          swept.delete(accountId);
-          if (!left && (yield* cache.openUploads(accountId)).length < records.length) {
-            yield* sweep(accountId);
-          }
-        } else {
-          swept.add(accountId);
-        }
-      }),
-    );
-
-  /** Sweeps `accountId` unless it was swept to the end since start-up, its sign-in or its confirmation. */
-  const sweepIfDue = (accountId: string) =>
-    swept.has(accountId) && serverSwept.has(accountId) ? Effect.void : sweep(accountId);
 
   /**
    * Before the person signs out an account (`Accounts.beforeSignOut`): its
@@ -611,7 +400,7 @@ const makeAttachments = Effect.gen(function* () {
    */
   const removeAllBeforeSignOut = (session: SignedInSession) =>
     Effect.gen(function* () {
-      signingOut.add(session.token);
+      tokens.startSigningOut(session.token);
       for (const draft of (yield* Ref.get(state)).drafts.values()) {
         if (draft.place.accountId !== session.accountId) {
           continue;
@@ -622,7 +411,7 @@ const makeAttachments = Effect.gen(function* () {
           yield* FiberMap.remove(jobs, attachment.id);
         }
       }
-      yield* removeOnServer(session, yield* cache.openUploads(session.accountId));
+      yield* removals.removeOnServer(session, yield* cache.openUploads(session.accountId));
     });
 
   /** The attachment `id` of the draft `key` now, or `AttachmentGone`. */
@@ -702,7 +491,7 @@ const makeAttachments = Effect.gen(function* () {
                 },
               );
               if (!isUsableStart(size, started)) {
-                yield* removeFromServer(place, started.fileId);
+                yield* removals.removeSoon(place, started.fileId);
                 return yield* new UnusableStart();
               }
               // The pieces are cut as the server says (`pieceSize`).
@@ -794,7 +583,7 @@ const makeAttachments = Effect.gen(function* () {
       if (before.fileId !== null) {
         // Waited for: the old upload still counts among the person's open
         // ones, so near the server's limit the new start would be refused.
-        yield* removeFromServerNow(place, before.fileId);
+        yield* removals.removeNow(place, before.fileId);
       }
       yield* changeAttachment(key, id, startedOver);
       return yield* attemptOnce(key, id, place, session);
@@ -840,7 +629,7 @@ const makeAttachments = Effect.gen(function* () {
             yield* scheduleAfterTooMany(place.accountId);
           } else {
             // `Accounts` decides what the 401 means; the upload waits for it.
-            yield* tokenRefused(session);
+            yield* tokens.refused(session);
           }
           return;
         case "gone":
@@ -886,8 +675,8 @@ const makeAttachments = Effect.gen(function* () {
         return;
       }
       const { place } = draft;
-      const session = yield* sessionFor(place.accountId, byPerson);
-      if (session === undefined || signingOut.has(session.token)) {
+      const session = yield* tokens.sessionFor(place.accountId, byPerson);
+      if (session === undefined || tokens.isSigningOut(session.token)) {
         // Not `signed-in` now: it goes once `Accounts` confirms the account.
         yield* update((held) => withAttachment(held, key, id, (one) => waitingFor(one, "sign-in")));
         return;
@@ -902,8 +691,7 @@ const makeAttachments = Effect.gen(function* () {
       );
       const result = yield* attempt(key, id, place, session).pipe(Effect.result);
       if (Result.isSuccess(result)) {
-        refusedTokens.delete(session.token);
-        yield* Ref.update(tokenDoubts, (doubts) => tokenWorked(doubts, session.token));
+        yield* tokens.worked(session);
         yield* serverAnswered(place.accountId);
         return;
       }
@@ -1066,31 +854,16 @@ const makeAttachments = Effect.gen(function* () {
     );
     yield* dropDrafts((place) => !shown.has(place.accountId));
     const sessions = yield* accounts.signedInSessions;
-    const signedIn = new Set(sessions.map((session) => session.token));
-    const confirmed = yield* Ref.modify(tokenDoubts, (doubts) => {
-      const followed = followRefusals(doubts, refusedTokens, signedIn);
-      return [followed.confirmed, followed.doubts] as const;
-    });
-    for (const token of confirmed) {
-      refusedTokens.delete(token);
-    }
+    yield* tokens.followSignedIn(sessions);
     // An account not `signed-in` now is swept again once it is (a sign-in,
     // or `Accounts` confirming it).
     const signedInAccounts = new Set(sessions.map((session) => session.accountId));
-    for (const accountId of swept) {
-      if (!signedInAccounts.has(accountId)) {
-        swept.delete(accountId);
-      }
-    }
-    for (const accountId of serverSwept) {
-      if (!signedInAccounts.has(accountId)) {
-        serverSwept.delete(accountId);
-      }
-    }
+    removals.keepOnly(signedInAccounts);
+    unsentRemoval.keepOnly(signedInAccounts);
     for (const session of sessions) {
-      if (!refusedTokens.has(session.token)) {
+      if (!tokens.isRefused(session.token)) {
         yield* startWaiting(session.accountId, ["sign-in"]);
-        yield* sweepIfDue(session.accountId);
+        yield* removals.sweepIfDue(session.accountId);
       }
     }
   });
@@ -1130,7 +903,7 @@ const makeAttachments = Effect.gen(function* () {
   yield* cache.followUnsent(
     Effect.gen(function* () {
       for (const session of yield* accounts.signedInSessions) {
-        yield* sweep(session.accountId);
+        yield* removals.sweep(session.accountId);
       }
     }),
   );
@@ -1202,7 +975,7 @@ const makeAttachments = Effect.gen(function* () {
       const held = attachmentIn(yield* Ref.get(state), key, id);
       yield* update((now) => withoutAttachment(now, key, id));
       if (held?.fileId !== null && held?.fileId !== undefined) {
-        yield* removeFromServer(place, held.fileId);
+        yield* removals.removeSoon(place, held.fileId);
       }
     }).pipe(Semaphore.withPermit(sendLock));
 
@@ -1217,7 +990,7 @@ const makeAttachments = Effect.gen(function* () {
         // The file changed: read it again, and upload what it holds now.
         const checked = yield* checkPath(held.source.path);
         if (held.fileId !== null) {
-          yield* removeFromServer(place, held.fileId);
+          yield* removals.removeSoon(place, held.fileId);
         }
         yield* update((now) =>
           withAttachment(now, key, id, (one) =>
