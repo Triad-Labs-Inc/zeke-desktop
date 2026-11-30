@@ -1361,7 +1361,9 @@ explained in the file named:
   arrived later. A plain reply, whose excerpt is drawn nowhere, holds
   none (state and cache); after an edit of a parent, every reply of it
   shown in the main list takes its new excerpt, and a reply read again
-  takes the excerpt read, so no row keeps a parent's earlier text.
+  takes the excerpt read, so no cached server row keeps a parent's
+  earlier text (a queued reply keeps the excerpt it was written under,
+  until it is sent or deleted).
 - Editing (`messageEdits.ts` says the rules) needs the server: it is
   never queued, fails `offline` with Try again and Cancel, one request is
   out per message, and a newer text waits behind it and goes whatever

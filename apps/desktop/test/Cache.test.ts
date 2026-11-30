@@ -1000,6 +1000,48 @@ describe("what an edit leaves on the disk", () => {
         assert.isFalse(markerOnDisk(folder, reread));
       }),
   );
+
+  it.effect(
+    "leaves a queued reply the excerpt it was written under: only cached server rows follow",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const parent = { ...message(generalId, 2), text: "Lunch at noon" };
+        const queued: UnsentMessage = {
+          accountId: ada,
+          workspaceId: engine,
+          channelId: generalId,
+          clientMessageId: uuid(9, 1),
+          text: "Sounds good",
+          status: "waiting",
+          problem: null,
+          workspaceName: "Analytical Engine",
+          channelName: "general",
+          reply: {
+            parentMessageId: parent.id,
+            parentExcerpt: parent.text,
+            parentExcerptCut: false,
+            alsoInChannel: true,
+          },
+        };
+        const queue = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(keyOf(generalId), stretchOf([message(generalId, 1), parent]));
+            yield* cache.queueUnsent(queued);
+            yield* cache.saveChanges(keyOf(generalId), [{ ...parent, text: "Fixed", change: 1 }], {
+              from: 0,
+              reached: 1,
+            });
+            return yield* cache.unsentMessages(ada);
+          }),
+        );
+        assert.deepStrictEqual(
+          queue.map((entry) => entry.reply?.parentExcerpt),
+          ["Lunch at noon"],
+        );
+      }),
+  );
 });
 
 /** An error as `node:sqlite` throws it. */

@@ -39,8 +39,10 @@ import {
  * larger one, from any source (`insert`, `applyChange`), as in
  * `messageViews.ts`.
  *
- * A reply's `parent_excerpt` is the start of its parent's text, which
- * nothing may keep once the parent is edited. So it is stored only on a
+ * A reply's `parent_excerpt` is the start of its parent's text, which no
+ * cached server row may keep once the parent is edited (a queued reply in
+ * `unsent_messages` keeps the excerpt the person saw while writing it,
+ * until it is sent or deleted). So it is stored only on a
  * reply that shows in the main list too, the only one that draws it; a
  * plain reply stores an empty excerpt (the thread panel shows the parent
  * itself). On such a reply it follows the parent: every one of them takes

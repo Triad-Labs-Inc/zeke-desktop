@@ -250,7 +250,7 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
   (database) => {
     // A plain reply keeps no excerpt of its parent's text: it is drawn
     // nowhere, and an edit of the parent must leave its earlier text in no
-    // row (see the top of `cacheMessages.ts`). Rows of layout 8 kept the
+    // cached server row (see the top of `cacheMessages.ts`). Rows of layout 8 kept the
     // excerpt each plain reply was read with: emptied here, once. Runs are
     // kept, and the send queue is not touched (a queued reply keeps the
     // excerpt the person saw while writing it, until it is sent or
