@@ -53,7 +53,7 @@ const photo = (id: string, name: string, extra: Partial<FileEncoded> = {}): File
 const report: FileEncoded = {
   id: "f-report",
   name: "report.pdf",
-  size: 2_516_582,
+  size: 2_400_077,
   kind: null,
   width: null,
   height: null,
