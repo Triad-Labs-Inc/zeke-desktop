@@ -951,7 +951,8 @@ const failureFor = <Refusal extends { readonly _tag: RefusalTag }>(
     // The server, or a proxy in front of it, says to come back later: a
     // send keeps waiting for as long as it takes (see `sendQueue.ts`).
     // Only a 429 with the tag of a 429 refusal the call lists (a reaction's
-    // `ReactingTooFast`) is that refusal: a proxy's 429 is not ours.
+    // `ReactingTooFast`, an upload start's `TooManyUploads`) is that
+    // refusal: a proxy's 429 is not ours.
     case 429: {
       const tag = refusalTagOf(body);
       const tooFast = refusals.find(
