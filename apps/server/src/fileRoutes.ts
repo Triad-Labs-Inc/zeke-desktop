@@ -255,6 +255,14 @@ const storePiece = (
     // Only the first piece's bytes say what the file is.
     const kind = piece === 1 ? detectFileKind(watch.head()) : null;
     const recorded = yield* files.recordPiece(access, { fileId: upload.fileId, piece, tag, kind });
+    if (piece === 1 && recorded.kind === null && upload.hasPreview) {
+      // A first piece sent again that is not an image cleared the preview
+      // its row named: its bytes go too. Should this fail, they stay under
+      // the row, whose removal deletes them.
+      yield* store
+        .remove([fileKeys(access.workspaceId, upload.fileId).preview])
+        .pipe(Effect.ignore);
+    }
     return yield* encodePieceStored(
       { _tag: "FilePieceStored", piece, kind: recorded.kind },
       privateResponse,

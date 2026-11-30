@@ -133,6 +133,8 @@ export interface OwnUpload {
   readonly kind: FileKind | null;
   readonly status: "uploading" | "ready";
   readonly uploadId: string | null;
+  /** Whether a preview is recorded for it. */
+  readonly hasPreview: boolean;
   /** The tag the store answered for each piece stored, by piece number. */
   readonly pieces: ReadonlyMap<number, string>;
 }
@@ -315,6 +317,7 @@ export const findOwnUpload = (
         kind: messageFiles.kind,
         status: messageFiles.status,
         uploadId: messageFiles.uploadId,
+        previewSize: messageFiles.previewSize,
         pieces: messageFiles.pieces,
       })
       .from(messageFiles)
@@ -333,6 +336,7 @@ export const findOwnUpload = (
       kind: row.kind,
       status: row.status,
       uploadId: row.uploadId,
+      hasPreview: row.previewSize !== null,
       pieces,
     };
   }).pipe(Effect.withSpan("findOwnUpload"));
@@ -340,8 +344,11 @@ export const findOwnUpload = (
 /**
  * Records piece `piece` of the person's upload `fileId`, stored with the
  * tag `tag`, replacing a tag the same piece had (a piece sent again). The
- * first piece also records the kind its bytes showed, and clears the
- * width and height the app gave when they are not an image. One
+ * first piece also records the kind its bytes showed, and when they are
+ * not an image clears the width and height the app gave and the preview
+ * (a first piece sent again with other bytes after a preview was stored:
+ * the server then deletes the preview's bytes, and a removal of the row
+ * deletes them in any case). One
  * statement, so pieces stored at the same moment never lose each other's
  * tags. An upload no longer `uploading` (completed or removed meanwhile)
  * is not changed: {@link MessageFileNotReady} (`not-uploading`).
@@ -373,7 +380,9 @@ export const recordPiece = (
         ...(first
           ? {
               kind: input.kind,
-              ...(input.kind === null ? { width: null, height: null } : {}),
+              ...(input.kind === null
+                ? { width: null, height: null, previewSize: null, previewKind: null }
+                : {}),
             }
           : {}),
       })

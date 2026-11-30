@@ -290,6 +290,19 @@ describe("pieces, the preview and completing", () => {
             },
             { kind: "png", width: 4, height: 3, preview: true },
           );
+
+          // A first piece sent again that is not an image, after a preview:
+          // the kind, the dimensions and the preview are cleared together.
+          const changed = yield* team.upload(team.ada, team.generalId, { ready: false });
+          yield* recordPreview(access, { fileId: changed, size: 1_000, kind: "webp" });
+          assert.isTrue((yield* findOwnUpload(access, changed)).hasPreview);
+          yield* recordPiece(access, { fileId: changed, piece: 1, tag: "tag-1b", kind: null });
+          const cleared = yield* rowOf(changed);
+          assert.deepStrictEqual(
+            [cleared?.kind, cleared?.width, cleared?.previewSize, cleared?.previewKind],
+            [null, null, null, null],
+          );
+          assert.isFalse((yield* findOwnUpload(access, changed)).hasPreview);
         }),
       ),
     timeout,

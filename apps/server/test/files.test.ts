@@ -497,6 +497,30 @@ describe("uploading and sending a file", () => {
             InvalidWorkspaceRequest,
           );
 
+          // The first piece sent again with bytes that are not an image,
+          // after a preview: the preview goes, its bytes too.
+          yield* expectJson(
+            yield* putPreview(team, team.linus, generalId, image.fileId, webpBytes),
+            200,
+            FilePreviewStored,
+          );
+          const previewKey = fileKeys(team.workspaceId, image.fileId).preview;
+          assert.isTrue(team.memoryFiles.objects.has(previewKey));
+          const notImage = new Uint8Array(pngBytes.length).fill(0x41);
+          const replaced = yield* expectJson(
+            yield* putPiece(team, team.linus, generalId, image.fileId, 1, notImage),
+            200,
+            FilePieceStored,
+          );
+          assert.strictEqual(replaced.kind, null);
+          assert.isFalse(team.memoryFiles.objects.has(previewKey));
+          const completedPlain = yield* expectJson(
+            yield* complete(team, team.linus, generalId, image.fileId),
+            200,
+            FileUploadCompleted,
+          );
+          assert.isFalse(completedPlain.file.hasPreview);
+
           // Names with quotes, unicode, and characters that need encoding.
           const name = `rapport "final" ${String.fromCharCode(0xe9)}t${String.fromCharCode(0xe9)} (1).txt`;
           const named = yield* upload(team, team.linus, generalId, bytesOf("hello"), name);

@@ -30,7 +30,8 @@ import {
  * 3. For an image whose kind came back as `png`, `jpeg`, `gif` or `webp`,
  *    and only after piece 1 and before step 4, the app may `PUT` a small
  *    preview it made itself (PNG, JPEG or WebP, at most
- *    `filePreviewMaxSize` bytes) to {@link filePreviewPath}.
+ *    `filePreviewMaxSize` bytes) to {@link filePreviewPath}. A piece 1
+ *    sent again whose bytes are not an image drops that preview.
  * 4. `POST` {@link fileCompletePath} once every piece is stored: the file
  *    is then `ready` ({@link FileUploadCompleted}).
  * 5. Send the message with the file's id in `fileIds`. Until then only
