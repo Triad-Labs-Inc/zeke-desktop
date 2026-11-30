@@ -9,7 +9,7 @@ import {
   storeMinPieceSize,
   type WorkspacesView,
 } from "@zeke/shared";
-import { Effect, Logger, Schema } from "effect";
+import { Effect, Fiber, Logger, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { chmodSync, mkdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -1261,6 +1261,37 @@ describe("uploads nothing will send", () => {
         );
         const lastRemoval = requests.findLastIndex((request) => request.method === "DELETE");
         assert.isAbove(signedOut, lastRemoval);
+      }),
+    );
+  });
+
+  it.effect("starts no upload of an account while it signs out", () => {
+    const world = adaWorld();
+    const first = writeTestFile(world.folder, "first.txt", patternBytes(10, 1));
+    const late = writeTestFile(world.folder, "late.txt", patternBytes(10, 2));
+    const removal = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    world.files.watchers.push(async (method) => {
+      if (method === "DELETE") {
+        reached.resolve();
+        await removal.promise;
+      }
+    });
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: first }]);
+        yield* waitForAll(world.draft, "ready", 1);
+        const signingOut = yield* Effect.forkChild((yield* Accounts).signOut(ada.id));
+        yield* Effect.promise(() => reached.promise);
+        // Added while the removals before the sign-out are out: never uploaded.
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: late }]);
+        yield* settleALot;
+        assert.strictEqual(fileRequests(world, "POST", "/files").length, 1);
+        removal.resolve();
+        yield* Fiber.join(signingOut);
+        yield* settleALot;
+        assert.strictEqual(fileRequests(world, "POST", "/files").length, 1);
+        assert.isUndefined(uploadNamed(world, "late.txt"));
       }),
     );
   });

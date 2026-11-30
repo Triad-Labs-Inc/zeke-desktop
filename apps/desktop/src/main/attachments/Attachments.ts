@@ -198,6 +198,10 @@ const makeAttachments = Effect.gen(function* () {
   // the person's Try again uses them (the rule is `tokenDoubts.ts`).
   const refusedTokens = new Set<string>();
   const tokenDoubts = yield* Ref.make<TokenDoubts>(noTokenDoubts);
+  // Tokens whose account is signing out (`removeAllBeforeSignOut`): no
+  // upload or sweep starts with one, since its record would go with the
+  // account's file. By token, so a new sign-in of the account goes on.
+  const signingOut = new Set<string>();
   // Whether a push of the progress is due on the timer (`publishSoon`).
   let progressPushDue = false;
 
@@ -471,7 +475,11 @@ const makeAttachments = Effect.gen(function* () {
       `sweep ${accountId}`,
       Effect.gen(function* () {
         const session = yield* sessionFor(accountId, false);
-        if (session === undefined || (yield* cache.queueUnread(accountId))) {
+        if (
+          session === undefined ||
+          signingOut.has(session.token) ||
+          (yield* cache.queueUnread(accountId))
+        ) {
           return;
         }
         const records = yield* cache.openUploads(accountId);
@@ -503,13 +511,14 @@ const makeAttachments = Effect.gen(function* () {
 
   /**
    * Before the person signs out an account (`Accounts.beforeSignOut`): its
-   * uploads stop, and every recorded one is removed on the server while
-   * the token still works, since the account's file and queue go with the
-   * sign-out. What does not get through in time is left to the server's
-   * sweep.
+   * uploads stop, none starts again, and every recorded one is removed on
+   * the server while the token still works, since the account's file and
+   * queue go with the sign-out. What does not get through in time is left
+   * to the server's sweep.
    */
   const removeAllBeforeSignOut = (session: SignedInSession) =>
     Effect.gen(function* () {
+      signingOut.add(session.token);
       for (const draft of (yield* Ref.get(state)).drafts.values()) {
         if (draft.place.accountId !== session.accountId) {
           continue;
@@ -774,7 +783,7 @@ const makeAttachments = Effect.gen(function* () {
       }
       const { place } = draft;
       const session = yield* sessionFor(place.accountId, byPerson);
-      if (session === undefined) {
+      if (session === undefined || signingOut.has(session.token)) {
         // Not `signed-in` now: it goes once `Accounts` confirms the account.
         yield* update((held) => withAttachment(held, key, id, (one) => waitingFor(one, "sign-in")));
         return;
