@@ -188,8 +188,8 @@ export const tellMessageEdited = (access: ChannelAccess, edited: EditedMessage) 
  *
  * What one reaction costs: one write under the channel lock; then one
  * `changedAfter` read per app with the channel on screen, coalesced to one
- * load at a time per app, so a burst of toggles costs each app about two
- * reads; apps holding the channel cached off screen follow in their
+ * load at a time per app, so a burst of toggles costs each app at most one
+ * read out and one waiting; apps holding the channel cached off screen follow in their
  * delayed background pass. Nothing limits how fast one member toggles: a
  * rate limit is for later, if that cost shows.
  */
