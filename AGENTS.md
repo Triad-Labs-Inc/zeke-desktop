@@ -152,8 +152,10 @@ A pnpm workspace run by Turborepo.
   What they share sits directly in `src/main`: `ServerApi.ts`, the server
   calls, and `serverRefusals.ts`, what it reads of our server's refusals;
   `channelKey.ts`, the key of a channel through an account;
-  `coalesced.ts`, at most one more run of a load while one is out (`Live`
-  and `Unread` share it);
+  `coalesced.ts`, at most one more run of a load while one is out (`Live`,
+  `Unread` and `Attachments` share it); `tokenDoubts.ts`, when calls go
+  on by themselves with a token refused with a 401 (the send queue and
+  the uploads follow it);
   `appLinks.ts`, which receives the app's links from the operating system,
   and `readAppLink.ts`, which reads them; `privateFile.ts`, which writes a
   file only this user can read; `appPage.ts`, which page and frame may call
@@ -221,14 +223,16 @@ A pnpm workspace run by Turborepo.
   words about threads. `lib/mentions.ts` holds the rules of mentions in
   the window (how a token shows, what the text box sends, who the
   picker offers) and `lib/mentionPeople.ts` the people at hand for
-  them; see "Mentions" below. `lib/messageFiles.ts` carries a message's
-  files to a row as one string, as its mentions are. `lib/titleBar.ts` marks `<html>` with the
+  them; see "Mentions" below. `lib/messageFiles.ts` carries an unsent
+  message's files to its row as one string, as its mentions are. `lib/titleBar.ts` marks `<html>` with the
   title bar; see "The title bar on macOS" below. The message box is
   `message-composer.tsx`, with `composer-formatting.tsx` (its formatting
   row, shortcuts and link box) and `composer-emoji.tsx` (its emoji
   picker); see "Formatting and emoji in the message box" below. Its files
-  are `composer-files.tsx` (the "+", the tray, the tile a file is drawn
-  as), `file-drop.tsx` (the drop areas over the list and the thread),
+  are `lib/useComposerFiles.ts` (a sending box's files and sending with
+  them), `composer-files.tsx` (the "+", the tray, the lines under the
+  box), `file-tile.tsx` (the tile a file is drawn as), `file-drop.tsx`
+  (the drop areas over the list and the thread),
   `attachments-provider.tsx` (the main process's view, the pictures and
   previews, and the window's file drags), `lib/useAttachments.ts` (its
   contexts), `lib/fileWords.ts` (a file's type word, size line and
@@ -1765,14 +1769,21 @@ values of the window's `draftKeyOf`. The traps:
   folder refused, opened only to read one piece at a time, and the size
   and age it had when added (a file that changes fails, and Try again
   reads it again).
-- Nothing is kept across a quit: a draft's attachments and a send
-  waiting for its files live in memory (the text of such a send too).
-  Each upload not sent holds one of the person's open uploads
-  (`maxOpenUploads`), so every one the app will not send is removed on
-  the server: a file taken out, a draft dropped (signing out, a channel
-  or workspace gone) where the account can still ask, and all of them at
+- A draft's attachments and a send waiting for its files live in memory
+  only (that send's text too); a quit forgets them. Each upload not sent
+  holds one of the person's open uploads (`maxOpenUploads`), so every one
+  the app will not send is removed on the server: a file taken out, a
+  draft dropped where the account can still ask, the drafts' uploads at
   `before-quit` (`removeUnsentUploads`, started, never waited for:
-  nothing may hold up a quit). The server's sweep removes the rest.
+  nothing may hold up a quit). Every upload started is also recorded in
+  the account's cache file (`open_uploads`, layout 13, ids only) until it
+  is sent or removed, and a sweep removes every recorded one no draft and
+  no queued message needs (`uploadsToRemove`), so a crash, a quit, a
+  deleted queued message or one refused for its files (`files-gone`)
+  frees its slots; signing out removes them all first, while the token
+  works (`Accounts.beforeSignOut`). Leaving a private channel or a
+  workspace, and anything else the server refuses, is left to the
+  server's sweep, a day after the upload started.
 - A send with files is queued once every file is ready; until then the
   box keeps its text and takes no other send (`DraftAttachmentsView.sending`,
   then `sendEnded`), so a channel's messages keep their order. It goes
@@ -1783,47 +1794,39 @@ values of the window's `draftKeyOf`. The traps:
 - Only the attachments the window showed at the press that are still in
   the draft are sent (`sendableIds`), and a removal waits for a send being
   queued (`sendLock`): a file removed a moment before never goes.
-- An image waits for the window's preview, with its width and height,
-  before its upload starts (`previewWaitMillis` at most): the size goes
-  with the start, and the server takes a preview only between piece 1 and
-  the completion. The window makes it from its own `File`, or from
-  `readAttachmentImage` for a chosen file.
-- An upload's start and the recording of its id are one uninterruptible
-  step, so a removal always knows the upload to remove from the server.
+- An image's upload waits for the window's preview, at most
+  `previewWaitMillis`: its width and height go with the start, and the
+  server takes a preview only between piece 1 and the completion. Every
+  image that `wantsPreview` gets exactly one `setAttachmentPreview`, with
+  a preview or with none (it could not be decoded, the main process had
+  no bytes, or it took longer than `previewTimeLimitMillis`), made from
+  the window's own `File` or from `readAttachmentImage`. The browser's
+  image work is `imageWork` in `lib/imagePreviews.ts`, which tests
+  replace.
 - Never log a file's name, a path, an id or bytes;
   `test/Attachments.test.ts` checks the captured logs.
 
-In the window (`composer-files.tsx`, `file-drop.tsx`,
-`attachments-provider.tsx`):
+In the window (`useComposerFiles.ts`, `composer-files.tsx`,
+`file-drop.tsx`, `attachments-provider.tsx`):
 
 - The view reaches the boxes through `AttachmentsProvider`'s contexts,
   apart from the actions and the drag state, and its children are the
   app shell's: progress, pushed up to four times a second, renders the
-  boxes and never a message row (`test/messageListMemo.test.tsx`). Keep
-  `useAttachmentsState` out of anything that renders rows.
-- A dropped or pasted `File` is matched to the attachment the add
-  answered by name and size, in order (the main process may leave some
-  out); an image added another way gets its bytes from
-  `readAttachmentImage`, asked only once no add is out for its draft. The
-  tile's picture is an object URL, revoked when the attachment leaves
+  sending boxes and never a message row or an edit box
+  (`test/messageListMemo.test.tsx`). Keep `useAttachmentsState` out of
+  anything that renders rows, and out of the edit box.
+- The tile's picture is an object URL, revoked when the attachment leaves
   every draft: the Content Security Policy allows `blob:` images for it
   (`electron.vite.config.ts`), and nothing else.
-- Every image that `wantsPreview` gets one `setAttachmentPreview`, with a
-  preview or with none (it could not be decoded, the main process had no
-  bytes, or it took longer than `previewTimeLimitMillis`, under the main
-  process's wait): the upload waits for it. The browser's image work is
-  `imageWork` in `lib/imagePreviews.ts`, which tests replace.
-- One window listener follows file drags (`dataTransfer.types` holds
-  `Files`), counting `dragenter` and `dragleave` so the drop areas do not
-  flicker, and takes `dragover` and `drop` from the browser everywhere, or
-  it would open a file dropped outside a drop area in place of the app.
-  A drag of text is left alone, so text still drops into a text box. The
-  drop areas cover the list and the thread, never the header, which is a
-  drag region; where the person cannot post, there is none.
-- A send that waits for its files keeps the box's typed text in the
-  provider (`rememberWaiting`), so the box can go and come back meanwhile;
-  `sendEnded` then empties it or puts the text back (`putBack`). The edit
-  box has none of this: an edit never changes a message's files.
+- One window listener takes `dragover` and `drop` from the browser
+  everywhere, or it would open a dropped file in place of the app; a drag
+  of text is left alone, and there is no drop area on the header, a drag
+  region.
+- The view never carries a send's text (the main process holds it as
+  sent, names as tokens): the provider keeps what the box typed while the
+  send waits, and `sendEnded`, cleared once a box took it, empties the
+  box or puts the text back. After a reload the wait shows locked and
+  empty, and a send not queued says so; nothing gives that text back.
 
 ### Live delivery in the desktop app
 
@@ -1988,7 +1991,10 @@ Each file's header has the details; the traps:
   run: no released server had reactions, so old rows truly have none.
   Layout 12 adds `files` to the messages and the send queue, keeping
   every run: a message's files never change once saved, and a delete's
-  larger `change` takes them away with its text.
+  larger `change` takes them away with its text. Layout 13 adds
+  `open_uploads`, keeping every run and the queue; it goes with the
+  server copies when a file is reduced to its queue, which leaves those
+  uploads to the server's sweep.
 - A run's span is on its channel row (`run_first`, `run_last`, layout
   5); reads stay inside it, and a stretch writes only its rows inside the
   span it claims. A run's gaps are legitimate, so a row deleted behind the
@@ -2858,7 +2864,8 @@ inside a scheduled run) and a 100 MiB upload through a real Worker have
 run nowhere; see `docs/operations/message-files.md`.
 
 Attaching files in the desktop app (`src/main/attachments`, the send
-queue's files and the cache's layout 12) has run only with the fake
+queue's files, the cache's layouts 12 and 13, and the sweep of open
+uploads) has run only with the fake
 server's file routes, fakes for Electron, real files in a temporary
 folder and real SQLite files under Node; the window's side (the "+",
 the drop areas, paste, the tray, its problems and lines, sending with

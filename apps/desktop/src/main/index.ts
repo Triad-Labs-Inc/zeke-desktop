@@ -517,6 +517,8 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       app.on("will-quit", () => Effect.runSync(cache.truncateDueLogs));
       // Uploads never sent hold the person's open-upload slots on the
       // server: a clean quit asks to remove them, never waiting for it.
+      // Few of those requests leave before the app exits; what they miss
+      // stays recorded and the next start removes it (`Attachments`).
       const attachments = yield* Attachments;
       app.on("before-quit", () => runFork(attachments.removeUnsentUploads));
       // The window's real focus, from Electron: the channel on screen is
