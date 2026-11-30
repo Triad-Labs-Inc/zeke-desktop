@@ -98,7 +98,6 @@ export function ImageViewer({
     >
       <DialogContent
         layout="window"
-        showCloseButton={false}
         initialFocus="content"
         finalFocus={() =>
           request.opener !== null && request.opener.isConnected ? request.opener : null
