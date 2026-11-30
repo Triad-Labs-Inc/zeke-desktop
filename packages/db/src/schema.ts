@@ -594,9 +594,12 @@ const mainListCondition = (parentMessageId: AnyPgColumn, alsoInChannel: AnyPgCol
  * but its thread summary, and nothing keeps the earlier text. Deleting a
  * message keeps its row as a tombstone (`messageDeletes.ts`).
  *
- * `sequence` is the message's place in its channel, 1, 2, 3 with no gaps:
- * `sendMessage` in `messages.ts` says how it is given out, and why it is
- * not a Postgres sequence.
+ * `sequence` is the message's place in its channel: each send takes the
+ * largest plus 1, so a channel's rows run 1, 2, 3 with no gaps
+ * (`sendMessage` in `messages.ts` says how it is given out, and why it is
+ * not a Postgres sequence). A copied conversation history keeps the
+ * original's sequences and leaves some rows out (`historyCopy.ts`), so a
+ * copy can have gaps, sequence 1 included.
  *
  * `author_user_id` is set to null when that user is deleted, and there is
  * deliberately no foreign key to `channel_members` or `workspace_members`:

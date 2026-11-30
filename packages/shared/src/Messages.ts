@@ -142,9 +142,11 @@ export const ClientMessageId = Schema.String.check(Schema.isUUID());
 export type ClientMessageId = typeof ClientMessageId.Type;
 
 /**
- * A message's place in its channel: 1 for the first message, then each
- * message one more than the one before, with no gaps. Postgres gives it out
- * when it saves the message.
+ * A message's place in its channel: each message one more than the latest
+ * before it, given out by Postgres when it saves the message. An app sees
+ * gaps all the same, sequence 1 included: a page hides deleted messages,
+ * and a conversation's copied history keeps the original's sequences but
+ * leaves some messages out.
  */
 const MessageSequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 

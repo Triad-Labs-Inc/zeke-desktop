@@ -777,8 +777,9 @@ export const selectMessages = (
 
 /**
  * The channel's latest sequence: 0 when it has no message. Inside a write
- * that holds the channel's lock it is also the number of its entries, since
- * sequences have no gaps.
+ * that holds the channel's lock it is also the number of its entries, or
+ * more in a copied history, whose sequences can have gaps where the copy
+ * left a row out (`historyCopy.ts`).
  *
  * Every sequence up to it was committed when it is read: a send commits
  * before the next send to the channel can take the lock and a number. So a
