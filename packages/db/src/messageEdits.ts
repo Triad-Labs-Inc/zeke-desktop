@@ -153,7 +153,9 @@ export interface EditedMessage {
  *    (`not-author`), owners and admins included;
  * 3b. an empty text for a message with no file fails with
  *    {@link EditEmptiesMessage}: a message sent with files may lose its
- *    text, as it could be sent with none. An edit never changes files;
+ *    text, as it could be sent with none, and so may a copied one whose
+ *    original had files (`files_not_copied`). An edit never changes files
+ *    or that count;
  * 4. the author's own message that already holds exactly this text writes
  *    nothing and answers the message as it is (`changed: false`): a retry
  *    after a lost answer is answered, as a send's retry is, even when the
@@ -246,7 +248,8 @@ export const editMessage = (
         if (!isAuthor) {
           return yield* new MessageNotEditable({ reason: "not-author" });
         }
-        if (messageTextProblem(input.text, { withFiles: row.fileCount > 0 }) === "empty") {
+        const withFiles = row.fileCount > 0 || row.filesNotCopied > 0;
+        if (messageTextProblem(input.text, { withFiles }) === "empty") {
           return yield* new EditEmptiesMessage();
         }
         if (row.text === input.text) {

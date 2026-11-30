@@ -122,7 +122,7 @@ export interface ChannelMessageReaction {
 export interface ChannelMessage {
   readonly id: string;
   readonly channelId: string;
-  /** Its place in the channel: 1, 2, 3 and on, with no gaps but in a copied history (`historyCopy.ts`). */
+  /** Its place in the channel: 1, 2, 3 and on, with no gaps. */
   readonly sequence: number;
   readonly clientMessageId: string;
   /** `null` when the account that wrote it no longer exists. */
@@ -163,6 +163,12 @@ export interface ChannelMessage {
   readonly reactions: ReadonlyArray<ChannelMessageReaction>;
   /** The files sent with it, in order: none for a message without and for a deleted one. */
   readonly files: ReadonlyArray<MessageFileDetails>;
+  /**
+   * How many files its original had, for a message of a copied history
+   * (`historyCopy.ts`), which were not carried over: 0 for every other
+   * message and for a deleted one.
+   */
+  readonly filesNotCopied: number;
 }
 
 /**
@@ -280,6 +286,7 @@ const ownColumns = {
   change: messages.change,
   deletedAt: messages.deletedAt,
   fileCount: messages.fileCount,
+  filesNotCopied: messages.filesNotCopied,
 };
 
 /** The excerpt's length as SQL: a constant, so it is written into the statement. */
@@ -330,6 +337,7 @@ export interface MessageRow {
   /** The reactions read with it ({@link reactionsOf}), unchecked; `null` with none. */
   readonly reactions: unknown;
   readonly fileCount: number;
+  readonly filesNotCopied: number;
   /** The files with their details, unchecked; `null` for a row with none, or deleted. */
   readonly files: unknown;
 }
@@ -595,6 +603,7 @@ export const toChannelMessages = (
         // A deleted message has none: its delete deleted them.
         reactions: row.reactions === null || deleted ? [] : decodeReactions(row.reactions),
         files: deleted || row.files === null ? [] : decodeFiles(row.files),
+        filesNotCopied: deleted ? 0 : row.filesNotCopied,
       };
     });
   });
@@ -777,9 +786,8 @@ export const selectMessages = (
 
 /**
  * The channel's latest sequence: 0 when it has no message. Inside a write
- * that holds the channel's lock it is also the number of its entries, or
- * more in a copied history, whose sequences can have gaps where the copy
- * left a row out (`historyCopy.ts`).
+ * that holds the channel's lock it is also the number of its entries, since
+ * sequences have no gaps.
  *
  * Every sequence up to it was committed when it is read: a send commits
  * before the next send to the channel can take the lock and a number. So a

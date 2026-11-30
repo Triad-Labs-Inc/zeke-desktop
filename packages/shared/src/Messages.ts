@@ -142,11 +142,10 @@ export const ClientMessageId = Schema.String.check(Schema.isUUID());
 export type ClientMessageId = typeof ClientMessageId.Type;
 
 /**
- * A message's place in its channel: each message one more than the latest
- * before it, given out by Postgres when it saves the message. An app sees
- * gaps all the same, sequence 1 included: a page hides deleted messages,
- * and a conversation's copied history keeps the original's sequences but
- * leaves some messages out.
+ * A message's place in its channel: 1 for the first message, then each
+ * message one more than the one before, with no gaps. Postgres gives it out
+ * when it saves the message. An app sees gaps all the same, sequence 1
+ * included: a page hides deleted messages it drops ({@link isDroppedMessage}).
  */
 const MessageSequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 
@@ -474,6 +473,9 @@ export type MessageReaction = typeof MessageReaction.Type;
  *   id.
  *
  * A reply whose parent was deleted carries an empty `parentExcerpt`.
+ *
+ * A written message that is not deleted has a text with words, unless it
+ * carries `files` or a `filesNotCopied` count: then it may be empty.
  */
 export const Message = Schema.TaggedStruct("Message", {
   id: MessageId,
@@ -565,6 +567,22 @@ export const Message = Schema.TaggedStruct("Message", {
    */
   files: Schema.optionalKey(
     Schema.Array(MessageFile).check(Schema.isMaxLength(maxFilesPerMessage)),
+  ),
+  /**
+   * For a message of a conversation's copied history (Add people with the
+   * history shared): how many files its original had, which the copy did
+   * not carry over. The files stay with the original conversation, so
+   * `files` is empty and nothing else of them (names, sizes, kinds,
+   * previews) is here; the window says "1 file was not carried over." A
+   * message of files alone is copied with an empty text and only this
+   * count. Missing, or 0, means none: the server sends it only above 0,
+   * never for a deleted message, and a server from before it never.
+   */
+  filesNotCopied: Schema.optionalKey(
+    Schema.Int.check(
+      Schema.isGreaterThanOrEqualTo(0),
+      Schema.isLessThanOrEqualTo(maxFilesPerMessage),
+    ),
   ),
 });
 

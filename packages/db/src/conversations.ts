@@ -883,9 +883,8 @@ export const addConversationPeople = (
             historyLines: null,
           };
         }
-        // The number of entries too, or more in a copied history whose
-        // sequences have gaps (`historyCopy.ts`): this transaction holds
-        // the original's lock.
+        // The number of entries too: sequences have no gaps, and this
+        // transaction holds the original's lock.
         const originalLatest = yield* readLatestSequence(tx, access);
         if (history === "shared" && originalLatest > conversationHistoryCopyLimit) {
           return yield* new ConversationHistoryTooLong();

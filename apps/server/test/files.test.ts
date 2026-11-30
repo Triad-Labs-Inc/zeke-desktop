@@ -11,6 +11,8 @@ import {
   channelFilePath,
   channelFilesPath,
   channelMessagesPath,
+  conversationPeoplePath,
+  conversationsPath,
   fileCompletePath,
   FileNotFound,
   FileNotReady,
@@ -27,6 +29,7 @@ import {
   messagePath,
   messagesBeforePath,
   MessageSent,
+  OpenedConversation,
   fileUploadsPerMinute,
   maxOpenUploads,
   TooManyOpenUploads,
@@ -1103,6 +1106,74 @@ describe("nothing is orphaned", () => {
           assert.isFalse(rows.has(file.id));
           assert.strictEqual(rows.get(kept.id), "ready");
           assert.isTrue(team.memoryFiles.objects.has(fileKeys(team.workspaceId, kept.id).file));
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("a conversation's copied history", () => {
+  it.live(
+    "answers how many files a copied message had, and no file",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const opened = yield* expectJson(
+            yield* team.fetch(
+              conversationsPath(team.workspaceId),
+              jsonRequest("POST", team.linus.token, { userIds: [team.ada.user.id] }),
+            ),
+            200,
+            OpenedConversation,
+          );
+          const pair = opened.conversation.id;
+          const first = yield* upload(team, team.linus, pair, pngBytes, "a.png");
+          const second = yield* upload(team, team.linus, pair, pngBytes, "b.png");
+          yield* expectJson(
+            yield* send(team, team.linus, pair, { fileIds: [first.id, second.id] }),
+            200,
+            MessageSent,
+          );
+          yield* expectJson(
+            yield* send(team, team.linus, pair, { text: "words", fileIds: [] }),
+            200,
+            MessageSent,
+          );
+          const added = yield* expectJson(
+            yield* team.fetch(
+              conversationPeoplePath(team.workspaceId, pair),
+              jsonRequest("POST", team.linus.token, {
+                userIds: [team.grace.user.id],
+                history: "shared",
+              }),
+            ),
+            200,
+            OpenedConversation,
+          );
+          const page = yield* expectJson(
+            yield* team.fetch(channelMessagesPath(team.workspaceId, added.conversation.id), {
+              headers: bearer(team.grace.token),
+            }),
+            200,
+            MessagePage,
+          );
+          const [alone, worded] = page.messages;
+          assert.strictEqual(alone?.text, "");
+          assert.deepStrictEqual(alone?.files, []);
+          assert.strictEqual(alone?.filesNotCopied, 2);
+          // Only above 0: a message with none says nothing of it.
+          assert.strictEqual(worded?.text, "words");
+          assert.isFalse(worded !== undefined && "filesNotCopied" in worded);
+          // The original keeps its files, with no count.
+          const original = yield* expectJson(
+            yield* team.fetch(channelMessagesPath(team.workspaceId, pair), {
+              headers: bearer(team.linus.token),
+            }),
+            200,
+            MessagePage,
+          );
+          assert.lengthOf(original.messages[0]?.files ?? [], 2);
+          assert.isFalse(original.messages.some((message) => "filesNotCopied" in message));
         }),
       ),
     timeout,

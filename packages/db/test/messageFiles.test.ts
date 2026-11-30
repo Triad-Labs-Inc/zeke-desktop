@@ -45,7 +45,7 @@ import {
   unsentFilesQuery,
   uploadCountsStatement,
 } from "../src/messageFiles.ts";
-import { blankTextPattern, copyEntriesStatement } from "../src/historyCopy.ts";
+import { copyEntriesStatement } from "../src/historyCopy.ts";
 import { pageQuery } from "../src/messageRows.ts";
 import { mainListPageFilter } from "../src/messages.ts";
 import { messageFiles, messages, type WorkspaceRole } from "../src/schema.ts";
@@ -608,20 +608,28 @@ const say = (
     fileIds: input.fileIds ?? [],
   });
 
-/** The sequences of the rows `channelId` holds, hidden ones included. */
-const storedSequences = (channelId: string) =>
+/** The stored rows of `channelId`, hidden ones included, by sequence. */
+const storedRows = (channelId: string) =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
-    const rows = yield* drizzle
-      .select({ sequence: messages.sequence })
+    return yield* drizzle
+      .select({
+        sequence: messages.sequence,
+        authorUserId: messages.authorUserId,
+        createdAt: messages.createdAt,
+        text: messages.text,
+        deletedAt: messages.deletedAt,
+        fileCount: messages.fileCount,
+        filesNotCopied: messages.filesNotCopied,
+      })
       .from(messages)
-      .where(eq(messages.channelId, channelId));
-    return rows.map((row) => row.sequence);
+      .where(eq(messages.channelId, channelId))
+      .orderBy(messages.sequence);
   });
 
 describe("copying a conversation's history", () => {
   it.live(
-    "copies no file, and leaves out a message of files alone with no reply copied",
+    "copies every message, with how many files were not carried over in place of its files",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -633,68 +641,113 @@ describe("copying a conversation's history", () => {
           const upload = () => team.upload(team.ada, pairId);
           const linusUpload = () => team.upload(team.linus, pairId);
           yield* say(ada, "hello");
-          // Files alone, with no words or only whitespace `trim` removes.
-          const empty = yield* say(ada, "", { fileIds: [yield* upload()] });
-          yield* say(ada, " \n\u3000", { fileIds: [yield* upload()] });
-          yield* say(ada, "caption", { fileIds: [yield* upload()] });
-          // Files alone whose only replies are files alone: all left out.
-          const alone = yield* say(ada, "", { fileIds: [yield* upload()] });
-          const aloneReply = yield* say(linus, "", {
-            fileIds: [yield* linusUpload()],
-            parentMessageId: alone.message.id,
+          const captioned = yield* say(ada, "three pictures", {
+            fileIds: [yield* upload(), yield* upload(), yield* upload()],
           });
-          // A thread that loses a reply of files alone keeps the others.
-          const thread = yield* say(ada, "thread");
-          yield* say(linus, "first", { parentMessageId: thread.message.id });
-          const last = yield* say(linus, "second", { parentMessageId: thread.message.id });
-          const lostReply = yield* say(ada, "", {
-            fileIds: [yield* upload()],
-            parentMessageId: thread.message.id,
+          // Files alone with no reply, with no words or only whitespace.
+          const lonely = yield* say(ada, "", { fileIds: [yield* upload()] });
+          const spaced = yield* say(ada, " \n\u3000", { fileIds: [yield* upload()] });
+          // Files alone with a discussion under it, and a reply of files alone.
+          const screenshot = yield* say(ada, "", { fileIds: [yield* upload()] });
+          yield* say(linus, "nice", { parentMessageId: screenshot.message.id });
+          const fileReply = yield* say(linus, "", {
+            fileIds: [yield* linusUpload(), yield* linusUpload()],
+            parentMessageId: screenshot.message.id,
           });
-          const originalLatest = (yield* listMessagesAfter(ada, { after: 0, limit: 50 }))
-            .latestSequence;
+          // A message with files, deleted: a tombstone, shown for its reply.
+          const deleted = yield* say(ada, "gone", { fileIds: [yield* upload()] });
+          yield* say(linus, "it was", { parentMessageId: deleted.message.id });
+          yield* deleteMessage(ada, { messageId: deleted.message.id });
+          // One a Worker from before files deleted, its count still above 0.
+          const deletedBefore = yield* say(ada, "old", { fileIds: [yield* upload()] });
+          yield* deleteMessageAsBeforeFilesForTests(deletedBefore.message.id);
+          const original = (yield* listMessagesAfter(linus, { after: 0, limit: 50 })).messages;
+          const originalRows = yield* storedRows(pairId);
 
           const added = yield* addConversationPeople(ada, [team.owner], "shared");
           const copyId = added.conversation.id;
-          const copy = yield* team.accessOf(team.ada, copyId);
-          const rows = (yield* listMessagesAfter(copy, { after: 0, limit: 50 })).messages;
-          const written = rows.filter((row) => row.event === null);
-          assert.deepStrictEqual(
-            written.map((row) => row.text),
-            ["hello", "caption", "thread", "first", "second"],
-          );
-          // No file is copied, and no copy is blank.
-          assert.isTrue(written.every((row) => row.files.length === 0));
-          assert.isTrue(written.every((row) => row.text.trim().length > 0));
-          // Not even as a hidden row: the copy has gaps there.
-          const stored = yield* storedSequences(copyId);
-          for (const left of [empty, alone, aloneReply, lostReply]) {
-            assert.notInclude(stored, left.message.sequence);
+          const copyAsLinus = yield* team.accessOf(team.linus, copyId);
+          const copied = (yield* listMessagesAfter(copyAsLinus, { after: 0, limit: 50 })).messages;
+          const bySequence = new Map(copied.map((row) => [row.sequence, row]));
+          const copyOf = (sequence: number) => bySequence.get(sequence);
+
+          // The text is kept, the files are not, only how many.
+          const withText = copyOf(captioned.message.sequence);
+          assert.strictEqual(withText?.text, "three pictures");
+          assert.deepStrictEqual(withText?.files, []);
+          assert.strictEqual(withText?.filesNotCopied, 3);
+          // Files alone, with or without replies: author, time, its own
+          // empty text and the count.
+          for (const [sent, text] of [
+            [lonely, ""],
+            [spaced, " \n\u3000"],
+            [screenshot, ""],
+          ] as const) {
+            const copy = copyOf(sent.message.sequence);
+            assert.strictEqual(copy?.author?.userId, team.ada);
+            assert.strictEqual(copy?.createdAt.getTime(), sent.message.createdAt.getTime());
+            assert.strictEqual(copy?.text, text);
+            assert.isNull(copy?.deletedAt ?? null);
+            assert.deepStrictEqual(copy?.files, []);
+            assert.strictEqual(copy?.filesNotCopied, 1);
           }
-          // The thread's summary counts the replies copied.
-          const copiedThread = written.find((row) => row.text === "thread");
-          assert.strictEqual(copiedThread?.thread?.replyCount, 2);
-          assert.strictEqual(copiedThread?.thread?.lastReplySequence, last.message.sequence);
+          // The reply of files alone too.
+          const replyCopy = copyOf(fileReply.message.sequence);
+          assert.strictEqual(replyCopy?.author?.userId, team.linus);
+          assert.strictEqual(replyCopy?.text, "");
+          assert.strictEqual(replyCopy?.filesNotCopied, 2);
+          // Every thread, summary and seen position is the original's.
+          for (const row of original) {
+            const copy = copyOf(row.sequence);
+            assert.deepStrictEqual(copy?.thread, row.thread, `thread of ${row.sequence}`);
+            assert.strictEqual(copy?.reply?.parentSequence, row.reply?.parentSequence);
+          }
+          const page = yield* listThreadReplies(copyAsLinus, {
+            parentMessageId: copyOf(screenshot.message.sequence)?.id ?? "",
+            before: undefined,
+            limit: 50,
+          });
           assert.deepStrictEqual(
-            copiedThread?.thread?.recentRepliers.map((replier) => replier.userId),
-            [team.linus],
+            page.replies.map((reply) => [reply.text, reply.filesNotCopied ?? 0]),
+            [
+              ["nice", 0],
+              ["", 2],
+            ],
           );
-          // Sequences are kept, with gaps where a row was left out, and the
-          // history line comes after the original's latest.
-          assert.strictEqual(added.historyLines?.conversation, originalLatest + 1);
-          // The original keeps every message and its files.
-          const original = (yield* listMessagesAfter(ada, { after: 0, limit: 50 })).messages;
+          // A tombstone answers no count, and stores none, also one a
+          // Worker from before files deleted.
+          const tombstone = copyOf(deleted.message.sequence);
+          assert.isNotNull(tombstone?.deletedAt ?? null);
+          assert.strictEqual(tombstone?.filesNotCopied, 0);
+          // Every row is copied, hidden ones included: the same sequences,
+          // with no gap, and the history line after the original's latest.
+          const copyRows = yield* storedRows(copyId);
+          assert.deepStrictEqual(
+            copyRows
+              .map((row) => row.sequence)
+              .filter((sequence) => sequence <= originalRows.length),
+            originalRows.map((row) => row.sequence),
+          );
+          assert.strictEqual(added.historyLines?.conversation, originalRows.length + 1);
+          for (const [index, row] of originalRows.entries()) {
+            const copy = copyRows[index];
+            assert.strictEqual(copy?.fileCount, 0);
+            assert.strictEqual(copy?.filesNotCopied, row.deletedAt === null ? row.fileCount : 0);
+          }
+          // The original keeps every message and its files, with no count.
+          const kept = (yield* listMessagesAfter(ada, { after: 0, limit: 50 })).messages;
           assert.strictEqual(
-            original.reduce((sum, row) => sum + row.files.length, 0),
-            6,
+            kept.reduce((sum, row) => sum + row.files.length, 0),
+            8,
           );
+          assert.isTrue(kept.every((row) => row.filesNotCopied === 0));
         }),
       ),
     timeout,
   );
 
   it.live(
-    "keeps the discussion under a picture, under a shown tombstone",
+    "carries the count on in a copy of a copy",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -702,63 +755,95 @@ describe("copying a conversation's history", () => {
           const started = yield* startConversation(yield* team.memberOf(team.ada), [team.linus]);
           const pairId = started.conversation.id;
           const ada = yield* team.accessOf(team.ada, pairId);
-          const linus = yield* team.accessOf(team.linus, pairId);
-          // A screenshot with fifteen replies, by both, and one reply of
-          // files alone after them, which the copy leaves out.
-          const screenshot = yield* say(ada, "", {
-            fileIds: [yield* team.upload(team.ada, pairId)],
+          const sent = yield* say(ada, "two", {
+            fileIds: [yield* team.upload(team.ada, pairId), yield* team.upload(team.ada, pairId)],
           });
-          const replyTexts = Array.from({ length: 15 }, (_, index) => `reply ${index + 1}`);
-          let lastText = screenshot;
-          for (const [index, text] of replyTexts.entries()) {
-            lastText = yield* say(index % 2 === 0 ? linus : ada, text, {
-              parentMessageId: screenshot.message.id,
-            });
-          }
-          yield* say(ada, "", {
-            fileIds: [yield* team.upload(team.ada, pairId)],
-            parentMessageId: screenshot.message.id,
-          });
+          const first = yield* addConversationPeople(ada, [team.owner], "shared");
+          const firstCopy = yield* team.accessOf(team.ada, first.conversation.id);
+          const grace = yield* team.add("Grace");
+          const second = yield* addConversationPeople(firstCopy, [grace], "shared");
+          const secondCopy = yield* team.accessOf(grace, second.conversation.id);
+          const rows = (yield* listMessagesAfter(secondCopy, { after: 0, limit: 50 })).messages;
+          const copy = rows.find((row) => row.sequence === sent.message.sequence);
+          assert.strictEqual(copy?.text, "two");
+          assert.strictEqual(copy?.filesNotCopied, 2);
+          assert.deepStrictEqual(copy?.files, []);
+        }),
+      ),
+    timeout,
+  );
 
+  it.live(
+    "lets the author edit or empty a copied message that had files, and delete it",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const started = yield* startConversation(yield* team.memberOf(team.ada), [team.linus]);
+          const pairId = started.conversation.id;
+          const ada = yield* team.accessOf(team.ada, pairId);
+          const alone = yield* say(ada, "", { fileIds: [yield* team.upload(team.ada, pairId)] });
+          const plain = yield* say(ada, "words");
           const added = yield* addConversationPeople(ada, [team.owner], "shared");
-          const copyId = added.conversation.id;
-          const copyAsLinus = yield* team.accessOf(team.linus, copyId);
-          const rows = (yield* listMessagesAfter(copyAsLinus, { after: 0, limit: 50 })).messages;
-          const tombstone = rows.find((row) => row.sequence === screenshot.message.sequence);
-          assert.isDefined(tombstone);
-          // Deleted when it was sent, with nothing of its own left.
-          assert.strictEqual(
-            tombstone?.deletedAt?.getTime(),
-            screenshot.message.createdAt.getTime(),
+          const copy = yield* team.accessOf(team.ada, added.conversation.id);
+          const rows = (yield* listMessagesAfter(copy, { after: 0, limit: 50 })).messages;
+          const aloneCopy = rows.find((row) => row.sequence === alone.message.sequence);
+          const plainCopy = rows.find((row) => row.sequence === plain.message.sequence);
+
+          // Words added, then taken away again: the count stays.
+          const worded = yield* editMessage(copy, { messageId: aloneCopy?.id ?? "", text: "hi" });
+          assert.strictEqual(worded.message.text, "hi");
+          assert.strictEqual(worded.message.filesNotCopied, 1);
+          const emptied = yield* editMessage(copy, { messageId: aloneCopy?.id ?? "", text: "" });
+          assert.strictEqual(emptied.message.text, "");
+          assert.strictEqual(emptied.message.filesNotCopied, 1);
+          // A copied message that had no file may not be emptied.
+          const refused = yield* Effect.result(
+            editMessage(copy, { messageId: plainCopy?.id ?? "", text: " " }),
           );
-          assert.strictEqual(tombstone?.text, "");
-          assert.isNull(tombstone?.mentions ?? null);
-          assert.lengthOf(tombstone?.files ?? [undefined], 0);
-          // Its summary counts the fifteen replies copied, the newest last.
-          assert.strictEqual(tombstone?.thread?.replyCount, 15);
-          assert.strictEqual(tombstone?.thread?.lastReplySequence, lastText.message.sequence);
-          assert.deepStrictEqual(
-            tombstone?.thread?.recentRepliers.map((replier) => replier.userId),
-            [team.linus, team.ada],
+          assert.isTrue(Result.isFailure(refused));
+          if (Result.isFailure(refused)) {
+            assert.instanceOf(refused.failure, EditEmptiesMessage);
+          }
+          // Deleted, it is a tombstone with no count, read or stored.
+          const gone = yield* deleteMessage(copy, { messageId: aloneCopy?.id ?? "" });
+          assert.strictEqual(gone.messages[0]?.filesNotCopied, 0);
+          const stored = (yield* storedRows(added.conversation.id)).find(
+            (row) => row.sequence === alone.message.sequence,
           );
-          // What Linus had seen of it is copied: no "New".
-          assert.isTrue(tombstone?.thread?.following);
-          assert.strictEqual(tombstone?.thread?.lastSeenSequence, lastText.message.sequence);
-          // The replies read under it, in the copy.
-          const page = yield* listThreadReplies(copyAsLinus, {
-            parentMessageId: tombstone?.id ?? "",
-            before: undefined,
-            limit: 50,
-          });
-          assert.deepStrictEqual(
-            page.replies.map((reply) => reply.text),
-            replyTexts,
+          assert.strictEqual(stored?.filesNotCopied, 0);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "leaves a Worker from before the count reading and writing as it did",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const started = yield* startConversation(yield* team.memberOf(team.ada), [team.linus]);
+          const pairId = started.conversation.id;
+          const ada = yield* team.accessOf(team.ada, pairId);
+          yield* say(ada, "", { fileIds: [yield* team.upload(team.ada, pairId)] });
+          const added = yield* addConversationPeople(ada, [team.owner], "shared");
+          const drizzle = drizzleOf(yield* Database);
+          // Its reads name their columns: the copy reads as a message with
+          // an empty text, which it also lets exist for a message with files.
+          const read = yield* drizzle.execute(
+            sql`select sequence, text, file_count from messages
+              where channel_id = ${added.conversation.id}::uuid and kind = 'text'`,
           );
-          // The original keeps its screenshot.
-          const original = (yield* listMessagesAfter(ada, { after: 0, limit: 50 })).messages;
-          const kept = original.find((row) => row.id === screenshot.message.id);
-          assert.lengthOf(kept?.files ?? [], 1);
-          assert.isNull(kept?.deletedAt ?? null);
+          assert.deepStrictEqual(read.rows, [{ sequence: 1n, text: "", file_count: 0 }]);
+          // Its sends name no count, and write none.
+          const sent = yield* say(ada, "after");
+          const [row] = yield* drizzle
+            .select({ filesNotCopied: messages.filesNotCopied })
+            .from(messages)
+            .where(eq(messages.id, sent.message.id));
+          assert.strictEqual(row?.filesNotCopied, 0);
+          assert.strictEqual(sent.message.filesNotCopied, 0);
         }),
       ),
     timeout,
@@ -779,22 +864,12 @@ describe("copying a conversation's history", () => {
           );
           const plan = JSON.stringify(result.rows);
           assert.notInclude(plan, "Nested Loop");
-          assert.lengthOf(plan.match(/hashed SubPlan/g) ?? [], 2);
+          assert.notInclude(plan, "Join");
+          assert.notInclude(plan, "SubPlan");
         }),
       ),
     timeout,
   );
-
-  it("holds its blank text to what trim removes", () => {
-    const blank = new RegExp(blankTextPattern);
-    for (let code = 0; code <= 0xffff; code += 1) {
-      if (code >= 0xd800 && code <= 0xdfff) {
-        continue;
-      }
-      const character = String.fromCharCode(code);
-      assert.strictEqual(blank.test(character), character.trim() === "", code.toString(16));
-    }
-  });
 });
 
 describe("the sweep after a rollback", () => {

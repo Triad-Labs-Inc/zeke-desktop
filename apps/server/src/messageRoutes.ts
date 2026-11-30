@@ -368,6 +368,7 @@ const toMessage = (message: ChannelMessage): Message => ({
   deletedAt: message.deletedAt === null ? null : DateTime.fromDateUnsafe(message.deletedAt),
   reactions: message.reactions,
   files: message.files.map(toMessageFile),
+  ...(message.filesNotCopied > 0 ? { filesNotCopied: message.filesNotCopied } : {}),
 });
 
 const messagePageResponse = (page: ChannelMessagePage) =>
