@@ -1,6 +1,6 @@
-import type { FileObjects } from "@zeke/db";
-import { Effect } from "effect";
-import { fileKeys, FileStore } from "../FileStore.ts";
+import type { FileObjects, SweepScope } from "@zeke/db";
+import { Clock, Effect } from "effect";
+import { fileKeys, FileStore, storeMaxKeysPerRemove } from "../FileStore.ts";
 import { MessageFiles } from "../MessageFiles.ts";
 import { Rooms } from "../Rooms.ts";
 
@@ -14,39 +14,89 @@ import { Rooms } from "../Rooms.ts";
  * only.
  */
 
-/** How many rows each step of the sweep takes per run, oldest first. */
+/** How many rows each batch of a sweep step takes, oldest first. */
 export const sweepBatchSize = 100;
+
+/**
+ * How long each of the sweep's three steps may go on taking batches: 10
+ * seconds of wall time, so a run lasts about 30 seconds at most. A
+ * scheduled run may last far longer (Cloudflare documents 15 minutes of
+ * wall time for a Cron Trigger, and 30 seconds of CPU time by default);
+ * the run spends its time waiting on Postgres and R2, not on the CPU.
+ */
+export const sweepStepMillis = 10_000;
+
+/**
+ * The most calls to the store one run makes, so it stays well inside a
+ * Worker invocation's subrequest limit (1,000 on the Workers Paid plan
+ * when this was written). A batch is taken only while a whole batch's
+ * worst case still fits: one abort per row and its removal calls.
+ */
+export const sweepStoreCalls = 800;
 
 /** When the sweep runs: every hour, at 23 minutes past (a Workers Cron Trigger). */
 export const sweepSchedule = "23 * * * *";
 
+/** Every key a file can have makes one removal hold this many files at most. */
+const filesPerRemove = Math.floor(storeMaxKeysPerRemove / fileKeys("w", "f").all.length);
+
+/** The store calls {@link deleteFileObjects} makes at most for `count` files. */
+const worstStoreCallsOf = (count: number) => count + Math.ceil(count / filesPerRemove);
+
+/** What {@link deleteFileObjects} did. */
+export interface FileObjectsDeleted {
+  /** The ids whose bytes are now gone: their rows may be forgotten. */
+  readonly deleted: ReadonlyArray<string>;
+  /** How many calls it made to the store. */
+  readonly storeCalls: number;
+}
+
 /**
  * Deletes from the store what `objects` may hold: aborts each unfinished
- * upload (one already finished or gone fails, which is fine: its file key
- * is deleted below), then deletes every file and preview key in one call.
- * Answers the ids whose bytes are now gone: all of them, or none when the
- * delete failed, so no row is forgotten while its bytes may remain.
+ * upload, then forgets those upload ids on the rows so no later removal
+ * aborts them again, then deletes every key of the files, in calls of at
+ * most {@link storeMaxKeysPerRemove} keys. A failed abort is ignored: the
+ * file key is deleted below, and the bucket's lifecycle rule aborts an
+ * upload left unfinished after a day. Answers the ids whose bytes are now
+ * gone (those of every removal call that succeeded), so no row is
+ * forgotten while its bytes may remain.
  */
 export const deleteFileObjects = (
   store: FileStore["Service"],
+  files: MessageFiles["Service"],
   objects: ReadonlyArray<FileObjects>,
 ) =>
   Effect.gen(function* () {
     if (objects.length === 0) {
-      return [];
+      return { deleted: [], storeCalls: 0 } satisfies FileObjectsDeleted;
     }
     const unfinished = objects.flatMap(({ workspaceId, fileId, uploadId }) =>
-      uploadId === null ? [] : [{ key: fileKeys(workspaceId, fileId).file, uploadId }],
+      uploadId === null ? [] : [{ fileId, key: fileKeys(workspaceId, fileId).file, uploadId }],
     );
-    yield* Effect.forEach(unfinished, (upload) => store.abortUpload(upload).pipe(Effect.ignore), {
-      concurrency: 10,
-      discard: true,
-    });
-    const keys = objects.flatMap((object) => fileKeys(object.workspaceId, object.fileId).all);
-    return yield* store.remove(keys).pipe(
-      Effect.as(objects.map((object) => object.fileId)),
-      Effect.catchTag("FileStoreUnavailable", () => Effect.succeed([])),
+    const aborted = yield* Effect.forEach(
+      unfinished,
+      (upload) =>
+        store.abortUpload(upload).pipe(
+          Effect.as([upload.fileId]),
+          Effect.orElseSucceed((): ReadonlyArray<string> => []),
+        ),
+      { concurrency: 10 },
     );
+    yield* files.forgetUploadIds(aborted.flat()).pipe(Effect.ignore);
+    const chunks: Array<ReadonlyArray<FileObjects>> = [];
+    for (let start = 0; start < objects.length; start += filesPerRemove) {
+      chunks.push(objects.slice(start, start + filesPerRemove));
+    }
+    const deleted = yield* Effect.forEach(chunks, (chunk) =>
+      store.remove(chunk.flatMap((object) => fileKeys(object.workspaceId, object.fileId).all)).pipe(
+        Effect.as(chunk.map((object) => object.fileId)),
+        Effect.catchTag("FileStoreUnavailable", () => Effect.succeed<ReadonlyArray<string>>([])),
+      ),
+    );
+    return {
+      deleted: deleted.flat(),
+      storeCalls: unfinished.length + chunks.length,
+    } satisfies FileObjectsDeleted;
   });
 
 /**
@@ -66,8 +116,8 @@ export const removeFilesInBackground = (objects: ReadonlyArray<FileObjects>) =>
     const files = yield* MessageFiles;
     const rooms = yield* Rooms;
     yield* rooms.inBackground(
-      deleteFileObjects(store, objects).pipe(
-        Effect.flatMap((deleted) => files.forget(deleted)),
+      deleteFileObjects(store, files, objects).pipe(
+        Effect.flatMap(({ deleted }) => files.forget(deleted)),
         Effect.asVoid,
         Effect.catchCause(() =>
           Effect.logWarning("Removing a deleted message's files failed; the sweep will."),
@@ -76,10 +126,26 @@ export const removeFilesInBackground = (objects: ReadonlyArray<FileObjects>) =>
     );
   });
 
+/** What one run of the sweep did: counts only. */
+export interface SweepCounts {
+  /** Unsent uploads a day old marked `removing` (rows marked, not bytes deleted). */
+  readonly unsentRemoved: number;
+  /** Files of messages a Worker from before files deleted, marked `removing`. */
+  readonly ofDeletedRemoved: number;
+  /** Rows forgotten after their bytes were deleted. */
+  readonly forgotten: number;
+  /** Steps that failed (each logged); the next run tries them again. */
+  readonly failedSteps: number;
+  /** Whether a step stopped at its time or the run's store calls with work left. */
+  readonly workLeft: boolean;
+}
+
 /**
  * The sweep, run hourly from a Cron Trigger (`Server.ts`), idempotent and
- * bounded: each step takes at most {@link sweepBatchSize} rows, oldest
- * first, through its own index.
+ * bounded. Each step takes batches of {@link sweepBatchSize} rows, oldest
+ * first through its own index, until a batch comes back short (nothing
+ * left), its {@link sweepStepMillis} have passed, or the run's
+ * {@link sweepStoreCalls} could not hold another batch.
  *
  * 1. Uploads never sent, a day old: marked `removing`, their unfinished
  *    uploads aborted and their bytes deleted. Their rows stay through the
@@ -93,29 +159,110 @@ export const removeFilesInBackground = (objects: ReadonlyArray<FileObjects>) =>
  *    stored something since), then the rows forgotten. This also finishes
  *    a sent file whose background removal failed or was lost.
  *
- * A step that fails is logged and the next run tries again. It logs one
- * fixed sentence with counts.
+ * Each step's failure is caught and logged on its own, so one failing
+ * never skips the others (step 3 is the one that finishes every
+ * removal). It logs one fixed sentence with counts, and another when it
+ * stopped with work left. `scope` is for tests only.
  */
-export const sweepFiles = (store: FileStore["Service"], files: MessageFiles["Service"]) =>
+export const sweepFiles = (
+  store: FileStore["Service"],
+  files: MessageFiles["Service"],
+  scope?: SweepScope,
+) =>
   Effect.gen(function* () {
-    const marked = yield* files.markUnsentRemoving(sweepBatchSize);
-    yield* deleteFileObjects(store, marked);
-    const ofDeleted = yield* files.markOfDeletedRemoving(sweepBatchSize);
-    const ofDeletedForgotten = yield* files.forget(yield* deleteFileObjects(store, ofDeleted));
-    const toForget = yield* files.listToForget(sweepBatchSize);
-    const deleted = yield* deleteFileObjects(store, toForget);
-    const forgotten = ofDeletedForgotten + (yield* files.forget(deleted));
-    const counts = {
-      unsentRemoved: marked.length,
-      ofDeletedRemoved: ofDeleted.length,
+    let storeCallsLeft = sweepStoreCalls;
+    let workLeft = false;
+    let failedSteps = 0;
+
+    /**
+     * Runs `batch` until it answers `false` (a short batch: nothing left),
+     * its time is up, or no worst-case batch fits the store calls left.
+     * Answers how many rows it handled; a failure is logged and ends the step.
+     */
+    const runStep = (batch: Effect.Effect<boolean, unknown>) =>
+      Effect.gen(function* () {
+        const deadline = (yield* Clock.currentTimeMillis) + sweepStepMillis;
+        for (;;) {
+          if (storeCallsLeft < worstStoreCallsOf(sweepBatchSize)) {
+            workLeft = true;
+            return;
+          }
+          if (!(yield* batch)) {
+            return;
+          }
+          if ((yield* Clock.currentTimeMillis) >= deadline) {
+            workLeft = true;
+            return;
+          }
+        }
+      }).pipe(
+        Effect.catchCause(() =>
+          Effect.sync(() => {
+            failedSteps += 1;
+          }).pipe(
+            Effect.andThen(
+              Effect.logWarning(
+                "A step of the message files sweep failed; the next run tries again.",
+              ),
+            ),
+          ),
+        ),
+      );
+
+    const deleteBytes = (objects: ReadonlyArray<FileObjects>) =>
+      deleteFileObjects(store, files, objects).pipe(
+        Effect.tap(({ storeCalls }) =>
+          Effect.sync(() => {
+            storeCallsLeft -= storeCalls;
+          }),
+        ),
+        Effect.map(({ deleted }) => deleted),
+      );
+
+    let unsentRemoved = 0;
+    yield* runStep(
+      Effect.gen(function* () {
+        const marked = yield* files.markUnsentRemoving(sweepBatchSize, scope);
+        unsentRemoved += marked.length;
+        yield* deleteBytes(marked);
+        return marked.length === sweepBatchSize;
+      }),
+    );
+
+    let ofDeletedRemoved = 0;
+    let forgotten = 0;
+    yield* runStep(
+      Effect.gen(function* () {
+        const ofDeleted = yield* files.markOfDeletedRemoving(sweepBatchSize, scope);
+        ofDeletedRemoved += ofDeleted.files.length;
+        forgotten += yield* files.forget(yield* deleteBytes(ofDeleted.files));
+        return ofDeleted.messages === sweepBatchSize;
+      }),
+    );
+
+    yield* runStep(
+      Effect.gen(function* () {
+        const toForget = yield* files.listToForget(sweepBatchSize, scope);
+        const forgottenNow = yield* files.forget(yield* deleteBytes(toForget));
+        forgotten += forgottenNow;
+        // Rows left (their bytes could not be deleted) would be listed
+        // again at once: the next run tries them.
+        return toForget.length === sweepBatchSize && forgottenNow === toForget.length;
+      }),
+    );
+
+    const counts: SweepCounts = {
+      unsentRemoved,
+      ofDeletedRemoved,
       forgotten,
+      failedSteps,
+      workLeft,
     };
-    yield* Effect.logInfo("The message files sweep ran.").pipe(Effect.annotateLogs(counts));
+    yield* Effect.logInfo("The message files sweep ran.").pipe(Effect.annotateLogs({ ...counts }));
+    if (workLeft) {
+      yield* Effect.logWarning(
+        "The message files sweep stopped with work left; the next run goes on.",
+      ).pipe(Effect.annotateLogs({ ...counts }));
+    }
     return counts;
-  }).pipe(
-    Effect.catchCause(() =>
-      Effect.logWarning("The message files sweep failed; the next run tries again.").pipe(
-        Effect.as({ unsentRemoved: 0, ofDeletedRemoved: 0, forgotten: 0 }),
-      ),
-    ),
-  );
+  });

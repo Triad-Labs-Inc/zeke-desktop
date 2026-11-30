@@ -6,6 +6,7 @@ import {
   findOwnUpload,
   findReadableFile,
   forgetFiles,
+  forgetUploadIds,
   listFilesToForget,
   markFileReady,
   markFilesOfDeletedRemoving,
@@ -14,6 +15,7 @@ import {
   type OwnFileState,
   type OwnUpload,
   type ReadableFile,
+  type SweepScope,
   recordPiece,
   recordPreview,
   recordUploadId,
@@ -245,19 +247,30 @@ export class MessageFiles extends Context.Service<
       fileIds: ReadonlyArray<string>,
     ) => Effect.Effect<number, WorkspacesUnavailable>;
 
-    /** The sweep's first step (`markUnsentFilesRemoving`). */
+    /** Forgets the upload ids of removing rows whose upload was aborted (`forgetUploadIds`). */
+    readonly forgetUploadIds: (
+      fileIds: ReadonlyArray<string>,
+    ) => Effect.Effect<void, WorkspacesUnavailable>;
+
+    /** The sweep's first step (`markUnsentFilesRemoving`); `scope` for tests only. */
     readonly markUnsentRemoving: (
       limit: number,
+      scope?: SweepScope,
     ) => Effect.Effect<ReadonlyArray<FileObjects>, WorkspacesUnavailable>;
 
-    /** The sweep's rollback step (`markFilesOfDeletedRemoving`). */
+    /** The sweep's rollback step (`markFilesOfDeletedRemoving`); `scope` for tests only. */
     readonly markOfDeletedRemoving: (
       limit: number,
-    ) => Effect.Effect<ReadonlyArray<FileObjects>, WorkspacesUnavailable>;
+      scope?: SweepScope,
+    ) => Effect.Effect<
+      { readonly messages: number; readonly files: ReadonlyArray<FileObjects> },
+      WorkspacesUnavailable
+    >;
 
-    /** The sweep's last step (`listFilesToForget`). */
+    /** The sweep's last step (`listFilesToForget`); `scope` for tests only. */
     readonly listToForget: (
       limit: number,
+      scope?: SweepScope,
     ) => Effect.Effect<ReadonlyArray<FileObjects>, WorkspacesUnavailable>;
   }
 >()("@zeke/server/MessageFiles") {
@@ -275,6 +288,7 @@ export class MessageFiles extends Context.Service<
     startRemoving: () => Effect.fail(workspacesUnavailable),
     findReadable: () => Effect.fail(workspacesUnavailable),
     forget: () => Effect.fail(workspacesUnavailable),
+    forgetUploadIds: () => Effect.fail(workspacesUnavailable),
     markUnsentRemoving: () => Effect.fail(workspacesUnavailable),
     markOfDeletedRemoving: () => Effect.fail(workspacesUnavailable),
     listToForget: () => Effect.fail(workspacesUnavailable),
@@ -331,12 +345,14 @@ export class MessageFiles extends Context.Service<
           }),
         ),
       forget: (fileIds) => run(forgetFiles(fileIds)).pipe(Effect.catchTags(databaseFailures)),
-      markUnsentRemoving: (limit) =>
-        run(markUnsentFilesRemoving(limit)).pipe(Effect.catchTags(databaseFailures)),
-      markOfDeletedRemoving: (limit) =>
-        run(markFilesOfDeletedRemoving(limit)).pipe(Effect.catchTags(databaseFailures)),
-      listToForget: (limit) =>
-        run(listFilesToForget(limit)).pipe(Effect.catchTags(databaseFailures)),
+      forgetUploadIds: (fileIds) =>
+        run(forgetUploadIds(fileIds)).pipe(Effect.catchTags(databaseFailures)),
+      markUnsentRemoving: (limit, scope) =>
+        run(markUnsentFilesRemoving(limit, scope)).pipe(Effect.catchTags(databaseFailures)),
+      markOfDeletedRemoving: (limit, scope) =>
+        run(markFilesOfDeletedRemoving(limit, scope)).pipe(Effect.catchTags(databaseFailures)),
+      listToForget: (limit, scope) =>
+        run(listFilesToForget(limit, scope)).pipe(Effect.catchTags(databaseFailures)),
     });
   };
 }

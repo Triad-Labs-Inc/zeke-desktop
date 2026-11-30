@@ -265,6 +265,38 @@ export const ageMessageFilesForTests = (input: {
       .pipe(Effect.mapError(toDatabaseError));
   });
 
+/**
+ * Inserts `count` rows of unsent uploads by `userId` in the channel, each
+ * `removing` for two hours, as a backlog for the sweep to drain, and
+ * answers their ids. For tests only.
+ */
+export const insertRemovingFilesForTests = (input: {
+  readonly workspaceId: string;
+  readonly channelId: string;
+  readonly userId: string;
+  readonly count: number;
+}): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .insert(messageFiles)
+      .values(
+        Array.from({ length: input.count }, () => ({
+          workspaceId: input.workspaceId,
+          channelId: input.channelId,
+          uploaderUserId: input.userId,
+          name: "backlog",
+          size: 1,
+          status: "removing" as const,
+          createdAt: sql`now() - interval '3 hours'`,
+          removingAt: sql`now() - interval '2 hours'`,
+        })),
+      )
+      .returning({ id: messageFiles.id })
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.map((row) => row.id);
+  });
+
 /** The status of each message file that still has a row, by id. For tests only. */
 export const messageFileStatusesForTests = (
   fileIds: ReadonlyArray<string>,

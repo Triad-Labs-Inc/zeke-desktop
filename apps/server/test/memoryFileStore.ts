@@ -1,6 +1,11 @@
 import { Effect, Option } from "effect";
 import { storeMinPieceSize } from "@zeke/shared";
-import { FileStore, FileStoreUnavailable, type StoredPiece } from "../src/FileStore.ts";
+import {
+  FileStore,
+  FileStoreUnavailable,
+  storeMaxKeysPerRemove,
+  type StoredPiece,
+} from "../src/FileStore.ts";
 
 /** Every byte of `body`; a stream that errors fails, as a store's piece would. */
 const readAll = (body: ReadableStream<Uint8Array>) =>
@@ -49,8 +54,10 @@ const completedParts = (
  * A `FileStore` in memory, for tests: what R2's multipart uploads do, as
  * far as the routes can tell, and as strict: a piece's body must hold
  * exactly its length (as R2's fixed length stream insists), a stream that
- * errors fails the piece, and a complete is refused as R2 refuses one
- * ({@link completedParts}), so a test catches a mistake in the protocol.
+ * errors fails the piece, a complete is refused as R2 refuses one
+ * ({@link completedParts}), and a removal of more keys than R2 takes in
+ * one call fails, so a test catches a mistake in the protocol. Aborting
+ * an upload already finished or aborted succeeds, as with R2.
  * `failNext` makes the next call of a kind fail, as an outage would.
  */
 export const makeMemoryFileStore = () => {
@@ -60,6 +67,10 @@ export const makeMemoryFileStore = () => {
     { readonly key: string; readonly pieces: Map<number, { tag: string; bytes: Uint8Array }> }
   >();
   const failing = new Set<string>();
+  /** Uploads finished or aborted: aborting one again succeeds, as with R2. */
+  const ended = new Set<string>();
+  /** How many aborts were asked for, and how many removal calls made. */
+  const calls = { aborts: 0, removes: 0 };
   let nextId = 0;
 
   const unavailable = Effect.fail(new FileStoreUnavailable());
@@ -108,14 +119,18 @@ export const makeMemoryFileStore = () => {
         }
         objects.set(key, bytes);
         uploads.delete(uploadId);
+        ended.add(uploadId);
         // Finished, but the answer is lost on the way back.
         if (failsNow("finishUploadAnswer")) return yield* unavailable;
         return yield* Effect.void;
       }),
     abortUpload: ({ key, uploadId }) => {
+      calls.aborts += 1;
+      if (ended.has(uploadId)) return Effect.void;
       const upload = uploads.get(uploadId);
       if (upload === undefined || upload.key !== key) return unavailable;
       uploads.delete(uploadId);
+      ended.add(uploadId);
       return Effect.void;
     },
     put: (key, bytes) => {
@@ -144,6 +159,9 @@ export const makeMemoryFileStore = () => {
       return Effect.succeed(objects.has(key));
     },
     remove: (keys) => {
+      calls.removes += 1;
+      // R2 takes at most this many keys in one delete.
+      if (keys.length > storeMaxKeysPerRemove) return unavailable;
       if (failsNow("remove")) return unavailable;
       for (const key of keys) objects.delete(key);
       return Effect.void;
@@ -156,6 +174,8 @@ export const makeMemoryFileStore = () => {
     objects,
     /** The unfinished uploads, by id. */
     uploads,
+    /** How many aborts and removal calls the store was asked for. */
+    calls,
     /** Makes the next call of `call` fail. */
     failNext: (
       call:

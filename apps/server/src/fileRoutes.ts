@@ -415,7 +415,7 @@ const removeUpload = (rawWorkspaceId: string, rawChannelId: string, rawFileId: s
     // The bytes go now; the row waits out the removal grace, and the sweep
     // deletes the bytes again before forgetting it. A store that fails
     // here is the sweep's to finish: the person's remove still succeeded.
-    yield* deleteFileObjects(yield* FileStore, [objects]);
+    yield* deleteFileObjects(yield* FileStore, files, [objects]);
     return yield* encodeRemoved(
       { _tag: "FileUploadRemoved", fileId: objects.fileId },
       privateResponse,

@@ -58,6 +58,7 @@ describe("@zeke/db exports", () => {
       "findRoutingNote",
       "findWorkspaceMember",
       "forgetFiles",
+      "forgetUploadIds",
       "hideConversation",
       "joinChannel",
       "leaveChannel",
@@ -121,6 +122,7 @@ describe("@zeke/db exports", () => {
       "deleteWorkspacesOfUserForTests",
       "expireWorkspaceInvitesForTests",
       "insertMessagesForTests",
+      "insertRemovingFilesForTests",
       "messageFileStatusesForTests",
       "removeConversationReachForTests",
     ]);

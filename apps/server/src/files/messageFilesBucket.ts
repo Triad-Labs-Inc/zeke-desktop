@@ -1,6 +1,6 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { RemovalPolicy, RuntimeContext } from "alchemy";
-import { Effect, Option } from "effect";
+import { Effect, Option, Predicate } from "effect";
 import { FileStore, FileStoreUnavailable } from "../FileStore.ts";
 import type { ConnectedDatabaseKind } from "../serverDatabase.ts";
 
@@ -77,6 +77,15 @@ const answerFailure = <A>(
     ),
   );
 
+/**
+ * R2's error code for a multipart upload it does not have (`NoSuchUpload`):
+ * an abort that gets it has nothing left to abort.
+ */
+const noSuchUploadCode = 10024;
+
+const isNoSuchUpload = (error: Cloudflare.R2.R2Error) =>
+  Predicate.hasProperty(error.cause, "code") && error.cause.code === noSuchUploadCode;
+
 /** The `FileStore` over the bucket, through the Worker's binding. */
 const fileStoreFromBucket = (bucket: Cloudflare.R2.ReadWriteBucketClient) =>
   FileStore.of({
@@ -106,9 +115,11 @@ const fileStoreFromBucket = (bucket: Cloudflare.R2.ReadWriteBucketClient) =>
       ).pipe(Effect.asVoid),
     abortUpload: ({ key, uploadId }) =>
       answerFailure(
-        bucket
-          .resumeMultipartUpload(key, uploadId)
-          .pipe(Effect.flatMap((upload) => upload.abort())),
+        bucket.resumeMultipartUpload(key, uploadId).pipe(
+          Effect.flatMap((upload) => upload.abort()),
+          // Gone already: not a failure, and not logged as one.
+          Effect.catchIf(isNoSuchUpload, () => Effect.void),
+        ),
       ),
     put: (key, bytes) => answerFailure(bucket.put(key, bytes)).pipe(Effect.asVoid),
     read: (key, span) =>

@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   ageMessageFilesForTests,
   deleteMessageAsBeforeFilesForTests,
+  insertRemovingFilesForTests,
   messageFileStatusesForTests,
 } from "@zeke/db/testing";
 import {
@@ -53,7 +54,7 @@ import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { Downloads } from "../src/Downloads.ts";
-import { sweepFiles } from "../src/files/fileRemoval.ts";
+import { deleteFileObjects, sweepBatchSize, sweepFiles } from "../src/files/fileRemoval.ts";
 import { fileKeys, FileStore } from "../src/FileStore.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
@@ -64,6 +65,7 @@ import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { Workspaces, workspacesUnavailable } from "../src/Workspaces.ts";
+import { makeMemoryFileStore } from "./memoryFileStore.ts";
 import { makeTestFetch, type TestSession } from "./testBetterAuth.ts";
 import {
   bearer,
@@ -955,8 +957,10 @@ describe("nothing is orphaned", () => {
             ageMessageFilesForTests({ fileIds: [open.fileId, forgotten.id], startedHoursAgo: 25 }),
           );
           const store = team.memoryFiles.store;
-          const firstRun = yield* sweepFiles(store, team.messageFiles);
-          assert.isAtLeast(firstRun.unsentRemoved, 2);
+          const firstRun = yield* sweepFiles(store, team.messageFiles, {
+            workspaceId: team.workspaceId,
+          });
+          assert.strictEqual(firstRun.unsentRemoved, 2);
           // Their unfinished upload is aborted and their bytes are gone; the
           // fresh upload is kept.
           assert.strictEqual(team.memoryFiles.uploads.size, 0);
@@ -971,12 +975,12 @@ describe("nothing is orphaned", () => {
             team.database,
             ageMessageFilesForTests({ fileIds: ids, removingMinutesAgo: 61 }),
           );
-          yield* sweepFiles(store, team.messageFiles);
+          yield* sweepFiles(store, team.messageFiles, { workspaceId: team.workspaceId });
           const left = yield* onDatabase(team.database, messageFileStatusesForTests(ids));
           assert.strictEqual(left.size, 0);
           assert.isFalse(team.memoryFiles.objects.has(fileKeys(team.workspaceId, file.id).file));
           // Idempotent: another run finds nothing of theirs.
-          yield* sweepFiles(store, team.messageFiles);
+          yield* sweepFiles(store, team.messageFiles, { workspaceId: team.workspaceId });
           assert.isTrue(team.memoryFiles.objects.has(fileKeys(team.workspaceId, fresh.id).file));
         }),
       ),
@@ -1112,8 +1116,10 @@ describe("nothing is orphaned", () => {
             FileNotFound,
           );
           assert.isTrue(team.memoryFiles.objects.has(fileKeys(team.workspaceId, file.id).file));
-          const run = yield* sweepFiles(team.memoryFiles.store, team.messageFiles);
-          assert.isAtLeast(run.ofDeletedRemoved, 1);
+          const run = yield* sweepFiles(team.memoryFiles.store, team.messageFiles, {
+            workspaceId: team.workspaceId,
+          });
+          assert.strictEqual(run.ofDeletedRemoved, 1);
           assert.isFalse(team.memoryFiles.objects.has(fileKeys(team.workspaceId, file.id).file));
           const rows = yield* onDatabase(
             team.database,
@@ -1452,6 +1458,92 @@ describe("completing", () => {
   );
 });
 
+describe("the sweep", () => {
+  it.live(
+    "drains a backlog of more than one batch in one run, and each step fails on its own",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const scope = { workspaceId: team.workspaceId };
+          const backlog = yield* onDatabase(
+            team.database,
+            insertRemovingFilesForTests({
+              workspaceId: team.workspaceId,
+              channelId: generalId,
+              userId: team.linus.user.id,
+              count: sweepBatchSize * 2 + 50,
+            }),
+          );
+          // The first steps fail; the last still finishes every removal.
+          const failing: MessageFiles["Service"] = {
+            ...team.messageFiles,
+            markUnsentRemoving: () => Effect.fail(workspacesUnavailable),
+            markOfDeletedRemoving: () => Effect.fail(workspacesUnavailable),
+          };
+          const run = yield* sweepFiles(team.memoryFiles.store, failing, scope);
+          assert.strictEqual(run.failedSteps, 2);
+          assert.strictEqual(run.forgotten, backlog.length);
+          assert.isFalse(run.workLeft);
+          const left = yield* onDatabase(team.database, messageFileStatusesForTests(backlog));
+          assert.strictEqual(left.size, 0);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "aborts an upload once, however many removals and runs pass over it",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const fileId = yield* uploadUncompleted(team, team.linus, generalId, pngBytes);
+          yield* expectJson(
+            yield* team.fetch(channelFilePath(team.workspaceId, generalId, fileId), {
+              method: "DELETE",
+              headers: jsonHeaders(team.linus.token),
+            }),
+            200,
+            FileUploadRemoved,
+          );
+          assert.strictEqual(team.memoryFiles.calls.aborts, 1);
+          yield* onDatabase(
+            team.database,
+            ageMessageFilesForTests({ fileIds: [fileId], removingMinutesAgo: 61 }),
+          );
+          const run = yield* sweepFiles(team.memoryFiles.store, team.messageFiles, {
+            workspaceId: team.workspaceId,
+          });
+          assert.strictEqual(run.forgotten, 1);
+          assert.strictEqual(team.memoryFiles.calls.aborts, 1);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "deletes many files in calls the store takes",
+    () =>
+      Effect.gen(function* () {
+        const memory = makeMemoryFileStore();
+        const objects = Array.from({ length: 400 }, () => ({
+          workspaceId: crypto.randomUUID(),
+          fileId: crypto.randomUUID(),
+          uploadId: null,
+        }));
+        for (const object of objects) {
+          memory.objects.set(fileKeys(object.workspaceId, object.fileId).file, new Uint8Array(1));
+        }
+        const done = yield* deleteFileObjects(memory.store, MessageFiles.unavailable, objects);
+        assert.strictEqual(done.deleted.length, objects.length);
+        assert.strictEqual(memory.objects.size, 0);
+        assert.isAtLeast(memory.calls.removes, 3);
+      }),
+    timeout,
+  );
+});
+
 describe("a conversation's copied history", () => {
   it.live(
     "answers how many files a copied message had, and no file",
@@ -1572,9 +1664,9 @@ describe("the logs", () => {
             method: "DELETE",
             headers: jsonHeaders(team.linus.token),
           });
-          yield* sweepFiles(team.memoryFiles.store, team.messageFiles).pipe(
-            Effect.provide(Logger.layer([collectLogs])),
-          );
+          yield* sweepFiles(team.memoryFiles.store, team.messageFiles, {
+            workspaceId: team.workspaceId,
+          }).pipe(Effect.provide(Logger.layer([collectLogs])));
           const all = logLines.join("\n");
           assert.notInclude(all, secretName);
           assert.notInclude(all, "zq-distinctive-bytes");

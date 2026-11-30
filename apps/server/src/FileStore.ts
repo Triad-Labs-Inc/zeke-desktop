@@ -26,6 +26,13 @@ export class FileStoreUnavailable extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("FileStoreUnavailable", {}) {}
 
+/**
+ * The most keys one {@link FileStore} `remove` call takes: R2's limit for
+ * the Workers binding's `delete(keys)` is 1,000 keys a call. Callers
+ * split larger removals; the tests' in-memory store refuses more.
+ */
+export const storeMaxKeysPerRemove = 1000;
+
 /** One stored piece of an upload: its number, and the tag the store gave it. */
 export interface StoredPiece {
   readonly piece: number;
@@ -74,8 +81,8 @@ export class FileStore extends Context.Service<
 
     /**
      * Aborts the upload `uploadId` of `key`, throwing its pieces away. One
-     * already finished or aborted fails; the caller decides whether that
-     * matters.
+     * already finished or aborted succeeds, as with R2 (and so does one R2
+     * answers "no such upload" for: there is nothing left to abort).
      */
     readonly abortUpload: (input: {
       readonly key: string;
@@ -97,7 +104,10 @@ export class FileStore extends Context.Service<
     /** Whether something is stored at `key`, asked without reading it. */
     readonly exists: (key: string) => Effect.Effect<boolean, FileStoreUnavailable>;
 
-    /** Deletes `keys`; a key with nothing stored is fine. */
+    /**
+     * Deletes `keys`, at most {@link storeMaxKeysPerRemove}; a key with
+     * nothing stored is fine.
+     */
     readonly remove: (keys: ReadonlyArray<string>) => Effect.Effect<void, FileStoreUnavailable>;
   }
 >()("@zeke/server/FileStore") {

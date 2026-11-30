@@ -167,6 +167,9 @@ export interface ReadableFile {
   } | null;
 }
 
+/** What every removal writes first: the row is `removing`, from now. */
+const markedRemoving = { status: "removing", removingAt: sql`now()` } as const;
+
 /** The columns of {@link FileObjects}: what a removal needs of a row. */
 const fileObjectColumns = {
   workspaceId: messageFiles.workspaceId,
@@ -741,7 +744,7 @@ export const startRemovingUpload = (
     const drizzle = drizzleOf(yield* Database);
     const [row] = yield* drizzle
       .update(messageFiles)
-      .set({ status: "removing", removingAt: sql`now()` })
+      .set(markedRemoving)
       .where(
         and(
           ownFile(access, fileId),
@@ -908,7 +911,7 @@ export const startRemovingFilesOf = (
 ): Effect.Effect<ReadonlyArray<FileObjects>, DatabaseError> =>
   tx
     .update(messageFiles)
-    .set({ status: "removing", removingAt: sql`now()` })
+    .set(markedRemoving)
     .where(
       and(
         inChannel(access),
@@ -953,6 +956,15 @@ export const forgetFiles = (
   }).pipe(Effect.withSpan("forgetFiles"));
 
 /**
+ * Limits the sweep's steps to one workspace's rows. For tests only, so a
+ * test sweeps the rows it made and not the whole local database: the
+ * Worker's sweep always runs unscoped.
+ */
+export interface SweepScope {
+  readonly workspaceId: string;
+}
+
+/**
  * The sweep's first step: marks `removing` at most `limit` uploads never
  * sent and started more than {@link unsentFileLifetimeHours} ago, oldest
  * first through `message_files_unsent_idx`, and answers what the store may
@@ -962,19 +974,24 @@ export const forgetFiles = (
  */
 export const markUnsentFilesRemoving = (
   limit: number,
+  scope?: SweepScope,
 ): Effect.Effect<ReadonlyArray<FileObjects>, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     return yield* drizzle
       .update(messageFiles)
-      .set({ status: "removing", removingAt: sql`now()` })
-      .where(inArray(messageFiles.id, unsentFilesQuery(drizzle, limit)))
+      .set(markedRemoving)
+      .where(inArray(messageFiles.id, unsentFilesQuery(drizzle, limit, scope)))
       .returning(fileObjectColumns)
       .pipe(Effect.mapError(toDatabaseError));
   }).pipe(Effect.withSpan("markUnsentFilesRemoving"));
 
 /** The unsent uploads past their lifetime, oldest first; see {@link markUnsentFilesRemoving}. */
-export const unsentFilesQuery = (db: EffectPgDatabase | Transaction, limit: number) =>
+export const unsentFilesQuery = (
+  db: EffectPgDatabase | Transaction,
+  limit: number,
+  scope?: SweepScope,
+) =>
   db
     .select({ id: messageFiles.id })
     .from(messageFiles)
@@ -983,6 +1000,7 @@ export const unsentFilesQuery = (db: EffectPgDatabase | Transaction, limit: numb
         isNull(messageFiles.messageId),
         ne(messageFiles.status, "removing"),
         lt(messageFiles.createdAt, sql`now() - make_interval(hours => ${unsentFileLifetimeHours})`),
+        scope === undefined ? undefined : eq(messageFiles.workspaceId, scope.workspaceId),
       ),
     )
     .orderBy(asc(messageFiles.createdAt))
@@ -997,30 +1015,51 @@ export const unsentFilesQuery = (db: EffectPgDatabase | Transaction, limit: numb
  * `schema.ts`). For at most `limit` of them, oldest deletion first through
  * `messages_deleted_with_files_idx` (which holds only them), it marks
  * their `ready` files `removing` through `message_files_message_idx`, sets
- * the count to 0, and answers what the store holds for those files, for
- * the sweep to delete and then forget at once (they are sent files). One
- * statement; rows another statement holds are skipped. Without it such
- * files would stay stored for ever, though no download serves them.
+ * the count to 0, and answers how many messages it took and what the
+ * store holds for their files, for the sweep to delete and then forget
+ * (they are sent files). One statement; rows another statement holds are
+ * skipped. Without it such files would stay stored for ever, though no
+ * download serves them.
  */
 export const markFilesOfDeletedRemoving = (
   limit: number,
-): Effect.Effect<ReadonlyArray<FileObjects>, DatabaseError, Database> =>
+  scope?: SweepScope,
+): Effect.Effect<
+  { readonly messages: number; readonly files: ReadonlyArray<FileObjects> },
+  DatabaseError,
+  Database
+> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
-    return yield* drizzle
-      .execute<{
-        readonly workspaceId: string;
-        readonly fileId: string;
-        readonly uploadId: string | null;
-      }>(filesOfDeletedStatement(limit), "objects")
+    const [row] = yield* drizzle
+      .execute<{ readonly messages: number | string; readonly files: unknown }>(
+        filesOfDeletedStatement(limit, scope),
+        "objects",
+      )
       .pipe(Effect.mapError(toDatabaseError));
+    return {
+      messages: Number(row?.messages ?? 0),
+      files: decodeFileObjects(row?.files ?? []),
+    };
   }).pipe(Effect.withSpan("markFilesOfDeletedRemoving"));
 
+/** The files {@link filesOfDeletedStatement} answers, checked when read. */
+const decodeFileObjects = Schema.decodeUnknownSync(
+  Schema.Array(
+    Schema.Struct({
+      workspaceId: Schema.String,
+      fileId: Schema.String,
+      uploadId: Schema.NullOr(Schema.String),
+    }),
+  ),
+);
+
 /** The statement of {@link markFilesOfDeletedRemoving}, for a test to `EXPLAIN`. */
-export const filesOfDeletedStatement = (limit: number) =>
+export const filesOfDeletedStatement = (limit: number, scope?: SweepScope) =>
   sql`with deleted as (
     select ${messages.id} as id, ${messages.channelId} as channel_id from ${messages}
     where ${messages.deletedAt} is not null and ${messages.fileCount} > 0
+      ${scope === undefined ? sql`` : sql`and ${messages.workspaceId} = ${scope.workspaceId}`}
     order by ${messages.deletedAt}
     limit ${limit}
     for update skip locked
@@ -1035,10 +1074,13 @@ export const filesOfDeletedStatement = (limit: number) =>
     returning ${messageFiles.workspaceId} as workspace_id, ${messageFiles.id} as id,
       ${messageFiles.uploadId} as upload_id
   )
-  select workspace_id as "workspaceId", id as "fileId", upload_id as "uploadId" from marked`;
+  select (select count(*) from deleted)::integer as "messages",
+    coalesce((select json_agg(json_build_object(
+      'workspaceId', workspace_id, 'fileId', id, 'uploadId', upload_id)) from marked),
+      '[]'::json) as "files"`;
 
 /**
- * The sweep's second step: at most `limit` rows `removing` for longer than
+ * The sweep's last step: at most `limit` rows `removing` for longer than
  * {@link removalGraceMinutes}, oldest first through
  * `message_files_removing_idx`: rows whose background removal failed or
  * was lost, and unsent uploads whose grace has passed. The sweep deletes
@@ -1046,14 +1088,19 @@ export const filesOfDeletedStatement = (limit: number) =>
  */
 export const listFilesToForget = (
   limit: number,
+  scope?: SweepScope,
 ): Effect.Effect<ReadonlyArray<FileObjects>, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
-    return yield* filesToForgetQuery(drizzle, limit).pipe(Effect.mapError(toDatabaseError));
+    return yield* filesToForgetQuery(drizzle, limit, scope).pipe(Effect.mapError(toDatabaseError));
   }).pipe(Effect.withSpan("listFilesToForget"));
 
 /** The query of {@link listFilesToForget}, for a test to `EXPLAIN`. */
-export const filesToForgetQuery = (db: EffectPgDatabase | Transaction, limit: number) =>
+export const filesToForgetQuery = (
+  db: EffectPgDatabase | Transaction,
+  limit: number,
+  scope?: SweepScope,
+) =>
   db
     .select(fileObjectColumns)
     .from(messageFiles)
@@ -1061,7 +1108,29 @@ export const filesToForgetQuery = (db: EffectPgDatabase | Transaction, limit: nu
       and(
         eq(messageFiles.status, "removing"),
         lt(messageFiles.removingAt, sql`now() - make_interval(mins => ${removalGraceMinutes})`),
+        scope === undefined ? undefined : eq(messageFiles.workspaceId, scope.workspaceId),
       ),
     )
     .orderBy(asc(messageFiles.removingAt))
     .limit(limit);
+
+/**
+ * Forgets the store's upload ids of `fileIds`, rows `removing` whose
+ * unfinished upload the server just aborted, so no later removal or sweep
+ * aborts it again (aborting one that is gone is a failure in the store,
+ * which would be logged as one). One statement by primary keys.
+ */
+export const forgetUploadIds = (
+  fileIds: ReadonlyArray<string>,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (fileIds.length === 0) {
+      return;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(messageFiles)
+      .set({ uploadId: null })
+      .where(and(inArray(messageFiles.id, [...fileIds]), eq(messageFiles.status, "removing")))
+      .pipe(Effect.mapError(toDatabaseError));
+  }).pipe(Effect.withSpan("forgetUploadIds"));

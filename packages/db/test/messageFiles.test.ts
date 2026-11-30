@@ -23,6 +23,7 @@ import {
   findReadableFile,
   findWorkspaceMember,
   forgetFiles,
+  forgetUploadIds,
   listChannelsOf,
   listFilesToForget,
   listMessagesAfter,
@@ -702,15 +703,20 @@ describe("removing and the sweep", () => {
             uploadId: `upload-${removed}`,
           });
           // No writer records anything for it any more.
-          const late = yield* Effect.result(
+          yield* failsWith(
             recordPiece(access, { fileId: removed, piece: 1, tag: "t", kind: null }),
+            "MessageFileNotReady",
           );
-          assert.isTrue(Result.isFailure(late));
+          // Once its upload is aborted, its id is forgotten, so nothing
+          // aborts it again; only a removing row's.
+          const stillOpen = yield* team.upload(team.ada, team.generalId, { ready: false });
+          yield* forgetUploadIds([removed, stillOpen]);
+          assert.strictEqual((yield* rowOf(removed))?.uploadId, null);
+          assert.strictEqual((yield* rowOf(stillOpen))?.uploadId, `upload-${stillOpen}`);
           // A sent file goes only with its message.
           const sentFile = yield* team.upload(team.ada, team.generalId);
           yield* team.send(team.ada, team.generalId, "", [sentFile]);
-          const notUnsent = yield* Effect.result(startRemovingUpload(access, sentFile));
-          assert.isTrue(Result.isFailure(notUnsent));
+          yield* failsWith(startRemovingUpload(access, sentFile), "MessageFileNotFound");
           // The row waits out the grace before it is forgotten.
           assert.strictEqual(yield* forgetFiles([removed]), 0);
 
@@ -718,19 +724,22 @@ describe("removing and the sweep", () => {
           const old = yield* team.upload(team.ada, team.generalId);
           const recent = yield* team.upload(team.ada, team.generalId);
           yield* age([old], "created_at", "25 hours");
-          const marked = (yield* markUnsentFilesRemoving(100)).map((file) => file.fileId);
-          assert.include(marked, old);
-          assert.notInclude(marked, recent);
-          assert.notInclude(marked, sentFile);
-          // Idempotent: a second run marks it no more.
-          assert.notInclude(
-            (yield* markUnsentFilesRemoving(100)).map((file) => file.fileId),
-            old,
+          const scope = { workspaceId: team.workspaceId };
+          const marked = yield* markUnsentFilesRemoving(100, scope);
+          assert.deepStrictEqual(
+            marked.map((file) => file.fileId),
+            [old],
           );
+          assert.notInclude(
+            marked.map((file) => file.fileId),
+            recent,
+          );
+          // Idempotent: a second run marks it no more.
+          assert.lengthOf(yield* markUnsentFilesRemoving(100, scope), 0);
           // Past the grace, both removals are listed, then forgotten.
           yield* age([old, removed], "removing_at", "61 minutes");
-          const listed = (yield* listFilesToForget(100)).map((file) => file.fileId);
-          assert.includeMembers(listed, [old, removed]);
+          const listed = (yield* listFilesToForget(100, scope)).map((file) => file.fileId);
+          assert.sameMembers(listed, [old, removed]);
           assert.strictEqual(yield* forgetFiles([old, removed]), 2);
           const drizzle = drizzleOf(yield* Database);
           const left = yield* drizzle
@@ -1055,24 +1064,22 @@ describe("the sweep after a rollback", () => {
           const keptFile = yield* team.upload(team.ada, team.generalId);
           yield* team.send(team.ada, team.generalId, "kept", [keptFile]);
 
-          const marked = yield* markFilesOfDeletedRemoving(100);
-          const markedIds = marked.map((file) => file.fileId);
-          assert.include(markedIds, oldFile);
-          assert.notInclude(markedIds, newFile);
-          assert.notInclude(markedIds, keptFile);
-          assert.deepInclude(marked, {
-            workspaceId: team.workspaceId,
-            fileId: oldFile,
-            uploadId: null,
-          });
+          const scope = { workspaceId: team.workspaceId };
+          const ofDeleted = yield* markFilesOfDeletedRemoving(100, scope);
+          // One message of this workspace was deleted by the older Worker.
+          assert.strictEqual(ofDeleted.messages, 1);
+          const marked = ofDeleted.files;
+          assert.deepStrictEqual(marked, [
+            { workspaceId: team.workspaceId, fileId: oldFile, uploadId: null },
+          ]);
           assert.strictEqual((yield* rowOf(oldFile))?.status, "removing");
           assert.strictEqual((yield* rowOf(keptFile))?.status, "ready");
           assert.strictEqual(yield* fileCountOf(oldDelete.message.id), 0);
           // Done once: the next run finds it no more.
-          assert.notInclude(
-            (yield* markFilesOfDeletedRemoving(100)).map((file) => file.fileId),
-            oldFile,
-          );
+          assert.deepStrictEqual(yield* markFilesOfDeletedRemoving(100, scope), {
+            messages: 0,
+            files: [],
+          });
           // A sent file's row is forgotten once its bytes are gone, a
           // minute after its start.
           yield* age([oldFile], "created_at", "61 seconds");
