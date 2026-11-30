@@ -462,6 +462,18 @@ describe("@channel or @here added by an edit", () => {
     expect(await screen.findByRole("alertdialog")).toBeTruthy();
     expect(callsNamed(zeke, "editMessage")).toEqual([]);
   });
+
+  it("does not ask for a token that stays inside code, which notifies nobody", async () => {
+    const inCode = message(4, "Type `<!channel>` to", {}, ada);
+    const zeke = renderEdits(crowded([inCode]));
+    const row = rowOf(await mainList(), "Type");
+    const user = userEvent.setup();
+    const box = await editFromMenu(user, row);
+    await user.type(box, " say it", { skipClick: true });
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(callsNamed(zeke, "editMessage")).toHaveLength(1));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
 });
 
 describe("The keys that start an edit", () => {

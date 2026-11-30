@@ -480,9 +480,10 @@ export function MessageComposer({
           peopleInChannel: mentions.peopleInChannel,
           isPlainReply: edit.isPlainReply,
         });
-    // Counted as the server counts it: never in code or after a backslash.
+    // An edit notifies only for a broadcast the saved text did not count
+    // already; `@channel` saved covers `@here`, which reaches fewer people.
     const savedClaims = mentionClaimsOf(edit.savedText);
-    const alreadySaid = broadcast === "channel" ? savedClaims.channel : savedClaims.here;
+    const alreadySaid = savedClaims.channel || (broadcast === "here" && savedClaims.here);
     if (broadcast !== undefined && !alreadySaid) {
       setWarning(broadcast);
       return;

@@ -452,8 +452,10 @@ export const broadcastNeedingWarning = (input: {
   if (input.isPlainReply || input.peopleInChannel < broadcastWarningFrom) {
     return undefined;
   }
-  if (input.sentText.includes(channelToken)) {
+  // Counted as the server counts it: never in code or after a backslash.
+  const claims = mentionClaimsOf(input.sentText);
+  if (claims.channel) {
     return "channel";
   }
-  return input.sentText.includes(hereToken) ? "here" : undefined;
+  return claims.here ? "here" : undefined;
 };

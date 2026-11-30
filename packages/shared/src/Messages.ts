@@ -377,8 +377,8 @@ export const Message = Schema.TaggedStruct("Message", {
   mentionsReader: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
   /**
    * With `mentionsReader`, the change number of the edit that made the
-   * message count as a mention for the reader: `null` when it has since
-   * the send (or does not count). An app told of an edit (the live
+   * message count as a mention for the reader: `null` when the send made
+   * it count, or when it does not count. An app told of an edit (the live
    * `MessagesChanged` in `Live.ts`) notifies the reader only when this is
    * that edit's `change`, so nobody is told twice. Missing from a server
    * from before it, which an app reads as `null`.
