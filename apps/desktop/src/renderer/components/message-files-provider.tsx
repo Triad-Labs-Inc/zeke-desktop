@@ -1,5 +1,6 @@
-import type { MessageFilesViewEncoded } from "@zeke/shared";
+import type { MessageFilesViewEncoded, MessagesViewEncoded } from "@zeke/shared";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useState } from "react";
+import { isLargeViewGone } from "../lib/messageFiles.ts";
 import { useMainProcessView } from "../lib/useMainProcessView.ts";
 import {
   createMessageFilesStore,
@@ -34,8 +35,20 @@ const onMessageFilesChanged = (listener: (view: TaggedFilesView) => void) =>
  *
  * Its children are created by the app shell, so a new view (a download's
  * progress) renders only the parts whose file it changed (the store's).
+ *
+ * It takes the messages view the app shell already holds, only to close
+ * the large view once its message is no longer on screen
+ * (`isLargeViewGone`): deleted, another channel shown, its thread closed,
+ * its account signed out. That renders this provider and the viewer, and
+ * no row: the rows are the app shell's children, memoised on their own.
  */
-export function MessageFilesProvider({ children }: { children: ReactNode }) {
+export function MessageFilesProvider({
+  messagesView,
+  children,
+}: {
+  messagesView: MessagesViewEncoded | undefined;
+  children: ReactNode;
+}) {
   const { view, act } = useMainProcessView("message files", getMessageFiles, onMessageFilesChanged);
   const [store] = useState(createMessageFilesStore);
   // Before paint, so a file's new state never shows a frame late.
@@ -61,7 +74,12 @@ export function MessageFilesProvider({ children }: { children: ReactNode }) {
         {children}
         {large === null ? null : (
           // Keyed by the message, so another message's pictures start afresh.
-          <ImageViewer key={large.messageId} request={large} onClose={close} />
+          <ImageViewer
+            key={large.messageId}
+            request={large}
+            gone={isLargeViewGone(messagesView, large.place, large.messageId)}
+            onClose={close}
+          />
         )}
       </MessageFilesStoreContext>
     </MessageFileActionsContext>

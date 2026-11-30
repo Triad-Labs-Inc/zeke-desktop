@@ -115,7 +115,7 @@ export function AppShell() {
         {/* Its own state, so an upload's progress renders only the message boxes. */}
         <AttachmentsProvider>
           {/* Its own state too, so a download's progress or the large view renders no row. */}
-          <MessageFilesProvider>
+          <MessageFilesProvider messagesView={messages.view}>
             <ComposerChoicesContext value={composerChoices}>
               <MainArea
                 accounts={accounts}

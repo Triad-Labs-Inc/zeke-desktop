@@ -1,3 +1,4 @@
+import type { MessagesViewEncoded } from "@zeke/shared";
 import { describe, expect, it } from "vitest";
 import {
   fileStateOf,
@@ -5,9 +6,11 @@ import {
   filesKeyOf,
   filesNotCarriedOverWords,
   filesOfKey,
+  isLargeViewGone,
   isTooLargeToShow,
   largeViewLine,
   largeViewMaxBytes,
+  shownPictureIndex,
   singleImageBox,
   splitFiles,
 } from "../src/renderer/lib/messageFiles.ts";
@@ -172,5 +175,107 @@ describe("what the window knows of a file", () => {
       tileRefused: false,
       wholeRefused: false,
     });
+  });
+});
+
+describe("the large view's picture and its message", () => {
+  it("shows the picture asked for, else the next still available, else none", () => {
+    expect(shownPictureIndex(1, [false, false, false])).toBe(1);
+    expect(shownPictureIndex(1, [false, true, false])).toBe(2);
+    expect(shownPictureIndex(2, [false, true, true])).toBe(0);
+    expect(shownPictureIndex(0, [true, true])).toBeNull();
+  });
+
+  const place = {
+    accountId: "a-1",
+    workspaceId: "w-1",
+    channelId: "c-1",
+    placeName: "#general",
+    threadId: null,
+  };
+  type ChannelView = NonNullable<MessagesViewEncoded["channel"]>;
+  type ListedMessage = ChannelView["messages"][number];
+  const withFiles: ListedMessage = {
+    id: "m-1",
+    sequence: 1,
+    author: { userId: "u-1", name: "Ada" },
+    isOwn: false,
+    text: "",
+    sentAt: "2026-11-30T10:00:00.000Z",
+    event: null,
+    thread: null,
+    reply: null,
+    mentions: null,
+    mentionsReader: false,
+    editedAt: null,
+    change: 0,
+    canEdit: false,
+    deleted: false,
+    reactions: [],
+    files: [photo],
+  };
+  const viewOf = (channel: Partial<ChannelView> | null): MessagesViewEncoded => ({
+    _tag: "MessagesView",
+    unsentCounts: [],
+    goneUnsent: [],
+    uncheckedAccounts: [],
+    notice: null,
+    channel:
+      channel === null
+        ? null
+        : {
+            accountId: "a-1",
+            workspaceId: "w-1",
+            channelId: "c-1",
+            status: "loaded",
+            messages: [withFiles],
+            hasOlder: false,
+            olderStatus: "idle",
+            unsent: [],
+            unsentReplies: [],
+            thread: null,
+            sendQueueStatus: "idle",
+            queueFull: null,
+            savedOnComputer: true,
+            edits: [],
+            deletes: [],
+            editAvailability: "available",
+            moderates: false,
+            reactionFailures: [],
+            ...channel,
+          },
+  });
+  const threadOf = (parentMessageId: string): ChannelView["thread"] => ({
+    parentMessageId,
+    parent: null,
+    replies: [withFiles],
+    status: "loaded",
+    hasOlder: false,
+    olderStatus: "idle",
+    unsent: [],
+  });
+
+  it("stays open while its message is on screen, or only missing for a moment", () => {
+    expect(isLargeViewGone(undefined, place, "m-1")).toBe(false);
+    expect(isLargeViewGone(viewOf({}), place, "m-1")).toBe(false);
+    expect(isLargeViewGone(viewOf({ messages: [] }), place, "m-1")).toBe(false);
+  });
+
+  it("closes for a message dropped or deleted, another place, or the thread it came from closed", () => {
+    expect(isLargeViewGone(viewOf({ droppedIds: ["m-1"] }), place, "m-1")).toBe(true);
+    expect(
+      isLargeViewGone(
+        viewOf({ messages: [{ ...withFiles, deleted: true, files: [] }] }),
+        place,
+        "m-1",
+      ),
+    ).toBe(true);
+    expect(isLargeViewGone(viewOf(null), place, "m-1")).toBe(true);
+    expect(isLargeViewGone(viewOf({ channelId: "c-2" }), place, "m-1")).toBe(true);
+    expect(isLargeViewGone(viewOf({ accountId: "a-2" }), place, "m-1")).toBe(true);
+    const inThread = { ...place, threadId: "m-0" };
+    expect(isLargeViewGone(viewOf({}), inThread, "m-1")).toBe(true);
+    expect(isLargeViewGone(viewOf({ thread: threadOf("m-0") }), inThread, "m-1")).toBe(false);
+    expect(isLargeViewGone(viewOf({ thread: threadOf("m-9") }), inThread, "m-1")).toBe(true);
   });
 });

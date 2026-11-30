@@ -6,7 +6,7 @@ import {
   LoaderCircleIcon,
   XIcon,
 } from "lucide-react";
-import { type KeyboardEvent, type MouseEvent, useState } from "react";
+import { type KeyboardEvent, type MouseEvent, useMemo, useState } from "react";
 import { percentOf } from "../lib/fileWords.ts";
 import { deletedAccountName } from "../lib/messageGroups.ts";
 import { useNow } from "../lib/useNow.ts";
@@ -15,6 +15,7 @@ import {
   filePlaceOf,
   isTooLargeToShow,
   largeViewLine,
+  shownPictureIndex,
   type MessageFileValues,
   pictureNotLoadedSentence,
   pictureTooLargeSentence,
@@ -24,6 +25,7 @@ import {
   useFileState,
   useMessageFileActions,
   usePictureTries,
+  useUnavailableFiles,
 } from "../lib/useMessageFiles.ts";
 import { Button } from "./ui/button.tsx";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog.tsx";
@@ -41,6 +43,12 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dial
  * button or a press anywhere but the picture and the buttons closes it,
  * and the focus goes back to the picture pressed (`opener`).
  *
+ * It closes by itself once its message is no longer on screen (`gone`,
+ * from the provider: deleted, another channel, its thread closed, its
+ * account gone), so its arrows never ask for files that are not there. A
+ * picture whose file is no longer available is skipped: the view shows the
+ * next one (`shownPictureIndex`), and closes when none is left.
+ *
  * The whole picture (`image`) streams from the server through the main
  * process; while it loads, its preview shows scaled up (a spinner for one
  * with none), and a failed load says so with Try again. A file the server
@@ -49,25 +57,43 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dial
  */
 export function ImageViewer({
   request,
+  gone,
   onClose,
 }: {
   request: LargeViewRequest;
+  /** Its message is no longer on screen: it closes. */
+  gone: boolean;
   /** Once it has closed: the provider unmounts it. */
   onClose: () => void;
 }) {
-  const [open, setOpen] = useState(true);
+  const [closing, setClosing] = useState(false);
   // "today at 10:12" stays true while the view is open past midnight.
   const now = useNow(60_000);
-  const [index, setIndex] = useState(() =>
+  const [asked, setAsked] = useState(() =>
     Math.min(Math.max(request.index, 0), request.images.length - 1),
   );
+  const fileIds = useMemo(() => request.images.map((image) => image.id), [request.images]);
+  const unavailable = useUnavailableFiles(request.place.accountId, fileIds);
+  const available = shownPictureIndex(asked, unavailable);
   const count = request.images.length;
+  // With none left, the one asked for stays drawn while the view closes.
+  const index = available ?? asked;
   const file = request.images[index];
   if (file === undefined) {
     return null;
   }
-  const move = (step: number) => setIndex((current) => (current + step + count) % count);
-  const close = () => setOpen(false);
+  const open = !closing && !gone && available !== null;
+  // From the picture shown, to the next one still available that way.
+  const move = (step: number) => {
+    for (let next = 1; next < count; next += 1) {
+      const candidate = (index + step * next + count * next) % count;
+      if (!unavailable[candidate]) {
+        setAsked(candidate);
+        return;
+      }
+    }
+  };
+  const close = () => setClosing(true);
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (count < 2 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {

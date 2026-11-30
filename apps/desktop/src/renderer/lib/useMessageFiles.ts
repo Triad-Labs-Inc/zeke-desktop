@@ -43,11 +43,15 @@ import type { AccountWorkspace } from "./workspaces.ts";
 export const MessagePlaceContext = createContext<MessagePlace | null>(null);
 
 /**
- * The channel a list of messages shows, for {@link MessagePlaceContext}:
- * the same object until one of its values changes, so a list's render
+ * The channel a list of messages shows, and the thread for the thread
+ * panel's (`threadId`), for {@link MessagePlaceContext}: the same object until one of its values changes, so a list's render
  * renders none of its files.
  */
-export const useMessagePlace = (entry: AccountWorkspace, channel: ChannelEntry): MessagePlace => {
+export const useMessagePlace = (
+  entry: AccountWorkspace,
+  channel: ChannelEntry,
+  threadId: string | null,
+): MessagePlace => {
   const name = placeName(channel, entry.accountId);
   return useMemo(
     () => ({
@@ -55,8 +59,9 @@ export const useMessagePlace = (entry: AccountWorkspace, channel: ChannelEntry):
       workspaceId: entry.workspace.id,
       channelId: channel.id,
       placeName: name,
+      threadId,
     }),
-    [entry.accountId, entry.workspace.id, channel.id, name],
+    [entry.accountId, entry.workspace.id, channel.id, name, threadId],
   );
 };
 
@@ -208,3 +213,40 @@ export function usePictureTries(fileAttempt: number) {
     tryAgain: () => setTries((current) => current + 1),
   };
 }
+
+const noIds: ReadonlyArray<string> = [];
+
+/**
+ * Whether each of `fileIds` is no longer available, as one string of `1`
+ * (gone) and `0`, so the large view renders only when one of them changes,
+ * never for a download's progress.
+ */
+export const useUnavailableFiles = (
+  accountId: string,
+  fileIds: ReadonlyArray<string> = noIds,
+): ReadonlyArray<boolean> => {
+  const store = useContext(MessageFilesStoreContext);
+  const key = fileIds.join(" ");
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (store === null) {
+        return noSubscription();
+      }
+      const stops = (key === "" ? [] : key.split(" ")).map((fileId) =>
+        store.subscribe(accountId, fileId, listener),
+      );
+      return () => {
+        for (const stop of stops) {
+          stop();
+        }
+      };
+    },
+    [store, accountId, key],
+  );
+  const flags = useSyncExternalStore(subscribe, () =>
+    fileIds
+      .map((fileId) => ((store?.fileStateOf(accountId, fileId).unavailable ?? false) ? "1" : "0"))
+      .join(""),
+  );
+  return useMemo(() => Array.from(flags, (flag) => flag === "1"), [flags]);
+};

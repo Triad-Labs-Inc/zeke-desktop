@@ -1,4 +1,8 @@
-import type { MessageFilePlaceView, MessageFilesViewEncoded } from "@zeke/shared";
+import type {
+  MessageFilePlaceView,
+  MessageFilesViewEncoded,
+  MessagesViewEncoded,
+} from "@zeke/shared";
 import { fileKinds, type FileKind, maxImageSide } from "@zeke/shared/messageFileRules";
 import { largeViewMaxPixels } from "@zeke/shared/messageFileUrls";
 import { dayAndTime } from "./messageGroups.ts";
@@ -202,6 +206,8 @@ export interface MessagePlace {
   readonly channelId: string;
   /** "#general", or a conversation's title (`placeName`). */
   readonly placeName: string;
+  /** The thread whose panel the list is, by its parent's id; `null` for the main list. */
+  readonly threadId: string | null;
 }
 
 /** What the window knows of one file beyond its message. */
@@ -333,4 +339,68 @@ export const largeViewLine = (input: {
     parts.push(`${input.index + 1} of ${input.count}`);
   }
   return parts.join(" · ");
+};
+
+/**
+ * Whether the large view of `messageId`'s pictures, opened from the list
+ * at `place`, must close because the message is no longer on screen: no
+ * channel on screen, another channel or account (a notification's click,
+ * a sign-out), the thread it was opened from closed or another one open,
+ * the message dropped as deleted (`droppedIds`), or shown deleted or with
+ * no files. A message merely missing from its list for a moment (a page
+ * that replaced the run, a thread loading again) keeps it open, as an
+ * edit box stays (`droppedIds` says why); `undefined` (no view yet) too.
+ */
+export const isLargeViewGone = (
+  view: MessagesViewEncoded | undefined,
+  place: MessagePlace,
+  messageId: string,
+): boolean => {
+  if (view === undefined) {
+    return false;
+  }
+  const channel = view.channel;
+  if (
+    channel === null ||
+    channel.accountId !== place.accountId ||
+    channel.workspaceId !== place.workspaceId ||
+    channel.channelId !== place.channelId ||
+    (channel.droppedIds?.includes(messageId) ?? false)
+  ) {
+    return true;
+  }
+  let shown: ReadonlyArray<MessagesListedEncoded>;
+  if (place.threadId === null) {
+    shown = channel.messages;
+  } else {
+    const thread = channel.thread;
+    if (thread === null || thread.parentMessageId !== place.threadId) {
+      return true;
+    }
+    shown = thread.parent === null ? thread.replies : [thread.parent, ...thread.replies];
+  }
+  const message = shown.find((candidate) => candidate.id === messageId);
+  return message !== undefined && (message.deleted || (message.files ?? []).length === 0);
+};
+
+type MessagesListedEncoded = NonNullable<MessagesViewEncoded["channel"]>["messages"][number];
+
+/**
+ * The picture the large view shows when it asked for `index`: that one,
+ * or when its file is no longer available (`unavailable[i]`), the next
+ * one that is, going on from the last to the first; `null` when none is
+ * left, and the view closes.
+ */
+export const shownPictureIndex = (
+  index: number,
+  unavailable: ReadonlyArray<boolean>,
+): number | null => {
+  const count = unavailable.length;
+  for (let step = 0; step < count; step += 1) {
+    const candidate = (((index + step) % count) + count) % count;
+    if (!unavailable[candidate]) {
+      return candidate;
+    }
+  }
+  return null;
 };

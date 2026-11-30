@@ -483,18 +483,102 @@ describe("the large view", () => {
     expect(within(viewer).getByRole("button", { name: "Download" })).toBeTruthy();
   });
 
-  it("says a file no longer available is gone in the large view too", async () => {
+  it("moves on from a picture no longer available, and closes when none is left", async () => {
     const user = userEvent.setup();
     const zeke = renderFiles([three]);
     await user.click(within(await mainList()).getByRole("button", { name: "Open one.jpg" }));
-    const viewer = await screen.findByRole("dialog", { name: "one.jpg" });
+    expect(await screen.findByRole("dialog", { name: "one.jpg" })).toBeTruthy();
+    const gone = (...fileIds: Array<string>) =>
+      act(() =>
+        zeke.pushMessageFiles(
+          filesView({
+            unavailable: fileIds.map((fileId) => ({ accountId: adaAccount.id, fileId })),
+          }),
+        ),
+      );
+    gone("f-1");
+    const viewer = screen.getByRole("dialog", { name: "site-front.jpg" });
+    expect(within(viewer).getByText(/· 2 of 3$/)).toBeTruthy();
+    // The arrows skip a picture that is gone.
+    gone("f-1", "f-3");
+    await user.click(within(viewer).getByRole("button", { name: "Next picture" }));
+    expect(screen.getByRole("dialog", { name: "site-front.jpg" })).toBeTruthy();
+    gone("f-1", "f-2", "f-3");
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("closes when its message is deleted, here or elsewhere", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([three, message("m-2", "After")]);
+    const list = await mainList();
+    await user.click(within(list).getByRole("button", { name: "Open one.jpg" }));
+    expect(await screen.findByRole("dialog", { name: "one.jpg" })).toBeTruthy();
+    // Missing for a moment (a page that replaced the run): it stays.
+    act(() => zeke.pushMessages(messagesView([message("m-2", "After")])));
+    expect(screen.getByRole("dialog", { name: "one.jpg" })).toBeTruthy();
+    // Dropped as deleted: it closes, asking for nothing more.
+    const dropped = messagesView([message("m-2", "After")]);
     act(() =>
-      zeke.pushMessageFiles(
-        filesView({ unavailable: [{ accountId: adaAccount.id, fileId: "f-1" }] }),
-      ),
+      zeke.pushMessages({ ...dropped, channel: { ...dropped.channel!, droppedIds: ["m-1"] } }),
     );
-    expect(within(viewer).getByText("This file is no longer available.")).toBeTruthy();
-    expect(within(viewer).queryByRole("button", { name: "Download" })).toBeNull();
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("closes when its message shows deleted, its channel or account leaves the screen, or its thread closes", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([three]);
+    const openOne = async () => {
+      await user.click(within(await mainList()).getByRole("button", { name: "Open one.jpg" }));
+      expect(await screen.findByRole("dialog", { name: "one.jpg" })).toBeTruthy();
+    };
+    await openOne();
+    act(() => zeke.pushMessages(messagesView([{ ...three, deleted: true, text: "", files: [] }])));
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    act(() => zeke.pushMessages(messagesView([three])));
+    await openOne();
+    // Another channel on screen (a notification's click, say).
+    const elsewhere = messagesView([three]);
+    act(() =>
+      zeke.pushMessages({ ...elsewhere, channel: { ...elsewhere.channel!, channelId: "c-other" } }),
+    );
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    act(() => zeke.pushMessages(messagesView([three])));
+    await openOne();
+    // Its account signed out: no channel of it on screen.
+    act(() => zeke.pushMessages({ ...messagesView([]), channel: null }));
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("closes when the thread it was opened from closes", async () => {
+    const user = userEvent.setup();
+    const parent = message("m-1", "Ship it?", { files: [photo("f-1", "parent.jpg")] });
+    const reply = message("m-2", "Here", {
+      files: [photo("f-2", "reply.jpg")],
+      reply: {
+        parentMessageId: "m-1",
+        parentSequence: 1,
+        parentExcerpt: "Ship it?",
+        parentExcerptCut: false,
+        alsoInChannel: false,
+      },
+    });
+    const thread: OpenThread = {
+      parentMessageId: "m-1",
+      parent,
+      replies: [reply],
+      status: "loaded",
+      hasOlder: false,
+      olderStatus: "idle",
+      unsent: [],
+    };
+    const zeke = renderFiles([parent], { thread });
+    const panel = await screen.findByRole("complementary", { name: "Thread" });
+    await user.click(within(panel).getByRole("button", { name: "Open reply.jpg" }));
+    expect(await screen.findByRole("dialog", { name: "reply.jpg" })).toBeTruthy();
+    act(() => zeke.pushMessages(messagesView([parent])));
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 });
 

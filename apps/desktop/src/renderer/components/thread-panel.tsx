@@ -521,7 +521,7 @@ function ThreadReplies({
   // tells that a view arrived.
   const rows = useMemo(() => [parent, ...thread.replies], [parent, thread.replies]);
   const bar = useMessageBarStore();
-  const filesPlace = useMessagePlace(entry, channel);
+  const filesPlace = useMessagePlace(entry, channel, thread.parentMessageId);
   const moderates = messages.view?.channel?.moderates ?? false;
   const droppedIds = messages.view?.channel?.droppedIds;
   const { listDeleting, ask, dialogRef } = useListDeleting({

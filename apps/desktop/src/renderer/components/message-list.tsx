@@ -212,7 +212,7 @@ function MessageList({
     onRevealed,
   });
   const bar = useMessageBarStore();
-  const filesPlace = useMessagePlace(entry, channel);
+  const filesPlace = useMessagePlace(entry, channel, null);
   const { listDeleting, ask, dialogRef } = useListDeleting({
     blocked: editBlocked,
     moderates: view.moderates,
