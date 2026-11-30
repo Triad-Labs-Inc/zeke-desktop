@@ -266,15 +266,17 @@ export const ageMessageFilesForTests = (input: {
   });
 
 /**
- * Inserts `count` rows of unsent uploads by `userId` in the channel, each
- * `removing` for two hours, as a backlog for the sweep to drain, and
- * answers their ids. For tests only.
+ * Inserts `count` rows of unsent uploads by `userId` in the channel,
+ * started three hours ago: `removing` for two hours (a backlog for the
+ * sweep to drain), or still `uploading` with `uploading: true` (rows for
+ * a plan test). Answers their ids. For tests only.
  */
 export const insertRemovingFilesForTests = (input: {
   readonly workspaceId: string;
   readonly channelId: string;
   readonly userId: string;
   readonly count: number;
+  readonly uploading?: boolean;
 }): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
@@ -287,9 +289,9 @@ export const insertRemovingFilesForTests = (input: {
           uploaderUserId: input.userId,
           name: "backlog",
           size: 1,
-          status: "removing" as const,
+          status: input.uploading === true ? ("uploading" as const) : ("removing" as const),
           createdAt: sql`now() - interval '3 hours'`,
-          removingAt: sql`now() - interval '2 hours'`,
+          removingAt: input.uploading === true ? null : sql`now() - interval '2 hours'`,
         })),
       )
       .returning({ id: messageFiles.id })

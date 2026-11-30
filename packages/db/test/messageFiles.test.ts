@@ -58,7 +58,11 @@ import { copyEntriesStatement } from "../src/historyCopy.ts";
 import { pageQuery } from "../src/messageRows.ts";
 import { mainListPageFilter } from "../src/messages.ts";
 import { messageFiles, messages, type WorkspaceRole } from "../src/schema.ts";
-import { addWorkspaceMemberForTests, deleteMessageAsBeforeFilesForTests } from "../src/testing.ts";
+import {
+  addWorkspaceMemberForTests,
+  deleteMessageAsBeforeFilesForTests,
+  insertRemovingFilesForTests,
+} from "../src/testing.ts";
 import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 
 /**
@@ -1099,6 +1103,22 @@ describe("the plans", () => {
           const team = yield* makeTeam;
           const file = yield* team.upload(team.ada, team.generalId);
           yield* team.send(team.ada, team.generalId, "", [file]);
+          // Rows that make each intended index the clearly cheapest, so the
+          // planner's choice does not hang on a tie in a table near empty
+          // (with sequential and bitmap scans off below): many of Ada's
+          // removals (outside the open and unsent indexes, inside the
+          // uploader's and the removals'), and some of her old uploads
+          // still open (inside the open index, outside the last minute).
+          const rowsOf = (count: number, uploading: boolean) =>
+            insertRemovingFilesForTests({
+              workspaceId: team.workspaceId,
+              channelId: team.generalId,
+              userId: team.ada,
+              count,
+              uploading,
+            });
+          yield* rowsOf(2_000, false);
+          yield* rowsOf(500, true);
           const drizzle = drizzleOf(yield* Database);
           yield* drizzle.execute(sql`analyze message_files`);
           const access = yield* team.accessOf(team.linus, team.generalId);
