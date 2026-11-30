@@ -106,7 +106,7 @@ export const handleRequest = Effect.gen(function* () {
   }
 
   if (isAccountPath(pathname)) {
-    const route = routeAccount(request.method);
+    const route = routeAccount(request.method, pathname);
     if (route !== undefined) {
       return yield* route;
     }

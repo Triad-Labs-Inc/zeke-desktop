@@ -190,10 +190,14 @@ export {
   FileUploadRemoved,
   FileUploadStarted,
   MessageFile,
+  maxKeptUploads,
+  RemoveUnsentUploadsRequest,
   StartFileUploadRequest,
   TooManyFileWrites,
   TooManyOpenUploads,
   TooManyUploads,
+  UnsentUploadsRemoved,
+  unsentUploadsRemovePath,
 } from "./MessageFiles.ts";
 export {
   detectFileKind,

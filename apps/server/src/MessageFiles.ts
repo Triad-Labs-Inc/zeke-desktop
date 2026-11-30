@@ -22,6 +22,7 @@ import {
   startFileUpload,
   startPieceWrite,
   startPreviewWrite,
+  startRemovingUnsentUploadsOf,
   startRemovingUpload,
 } from "@zeke/db";
 import {
@@ -236,6 +237,19 @@ export class MessageFiles extends Context.Service<
       fileId: string,
     ) => Effect.Effect<FileObjects, FileNotFound | WorkspacesUnavailable>;
 
+    /**
+     * Starts removing the signed-in person's own unsent uploads not in
+     * `keep`, in every workspace (`startRemovingUnsentUploadsOf`): what
+     * the store may hold for those removed, and how many are left.
+     */
+    readonly startRemovingUnsentOf: (
+      userId: string,
+      input: { readonly keep: ReadonlyArray<string>; readonly limit: number },
+    ) => Effect.Effect<
+      { readonly removed: ReadonlyArray<FileObjects>; readonly remaining: number },
+      WorkspacesUnavailable
+    >;
+
     /** A file the person may read here: the one 404, or the channel's for no read. */
     readonly findReadable: (
       access: ChannelAccess,
@@ -286,6 +300,7 @@ export class MessageFiles extends Context.Service<
     markReady: () => Effect.fail(workspacesUnavailable),
     findOwnState: () => Effect.fail(workspacesUnavailable),
     startRemoving: () => Effect.fail(workspacesUnavailable),
+    startRemovingUnsentOf: () => Effect.fail(workspacesUnavailable),
     findReadable: () => Effect.fail(workspacesUnavailable),
     forget: () => Effect.fail(workspacesUnavailable),
     forgetUploadIds: () => Effect.fail(workspacesUnavailable),
@@ -337,6 +352,8 @@ export class MessageFiles extends Context.Service<
         run(findOwnFileState(access, fileId)).pipe(Effect.catchTags(databaseFailures)),
       startRemoving: (access, fileId) =>
         run(startRemovingUpload(access, fileId)).pipe(Effect.catchTags(notFoundFailures)),
+      startRemovingUnsentOf: (userId, input) =>
+        run(startRemovingUnsentUploadsOf(userId, input)).pipe(Effect.catchTags(databaseFailures)),
       findReadable: (access, fileId) =>
         run(findReadableFile(access, fileId)).pipe(
           Effect.catchTags({

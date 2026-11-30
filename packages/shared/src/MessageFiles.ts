@@ -43,7 +43,11 @@ import {
  * from its start until it is sent or removed, so an app must remove
  * (`DELETE`) every upload it will not send: a file taken out of a draft, a
  * draft discarded, an app quitting cleanly. No route lists a person's open
- * uploads.
+ * uploads; instead, at its start and at each sign-in, an app `POST`s
+ * {@link unsentUploadsRemovePath} with the ids its queued messages and
+ * drafts still need, which removes every other unsent upload of the
+ * person, in every workspace, so uploads a crash left behind give back
+ * their places.
  *
  * Reading: `GET` {@link channelFilePath} and {@link filePreviewPath}, with
  * the session as for every route, answer the bytes to whoever can read
@@ -81,6 +85,14 @@ export const fileCompletePath = (workspaceId: string, channelId: string, fileId:
 /** An image's preview: `PUT` its bytes while uploading, `GET` reads it. */
 export const filePreviewPath = (workspaceId: string, channelId: string, fileId: string) =>
   `${channelFilePath(workspaceId, channelId, fileId)}/preview`;
+
+/**
+ * `POST` with {@link RemoveUnsentUploadsRequest} (`content-type:
+ * application/json`): removes the signed-in person's own uploads not sent,
+ * in every workspace, except those in `keep`; answers
+ * {@link UnsentUploadsRemoved}. Keyed by the session's person alone.
+ */
+export const unsentUploadsRemovePath = "/api/me/unsent-uploads/remove";
 
 /** A file's id: a UUID the server gives it when its upload starts. */
 export const FileId = Schema.String.check(Schema.isUUID());
@@ -194,6 +206,33 @@ export const FilePreviewStored = Schema.TaggedStruct("FilePreviewStored", {
 });
 
 export type FilePreviewStored = typeof FilePreviewStored.Type;
+
+/** The most ids {@link RemoveUnsentUploadsRequest} may keep. */
+export const maxKeptUploads = 50;
+
+/**
+ * The JSON body of `POST` {@link unsentUploadsRemovePath}: the uploads the
+ * app still needs (those of its queued messages and drafts), at most
+ * {@link maxKeptUploads}. Every other upload of the person not sent is
+ * removed. Other fields are ignored.
+ */
+export const RemoveUnsentUploadsRequest = Schema.Struct({
+  keep: Schema.Array(FileId).check(Schema.isMaxLength(maxKeptUploads)),
+});
+
+export type RemoveUnsentUploadsRequest = typeof RemoveUnsentUploadsRequest.Type;
+
+/**
+ * The answer to removing unsent uploads: how many were removed, and how
+ * many such uploads remain (above 0 only past the most one call removes,
+ * or for uploads a send held at that moment: call again).
+ */
+export const UnsentUploadsRemoved = Schema.TaggedStruct("UnsentUploadsRemoved", {
+  removed: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  remaining: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+
+export type UnsentUploadsRemoved = typeof UnsentUploadsRemoved.Type;
 
 /** The answer to removing an upload. */
 export const FileUploadRemoved = Schema.TaggedStruct("FileUploadRemoved", {

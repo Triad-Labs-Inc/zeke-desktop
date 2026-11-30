@@ -9,7 +9,7 @@ import {
   maxPreviewWrites,
 } from "@zeke/shared/messageFileRules";
 import { canPostInChannel } from "@zeke/shared/workspacePermissions";
-import { and, asc, eq, inArray, isNotNull, isNull, lt, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, lt, ne, notInArray, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect, Schema } from "effect";
 import {
@@ -759,6 +759,70 @@ export const startRemovingUpload = (
     }
     return row;
   }).pipe(Effect.withSpan("startRemovingUpload"));
+
+/**
+ * Starts removing, for the signed-in person `userId`, at most `limit` of
+ * their own unsent uploads (still uploading, or complete and not sent)
+ * that are not in `keep`, across every workspace and channel: marks them
+ * `removing` and answers what the store may hold for them, for the server
+ * to delete, and how many such uploads are left (counted up to `limit`).
+ * Two statements through `message_files_open_idx`, the update and the
+ * count; rows another statement holds (a send attaching one at this
+ * moment) are skipped, and counted as left. An
+ * app calls it at its start and at a sign-in with the uploads its queued
+ * messages and drafts still need, so uploads a crash left behind give
+ * back their open-upload places.
+ *
+ * Like the account's notification settings, it is keyed by the person
+ * alone, never a workspace: it takes the user id from the session only,
+ * acts on nothing but that person's own unsent uploads, and answers ids
+ * the person already had. Sent files are never touched.
+ */
+export const startRemovingUnsentUploadsOf = (
+  userId: string,
+  input: { readonly keep: ReadonlyArray<string>; readonly limit: number },
+): Effect.Effect<
+  { readonly removed: ReadonlyArray<FileObjects>; readonly remaining: number },
+  DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const keep = input.keep
+      .filter((fileId) => uuidShape.test(fileId))
+      .map((fileId) => fileId.toLowerCase());
+    const unsentNotKept = and(
+      eq(messageFiles.uploaderUserId, userId),
+      isNull(messageFiles.messageId),
+      ne(messageFiles.status, "removing"),
+      keep.length === 0 ? undefined : notInArray(messageFiles.id, keep),
+    );
+    const chosen = drizzle
+      .select({ id: messageFiles.id })
+      .from(messageFiles)
+      .where(unsentNotKept)
+      .limit(input.limit)
+      .for("update", { skipLocked: true });
+    const removed = yield* drizzle
+      .update(messageFiles)
+      .set(markedRemoving)
+      .where(inArray(messageFiles.id, chosen))
+      .returning(fileObjectColumns)
+      .pipe(Effect.mapError(toDatabaseError));
+    // What is left: past the limit, or held by a send at that moment.
+    const [left] = yield* drizzle
+      .select({ count: sql<number | string>`count(*)::integer` })
+      .from(
+        drizzle
+          .select({ id: messageFiles.id })
+          .from(messageFiles)
+          .where(unsentNotKept)
+          .limit(input.limit)
+          .as("left"),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return { removed, remaining: Number(left?.count ?? 0) };
+  }).pipe(Effect.withSpan("startRemovingUnsentUploadsOf"));
 
 /**
  * The file `fileId` of the channel, for someone who may read it: whoever

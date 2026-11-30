@@ -38,6 +38,9 @@ import {
   TooManyFileWrites,
   TooManyOpenUploads,
   TooManyUploads,
+  UnsentUploadsRemoved,
+  unsentUploadsRemovePath,
+  maxKeptUploads,
   WorkspaceActionNotAllowed,
   workspaceChannelsPath,
   workspaceMemberPath,
@@ -1452,6 +1455,120 @@ describe("completing", () => {
             assert.strictEqual(served.status, 200);
             assert.deepStrictEqual(yield* bytesOfResponse(served), pngBytes);
           }
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("removing one's own unsent uploads", () => {
+  it.live(
+    "removes every unsent upload of the person's but those kept, in every workspace, and nothing else",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          // Linus: two unsent uploads here, one still uploading, one kept,
+          // one sent, and one in a workspace of his own.
+          const unsent = yield* upload(team, team.linus, generalId, bytesOf("unsent"));
+          const uploading = yield* uploadUncompleted(team, team.linus, generalId, pngBytes);
+          const kept = yield* upload(team, team.linus, generalId, bytesOf("kept"));
+          const sent = yield* upload(team, team.linus, generalId, bytesOf("sent"));
+          yield* expectJson(
+            yield* send(team, team.linus, generalId, { fileIds: [sent.id] }),
+            200,
+            MessageSent,
+          );
+          const own = yield* expectJson(
+            yield* team.fetch(
+              workspacesPath,
+              jsonRequest("POST", team.linus.token, { name: "Own" }),
+            ),
+            200,
+            Workspace,
+          );
+          const ownChannels = yield* expectJson(
+            yield* team.fetch(workspaceChannelsPath(own.id), { headers: bearer(team.linus.token) }),
+            200,
+            ChannelList,
+          );
+          const ownGeneral = ownChannels.channels[0]?.id ?? "";
+          const elsewhere = yield* upload(
+            { ...team, workspaceId: own.id },
+            team.linus,
+            ownGeneral,
+            bytesOf("elsewhere"),
+          );
+          // Grace's unsent upload is hers alone.
+          const graces = yield* upload(team, team.grace, generalId, bytesOf("grace"));
+
+          const removeUnsent = (
+            body: unknown,
+            headers: Record<string, string> = jsonHeaders(team.linus.token),
+          ) =>
+            team.fetch(unsentUploadsRemovePath, {
+              method: "POST",
+              headers,
+              body: JSON.stringify(body),
+            });
+          // The CSRF rule and the bound on `keep`.
+          yield* expectJson(
+            yield* removeUnsent({ keep: [] }, bearer(team.linus.token)),
+            400,
+            InvalidWorkspaceRequest,
+          );
+          yield* expectJson(
+            yield* removeUnsent({
+              keep: Array.from({ length: maxKeptUploads + 1 }, () => crypto.randomUUID()),
+            }),
+            400,
+            InvalidWorkspaceRequest,
+          );
+          const answer = yield* expectJson(
+            yield* removeUnsent({ keep: [kept.id] }),
+            200,
+            UnsentUploadsRemoved,
+          );
+          assert.deepStrictEqual(answer, {
+            _tag: "UnsentUploadsRemoved",
+            removed: 3,
+            remaining: 0,
+          });
+          const statuses = yield* onDatabase(
+            team.database,
+            messageFileStatusesForTests([
+              unsent.id,
+              uploading,
+              elsewhere.id,
+              kept.id,
+              sent.id,
+              graces.id,
+            ]),
+          );
+          assert.deepStrictEqual(
+            [unsent.id, uploading, elsewhere.id, kept.id, sent.id, graces.id].map((id) =>
+              statuses.get(id),
+            ),
+            ["removing", "removing", "removing", "ready", "ready", "ready"],
+          );
+          // Their bytes went (the test rooms run the background inline),
+          // and their unfinished upload was aborted.
+          for (const [workspaceId, fileId] of [
+            [team.workspaceId, unsent.id],
+            [own.id, elsewhere.id],
+          ] as const) {
+            assert.isFalse(team.memoryFiles.objects.has(fileKeys(workspaceId, fileId).file));
+          }
+          assert.strictEqual(team.memoryFiles.uploads.size, 0);
+          // The rest still serve.
+          assert.strictEqual((yield* download(team, team.linus, generalId, kept.id)).status, 200);
+          assert.strictEqual((yield* download(team, team.grace, generalId, sent.id)).status, 200);
+          assert.strictEqual((yield* download(team, team.grace, generalId, graces.id)).status, 200);
+          // Nothing left: a second call removes nothing.
+          assert.deepStrictEqual(
+            yield* expectJson(yield* removeUnsent({ keep: [kept.id] }), 200, UnsentUploadsRemoved),
+            { _tag: "UnsentUploadsRemoved", removed: 0, remaining: 0 },
+          );
         }),
       ),
     timeout,

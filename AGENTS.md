@@ -366,7 +366,10 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    account's notification settings (`notification_settings`): they belong
    to the account, not to a workspace, so their row is keyed by the user
    alone, and only the session's user id reaches it
-   (`packages/db/src/notificationSettings.ts`). The other is the message
+   (`packages/db/src/notificationSettings.ts`). Removing one's own unsent
+   uploads in every workspace (`startRemovingUnsentUploadsOf`, behind
+   `POST /api/me/unsent-uploads/remove`) is keyed the same way: only the
+   session's user id, only that person's uploads not sent. The last is the message
    files sweep (`markUnsentFilesRemoving`, `markFilesOfDeletedRemoving`,
    `listFilesToForget`, `forgetFiles` in `packages/db/src/messageFiles.ts`):
    it acts for nobody, only on rows past a fixed age or of deleted

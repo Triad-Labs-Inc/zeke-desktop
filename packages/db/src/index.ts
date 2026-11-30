@@ -162,6 +162,7 @@ export {
   startFileUpload,
   startPieceWrite,
   startPreviewWrite,
+  startRemovingUnsentUploadsOf,
   startRemovingUpload,
   UploadLimitReached,
 } from "./messageFiles.ts";

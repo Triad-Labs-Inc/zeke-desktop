@@ -126,6 +126,30 @@ export const removeFilesInBackground = (objects: ReadonlyArray<FileObjects>) =>
     );
   });
 
+/**
+ * After unsent uploads were marked `removing` by a request: deletes their
+ * bytes in the background, so the answer does not wait for the store.
+ * Their rows wait out the removal grace, and the sweep deletes the bytes
+ * once more and forgets them; it also finishes a removal that failed here.
+ */
+export const removeUnsentInBackground = (objects: ReadonlyArray<FileObjects>) =>
+  Effect.gen(function* () {
+    if (objects.length === 0) {
+      return;
+    }
+    const store = yield* FileStore;
+    const files = yield* MessageFiles;
+    const rooms = yield* Rooms;
+    yield* rooms.inBackground(
+      deleteFileObjects(store, files, objects).pipe(
+        Effect.asVoid,
+        Effect.catchCause(() =>
+          Effect.logWarning("Removing unsent uploads' bytes failed; the sweep will."),
+        ),
+      ),
+    );
+  });
+
 /** What one run of the sweep did: counts only. */
 export interface SweepCounts {
   /** Unsent uploads a day old marked `removing` (rows marked, not bytes deleted). */

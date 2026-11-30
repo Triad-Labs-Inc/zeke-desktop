@@ -106,6 +106,7 @@ describe("@zeke/db exports", () => {
       "startFileUpload",
       "startPieceWrite",
       "startPreviewWrite",
+      "startRemovingUnsentUploadsOf",
       "startRemovingUpload",
     ]);
   });
