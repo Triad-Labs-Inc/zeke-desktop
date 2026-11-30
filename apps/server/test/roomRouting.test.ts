@@ -509,6 +509,80 @@ describe("a channel's changed messages", () => {
   });
 });
 
+/** A reaction by `reactorUserId` to a message `authorUserId` wrote. */
+const reactedBy = (authorUserId: string, reactorUserId: string) => ({
+  authorUserId,
+  reactorUserId,
+  messageId: "00000000-0000-4000-8000-0000000000bb",
+  sequence: 5,
+  inMainList: true,
+  emoji: "🎉",
+});
+
+describe("a reaction added to someone's message", () => {
+  it("reaches only the author's connections, after the change everyone hears", () => {
+    const state = connect(
+      fullRoom(),
+      { connection: connectionOf("ada", { connectionId: "ada-2" }), member: reread("ada") },
+      now,
+    ).state;
+    const outcome = applyCommand(
+      state,
+      edited(secret, false, { reacted: reactedBy("ada", "grace") }),
+      now,
+    );
+    assert.strictEqual(outcome.state, state);
+    // The change itself is the same as with no reaction: it names nobody.
+    assert.deepStrictEqual(recipients(outcome, "MessagesChanged"), ["ada-1", "ada-2", "grace-1"]);
+    for (const delivery of outcome.deliveries.filter((entry) =>
+      Predicate.isTagged(entry.notice, "MessagesChanged"),
+    )) {
+      assert.deepStrictEqual(delivery.notice, {
+        _tag: "MessagesChanged",
+        channelId: secret,
+        change: 4,
+      });
+    }
+    assert.deepStrictEqual(recipients(outcome, "MessageReacted"), ["ada-1", "ada-2"]);
+    for (const delivery of outcome.deliveries.filter((entry) =>
+      Predicate.isTagged(entry.notice, "MessageReacted"),
+    )) {
+      assert.deepStrictEqual(delivery.notice, {
+        _tag: "MessageReacted",
+        channelId: secret,
+        messageId: "00000000-0000-4000-8000-0000000000bb",
+        sequence: 5,
+        inMainList: true,
+        emoji: "🎉",
+        reactorUserId: "grace",
+        change: 4,
+      });
+    }
+    // Each connection hears the change before the reaction.
+    const toAda = outcome.deliveries.filter((delivery) => delivery.connectionId === "ada-1");
+    assert.lengthOf(toAda, 2);
+    assert.isTrue(Predicate.isTagged(toAda[0]?.notice, "MessagesChanged"));
+    assert.isTrue(Predicate.isTagged(toAda[1]?.notice, "MessageReacted"));
+  });
+
+  it("reaches nobody when the author no longer hears the channel, or reacted themselves", () => {
+    // Linus is not in the private channel: the change does not reach him, nor this.
+    const elsewhere = applyCommand(
+      fullRoom(),
+      edited(secret, false, { reacted: reactedBy("linus", "grace") }),
+      now,
+    );
+    assert.deepStrictEqual(recipients(elsewhere, "MessageReacted"), []);
+    const own = applyCommand(
+      fullRoom(),
+      edited(secret, false, { reacted: reactedBy("ada", "ada") }),
+      now,
+    );
+    assert.deepStrictEqual(recipients(own, "MessageReacted"), []);
+    assert.deepStrictEqual(recipients(own, "MessagesChanged"), ["ada-1", "grace-1"]);
+  });
+});
+
 describe("who is online", () => {
   it("is everyone with a live connection in use, once each, not away, gone or past a deadline", () => {
     let state = fullRoom();

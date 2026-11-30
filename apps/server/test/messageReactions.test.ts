@@ -161,6 +161,8 @@ describe("reacting through the routes", () => {
           assert.deepStrictEqual(added.message.reactions, [
             { emoji: "👍", count: 1, reacted: true, people: [] },
           ]);
+          // Linus reacted to Ada's message: the same command names Ada, the
+          // author, read from the row, for her notification.
           assert.deepStrictEqual(takeTold(team), [
             {
               kind: "MessagesChanged",
@@ -172,6 +174,14 @@ describe("reacting through the routes", () => {
               countsChanged: false,
               deletedSequence: null,
               reactionOnly: true,
+              reacted: {
+                authorUserId: team.ada.user.id,
+                reactorUserId: team.linus.user.id,
+                messageId: sent.message.id,
+                sequence: sent.message.sequence,
+                inMainList: true,
+                emoji: "👍",
+              },
             },
           ]);
           // Again: the same answer, no number, nothing told.
@@ -196,7 +206,20 @@ describe("reacting through the routes", () => {
           const removed = yield* react(team, team.linus, generalId, sent.message.id, "👍", false);
           assert.strictEqual(removed.message.change, 2);
           assert.deepStrictEqual(removed.message.reactions, []);
-          assert.strictEqual(takeTold(team).length, 1);
+          // Taken back: the change alone, naming nobody.
+          assert.deepStrictEqual(takeTold(team), [
+            {
+              kind: "MessagesChanged",
+              channelId: generalId,
+              change: 2,
+              isPublic: true,
+              mentioned: null,
+              mentionsRemoved: false,
+              countsChanged: false,
+              deletedSequence: null,
+              reactionOnly: true,
+            },
+          ]);
           yield* react(team, team.linus, generalId, sent.message.id, "👍", false);
           assert.deepStrictEqual(takeTold(team), []);
           // The changes carry the message.
@@ -213,6 +236,23 @@ describe("reacting through the routes", () => {
             changes.messages.map((message) => [message.id, message.change, message.reactions]),
             [[sent.message.id, 2, []]],
           );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "never names the author for their own reaction",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const sent = yield* send(team, team.ada, generalId, "mine");
+          takeTold(team);
+          yield* react(team, team.ada, generalId, sent.message.id, "🎉");
+          const [told] = takeTold(team);
+          assert.strictEqual(told?.kind, "MessagesChanged");
+          assert.isFalse(told !== undefined && "reacted" in told);
         }),
       ),
     timeout,
@@ -385,11 +425,33 @@ describe("reacting through the routes", () => {
               countsChanged: false,
               deletedSequence: null,
               reactionOnly: true,
+              reacted: {
+                authorUserId: team.ada.user.id,
+                reactorUserId: team.linus.user.id,
+                messageId: inPair.message.id,
+                sequence: inPair.message.sequence,
+                inMainList: true,
+                emoji: "🙌",
+              },
             },
           );
           // A reply carries its own, read in its thread.
           const reply = yield* send(team, team.grace, generalId, "reply", sent.message.id);
+          takeTold(team);
           yield* react(team, team.linus, generalId, reply.message.id, "👀");
+          // A plain reply's author is named too, with its place out of the main list.
+          const toldOfReply = takeTold(team).at(-1);
+          assert.deepStrictEqual(
+            toldOfReply?.kind === "MessagesChanged" ? toldOfReply.reacted : undefined,
+            {
+              authorUserId: team.grace.user.id,
+              reactorUserId: team.linus.user.id,
+              messageId: reply.message.id,
+              sequence: reply.message.sequence,
+              inMainList: false,
+              emoji: "👀",
+            },
+          );
           const thread = yield* expectJson(
             yield* read(
               team,

@@ -1,6 +1,6 @@
 import { Option, Schema } from "effect";
 import { ChannelId } from "./Channels.ts";
-import { MessageId } from "./Messages.ts";
+import { MessageId, ReactionEmoji } from "./Messages.ts";
 import { ChannelNotify } from "./NotificationSettings.ts";
 import { workspacePath } from "./Workspaces.ts";
 
@@ -326,6 +326,31 @@ export const LiveMembersChanged = Schema.TaggedStruct("MembersChanged", {});
 export type LiveMembersChanged = typeof LiveMembersChanged.Type;
 
 /**
+ * Someone else added a reaction to a message the person wrote: `emoji` by
+ * `reactorUserId`, on message `messageId` at `sequence` (read it with
+ * `messagesAfterPath` from `sequence - 1`), which shows in the main list
+ * or not (`inMainList`), taking the channel's change `change`. Sent only
+ * to the connections of the message's author, and only while a
+ * {@link LiveMessagesChanged} of the channel would reach them, beside the
+ * one everyone hears: nobody else learns who reacted to what from it, and
+ * the author may read who reacted anyway. Only for a reaction added (a
+ * change): never for one taken back, one the author made, a deleted
+ * message or a history line. It is a hint for a notification, never a
+ * count: an app that does not know it ignores it. Never any text.
+ */
+export const LiveMessageReacted = Schema.TaggedStruct("MessageReacted", {
+  channelId: ChannelId,
+  messageId: MessageId,
+  sequence: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  inMainList: Schema.Boolean,
+  emoji: ReactionEmoji,
+  reactorUserId: Schema.String,
+  change: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+});
+
+export type LiveMessageReacted = typeof LiveMessageReacted.Type;
+
+/**
  * A change of someone's presence, as {@link LivePresenceNotice} tells it:
  * a {@link LivePresence}, or `hidden` when the person may no longer see
  * them at all (a guest who no longer shares a channel with them). On
@@ -440,6 +465,7 @@ export const LiveNotice = Schema.Union([
   LiveHello,
   LiveChannelMessage,
   LiveMessagesChanged,
+  LiveMessageReacted,
   LiveChannelRead,
   LiveThreadRead,
   LiveChannelNotifyChanged,

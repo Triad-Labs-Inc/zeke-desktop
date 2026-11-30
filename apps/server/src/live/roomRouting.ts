@@ -117,6 +117,10 @@ export type {
  *   message and for whom, and whether it took a mention away, and for a
  *   delete whether counts may have dropped: everyone it reaches may read
  *   the channel.
+ * - `MessageReacted` (someone added a reaction to someone else's
+ *   message): only the connections of the message's author that the
+ *   channel's `MessagesChanged` reaches, in the same command. Nobody else
+ *   learns who reacted from it; the author may read that anyway.
  * - `ChannelRead`: the connections of the one person who read the channel,
  *   so their other computers follow; nobody else learns how far anyone
  *   has read.
@@ -750,42 +754,70 @@ const hearsChannel =
     reaches(member, channelId) ||
     (isPublic && member.role !== "guest" && connection.viewing === channelId);
 
-/** Messages a channel had changed: to the people a `ChannelMessage` of it reaches. */
+/**
+ * Messages a channel had changed: to the people a `ChannelMessage` of it
+ * reaches; with `reacted`, the author of the message reacted to also
+ * hears `MessageReacted`, after it, if it reaches them.
+ */
 const messagesChanged = (
   state: RoomState,
   command: Extract<RoomCommand, { readonly kind: "MessagesChanged" }>,
   now: number,
-): RoomOutcome => ({
-  state,
-  deliveries: deliverTo(
+): RoomOutcome => {
+  const hears = hearsChannel(command.channelId, command.isPublic);
+  const { reacted } = command;
+  return {
     state,
-    now,
-    {
-      _tag: "MessagesChanged",
-      channelId: command.channelId,
-      change: command.change,
-      ...(command.mentioned === null
-        ? {}
-        : {
-            message: {
-              messageId: command.mentioned.messageId,
-              sequence: command.mentioned.sequence,
-              authorUserId: command.mentioned.authorUserId,
-              inMainList: command.mentioned.inMainList,
+    deliveries: [
+      ...deliverTo(
+        state,
+        now,
+        {
+          _tag: "MessagesChanged",
+          channelId: command.channelId,
+          change: command.change,
+          ...(command.mentioned === null
+            ? {}
+            : {
+                message: {
+                  messageId: command.mentioned.messageId,
+                  sequence: command.mentioned.sequence,
+                  authorUserId: command.mentioned.authorUserId,
+                  inMainList: command.mentioned.inMainList,
+                },
+                mentions: command.mentioned.mentions,
+              }),
+          ...(command.mentionsRemoved ? { mentionsRemoved: true } : {}),
+          ...(command.countsChanged ? { countsChanged: true } : {}),
+          ...(command.countsChanged && command.deletedSequence !== null
+            ? { deletedSequence: command.deletedSequence }
+            : {}),
+          ...(command.reactionOnly === true ? { reactionOnly: true } : {}),
+        },
+        hears,
+      ),
+      ...(reacted === undefined || reacted.reactorUserId === reacted.authorUserId
+        ? []
+        : deliverTo(
+            state,
+            now,
+            {
+              _tag: "MessageReacted",
+              channelId: command.channelId,
+              messageId: reacted.messageId,
+              sequence: reacted.sequence,
+              inMainList: reacted.inMainList,
+              emoji: reacted.emoji,
+              reactorUserId: reacted.reactorUserId,
+              change: command.change,
             },
-            mentions: command.mentioned.mentions,
-          }),
-      ...(command.mentionsRemoved ? { mentionsRemoved: true } : {}),
-      ...(command.countsChanged ? { countsChanged: true } : {}),
-      ...(command.countsChanged && command.deletedSequence !== null
-        ? { deletedSequence: command.deletedSequence }
-        : {}),
-      ...(command.reactionOnly === true ? { reactionOnly: true } : {}),
-    },
-    hearsChannel(command.channelId, command.isPublic),
-  ),
-  closings: [],
-});
+            (connection, member) =>
+              member.userId === reacted.authorUserId && hears(connection, member),
+          )),
+    ],
+    closings: [],
+  };
+};
 
 /** A message was saved in a channel. */
 const channelMessage = (
