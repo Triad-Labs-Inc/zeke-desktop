@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import { afterEach } from "vitest";
-import type { Accounts } from "../src/main/accounts/Accounts.ts";
+import { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
 import { cacheFileName } from "../src/main/cache/cacheFiles.ts";
 import { Channels } from "../src/main/channels/Channels.ts";
@@ -23,6 +23,7 @@ import type { Unread } from "../src/main/unread/Unread.ts";
 import type { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import {
   ada,
+  contentsOf,
   grace,
   holdRequests,
   makeWorld,
@@ -1022,6 +1023,55 @@ describe("Changes in a saved channel not on screen", () => {
           }),
         );
       }),
+  );
+
+  it.effect("forget the pass set for a workspace when its account signs out", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, messageRoutes, plans, general } = setup;
+      const plan = messageRoutes.post(plans, grace, "A plan");
+      // The wait before a pass under `middleRandom`, its middle value.
+      const passDelay =
+        Math.floor(0.5 * (cachedPassDelayMillis.max - cachedPassDelayMillis.min + 1)) +
+        cachedPassDelayMillis.min;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* showChannel(setup, plans.id);
+          yield* showChannel(setup, general.id);
+          messageRoutes.edit(plan, "Plan one");
+          tellChanged(setup, plans.id, messageRoutes.latestChangeOf(plans.id));
+          yield* settleALot;
+          yield* TestClock.adjust(`${passDelay - 2_000} millis`);
+          yield* settleALot;
+          // Ada signs out and in again before that pass is due.
+          const accounts = yield* Accounts;
+          yield* accounts.signOut(ada.id);
+          yield* accounts.startSignIn;
+          const opened = world.browser.opened.at(-1) ?? "";
+          yield* accounts.completeSignIn(contentsOf(world.server.issueCode(opened, ada)));
+          yield* waitForChannels((view) => view.workspace?.status === "loaded");
+          yield* showChannel(setup, plans.id);
+          yield* showChannel(setup, general.id);
+          yield* waitForLive((view) => view.workspace?.connection === "connected");
+          yield* settleALot;
+          const readsBefore = changeReads(world).length;
+          messageRoutes.edit(plan, "Plan two");
+          tellChanged(setup, plans.id, messageRoutes.latestChangeOf(plans.id));
+          yield* settleALot;
+          // The earlier pass is not there to take this notice early.
+          yield* TestClock.adjust("2001 millis");
+          yield* settleALot;
+          assert.lengthOf(changeReads(world).slice(readsBefore), 0);
+          // Its own pass, after its whole wait.
+          yield* TestClock.adjust(`${passDelay} millis`);
+          yield* settleALot;
+          assert.lengthOf(changeReads(world).slice(readsBefore), 1);
+          assert.isTrue(cacheFileHolds(setup, "Plan two").inRows);
+        }),
+      );
+    }),
   );
 
   it.effect("start the next pass a moment after one that left channels behind, until none is", () =>

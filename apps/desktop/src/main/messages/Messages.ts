@@ -13,7 +13,18 @@ import {
   WorkspaceNotFound,
 } from "@zeke/shared";
 import { safeLinkUrl } from "@zeke/shared/messageLinks";
-import { Clock, Context, Effect, FiberMap, Layer, Random, Ref, Result, Semaphore } from "effect";
+import {
+  Clock,
+  Context,
+  Effect,
+  Fiber,
+  FiberMap,
+  Layer,
+  Random,
+  Ref,
+  Result,
+  Semaphore,
+} from "effect";
 import { Accounts, type SignedInSession, SystemBrowser } from "../accounts/Accounts.ts";
 import {
   describeFailure,
@@ -286,6 +297,32 @@ const makeMessages = Effect.gen(function* () {
   // The last channel each workspace's pass handled, where the next starts
   // (`cachedChannelsBehind`).
   const cachedPassResume = new Map<string, string>();
+  /**
+   * Stops the timers of the passes of cached changes, and forgets where
+   * the passes resume, of the workspaces whose key (`accountId
+   * workspaceId`) `isGone` says: an account signed out or removed, a
+   * workspace gone. Each fiber is taken first and interrupted by itself,
+   * never by key, so a timer set again meanwhile is not hit; not waited
+   * for, since this runs inside another service's change.
+   */
+  const stopCachedPasses = (isGone: (key: string) => boolean) =>
+    Effect.gen(function* () {
+      for (const key of cachedPassResume.keys()) {
+        if (isGone(key)) {
+          cachedPassResume.delete(key);
+        }
+      }
+      // Taken before any is interrupted, which takes it out of the map.
+      const stopping: Array<Fiber.Fiber<unknown, unknown>> = [];
+      for (const [key, fiber] of cachedPassTimers) {
+        if (isGone(key)) {
+          stopping.push(fiber);
+        }
+      }
+      for (const fiber of stopping) {
+        yield* Effect.forkIn(Fiber.interrupt(fiber), scope);
+      }
+    });
 
   // The sending loop's own bookkeeping, not in the view (see the entry
   // points below `flushAccount`):
@@ -950,6 +987,7 @@ const makeMessages = Effect.gen(function* () {
             yield* updateState((current) =>
               forgetWorkspace(current, session.accountId, workspaceId),
             );
+            yield* stopCachedPasses((key) => key === `${session.accountId} ${workspaceId}`);
             yield* channels.workspaceGone(session, workspaceId);
           }
           return undefined;
@@ -1379,6 +1417,9 @@ const makeMessages = Effect.gen(function* () {
           : forgetWorkspace(current, key.accountId, key.workspaceId)),
         notice: goneNotice(Math.max(count, 1), gone, name),
       }));
+      if (gone === "workspace") {
+        yield* stopCachedPasses((passKey) => passKey === `${key.accountId} ${key.workspaceId}`);
+      }
       yield* gone === "channel"
         ? channels.channelGone(session, key.workspaceId, key.channelId, { quiet: true })
         : channels.workspaceGone(session, key.workspaceId, { quiet: true });
@@ -2237,6 +2278,8 @@ const makeMessages = Effect.gen(function* () {
         ? latest
         : { ...latest, edits, deletes };
     });
+    // The passes of cached changes of an account signed out or removed.
+    yield* stopCachedPasses((key) => !kept.has(key.slice(0, key.indexOf(" "))));
     for (const account of listed) {
       yield* cache.unsentMessages(account.id);
     }
