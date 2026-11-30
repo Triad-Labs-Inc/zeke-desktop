@@ -659,6 +659,10 @@ describe("file cards", () => {
     expect(regions).toHaveLength(1);
     const region = regions[0]!;
     expect(region.getAttribute("aria-live")).toBe("polite");
+    // Its containing block is inside the list's scroller: placed against an
+    // ancestor outside it, the hidden region made the whole window scrollable.
+    expect(region.parentElement?.className).toContain("relative");
+    expect(region.parentElement?.closest("[data-list-scroller]")).not.toBeNull();
     // A download nobody pressed here (the large view's) says nothing.
     act(() => zeke.pushMessageFiles(download("downloading", 100)));
     act(() => zeke.pushMessageFiles(download("done", 1000)));

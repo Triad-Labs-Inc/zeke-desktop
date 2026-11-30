@@ -368,9 +368,15 @@ export function DownloadAnnouncements({ children }: { children: ReactNode }) {
 
 function DownloadRegion({ announcer }: { announcer: ReturnType<typeof createDownloadAnnouncer> }) {
   const said = useSyncExternalStore(announcer.subscribe, announcer.get);
+  // The wrapper is the region's containing block. Without it the region
+  // (`sr-only` is absolutely placed) is laid out against an ancestor outside
+  // the list's scroller, far below the window, where it makes the whole app
+  // shell scrollable and a `scrollIntoView` can push the window up.
   return (
-    <div aria-live="polite" data-download-announcements="" className="sr-only">
-      {said.count === 0 ? null : <p key={said.count}>{said.text}</p>}
+    <div className="relative h-0" data-download-announcements-anchor="">
+      <div aria-live="polite" data-download-announcements="" className="sr-only">
+        {said.count === 0 ? null : <p key={said.count}>{said.text}</p>}
+      </div>
     </div>
   );
 }
