@@ -328,7 +328,7 @@ describe("attaching a file", () => {
       const world = adaWorld();
       const large = path.join(world.folder, "film.mov");
       writeFileSync(large, "");
-      truncateSync(large, 312 * 1024 * 1024);
+      truncateSync(large, 312_000_000);
       const small = writeTestFile(world.folder, "small.txt", patternBytes(10));
       return run(world, (attachments) =>
         Effect.gen(function* () {

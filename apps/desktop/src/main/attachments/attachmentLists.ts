@@ -13,7 +13,7 @@ import {
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
-import { formatFileSize } from "@zeke/shared/fileSizes";
+import { formatFileSize, maxFileSizeWords } from "@zeke/shared/fileSizes";
 import {
   type FileKind,
   filePieceSize,
@@ -416,7 +416,7 @@ export const uploadFailedSentence = "Upload failed.";
 /** Why an attachment is `too-large` or `failed`, for people. */
 export const problemSentence = (attachment: Attachment): string | null => {
   if (attachment.problem === "too-large") {
-    return `${formatFileSize(attachment.size)}. The most is ${formatFileSize(maxFileSize)}.`;
+    return `${formatFileSize(attachment.size)}. The most is ${maxFileSizeWords}.`;
   }
   if (attachment.problem === "upload-failed") {
     return uploadFailedSentence;

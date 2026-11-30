@@ -52,7 +52,8 @@ afterEach(() => {
 });
 
 const engineId = "w-engine";
-const megabyte = 1024 * 1024;
+/** A decimal megabyte, as sizes read (`fileSizes.ts`). */
+const megabyte = 1000 * 1000;
 
 const workspaces: WorkspacesViewEncoded = {
   ...emptyWorkspaces,

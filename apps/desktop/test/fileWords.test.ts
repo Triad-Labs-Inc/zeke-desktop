@@ -28,8 +28,8 @@ describe("a file's type word", () => {
 
 describe("the line under a file's name", () => {
   it("is its type and size, as the design writes them", () => {
-    expect(fileDetail("Northwind renewal.pdf", 2.4 * 1024 * 1024)).toBe("PDF · 2.4 MB");
-    expect(fileDetail("all-hands-recording.mov", 312 * 1024 * 1024)).toBe("MOV · 312 MB");
+    expect(fileDetail("Northwind renewal.pdf", 2_400_077)).toBe("PDF · 2.4 MB");
+    expect(fileDetail("all-hands-recording.mov", 312_000_000)).toBe("MOV · 312 MB");
     expect(fileDetail("LICENSE", 512)).toBe("File · 512 bytes");
   });
 });

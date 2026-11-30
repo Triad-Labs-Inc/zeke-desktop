@@ -1,13 +1,13 @@
 import type { DraftPlace } from "@zeke/shared";
-import { maxFileSize, maxFilesPerMessage } from "@zeke/shared/messageFileRules";
-import { formatFileSize } from "@zeke/shared/fileSizes";
+import { maxFilesPerMessage } from "@zeke/shared/messageFileRules";
+import { maxFileSizeWords } from "@zeke/shared/fileSizes";
 import { UploadIcon } from "lucide-react";
 import type { DragEvent } from "react";
 import { isFileDrag } from "../lib/fileWords.ts";
 import { fileDropAttribute, useAttachmentActions, useFileDrag } from "../lib/useAttachments.ts";
 
 /** What the drop area says under its title: "Up to 10 files, 100 MB each". */
-export const dropLimitsLine = `Up to ${maxFilesPerMessage} files, ${formatFileSize(maxFileSize)} each`;
+export const dropLimitsLine = `Up to ${maxFilesPerMessage} files, ${maxFileSizeWords} each`;
 
 /**
  * The props that make an element (a list of messages with its text box)

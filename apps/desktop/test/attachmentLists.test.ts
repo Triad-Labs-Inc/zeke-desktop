@@ -123,14 +123,14 @@ describe("adding files", () => {
     expect(small).toMatchObject({ status: "waiting", waitingFor: "turn" });
     expect(result.toUpload).toEqual(["attachment-2"]);
     if (large === undefined) throw new Error("No attachment");
-    expect(problemSentence(large)).toBe("100 MB. The most is 100 MB.");
+    // One byte over 100 MiB reads 105 MB: sizes are decimal, the limit's
+    // words are "100 MB" (`fileSizes.ts`).
+    expect(problemSentence(large)).toBe("105 MB. The most is 100 MB.");
     // The window's tile adds Try again after it (`composerFiles.test.tsx` draws this sentence).
     expect(problemSentence({ ...large, status: "failed", problem: "upload-failed" })).toBe(
       "Upload failed.",
     );
-    expect(problemSentence({ ...large, size: 312 * 1024 * 1024 })).toBe(
-      "312 MB. The most is 100 MB.",
-    );
+    expect(problemSentence({ ...large, size: 312_000_000 })).toBe("312 MB. The most is 100 MB.");
   });
 
   it("wants the window's preview for an image only", () => {
