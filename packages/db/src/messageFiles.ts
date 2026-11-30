@@ -170,28 +170,30 @@ const checkFileId = (fileId: string) =>
 
 /**
  * How many uploads the person started in the last minute, and how many
- * they have open, each counted only up to its limit plus one: one
- * statement, through `message_files_uploader_idx` and
- * `message_files_open_idx` (an upload still uploading has no message: the
- * condition says so for the index's sake). Its own function so a test can
- * `EXPLAIN` it.
+ * they have open (not sent and not being removed: still uploading, or
+ * complete and waiting to be sent), each counted only up to its limit
+ * plus one: one statement, through `message_files_uploader_idx` and
+ * `message_files_open_idx` (whose condition the second count repeats word
+ * for word). Exported so a test can `EXPLAIN` this very statement.
  */
-export const uploadCountsQuery = (db: EffectPgDatabase | Transaction, userId: string) =>
+export const uploadCountsStatement = (userId: string) =>
+  sql`select
+    (select count(*) from (
+      select 1 from ${messageFiles}
+      where ${messageFiles.uploaderUserId} = ${userId}
+        and ${messageFiles.createdAt} > now() - interval '1 minute'
+      limit ${fileUploadsPerMinute + 1}
+    ) as recent) as recent,
+    (select count(*) from (
+      select 1 from ${messageFiles}
+      where ${messageFiles.uploaderUserId} = ${userId}
+        and ${messageFiles.messageId} is null and ${messageFiles.status} <> 'removing'
+      limit ${maxOpenUploads + 1}
+    ) as open) as open`;
+
+const uploadCounts = (db: EffectPgDatabase | Transaction, userId: string) =>
   db.execute<{ readonly recent: string | number; readonly open: string | number }>(
-    sql`select
-      (select count(*) from (
-        select 1 from ${messageFiles}
-        where ${messageFiles.uploaderUserId} = ${userId}
-          and ${messageFiles.createdAt} > now() - interval '1 minute'
-        limit ${fileUploadsPerMinute + 1}
-      ) as recent) as recent,
-      (select count(*) from (
-        select 1 from ${messageFiles}
-        where ${messageFiles.uploaderUserId} = ${userId}
-          and ${messageFiles.messageId} is null
-          and ${messageFiles.status} = 'uploading'
-        limit ${maxOpenUploads + 1}
-      ) as open) as open`,
+    uploadCountsStatement(userId),
     "objects",
   );
 
@@ -200,8 +202,9 @@ export const uploadCountsQuery = (db: EffectPgDatabase | Transaction, userId: st
  * `uploading`, before the server stores anything for it, and answers its
  * id. Only someone who may post there may (`canPostInChannel`), else
  * {@link WorkspaceRoleNotAllowed}. Past `fileUploadsPerMinute` starts in
- * the last minute or `maxOpenUploads` open uploads, it fails with
- * {@link UploadLimitReached}. The counts are read under no lock: two
+ * the last minute or `maxOpenUploads` open uploads (uploading, or complete
+ * and not sent: a finished upload left unsent holds its place until it is
+ * sent, removed or swept), it fails with {@link UploadLimitReached}. The counts are read under no lock: two
  * starts at the same moment can both pass, which a limit of this kind
  * allows.
  *
@@ -224,7 +227,7 @@ export const startFileUpload = (
   Effect.gen(function* () {
     yield* checkCanPost(access);
     const drizzle = drizzleOf(yield* Database);
-    const [counts] = yield* uploadCountsQuery(drizzle, access.userId).pipe(
+    const [counts] = yield* uploadCounts(drizzle, access.userId).pipe(
       Effect.mapError(toDatabaseError),
     );
     if (Number(counts?.recent ?? 0) >= fileUploadsPerMinute) {
@@ -444,8 +447,8 @@ const toFileDetails = (row: {
   name: row.name,
   size: row.size,
   kind: row.kind,
-  width: row.kind === null ? null : row.width,
-  height: row.kind === null ? null : row.height,
+  width: row.width,
+  height: row.height,
   hasPreview: row.previewSize !== null,
 });
 

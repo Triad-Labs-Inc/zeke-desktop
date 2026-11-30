@@ -750,8 +750,7 @@ export const selectMessages = (
         select coalesce(
           json_agg(json_build_object(
             'id', sent.id, 'name', sent.name, 'size', sent.size, 'kind', sent.kind,
-            'width', case when sent.kind is null then null else sent.width end,
-            'height', case when sent.kind is null then null else sent.height end,
+            'width', sent.width, 'height', sent.height,
             'hasPreview', sent.preview_size is not null)
             order by sent.position),
           '[]'::json)

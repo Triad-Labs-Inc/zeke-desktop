@@ -35,7 +35,11 @@ import {
   UploadLimitReached,
   WorkspaceRoleNotAllowed,
 } from "../src/index.ts";
-import { filesToForgetQuery, unsentFilesQuery, uploadCountsQuery } from "../src/messageFiles.ts";
+import {
+  filesToForgetQuery,
+  unsentFilesQuery,
+  uploadCountsStatement,
+} from "../src/messageFiles.ts";
 import { pageQuery } from "../src/messageRows.ts";
 import { mainListPageFilter } from "../src/messages.ts";
 import { messageFiles, type WorkspaceRole } from "../src/schema.ts";
@@ -152,20 +156,34 @@ describe("starting an upload", () => {
             assert.instanceOf(refused.failure, WorkspaceRoleNotAllowed);
           }
 
-          // Open uploads: `maxOpenUploads` at once (one is open already).
+          // Open uploads: `maxOpenUploads` at once (one is open already),
+          // counting complete uploads not sent yet as open too.
+          const completed: Array<string> = [];
           for (let index = 1; index < maxOpenUploads; index += 1) {
-            yield* startFileUpload(access, { name: "a", size: 1, width: null, height: null });
+            if (index % 2 === 0) {
+              yield* startFileUpload(access, { name: "a", size: 1, width: null, height: null });
+            } else {
+              completed.push(yield* team.upload(team.ada, team.generalId, { kind: null }));
+            }
           }
-          const tooMany = yield* Effect.result(
+          const startOne = Effect.result(
             startFileUpload(access, { name: "a", size: 1, width: null, height: null }),
           );
+          const tooMany = yield* startOne;
           assert.isTrue(Result.isFailure(tooMany));
           if (Result.isFailure(tooMany)) {
             assert.instanceOf(tooMany.failure, UploadLimitReached);
             assert.propertyVal(tooMany.failure, "reason", "open");
           }
+          // Sending a complete upload frees its place, and so does removing one.
+          yield* team.send(team.ada, team.generalId, "", [completed[0] ?? ""]);
+          assert.isTrue(Result.isSuccess(yield* startOne));
+          assert.isTrue(Result.isFailure(yield* startOne));
+          yield* startRemovingUpload(access, completed[1] ?? "");
+          assert.isTrue(Result.isSuccess(yield* startOne));
 
-          // Starts per minute: Linus starts and completes until the limit.
+          // Starts per minute: Linus starts and removes until the limit, so
+          // only the starts count, not the open uploads.
           const linusAccess = yield* team.accessOf(team.linus, team.generalId);
           for (let index = 0; index < fileUploadsPerMinute; index += 1) {
             const started = yield* startFileUpload(linusAccess, {
@@ -174,13 +192,7 @@ describe("starting an upload", () => {
               width: null,
               height: null,
             });
-            yield* recordPiece(linusAccess, {
-              fileId: started.fileId,
-              piece: 1,
-              tag: "t",
-              kind: null,
-            });
-            yield* markFileReady(linusAccess, started.fileId);
+            yield* startRemovingUpload(linusAccess, started.fileId);
           }
           const tooFast = yield* Effect.result(
             startFileUpload(linusAccess, { name: "a", size: 1, width: null, height: null }),
@@ -582,16 +594,7 @@ describe("the plans", () => {
                     limit: 50,
                   }),
                 ),
-                counts: yield* explain(
-                  sql`select
-                    (select count(*) from (select 1 from message_files
-                      where uploader_user_id = ${team.ada}
-                        and created_at > now() - interval '1 minute' limit 31) as recent) as recent,
-                    (select count(*) from (select 1 from message_files
-                      where uploader_user_id = ${team.ada} and message_id is null
-                        and status = 'uploading'
-                      limit 21) as open) as open`,
-                ),
+                counts: yield* explain(uploadCountsStatement(team.ada)),
                 unsent: yield* plan(unsentFilesQuery(tx, 100)),
                 forget: yield* plan(filesToForgetQuery(tx, 100)),
               };
@@ -602,9 +605,6 @@ describe("the plans", () => {
           assert.include(plans.counts, `"Index Name":"message_files_open_idx"`);
           assert.include(plans.unsent, `"Index Name":"message_files_unsent_idx"`);
           assert.include(plans.forget, `"Index Name":"message_files_removing_idx"`);
-          // The counts the start runs are exactly that statement.
-          const [counts] = yield* uploadCountsQuery(drizzle, team.ada);
-          assert.strictEqual(Number(counts?.recent), 1);
         }),
       ),
     timeout,

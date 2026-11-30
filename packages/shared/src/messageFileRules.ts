@@ -47,9 +47,10 @@ export const maxImageSide = 65_535;
 export const fileUploadsPerMinute = 30;
 
 /**
- * How many uploads one person may have open at once (started, not yet
- * completed or removed): past it a start is refused with `TooManyUploads`.
- * An upload left open is swept after a day.
+ * How many uploads one person may have open at once: started and not yet
+ * sent or removed, complete ones waiting to be sent included, so it also
+ * bounds the bytes one person can park unseen (with {@link maxFileSize}).
+ * An upload left open is swept a day after it started.
  */
 export const maxOpenUploads = 20;
 
