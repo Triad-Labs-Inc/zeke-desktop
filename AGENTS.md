@@ -1790,10 +1790,13 @@ values of the window's `draftKeyOf`. The traps:
   sign-in or its confirmation, first asks the server to remove every
   unsent upload of the person but those the drafts and the queue still
   need (`removeUnsentOnServer`, `POST /api/me/unsent-uploads/remove`,
-  asked again while some remain, at most `unsentRemovalMaxCalls` times),
-  then forgets the records of what it removed. The record stays for
-  removing one upload at a time during a run (a file taken out, a queued
-  message deleted, a sign-out). Never while the queue is unread (the app
+  asked again while some remain, at most `unsentRemovalMaxCalls` times).
+  It forgets no record: its answer only counts, and it removes only this
+  installation's uploads, so a record of another id (an
+  `installation.json` that could not be kept) would be lost; the
+  record's own removals right after ask about each by its id, a 404
+  counting as done. The record stays for removing one upload at a time
+  during a run (a file taken out, a queued message deleted, a sign-out). Never while the queue is unread (the app
   would not know what to keep), never with more than `maxKeptUploads` to
   keep, and never while an upload starts (`startsLock`: a start whose id
   is not in the state yet would be removed). Both the starts and that

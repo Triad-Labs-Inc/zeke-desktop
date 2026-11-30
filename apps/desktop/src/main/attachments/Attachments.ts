@@ -492,8 +492,11 @@ const makeAttachments = Effect.gen(function* () {
    * sign-in or its confirmation: it frees what the record of open uploads
    * cannot know (a crash before an upload was recorded, a start whose
    * answer was lost, a cache file reduced or set aside). Asks again while
-   * the answer says some remain, at most `unsentRemovalMaxCalls` times. On
-   * success the records of the uploads it removed are forgotten. The
+   * the answer says some remain, at most `unsentRemovalMaxCalls` times. It
+   * forgets no record: the answer only counts, and the server removes only
+   * this installation's uploads (an id that could not be kept is new each
+   * run, so an older record is not among them). The record's sweep right
+   * after asks about each upload by its id, a 404 counting as done. The
    * caller has read the queue (never while it is unread). Holds every
    * permit of `startsLock`, so no start is out while it asks. Not with
    * more to keep than `maxKeptUploads`: the server would remove some of
@@ -505,7 +508,6 @@ const makeAttachments = Effect.gen(function* () {
   const removeUnsentOnServer = (session: SignedInSession) =>
     Effect.gen(function* () {
       const { accountId } = session;
-      const records = yield* cache.openUploads(accountId);
       const needed = yield* Effect.gen(function* () {
         return neededUploads(
           yield* Ref.get(state),
@@ -543,10 +545,6 @@ const makeAttachments = Effect.gen(function* () {
         }
       }
       serverSwept.add(accountId);
-      yield* cache.forgetOpenUploads(
-        accountId,
-        records.filter((upload) => !needed.has(upload.fileId)).map((upload) => upload.fileId),
-      );
     }).pipe(Semaphore.withPermits(startsLock, uploadsAtOnce));
 
   /**

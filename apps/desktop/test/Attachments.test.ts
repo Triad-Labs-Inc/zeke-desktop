@@ -1310,12 +1310,51 @@ describe("uploads nothing will send", () => {
               ],
             );
             assert.strictEqual(uploadNamed(world, "queued.txt")?.status, "ready");
-            assert.strictEqual(fileRequests(world, "DELETE", "").length, 0);
+            // The record's own removal then asks about the leftover by its
+            // id (already removed: done either way), never the queued file.
+            yield* waitForServer(
+              () =>
+                fileRequests(world, "DELETE", uploadNamed(world, "leftover.txt")?.id ?? "-")
+                  .length === 1,
+            );
+            assert.strictEqual(fileRequests(world, "DELETE", "").length, 1);
             // Only the queued message's record is left.
             assert.deepStrictEqual(
               (yield* (yield* Cache).openUploads(ada.id)).map((upload) => upload.fileId),
               [uploadNamed(world, "queued.txt")?.id],
             );
+          }),
+        );
+      });
+    },
+  );
+
+  it.effect(
+    "removes a record by its id when the installation's id changed since, which the call cannot remove",
+    () => {
+      const world = adaWorld();
+      const leftover = writeTestFile(world.folder, "leftover.txt", patternBytes(10, 2));
+      return Effect.gen(function* () {
+        yield* run(world, (attachments) =>
+          Effect.gen(function* () {
+            yield* attachments.addFiles(world.draft, [{ kind: "path", path: leftover }]);
+            yield* waitForAll(world.draft, "ready", 1);
+            // The app stops here, as in a crash: nothing is removed.
+          }),
+        );
+        // Started under another id: an installation.json that could not be
+        // kept gives a new one each run.
+        const upload = uploadNamed(world, "leftover.txt") ?? assert.fail("No upload");
+        world.files.uploads[world.files.uploads.indexOf(upload)] = {
+          ...upload,
+          installationId: crypto.randomUUID(),
+        };
+        yield* run(world, () =>
+          Effect.gen(function* () {
+            yield* waitForServer(() => uploadNamed(world, "leftover.txt")?.status === "removing");
+            assert.strictEqual(fileRequests(world, "DELETE", upload.id).length, 1);
+            yield* settleALot;
+            assert.deepStrictEqual(yield* (yield* Cache).openUploads(ada.id), []);
           }),
         );
       });
