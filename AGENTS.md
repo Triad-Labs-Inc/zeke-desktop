@@ -831,7 +831,14 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   it for the thread's followers and a send's retry); only
   `?changedAfter=` and the delete's answer carry hidden ones, which is
   how an app learns to drop them (`isDroppedMessage`). A copied history
-  copies tombstones as tombstones.
+  copies tombstones as tombstones. Tombstones are kept for ever (no job
+  prunes them), so an app offline for any time still learns of every
+  delete; one holds only `id`, `workspace_id`, `channel_id`, `sequence`,
+  `client_message_id`, `created_at`, `kind`, `author_user_id` (read by
+  nobody), `parent_message_id`, `also_in_channel`, its thread summary
+  (`reply_count`, `last_reply_*`, `recent_replier_ids`: empty unless
+  replies are left), `change` and `deleted_at`, with `text` empty and
+  `mentions`, `edited_at` and `event` null.
 - Removing a `messages` row runs the parent foreign key's cascade, one
   query per row, which scans the whole channel when Postgres' statistics
   are older than the channel: an operation that removes many rows must
@@ -1396,9 +1403,8 @@ explained in the file named:
   drawn nowhere, holds none (state and cache); after an edit or a delete
   of a parent, every reply of it shown in the main list takes its new
   excerpt (none for a deleted parent), and a reply read again takes the
-  excerpt read, so no cached server row keeps a parent's earlier text (a
-  queued reply keeps the excerpt it was written under, until it is sent
-  or deleted).
+  excerpt read, and a queued reply follows too (see "Sending offline in
+  the desktop app"), so no row keeps a parent's earlier text.
 - Editing (`messageEdits.ts` says the rules) needs the server: it is
   never queued, fails `offline` with Try again and Cancel, one request is
   out per message, and a newer text waits behind it and goes whatever
@@ -1512,7 +1518,13 @@ account with an explicit state). The traps that cross files:
 - A reply is a queued message with `reply` (its parent, the parent's
   excerpt, "also send to"), in the same queue, order, caps and statuses
   as the channel's messages; it is queued only while its thread is open,
-  but sends, and is tried again, with the thread closed.
+  but sends, and is tried again, with the thread closed. Its excerpt
+  follows the parent: an edit or a delete the cache saves
+  (`saveChanges`) gives the channel's queued replies to that parent the
+  new excerpt, empty once deleted, in memory and on the file, durably,
+  and the log is truncated a moment later, as after an edit
+  (`updateQueuedExcerpts` in `Cache.ts`), so the parent's earlier text
+  stays in no queue row.
 - The queue is the person's own writing and outlives a lost token: a
   401, a token for someone else, a token that cannot be decrypted, an
   unreadable accounts file and Linux's one-run sign-ins delete the server
@@ -1690,8 +1702,8 @@ Each file's header has the details; the traps:
   honest); only a parent with replies left shows, every read filters the
   rest (`shownRow` after the index), and a dropped copy of a row the run
   lacks is written as a tombstone inside the span. Overwriting a row's
-  text, by an edit or a delete, makes the write truncate the log
-  (`noteTextOverwritten`).
+  text, by an edit or a delete, has the log truncated a moment later
+  (`noteTextOverwritten`), as below.
 - A run's span is on its channel row (`run_first`, `run_last`, layout
   5); reads stay inside it, and a stretch writes only its rows inside the
   span it claims. A run's gaps are legitimate, so a row deleted behind the
@@ -1720,7 +1732,8 @@ Each file's header has the details; the traps:
   `Cache.ts` runs it when the chunked deletion ends, or right after a
   removal that left nothing to delete, and reads its `busy` column: it
   does not throw when it could not truncate. Text written over (an
-  edit, an edited parent's excerpt, a layout step) leaves the same way:
+  edit, a delete's tombstone, an edited or deleted parent's excerpt, a
+  queued reply's among them, a layout step) leaves the same way:
   a write that does it says so (`takeTextOverwritten`), and `Cache.ts`
   truncates a moment later, once for a burst, on a short timer of its
   own (`truncateSoon`; the retry timer's pause may have grown to a
