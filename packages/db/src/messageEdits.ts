@@ -1,4 +1,5 @@
 import { mentionClaimsOf, mentionsNothing } from "@zeke/shared/mentionClaims";
+import { messageTextProblem } from "@zeke/shared/messageText";
 import { canEditMessage } from "@zeke/shared/workspacePermissions";
 import { and, eq, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
@@ -245,7 +246,7 @@ export const editMessage = (
         if (!isAuthor) {
           return yield* new MessageNotEditable({ reason: "not-author" });
         }
-        if (input.text.trim().length === 0 && row.fileCount === 0) {
+        if (messageTextProblem(input.text, { withFiles: row.fileCount > 0 }) === "empty") {
           return yield* new EditEmptiesMessage();
         }
         if (row.text === input.text) {

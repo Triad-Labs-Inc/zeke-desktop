@@ -35,17 +35,13 @@ export const deleteFileObjects = (
     if (objects.length === 0) {
       return [];
     }
-    yield* Effect.forEach(
-      objects.filter((object) => object.uploadId !== null),
-      (object) =>
-        store
-          .abortUpload({
-            key: fileKeys(object.workspaceId, object.fileId).file,
-            uploadId: object.uploadId ?? "",
-          })
-          .pipe(Effect.ignore),
-      { concurrency: 10, discard: true },
+    const unfinished = objects.flatMap(({ workspaceId, fileId, uploadId }) =>
+      uploadId === null ? [] : [{ key: fileKeys(workspaceId, fileId).file, uploadId }],
     );
+    yield* Effect.forEach(unfinished, (upload) => store.abortUpload(upload).pipe(Effect.ignore), {
+      concurrency: 10,
+      discard: true,
+    });
     const keys = objects.flatMap((object) => {
       const { file, preview } = fileKeys(object.workspaceId, object.fileId);
       return [file, preview];

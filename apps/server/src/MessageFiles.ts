@@ -20,27 +20,26 @@ import {
 } from "@zeke/db";
 import {
   type ChannelNotFound,
-  type FileNotFound,
+  FileNotFound,
   FileNotReady,
   fileUploadsPerMinute,
   maxOpenUploads,
-  type MessageFileKind,
+  type MessageFile,
   TooManyOpenUploads,
   TooManyUploads,
   WorkspaceActionNotAllowed,
   type WorkspacesUnavailable,
 } from "@zeke/shared";
-import type { PreviewKind } from "@zeke/shared/messageFileRules";
+import type { FileKind, PreviewKind } from "@zeke/shared/messageFileRules";
 import { Context, Effect } from "effect";
 import { channelNotFound } from "./Channels.ts";
-import { fileNotFound } from "./Messages.ts";
 import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";
 
 /**
  * The rows of message files: who may store, read or remove which file
  * (`@zeke/db`'s `messageFiles.ts` holds the rules). The routes in
  * `fileRoutes.ts` call it around each call to the `FileStore`, and the
- * sweep (`files/fileSweep.ts`) between its steps. `Server.ts` picks the
+ * sweep (`files/fileRemoval.ts`) between its steps. `Server.ts` picks the
  * implementation; tests use the database one too.
  *
  * Nothing here logs a file's name or id: a failed query is logged only by
@@ -53,6 +52,26 @@ import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts"
  * `TooManyOpenUploads`, which only sending or removing files clears (or
  * the sweep, after a day), so the app does not retry by itself.
  */
+
+/**
+ * The one answer for any file the person may not act on, whoever's it is
+ * and whatever the route (a send naming one included), so no file id
+ * tells anything.
+ */
+export const fileNotFound = new FileNotFound({
+  message: "This file is not here, or it was removed.",
+});
+
+/** A file as a message carries it, and as the complete route answers it. */
+export const toMessageFile = (file: MessageFileDetails): MessageFile => ({
+  id: file.id,
+  name: file.name,
+  size: file.size,
+  kind: file.kind,
+  width: file.width,
+  height: file.height,
+  hasPreview: file.hasPreview,
+});
 
 /** The answer to someone who sees a public channel but is not in it, when they upload. */
 const joinChannelToUpload = new WorkspaceActionNotAllowed({
@@ -73,11 +92,23 @@ export const uploadNotOpen = new FileNotReady({
 });
 
 /** The upload failures the operations share, with the channel check's and the database's. */
-const uploadFailures = {
+/** The failures of reading one's own upload: may no longer post, or not found. */
+const ownUploadFailures = {
   ...databaseFailures,
   WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelToUpload),
   MessageFileNotFound: () => Effect.fail(fileNotFound),
+};
+
+/** The failures of recording a step of an upload no longer `uploading`. */
+const notUploadingFailures = {
+  ...databaseFailures,
   MessageFileNotReady: () => Effect.fail(uploadNotOpen),
+};
+
+/** The failures of an operation whose only refusal is the one 404. */
+const notFoundFailures = {
+  ...databaseFailures,
+  MessageFileNotFound: () => Effect.fail(fileNotFound),
 };
 
 export class MessageFiles extends Context.Service<
@@ -116,12 +147,9 @@ export class MessageFiles extends Context.Service<
         readonly fileId: string;
         readonly piece: number;
         readonly tag: string;
-        readonly kind: MessageFileKind | null;
+        readonly kind: FileKind | null;
       },
-    ) => Effect.Effect<
-      { readonly kind: MessageFileKind | null },
-      FileNotReady | WorkspacesUnavailable
-    >;
+    ) => Effect.Effect<{ readonly kind: FileKind | null }, FileNotReady | WorkspacesUnavailable>;
 
     /** Records a stored preview: 409 once not uploading. */
     readonly recordPreview: (
@@ -200,47 +228,20 @@ export class MessageFiles extends Context.Service<
       recordUploadId: (access, input) =>
         run(recordUploadId(access, input)).pipe(Effect.catchTags(databaseFailures)),
       findOwnUpload: (access, fileId) =>
-        run(findOwnUpload(access, fileId)).pipe(
-          Effect.catchTags({
-            ...databaseFailures,
-            WorkspaceRoleNotAllowed: uploadFailures.WorkspaceRoleNotAllowed,
-            MessageFileNotFound: uploadFailures.MessageFileNotFound,
-          }),
-        ),
+        run(findOwnUpload(access, fileId)).pipe(Effect.catchTags(ownUploadFailures)),
       recordPiece: (access, input) =>
-        run(recordPiece(access, input)).pipe(
-          Effect.catchTags({
-            ...databaseFailures,
-            MessageFileNotReady: uploadFailures.MessageFileNotReady,
-          }),
-        ),
+        run(recordPiece(access, input)).pipe(Effect.catchTags(notUploadingFailures)),
       recordPreview: (access, input) =>
-        run(recordPreview(access, input)).pipe(
-          Effect.catchTags({
-            ...databaseFailures,
-            MessageFileNotReady: uploadFailures.MessageFileNotReady,
-          }),
-        ),
+        run(recordPreview(access, input)).pipe(Effect.catchTags(notUploadingFailures)),
       markReady: (access, fileId) =>
-        run(markFileReady(access, fileId)).pipe(
-          Effect.catchTags({
-            ...databaseFailures,
-            MessageFileNotReady: uploadFailures.MessageFileNotReady,
-          }),
-        ),
+        run(markFileReady(access, fileId)).pipe(Effect.catchTags(notUploadingFailures)),
       startRemoving: (access, fileId) =>
-        run(startRemovingUpload(access, fileId)).pipe(
-          Effect.catchTags({
-            ...databaseFailures,
-            MessageFileNotFound: uploadFailures.MessageFileNotFound,
-          }),
-        ),
+        run(startRemovingUpload(access, fileId)).pipe(Effect.catchTags(notFoundFailures)),
       findReadable: (access, fileId) =>
         run(findReadableFile(access, fileId)).pipe(
           Effect.catchTags({
-            ...databaseFailures,
+            ...notFoundFailures,
             NoChannelAccess: () => Effect.fail(channelNotFound),
-            MessageFileNotFound: uploadFailures.MessageFileNotFound,
           }),
         ),
       forget: (fileIds) => run(forgetFiles(fileIds)).pipe(Effect.catchTags(databaseFailures)),

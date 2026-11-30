@@ -149,6 +149,13 @@ export interface ReadableFile {
   readonly preview: { readonly size: number; readonly kind: PreviewKind } | null;
 }
 
+/** The columns of {@link FileObjects}: what a removal needs of a row. */
+const fileObjectColumns = {
+  workspaceId: messageFiles.workspaceId,
+  fileId: messageFiles.id,
+  uploadId: messageFiles.uploadId,
+};
+
 /** The scope every statement about one person's files in one channel shares. */
 const inChannel = (access: ChannelAccess) =>
   and(
@@ -519,11 +526,7 @@ export const startRemovingUpload = (
           ne(messageFiles.status, "removing"),
         ),
       )
-      .returning({
-        workspaceId: messageFiles.workspaceId,
-        fileId: messageFiles.id,
-        uploadId: messageFiles.uploadId,
-      })
+      .returning(fileObjectColumns)
       .pipe(Effect.mapError(toDatabaseError));
     if (row === undefined) {
       return yield* new MessageFileNotFound();
@@ -689,11 +692,7 @@ export const startRemovingFilesOf = (
         ne(messageFiles.status, "removing"),
       ),
     )
-    .returning({
-      workspaceId: messageFiles.workspaceId,
-      fileId: messageFiles.id,
-      uploadId: messageFiles.uploadId,
-    })
+    .returning(fileObjectColumns)
     .pipe(Effect.mapError(toDatabaseError));
 
 /**
@@ -742,11 +741,7 @@ export const markUnsentFilesRemoving = (
       .update(messageFiles)
       .set({ status: "removing", removingAt: sql`now()` })
       .where(inArray(messageFiles.id, unsentFilesQuery(drizzle, limit)))
-      .returning({
-        workspaceId: messageFiles.workspaceId,
-        fileId: messageFiles.id,
-        uploadId: messageFiles.uploadId,
-      })
+      .returning(fileObjectColumns)
       .pipe(Effect.mapError(toDatabaseError));
   }).pipe(Effect.withSpan("markUnsentFilesRemoving"));
 
@@ -832,11 +827,7 @@ export const listFilesToForget = (
 /** The query of {@link listFilesToForget}, for a test to `EXPLAIN`. */
 export const filesToForgetQuery = (db: EffectPgDatabase | Transaction, limit: number) =>
   db
-    .select({
-      workspaceId: messageFiles.workspaceId,
-      fileId: messageFiles.id,
-      uploadId: messageFiles.uploadId,
-    })
+    .select(fileObjectColumns)
     .from(messageFiles)
     .where(
       and(

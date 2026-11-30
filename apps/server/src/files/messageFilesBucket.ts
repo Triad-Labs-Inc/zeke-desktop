@@ -22,7 +22,9 @@ import type { ConnectedDatabaseKind } from "../serverDatabase.ts";
  * credential. The Worker is the only way in, through its binding, after
  * the checks in `fileRoutes.ts`.
  *
- * The lifecycle rule aborts multipart uploads left unfinished for a day:
+ * The lifecycle rule aborts multipart uploads left unfinished for a day
+ * (as long as `unsentFileLifetimeHours`, after which the sweep removes an
+ * unsent upload's row):
  * the one thing no row can name is an upload the store started and the
  * Worker never recorded (it stopped between the two); see the top of
  * `@zeke/db`'s `messageFiles.ts`. The local stand-in has no lifecycle.
@@ -123,6 +125,7 @@ const fileStoreFromBucket = (bucket: Cloudflare.R2.ReadWriteBucketClient) =>
           return Effect.succeed(Option.some(object.readable));
         }),
       ),
+    exists: (key) => answerFailure(bucket.head(key)).pipe(Effect.map((object) => object !== null)),
     remove: (keys) => (keys.length === 0 ? Effect.void : answerFailure(bucket.delete([...keys]))),
   });
 

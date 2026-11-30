@@ -29,8 +29,8 @@ import {
   ConversationPersonGone,
   deleteRefusals,
   editRefusals,
-  emptyMessageMessage,
-  FileNotFound,
+  emptyTextMessage,
+  type FileNotFound,
   FileNotReady,
   InvalidWorkspaceRequest,
   MessageNotFound,
@@ -44,6 +44,7 @@ import {
 import { maxReactionsPerMessage } from "@zeke/shared/reactionEmoji";
 import { Context, Effect } from "effect";
 import { channelFailures, channelNotFound, type ChannelWriteFailure } from "./Channels.ts";
+import { fileNotFound } from "./MessageFiles.ts";
 import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";
 
 /**
@@ -115,23 +116,13 @@ const tooManyReactions = new TooManyReactions({
   message: `A message can carry at most ${maxReactionsPerMessage} different reactions.`,
 });
 
-/**
- * The answer to a send naming a file that is not the sender's own
- * complete upload for this channel: the one `FileNotFound` body, whoever's
- * file it is, so no file id tells anything (`fileRoutes.ts` answers the
- * same).
- */
-export const fileNotFound = new FileNotFound({
-  message: "This file is not here, or it was removed.",
-});
-
 /** The answer to a send naming the sender's own upload not yet complete. */
 const fileStillUploading = new FileNotReady({
   message: "A file is still uploading. Send the message once it is complete.",
 });
 
 /** The answer to an edit that empties a message with no file. */
-const editEmptiesMessage = new InvalidWorkspaceRequest({ message: emptyMessageMessage });
+const editEmptiesMessage = new InvalidWorkspaceRequest({ message: emptyTextMessage });
 
 /** The answer to a reply whose parent is itself a reply, or a history line. */
 const cannotReply = new ReplyNotAllowed({
@@ -162,7 +153,7 @@ export class Messages extends Context.Service<
      * `InvalidWorkspaceRequest` before anything is read. `onlineUserIds`
      * are who the room says is online, for `<!here>`. A file id that is
      * not the sender's own complete upload for this channel gets 404
-     * {@link fileNotFound}, one still uploading 409 `FileNotReady`, and
+     * `fileNotFound`, one still uploading 409 `FileNotReady`, and
      * nothing is sent.
      */
     readonly send: (

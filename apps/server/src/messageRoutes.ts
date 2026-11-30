@@ -1,9 +1,4 @@
-import type {
-  ChannelMessage,
-  ChannelMessagePage,
-  MessageFileDetails,
-  ThreadSummaryDetails,
-} from "@zeke/db";
+import type { ChannelMessage, ChannelMessagePage, ThreadSummaryDetails } from "@zeke/db";
 import {
   ChannelReadPosition,
   ChannelSequences,
@@ -13,7 +8,6 @@ import {
   MarkThreadReadRequest,
   type Message,
   MessageChanges,
-  type MessageFile,
   messageChangesMaxLimit,
   MessageDeleted,
   MessageEdited,
@@ -38,6 +32,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Conversations } from "./Conversations.ts";
 import { removeFilesInBackground } from "./files/fileRemoval.ts";
+import { toMessageFile } from "./MessageFiles.ts";
 import {
   answerFailures,
   decodeJsonBody,
@@ -334,17 +329,6 @@ const toThreadSummary = (summary: ThreadSummaryDetails): ThreadSummary => ({
   recentRepliers: summary.recentRepliers,
   following: summary.following,
   lastSeenSequence: summary.lastSeenSequence,
-});
-
-/** A file as a message carries it. */
-export const toMessageFile = (file: MessageFileDetails): MessageFile => ({
-  id: file.id,
-  name: file.name,
-  size: file.size,
-  kind: file.kind,
-  width: file.width,
-  height: file.height,
-  hasPreview: file.hasPreview,
 });
 
 const toMessage = (message: ChannelMessage): Message => ({

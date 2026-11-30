@@ -1,6 +1,7 @@
 import {
   detectFileKind,
   fileContentTypes,
+  fileNameMaxLength,
   FileNotReady,
   FilePieceStored,
   filePieceSize,
@@ -36,9 +37,7 @@ import {
   privateResponse,
   requireJsonContentType,
 } from "./jsonRoutes.ts";
-import { MessageFiles, uploadNotOpen } from "./MessageFiles.ts";
-import { toMessageFile } from "./messageRoutes.ts";
-import { fileNotFound } from "./Messages.ts";
+import { fileNotFound, MessageFiles, toMessageFile, uploadNotOpen } from "./MessageFiles.ts";
 import { signedInAccess } from "./signedInRequests.ts";
 
 /**
@@ -107,7 +106,7 @@ const filesUnavailable = new WorkspacesUnavailable({
 const storeFailure = { FileStoreUnavailable: () => Effect.fail(filesUnavailable) };
 
 const invalidStartRequest = new InvalidWorkspaceRequest({
-  message: `Send JSON like { "name": "…", "size": <bytes, 1 to ${maxFileSize}> }, with "width" and "height" for an image, and a name of at most 255 characters with no control characters.`,
+  message: `Send JSON like { "name": "…", "size": <bytes, 1 to ${maxFileSize}> }, with "width" and "height" for an image, and a name of at most ${fileNameMaxLength} characters with no control characters.`,
 });
 
 const bytesRequired = new InvalidWorkspaceRequest({
@@ -316,17 +315,6 @@ const storePreview = (rawWorkspaceId: string, rawChannelId: string, rawFileId: s
     );
   });
 
-/** Whether the store holds a file at `key`: one byte of it is asked for, and let go. */
-const isStored = (store: FileStore["Service"], key: string) =>
-  store.read(key, { offset: 0, length: 1 }).pipe(
-    Effect.flatMap((body) =>
-      Option.isNone(body)
-        ? Effect.succeed(false)
-        : Effect.promise(() => body.value.cancel()).pipe(Effect.as(true)),
-    ),
-    Effect.orElseSucceed(() => false),
-  );
-
 /** `POST …/files/<fileId>/complete`. */
 const completeUpload = (rawWorkspaceId: string, rawChannelId: string, rawFileId: string) =>
   Effect.gen(function* () {
@@ -353,7 +341,8 @@ const completeUpload = (rawWorkspaceId: string, rawChannelId: string, rawFileId:
       // first time, and only our row did not hear it. The key is this
       // file's alone, so a file stored there is this upload's.
       Effect.catchTag("FileStoreUnavailable", () =>
-        isStored(store, keys.file).pipe(
+        store.exists(keys.file).pipe(
+          Effect.catchTags(storeFailure),
           Effect.flatMap((finished) => (finished ? Effect.void : Effect.fail(filesUnavailable))),
         ),
       ),

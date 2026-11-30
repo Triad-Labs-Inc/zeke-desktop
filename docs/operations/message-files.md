@@ -18,9 +18,9 @@ headers), `packages/shared/src/MessageFiles.ts` (the steps an app takes) and
 - **The bytes**: a private R2 bucket, `zeke-desktop-message-files`, declared
   in `apps/server/src/files/messageFilesBucket.ts` for a Worker with a
   database. No public access, no custom domain, no CORS, no S3 credential:
-  the Worker's binding is the only way in. A file is `files/<workspace>/<file
-id>` and its preview `files/<workspace>/<file id>/preview`: ids only, never
-  the name.
+  the Worker's binding is the only way in. A file is
+  `files/<workspace>/<file id>` and its preview
+  `files/<workspace>/<file id>/preview`: ids only, never the name.
 - **Under `alchemy dev`**: Alchemy's local stand-in, a simulated bucket on
   this machine's disk (under `.alchemy`), with no Cloudflare call. The sweep's
   cron runs on a local timer, and `/cdn-cgi/handler/scheduled` on the local

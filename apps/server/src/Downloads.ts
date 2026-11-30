@@ -1,10 +1,5 @@
 import { Context, type Effect, Option, Schema } from "effect";
-
-/** Bytes of a stored file: `length` bytes from `offset`, inside the file. */
-export interface ByteSpan {
-  readonly offset: number;
-  readonly length: number;
-}
+import type { ByteSpan } from "./byteSpans.ts";
 
 /** What the store knows of a file without reading it. */
 export interface StoredFile {

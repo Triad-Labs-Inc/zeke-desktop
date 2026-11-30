@@ -210,7 +210,7 @@ export const MessageFileIds = Schema.Array(FileId)
   );
 
 /** What the send's body says of a text that is empty with no file. */
-export const emptyMessageMessage = problemMessages.empty;
+export const emptyTextMessage = problemMessages.empty;
 
 /**
  * The refusal of a message that mentions more than {@link maxMentionedPeople}
@@ -240,9 +240,7 @@ export const SendMessageRequest = Schema.Struct({
       return "Only a reply can also be sent to the channel.";
     }
     const withFiles = body.fileIds !== undefined && body.fileIds.length > 0;
-    return messageTextProblem(body.text, { withFiles }) === "empty"
-      ? emptyMessageMessage
-      : undefined;
+    return messageTextProblem(body.text, { withFiles }) === "empty" ? emptyTextMessage : undefined;
   }),
 );
 

@@ -139,6 +139,10 @@ export const makeMemoryFileStore = () => {
         ),
       );
     },
+    exists: (key) => {
+      if (failsNow("exists")) return unavailable;
+      return Effect.succeed(objects.has(key));
+    },
     remove: (keys) => {
       if (failsNow("remove")) return unavailable;
       for (const key of keys) objects.delete(key);
@@ -161,6 +165,7 @@ export const makeMemoryFileStore = () => {
         | "finishUploadAnswer"
         | "put"
         | "read"
+        | "exists"
         | "remove",
     ) => failing.add(call),
   };

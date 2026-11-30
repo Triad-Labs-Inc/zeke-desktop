@@ -1,5 +1,5 @@
 import { Context, Effect, type Option, Schema } from "effect";
-import type { ByteSpan } from "./Downloads.ts";
+import type { ByteSpan } from "./byteSpans.ts";
 
 /**
  * The bytes of message files: where the server keeps them, behind the one
@@ -86,6 +86,9 @@ export class FileStore extends Context.Service<
       span: ByteSpan | undefined,
     ) => Effect.Effect<Option.Option<ReadableStream<Uint8Array>>, FileStoreUnavailable>;
 
+    /** Whether something is stored at `key`, asked without reading it. */
+    readonly exists: (key: string) => Effect.Effect<boolean, FileStoreUnavailable>;
+
     /** Deletes `keys`; a key with nothing stored is fine. */
     readonly remove: (keys: ReadonlyArray<string>) => Effect.Effect<void, FileStoreUnavailable>;
   }
@@ -102,6 +105,7 @@ export class FileStore extends Context.Service<
     abortUpload: () => Effect.fail(new FileStoreUnavailable()),
     put: () => Effect.fail(new FileStoreUnavailable()),
     read: () => Effect.fail(new FileStoreUnavailable()),
+    exists: () => Effect.fail(new FileStoreUnavailable()),
     remove: () => Effect.fail(new FileStoreUnavailable()),
   });
 }

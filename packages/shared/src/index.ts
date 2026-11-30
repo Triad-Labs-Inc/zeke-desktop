@@ -102,7 +102,7 @@ export {
   MessageText,
   MessageCaption,
   MessageFileIds,
-  emptyMessageMessage,
+  emptyTextMessage,
   MarkChannelReadRequest,
   MarkThreadReadRequest,
   ReplyNotAllowed,
@@ -197,7 +197,6 @@ export {
 export {
   detectFileKind,
   fileContentTypes,
-  type FileKind as MessageFileKind,
   fileKinds,
   fileKindSniffLength,
   fileNameMaxLength,
