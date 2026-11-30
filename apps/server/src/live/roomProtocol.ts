@@ -199,12 +199,13 @@ export interface RoomChangedMention {
  * - `ChannelMessage`: a message was saved; `sequence` is the channel's
  *   latest, `isPublic` from the sender's `ChannelAccess`, `sent` who wrote
  *   it (see {@link RoomSentMessage}).
- * - `MessagesChanged`: messages the channel had changed (an edit);
- *   `change` is the channel's latest change, `isPublic` from the editor's
- *   `ChannelAccess`, `mentioned` the message an edit newly made count as a
- *   mention for someone (see {@link RoomChangedMention}) or `null`, and
- *   `mentionsRemoved` whether it took a mention away. Routed as a
- *   `ChannelMessage` is.
+ * - `MessagesChanged`: messages the channel had changed (an edit or a
+ *   delete); `change` is the channel's latest change, `isPublic` from the
+ *   writer's `ChannelAccess`, `mentioned` the message an edit newly made
+ *   count as a mention for someone (see {@link RoomChangedMention}) or
+ *   `null`, `mentionsRemoved` whether it took a mention away, and
+ *   `countsChanged` whether unread or mention counts may have dropped (a
+ *   delete). Routed as a `ChannelMessage` is.
  * - `ChannelRead`: the person `userId` moved their read position in a
  *   channel: tell their own connections, and nobody else's.
  * - `ThreadRead`: the person `userId` moved their seen position in a
@@ -249,6 +250,7 @@ export type RoomCommand =
       readonly isPublic: boolean;
       readonly mentioned: RoomChangedMention | null;
       readonly mentionsRemoved: boolean;
+      readonly countsChanged: boolean;
     }
   | {
       readonly kind: "ChannelRead";

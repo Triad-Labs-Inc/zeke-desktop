@@ -166,6 +166,7 @@ describe("editing a message", () => {
               isPublic: true,
               mentioned: null,
               mentionsRemoved: false,
+              countsChanged: false,
             },
           ]);
           // The same text with no id, or another id, changes nothing and
@@ -188,6 +189,7 @@ describe("editing a message", () => {
               isPublic: true,
               mentioned: null,
               mentionsRemoved: false,
+              countsChanged: false,
             },
           ]);
           // A message never edited, sent its own text, tells nothing.
@@ -540,6 +542,7 @@ describe("the mentions of an edit", () => {
                 mentions: { userIds: [team.grace.user.id], channel: false, here: false },
               },
               mentionsRemoved: false,
+              countsChanged: false,
             },
           ]);
           assert.strictEqual((yield* sequencesOf(team, team.grace, generalId))?.mentionCount, 1);
@@ -553,6 +556,7 @@ describe("the mentions of an edit", () => {
               isPublic: true,
               mentioned: null,
               mentionsRemoved: true,
+              countsChanged: false,
             },
           ]);
           assert.strictEqual((yield* sequencesOf(team, team.linus, generalId))?.mentionCount, 0);

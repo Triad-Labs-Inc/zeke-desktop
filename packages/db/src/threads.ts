@@ -20,7 +20,7 @@ import {
   selectMessages,
   toChannelMessage,
 } from "./messageRows.ts";
-import { channelMembers, type MessageKind, messages, threadReads } from "./schema.ts";
+import { channelMembers, isShownRow, type MessageKind, messages, threadReads } from "./schema.ts";
 import { uuidShape } from "./workspaces.ts";
 
 /**
@@ -68,17 +68,18 @@ const canHaveThread = (row: { readonly kind: MessageKind; readonly parentMessage
   row.kind === "text" && row.parentMessageId === null;
 
 /**
- * The message `messageId` names in the channel `access` names, or
+ * The message `messageId` names in the channel `access` names, as pages
+ * show it ({@link isShownRow}: a hidden tombstone names nothing), or
  * `undefined`. An id that is not a uuid names nothing, rather than making
  * Postgres fail on it.
  */
-const findMessageRow = (
+const findShownMessageRow = (
   db: EffectPgDatabase | Transaction,
   access: ChannelAccess,
   messageId: string,
 ) =>
   uuidShape.test(messageId)
-    ? selectMessages(db, access, eq(messages.id, messageId)).pipe(
+    ? selectMessages(db, access, and(eq(messages.id, messageId), isShownRow)).pipe(
         Effect.mapError(toDatabaseError),
         Effect.map(([row]) => row),
       )
@@ -87,12 +88,14 @@ const findMessageRow = (
 /**
  * The parent a new reply names, read in the send's transaction after it
  * locked the channel: {@link ParentMessageNotFound} when it is not a
- * message of this channel, {@link ReplyNotAllowed} when it is a reply or a
- * history line. Answers its id.
+ * message of this channel, or a hidden tombstone (a deleted message with
+ * no reply left: its thread is gone), {@link ReplyNotAllowed} when it is a
+ * reply or a history line. A deleted parent whose thread lives on takes
+ * replies. Answers its id.
  */
 export const findReplyParent = (tx: Transaction, access: ChannelAccess, parentMessageId: string) =>
   Effect.gen(function* () {
-    const row = yield* findMessageRow(tx, access, parentMessageId);
+    const row = yield* findShownMessageRow(tx, access, parentMessageId);
     if (row === undefined) {
       return yield* new ParentMessageNotFound();
     }
@@ -240,7 +243,8 @@ export const followNamedInThread = (
 /**
  * The rows of a thread's page: the replies to `parentMessageId` at or
  * below the channel's `latestSequence` and, for an older page, before
- * `before`. Served by `messages_thread_idx`.
+ * `before`, but the deleted ones ({@link isShownRow}). Served by
+ * `messages_thread_idx`.
  */
 export const threadPageFilter = (input: {
   readonly parentMessageId: string;
@@ -249,6 +253,7 @@ export const threadPageFilter = (input: {
 }) =>
   and(
     eq(messages.parentMessageId, input.parentMessageId),
+    isShownRow,
     lte(messages.sequence, input.latestSequence),
     input.before === undefined ? undefined : lt(messages.sequence, input.before),
   );
@@ -260,9 +265,9 @@ export const threadPageFilter = (input: {
  *
  * Who may: `canReadChannel`, else {@link NoChannelAccess}, so someone who
  * only views a public channel reads its threads. A parent that is not a
- * message of this channel, or that is a reply or a history line, fails
- * with the one {@link ParentMessageNotFound}. `limit` must be 1 to
- * `messagePageMaxLimit`.
+ * message of this channel, that is a reply or a history line, or a hidden
+ * tombstone, fails with the one {@link ParentMessageNotFound}. `limit`
+ * must be 1 to `messagePageMaxLimit`.
  *
  * The channel's latest change is read first, before the parent. The
  * parent is read before the latest sequence, so the latest sequence is
@@ -291,7 +296,7 @@ export const listThreadReplies = (
     // Before the parent, so the parent and the replies are at least as
     // fresh as the change the page reports.
     const latestChange = yield* readLatestChange(drizzle, access);
-    const parentRow = yield* findMessageRow(drizzle, access, input.parentMessageId);
+    const parentRow = yield* findShownMessageRow(drizzle, access, input.parentMessageId);
     if (parentRow === undefined || !canHaveThread(parentRow)) {
       return yield* new ParentMessageNotFound();
     }

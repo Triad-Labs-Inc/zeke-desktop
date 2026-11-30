@@ -132,6 +132,12 @@ export interface ChannelMessage {
   readonly editedAt: Date | null;
   /** Its place in the channel's changes to existing messages; `null` when never changed. */
   readonly change: number | null;
+  /**
+   * When it was deleted; `null` while it is not. A deleted message reads
+   * with an empty text, no author and no mentions, and a deleted reply
+   * with no `reply` either (see `messageDeletes.ts`).
+   */
+  readonly deletedAt: Date | null;
 }
 
 /**
@@ -198,6 +204,7 @@ const ownColumns = {
   recentReplierIds: messages.recentReplierIds,
   editedAt: messages.editedAt,
   change: messages.change,
+  deletedAt: messages.deletedAt,
 };
 
 /** The excerpt's length as SQL: a constant, so it is written into the statement. */
@@ -244,6 +251,7 @@ export interface MessageRow {
   readonly mentionChange: number | null;
   readonly editedAt: Date | null;
   readonly change: number | null;
+  readonly deletedAt: Date | null;
 }
 
 /**
@@ -436,9 +444,11 @@ export const toChannelMessages = (
         clientMessageId: row.clientMessageId,
         // The foreign key sets the author to null when their user is deleted, so
         // an author id always has its `users` row; the second check is for
-        // TypeScript, since a left join can give a null name.
+        // TypeScript, since a left join can give a null name. A deleted
+        // message names nobody: the row keeps its author only for the
+        // thread's followers and a send's retry (`messageDeletes.ts`).
         author:
-          row.authorUserId === null || row.authorName === null
+          row.authorUserId === null || row.authorName === null || row.deletedAt !== null
             ? null
             : { userId: row.authorUserId, name: row.authorName, image: row.authorImage },
         text: row.text,
@@ -465,12 +475,15 @@ export const toChannelMessages = (
           },
           access.userId,
         ),
-        reply: toReply(row, access.userId),
+        // A deleted reply is read only to be dropped: its thread may be gone
+        // with it, and its parent is read beside it with the new summary.
+        reply: row.deletedAt === null ? toReply(row, access.userId) : null,
         mentions: decodeMentions(row),
         mentionsReader: row.mentionsReader,
         mentionChange: row.mentionChange,
         editedAt: row.editedAt,
         change: row.change,
+        deletedAt: row.deletedAt,
       };
     });
   });

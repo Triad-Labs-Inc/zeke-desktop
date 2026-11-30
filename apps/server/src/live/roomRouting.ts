@@ -110,11 +110,13 @@ export type {
  *   whom (`mentions`): the people mentioned by name, and whether everyone
  *   in the channel or everyone online in it. Everyone it reaches may know
  *   that much, since they may read the message.
- * - `MessagesChanged` (messages the channel had changed, an edit): the
- *   same connections as a `ChannelMessage` of the channel, by the same
- *   test. For an edit that newly made a message count as a mention for
- *   someone it says which message and for whom, and whether it took a
- *   mention away: everyone it reaches may read the message.
+ * - `MessagesChanged` (messages the channel had changed, an edit or a
+ *   delete): the same connections as a `ChannelMessage` of the channel, by
+ *   the same test, whoever wrote or deleted the message. For an edit that
+ *   newly made a message count as a mention for someone it says which
+ *   message and for whom, and whether it took a mention away, and for a
+ *   delete whether counts may have dropped: everyone it reaches may read
+ *   the channel.
  * - `ChannelRead`: the connections of the one person who read the channel,
  *   so their other computers follow; nobody else learns how far anyone
  *   has read.
@@ -774,6 +776,7 @@ const messagesChanged = (
             mentions: command.mentioned.mentions,
           }),
       ...(command.mentionsRemoved ? { mentionsRemoved: true } : {}),
+      ...(command.countsChanged ? { countsChanged: true } : {}),
     },
     hearsChannel(command.channelId, command.isPublic),
   ),

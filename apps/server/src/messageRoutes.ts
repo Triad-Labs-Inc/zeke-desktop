@@ -9,6 +9,7 @@ import {
   type Message,
   MessageChanges,
   messageChangesMaxLimit,
+  MessageDeleted,
   MessageEdited,
   MessagePage,
   formatCharacterCount,
@@ -26,12 +27,19 @@ import { ByteSize, DateTime, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Conversations } from "./Conversations.ts";
-import { answerFailures, decodeJsonBody, decodeSegment, privateResponse } from "./jsonRoutes.ts";
+import {
+  answerFailures,
+  decodeJsonBody,
+  decodeSegment,
+  privateResponse,
+  requireJsonContentType,
+} from "./jsonRoutes.ts";
 import { Messages } from "./Messages.ts";
 import { Rooms } from "./Rooms.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
 import {
   tellChannelRead,
+  tellMessageDeleted,
   tellMessageEdited,
   tellMessageSent,
   tellThreadRead,
@@ -78,6 +86,16 @@ import {
  *   does. After an edit that changed the text, and again after a same
  *   text for a message edited before (a retry), the room hears
  *   `MessagesChanged` for the message's latest change, never the text.
+ * - `DELETE messages/<messageId>`, with no body but `content-type:
+ *   application/json` (the body is never read): deletes the message, for
+ *   its author, and in a channel (never a conversation) for an owner or
+ *   admin, and answers `MessageDeleted` with the rows it changed (the
+ *   tombstone, and for a reply its parent's new summary). A message id that
+ *   is not a uuid, not a message of this channel or already deleted is the
+ *   one 404 `MessageNotFound`; someone else's message for anyone else, or
+ *   a history line, is 403 `WorkspaceActionNotAllowed` with one of
+ *   `deleteRefusals`' sentences. Its author may delete it even when they
+ *   can no longer post there. The room then hears `MessagesChanged`.
  * - `GET messages/<messageId>/replies`, with an optional `before` and
  *   `limit` (no `after`): answers a `ThreadPage`, built by
  *   `threadRepliesPath`. A message id that is not a uuid, not a message of
@@ -116,8 +134,8 @@ import {
  * the operation. So a person who may not see the channel gets the one
  * `ChannelNotFound` answer whatever they sent.
  *
- * After a send or an edit, the workspace's room is told the channel's latest sequence
- * (`tellRooms.ts`), never the text. A text with `<!here>` in a channel
+ * After a send, an edit or a delete, the workspace's room is told the
+ * channel's latest sequence or change (`tellRooms.ts`), never the text. A text with `<!here>` in a channel
  * first asks the room who is online (`Rooms.onlineUsers`), which never
  * fails: when the room cannot say, `<!here>` counts for nobody. A text that
  * names more people than a message may mention is a 400.
@@ -133,6 +151,7 @@ const encodeThreadPage = HttpServerResponse.schemaJson(ThreadPage);
 const encodeChannelReadPosition = HttpServerResponse.schemaJson(ChannelReadPosition);
 const encodeThreadReadPosition = HttpServerResponse.schemaJson(ThreadReadPosition);
 const encodeMessageEdited = HttpServerResponse.schemaJson(MessageEdited);
+const encodeMessageDeleted = HttpServerResponse.schemaJson(MessageDeleted);
 const encodeMessageChanges = HttpServerResponse.schemaJson(MessageChanges);
 
 /**
@@ -289,6 +308,7 @@ const toMessage = (message: ChannelMessage): Message => ({
   mentionChange: message.mentionChange,
   editedAt: message.editedAt === null ? null : DateTime.fromDateUnsafe(message.editedAt),
   change: message.change,
+  deletedAt: message.deletedAt === null ? null : DateTime.fromDateUnsafe(message.deletedAt),
 });
 
 const messagePageResponse = (page: ChannelMessagePage) =>
@@ -353,6 +373,23 @@ const editMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageId:
     yield* tellMessageEdited(access, edited);
     return yield* encodeMessageEdited(
       { _tag: "MessageEdited", message: toMessage(edited.message) },
+      privateResponse,
+    );
+  });
+
+/** `DELETE /api/workspaces/<id>/channels/<channelId>/messages/<messageId>`. */
+const deleteMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    yield* requireJsonContentType;
+    const deleted = yield* (yield* Messages).remove(access, { messageId: rawMessageId });
+    yield* tellMessageDeleted(access, deleted);
+    return yield* encodeMessageDeleted(
+      {
+        _tag: "MessageDeleted",
+        messages: deleted.messages.map(toMessage),
+        change: deleted.change,
+      },
       privateResponse,
     );
   });
@@ -518,6 +555,9 @@ export const routeMessages = (
   }
   if (item === undefined && method === "PATCH") {
     return answerFailures(editMessage(rawWorkspaceId, rawChannelId, decodeSegment(rawMessageId)));
+  }
+  if (item === undefined && method === "DELETE") {
+    return answerFailures(deleteMessage(rawWorkspaceId, rawChannelId, decodeSegment(rawMessageId)));
   }
   if (item === "replies" && rest.length === 0 && method === "GET") {
     return answerFailures(

@@ -61,8 +61,9 @@ export interface ThreadSeen {
  * Who may: whoever can read the channel (`canReadChannel`, else
  * {@link NoChannelAccess}), the same people who can open the thread,
  * including someone who only views a public channel. A parent that is not
- * a message of this channel, or that is a reply or a history line, fails
- * with the one {@link ParentMessageNotFound}, as reading the thread does.
+ * a message of this channel, that is a reply or a history line, or a
+ * hidden tombstone (`isShownRow`), fails with the one
+ * {@link ParentMessageNotFound}, as reading the thread does.
  * The statement re-checks that the person's member row is still active;
  * someone removed since `access` was read writes nothing and gets that
  * same answer, which tells them nothing they may not know.
@@ -104,6 +105,7 @@ export const markThreadRead = (
             and m.id = ${input.parentMessageId}::uuid
             and m.kind = 'text'
             and m.parent_message_id is null
+            and (m.deleted_at is null or m.reply_count > 0)
             and exists (
               select 1 from ${workspaceMembers}
               where ${workspaceMembers.workspaceId} = ${access.workspaceId}::uuid

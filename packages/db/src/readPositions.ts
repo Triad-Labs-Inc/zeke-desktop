@@ -4,7 +4,13 @@ import { Effect } from "effect";
 import { Database, type DatabaseError, drizzleOf, toDatabaseError } from "./Database.ts";
 import type { ChannelAccess } from "./channels.ts";
 import { latestSequenceOf } from "./latestSequence.ts";
-import { channelMembers, isMainListRow, messages, workspaceMembers } from "./schema.ts";
+import {
+  channelMembers,
+  isMainListRow,
+  isNotDeleted,
+  messages,
+  workspaceMembers,
+} from "./schema.ts";
 import { activeMember, WorkspaceRoleNotAllowed } from "./workspaces.ts";
 
 /**
@@ -43,8 +49,10 @@ import { activeMember, WorkspaceRoleNotAllowed } from "./workspaces.ts";
  * `channel_members` row the outer query reads, at most `unreadCountCap`:
  * the main-list rows (so a plain reply in a thread does not count, and
  * `messages_main_list_idx` serves it) that are written messages (a
- * history line does not count) with a sequence past their read position,
- * written by someone else. A message whose author's account is gone (a null
+ * history line does not count) and not deleted (no tombstone counts, not
+ * even "This message was deleted.") with a sequence past their read
+ * position, written by someone else. Tombstones are walked past, like the
+ * person's own messages. A message whose author's account is gone (a null
  * author) counts as someone else's. The `limit` keeps the count small
  * however far behind the person is.
  */
@@ -61,6 +69,7 @@ export const unreadCountOf = (row: {
       and ${isMainListRow}
       and ${messages.sequence} > ${row.lastReadSequence}
       and ${messages.kind} = 'text'
+      and ${isNotDeleted}
       and ${messages.authorUserId} is distinct from ${row.userId}
     limit ${sql.raw(String(unreadCountCap))}
   ) as unread)`.mapWith(Number);

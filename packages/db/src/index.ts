@@ -120,6 +120,12 @@ export {
   editMessage,
   MessageNotEditable,
 } from "./messageEdits.ts";
+export {
+  type DeletedMessage,
+  DeletedMessageNotFound,
+  deleteMessage,
+  MessageNotDeletable,
+} from "./messageDeletes.ts";
 export { type MentionRowsWritten, TooManyMentions } from "./mentions.ts";
 export { markChannelRead } from "./readPositions.ts";
 export { markThreadRead, type ThreadSeen } from "./threadReads.ts";

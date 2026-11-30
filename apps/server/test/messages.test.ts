@@ -10,6 +10,7 @@ import {
   channelSequencesPath,
   InvalidWorkspaceRequest,
   joinChannelPath,
+  MessageDeleted,
   MessageEdited,
   MessageNotFound,
   MessagePage,
@@ -157,6 +158,7 @@ describe("the message routes", () => {
               mentionChange: null,
               editedAt: null,
               change: null,
+              deletedAt: null,
             },
           );
 
@@ -856,6 +858,9 @@ describe("paths and methods the message routes do not serve", () => {
   );
 });
 
+/** A `DELETE` as the person whose token this is, with the JSON content type. */
+const deleteRequest = (token: string) => ({ method: "DELETE", headers: jsonHeaders(token) });
+
 /** A valid send body with `text`. */
 const body = (text: string) => ({ clientMessageId: crypto.randomUUID(), text });
 
@@ -1006,11 +1011,31 @@ describe("the text of a message", () => {
             WorkspacesUnavailable,
           );
 
+          // A delete (an admin's, of the reply), one again (gone), and a failed one.
+          const deletePath = messagePath(team.workspaceId, generalId, sentReply.message.id);
+          yield* expectJson(
+            yield* working(deletePath, deleteRequest(team.grace.token)),
+            200,
+            MessageDeleted,
+          );
+          yield* expectJson(
+            yield* working(deletePath, deleteRequest(team.grace.token)),
+            404,
+            MessageNotFound,
+          );
+          yield* expectJson(
+            yield* failing(deletePath, deleteRequest(team.linus.token)),
+            503,
+            WorkspacesUnavailable,
+          );
+
           const everything = [...logLines, ...consoleLines].join("\n");
           assert.include(everything, "A workspace query failed: connection failed");
-          // The room was told of the saved message, the reply and the edit,
-          // and its failure logged, without the text on either path.
-          assert.strictEqual(recorded.told.length, 3);
+          // The room was told of the saved message, the reply, the edit and
+          // the delete, and its failure logged, without the text on either path.
+          assert.strictEqual(recorded.told.length, 4);
+          assert.notInclude(everything, sentReply.message.id);
+          assert.notInclude(everything, parentId);
           assert.include(everything, "Telling a room about a change failed.");
           assert.notInclude(JSON.stringify(recorded.told), secretText);
           assert.notInclude(everything, secretText);

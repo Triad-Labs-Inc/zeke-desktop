@@ -397,6 +397,7 @@ const edited = (
   isPublic,
   mentioned: null,
   mentionsRemoved: false,
+  countsChanged: false,
   ...extra,
 });
 
@@ -470,6 +471,24 @@ describe("a channel's changed messages", () => {
         },
         mentions,
         mentionsRemoved: true,
+      });
+    }
+  });
+
+  it("say when a delete may have changed someone's counts", () => {
+    const outcome = applyCommand(
+      fullRoom(),
+      edited(secret, false, { mentionsRemoved: true, countsChanged: true }),
+      now,
+    );
+    assert.deepStrictEqual(recipients(outcome, "MessagesChanged"), ["ada-1", "grace-1"]);
+    for (const delivery of outcome.deliveries) {
+      assert.deepStrictEqual(delivery.notice, {
+        _tag: "MessagesChanged",
+        channelId: secret,
+        change: 4,
+        mentionsRemoved: true,
+        countsChanged: true,
       });
     }
   });

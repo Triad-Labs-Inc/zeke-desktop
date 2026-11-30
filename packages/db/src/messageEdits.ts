@@ -27,7 +27,7 @@ import {
   toChannelMessage,
 } from "./messageRows.ts";
 import { checkConversationPerson, type ConversationPersonGone } from "./messages.ts";
-import { messages } from "./schema.ts";
+import { isNotDeleted, messages } from "./schema.ts";
 import { followNamedInThread } from "./threads.ts";
 import {
   type NotAWorkspaceMember,
@@ -135,8 +135,8 @@ export interface EditedMessage {
  * fails with {@link NotAWorkspaceMember}, one who can no longer see the
  * channel with {@link NoChannelAccess}. Then, in this order:
  *
- * 1. a message that is not a message of this channel fails with
- *    {@link EditedMessageNotFound};
+ * 1. a message that is not a message of this channel, or that was deleted,
+ *    fails with {@link EditedMessageNotFound};
  * 2. a history line fails with {@link MessageNotEditable} (`not-text`);
  * 3. someone else's message fails with {@link MessageNotEditable}
  *    (`not-author`), owners and admins included;
@@ -216,9 +216,11 @@ export const editMessage = (
         if (!uuidShape.test(input.messageId)) {
           return yield* new EditedMessageNotFound();
         }
-        const [row] = yield* selectMessages(tx, access, eq(messages.id, input.messageId)).pipe(
-          Effect.mapError(toDatabaseError),
-        );
+        const [row] = yield* selectMessages(
+          tx,
+          access,
+          and(eq(messages.id, input.messageId), isNotDeleted),
+        ).pipe(Effect.mapError(toDatabaseError));
         if (row === undefined) {
           return yield* new EditedMessageNotFound();
         }
@@ -278,7 +280,7 @@ export const editMessage = (
           .pipe(Effect.mapError(toDatabaseError));
         const change = updated.length === 1 ? updated[0]?.change : undefined;
         if (change === undefined || change === null) {
-          // The row was read under the channel's lock, and nothing deletes messages.
+          // The row was read under the channel's lock, and nothing deletes a row.
           return yield* Effect.die(new Error("An edited message vanished inside its edit."));
         }
         const isPlainReply = row.parentMessageId !== null && !row.alsoInChannel;
