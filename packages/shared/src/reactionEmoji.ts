@@ -74,13 +74,18 @@ export const reactionEmojiOf = (value: string): string | null => {
 /** Whether `value` is a reaction's emoji exactly as stored: valid and already canonical. */
 export const isReactionEmoji = (value: string) => reactionEmojiOf(value) === value;
 
-const controlCharacter = /\p{Cc}/u;
+/**
+ * A control character, or a bidirectional control, which could turn the
+ * text around a pill or a tooltip. Not every format character (`\p{Cf}`):
+ * ZWJ and the tag characters of a flag are parts of emoji.
+ */
+const controlCharacter = /[\p{Cc}\p{Bidi_Control}]/u;
 
 /**
  * Whether `value` can be shown as a reaction's emoji that someone else
  * already stored: a non-empty string of at most
  * {@link maxReactionEmojiLength} UTF-16 code units with no control
- * character. Only its shape, on purpose: {@link isReactionEmoji} reads
+ * character and no bidirectional control. Only its shape, on purpose: {@link isReactionEmoji} reads
  * the runtime's Unicode tables, and a server whose runtime knows an emoji
  * newer than an installed app's would otherwise store a reaction that
  * makes that app refuse every page holding it. Input (a request, a press,

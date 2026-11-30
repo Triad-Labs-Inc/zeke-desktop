@@ -100,9 +100,14 @@ describe("MessageReaction", () => {
 });
 
 describe("isShownEmoji", () => {
-  it("checks only the shape: non-empty, short, no control character", () => {
+  it("checks only the shape: non-empty, short, no control character or bidi control", () => {
     expect(isShownEmoji("👍")).toBe(true);
     expect(isShownEmoji("\u{1F408}\u200D\u{1F984}")).toBe(true);
+    // A tag-sequence flag: its tag characters are format characters too.
+    expect(isShownEmoji("🏴󠁧󠁢󠁥󠁮󠁧󠁿")).toBe(true);
+    expect(isShownEmoji("👍\u202E")).toBe(false);
+    expect(isShownEmoji("\u2067👍")).toBe(false);
+    expect(isShownEmoji("👍\u200F")).toBe(false);
     expect(isShownEmoji("❤")).toBe(true);
     expect(isShownEmoji("")).toBe(false);
     expect(isShownEmoji("👍\n")).toBe(false);
