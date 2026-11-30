@@ -50,7 +50,8 @@ import {
  * follows too: a larger `change` alone is not enough (an edit stamps one,
  * and a reply read since can be newer than the copy), but a copy at least
  * as new brings it whole once the last reply the row names is a tombstone
- * of the run, or a deleted copy of the same write. Never the text with
+ * of the run, or a deleted copy of the same write or of an earlier page
+ * of the same catch-up (`deletedBefore`). Never the text with
  * it. The forward-only moves of a summary skip one whose last reply is a
  * deleted row of the run (`summaryForward`), which only a page read before
  * the delete can carry.
@@ -631,15 +632,20 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
      * a transaction. Returns the copies of {@link isChangedParent} messages
      * that are not older than the run's rows: their text (empty once
      * deleted) is the one their replies' excerpts take, also in the send
-     * queue (see `saveChanges` in `Cache.ts`).
+     * queue (see `saveChanges` in `Cache.ts`). `deletedBefore` are
+     * sequences of the channel known deleted from earlier reads (the pages
+     * before in the same catch-up), which count as `droppedNow` from the
+     * start: a deleted reply outside the span is no tombstone of the run,
+     * and its parent's copy can come on the next page.
      */
     applyChanges: (
       runId: string,
       span: SequenceSpan | undefined,
       messages: ReadonlyArray<Message>,
+      deletedBefore: ReadonlySet<number>,
     ): ReadonlyArray<Message> => {
       const current: Array<Message> = [];
-      const droppedNow = new Set<number>();
+      const droppedNow = new Set<number>(deletedBefore);
       for (const message of messages) {
         if (applyChange(runId, message, span, droppedNow) && isChangedParent(message)) {
           current.push(message);

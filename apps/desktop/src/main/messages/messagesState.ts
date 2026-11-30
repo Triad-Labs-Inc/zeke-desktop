@@ -165,6 +165,17 @@ export const isOnScreen = (state: MessagesState, key: ChannelKey) =>
   state.channel !== undefined && isSameChannel(state.channel.target, key);
 
 /**
+ * The sequences of `key`'s messages the state found deleted (`dropped`),
+ * while it is the channel on screen; none otherwise. A delete is final, so
+ * the cache may count them as deleted in any later write of the channel
+ * (`Cache.saveChanges`).
+ */
+export const droppedSequencesOf = (state: MessagesState, key: ChannelKey): ReadonlySet<number> =>
+  state.channel !== undefined && isOnScreen(state, key)
+    ? new Set(state.channel.dropped.keys())
+    : new Set();
+
+/**
  * Whether `key` is still the channel on screen, loaded with `token`: an
  * action's follow-up applies only then.
  */

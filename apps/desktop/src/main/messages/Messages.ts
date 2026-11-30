@@ -2,6 +2,7 @@ import {
   canDeleteMessage,
   deleteAsOf,
   type ChannelSequences,
+  isDroppedMessage,
   type Message,
   messageChangesMaxLimit,
   messagePageSize,
@@ -104,6 +105,7 @@ import {
 } from "./messageLists.ts";
 import {
   confirmToken,
+  droppedSequencesOf,
   isOnScreen,
   markOffline,
   markSending,
@@ -632,10 +634,14 @@ const makeMessages = Effect.gen(function* () {
         })
         .pipe(Effect.result);
       if (Result.isSuccess(answer)) {
-        yield* cache.saveChanges(load, answer.success.messages, {
-          from: load.from,
-          reached: reachedBy(answer.success),
-        });
+        // What the pages before found deleted counts in the cache too: a
+        // page can end between a deleted reply and its parent's copy.
+        yield* cache.saveChanges(
+          load,
+          answer.success.messages,
+          { from: load.from, reached: reachedBy(answer.success) },
+          droppedSequencesOf(yield* Ref.get(state), load),
+        );
         yield* updateState((current) =>
           finishChangeCatchUp(current, load, { kind: "loaded", answer: answer.success }),
         );
@@ -781,6 +787,8 @@ const makeMessages = Effect.gen(function* () {
   const catchUpCachedChannel = (key: ChannelKey, known: number): Effect.Effect<boolean> =>
     Effect.gen(function* () {
       let from = known;
+      // The sequences the pages so far read deleted (`Cache.saveChanges`).
+      const deleted = new Set<number>();
       for (;;) {
         const current = yield* Ref.get(state);
         const step = isOnScreen(current, key)
@@ -821,7 +829,13 @@ const makeMessages = Effect.gen(function* () {
           return false;
         }
         const reached = reachedBy(answer.success);
-        yield* cache.saveChanges(key, answer.success.messages, { from, reached });
+        yield* cache.saveChanges(key, answer.success.messages, { from, reached }, deleted);
+        // A page can end between a deleted reply and its parent's copy.
+        for (const message of answer.success.messages) {
+          if (message.channelId === key.channelId && isDroppedMessage(message)) {
+            deleted.add(message.sequence);
+          }
+        }
         // Not told to the window: the number is not in the view.
         yield* Ref.update(state, (latest) =>
           raiseLatestChange(latest, key, answer.success.latestChange),

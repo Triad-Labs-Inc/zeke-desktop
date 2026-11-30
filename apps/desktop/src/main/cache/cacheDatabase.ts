@@ -803,12 +803,15 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
      * Returns the edited or deleted copies whose text is the one the
      * replies of each take (`applyChanges`; every such copy when the
      * channel has no run), for the send queue's replies (`Cache.ts`).
+     * `deletedBefore`: sequences of the channel read deleted before, on
+     * the earlier pages of the same catch-up (see `applyChanges`).
      */
     saveChanges: (
       workspaceId: string,
       channelId: string,
       messages: ReadonlyArray<Message>,
       covered: { readonly from: number; readonly reached: number } | undefined,
+      deletedBefore: ReadonlySet<number> = new Set(),
     ): ReadonlyArray<Message> =>
       inTransaction(database, () => {
         const ofChannel = messages.filter((message) => message.channelId === channelId);
@@ -816,7 +819,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
         if (run === undefined) {
           return ofChannel.filter(isChangedParent);
         }
-        const current = rows.applyChanges(run.runId, run.span, ofChannel);
+        const current = rows.applyChanges(run.runId, run.span, ofChannel, deletedBefore);
         // The summaries they tell of move forward too: a reply an edit made
         // name someone tells, in its parent's summary, that they follow it.
         rows.moveSummariesForward(run.runId, ofChannel);

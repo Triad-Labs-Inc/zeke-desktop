@@ -1135,7 +1135,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           database.saveSummaries(key.workspaceId, key.channelId, messages);
           return false;
         }),
-      saveChanges: (key, messages, covered) =>
+      saveChanges: (key, messages, covered, deletedBefore) =>
         Effect.gen(function* () {
           // Every edited or deleted parent, when the file did not say which:
           // no file, or a write that was skipped (busy, locked, a full
@@ -1144,7 +1144,13 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
             (message) => message.channelId === key.channelId && isChangedParent(message),
           );
           yield* write(key.accountId, false, (database) => {
-            current = database.saveChanges(key.workspaceId, key.channelId, messages, covered);
+            current = database.saveChanges(
+              key.workspaceId,
+              key.channelId,
+              messages,
+              covered,
+              deletedBefore,
+            );
             return false;
           });
           yield* updateQueuedExcerpts(key, current);
@@ -1535,12 +1541,17 @@ export class Cache extends Context.Service<
      * and, with `covered` (every change after `from` up to `reached`), what
      * the run knows of its changes moves forward by the rule of
      * `messageRuns.ts`. Nothing is added, but a tombstone for a dropped
-     * message inside the run's span (`cacheMessages.ts`).
+     * message inside the run's span (`cacheMessages.ts`). `deletedBefore`
+     * are sequences of the channel read deleted earlier in the same
+     * catch-up: a page can end between a deleted reply and its parent's
+     * copy, and a reply outside the span leaves no tombstone to tell the
+     * parent's summary is out of date.
      */
     saveChanges(
       key: ChannelKey,
       messages: ReadonlyArray<Message>,
       covered: { readonly from: number; readonly reached: number } | undefined,
+      deletedBefore?: ReadonlySet<number>,
     ): Effect.Effect<void>;
     /**
      * How far the changes are known of each saved channel of the

@@ -815,6 +815,60 @@ describe("Changes in a saved channel not on screen", () => {
       }),
   );
 
+  it.effect(
+    "take a parent's summary back when a page ends between its deleted reply, past the run, and the parent",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, messageRoutes, plans } = setup;
+        // Enough messages to fill a page of changes but one, before the
+        // thread, which the newest page holds.
+        const others = Array.from({ length: 99 }, (_, index) =>
+          messageRoutes.post(plans, grace, `Note ${index}`),
+        );
+        const parent = messageRoutes.post(plans, grace, "A plan");
+        const first = messageRoutes.post(plans, grace, "First", undefined, null, parent);
+        /** The thread summary of `parent` in Ada's cache file. */
+        const cachedSummary = () => {
+          const raw = new DatabaseSync(path.join(setup.folder, cacheFileName(ada.id)), {
+            readOnly: true,
+          });
+          try {
+            const [row] = raw
+              .prepare("SELECT reply_count, last_reply_sequence FROM messages WHERE message_id = ?")
+              .all(parent.id);
+            return [row?.["reply_count"], row?.["last_reply_sequence"]];
+          } finally {
+            raw.close();
+          }
+        };
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            yield* showChannel(setup, plans.id);
+            yield* showChannel(setup, setup.general.id);
+            // A reply past the run's end, edited: the catch-up of changes
+            // moves the parent's summary forward to it, without the reply.
+            const late = messageRoutes.post(plans, grace, "Late", undefined, null, parent);
+            messageRoutes.edit(late, "Late, fixed");
+            tellChanged(setup, plans.id, messageRoutes.latestChangeOf(plans.id));
+            yield* settleALot;
+            assert.deepStrictEqual(cachedSummary(), [2, late.sequence]);
+            // 99 edits, then the late reply's delete: the first page of
+            // changes ends on its tombstone, the parent's copy comes next.
+            for (const other of others) messageRoutes.edit(other, `${other.text}, fixed`);
+            messageRoutes.remove(late);
+            const readsBefore = changeReads(world).length;
+            tellChanged(setup, plans.id, messageRoutes.latestChangeOf(plans.id));
+            yield* settleALot;
+            assert.lengthOf(changeReads(world).slice(readsBefore), 2);
+            assert.deepStrictEqual(cachedSummary(), [1, first.sequence]);
+          }),
+        );
+      }),
+  );
+
   it.effect("ask nothing when nothing changed, and one read for a storm of notices", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

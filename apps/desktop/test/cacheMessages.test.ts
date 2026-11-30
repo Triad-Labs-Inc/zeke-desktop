@@ -927,6 +927,33 @@ describe("deletes in the cache", () => {
     database.close();
   });
 
+  it("take the parent's summary back from a later page when its deleted reply, past the run, came on the page before", () => {
+    const { database } = openFile();
+    const parent = { ...written(1), thread: threadOf(1, 2) };
+    database.saveMessages(engine, generalId, pageAt([parent, replyTo(parent, 2, 1, true)], 2, 0));
+    // Reply 5, past the run's end, read edited: the parent's summary names it.
+    database.saveChanges(engine, generalId, [editedTo(replyTo(parent, 5, 2), "Fixed", 1)], {
+      from: 0,
+      reached: 1,
+    });
+    const summary = () =>
+      database.threadPage(engine, generalId, parent, undefined, 50)?.parent.thread;
+    assert.strictEqual(summary()?.lastReplySequence, 5);
+    // Its delete: the page ends on its tombstone, outside the span, so no
+    // row of the run says it is deleted; the parent comes on the next page.
+    const tombstone = deletedCopy(replyTo(parent, 5, 2), 2);
+    database.saveChanges(engine, generalId, [tombstone], { from: 1, reached: 2 });
+    const later = { ...parent, change: 3, thread: threadOf(1, 2) };
+    // Alone, the next page's copy names an earlier last reply: not enough.
+    database.saveChanges(engine, generalId, [later], { from: 2, reached: 3 });
+    assert.strictEqual(summary()?.lastReplySequence, 5);
+    // With the sequence the page before read deleted, it comes whole.
+    database.saveChanges(engine, generalId, [later], { from: 2, reached: 3 }, new Set([5]));
+    assert.strictEqual(summary()?.replyCount, 1);
+    assert.strictEqual(summary()?.lastReplySequence, 2);
+    database.close();
+  });
+
   it("take the parent's summary back when a reply a stale page brought is deleted again", () => {
     const { database } = openFile();
     const parent = { ...written(1), thread: threadOf(1, 2) };
