@@ -201,7 +201,9 @@ A pnpm workspace run by Turborepo.
   (shown on one row at a time, and kept out of sight on a row whose bar
   holds the focus: `lib/messageBar.ts` says which), and
   `message-edit.tsx`, editing a message in its place (its rules in
-  `lib/messageEdits.ts`, the open edit box in `lib/useMessageEditing.ts`);
+  `lib/messageEdits.ts`, the open edit box in `lib/useMessageEditing.ts`),
+  and `message-delete.tsx`, deleting one (the confirmation and the failed
+  line; its words in `lib/messageDeletes.ts`);
   `lib/useListScroll.ts` is how both scroll, and `lib/threads.ts` the
   words about threads. `lib/mentions.ts` holds the rules of mentions in
   the window (how a token shows, what the text box sends, who the
@@ -1444,7 +1446,26 @@ explained in the file named:
   text back, as a send does: the box opens again with it, or waits as
   the message's draft while another box is open (`notSaved`). The E key
   is one shortcut per list that reads the row under the pointer from the
-  list's bar store (`lib/messageBar.ts`), never per-row state.
+  list's bar store (`lib/messageBar.ts`), never per-row state; so are
+  Backspace and Delete, which open the delete confirmation
+  (`rowUnderKey`, the guards of both).
+- In the window, each list has one delete confirmation
+  (`DeleteMessageDialog`, opened through its ref by `useListDeleting`):
+  a row only asks for it, so opening it renders the dialog and no row,
+  and it quotes the message from the list's view, taken when it opens.
+  Its Delete hands the delete to the main process and closes when that
+  call answers (at once, with the row `deleting`), whatever the answer,
+  so a failure never leaves it open: the row's failed line speaks. A
+  row the main process is deleting is dimmed, `aria-busy`, with no bar,
+  no stand-in and no key (`data-can-edit` and `data-can-delete` off), and
+  Up arrow passes it (`editLastOf` reads `deletes`). A deleted message
+  with replies (`deleted`) is `DeletedRow`, never a person's message: no
+  name, no bar, its reply line still opens the thread; it breaks
+  grouping and never carries the "NEW" line (`layoutMessages`). An edit
+  saved empty asks the same confirmation, the box staying open behind it
+  (`onSaveEmpty`), for a message the person may delete. A dialog opened
+  in the thread panel keeps its Escape from closing the panel, through
+  the panel's one rule for popups (`isInsidePopup`).
 - "Changes known through N" (`changesKnown`, the cache's
   `changes_known`) is decided the same in state and cache by the rules in
   `messageRuns.ts`; a wrong rule silently loses edits of rows a page did
@@ -2074,8 +2095,9 @@ traps:
   (`test/formattingWork.test.ts` counts the parser's calls).
 - An edit box is the message box itself (`MessageComposer` with `edit`),
   drawn in the row in place of the text, never a second box to keep in
-  step, with the same keys, except that Enter saves (nothing while the
-  box is empty or blank, when Save is off), Escape cancels once the
+  step, with the same keys, except that Enter saves (empty or blank, it
+  asks to delete the message, which the hint says; Save is off then only
+  for a message the person may not delete), Escape cancels once the
   picker and the popovers had it, and Up arrow in an empty message box
   edits the person's last message (`onEditLast`). `@channel` or `@here`
   the saved text did not count (`mentionClaimsOf`) asks first, in the
@@ -2442,10 +2464,17 @@ in tests against the local Postgres. The desktop main process's side
 `deleted` thread, the summary rules, layout 10's tombstones and the
 log's truncation, the send retried into a tombstone, the recount in
 `Unread` and the notification read's checks) has run only with the fake
-server, the fake room and real SQLite files under Node; the window does
-not draw deletes yet. For a maintainer to confirm: the flow against
-`pnpm alchemy dev` between two computers, and the one-time step of a
-large cache file to layout 10 (one `ALTER TABLE`, no backfill).
+server, the fake room and real SQLite files under Node. The window's
+side ("Delete message…" in More, Backspace and Delete, the confirmation
+and its quote, "Deleting…", the failed line, the deleted row with its
+replies, the panel's `deleted` thread, and an edit saved empty) has run
+only in jsdom. For a maintainer to confirm: the confirmation's look and
+its scrolling quote in both themes, the destructive colours, Backspace
+on a Mac keyboard, the focus going back to More after Cancel (and to
+the edit box's text), the deleted row and its band in both themes, the
+flow against `pnpm alchemy dev` between two computers, and the one-time
+step of a large cache file to layout 10 (one `ALTER TABLE`, no
+backfill).
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
