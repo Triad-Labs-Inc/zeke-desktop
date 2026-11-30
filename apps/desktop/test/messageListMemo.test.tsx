@@ -2,8 +2,9 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { MessagesViewEncoded } from "@zeke/shared";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
+import { loadEmojiNames } from "../src/renderer/lib/emojiNames.ts";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
 import { quickReactionLabel, reactionPillLabel } from "../src/renderer/lib/messageReactions.ts";
 import {
@@ -37,6 +38,11 @@ vi.mock("../src/renderer/lib/messageReactions.ts", async (importOriginal) => {
 
 // The edit box scrolls itself into view, which jsdom cannot.
 installDialogShims();
+
+// The emoji's names, which the quick reactions say, loaded before any row draws.
+beforeAll(async () => {
+  await loadEmojiNames();
+});
 
 afterEach(() => {
   cleanup();
@@ -281,7 +287,7 @@ describe("Adding a message to the list", () => {
     act(() => zeke.pushMessages(messagesView(changed)));
     const row = within(list).getAllByRole("listitem")[49]!;
     expect(
-      within(row).getByRole("button", { name: "🎉, 1 reaction, including yours" }),
+      within(row).getByRole("button", { name: "party popper, 1 reaction, including yours" }),
     ).toBeTruthy();
     expect(renders).toHaveBeenCalledTimes(1);
   });
@@ -330,7 +336,7 @@ describe("Adding a message to the list", () => {
     expect(renders).not.toHaveBeenCalled();
   });
 
-  it("renders no row when the connection drops: only the pills and the one bar", async () => {
+  it("renders no row and no pill when the connection drops: only the one bar", async () => {
     const messages = manyMessages(loaded);
     const zeke = renderList(messages);
     const list = await screen.findByRole("region", { name: "Messages in #general" });
@@ -345,12 +351,13 @@ describe("Adding a message to the list", () => {
     act(() => zeke.pushMessages(messagesView(messages, { editAvailability: "offline" })));
     expect(
       within(list)
-        .getAllByRole("button", { name: "React with 👍" })[0]
+        .getAllByRole("button", { name: "React with thumbs up" })[0]
         ?.getAttribute("aria-disabled"),
     ).toBe("true");
     expect(rows).not.toHaveBeenCalled();
-    // The 29 rows with a pill (every seventh of 200), one pill each.
-    expect(pills).toHaveBeenCalledTimes(29);
+    // No pill: the list's mark dims them (`data-reacting-blocked`).
+    expect(pills).not.toHaveBeenCalled();
+    expect(list.querySelector("[data-reacting-blocked]")).not.toBeNull();
     // The one bar, with its three quick reactions.
     expect(bars).toHaveBeenCalledTimes(3);
   });

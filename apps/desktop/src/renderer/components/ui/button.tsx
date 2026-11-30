@@ -2,6 +2,7 @@ import { Button as ButtonPrimitive } from "@ui-sdk/react/button";
 import { cva, type VariantProps } from "class-variance-authority";
 import type { ComponentProps } from "react";
 import { cn } from "../../lib/utils.ts";
+import { offTakesPointerClass } from "./off-control.ts";
 
 const buttonVariants = cva(
   [
@@ -44,8 +45,12 @@ const buttonVariants = cva(
         // nothing of its look.
         reaction: [
           "border border-border text-muted-foreground hover:bg-accent hover:text-accent-foreground",
-          "focus-visible:-outline-offset-2 data-disabled:pointer-events-auto",
-          "data-disabled:hover:bg-transparent data-disabled:hover:text-muted-foreground",
+          "focus-visible:-outline-offset-2",
+          offTakesPointerClass,
+          "data-disabled:hover:text-muted-foreground",
+          // Reacting off in the whole list, as a pill (`toggle.tsx`).
+          "in-data-reacting-blocked:opacity-50 in-data-reacting-blocked:hover:bg-transparent",
+          "in-data-reacting-blocked:hover:text-muted-foreground",
         ],
         // The message box's Send: `default` while it can send; while it
         // cannot, no background and a pale icon, at full opacity (also

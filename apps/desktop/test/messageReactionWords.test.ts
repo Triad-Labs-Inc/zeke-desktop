@@ -10,7 +10,10 @@ import {
   reactionsKeyOf,
   reactionsFromKey,
   reactionsFullReason,
+  reactorsPieces,
   reactorsWords,
+  quickReactionLabel,
+  emojiWords,
   type ShownReaction,
 } from "../src/renderer/lib/messageReactions.ts";
 
@@ -57,6 +60,22 @@ describe("Who reacted, for the tooltip", () => {
     expect(reactorsWords(reaction(1, true))).toBe("You");
   });
 
+  it("never changes a name, not even its first letter: only You is capitalised", () => {
+    expect(reactorsWords(reaction(1, false, ["dana"]))).toBe("dana");
+    expect(reactorsWords(reaction(2, true, ["dana"]))).toBe("dana and you");
+    expect(reactorsWords(reaction(2, false, ["élodie"]))).toBe("élodie and 1 other");
+  });
+
+  it("marks each name, so the tooltip can isolate its direction", () => {
+    expect(reactorsPieces(reaction(3, true, ["دانا", "Lauren"]))).toEqual([
+      { text: "دانا", name: true },
+      { text: ", ", name: false },
+      { text: "Lauren", name: true },
+      { text: " and ", name: false },
+      { text: "you", name: false },
+    ]);
+  });
+
   it("counts people it cannot name", () => {
     expect(reactorsWords(reaction(3, false))).toBe("3 people");
     expect(reactorsWords(reaction(1, false))).toBe("1 person");
@@ -65,9 +84,27 @@ describe("Who reacted, for the tooltip", () => {
 });
 
 describe("A pill's name", () => {
-  it("says what it shows, and whether the person is among them", () => {
-    expect(reactionPillLabel(reaction(3, true))).toBe("🎉, 3 reactions, including yours");
-    expect(reactionPillLabel(reaction(1, false))).toBe("🎉, 1 reaction");
+  const names = new Map([
+    ["🎉", "Party popper"],
+    ["👍", "Thumbs up"],
+  ]);
+
+  it("says the emoji's name, its count, and whether the person is among them", () => {
+    expect(reactionPillLabel(reaction(3, true), names)).toBe(
+      "party popper, 3 reactions, including yours",
+    );
+    expect(reactionPillLabel(reaction(1, false), names)).toBe("party popper, 1 reaction");
+  });
+
+  it("says the emoji itself while the names are not loaded, or for one they do not know", () => {
+    expect(reactionPillLabel(reaction(1, false), null)).toBe("🎉, 1 reaction");
+    expect(reactionPillLabel(reaction(1, false, [], "🫨"), names)).toBe("🫨, 1 reaction");
+  });
+
+  it("names a quick reaction the same way", () => {
+    expect(quickReactionLabel("👍", names)).toBe("React with thumbs up");
+    expect(quickReactionLabel("👍", null)).toBe("React with 👍");
+    expect(emojiWords("✅", names)).toBe("✅");
   });
 });
 
@@ -120,12 +157,12 @@ describe("A pick in the picker", () => {
     expect(pickedReaction([reaction(1, false)], "🎉")).toEqual({ emoji: "🎉", on: true });
   });
 
-  it("does nothing for what is no reaction, or a new emoji on a full message", () => {
+  it("does nothing for what is no reaction, and says full for a new emoji on a full message", () => {
     expect(pickedReaction([], "ab")).toBeNull();
     const twenty = Array.from({ length: 20 }, (_, index) =>
       reaction(1, false, [], String.fromCodePoint(0x1f600 + index)),
     );
-    expect(pickedReaction(twenty, "👍")).toBeNull();
+    expect(pickedReaction(twenty, "👍")).toBe("full");
     expect(pickedReaction(twenty, "😀")).toEqual({ emoji: "😀", on: true });
   });
 });

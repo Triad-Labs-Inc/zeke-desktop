@@ -10,8 +10,9 @@ import type {
   WorkspaceRole,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
+import { loadEmojiNames } from "../src/renderer/lib/emojiNames.ts";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
 import {
   adaAccount,
@@ -32,6 +33,11 @@ import {
  */
 
 installDialogShims();
+
+// The emoji's names, which the quick reactions say, loaded before any row draws.
+beforeAll(async () => {
+  await loadEmojiNames();
+});
 
 vi.stubEnv("TZ", "UTC");
 const now = new Date("2026-11-25T12:00:00.000Z");
@@ -371,7 +377,9 @@ describe("Reply in thread", () => {
     act(() => standIn.focus());
     const bar = within(lunchRow).getByRole("toolbar", { name: "Message actions" });
     // The first is the first quick reaction.
-    expect(document.activeElement).toBe(within(bar).getByRole("button", { name: "React with 👍" }));
+    expect(document.activeElement).toBe(
+      within(bar).getByRole("button", { name: "React with thumbs up" }),
+    );
     expect(allBars(list)).toEqual([bar]);
   });
 
@@ -422,7 +430,12 @@ describe("The bar over a message", () => {
     const list = await mainList();
     const user = userEvent.setup();
     // After the reactions' part (`message-reactions.tsx`).
-    const reactions = ["React with 👍", "React with ✅", "React with 🎉", "Add reaction"];
+    const reactions = [
+      "React with thumbs up",
+      "React with check mark button",
+      "React with party popper",
+      "Add reaction",
+    ];
     expect(buttonNames(await barAt(user, rowOf(list, "Lunch?")))).toEqual([
       ...reactions,
       "Reply in thread",
@@ -460,11 +473,11 @@ describe("The bar over a message", () => {
       .focus();
     await user.tab();
     expect(document.activeElement).toBe(
-      within(barOf(shipRow)).getByRole("button", { name: "React with 👍" }),
+      within(barOf(shipRow)).getByRole("button", { name: "React with thumbs up" }),
     );
     await user.keyboard("{ArrowRight}");
     expect(document.activeElement).toBe(
-      within(barOf(shipRow)).getByRole("button", { name: "React with ✅" }),
+      within(barOf(shipRow)).getByRole("button", { name: "React with check mark button" }),
     );
     await user.keyboard("{End}");
     expect(document.activeElement).toBe(
@@ -473,7 +486,7 @@ describe("The bar over a message", () => {
     await user.tab();
     // The next row's bar, which came with the focus: the one bar in the list.
     expect(document.activeElement).toBe(
-      within(barOf(rowOf(list, "Lunch?"))).getByRole("button", { name: "React with 👍" }),
+      within(barOf(rowOf(list, "Lunch?"))).getByRole("button", { name: "React with thumbs up" }),
     );
     expect(allBars(list)).toHaveLength(1);
     // Back: Shift+Tab leaves the bar for the row's own controls.

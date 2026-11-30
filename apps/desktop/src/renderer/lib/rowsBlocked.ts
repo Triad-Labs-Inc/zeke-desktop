@@ -15,9 +15,11 @@ export interface RowsBlocked {
 /**
  * {@link RowsBlocked} of a list, provided by `MessageRows` and read only
  * by what is not a memoised row: the bar (`RowBar`, mounted on one row at
- * a time) and the reaction pills of the rows that show some. A context,
- * not a row prop, so the connection dropping or returning renders those
- * alone, never a row (`test/messageListMemo.test.tsx`).
+ * a time). A context, not a row prop, so the connection dropping or
+ * returning renders the bar alone, never a row
+ * (`test/messageListMemo.test.tsx`). The reaction pills read nothing of
+ * it: the list's `data-reacting-blocked` dims them, and a press reads the
+ * list's reason when it happens (`message-reactions.tsx`).
  */
 export const RowsBlockedContext = createContext<RowsBlocked>({
   edit: null,

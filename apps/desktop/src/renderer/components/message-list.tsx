@@ -11,7 +11,7 @@ import type { AccountWorkspace } from "../lib/workspaces.ts";
 import type { ComposerMentions } from "./mention-picker.tsx";
 import { DeleteMessageDialog, useListDeleting } from "./message-delete.tsx";
 import { EditBoxContext, useListEditing } from "./message-edit.tsx";
-import { ListReactionPicker, useListReacting } from "./message-reactions.tsx";
+import { ListReactionPicker, ListReactionTooltip, useListReacting } from "./message-reactions.tsx";
 import {
   CouldNotLoadMessages,
   MessageRows,
@@ -285,7 +285,13 @@ function MessageList({
       className="flex min-h-0 flex-1 flex-col overflow-y-auto outline-none [overflow-anchor:none]"
     >
       {/* `mt-auto` keeps a short history at the bottom, next to the text box. */}
-      <div ref={content} className="mt-auto pt-4 pb-4" {...bar.handlers}>
+      <div
+        ref={content}
+        className="mt-auto pt-4 pb-4"
+        // Dims the pills while reacting is off: no pill renders for it.
+        data-reacting-blocked={canPost && editBlocked !== null ? "" : undefined}
+        {...bar.handlers}
+      >
         {view.messages.length > 0 || view.status === "loaded" || view.hasOlder ? (
           <OlderMessages
             hasOlder={view.hasOlder}
@@ -340,6 +346,7 @@ function MessageList({
         deleteMessage={actions.deleteMessage}
       />
       <ListReactionPicker reacting={listReacting} rows={view.messages} bar={bar} />
+      <ListReactionTooltip reacting={listReacting} rows={view.messages} content={content} />
     </section>
   );
 }

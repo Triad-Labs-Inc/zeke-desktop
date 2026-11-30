@@ -1,6 +1,7 @@
 import { SmileIcon } from "lucide-react";
-import { type RefObject, useEffect, useState } from "react";
-import { emojiNames, loadEmojiData } from "../lib/emojiData.ts";
+import { type RefObject, useState } from "react";
+import { loadEmojiData } from "../lib/emojiData.ts";
+import { useEmojiNames } from "../lib/emojiNames.ts";
 import { Button } from "./ui/button.tsx";
 import {
   EmojiPicker,
@@ -11,32 +12,6 @@ import {
 } from "./ui/emoji-picker.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
-
-/**
- * The name of every emoji the picker knows (`emojiNames`), once loaded: a
- * recently used one shows only if it is one of them, named by it.
- */
-function useEmojiNames() {
-  const [names, setNames] = useState<ReadonlyMap<string, string> | null>(null);
-  useEffect(() => {
-    if (names !== null) {
-      return undefined;
-    }
-    let active = true;
-    loadEmojiData().then(
-      (data) => {
-        if (active) {
-          setNames(emojiNames(data));
-        }
-      },
-      (error: unknown) => console.error("Could not load the emoji", error),
-    );
-    return () => {
-      active = false;
-    };
-  }, [names]);
-  return names;
-}
 
 /**
  * The picker's panel, for a popover that is open: the search field

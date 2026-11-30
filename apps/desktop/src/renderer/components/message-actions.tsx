@@ -9,6 +9,7 @@ import {
 import { cn } from "../lib/utils.ts";
 import { Button } from "./ui/button.tsx";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "./ui/dropdown-menu.tsx";
+import { offTakesPointerClass } from "./ui/off-control.ts";
 import { Toolbar, ToolbarButton } from "./ui/toolbar.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
@@ -102,8 +103,11 @@ export function MessageBarStandIn() {
  * secondary colour. Off, it still takes the pointer, so its tooltip can
  * say why, but the pointer changes nothing of its look.
  */
-export const barButtonClass =
-  "rounded-sm text-muted-foreground hover:text-foreground aria-expanded:bg-sidebar-accent aria-expanded:text-foreground data-disabled:pointer-events-auto data-disabled:hover:bg-transparent data-disabled:hover:text-muted-foreground";
+export const barButtonClass = cn(
+  "rounded-sm text-muted-foreground hover:text-foreground aria-expanded:bg-sidebar-accent aria-expanded:text-foreground",
+  offTakesPointerClass,
+  "data-disabled:hover:text-muted-foreground",
+);
 
 /** One button of the bar: an icon, named by `label`, which its tooltip shows. */
 export function MessageActionButton({

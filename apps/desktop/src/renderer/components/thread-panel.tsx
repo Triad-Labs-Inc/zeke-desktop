@@ -28,7 +28,7 @@ import { draftKeyOf, type MessagesController, useMessageActions } from "../lib/u
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { MessageComposer } from "./message-composer.tsx";
 import { type ComposerMentions, noComposerMentions } from "./mention-picker.tsx";
-import { ListReactionPicker, useListReacting } from "./message-reactions.tsx";
+import { ListReactionPicker, ListReactionTooltip, useListReacting } from "./message-reactions.tsx";
 import { DeleteMessageDialog, useListDeleting } from "./message-delete.tsx";
 import { EditBoxContext, useListEditing } from "./message-edit.tsx";
 import {
@@ -558,7 +558,13 @@ function ThreadReplies({
       tabIndex={-1}
       className="flex min-h-0 flex-1 flex-col overflow-y-auto outline-none [overflow-anchor:none]"
     >
-      <div ref={content} className="pb-4" {...bar.handlers}>
+      <div
+        ref={content}
+        className="pb-4"
+        // Dims the pills while reacting is off: no pill renders for it.
+        data-reacting-blocked={canPost && editBlocked !== null ? "" : undefined}
+        {...bar.handlers}
+      >
         <MessageBarContext value={bar}>
           {/* Each list that can hold the edit box reads it from here. */}
           <EditBoxContext value={place}>
@@ -642,6 +648,7 @@ function ThreadReplies({
         deleteMessage={actions.deleteMessage}
       />
       <ListReactionPicker reacting={listReacting} rows={rows} bar={bar} />
+      <ListReactionTooltip reacting={listReacting} rows={rows} content={content} />
     </section>
   );
 }

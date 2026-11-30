@@ -62,7 +62,6 @@ import {
   BarReactions,
   type ListReacting,
   ReactionFailureLines,
-  type ReactionPicker,
   ReactionPills,
 } from "./message-reactions.tsx";
 import { MessageText } from "./message-text.tsx";
@@ -187,8 +186,8 @@ export function MessageRows({
     [messages, days, newAfterSequence],
   );
   // Why Edit, Delete and reacting are off, read by the one bar mounted
-  // (`RowBar`) and the reaction pills, so a connection that drops or
-  // returns renders no row. Only the rows that may be reacted to take the
+  // (`RowBar`), so a connection that drops or returns renders no row and
+  // no pill. Only the rows that may be reacted to take the
   // reason for reacting, as for Edit.
   const blocked = useMemo<RowsBlocked>(
     () => ({
@@ -248,7 +247,7 @@ export function MessageRows({
         reactionsKey={reactionsKeyOf(message.reactions)}
         reactionFailuresKey={reactionFailures.get(message.id) ?? null}
         canReact={reacting.canReact}
-        reactionPicker={reacting.picker}
+        onAddReaction={reacting.onAddReaction}
         onReact={reacting.onReact}
         onRetryReaction={reacting.onRetry}
         onDismissReaction={reacting.onDismiss}
@@ -539,7 +538,7 @@ const MessageRow = memo(function MessageRow({
   reactionsKey,
   reactionFailuresKey,
   canReact,
-  reactionPicker,
+  onAddReaction,
   onReact,
   onRetryReaction,
   onDismissReaction,
@@ -596,8 +595,8 @@ const MessageRow = memo(function MessageRow({
   reactionFailuresKey: string | null;
   /** Whether the person may react here (`ListReacting.canReact`). */
   canReact: boolean;
-  /** The list's one emoji picker, which Add reaction opens. */
-  reactionPicker: ReactionPicker;
+  /** Add reaction pressed: opens the list's one emoji picker (`ListReacting.onAddReaction`). */
+  onAddReaction: (messageId: string, fromBar: boolean, opener: HTMLElement) => void;
   onReact: (messageId: string, emoji: string, on: boolean) => void;
   onRetryReaction: (messageId: string, emoji: string) => Promise<unknown>;
   onDismissReaction: (messageId: string, emoji: string) => Promise<unknown>;
@@ -765,7 +764,7 @@ const MessageRow = memo(function MessageRow({
               messageId={messageId}
               reactionsKey={reactionsKey}
               canReact={canReact}
-              picker={reactionPicker}
+              onAddReaction={onAddReaction}
               onReact={onReact}
             />
           ) : null}
@@ -826,7 +825,7 @@ const MessageRow = memo(function MessageRow({
             onOpenThread={onOpenThread}
             reactionsKey={reactionsKey}
             canReact={canReact}
-            reactionPicker={reactionPicker}
+            onAddReaction={onAddReaction}
             onReact={onReact}
           />
         ) : (
@@ -869,7 +868,7 @@ function RowBar({
   onOpenThread,
   reactionsKey,
   canReact,
-  reactionPicker,
+  onAddReaction,
   onReact,
 }: {
   messageId: string;
@@ -888,7 +887,7 @@ function RowBar({
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
   reactionsKey: string | null;
   canReact: boolean;
-  reactionPicker: ReactionPicker;
+  onAddReaction: (messageId: string, fromBar: boolean, opener: HTMLElement) => void;
   onReact: (messageId: string, emoji: string, on: boolean) => void;
 }) {
   const { people, inChannel } = useMentionPeople();
@@ -910,7 +909,7 @@ function RowBar({
         <BarReactions
           messageId={messageId}
           reactionsKey={reactionsKey}
-          picker={reactionPicker}
+          onAddReaction={onAddReaction}
           onReact={onReact}
         />
       ) : null}

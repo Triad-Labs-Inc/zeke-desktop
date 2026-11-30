@@ -91,43 +91,73 @@ export const reactionFailuresByMessage = (
 export const reactionFailuresOf = (key: string | null): ReadonlyArray<ShownReactionFailure> =>
   readList(key, isShownFailure);
 
-/** "a", "a and b", "a, b and c". */
-const listWords = (parts: ReadonlyArray<string>): string =>
-  parts.length <= 1
-    ? (parts[0] ?? "")
-    : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1) ?? ""}`;
-
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
+/** One piece of {@link reactorsPieces}: a person's name, or the words around the names. */
+export interface ReactorsPiece {
+  readonly text: string;
+  /** A person's name, which the tooltip isolates (`<bdi>`), so a right-to-left name keeps the order. */
+  readonly name: boolean;
+}
+
 /**
- * Who reacted, for the pill's tooltip after its emoji: up to ten names
- * (`people`, never the reader, in the order they reacted), then "you"
- * when the reader did, then the rest as "N others": "Lauren, Varun,
- * Priya and you", "Lauren and 6 others", "You". With no name to show
- * (the people are not known), "3 people".
+ * Who reacted, for the pill's tooltip after its emoji, in pieces: up to
+ * ten names (`people`, never the reader, in the order they reacted), then
+ * "you" when the reader did ("You" when it comes first), then the rest as
+ * "N others", joined as "Lauren, Varun, Priya and you", "Lauren and 6
+ * others", "You". A name is never changed, not even its first letter.
+ * With no name to show (the people are not known), "3 people".
  */
-export const reactorsWords = ({ count, reacted, people }: ShownReaction): string => {
+export const reactorsPieces = ({
+  count,
+  reacted,
+  people,
+}: ShownReaction): ReadonlyArray<ReactorsPiece> => {
   const others = Math.max(0, count - people.length - (reacted ? 1 : 0));
   if (people.length === 0 && !reacted) {
-    return plural(count, "person", "people");
+    return [{ text: plural(count, "person", "people"), name: false }];
   }
-  const parts = [
-    ...people.map((person) => person.name),
-    ...(reacted ? ["you"] : []),
-    ...(others > 0 ? [plural(others, "other", "others")] : []),
+  const parts: ReadonlyArray<ReactorsPiece> = [
+    ...people.map((person) => ({ text: person.name, name: true })),
+    ...(reacted ? [{ text: people.length === 0 ? "You" : "you", name: false }] : []),
+    ...(others > 0 ? [{ text: plural(others, "other", "others"), name: false }] : []),
   ];
-  const words = listWords(parts);
-  return words.charAt(0).toUpperCase() + words.slice(1);
+  return parts.flatMap((part, index) => {
+    const separator = index === 0 ? null : index === parts.length - 1 ? " and " : ", ";
+    return separator === null ? [part] : [{ text: separator, name: false }, part];
+  });
+};
+
+/** {@link reactorsPieces} as one string: "Lauren, Varun, Priya and you". */
+export const reactorsWords = (reaction: ShownReaction): string =>
+  reactorsPieces(reaction)
+    .map((piece) => piece.text)
+    .join("");
+
+/**
+ * How an emoji is named in words: its name from the emoji data, from
+ * `names` (`useEmojiNames`), with a small first letter, as it reads inside
+ * a sentence ("thumbs up"); the emoji itself while the names are not
+ * loaded, or for one the data does not know.
+ */
+export const emojiWords = (emoji: string, names: ReadonlyMap<string, string> | null): string => {
+  const name = names?.get(emoji);
+  return name === undefined ? emoji : name.charAt(0).toLowerCase() + name.slice(1);
 };
 
 /**
- * A pill's accessible name: what it shows, its emoji and count, and
- * whether the reader is among them ("👍, 3 reactions, including yours").
- * It is a toggle (`aria-pressed`), so a screen reader also says whether
- * it is pressed; the tooltip (who reacted) describes it.
+ * A pill's accessible name: what it shows, its emoji's name and count, and
+ * whether the reader is among them ("thumbs up, 3 reactions, including
+ * yours"). It is a toggle (`aria-pressed`), so a screen reader also says
+ * whether it is pressed; the tooltip (who reacted) describes it.
  */
-export const reactionPillLabel = ({ emoji, count, reacted }: ShownReaction): string =>
-  `${emoji}, ${plural(count, "reaction", "reactions")}${reacted ? ", including yours" : ""}`;
+export const reactionPillLabel = (
+  { emoji, count, reacted }: ShownReaction,
+  names: ReadonlyMap<string, string> | null,
+): string =>
+  `${emojiWords(emoji, names)}, ${plural(count, "reaction", "reactions")}${
+    reacted ? ", including yours" : ""
+  }`;
 
 /**
  * Where the focus goes when the pill of `pressed`, which the person
@@ -152,8 +182,12 @@ export const focusAfterPillGone = (
   return target === undefined ? after.length : after.indexOf(target);
 };
 
-/** A quick reaction's name in the bar: the same in both states, as a toggle's should be. */
-export const quickReactionLabel = (emoji: string) => `React with ${emoji}`;
+/**
+ * A quick reaction's name in the bar, by its emoji's name ("React with
+ * thumbs up"): the same in both states, as a toggle's should be.
+ */
+export const quickReactionLabel = (emoji: string, names: ReadonlyMap<string, string> | null) =>
+  `React with ${emojiWords(emoji, names)}`;
 
 /** Why Add reaction is off on a message that carries the most different emoji. */
 export const reactionsFullReason = `A message holds up to ${maxReactionsPerMessage} different emoji`;
@@ -185,20 +219,21 @@ export const reactBlockedReason = (
  * What a pick of `picked` in the emoji picker does on a message with
  * `reactions`: the press of its canonical form (`reactionEmojiOf`, so the
  * same heart from two pickers is one reaction), adding it, or taking it
- * back when the reader already reacted with it; `null` when it is no
- * reaction's emoji, or a new emoji on a message that carries the most.
+ * back when the reader already reacted with it; `full` for a new emoji on
+ * a message that carries the most already (the picker says so:
+ * {@link reactionsFullReason}); `null` when it is no reaction's emoji.
  */
 export const pickedReaction = (
   reactions: ReadonlyArray<ShownReaction>,
   picked: string,
-): { readonly emoji: string; readonly on: boolean } | null => {
+): { readonly emoji: string; readonly on: boolean } | "full" | null => {
   const emoji = reactionEmojiOf(picked);
   if (emoji === null) {
     return null;
   }
   const held = reactions.find((reaction) => reaction.emoji === emoji);
   if (held === undefined && isFull(reactions)) {
-    return null;
+    return "full";
   }
   return { emoji, on: held?.reacted !== true };
 };
