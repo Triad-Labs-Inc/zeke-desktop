@@ -56,7 +56,12 @@ export function MessageActionBar({
     <div
       ref={bar}
       {...{ [barAttribute]: hidden ? "hidden" : "" }}
-      className={cn("absolute", hidden && "pointer-events-none opacity-0", className)}
+      className={cn(
+        "absolute",
+        // Its tooltips sit in the top layer, where the opacity does not reach.
+        hidden && "pointer-events-none opacity-0 [&_[data-slot=tooltip-content]]:hidden",
+        className,
+      )}
     >
       <Toolbar
         aria-label="Message actions"

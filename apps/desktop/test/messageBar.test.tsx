@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { MessageSquareIcon } from "lucide-react";
 import { afterEach, describe, expect, it } from "vitest";
@@ -117,6 +117,17 @@ describe("The row whose bar holds the focus", () => {
     expect(store.barOf("a")).toBe("shown");
     expect(store.barOf("b")).toBeNull();
     expect(shownBars()).toEqual([barIn("a")]);
+
+    // The browser sends the pointer's events again, with the pointer where
+    // it was, when the row under it changes its layout: not a move, so the
+    // key's bar stays.
+    fireEvent.pointerOver(rowOf("b"));
+    expect(store.barOf("a")).toBe("shown");
+    expect(store.barOf("b")).toBeNull();
+    // A real move over that row is the pointer's again.
+    fireEvent.pointerOver(rowOf("b"), { clientX: 5, clientY: 5 });
+    expect(store.barOf("a")).toBe("hidden");
+    expect(store.barOf("b")).toBe("shown");
   });
 
   it("goes on with Tab from the hidden bar, never from the top of the page", async () => {

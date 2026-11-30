@@ -146,6 +146,8 @@ export function createMessageBarStore(): MessageBarStore {
   let list: HTMLElement | null = null;
   let pointed: HTMLElement | null = null;
   let pointerLast = true;
+  /** Where the pointer was at its last event over the list. */
+  let pointerAt = { x: Number.NaN, y: Number.NaN };
   let menuOpen: string | null = null;
   /**
    * The row holding the focus: in its bar or stand-in, or keyboard focus
@@ -267,7 +269,13 @@ export function createMessageBarStore(): MessageBarStore {
         list = event.currentTarget;
         leavePending = false;
         const row = rowOf(event.target);
-        if (row !== pointed || !pointerLast) {
+        // The browser sends these again, with the pointer where it was,
+        // when the row under a resting pointer changes its layout (its
+        // bar hiding): that is not the pointer coming back, and must not
+        // take the bar from the focus a key just gave it.
+        const moved = event.clientX !== pointerAt.x || event.clientY !== pointerAt.y;
+        pointerAt = { x: event.clientX, y: event.clientY };
+        if (row !== pointed || (!pointerLast && moved)) {
           pointed = row;
           pointerLast = true;
           settle();
