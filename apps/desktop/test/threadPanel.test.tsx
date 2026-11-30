@@ -150,6 +150,9 @@ const message = (
   reply: null,
   mentions: null,
   mentionsReader: false,
+  editedAt: null,
+  change: 0,
+  canEdit: false,
   ...extra,
 });
 
@@ -208,6 +211,8 @@ const messagesView = (
     sendQueueStatus: "idle",
     queueFull: null,
     savedOnComputer: true,
+    edits: [],
+    editAvailability: "available",
     ...extra,
   },
 });

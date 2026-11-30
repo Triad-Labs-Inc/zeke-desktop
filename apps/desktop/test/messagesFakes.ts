@@ -1,8 +1,11 @@
 import {
   canPostInChannel,
   canPostInConversation,
+  canEditMessage,
   canReadChannel,
   type ChannelNotify,
+  EditMessageRequest,
+  editRefusals,
   MarkChannelReadRequest,
   MarkThreadReadRequest,
   SetChannelNotifyRequest,
@@ -10,6 +13,7 @@ import {
   refusalStatuses,
   SendMessageRequest,
   excerptOf,
+  messageChangesMaxLimit,
 } from "@zeke/shared";
 import { channelToken, hereToken, personToken } from "@zeke/shared/mentionTokens";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
@@ -91,8 +95,13 @@ export interface FakeMessage {
   readonly clientMessageId: string;
   /** `null` when the account that wrote it no longer exists. */
   readonly author: TestUser | null;
-  readonly text: string;
+  /** Its text now: an edit changes it in place (`edit`). */
+  text: string;
   readonly createdAt: string;
+  /** When its text was last edited, `null` when never. */
+  editedAt: string | null;
+  /** Its place in its channel's changes, `null` when it never changed. */
+  change: number | null;
   /** What a history line says; `null` for a written message. */
   readonly event: {
     readonly people: ReadonlyArray<TestUser>;
@@ -108,6 +117,7 @@ export interface FakeMessage {
 const isMainList = (message: FakeMessage) => message.parent === null || message.alsoInChannel;
 
 const decodeSend = Schema.decodeUnknownOption(Schema.fromJsonString(SendMessageRequest));
+const decodeEdit = Schema.decodeUnknownOption(Schema.fromJsonString(EditMessageRequest));
 const decodeMarkRead = Schema.decodeUnknownOption(Schema.fromJsonString(MarkChannelReadRequest));
 const decodeSetNotify = Schema.decodeUnknownOption(Schema.fromJsonString(SetChannelNotifyRequest));
 const decodeMarkThreadRead = Schema.decodeUnknownOption(
@@ -182,6 +192,26 @@ export const installMessageRoutes = (
     messages.filter((message) => message.channelId === channelId);
 
   const latestOf = (channelId: string) => messagesOf(channelId).at(-1)?.sequence ?? 0;
+
+  /** The channel's latest change to an existing message: 0 when none changed. */
+  const latestChangeOf = (channelId: string) =>
+    Math.max(0, ...messagesOf(channelId).map((message) => message.change ?? 0));
+
+  /**
+   * Edits `message`'s text as the server does: the channel's next change
+   * number, and `editedAt` now; the same text changes nothing. Returns the
+   * change number it took (`null` for none).
+   */
+  const edit = (message: FakeMessage, text: string) => {
+    if (message.text === text) {
+      return null;
+    }
+    const change = latestChangeOf(message.channelId) + 1;
+    message.text = text;
+    message.change = change;
+    message.editedAt = new Date(Date.UTC(2026, 10, 28, 12, 0, change)).toISOString();
+    return change;
+  };
 
   const repliesOf = (parent: FakeMessage) =>
     messages.filter((message) => message.parent?.id === parent.id);
@@ -274,6 +304,8 @@ export const installMessageRoutes = (
         : { _tag: "Person", userId: message.author.id, name: message.author.name, image: null },
     text: message.text,
     createdAt: message.createdAt,
+    editedAt: message.editedAt,
+    change: message.change,
     event:
       message.event === null
         ? null
@@ -318,6 +350,8 @@ export const installMessageRoutes = (
       author,
       text,
       createdAt: new Date(Date.UTC(2026, 10, 27, 12, 0, sequence)).toISOString(),
+      editedAt: null,
+      change: null,
       event,
       parent,
       alsoInChannel,
@@ -444,6 +478,7 @@ export const installMessageRoutes = (
         unreadCount: unreadCountOf(channel.id, user.id),
         mentionCount: mentionCountOf(channel.id, user.id),
         notifySetting: notifyOf(channel.id, user.id),
+        latestChange: latestChangeOf(channel.id),
       })),
       unlistedConversationIds: routes.unlistedFor(workspace, user.id),
     });
@@ -621,6 +656,78 @@ export const installMessageRoutes = (
     });
   };
 
+  /** `PATCH …/messages/<messageId>`, as the real server answers it (`messageRoutes.ts`). */
+  const answerEdit = (
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+    url: URL,
+    init: RequestInit | undefined,
+  ): Response => {
+    const method = init?.method ?? "GET";
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    server.requests.push({ method, path: url.pathname, headers, body });
+    if (server.mode === "down") {
+      throw new TypeError("fetch failed");
+    }
+    if (server.mode === "unavailable") {
+      return json(503, { _tag: "WorkspacesUnavailable", message: "Not now." });
+    }
+    const bearer = headers["authorization"]?.replace(/^Bearer /, "");
+    const user = bearer === undefined ? undefined : server.sessions.get(bearer);
+    if (user === undefined) return json(401, { _tag: "NotSignedIn", message: "Sign in." });
+    const workspace = server.workspaces.find(
+      (candidate) => candidate.id === workspaceId && isActiveMember(candidate, user.id),
+    );
+    if (workspace === undefined) return notFound("WorkspaceNotFound");
+    const role = workspace.roles.get(user.id) ?? "guest";
+    const channel = routes.channels.find(
+      (candidate) => candidate.id === channelId && candidate.workspaceId === workspace.id,
+    );
+    const isInChannel = channel?.members.has(user.id) ?? false;
+    if (
+      channel === undefined ||
+      !canReadChannel({ role, visibility: channel.visibility, isInChannel })
+    ) {
+      return notFound("ChannelNotFound");
+    }
+    if (method !== "PATCH") return new Response("Not found", { status: 404 });
+    const request =
+      headers["content-type"] === "application/json" ? decodeEdit(body) : Option.none();
+    if (Option.isNone(request)) {
+      return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+    }
+    const message = messagesOf(channel.id).find((candidate) => candidate.id === messageId);
+    if (message === undefined) {
+      return json(404, { _tag: "MessageNotFound", message: "No such message." });
+    }
+    if (message.event !== null) {
+      return json(403, { _tag: "WorkspaceActionNotAllowed", message: editRefusals.notText });
+    }
+    if (message.author?.id !== user.id) {
+      return json(403, { _tag: "WorkspaceActionNotAllowed", message: editRefusals.notAuthor });
+    }
+    if (!canEditMessage({ isAuthor: true, isInChannel })) {
+      return json(403, { _tag: "WorkspaceActionNotAllowed", message: "Join first." });
+    }
+    if (
+      channel.kind === "conversation" &&
+      !canPostInConversation({
+        people: channel.people.map((person) => ({
+          isInWorkspace: isActiveMember(workspace, person.id),
+        })),
+      })
+    ) {
+      return json(403, {
+        _tag: "ConversationPersonGone",
+        message: conversationSentences.personLeft,
+      });
+    }
+    edit(message, request.value.text);
+    return json(200, { _tag: "MessageEdited", message: messageJson(message, user.id) });
+  };
+
   const answering = server.answer;
   server.answer = async (input, init) => {
     const url = requestUrl(input);
@@ -650,6 +757,18 @@ export const installMessageRoutes = (
     const read = /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/read$/.exec(url.pathname);
     if (read !== null) {
       return answerMarkRead(read[1] ?? "", decodeURIComponent(read[2] ?? ""), url, init);
+    }
+    const edited = /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/messages\/([^/]+)$/.exec(
+      url.pathname,
+    );
+    if (edited !== null) {
+      return answerEdit(
+        edited[1] ?? "",
+        decodeURIComponent(edited[2] ?? ""),
+        decodeURIComponent(edited[3] ?? ""),
+        url,
+        init,
+      );
     }
     const match =
       /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/messages(?:\/([^/]+)\/replies)?$/.exec(
@@ -702,6 +821,7 @@ export const installMessageRoutes = (
       }
       // Read first: the page holds every reply up to it.
       const latestSequence = latestOf(channel.id);
+      const latestChange = latestChangeOf(channel.id);
       const parent = messagesOf(channel.id).find(
         (message) =>
           message.id === decodeURIComponent(threadOf) &&
@@ -721,6 +841,7 @@ export const installMessageRoutes = (
         parent: messageJson(parent, user.id),
         replies: page.map((message) => messageJson(message, user.id)),
         latestSequence,
+        latestChange,
         hasMore: older.length > page.length,
       });
     }
@@ -729,6 +850,28 @@ export const installMessageRoutes = (
       const names = [...url.searchParams.keys()];
       const before = wholeNumber(url.searchParams.get("before"));
       const after = wholeNumber(url.searchParams.get("after"));
+      const changedAfter = wholeNumber(url.searchParams.get("changedAfter"));
+      const latestChange = latestChangeOf(channel.id);
+      if (url.searchParams.has("changedAfter")) {
+        const changesLimit = wholeNumber(url.searchParams.get("limit")) ?? messageChangesMaxLimit;
+        if (
+          changedAfter === undefined ||
+          names.some((name) => name !== "changedAfter" && name !== "limit") ||
+          changesLimit > messageChangesMaxLimit
+        ) {
+          return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+        }
+        const changed = messagesOf(channel.id)
+          .filter((message) => (message.change ?? 0) > changedAfter)
+          .toSorted((left, right) => (left.change ?? 0) - (right.change ?? 0));
+        const page = changed.slice(0, changesLimit);
+        return json(200, {
+          _tag: "MessageChanges",
+          messages: page.map((message) => messageJson(message, user.id)),
+          latestChange,
+          hasMore: changed.length > page.length,
+        });
+      }
       const limit = wholeNumber(url.searchParams.get("limit")) ?? 50;
       if (
         names.some((name) => name !== "before" && name !== "after" && name !== "limit") ||
@@ -745,6 +888,7 @@ export const installMessageRoutes = (
           _tag: "MessagePage",
           messages: page.map((message) => messageJson(message, user.id)),
           latestSequence: latestOf(channel.id),
+          latestChange,
           hasMore: newer.length > page.length,
         });
       }
@@ -761,6 +905,7 @@ export const installMessageRoutes = (
         _tag: "MessagePage",
         messages: page.map((message) => messageJson(message, user.id)),
         latestSequence,
+        latestChange,
         hasMore: older.length > page.length,
       });
     }
@@ -828,6 +973,8 @@ export const installMessageRoutes = (
     messages,
     post,
     postMany,
+    edit,
+    latestChangeOf,
     messagesOf,
     reply,
     replyMany,

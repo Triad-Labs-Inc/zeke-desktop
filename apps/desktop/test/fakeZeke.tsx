@@ -200,6 +200,9 @@ type MessagesCall =
   | "retryUnsentMessage"
   | "deleteUnsentMessage"
   | "deleteGoneUnsent"
+  | "editMessage"
+  | "retryMessageEdit"
+  | "cancelMessageEdit"
   | "openMessageLink";
 
 type JoinCall = "pasteInviteCode" | "retryInvite" | "joinWorkspace" | "dismissInvite";
@@ -645,6 +648,12 @@ export function stubZeke(
       respondMessages("deleteUnsentMessage", accountId, workspaceId, channelId, clientMessageId),
     deleteGoneUnsent: (accountId, clientMessageIds) =>
       respondMessages("deleteGoneUnsent", accountId, clientMessageIds),
+    editMessage: (accountId, workspaceId, channelId, messageId, text) =>
+      respondMessages("editMessage", accountId, workspaceId, channelId, messageId, text),
+    retryMessageEdit: (accountId, workspaceId, channelId, messageId) =>
+      respondMessages("retryMessageEdit", accountId, workspaceId, channelId, messageId),
+    cancelMessageEdit: (accountId, workspaceId, channelId, messageId) =>
+      respondMessages("cancelMessageEdit", accountId, workspaceId, channelId, messageId),
     openMessageLink: (url) => respondMessages("openMessageLink", url),
     onMessagesChanged: (listener) => {
       messageListeners.add(listener);

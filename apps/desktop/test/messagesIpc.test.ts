@@ -220,6 +220,19 @@ describe("Messages IPC handlers", () => {
           }
           for (const input of [
             undefined,
+            { ...onScreen },
+            { ...onScreen, messageId: "not-a-uuid", text: "Hi" },
+            { ...onScreen, messageId: crypto.randomUUID(), text: "" },
+            { ...onScreen, messageId: crypto.randomUUID(), text: "x".repeat(10_001) },
+            { ...onScreen, channelId: 1, messageId: crypto.randomUUID(), text: "Hi" },
+            "edit",
+          ]) {
+            yield* handlers[IpcChannel.editMessage](input);
+            yield* handlers[IpcChannel.retryMessageEdit](input);
+            yield* handlers[IpcChannel.cancelMessageEdit](input);
+          }
+          for (const input of [
+            undefined,
             { accountId: ada.id },
             { accountId: ada.id, clientMessageIds: ["not-a-uuid"] },
             { accountId: ada.id, clientMessageIds: crypto.randomUUID() },
@@ -242,6 +255,7 @@ describe("Messages IPC handlers", () => {
         }),
       );
       assert.deepStrictEqual(posts(world), []);
+      assert.isFalse(world.server.requests.some((request) => request.method === "PATCH"));
       assert.deepStrictEqual(world.browser.opened, []);
       assert.deepStrictEqual(views[1], views[0]);
       assert.isFalse(world.server.requests.some((request) => request.path.includes("before=")));

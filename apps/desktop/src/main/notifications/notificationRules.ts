@@ -62,6 +62,11 @@ import { type ChannelKey, channelKeyText } from "../channelKey.ts";
  *    which alone knows whether an `@here` reached them. A history line
  *    never notifies.
  *
+ * An edit that newly mentioned the person (the live `MessagesChanged`,
+ * with the message and the new mention rows) goes through the same
+ * stages, but only ever as a mention (`onlyAsMention`): an edit is no new
+ * message, so no setting takes it whatever it says.
+ *
  * Both settings must be known before anything notifies: the account's
  * once its first load answered (`NotificationSettings`), a channel's once
  * a `channel-sequences` answer for its workspace arrived (`Unread`). Until
@@ -143,6 +148,11 @@ export interface NotifyFacts {
   readonly mentions?: LiveMentionNotice | undefined;
   /** Whether it shows in the main list (not a plain reply), as the notice says. */
   readonly inMainList?: boolean | undefined;
+  /**
+   * Whether it may notify only as a mention: an edit that newly mentioned
+   * someone, which is no new message for any setting to take.
+   */
+  readonly onlyAsMention?: boolean | undefined;
   /** Whether the person is looking at its channel now. */
   readonly watched: boolean;
   /** The place, once looked up; `undefined` before, or when it could not be found. */
@@ -196,7 +206,8 @@ export const notifyDecision = (rule: NotifyRule, facts: NotifyFacts): NotifyAnsw
   if (place.kind === "conversation" && place.isNotes) {
     return "no";
   }
-  const takenAnyway = takesWithoutMention(decides, place, facts.inMainList ?? false);
+  const takenAnyway =
+    facts.onlyAsMention !== true && takesWithoutMention(decides, place, facts.inMainList ?? false);
   if (!takenAnyway && !mayMention(facts.mentions, facts.ownUserId)) {
     return "no";
   }

@@ -93,6 +93,9 @@ export const IpcChannel = {
   retryUnsentMessage: "messages:retry-unsent",
   deleteUnsentMessage: "messages:delete-unsent",
   deleteGoneUnsent: "messages:delete-gone",
+  editMessage: "messages:edit",
+  retryMessageEdit: "messages:retry-edit",
+  cancelMessageEdit: "messages:cancel-edit",
   openMessageLink: "messages:open-link",
   /** Main to window: the messages of the channel on screen, or the notice, changed. */
   messagesChanged: "messages:changed",
@@ -240,6 +243,9 @@ export const messagesChannels = [
   IpcChannel.retryUnsentMessage,
   IpcChannel.deleteUnsentMessage,
   IpcChannel.deleteGoneUnsent,
+  IpcChannel.editMessage,
+  IpcChannel.retryMessageEdit,
+  IpcChannel.cancelMessageEdit,
   IpcChannel.openMessageLink,
 ] as const;
 
@@ -657,6 +663,42 @@ export interface ZekeApi {
   deleteGoneUnsent(
     accountId: string,
     clientMessageIds: ReadonlyArray<string>,
+  ): Promise<MessagesViewEncoded>;
+  /**
+   * Edit: saves `text` (as for `sendMessage`) as the new text of the
+   * person's saved message `messageId` (one with `canEdit`, in
+   * `channel.messages` or the open thread). It answers at once with the
+   * view, the edit in `channel.edits` as `saving`, and goes to the server
+   * by itself; once saved, the edit leaves `channel.edits` and the message
+   * shows the new text with `editedAt`, in one view. It is never kept for
+   * later: with no connection it turns `failed` (see `MessageEditView`).
+   * Saving again while one is `saving` replaces its text, which goes once
+   * the first answers. It does nothing for a channel no longer on screen,
+   * a message that is not the person's, or the text it already has.
+   */
+  editMessage(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+    text: string,
+  ): Promise<MessagesViewEncoded>;
+  /** Try again: sends the `failed` edit of `messageId` (of `channel.edits`) again. */
+  retryMessageEdit(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+  ): Promise<MessagesViewEncoded>;
+  /**
+   * Cancel: drops the `failed` edit of `messageId`, leaving the message as
+   * it is; for one `saving`, drops only a newer text waiting behind it.
+   */
+  cancelMessageEdit(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
   ): Promise<MessagesViewEncoded>;
   /**
    * Opens a link from a message in the system browser, after the main

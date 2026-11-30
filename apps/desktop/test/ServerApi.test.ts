@@ -1,5 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-import { NotSignedIn, refusalStatuses, WorkspaceActionNotAllowed } from "@zeke/shared";
+import {
+  editRefusals,
+  NotSignedIn,
+  refusalStatuses,
+  WorkspaceActionNotAllowed,
+} from "@zeke/shared";
 import { DateTime, Effect, Fiber, Logger } from "effect";
 import { TestClock } from "effect/testing";
 import { codeChallengeFor, makeSignInSecrets } from "../src/main/accounts/pkce.ts";
@@ -1451,6 +1456,52 @@ describe("ServerApi message calls", () => {
   );
 });
 
+describe("ServerApi edit calls", () => {
+  it.effect("edit with a PATCH of JSON, read the changes after a number, and read refusals", () =>
+    Effect.gen(function* () {
+      const { server, token, id, design, messageRoutes } = messagesServer();
+      const own = messageRoutes.post(design, ada, "Old");
+      const graces = messageRoutes.messagesOf(design.id)[0];
+      if (graces === undefined) throw new Error("No message");
+      const [edited, changes, notAuthor, missing] = yield* withFetch(server.fetch, (api) =>
+        Effect.all([
+          api.editMessage(token, id, design.id, own.id, "New *text*"),
+          api.listMessagesChangedAfter(token, id, design.id, { changedAfter: 0, limit: 10 }),
+          api.editMessage(token, id, design.id, graces.id, "Mine now").pipe(Effect.flip),
+          api
+            .editMessage(token, id, design.id, "00000000-0000-4000-8000-000000000000", "Hi")
+            .pipe(Effect.flip),
+        ]),
+      );
+      assert.strictEqual(edited.message.text, "New *text*");
+      assert.strictEqual(edited.message.change, 1);
+      assert.isNotNull(edited.message.editedAt ?? null);
+      assert.deepStrictEqual(
+        changes.messages.map((message) => [message.id, message.change]),
+        [[own.id, 1]],
+      );
+      assert.strictEqual(changes.latestChange, 1);
+      assert.isFalse(changes.hasMore);
+      assert.strictEqual(notAuthor.name, "WorkspaceActionNotAllowed");
+      assert.strictEqual(
+        notAuthor.name === "WorkspaceActionNotAllowed" ? notAuthor.message : "",
+        editRefusals.notAuthor,
+      );
+      assert.strictEqual(missing.name, "MessageNotFound");
+      const path = `/api/workspaces/${id}/channels/${design.id}/messages`;
+      assert.deepStrictEqual(
+        server.requests.slice(0, 2).map((request) => [request.method, request.path]),
+        [
+          ["PATCH", `${path}/${own.id}`],
+          ["GET", `${path}?changedAfter=0&limit=10`],
+        ],
+      );
+      assert.strictEqual(server.requests[0]?.headers["content-type"], "application/json");
+      assert.strictEqual(server.requests[0]?.body, JSON.stringify({ text: "New *text*" }));
+    }),
+  );
+});
+
 describe("ServerApi live calls", () => {
   it.effect("catch up with the after query, page by page", () =>
     Effect.gen(function* () {
@@ -1502,6 +1553,7 @@ describe("ServerApi live calls", () => {
           unreadCount: 3,
           mentionCount: 0,
           notifySetting: "usual",
+          latestChange: 0,
         });
         assert.strictEqual(gone.name, "WorkspaceNotFound");
         const [request] = server.requests;

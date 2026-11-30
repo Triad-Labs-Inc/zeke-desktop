@@ -1,0 +1,484 @@
+import { assert, describe, it } from "@effect/vitest";
+import type { MessagesViewEncoded } from "@zeke/shared";
+import { Effect, Logger, Random } from "effect";
+import { afterEach } from "vitest";
+import type { Accounts } from "../src/main/accounts/Accounts.ts";
+import { Cache } from "../src/main/cache/Cache.ts";
+import { Channels } from "../src/main/channels/Channels.ts";
+import type { Live } from "../src/main/live/Live.ts";
+import type { Members } from "../src/main/members/Members.ts";
+import { maxChangeCatchUpDistance } from "../src/main/messages/changeCatchUp.ts";
+import { Messages, notices } from "../src/main/messages/Messages.ts";
+import type { Unread } from "../src/main/unread/Unread.ts";
+import type { Workspaces } from "../src/main/workspaces/Workspaces.ts";
+import {
+  ada,
+  grace,
+  holdRequests,
+  makeWorld,
+  sealForTest,
+  settle,
+  type TestWorld,
+  waitForView,
+} from "./accountsFakes.ts";
+import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
+import { installChannelRoutes, makeChannelsWorld, waitForChannels } from "./channelsFakes.ts";
+import { type LiveWorld, liveLayer, makeLiveWorld, waitForLive, waitUntil } from "./liveFakes.ts";
+import { installMemberRoutes, makeMembersWorld } from "./membersFakes.ts";
+import {
+  type FakeMessage,
+  installMessageRoutes,
+  makeMessagesWorld,
+  waitForMessages,
+} from "./messagesFakes.ts";
+import { makeWorkspacesWorld, waitForWorkspaces } from "./workspacesFakes.ts";
+
+/**
+ * Editing a message in the main process (`messageEdits.ts`,
+ * `changeCatchUp.ts`), with the fake server, the fake room standing in for
+ * Grace and for Ada's other computer, and a real local cache: an edit
+ * shows saving and then the server's copy, needs a connection, queues a
+ * newer text behind the one out, its own notice costs nothing before or
+ * after its answer, another computer's edit is caught up by change, and
+ * the cache keeps the newer copy.
+ */
+
+type Services = Unread | Live | Messages | Channels | Members | Workspaces | Accounts;
+
+/**
+ * Ada, signed in here, owns the Analytical Engine, with Grace as a member.
+ * Its "general" holds Grace's "Hello" and Ada's "A question"; #plans,
+ * private, has both.
+ */
+const adaWorld = () => {
+  const world = makeWorld({ cache: Cache.layer({ folder: makeCacheFolder() }) });
+  installMemberRoutes(world.server);
+  const routes = installChannelRoutes(world.server);
+  const messageRoutes = installMessageRoutes(world.server, routes);
+  const liveWorld = makeLiveWorld(world);
+  const token = world.server.addSession(ada);
+  world.file.contents = JSON.stringify({
+    version: 1,
+    accounts: [{ ...ada, encryptedToken: sealForTest(token) }],
+  });
+  const engine = world.server.addWorkspace("Analytical Engine", [
+    [ada, "owner"],
+    [grace, "member"],
+  ]);
+  const workspace = world.server.workspaces.find((candidate) => candidate.id === engine);
+  if (workspace === undefined) throw new Error("No workspace");
+  const general = routes.generalOf(workspace);
+  const hello = messageRoutes.post(general, grace, "Hello");
+  const question = messageRoutes.post(general, ada, "A question");
+  const plans = routes.addChannel(engine, "plans", "private", [ada, grace], grace);
+  return {
+    world,
+    liveWorld,
+    room: liveWorld.room,
+    messageRoutes,
+    token,
+    engine,
+    general,
+    plans,
+    hello,
+    question,
+  };
+};
+
+type AdaWorld = ReturnType<typeof adaWorld>;
+
+/** No randomness: every pause is exactly its middle value. */
+const middleRandom: Random.Random = { nextDoubleUnsafe: () => 0.5, nextIntUnsafe: () => 0 };
+
+/** Every line logged, to check none holds a message's text. */
+const logged: Array<string> = [];
+const captureLogs = Logger.layer([
+  Logger.make((options) => {
+    logged.push(JSON.stringify(Logger.formatStructured.log(options)));
+  }),
+]);
+
+/** Runs `use` once start-up has settled and Ada's connection is open. */
+const run = <A, E>(world: TestWorld, liveWorld: LiveWorld, use: Effect.Effect<A, E, Services>) =>
+  Effect.gen(function* () {
+    yield* waitForView((view) => view.accounts.every((account) => account.status === "signed-in"));
+    yield* waitForWorkspaces((view) =>
+      view.accounts.every((account) => account.status !== "loading"),
+    );
+    yield* waitForChannels((view) => view.workspace?.status === "loaded");
+    yield* waitForMessages((view) => view.channel?.status === "loaded");
+    yield* waitUntil("the connection open", () => liveWorld.room.openSockets().length > 0);
+    yield* waitForLive((view) => view.workspace?.connection === "connected");
+    yield* settleALot;
+    return yield* use;
+  }).pipe(
+    Effect.provide([
+      liveLayer(
+        world,
+        makeWorkspacesWorld(),
+        makeMembersWorld(),
+        makeChannelsWorld(),
+        makeMessagesWorld(),
+        liveWorld,
+      ),
+      captureLogs,
+    ]),
+    Effect.provideService(Random.Random, middleRandom),
+  );
+
+/** Lets background work run, without moving the clock. */
+const settleALot = Effect.gen(function* () {
+  for (let index = 0; index < 20; index += 1) yield* settle;
+});
+
+afterEach(() => {
+  removeCacheFolders();
+  logged.length = 0;
+});
+
+/** The room tells Ada's app that messages of `channelId` changed, up to `change`. */
+const tellChanged = (setup: AdaWorld, channelId: string, change: number) => {
+  for (const socket of setup.room.openSockets(setup.engine)) {
+    socket.notify({ _tag: "MessagesChanged", channelId, change });
+  }
+};
+
+/** The catch-ups of changes Ada's app asked for, as their queries. */
+const changeReads = (world: TestWorld) =>
+  world.server.requests
+    .filter((request) => request.method === "GET" && request.path.includes("changedAfter="))
+    .map((request) => request.path.slice(request.path.indexOf("?")));
+
+/** The edits Ada's app sent, as their bodies. */
+const editsSent = (world: TestWorld) =>
+  world.server.requests
+    .filter((request) => request.method === "PATCH")
+    .map((request) => request.body);
+
+const editMessage = (setup: AdaWorld, message: FakeMessage, text: string) =>
+  Effect.gen(function* () {
+    const messages = yield* Messages;
+    yield* messages.editMessage(ada.id, setup.engine, message.channelId, message.id, text);
+    return yield* messages.view;
+  });
+
+const rowOf = (view: MessagesViewEncoded, message: FakeMessage) =>
+  view.channel?.messages.find((candidate) => candidate.id === message.id);
+
+const textOf = (view: MessagesViewEncoded, message: FakeMessage) => rowOf(view, message)?.text;
+
+/** Shows channel `channelId` of the Engine, and waits until its messages loaded. */
+const showChannel = (setup: AdaWorld, channelId: string) =>
+  Effect.gen(function* () {
+    yield* (yield* Channels).select(ada.id, setup.engine, channelId);
+    return yield* waitForMessages(
+      (current) => current.channel?.channelId === channelId && current.channel.status === "loaded",
+    );
+  });
+
+describe("Editing a message", () => {
+  it.effect("shows saving at once, then the server's copy, with no catch-up of changes", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, hello } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const before = yield* (yield* Messages).view;
+          assert.isTrue(rowOf(before, question)?.canEdit);
+          assert.isFalse(rowOf(before, hello)?.canEdit);
+          assert.strictEqual(before.channel?.editAvailability, "available");
+
+          const saving = yield* editMessage(setup, question, "A better question");
+          assert.deepStrictEqual(saving.channel?.edits, [
+            { messageId: question.id, text: "A better question", status: "saving", problem: null },
+          ]);
+          const saved = yield* waitForMessages((view) => view.channel?.edits.length === 0);
+          assert.strictEqual(textOf(saved, question), "A better question");
+          assert.isNotNull(rowOf(saved, question)?.editedAt ?? null);
+          assert.deepStrictEqual(editsSent(world), [JSON.stringify({ text: "A better question" })]);
+          // The room's notice of it, after the answer, costs nothing.
+          tellChanged(setup, question.channelId, 1);
+          yield* settleALot;
+          assert.deepStrictEqual(changeReads(world), []);
+          // Never the text in a log line.
+          assert.isFalse(logged.some((line) => line.includes("better question")));
+        }),
+      );
+    }),
+  );
+
+  it.effect("costs nothing when its own notice comes before its answer", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, messageRoutes, engine, general } = setup;
+      const held = holdRequests(
+        world,
+        `/api/workspaces/${engine}/channels/${general.id}/messages/${question.id}`,
+      );
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* editMessage(setup, question, "Edited");
+          yield* waitUntil("the edit out", () => held.held() === 1);
+          // The server saved it, and the room told the app before the answer came.
+          messageRoutes.edit(question, "Edited");
+          tellChanged(setup, question.channelId, 1);
+          yield* settleALot;
+          assert.deepStrictEqual(changeReads(world), []);
+          const shown = yield* (yield* Messages).view;
+          // Still saving, with the new text: no flicker back.
+          assert.strictEqual(shown.channel?.edits[0]?.text, "Edited");
+          held.release();
+          const saved = yield* waitForMessages((view) => view.channel?.edits.length === 0);
+          assert.strictEqual(textOf(saved, question), "Edited");
+          yield* settleALot;
+          assert.deepStrictEqual(changeReads(world), []);
+        }),
+      );
+    }),
+  );
+
+  it.effect("sends a newer text after the one out, even when that one failed", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, engine, general } = setup;
+      const held = holdRequests(
+        world,
+        `/api/workspaces/${engine}/channels/${general.id}/messages/${question.id}`,
+        { count: 1 },
+      );
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* editMessage(setup, question, "One");
+          yield* waitUntil("the edit out", () => held.held() === 1);
+          const waiting = yield* editMessage(setup, question, "Two");
+          assert.deepStrictEqual(waiting.channel?.edits, [
+            { messageId: question.id, text: "Two", status: "saving", problem: null },
+          ]);
+          held.release("fail");
+          const saved = yield* waitForMessages((view) => view.channel?.edits.length === 0);
+          assert.strictEqual(textOf(saved, question), "Two");
+          assert.deepStrictEqual(editsSent(world), [JSON.stringify({ text: "Two" })]);
+        }),
+      );
+    }),
+  );
+
+  it.effect("needs a connection: fails offline, with Try again, and Cancel drops it", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, engine, general } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const messages = yield* Messages;
+          world.server.mode = "down";
+          yield* editMessage(setup, question, "Offline edit");
+          const failed = yield* waitForMessages(
+            (view) => view.channel?.edits[0]?.status === "failed",
+          );
+          assert.deepStrictEqual(failed.channel?.edits, [
+            { messageId: question.id, text: "Offline edit", status: "failed", problem: "offline" },
+          ]);
+          assert.strictEqual(failed.channel?.editAvailability, "offline");
+          // No notice: the row says it.
+          assert.isNull(failed.notice);
+          assert.strictEqual(textOf(failed, question), "A question");
+
+          world.server.mode = "up";
+          yield* messages.retryMessageEdit(ada.id, engine, general.id, question.id);
+          const saved = yield* waitForMessages((view) => view.channel?.edits.length === 0);
+          assert.strictEqual(textOf(saved, question), "Offline edit");
+          assert.strictEqual(saved.channel?.editAvailability, "available");
+
+          world.server.mode = "down";
+          yield* editMessage(setup, question, "Never saved");
+          yield* waitForMessages((view) => view.channel?.edits[0]?.status === "failed");
+          yield* messages.cancelMessageEdit(ada.id, engine, general.id, question.id);
+          const cancelled = yield* messages.view;
+          assert.deepStrictEqual(cancelled.channel?.edits, []);
+          assert.strictEqual(textOf(cancelled, question), "Offline edit");
+          // The failures were logged, never with the text.
+          assert.isTrue(logged.some((line) => line.includes("Editing a message failed")));
+          assert.isFalse(logged.some((line) => line.includes("Offline edit")));
+          assert.isFalse(logged.some((line) => line.includes("Never saved")));
+        }),
+      );
+    }),
+  );
+
+  it.effect("edits nothing but the person's own saved messages on screen", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, hello, engine, plans } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const messages = yield* Messages;
+          yield* editMessage(setup, hello, "Mine now");
+          // Another channel than the one on screen.
+          yield* messages.editMessage(ada.id, engine, plans.id, question.id, "Elsewhere");
+          // The text it already has.
+          yield* editMessage(setup, question, "A question");
+          yield* settleALot;
+          assert.deepStrictEqual(editsSent(world), []);
+          assert.deepStrictEqual((yield* messages.view).channel?.edits, []);
+        }),
+      );
+    }),
+  );
+
+  it.effect("ends an edit of a message gone, says so, and reads the channel again", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, messageRoutes } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          // Gone from the server (deleted, as a later change will do).
+          messageRoutes.messages.splice(messageRoutes.messages.indexOf(question), 1);
+          const readsBefore = world.server.requests.length;
+          yield* editMessage(setup, question, "Too late");
+          const ended = yield* waitForMessages((view) => view.notice !== null);
+          assert.strictEqual(ended.notice, notices.editedMessageGone);
+          assert.deepStrictEqual(ended.channel?.edits, []);
+          yield* settleALot;
+          assert.isTrue(
+            world.server.requests
+              .slice(readsBefore)
+              .some((request) => request.method === "GET" && request.path.includes("after=")),
+          );
+        }),
+      );
+    }),
+  );
+});
+
+describe("Changes from elsewhere", () => {
+  it.effect(
+    "are caught up by change once, and a page read before never puts the older text back",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, question, messageRoutes, general, plans } = setup;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            // Ada's other computer edits it.
+            const change = messageRoutes.edit(question, "From the phone") ?? 0;
+            tellChanged(setup, general.id, change);
+            const caught = yield* waitForMessages(
+              (view) => textOf(view, question) === "From the phone",
+            );
+            assert.strictEqual(rowOf(caught, question)?.change, 1);
+            assert.deepStrictEqual(changeReads(world), ["?changedAfter=0&limit=100"]);
+            // The same notice again, late: nothing.
+            tellChanged(setup, general.id, change);
+            yield* settleALot;
+            assert.lengthOf(changeReads(world), 1);
+
+            // Away and back: the cached run holds the newer copy and knows its
+            // changes, so nothing is asked again.
+            yield* showChannel(setup, plans.id);
+            const back = yield* showChannel(setup, general.id);
+            assert.strictEqual(textOf(back, question), "From the phone");
+            yield* settleALot;
+            assert.lengthOf(changeReads(world), 1);
+          }),
+        );
+      }),
+  );
+
+  it.effect("are caught up after a reconnect from the channels' latest changes", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, messageRoutes, engine, token } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const messages = yield* Messages;
+          // The notice was lost while the socket was down.
+          messageRoutes.edit(question, "Changed while asleep");
+          yield* messages.catchUpWorkspace({ accountId: ada.id, token }, engine);
+          const caught = yield* waitForMessages(
+            (view) => textOf(view, question) === "Changed while asleep",
+          );
+          assert.isDefined(caught.channel);
+          assert.deepStrictEqual(changeReads(world), ["?changedAfter=0&limit=100"]);
+          // Nothing changed since: the next check asks nothing.
+          yield* messages.catchUpWorkspace({ accountId: ada.id, token }, engine);
+          yield* settleALot;
+          assert.lengthOf(changeReads(world), 1);
+        }),
+      );
+    }),
+  );
+
+  it.effect("too far behind, load the newest page in place of the run", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, messageRoutes, engine, token } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const messages = yield* Messages;
+          for (let index = 0; index <= maxChangeCatchUpDistance; index += 1) {
+            messageRoutes.edit(question, `Version ${index}`);
+          }
+          const pagesBefore = world.server.requests.length;
+          yield* messages.catchUpWorkspace({ accountId: ada.id, token }, engine);
+          const caught = yield* waitForMessages(
+            (view) => textOf(view, question) === `Version ${maxChangeCatchUpDistance}`,
+          );
+          assert.isDefined(caught.channel);
+          assert.deepStrictEqual(changeReads(world), []);
+          assert.isTrue(
+            world.server.requests
+              .slice(pagesBefore)
+              .some(
+                (request) =>
+                  request.method === "GET" && request.path.endsWith("/messages?limit=50"),
+              ),
+          );
+        }),
+      );
+    }),
+  );
+
+  it.effect("finish an edit whose channel left the screen, into the cache", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, engine, general, plans } = setup;
+      const held = holdRequests(
+        world,
+        `/api/workspaces/${engine}/channels/${general.id}/messages/${question.id}`,
+      );
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* editMessage(setup, question, "Saved away");
+          yield* waitUntil("the edit out", () => held.held() === 1);
+          yield* showChannel(setup, plans.id);
+          held.release();
+          yield* settleALot;
+          // The cached run took the server's copy: it opens with it.
+          const back = yield* showChannel(setup, general.id);
+          assert.strictEqual(textOf(back, question), "Saved away");
+          assert.deepStrictEqual(back.channel?.edits, []);
+        }),
+      );
+    }),
+  );
+});

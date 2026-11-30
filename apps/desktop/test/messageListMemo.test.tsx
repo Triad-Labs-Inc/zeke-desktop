@@ -48,6 +48,9 @@ const manyMessages = (count: number): MessageEncoded[] =>
       reply: null,
       mentions: null,
       mentionsReader: false,
+      editedAt: null,
+      change: 0,
+      canEdit: false,
     };
   });
 
@@ -67,6 +70,8 @@ const messagesView = (messages: MessageEncoded[]): MessagesViewEncoded => ({
     sendQueueStatus: "idle",
     queueFull: null,
     savedOnComputer: true,
+    edits: [],
+    editAvailability: "available",
   },
 });
 

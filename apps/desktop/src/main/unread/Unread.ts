@@ -2,6 +2,7 @@ import {
   type ChannelNotify,
   type ChannelSequences,
   type LiveChannelMessage,
+  type LiveMessagesChanged,
   NotSignedIn,
   type UnreadView,
 } from "@zeke/shared";
@@ -450,6 +451,18 @@ const makeUnread = Effect.gen(function* () {
     // An account id is the person's user id: their own messages never count.
     channelMessage: (key, notice) =>
       changeAndReload(key, (current) => withChannelMessage(current, key, notice, key.accountId)),
+    // A change that added or took away a mention may change a mention
+    // count, which only the server can count again (a new mention row of a
+    // message already read past counts in none): the workspace's answer is
+    // asked again, coalesced. Never one added here.
+    messagesChanged: (key, notice) =>
+      (notice.mentions !== undefined &&
+        (notice.mentions.userIds.includes(key.accountId) ||
+          notice.mentions.channel ||
+          notice.mentions.here)) ||
+      notice.mentionsRemoved === true
+        ? reload(key.accountId, key.workspaceId)
+        : Effect.void,
     channelRead: (key, lastReadSequence) =>
       changeAndReload(key, (current) => withReadPosition(current, key, lastReadSequence)),
     channelNotifyChanged: (key, setting) =>
@@ -531,6 +544,12 @@ export class Unread extends Context.Service<
     ): Effect.Effect<void>;
     /** For `Live`: the room said channel `key` has a new message. */
     channelMessage(key: ChannelKey, notice: LiveChannelMessage): Effect.Effect<void>;
+    /**
+     * For `Live`: messages of channel `key` changed (an edit). When the
+     * change added a mention that may be the person's, or took one away,
+     * the workspace's counts are asked again.
+     */
+    messagesChanged(key: ChannelKey, notice: LiveMessagesChanged): Effect.Effect<void>;
     /** For `Live`: the person read channel `key` up to `lastReadSequence`, maybe elsewhere. */
     channelRead(key: ChannelKey, lastReadSequence: number): Effect.Effect<void>;
     /** For `Live`: the person's own setting for channel `key` is now `setting`, maybe set elsewhere. */

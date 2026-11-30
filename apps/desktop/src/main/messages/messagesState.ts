@@ -8,6 +8,7 @@ import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import type { ChannelOnScreen } from "../channels/channelLists.ts";
 import type { SequenceSpan } from "../cache/messageRuns.ts";
 import type { LatestKnown } from "./latestKnown.ts";
+import { type MessageEdits, noEdits } from "./messageEdits.ts";
 import type { OpenThread } from "./openThread.ts";
 import type { ThreadMark } from "./threadSeen.ts";
 
@@ -45,6 +46,14 @@ export interface ChannelMessages {
   /** The number of the catch-up load still out, if any. */
   readonly catchUp: number | undefined;
   /**
+   * How far the channel's changes to existing messages are known for the
+   * run's messages ("changes known through", see `messageRuns.ts`);
+   * `undefined` until a run is loaded.
+   */
+  readonly changesKnown: number | undefined;
+  /** The number of the catch-up of changes still out, if any (`changeCatchUp.ts`). */
+  readonly changeLoad: number | undefined;
+  /**
    * What a notification's click asks the window to do once
    * (`revealMessage` in `messageLists.ts`); it goes with the channel.
    */
@@ -71,6 +80,14 @@ export interface MessagesState {
    * the channels found gone.
    */
   readonly latestKnown: LatestKnown;
+  /**
+   * Each channel's latest change to existing messages as far as the app
+   * has heard (see `latestKnown.ts`). Ahead of the channel on screen's
+   * `changesKnown`, it is what the catch-up of changes reads up to.
+   */
+  readonly latestChanges: LatestKnown;
+  /** The person's edits not saved yet, in any channel (`messageEdits.ts`). */
+  readonly edits: MessageEdits;
   /**
    * The tokens the server answered 401 for, which `followChannel` does not
    * load with and `Messages` does not send with by itself, each until the
@@ -100,6 +117,8 @@ export const noMessages: MessagesState = {
   sending: new Set(),
   offline: new Set(),
   latestKnown: new Map(),
+  latestChanges: new Map(),
+  edits: noEdits,
   refusedTokens: new Set(),
   threadMarks: new Map(),
   blockedThreadMarks: new Map(),

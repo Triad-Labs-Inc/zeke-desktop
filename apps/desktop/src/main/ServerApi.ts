@@ -26,6 +26,7 @@ import {
   CurrentUser,
   currentUserPath,
   desktopCodeExchangePath,
+  EditMessageRequest,
   findConversationPath,
   FoundConversation,
   type GrantableRole,
@@ -44,7 +45,11 @@ import {
   Member,
   MemberList,
   MemberNotFound,
+  MessageChanges,
+  MessageEdited,
   MessageNotFound,
+  messagePath,
+  messagesChangedAfterPath,
   MessagePage,
   messagesAfterPath,
   ChannelReadPosition,
@@ -189,6 +194,9 @@ const encodeSaveNotificationSettings = Schema.encodeEffect(SaveNotificationSetti
 const decodeChannelNotifySaved = Schema.decodeUnknownEffect(ChannelNotifySaved);
 const encodeSetChannelNotify = Schema.encodeEffect(SetChannelNotifyRequest);
 const decodeMessageSent = Schema.decodeUnknownEffect(MessageSent);
+const decodeMessageEdited = Schema.decodeUnknownEffect(MessageEdited);
+const encodeEditMessage = Schema.encodeEffect(EditMessageRequest);
+const decodeMessageChanges = Schema.decodeUnknownEffect(MessageChanges);
 const encodeSendMessage = Schema.encodeEffect(SendMessageRequest);
 const decodeLiveChecked = Schema.decodeUnknownEffect(LiveChecked);
 const decodeCandidates = Schema.decodeUnknownEffect(ConversationCandidateList);
@@ -239,6 +247,14 @@ export type ChannelsCallFailure =
  */
 export type SendMessageFailure =
   ChannelsCallFailure | ConversationPersonGone | MessageNotFound | ReplyNotAllowed;
+
+/**
+ * Every way an edit can fail: a channel call's failures (a 403
+ * `WorkspaceActionNotAllowed` for someone else's message, a history line,
+ * or an author no longer in the channel), a one-to-one whose other person
+ * left, and a message that is not a message of the channel.
+ */
+export type EditMessageFailure = ChannelsCallFailure | ConversationPersonGone | MessageNotFound;
 
 /**
  * Every way reading a thread can fail: a channel call's failures, and a
@@ -437,6 +453,31 @@ export class ServerApi extends Context.Service<
       channelId: string,
       message: SendMessageRequest,
     ): Effect.Effect<MessageSent, SendMessageFailure>;
+
+    /**
+     * Edits the text of message `messageId`, at `PATCH …/messages/<messageId>`,
+     * and answers the message as saved, with its `editedAt` and `change`.
+     * The same text as saved answers the message as it is.
+     */
+    editMessage(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+      text: string,
+    ): Effect.Effect<MessageEdited, EditMessageFailure>;
+
+    /**
+     * The messages of a channel changed after change `changedAfter`, from
+     * `GET …/channels/<channelId>/messages?changedAfter=…`, in change
+     * order; `hasMore` says whether more changed after the last one.
+     */
+    listMessagesChangedAfter(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      options: { readonly changedAfter: number; readonly limit?: number },
+    ): Effect.Effect<MessageChanges, ChannelsCallFailure>;
 
     /**
      * A page of a channel's messages, from `GET …/channels/<channelId>/messages`:
@@ -1113,6 +1154,25 @@ const makeServerApi = ({
           decodeMessageSent,
         );
       }),
+
+    editMessage: (token, workspaceId, channelId, messageId, text) =>
+      Effect.gen(function* () {
+        const body = yield* encodeBody(encodeEditMessage({ text }));
+        return yield* sendReadingRefusals(
+          messagePath(workspaceId, channelId, messageId),
+          jsonRequest("PATCH", body, bearer(token)),
+          [noSuchWorkspace, noSuchChannel, personGone, noSuchMessage],
+          decodeMessageEdited,
+        );
+      }),
+
+    listMessagesChangedAfter: (token, workspaceId, channelId, options) =>
+      sendReadingRefusals(
+        messagesChangedAfterPath(workspaceId, channelId, options),
+        { method: "GET", headers: bearer(token) },
+        [noSuchWorkspace, noSuchChannel],
+        decodeMessageChanges,
+      ),
 
     listMessagesBefore: (token, workspaceId, channelId, options) =>
       sendReadingRefusals(

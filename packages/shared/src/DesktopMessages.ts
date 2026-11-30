@@ -158,6 +158,25 @@ export const MessageView = Schema.Struct({
   mentions: Schema.NullOr(MessageMentionsView),
   /** Whether it counts as a mention of the person looking (`Message.mentionsReader`). */
   mentionsReader: Schema.Boolean,
+  /**
+   * When its text was last edited, `null` when never: the window marks it
+   * "(edited)", with this time in the mark's tooltip. It crosses IPC as an
+   * ISO string.
+   */
+  editedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  /**
+   * Its place in the channel's changes (`Message.change`), 0 when it never
+   * changed. The main process keeps the copy with the larger one; the
+   * window has no use for it.
+   */
+  change: Schema.Int,
+  /**
+   * Whether the window offers Edit on it: the person looking wrote it, and
+   * it is a written message (not a history line). Only saved messages are
+   * here, so an unsent one never has it. The server still decides (it
+   * refuses someone no longer in the channel); see `ChannelMessagesView.edits`.
+   */
+  canEdit: Schema.Boolean,
 });
 
 export type MessageView = typeof MessageView.Type;
@@ -423,6 +442,75 @@ export const RevealMessageView = Schema.Struct({
 
 export type RevealMessageView = typeof RevealMessageView.Type;
 
+/**
+ * Why an edit of a message was not saved, for the window to say in its own
+ * words:
+ *
+ * - `offline`: the server could not be reached (no connection, a timeout,
+ *   or the server said to come back later). Editing needs a connection: an
+ *   edit never waits on this computer.
+ * - `sign-in`: the server did not take the account's sign-in; the app is
+ *   checking it again.
+ * - `not-allowed`: the server refused it: the person may not edit this
+ *   message (not theirs, or they are no longer in the channel: they join
+ *   it again first).
+ * - `person-left`: a one-to-one whose other person left the workspace.
+ * - `invalid`: the server refused the text (too long, or only spaces).
+ * - `not-done`: an answer the app did not expect.
+ */
+export const MessageEditProblem = Schema.Literals([
+  "offline",
+  "sign-in",
+  "not-allowed",
+  "person-left",
+  "invalid",
+  "not-done",
+]);
+
+export type MessageEditProblem = typeof MessageEditProblem.Type;
+
+/**
+ * An edit of one of the person's saved messages that the server has not
+ * saved yet, in the main list or the open thread (`messageId` names it in
+ * either). The main process owns its text from the save until the
+ * server's answer: once saved, the edit leaves this list and the message
+ * shows the new text, in one view.
+ *
+ * - `saving`: on its way. A newer text saved meanwhile goes right after
+ *   it, and `text` is already that newer text.
+ * - `failed`: not saved, for `problem`. The window offers Try again
+ *   (`retryMessageEdit`) and Cancel (`cancelMessageEdit`), which drops the
+ *   edit and leaves the message as it is.
+ */
+export const MessageEditView = Schema.Struct({
+  messageId: Schema.String,
+  /** The text being saved: what the message is to say. Draw it as a message's text. */
+  text: Schema.String,
+  status: Schema.Literals(["saving", "failed"]),
+  /** Why it was not saved; `null` while `saving`. */
+  problem: Schema.NullOr(MessageEditProblem),
+});
+
+export type MessageEditView = typeof MessageEditView.Type;
+
+/**
+ * Whether editing can work now through the account of the channel on
+ * screen, for the window's Edit item (disabled, with the reason, when it
+ * cannot):
+ *
+ * - `available`: as far as the app knows, the server answers.
+ * - `offline`: the server cannot be reached through this account right now
+ *   (the last call got no answer, or the account could not be checked).
+ * - `unconfirmed`: the account's sign-in is being checked with the server.
+ *
+ * The same facts as `sendQueueStatus`'s `offline` and `unconfirmed`. The
+ * live view's `reconnecting` says the same of the connection, and the
+ * window may treat it as `offline` too.
+ */
+export const EditAvailability = Schema.Literals(["available", "offline", "unconfirmed"]);
+
+export type EditAvailability = typeof EditAvailability.Type;
+
 /** The messages of the channel on screen. */
 export const ChannelMessagesView = Schema.Struct({
   /** The channel on screen, in this account's workspace, as the channels view names it. */
@@ -474,6 +562,13 @@ export const ChannelMessagesView = Schema.Struct({
   savedOnComputer: Schema.Boolean,
   /** A message to bring into view once, or missing (see {@link RevealMessageView}). */
   reveal: Schema.optionalKey(RevealMessageView),
+  /**
+   * The person's edits of messages of this channel (the main list's and
+   * the open thread's) not saved yet, each once, by `messageId`.
+   */
+  edits: Schema.Array(MessageEditView),
+  /** Whether editing can work now (see {@link EditAvailability}). */
+  editAvailability: EditAvailability,
 });
 
 export type ChannelMessagesView = typeof ChannelMessagesView.Type;
@@ -552,4 +647,5 @@ export const MessageSendAnswer = Schema.Struct({
 });
 
 export type MessageSendAnswer = typeof MessageSendAnswer.Type;
+
 export type MessageSendAnswerEncoded = typeof MessageSendAnswer.Encoded;

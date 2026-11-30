@@ -310,6 +310,65 @@ describe("Desktop notifications", () => {
     }),
   );
 
+  it.effect("show a mention an edit added, once and only as a mention, and recount it", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, notifier, engine, plans, direct, messageRoutes } = setup;
+      /** The room tells Ada's app that Grace's edit of `message` took change `change`. */
+      const tellEdit = (message: FakeMessage, change: number, mentions?: LiveMentionNotice) => {
+        for (const socket of setup.room.openSockets(engine)) {
+          socket.notify({
+            _tag: "MessagesChanged",
+            channelId: message.channelId,
+            change,
+            ...(mentions === undefined
+              ? {}
+              : {
+                  message: {
+                    messageId: message.id,
+                    sequence: message.sequence,
+                    authorUserId: grace.id,
+                    inMainList: true,
+                  },
+                  mentions,
+                }),
+          });
+        }
+      };
+      const countsAsked = () =>
+        world.server.requests.filter((request) =>
+          request.path.endsWith(`/api/workspaces/${engine}/channel-sequences`),
+        ).length;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const plain = graceWrites(setup, engine, plans, "No mention here");
+          const hello = graceWrites(setup, engine, direct, "Hello");
+          yield* waitUntil("the direct message shown", () => notifier.shown.length === 1);
+          // An edit of a direct message that adds no mention notifies nothing,
+          // whatever the setting takes for a new message, and asks for no count.
+          const countsBefore = countsAsked();
+          messageRoutes.edit(hello, "Hello there");
+          tellEdit(hello, 1);
+          yield* settleALot;
+          assert.lengthOf(notifier.shown, 1);
+          assert.strictEqual(countsAsked(), countsBefore);
+          // Grace's edit names Ada: shown as a mention, read as it is now.
+          const change = messageRoutes.edit(plain, `Look ${personToken(ada.id)}`) ?? 0;
+          tellEdit(plain, change, namesAda);
+          tellEdit(plain, change, namesAda);
+          yield* waitUntil("the mention shown", () => notifier.shown.length === 2);
+          yield* settleALot;
+          assert.lengthOf(notifier.shown, 2, "the room's second notice is the same change");
+          assert.strictEqual(notifier.shown[1]?.body, "Look @Ada");
+          // The mention counts are asked for again, never counted here.
+          assert.isAbove(countsAsked(), countsBefore);
+        }),
+      );
+    }),
+  );
+
   it.effect("show nothing for the channel Ada looks at, until the window loses focus", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

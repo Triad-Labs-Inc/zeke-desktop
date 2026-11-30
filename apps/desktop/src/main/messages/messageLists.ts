@@ -9,6 +9,7 @@ import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import { type ChannelOnScreen, statusWithoutToken } from "../channels/channelLists.ts";
 import {
   beforePageStretch,
+  changesKnownAfter,
   feedPageStretch,
   isMainListMessage,
   joinRun,
@@ -19,7 +20,8 @@ import {
   runAfter,
   sentStretch,
 } from "../cache/messageRuns.ts";
-import { latestKnownOf, raiseLatestKnown } from "./latestKnown.ts";
+import { latestKnownOf, raiseLatestChange, raiseLatestKnown } from "./latestKnown.ts";
+import { editsForView } from "./messageEdits.ts";
 import {
   confirmToken,
   isOnScreen,
@@ -129,6 +131,11 @@ export const maxCatchUpDistance = catchUpPageSize * maxCatchUpPages;
 export interface StartedMessagesLoad extends ChannelKey {
   readonly token: string;
   readonly load: number;
+  /**
+   * The page replaces the run whatever it overlaps: the run's changes are
+   * too far behind to catch up (`changeCatchUp.ts`).
+   */
+  readonly fresh?: boolean | undefined;
 }
 
 /**
@@ -271,6 +278,8 @@ export const followChannel = (
           load: undefined,
           olderLoad: undefined,
           catchUp: undefined,
+          changesKnown: undefined,
+          changeLoad: undefined,
           reveal: undefined,
         },
       },
@@ -303,6 +312,7 @@ export const followChannel = (
           load: undefined,
           olderLoad: undefined,
           catchUp: undefined,
+          changeLoad: undefined,
           olderStatus: current.olderStatus === "loading" ? "idle" : current.olderStatus,
         },
       },
@@ -316,6 +326,7 @@ export const followChannel = (
       // Loads of the old token are forgotten: their answers no longer count.
       load: undefined,
       catchUp: undefined,
+      changeLoad: undefined,
     },
   });
 };
@@ -323,6 +334,11 @@ export const followChannel = (
 /** What a load's answer was: the page, or a failure. */
 type MessagesLoadOutcome =
   { readonly kind: "loaded"; readonly page: MessagePage } | { readonly kind: "failed" };
+
+/** What the newest page's load found: as {@link MessagesLoadOutcome}, and whether it was `fresh`. */
+type NewestLoadOutcome =
+  | { readonly kind: "loaded"; readonly page: MessagePage; readonly fresh?: boolean | undefined }
+  | { readonly kind: "failed" };
 
 /**
  * What an older page's load found: an answer from the server, or a page
@@ -342,7 +358,7 @@ type AfterAnswer = readonly [StartedThreadLoad | undefined, MessagesState];
 export const finishNewestLoad = (
   state: MessagesState,
   load: number,
-  outcome: MessagesLoadOutcome,
+  outcome: NewestLoadOutcome,
 ): AfterAnswer => {
   const { channel } = state;
   if (channel === undefined || channel.load !== load) {
@@ -355,16 +371,20 @@ export const finishNewestLoad = (
     ];
   }
   const { page } = outcome;
-  const stretch = newestPageStretch(page);
+  const stretch = newestPageStretch(page, outcome.fresh === true);
   const added = addMessages(
-    raiseLatestKnown(
-      {
-        // The token works again, so it may be followed again.
-        ...confirmToken(state, channel.target.token),
-        channel: { ...channel, status: "loaded", load: undefined },
-      },
+    raiseLatestChange(
+      raiseLatestKnown(
+        {
+          // The token works again, so it may be followed again.
+          ...confirmToken(state, channel.target.token),
+          channel: { ...channel, status: "loaded", load: undefined },
+        },
+        channel.target,
+        page.latestSequence,
+      ),
       channel.target,
-      page.latestSequence,
+      page.latestChange,
     ),
     channel.target,
     stretch,
@@ -435,7 +455,11 @@ export const finishOlderLoad = (
       ? [outcome.stretch, outcome.stretch.span.first > 1]
       : [beforePageStretch(outcome.page, load.before), outcome.page.hasMore];
   const added = addMessages(
-    { ...state, channel: { ...channel, olderLoad: undefined, olderStatus: "idle" } },
+    raiseLatestChange(
+      { ...state, channel: { ...channel, olderLoad: undefined, olderStatus: "idle" } },
+      channel.target,
+      outcome.kind === "loaded" ? outcome.page.latestChange : undefined,
+    ),
     channel.target,
     stretch,
   );
@@ -552,14 +576,18 @@ export const finishCatchUp = (
   const { page } = outcome;
   return startStaleThreadLoad(
     addMessages(
-      raiseLatestKnown(
-        {
-          // The token works again, so it may be followed again.
-          ...confirmToken(state, channel.target.token),
-          channel: { ...channel, status: "loaded", catchUp: undefined },
-        },
+      raiseLatestChange(
+        raiseLatestKnown(
+          {
+            // The token works again, so it may be followed again.
+            ...confirmToken(state, channel.target.token),
+            channel: { ...channel, status: "loaded", catchUp: undefined },
+          },
+          channel.target,
+          page.latestSequence,
+        ),
         channel.target,
-        page.latestSequence,
+        page.latestChange,
       ),
       channel.target,
       feedPageStretch(page, load.after),
@@ -580,6 +608,10 @@ export const finishCatchUp = (
  *   left out: a newer summary is newer wherever it comes from; and a run
  *   replaced keeps the newer summary of a parent it held too, since the
  *   page that replaces it may have been read before that summary;
+ * - of two copies of a message, the newer by `change` stays
+ *   (`newerMessage`), merged or replaced, so a page read before an edit
+ *   never puts the older text back;
+ * - what is known of the run's changes follows `changesKnownAfter`;
  * - the open thread follows (`threadAfterStretch`).
  */
 export const addMessages = (
@@ -602,17 +634,23 @@ export const addMessages = (
     change === "replace"
       ? withSummariesKeptFrom(incoming, channel.messages, key.accountId)
       : change === "merge"
-        ? mergeBySequence(channel.messages, incoming)
+        ? mergeBySequence(channel.messages, incoming, key.accountId)
         : channel.messages,
     summaries,
     key.accountId,
   );
+  const changesKnown = changesKnownAfter(channel.changesKnown, change, stretch);
   const thread = threadAfterStretch(
     state.thread,
     { stretch, messages: inSpan, change, run, summaries },
     key.accountId,
   );
-  if (messages === channel.messages && run === channel.run && thread === state.thread) {
+  if (
+    messages === channel.messages &&
+    run === channel.run &&
+    thread === state.thread &&
+    changesKnown === channel.changesKnown
+  ) {
     return state;
   }
   return {
@@ -624,13 +662,14 @@ export const addMessages = (
             ...channel,
             messages,
             run,
+            changesKnown,
             // A page that says otherwise (its `hasMore`) overrides this in
             // `finishNewestLoad` and `finishOlderLoad`.
             hasOlder: run.first > 1,
             olderLoad: undefined,
             olderStatus: "idle",
           }
-        : { ...channel, messages, run },
+        : { ...channel, messages, run, changesKnown },
   };
 };
 
@@ -786,7 +825,10 @@ export const withoutUnreachableReveal = (state: MessagesState): MessagesState =>
  */
 export const messagesForView = (
   state: MessagesState,
-  sending: Pick<ChannelMessagesViewEncoded, "sendQueueStatus" | "queueFull" | "savedOnComputer"> & {
+  sending: Pick<
+    ChannelMessagesViewEncoded,
+    "sendQueueStatus" | "queueFull" | "savedOnComputer" | "editAvailability"
+  > & {
     readonly rows: ReadonlyArray<UnsentMessageView>;
   },
 ): ChannelMessagesViewEncoded | null => {
@@ -815,5 +857,6 @@ export const messagesForView = (
           ),
     ...queue,
     ...(channel.reveal === undefined ? {} : { reveal: channel.reveal }),
+    edits: editsForView(state.edits, channel.target),
   };
 };

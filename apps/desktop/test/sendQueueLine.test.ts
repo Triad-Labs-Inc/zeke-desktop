@@ -40,6 +40,8 @@ const channelView = (
   sendQueueStatus,
   queueFull: null,
   savedOnComputer: true,
+  edits: [],
+  editAvailability: "available",
 });
 
 const count = (channelId: string, waiting: number, notSent = 0, accountId = "ada") => ({

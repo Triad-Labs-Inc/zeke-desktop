@@ -247,6 +247,9 @@ export {
 export {
   ChannelMessagesView,
   type ChannelMessagesViewEncoded,
+  EditAvailability,
+  MessageEditProblem,
+  MessageEditView,
   MessageSendAnswer,
   type MessageSendAnswerEncoded,
   MessageEventView,
