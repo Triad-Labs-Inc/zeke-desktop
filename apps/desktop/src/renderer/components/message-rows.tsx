@@ -25,7 +25,13 @@ import {
 } from "../lib/threads.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import { cn } from "../lib/utils.ts";
-import { MessageActionBar, MessageActionButton, MessageMoreMenu } from "./message-actions.tsx";
+import { useHasMessageBar } from "../lib/messageBar.ts";
+import {
+  MessageActionBar,
+  MessageActionButton,
+  MessageBarStandIn,
+  MessageMoreMenu,
+} from "./message-actions.tsx";
 import {
   EditedMark,
   FailedEditLine,
@@ -354,13 +360,13 @@ function DayHeading({ label }: { label: string }) {
  * objects every time) renders again only the rows whose values changed:
  * usually the new last one, and the one before it when its group changed.
  *
- * On hover, while anything in the row has the focus, or while its More
- * menu is open, the row takes the sidebar's background and the bar over
- * the message shows at its top right (`message-actions.tsx`): "Reply in
- * thread" with an `openThreadId` (not in the thread panel), then More,
- * whose menu has "Edit message" on the person's own (`canEdit`; off, with
- * the reason, while `editBlocked`), then "Copy text". The bar is one tab stop after the row's
- * other controls, so it is reached from the keyboard too. A reply shown
+ * While the row has the bar (`useHasMessageBar`: under the pointer,
+ * holding keyboard focus, or with its More menu open; one row of the list
+ * at a time), it takes the sidebar's background, a grouped message shows
+ * its time, and the bar over the message shows at its top right
+ * ({@link RowBar}). Otherwise a stand-in button out of sight holds the
+ * bar's place: the bar is one tab stop after the row's other controls, so
+ * it is reached from the keyboard too. A reply shown
  * in the main list carries its "replied to a thread" mark above its text,
  * and a message with replies (or the person's unsent replies) the line
  * under it. Each opens the thread.
@@ -387,7 +393,7 @@ function DayHeading({ label }: { label: string }) {
  * remembers the real height. An estimate short of the real height makes
  * the list grow as the rows near the bottom are first drawn, so keep each
  * one exact for its usual case. It also clips what the row draws
- * outside itself, so the row turns it off while its bar shows (the bar
+ * outside itself, so the row turns it off while it has the bar (the bar
  * reaches 14 pixels above the message); nothing else in it sticks out.
  */
 const MessageRow = memo(function MessageRow({
@@ -464,6 +470,7 @@ const MessageRow = memo(function MessageRow({
   onCancelEdit: (messageId: string) => Promise<unknown>;
 }) {
   const time = formatTime(sentAt);
+  const hasBar = useHasMessageBar(messageId);
   const edited = useMemo(
     () => (editedAt === null ? null : <EditedMark editedAt={editedAt} />),
     [editedAt],
@@ -471,6 +478,7 @@ const MessageRow = memo(function MessageRow({
   const onBand = threadIsOpen || isEditing;
   const name = authorName ?? "Deleted account";
   const mentions = useMemo(() => mentionNamesOf(mentionsKey, readerId), [mentionsKey, readerId]);
+  const copiedText = () => copiedMessageText(text, mentions);
   const hasThreadLine =
     openThreadId !== null && (replyCount > 0 || unsentWaiting + unsentNotSent > 0);
   const estimatedHeight =
@@ -485,14 +493,13 @@ const MessageRow = memo(function MessageRow({
       data-can-edit={canEdit ? "true" : undefined}
       data-editing={isEditing ? "true" : undefined}
       className={cn(
-        "group isolate px-6 [content-visibility:auto]",
+        "isolate px-6",
         // `content-visibility: auto` clips what the row draws outside
         // itself, and the bar over the message reaches above the row: while
         // the bar shows, the row is drawn whole. On screen, it is the same
         // height either way. So is it while its edit box is open, whose
         // popovers open above it.
-        "has-[[aria-expanded=true]]:[content-visibility:visible] has-[:focus-visible]:[content-visibility:visible] hover:[content-visibility:visible]",
-        isEditing && "[content-visibility:visible]",
+        hasBar || isEditing ? "[content-visibility:visible]" : "[content-visibility:auto]",
       )}
       style={{ containIntrinsicSize: `auto ${estimatedHeight}px` }}
     >
@@ -526,7 +533,10 @@ const MessageRow = memo(function MessageRow({
              */}
             <time
               dateTime={sentAt}
-              className="flex w-8 shrink-0 justify-end text-[11px]/[22px] whitespace-nowrap text-muted-foreground opacity-0 group-has-[:focus-visible]:opacity-100 group-hover:opacity-100"
+              className={cn(
+                "flex w-8 shrink-0 justify-end text-[11px]/[22px] whitespace-nowrap text-muted-foreground",
+                hasBar ? "opacity-100" : "opacity-0",
+              )}
             >
               {time}
             </time>
@@ -598,66 +608,106 @@ const MessageRow = memo(function MessageRow({
             />
           )}
         </div>
-        {onBand ? null : (
+        {hasBar && !onBand ? (
           // The pointer's background, from 6 pixels above the message (in a
           // group's gap) to its end, edge to edge, behind the row's content
           // (the row is `isolate`). Not on the band, which keeps its tint.
           <div
             aria-hidden="true"
             className={cn(
-              "absolute -inset-x-6 bottom-0 -z-10 hidden bg-sidebar group-has-[:focus-visible]:block group-hover:block group-has-[[aria-expanded=true]]:block",
+              "absolute -inset-x-6 bottom-0 -z-10 bg-sidebar",
               startsGroup ? "top-3.5" : "top-0",
             )}
           />
-        )}
-        {isEditing ? null : (
-          <MessageActionBar
-            className={cn(
-              // 14 pixels above that background's top and 20 from the list's
-              // right edge: over a group's gap, or the row above.
+        ) : null}
+        {isEditing ? null : hasBar ? (
+          <RowBar
+            messageId={messageId}
+            // 14 pixels above that background's top and 20 from the list's
+            // right edge: over a group's gap, or the row above.
+            className={
               threadIsOpen
                 ? "-top-3.5 right-5"
                 : startsGroup
                   ? "top-0 -right-1"
-                  : "-top-3.5 -right-1",
-            )}
-          >
-            {openThreadId === null ? null : (
-              <MessageActionButton
-                label="Reply in thread"
-                icon={MessageSquareIcon}
-                onClick={() => onOpenThread(openThreadId)}
-              />
-            )}
-            <MessageMoreMenu>
-              {canEdit ? (
-                <DropdownMenuItem
-                  disabled={editBlocked !== null}
-                  aria-keyshortcuts={editBlocked === null ? "E" : undefined}
-                  onSelect={() => onEdit(messageId)}
-                >
-                  Edit message
-                  {editBlocked === null ? (
-                    <DropdownMenuShortcut>E</DropdownMenuShortcut>
-                  ) : (
-                    // Read with the item's name: a disabled item shows no tooltip.
-                    <DropdownMenuShortcut aria-hidden={false}>
-                      <span className="sr-only">, </span>
-                      {editBlocked}
-                    </DropdownMenuShortcut>
-                  )}
-                </DropdownMenuItem>
-              ) : null}
-              <DropdownMenuItem onSelect={() => copyText(copiedMessageText(text, mentions))}>
-                Copy text
-              </DropdownMenuItem>
-            </MessageMoreMenu>
-          </MessageActionBar>
+                  : "-top-3.5 -right-1"
+            }
+            openThreadId={openThreadId}
+            canEdit={canEdit}
+            editBlocked={editBlocked}
+            copiedText={copiedText}
+            onEdit={onEdit}
+            onOpenThread={onOpenThread}
+          />
+        ) : (
+          <MessageBarStandIn />
         )}
       </div>
     </li>
   );
 });
+
+/**
+ * The bar over a message, as {@link MessageRow} fills it: "Reply in
+ * thread" with an `openThreadId`, then More, whose menu has "Edit message"
+ * on the person's own (`canEdit`; off, with the reason, while
+ * `editBlocked`), then "Copy text". Mounted on one row at a time
+ * (`lib/messageBar.ts`), so a button added here costs one row, not the
+ * whole list.
+ */
+function RowBar({
+  messageId,
+  className,
+  openThreadId,
+  canEdit,
+  editBlocked,
+  copiedText,
+  onEdit,
+  onOpenThread,
+}: {
+  messageId: string;
+  className: string;
+  openThreadId: string | null;
+  canEdit: boolean;
+  editBlocked: string | null;
+  /** What "Copy text" copies, worked out only when it is chosen. */
+  copiedText: () => string;
+  onEdit: (messageId: string) => void;
+  onOpenThread: (parentMessageId: string) => Promise<unknown>;
+}) {
+  return (
+    <MessageActionBar messageId={messageId} className={className}>
+      {openThreadId === null ? null : (
+        <MessageActionButton
+          label="Reply in thread"
+          icon={MessageSquareIcon}
+          onClick={() => onOpenThread(openThreadId)}
+        />
+      )}
+      <MessageMoreMenu messageId={messageId}>
+        {canEdit ? (
+          <DropdownMenuItem
+            disabled={editBlocked !== null}
+            aria-keyshortcuts={editBlocked === null ? "E" : undefined}
+            onSelect={() => onEdit(messageId)}
+          >
+            Edit message
+            {editBlocked === null ? (
+              <DropdownMenuShortcut>E</DropdownMenuShortcut>
+            ) : (
+              // Read with the item's name: a disabled item shows no tooltip.
+              <DropdownMenuShortcut aria-hidden={false}>
+                <span className="sr-only">, </span>
+                {editBlocked}
+              </DropdownMenuShortcut>
+            )}
+          </DropdownMenuItem>
+        ) : null}
+        <DropdownMenuItem onSelect={() => copyText(copiedText())}>Copy text</DropdownMenuItem>
+      </MessageMoreMenu>
+    </MessageActionBar>
+  );
+}
 
 /**
  * Puts `text` on the system clipboard, for "Copy text". The page's own

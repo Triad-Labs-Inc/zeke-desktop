@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
 import type { MessagesViewEncoded } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
@@ -152,6 +153,27 @@ describe("Adding a message to the list", () => {
     expect(within(list).getAllByRole("listitem")).toHaveLength(loaded + 1);
     // Only the new row renders; the others compare equal and are skipped.
     expect(renders).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders only the rows the bar moves between when the pointer moves", async () => {
+    renderList(manyMessages(loaded));
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const rows = within(list).getAllByRole("listitem");
+    const renders = vi.mocked(formatTime);
+    const user = userEvent.setup();
+    renders.mockClear();
+    await user.hover(rows[10]!);
+    // The row gaining the bar, and no other.
+    expect(renders).toHaveBeenCalledTimes(1);
+    renders.mockClear();
+    await user.hover(rows[11]!);
+    // The one losing it and the one gaining it.
+    expect(renders).toHaveBeenCalledTimes(2);
+    renders.mockClear();
+    // Within the same row: nothing.
+    await user.hover(within(rows[11]!).getByRole("toolbar"));
+    expect(renders).not.toHaveBeenCalled();
+    expect(within(list).getAllByRole("toolbar", { name: "Message actions" })).toHaveLength(1);
   });
 
   it("renders only the row whose edit box opens", async () => {

@@ -1,7 +1,6 @@
 import type { ChannelMessagesViewEncoded } from "@zeke/shared";
 import {
   createContext,
-  type PointerEvent,
   type RefObject,
   useContext,
   useEffect,
@@ -11,6 +10,7 @@ import {
   useState,
 } from "react";
 import { useMentionPeople } from "../lib/mentionPeople.ts";
+import { focusRowActions, useMessageBarStore } from "../lib/messageBar.ts";
 import { editProblemLine, isShownByView, type JustSavedEdit } from "../lib/messageEdits.ts";
 import { dayAndTime } from "../lib/messageGroups.ts";
 import { mentionNamesOf, toTypedText, unsentMentionNames } from "../lib/mentions.ts";
@@ -80,7 +80,7 @@ export const EditBoxContext = createContext<EditBoxPlace | null>(null);
  * as names from the message's own mentions, then the people at hand
  * (`toTypedText`). When it closes and nothing else took the focus, the
  * focus goes back to what had it when the edit started, else to the row's
- * More button.
+ * More in its bar (`focusRowActions`, which brings the bar).
  */
 export function MessageEditBox({
   messageId,
@@ -123,11 +123,11 @@ export function MessageEditBox({
         if (active !== null && active !== document.body && active.isConnected) {
           return;
         }
-        const back =
-          opener instanceof HTMLElement && opener.isConnected
-            ? opener
-            : row?.querySelector<HTMLElement>("[data-message-more]");
-        back?.focus();
+        if (opener instanceof HTMLElement && opener.isConnected) {
+          opener.focus();
+        } else if (row?.isConnected === true) {
+          focusRowActions(row, "More");
+        }
       });
     };
   }, [opener]);
@@ -298,8 +298,9 @@ const nothingOnTop = () => {
 /**
  * What a list of messages (`content`, the element holding its rows) needs
  * for editing: the rows' {@link ListEditing}, its edit box's
- * {@link EditBoxPlace} for {@link EditBoxContext}, and the pointer
- * handlers to put on `content` for the E key.
+ * {@link EditBoxPlace} for {@link EditBoxContext}, and the list's bar
+ * store (`lib/messageBar.ts`, for `MessageBarContext`) with the pointer
+ * and focus handlers to put on `content`, which the E key reads too.
  *
  * E starts editing the person's own message whose row has the focus (the
  * row, its bar or anything in it), else the row under the pointer, in this
@@ -307,7 +308,8 @@ const nothingOnTop = () => {
  * leave a plain key typed there alone), during an input method's
  * composition, with a menu or dialog open, while the list is hidden
  * (Settings), or while editing is off (`blocked`). Which row is under the
- * pointer is kept in a ref, so moving the pointer renders nothing.
+ * pointer is the bar store's, so moving the pointer renders at most the
+ * two rows the bar moves between.
  */
 export function useListEditing({
   entry,
@@ -366,7 +368,7 @@ export function useListEditing({
     [entry, channel, messages, mentions, editing, save, saveEdit],
   );
 
-  const hovered = useRef<Element | null>(null);
+  const bar = useMessageBarStore();
   const rowToEdit = () => {
     const inner = content.current;
     if (
@@ -378,7 +380,7 @@ export function useListEditing({
       return undefined;
     }
     const focused = document.activeElement?.closest("[data-message-id]");
-    const row = focused ?? hovered.current;
+    const row = focused ?? bar.pointedRow();
     if (
       !(row instanceof HTMLElement) ||
       !inner.contains(row) ||
@@ -398,14 +400,5 @@ export function useListEditing({
     },
     { when: () => rowToEdit() !== undefined },
   );
-  const pointer = {
-    onPointerOver: (event: PointerEvent<HTMLElement>) => {
-      hovered.current =
-        event.target instanceof Element ? event.target.closest("[data-message-id]") : null;
-    },
-    onPointerLeave: () => {
-      hovered.current = null;
-    },
-  };
-  return { listEditing, place, pointer };
+  return { listEditing, place, bar, pointer: bar.handlers };
 }

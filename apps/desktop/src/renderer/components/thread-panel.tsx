@@ -11,6 +11,7 @@ import {
 } from "react";
 import { alsoSendLabel, isConversation, placeName } from "../lib/conversations.ts";
 import type { SendQueueLine } from "../lib/sendQueueLine.ts";
+import { barAttribute, focusRowActions, MessageBarContext } from "../lib/messageBar.ts";
 import { editLastOf } from "../lib/messageEdits.ts";
 import { repliesCount } from "../lib/threads.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
@@ -93,6 +94,13 @@ export function ThreadPanel({
   const heading = useRef<HTMLHeadingElement>(null);
   // What had the focus when the panel opened: the button that opened it.
   const [opener] = useState(() => document.activeElement);
+  // The bar mounts on one row at a time (`lib/messageBar.ts`): an opener in
+  // it may be gone by the time the panel closes.
+  const [openerBar] = useState(() => {
+    const row = opener?.closest(`[${barAttribute}]`)?.closest("[data-message-id]");
+    const label = opener?.getAttribute("aria-label");
+    return row == null || label == null ? null : { row, label };
+  });
   const [alsoInChannel, setAlsoInChannel] = useState(false);
   const { parent } = thread;
   const canReply = parent !== null && thread.status !== "not-found";
@@ -109,11 +117,17 @@ export function ThreadPanel({
   }, [focusHeading]);
 
   const close = () => {
-    const back =
-      opener instanceof HTMLElement && opener.isConnected && opener !== document.body
-        ? opener
-        : focusWhenClosed();
-    back?.focus();
+    if (opener instanceof HTMLElement && opener.isConnected && opener !== document.body) {
+      opener.focus();
+    } else if (
+      // Opened from a message's bar, which went with the pointer: the same
+      // button of that row's bar, which comes back for it.
+      openerBar === null ||
+      !openerBar.row.isConnected ||
+      !focusRowActions(openerBar.row, openerBar.label)
+    ) {
+      focusWhenClosed()?.focus();
+    }
     return messages.act(() =>
       window.zeke.closeThread(entry.accountId, entry.workspace.id, channel.id),
     );
@@ -377,7 +391,7 @@ function ThreadReplies({
   // The same array until the next view, which is how the edit box's list
   // tells that a view arrived.
   const rows = useMemo(() => [parent, ...thread.replies], [parent, thread.replies]);
-  const { listEditing, place, pointer } = useListEditing({
+  const { listEditing, place, bar, pointer } = useListEditing({
     entry,
     channel,
     messages,
@@ -404,64 +418,66 @@ function ThreadReplies({
       className="flex min-h-0 flex-1 flex-col overflow-y-auto [overflow-anchor:none]"
     >
       <div ref={content} className="pb-4" {...pointer}>
-        {/* Each list that can hold the edit box reads it from here. */}
-        <EditBoxContext value={place}>
-          <ol>
-            <MessageRows
-              messages={[parent]}
-              // The panel draws no day lines: each time says its day.
-              days="in-times"
-              viewerId={entry.accountId}
-              threadOf={offersNoThread}
-              editing={listEditing}
-              onOpenLink={messages.openLink}
-              onOpenThread={actions.openThread}
-            />
-          </ol>
-        </EditBoxContext>
-        {replyCount === 0 ? null : (
-          <p className="flex items-center gap-3 px-6 pt-3 text-xs/[18px] text-muted-foreground">
-            {repliesCount(replyCount)}
-            <span aria-hidden="true" className="h-px flex-1 bg-muted" />
-          </p>
-        )}
-        <OlderMessages
-          hasOlder={thread.hasOlder}
-          olderStatus={thread.olderStatus}
-          noun="replies"
-          start={null}
-          onLoad={loadOlder}
-        />
-        {loadingReplies ? (
-          <p role="status" className="px-6 pt-2 text-muted-foreground">
-            Loading the replies…
-          </p>
-        ) : null}
-        {/* Right under the count, pulled up 8 pixels: a group brings 20
+        <MessageBarContext value={bar}>
+          {/* Each list that can hold the edit box reads it from here. */}
+          <EditBoxContext value={place}>
+            <ol>
+              <MessageRows
+                messages={[parent]}
+                // The panel draws no day lines: each time says its day.
+                days="in-times"
+                viewerId={entry.accountId}
+                threadOf={offersNoThread}
+                editing={listEditing}
+                onOpenLink={messages.openLink}
+                onOpenThread={actions.openThread}
+              />
+            </ol>
+          </EditBoxContext>
+          {replyCount === 0 ? null : (
+            <p className="flex items-center gap-3 px-6 pt-3 text-xs/[18px] text-muted-foreground">
+              {repliesCount(replyCount)}
+              <span aria-hidden="true" className="h-px flex-1 bg-muted" />
+            </p>
+          )}
+          <OlderMessages
+            hasOlder={thread.hasOlder}
+            olderStatus={thread.olderStatus}
+            noun="replies"
+            start={null}
+            onLoad={loadOlder}
+          />
+          {loadingReplies ? (
+            <p role="status" className="px-6 pt-2 text-muted-foreground">
+              Loading the replies…
+            </p>
+          ) : null}
+          {/* Right under the count, pulled up 8 pixels: a group brings 20
             above itself, and the first reply sits 12 under the count, as
             the count does under the message. */}
-        <EditBoxContext value={place}>
-          <ol aria-label="Replies" className={countJustAboveReplies ? "-mt-2" : undefined}>
-            <MessageRows
-              messages={thread.replies}
-              days="in-times"
-              viewerId={entry.accountId}
-              threadOf={offersNoThread}
-              editing={listEditing}
-              onOpenLink={messages.openLink}
-              onOpenThread={actions.openThread}
-            />
-            <UnsentRows
-              viewerId={entry.accountId}
-              rows={thread.unsent}
-              marksReplies={false}
-              onRetry={actions.retryUnsent}
-              onDelete={actions.deleteUnsent}
-              onOpenLink={messages.openLink}
-              onOpenThread={actions.openThread}
-            />
-          </ol>
-        </EditBoxContext>
+          <EditBoxContext value={place}>
+            <ol aria-label="Replies" className={countJustAboveReplies ? "-mt-2" : undefined}>
+              <MessageRows
+                messages={thread.replies}
+                days="in-times"
+                viewerId={entry.accountId}
+                threadOf={offersNoThread}
+                editing={listEditing}
+                onOpenLink={messages.openLink}
+                onOpenThread={actions.openThread}
+              />
+              <UnsentRows
+                viewerId={entry.accountId}
+                rows={thread.unsent}
+                marksReplies={false}
+                onRetry={actions.retryUnsent}
+                onDelete={actions.deleteUnsent}
+                onOpenLink={messages.openLink}
+                onOpenThread={actions.openThread}
+              />
+            </ol>
+          </EditBoxContext>
+        </MessageBarContext>
         {thread.status === "unreachable" && !offlineLineShown ? (
           <CouldNotLoadMessages
             messages={messages}

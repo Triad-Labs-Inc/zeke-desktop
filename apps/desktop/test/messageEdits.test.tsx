@@ -205,6 +205,8 @@ const callsNamed = (zeke: ReturnType<typeof stubZeke>, name: string) =>
 
 /** Opens the More menu of `row` and returns the menu. */
 async function openMore(user: ReturnType<typeof userEvent.setup>, row: HTMLElement) {
+  // The bar mounts on the row under the pointer.
+  await user.hover(row);
   await user.click(
     within(within(row).getByRole("toolbar", { name: "Message actions" })).getByRole("button", {
       name: "More",

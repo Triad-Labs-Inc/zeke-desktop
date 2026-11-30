@@ -1,5 +1,11 @@
 import { EllipsisIcon, type LucideIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useContext, useLayoutEffect, useRef } from "react";
+import {
+  barAttribute,
+  barStandInAttribute,
+  focusBarButton,
+  MessageBarContext,
+} from "../lib/messageBar.ts";
 import { cn } from "../lib/utils.ts";
 import { Button } from "./ui/button.tsx";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "./ui/dropdown-menu.tsx";
@@ -8,45 +14,64 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
 /**
  * The bar over a message: a small floating row of buttons at the top right
- * of a written message's row (`MessageRow` in `message-rows.tsx`), shown
- * while the pointer is on the row, keyboard focus is in it, or its More
- * menu is open. Keyboard focus only (`:focus-visible`): a focus a click
- * left behind, such as Reply in thread after the thread panel closes,
- * would otherwise keep the bar while the pointer shows another row's.
+ * of a written message's row (`MessageRow` in `message-rows.tsx`). Only the
+ * one row that has it mounts it (`lib/messageBar.ts` says which: the row
+ * under the pointer or holding keyboard focus, or whose More menu is
+ * open); every other row holds {@link MessageBarStandIn} in its place.
  * Its buttons come in as children, in order, left to right:
  * {@link MessageActionButton}s, a `ToolbarSeparator` between groups, and
  * {@link MessageMoreMenu} last.
  *
  * It is UI SDK's Toolbar: one tab stop, and the arrow keys move between
- * its buttons. Whether it shows is CSS on the row's `group` (the row stays
- * plain values for `memo`, and no state exists until a menu opens): it is
- * always in the layout and the accessibility tree, transparent and deaf
- * to the pointer until then, so showing it moves nothing, and an unshown
- * bar never takes a press meant for the row above it, which it overlaps.
- * The row places it (`className`).
+ * its buttons. Mounted because its row's stand-in had the focus, it takes
+ * the focus itself, on its tab stop or the button `focusRowActions` named.
+ * The row places it (`className`); it
+ * is out of the layout (`absolute`), so showing it moves nothing.
  */
 export function MessageActionBar({
+  messageId,
   className,
   children,
 }: {
+  /** The row's message, to learn whether the bar should take the focus. */
+  messageId: string;
   className?: string;
   children: ReactNode;
 }) {
+  const store = useContext(MessageBarContext);
+  const bar = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const request = store?.takeFocusRequest(messageId);
+    if (request !== undefined && bar.current !== null) {
+      focusBarButton(bar.current, request.label);
+    }
+  }, [store, messageId]);
   return (
-    <Toolbar
+    <div ref={bar} {...{ [barAttribute]: "" }} className={cn("absolute", className)}>
+      <Toolbar
+        aria-label="Message actions"
+        className="gap-0.5 rounded-md border bg-background p-0.5 shadow-xs"
+      >
+        {children}
+      </Toolbar>
+    </div>
+  );
+}
+
+/**
+ * What a row holds in place of the bar while it does not have it: one
+ * plain button, out of sight, so Tab reaches the row's actions after its
+ * other controls. Focusing it gives the row the bar, which takes the focus
+ * (`lib/messageBar.ts`). A plain element, as every row has one.
+ */
+export function MessageBarStandIn() {
+  return (
+    <button
+      type="button"
       aria-label="Message actions"
-      className={cn(
-        "absolute gap-0.5 rounded-md border bg-background p-0.5 shadow-xs",
-        "pointer-events-none opacity-0",
-        "group-has-[:focus-visible]:pointer-events-auto group-has-[:focus-visible]:opacity-100",
-        "group-hover:pointer-events-auto group-hover:opacity-100",
-        // The More menu open: the bar stays though the pointer left the row.
-        "group-has-[[aria-expanded=true]]:pointer-events-auto group-has-[[aria-expanded=true]]:opacity-100",
-        className,
-      )}
-    >
-      {children}
-    </Toolbar>
+      {...{ [barStandInAttribute]: "" }}
+      className="sr-only"
+    />
   );
 }
 
@@ -92,11 +117,20 @@ export function MessageActionButton({
  * The bar's More button and its menu, last in the bar. Its items come in
  * as children: `DropdownMenuItem`s (with a `DropdownMenuShortcut` for a
  * key's hint, `variant="destructive"` for one that deletes) and
- * `DropdownMenuSeparator`s between groups.
+ * `DropdownMenuSeparator`s between groups. While the menu is open, its
+ * row keeps the bar wherever the pointer goes.
  */
-export function MessageMoreMenu({ children }: { children: ReactNode }) {
+export function MessageMoreMenu({
+  messageId,
+  children,
+}: {
+  /** The row's message. */
+  messageId: string;
+  children: ReactNode;
+}) {
+  const store = useContext(MessageBarContext);
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={(open) => store?.menuOpenChanged(messageId, open)}>
       <Tooltip>
         <TooltipTrigger
           render={
@@ -108,8 +142,6 @@ export function MessageMoreMenu({ children }: { children: ReactNode }) {
                       variant="ghost"
                       size="icon-sm"
                       aria-label="More"
-                      // For the focus to come back here when an edit box closes (`message-edit.tsx`).
-                      data-message-more=""
                       className={barButtonClass}
                     />
                   }

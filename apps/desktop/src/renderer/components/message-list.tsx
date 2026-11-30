@@ -4,6 +4,7 @@ import { isConversation, namesInWords, othersIn, placeName } from "../lib/conver
 import { repliersKeyOf, threadExcerpt, unsentRepliesByThread } from "../lib/threads.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { useListScroll } from "../lib/useListScroll.ts";
+import { MessageBarContext } from "../lib/messageBar.ts";
 import type { MessageEditing } from "../lib/useMessageEditing.ts";
 import { type MessagesController, messagesOf, useMessageActions } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -200,7 +201,7 @@ function MessageList({
     reveal: view.reveal,
     onRevealed,
   });
-  const { listEditing, place, pointer } = useListEditing({
+  const { listEditing, place, bar, pointer } = useListEditing({
     entry,
     channel,
     messages,
@@ -263,28 +264,30 @@ function MessageList({
             onLoad={loadOlder}
           />
         ) : null}
-        <EditBoxContext value={place}>
-          <ol>
-            <MessageRows
-              messages={view.messages}
-              newAfterSequence={newAfterSequence}
-              viewerId={entry.accountId}
-              threadOf={threadOf}
-              editing={listEditing}
-              onOpenLink={messages.openLink}
-              onOpenThread={actions.openThread}
-            />
-            <UnsentRows
-              viewerId={entry.accountId}
-              rows={view.unsent}
-              marksReplies
-              onRetry={actions.retryUnsent}
-              onDelete={actions.deleteUnsent}
-              onOpenLink={messages.openLink}
-              onOpenThread={actions.openThread}
-            />
-          </ol>
-        </EditBoxContext>
+        <MessageBarContext value={bar}>
+          <EditBoxContext value={place}>
+            <ol>
+              <MessageRows
+                messages={view.messages}
+                newAfterSequence={newAfterSequence}
+                viewerId={entry.accountId}
+                threadOf={threadOf}
+                editing={listEditing}
+                onOpenLink={messages.openLink}
+                onOpenThread={actions.openThread}
+              />
+              <UnsentRows
+                viewerId={entry.accountId}
+                rows={view.unsent}
+                marksReplies
+                onRetry={actions.retryUnsent}
+                onDelete={actions.deleteUnsent}
+                onOpenLink={messages.openLink}
+                onOpenThread={actions.openThread}
+              />
+            </ol>
+          </EditBoxContext>
+        </MessageBarContext>
         {view.status === "unreachable" && !offlineLineShown ? (
           <CouldNotLoadMessages
             messages={messages}
