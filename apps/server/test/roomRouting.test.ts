@@ -494,6 +494,19 @@ describe("a channel's changed messages", () => {
       });
     }
   });
+
+  it("say when the change is a reaction alone, so apps may read it a moment later", () => {
+    const outcome = applyCommand(fullRoom(), edited(secret, false, { reactionOnly: true }), now);
+    assert.deepStrictEqual(recipients(outcome, "MessagesChanged"), ["ada-1", "grace-1"]);
+    for (const delivery of outcome.deliveries) {
+      assert.deepStrictEqual(delivery.notice, {
+        _tag: "MessagesChanged",
+        channelId: secret,
+        change: 4,
+        reactionOnly: true,
+      });
+    }
+  });
 });
 
 describe("who is online", () => {

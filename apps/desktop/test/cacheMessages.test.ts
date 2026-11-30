@@ -696,6 +696,7 @@ describe("edits in the cache", () => {
     const raw = new DatabaseSync(filePath);
     raw.exec(`
       UPDATE messages SET parent_excerpt = 'Message 1' WHERE parent_message_id IS NOT NULL;
+      ALTER TABLE messages DROP COLUMN reactions;
       ALTER TABLE messages DROP COLUMN deleted_at;
       PRAGMA user_version = 8;
     `);
@@ -1100,5 +1101,92 @@ describe("deletes in the cache", () => {
       [1],
     );
     database.close();
+  });
+});
+
+/** `message` with `reactions`, taking change `change`, as a reaction's answer reads it. */
+const reactedTo = (
+  message: Message,
+  reactions: NonNullable<Message["reactions"]>,
+  change: number,
+): Message => ({ ...message, reactions, change });
+
+const grace = { userId: "grace", name: "Grace" };
+
+describe("reactions in the cache", () => {
+  it("move with the change, the names follow the newest read, and taking back leaves none", () => {
+    const { filePath, database } = openFile();
+    const first = written(1);
+    database.saveMessages(engine, generalId, pageAt([first, written(2)], 2, 0));
+    const thumbs = { emoji: "👍", count: 2, reacted: true, people: [grace] };
+    database.saveChanges(engine, generalId, [reactedTo(first, [thumbs], 1)], {
+      from: 0,
+      reached: 1,
+    });
+    const read = () => cachedMessages(database.newestMessages(engine, generalId, 50));
+    assert.deepStrictEqual(read()[0]?.reactions, [thumbs]);
+    // Never on the row with none: left out, as a server from before them.
+    assert.isUndefined(read()[1]?.reactions);
+    // A page read before the reaction never takes it back.
+    database.saveMessages(engine, generalId, pageAt([first, written(2)], 2, 0));
+    assert.deepStrictEqual(read()[0]?.reactions, [thumbs]);
+    // The same change read again: the newest names.
+    const renamed = { ...thumbs, people: [{ userId: "grace", name: "Grace Hopper" }] };
+    database.saveMessages(
+      engine,
+      generalId,
+      pageAt([reactedTo(first, [renamed], 1), written(2)], 2, 1),
+    );
+    assert.deepStrictEqual(read()[0]?.reactions, [renamed]);
+    // Taken back (change 2): none.
+    database.saveChanges(engine, generalId, [reactedTo(first, [], 2)], { from: 1, reached: 2 });
+    assert.isUndefined(read()[0]?.reactions);
+    // A value that does not read back makes the file unusable.
+    const raw = new DatabaseSync(filePath);
+    raw.prepare(`UPDATE messages SET reactions = '[{"emoji": "no"}]' WHERE sequence = 2`).run();
+    raw.close();
+    assert.throws(() => database.newestMessages(engine, generalId, 50));
+    database.close();
+  });
+
+  it("read back an emoji this runtime does not know", () => {
+    const { database } = openFile();
+    const first = written(1);
+    database.saveMessages(engine, generalId, pageAt([first], 1, 0));
+    // A ZWJ sequence no Unicode names yet, which a newer server may store.
+    const unknown = {
+      emoji: "\u{1F408}\u200D\u{1F984}",
+      count: 1,
+      reacted: false,
+      people: [grace],
+    };
+    database.saveChanges(engine, generalId, [reactedTo(first, [unknown], 1)], {
+      from: 0,
+      reached: 1,
+    });
+    assert.deepStrictEqual(
+      cachedMessages(database.newestMessages(engine, generalId, 50))[0]?.reactions,
+      [unknown],
+    );
+    database.close();
+  });
+
+  it("keep the runs of a file of layout 10: its rows had no reactions", () => {
+    const { filePath, database } = openFile();
+    database.saveMessages(engine, generalId, pageAt([written(1), written(2)], 2, 0));
+    database.close();
+    const raw = new DatabaseSync(filePath);
+    raw.exec("ALTER TABLE messages DROP COLUMN reactions; PRAGMA user_version = 10;");
+    raw.close();
+    const reopened = openCacheDatabase(filePath);
+    const kept = cachedMessages(reopened.newestMessages(engine, generalId, 50));
+    assert.deepStrictEqual(
+      kept.map((message) => [message.text, message.reactions]),
+      [
+        ["Message 1", undefined],
+        ["Message 2", undefined],
+      ],
+    );
+    reopened.close();
   });
 });

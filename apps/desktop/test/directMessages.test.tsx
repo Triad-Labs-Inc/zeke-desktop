@@ -533,6 +533,7 @@ describe("The conversation page", () => {
           deletes: [],
           editAvailability: "available",
           moderates: false,
+          reactionFailures: [],
         },
       },
     });
@@ -731,6 +732,7 @@ describe("History lines", () => {
     change: 0,
     canEdit: false,
     deleted: false,
+    reactions: [],
     ...extra,
   });
   const line = (
@@ -765,6 +767,7 @@ describe("History lines", () => {
           deletes: [],
           editAvailability: "available",
           moderates: false,
+          reactionFailures: [],
         },
       },
     });

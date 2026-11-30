@@ -35,6 +35,9 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       change: 1,
       canEdit: true,
       deleted: false,
+      reactions: [
+        { emoji: "👍", count: 2, reacted: true, people: [{ userId: "u-2", name: "Linus" }] },
+      ],
     },
     {
       id: "30000000-0000-4000-8000-000000000002",
@@ -58,6 +61,7 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       change: 0,
       canEdit: false,
       deleted: false,
+      reactions: [],
     },
     {
       id: "30000000-0000-4000-8000-000000000003",
@@ -75,6 +79,7 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       change: 0,
       canEdit: false,
       deleted: false,
+      reactions: [],
     },
     {
       id: "30000000-0000-4000-8000-000000000004",
@@ -100,6 +105,7 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       change: 3,
       canEdit: false,
       deleted: true,
+      reactions: [],
     },
   ],
   hasOlder: false,
@@ -151,6 +157,7 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
   ],
   editAvailability: "offline",
   moderates: true,
+  reactionFailures: [{ messageId: "message-2", emoji: "🎉", on: false, problem: "offline" }],
 };
 
 const view: MessagesViewEncoded = {

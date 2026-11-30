@@ -180,6 +180,49 @@ export const tellMessageEdited = (access: ChannelAccess, edited: EditedMessage) 
   });
 
 /**
+ * A reaction was added or taken back: the channel's latest change is now
+ * the one the reaction took (`change`), routed as an edit's notice is, with no
+ * mention, no count and never an emoji or an id, and with `reactionOnly`, so
+ * apps read it a moment later. Called only when the request changed
+ * something.
+ *
+ * What one reaction costs, in a channel of N people with the app open:
+ * one call to the room before the write (`Rooms.admitReaction`), one
+ * transaction (five statements under the channel lock, `setReaction` in
+ * `@zeke/db`) and one read of the message after it, one call to the room
+ * after it, and a notice to each of the N people's connections. Then
+ * every app with the channel on screen reads its changes once
+ * (`changedAfter`), at a random moment 1 to 2 seconds later, and every app
+ * holding it cached off screen once in its background pass, 1 to 30
+ * seconds later: about N reads, spread over those windows, never all in
+ * the same instant. In a 500-person channel: about 500 reads of one page
+ * of changes, spread over a second for those showing it.
+ *
+ * A burst costs much less than that per reaction: an app on screen reads
+ * once per 1-to-2-second window whatever the number of notices in it
+ * (20 reactions in four seconds: 3 reads per app, about 1,500 in a
+ * 500-person channel where everyone shows it, not 10,000), and a
+ * workspace's background pass takes the notices heard while it waits.
+ * The writes and the notices still count one each per reaction, which is
+ * why the room limits each member to `reactionToggleLimit` requests per
+ * `reactionToggleWindowSeconds`.
+ */
+export const tellReactionChanged = (access: ChannelAccess, change: number) =>
+  Effect.gen(function* () {
+    yield* (yield* Rooms).tell(access.workspaceId, {
+      kind: "MessagesChanged",
+      channelId: access.channelId,
+      change,
+      isPublic: access.visibility === "public",
+      mentioned: null,
+      mentionsRemoved: false,
+      countsChanged: false,
+      deletedSequence: null,
+      reactionOnly: true,
+    });
+  });
+
+/**
  * A message was deleted: the channel's latest change is now the delete's
  * last (`change`; a reply's delete also stamps its parent), routed as an
  * edit's notice is, never any text or id. `countsChanged` when the message

@@ -206,6 +206,9 @@ type MessagesCall =
   | "deleteMessage"
   | "retryMessageDelete"
   | "cancelMessageDelete"
+  | "setReaction"
+  | "retryReaction"
+  | "dismissReactionFailure"
   | "openMessageLink";
 
 type JoinCall = "pasteInviteCode" | "retryInvite" | "joinWorkspace" | "dismissInvite";
@@ -481,6 +484,7 @@ export function stubZeke(
     _tag: "ComposerChoicesView",
     formattingShown: true,
     recentEmoji: [],
+    quickReactions: ["👍", "✅", "🎉"],
   };
   const composerChoiceListeners = new Set<(view: ComposerChoicesViewEncoded) => void>();
   const composerChoiceCalls: Array<
@@ -695,6 +699,19 @@ export function stubZeke(
       respondMessages("retryMessageDelete", accountId, workspaceId, channelId, messageId),
     cancelMessageDelete: (accountId, workspaceId, channelId, messageId) =>
       respondMessages("cancelMessageDelete", accountId, workspaceId, channelId, messageId),
+    setReaction: (accountId, workspaceId, channelId, messageId, emoji, on) =>
+      respondMessages("setReaction", accountId, workspaceId, channelId, messageId, emoji, on),
+    retryReaction: (accountId, workspaceId, channelId, messageId, emoji) =>
+      respondMessages("retryReaction", accountId, workspaceId, channelId, messageId, emoji),
+    dismissReactionFailure: (accountId, workspaceId, channelId, messageId, emoji) =>
+      respondMessages(
+        "dismissReactionFailure",
+        accountId,
+        workspaceId,
+        channelId,
+        messageId,
+        emoji,
+      ),
     openMessageLink: (url) => respondMessages("openMessageLink", url),
     onMessagesChanged: (listener) => {
       messageListeners.add(listener);

@@ -206,7 +206,9 @@ export interface RoomChangedMention {
  *   `null`, `mentionsRemoved` whether it took a mention away, and
  *   `countsChanged` whether unread or mention counts may have dropped (a
  *   delete), with `deletedSequence` the deleted message's sequence then
- *   (else `null`). Routed as a `ChannelMessage` is.
+ *   (else `null`); `reactionOnly` for a reaction's change, which the
+ *   notice repeats so apps may read it a moment later. Routed as a
+ *   `ChannelMessage` is.
  * - `ChannelRead`: the person `userId` moved their read position in a
  *   channel: tell their own connections, and nobody else's.
  * - `ThreadRead`: the person `userId` moved their seen position in a
@@ -253,6 +255,8 @@ export type RoomCommand =
       readonly mentionsRemoved: boolean;
       readonly countsChanged: boolean;
       readonly deletedSequence: number | null;
+      /** A reaction's change, and nothing else: the notice says so (`reactionOnly`). */
+      readonly reactionOnly?: boolean;
     }
   | {
       readonly kind: "ChannelRead";

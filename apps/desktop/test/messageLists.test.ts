@@ -15,7 +15,7 @@ import {
   cachedPassMovedForward,
   endsCachedPass,
   maxCachedChannelsPerPass,
-  maxChangeCatchUpDistance,
+  maxChangeCatchUpPages,
   withChangedMessagesIn,
 } from "../src/main/messages/changeCatchUp.ts";
 import {
@@ -460,6 +460,7 @@ describe("addMessages", () => {
         change: 0,
         canEdit: true,
         deleted: false,
+        reactions: [],
       },
       {
         id: uuid(2),
@@ -477,6 +478,7 @@ describe("addMessages", () => {
         change: 0,
         canEdit: false,
         deleted: false,
+        reactions: [],
       },
     ]);
   });
@@ -741,6 +743,7 @@ const idleSending = {
   savedOnComputer: true,
   editAvailability: "available",
   moderates: false,
+  reactionFailures: [],
 } as const;
 
 describe("messagesForView", () => {
@@ -893,9 +896,17 @@ describe("the cached channels not on screen", () => {
     const all = cachedChannelsBehind(heard, "ada", general.workspaceId, exactly);
     expect(all.channels).toHaveLength(maxCachedChannelsPerPass);
     expect(all.more).toBe(false);
-    expect(cachedChangeStep(4, 4)).toBeUndefined();
-    expect(cachedChangeStep(1, 4)).toEqual({ kind: "changes", from: 1 });
-    expect(cachedChangeStep(0, maxChangeCatchUpDistance + 1)).toEqual({ kind: "drop" });
+    expect(cachedChangeStep(4, 4, 0)).toBeUndefined();
+    expect(cachedChangeStep(1, 4, 0)).toEqual({ kind: "changes", from: 1 });
+    // Far behind in numbers is still a page: numbers count toggles.
+    expect(cachedChangeStep(0, 100_000, 0)).toEqual({ kind: "changes", from: 0 });
+    expect(cachedChangeStep(0, 100_000, maxChangeCatchUpPages - 1)).toEqual({
+      kind: "changes",
+      from: 0,
+    });
+    // Only after five pages in a row that each said more follow.
+    expect(cachedChangeStep(0, 100_000, maxChangeCatchUpPages)).toEqual({ kind: "drop" });
+    expect(cachedChangeStep(4, 4, maxChangeCatchUpPages)).toBeUndefined();
   });
 
   it("start each pass after the last channel the one before handled, going round", () => {

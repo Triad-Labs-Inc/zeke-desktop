@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { ReactionEmoji } from "./Messages.ts";
 
 /**
  * The message box's choices that belong to the computer, not to an
@@ -23,11 +24,29 @@ export const RecentEmoji = Schema.String.check(
   Schema.isPattern(/^[^\s\p{Cc}]+$/u),
 );
 
+/**
+ * How many quick reactions the bar over a message offers, and the ones it
+ * offers before the person has reacted with any: the person's most used
+ * emoji take their places, most used first (`quickReactionsOf` in
+ * `ComposerChoices.ts`).
+ */
+export const quickReactionCount = 3;
+
+export const defaultQuickReactions: ReadonlyArray<string> = ["👍", "✅", "🎉"];
+
 export const ComposerChoicesView = Schema.TaggedStruct("ComposerChoicesView", {
   /** Whether the formatting row shows above the text. */
   formattingShown: Schema.Boolean,
   /** The emoji picked last, newest first, at most {@link recentEmojiLimit}. */
   recentEmoji: Schema.Array(RecentEmoji),
+  /**
+   * The bar's quick reactions, exactly {@link quickReactionCount}: the
+   * emoji the person reacts with most on this computer, most used first
+   * (ties: the one used last first), filled up with
+   * {@link defaultQuickReactions}. The main process counts each press that
+   * sends an add (`setReaction`); taking one back counts nothing.
+   */
+  quickReactions: Schema.Array(ReactionEmoji),
 });
 
 export type ComposerChoicesView = typeof ComposerChoicesView.Type;

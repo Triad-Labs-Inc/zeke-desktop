@@ -7,12 +7,15 @@ import {
   MessageText,
   type MessagesViewEncoded,
   SendReplyRequest,
+  ShownEmoji,
   WorkspaceId,
 } from "@zeke/shared";
+import { isReactionEmoji } from "@zeke/shared/reactionEmoji";
 import { goneDeleteBatch } from "@zeke/shared/unsentMessages";
 import { linkUrlMaxLength } from "@zeke/shared/messageLinks";
 import { Effect, Option, Schema } from "effect";
 import { IpcChannel, type MessagesChannel } from "../../ipc.ts";
+import { ComposerChoices } from "../composer/ComposerChoices.ts";
 import { Messages } from "./Messages.ts";
 
 /**
@@ -53,6 +56,28 @@ const decodeEdit = Schema.decodeUnknownOption(
 const decodeEdited = Schema.decodeUnknownOption(
   Schema.Struct({ ...onChannel, messageId: MessageId }),
 );
+/**
+ * A press of a reaction on a message of the channel on screen; `Messages`
+ * checks it may take one. The emoji is checked for its shape only
+ * (`ShownEmoji`, the rule of what is read): a pill can show an emoji a
+ * newer server stored that this runtime's Unicode tables do not know, and
+ * pressing it must still send. The server applies the strict rule, and a
+ * refusal comes back as the press's failure. The window's picker and bar
+ * offer only strict emoji in their canonical form (`reactionEmojiOf`), so
+ * "❤" and "❤️" are one reaction.
+ */
+const decodeSetReaction = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...onChannel,
+    messageId: MessageId,
+    emoji: ShownEmoji,
+    on: Schema.Boolean,
+  }),
+);
+/** A failed press of a reaction of the channel on screen, by message and emoji. */
+const decodeReaction = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onChannel, messageId: MessageId, emoji: ShownEmoji }),
+);
 /** A one-shot target of the channel on screen the window acted on, by its number. */
 const decodeRevealHandled = Schema.decodeUnknownOption(
   Schema.Struct({ ...onChannel, id: Schema.Int }),
@@ -91,6 +116,9 @@ export type MessagesIpcHandlers = Record<
 
 export const makeMessagesIpcHandlers = Effect.gen(function* () {
   const messages = yield* Messages;
+  const composerChoices = yield* ComposerChoices;
+  // Where a quick reaction's count is written, apart from the answer.
+  const scope = yield* Effect.scope;
 
   // The view is already encoded; see `Messages.view`.
   const answer = (action: Effect.Effect<void>) => action.pipe(Effect.andThen(messages.view));
@@ -240,6 +268,57 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
         request.channelId,
         request.messageId,
       ),
+    ),
+    [IpcChannel.setReaction]: withRequest(decodeSetReaction, "a reaction", (request) =>
+      messages
+        .setReaction(
+          request.accountId,
+          request.workspaceId,
+          request.channelId,
+          request.messageId,
+          request.emoji,
+          request.on,
+        )
+        .pipe(
+          // Only a press whose add the server took counts toward the quick
+          // reactions (never one that failed, offline too), and only of an
+          // emoji this runtime knows: the quick list stays strict
+          // (`ComposerChoices`). Waited for and counted apart, so the answer
+          // never waits for the server or for `composer.json`.
+          Effect.flatMap((addTook) =>
+            isReactionEmoji(request.emoji)
+              ? Effect.asVoid(
+                  Effect.forkIn(
+                    Effect.flatMap(addTook, (took) =>
+                      took ? composerChoices.rememberReaction(request.emoji) : Effect.void,
+                    ),
+                    scope,
+                  ),
+                )
+              : Effect.void,
+          ),
+        ),
+    ),
+    [IpcChannel.retryReaction]: withRequest(decodeReaction, "a reaction to try again", (request) =>
+      messages.retryReaction(
+        request.accountId,
+        request.workspaceId,
+        request.channelId,
+        request.messageId,
+        request.emoji,
+      ),
+    ),
+    [IpcChannel.dismissReactionFailure]: withRequest(
+      decodeReaction,
+      "a reaction failure to dismiss",
+      (request) =>
+        messages.dismissReactionFailure(
+          request.accountId,
+          request.workspaceId,
+          request.channelId,
+          request.messageId,
+          request.emoji,
+        ),
     ),
     [IpcChannel.openMessageLink]: withRequest(decodeLinkUrl, "a link to open", (url) =>
       messages.openLink(url),

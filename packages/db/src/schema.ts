@@ -841,6 +841,54 @@ export const messageMentions = pgTable(
 );
 
 /**
+ * Reactions: one row per message, emoji and person (`messageReactions.ts`
+ * says the rules). `emoji` is one RGI emoji in its canonical form
+ * (`reactionEmoji.ts` in `@zeke/shared`), checked before it reaches here.
+ * `created_at` orders a message's emoji (by the earliest row of each) and
+ * the people of one emoji; the insert writes it as `clock_timestamp()`
+ * under the channel lock, so it follows the lock's order (the default
+ * `now()` is the transaction's start). `workspace_id` and `channel_id` are the
+ * message's, copied from the same `ChannelAccess`.
+ *
+ * The message's foreign key cascades, as `message_mentions`' does, so the
+ * rows go with a channel or a workspace; deleting a message keeps its row
+ * as a tombstone, so `deleteMessage` deletes them itself. The user's key
+ * cascades, so a deleted account's reactions go with it. There is no key to
+ * the person's member row: like a message and its author, a reaction stays
+ * when the person leaves the channel or the workspace, still with their
+ * name.
+ */
+export const messageReactions = pgTable(
+  "message_reactions",
+  {
+    workspaceId: uuid("workspace_id").notNull(),
+    channelId: uuid("channel_id").notNull(),
+    messageId: uuid("message_id").notNull(),
+    emoji: text("emoji").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    // One reaction per person per emoji per message. The message first, so
+    // a page reads each message's reactions as one range of this key, the
+    // emoji next, so one emoji's people and a message's different emoji
+    // are ranges too, and the message's foreign key is served by it.
+    primaryKey({ columns: [table.messageId, table.emoji, table.userId] }),
+    foreignKey({
+      name: "message_reactions_message_fkey",
+      columns: [table.messageId, table.channelId],
+      foreignColumns: [messages.id, messages.channelId],
+    }).onDelete("cascade"),
+    // The foreign key to `users` when a user is deleted.
+    index("message_reactions_user_id_idx").on(table.userId),
+    // A bound on what a request can store, beside the server's own check.
+    check("message_reactions_emoji_check", sql`octet_length(${table.emoji}) between 1 and 128`),
+  ],
+);
+
+/**
  * How far each person has seen each thread they opened or replied in: one
  * row per thread and person, with the last reply sequence they have seen
  * (`threadReads.ts` says when it moves). A person follows a thread when

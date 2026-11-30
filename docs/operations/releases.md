@@ -676,6 +676,11 @@ installed. Check it with the second.
    has taken an update through Cloudflare (step 4, with the second
    release), this is unproven.
 
+6. **Reactions with VoiceOver.** Tab to a reaction pill with VoiceOver
+   on: it may be read before its who-reacted description exists (the
+   description renders after the tooltip opens, on keyboard focus).
+   Check that VoiceOver reads who reacted.
+
 ## Pull a bad release back
 
 **Actions** > **Withdraw release** > **Run workflow**, from the branch

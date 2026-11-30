@@ -1512,6 +1512,23 @@ describe("ServerApi edit calls", () => {
   );
 });
 
+describe("ServerApi reaction calls", () => {
+  it.effect(
+    "fail an emoji that cannot be put in a path as an answer not expected, sending nothing",
+    () =>
+      Effect.gen(function* () {
+        const { server, token, id, design, messageRoutes } = messagesServer();
+        const graces = messageRoutes.messagesOf(design.id)[0];
+        if (graces === undefined) throw new Error("No message");
+        const failure = yield* withFetch(server.fetch, (api) =>
+          api.setReaction(token, id, design.id, graces.id, "\uD83D", true).pipe(Effect.flip),
+        );
+        assert.deepInclude(failure, { _tag: "ServerUnreachable", reason: "unexpected-answer" });
+        assert.deepStrictEqual(server.requests, []);
+      }),
+  );
+});
+
 describe("ServerApi live calls", () => {
   it.effect("catch up with the after query, page by page", () =>
     Effect.gen(function* () {

@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { EditMessageRequest, type MessagesViewEncoded } from "@zeke/shared";
+import { EditMessageRequest, messageChangesMaxLimit, type MessagesViewEncoded } from "@zeke/shared";
 import { personToken } from "@zeke/shared/mentionTokens";
 import { Effect, Logger, Random, Schema } from "effect";
 import { afterEach } from "vitest";
@@ -8,7 +8,7 @@ import { Cache } from "../src/main/cache/Cache.ts";
 import { Channels } from "../src/main/channels/Channels.ts";
 import type { Live } from "../src/main/live/Live.ts";
 import type { Members } from "../src/main/members/Members.ts";
-import { maxChangeCatchUpDistance } from "../src/main/messages/changeCatchUp.ts";
+import { maxChangeCatchUpPages } from "../src/main/messages/changeCatchUp.ts";
 import { Messages, notices } from "../src/main/messages/Messages.ts";
 import type { Unread } from "../src/main/unread/Unread.ts";
 import type { Workspaces } from "../src/main/workspaces/Workspaces.ts";
@@ -443,7 +443,7 @@ describe("Changes from elsewhere", () => {
     }),
   );
 
-  it.effect("too far behind, load the newest page in place of the run", () =>
+  it.effect("many changes of one message are one page of changes: the run stays", () =>
     Effect.gen(function* () {
       const setup = adaWorld();
       const { world, liveWorld, question, messageRoutes, engine, token } = setup;
@@ -452,16 +452,43 @@ describe("Changes from elsewhere", () => {
         liveWorld,
         Effect.gen(function* () {
           const messages = yield* Messages;
-          for (let index = 0; index <= maxChangeCatchUpDistance; index += 1) {
+          const changes = messageChangesMaxLimit * maxChangeCatchUpPages + 1;
+          for (let index = 1; index <= changes; index += 1) {
             messageRoutes.edit(question, `Version ${index}`);
           }
+          yield* messages.catchUpWorkspace({ accountId: ada.id, token }, engine);
+          yield* waitForMessages((view) => textOf(view, question) === `Version ${changes}`);
+          yield* settleALot;
+          // Past 500 change numbers, yet one page: read, not replaced.
+          assert.deepStrictEqual(changeReads(world), ["?changedAfter=0&limit=100"]);
+        }),
+      );
+    }),
+  );
+
+  it.effect("more than five pages of changed messages: the newest page replaces the run", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, general, messageRoutes, engine, token } = setup;
+      const pages = maxChangeCatchUpPages;
+      messageRoutes.postMany(general, grace, messageChangesMaxLimit * pages + 1);
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const messages = yield* Messages;
+          const posted = messageRoutes.messagesOf(general.id).slice(2);
+          for (const message of posted) {
+            messageRoutes.edit(message, `Edited ${message.sequence}`);
+          }
+          const newest = posted.at(-1);
+          if (newest === undefined) throw new Error("No message");
           const pagesBefore = world.server.requests.length;
           yield* messages.catchUpWorkspace({ accountId: ada.id, token }, engine);
-          const caught = yield* waitForMessages(
-            (view) => textOf(view, question) === `Version ${maxChangeCatchUpDistance}`,
-          );
-          assert.isDefined(caught.channel);
-          assert.deepStrictEqual(changeReads(world), []);
+          yield* waitForMessages((view) => textOf(view, newest) === `Edited ${newest.sequence}`);
+          yield* settleALot;
+          // Five pages, each saying more follow; then the newest page.
+          assert.lengthOf(changeReads(world), pages);
           assert.isTrue(
             world.server.requests
               .slice(pagesBefore)

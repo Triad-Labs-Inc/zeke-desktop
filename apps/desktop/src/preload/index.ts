@@ -216,6 +216,31 @@ const api: ZekeApi = {
       channelId,
       messageId,
     }),
+  setReaction: (accountId, workspaceId, channelId, messageId, emoji, on) =>
+    ipcRenderer.invoke(IpcChannel.setReaction, {
+      accountId,
+      workspaceId,
+      channelId,
+      messageId,
+      emoji,
+      on,
+    }),
+  retryReaction: (accountId, workspaceId, channelId, messageId, emoji) =>
+    ipcRenderer.invoke(IpcChannel.retryReaction, {
+      accountId,
+      workspaceId,
+      channelId,
+      messageId,
+      emoji,
+    }),
+  dismissReactionFailure: (accountId, workspaceId, channelId, messageId, emoji) =>
+    ipcRenderer.invoke(IpcChannel.dismissReactionFailure, {
+      accountId,
+      workspaceId,
+      channelId,
+      messageId,
+      emoji,
+    }),
   cancelMessageDelete: (accountId, workspaceId, channelId, messageId) =>
     ipcRenderer.invoke(IpcChannel.cancelMessageDelete, {
       accountId,

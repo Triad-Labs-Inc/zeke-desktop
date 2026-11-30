@@ -283,6 +283,16 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
     // read no delete.
     database.exec("ALTER TABLE messages ADD COLUMN deleted_at TEXT;");
   },
+  (database) => {
+    // Reactions. `reactions` holds a message's reactions as the account's
+    // person sees them, the JSON of `Message.reactions` (NULL with none),
+    // moving with the row's `change` like its text (`insert` and
+    // `applyChange` in `cacheMessages.ts`).
+    //
+    // Runs are kept: no released server had reactions before this layout,
+    // so every row of layout 10 truly has none, which NULL says.
+    database.exec("ALTER TABLE messages ADD COLUMN reactions TEXT;");
+  },
 ];
 
 /**

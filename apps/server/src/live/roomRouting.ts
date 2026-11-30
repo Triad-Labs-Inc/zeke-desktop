@@ -780,6 +780,7 @@ const messagesChanged = (
       ...(command.countsChanged && command.deletedSequence !== null
         ? { deletedSequence: command.deletedSequence }
         : {}),
+      ...(command.reactionOnly === true ? { reactionOnly: true } : {}),
     },
     hearsChannel(command.channelId, command.isPublic),
   ),

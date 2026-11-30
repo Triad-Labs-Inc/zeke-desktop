@@ -19,10 +19,11 @@ import { summaryGoesWhole } from "../cache/messageRuns.ts";
  * given a thread's newer summary or a seen position.
  *
  * A message changes after it is saved in three ways. Its author can edit
- * it, and it can be deleted: of two copies of one message, the one with
- * the larger `change` is the newer, wherever and whenever it arrived
- * ({@link newerMessage}), and its text, `editedAt`, mentions, whether it
- * is deleted and its thread's summary come with it. And its thread's
+ * it, it can be deleted, and people react to it: of two copies of one
+ * message, the one with the larger `change` is the newer, wherever and
+ * whenever it arrived ({@link newerMessage}), and its text, `editedAt`,
+ * mentions, reactions, whether it is deleted and its thread's summary
+ * come with it. And its thread's
  * summary (the reply count, the last reply and the recent repliers on a
  * parent) and what the person has seen of the thread move apart from
  * that, with each reply. Two rules decide which summary of a thread is
@@ -213,6 +214,16 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
     change: message.change ?? 0,
     canEdit: own,
     deleted,
+    // A deleted message has none (its delete deleted them); a server from
+    // before reactions sends none.
+    reactions: deleted
+      ? []
+      : (message.reactions ?? []).map((reaction) => ({
+          emoji: reaction.emoji,
+          count: reaction.count,
+          reacted: reaction.reacted,
+          people: reaction.people.map((person) => ({ userId: person.userId, name: person.name })),
+        })),
   });
 };
 

@@ -11,6 +11,7 @@ import type { AccountWorkspace } from "../lib/workspaces.ts";
 import type { ComposerMentions } from "./mention-picker.tsx";
 import { DeleteMessageDialog, useListDeleting } from "./message-delete.tsx";
 import { EditBoxContext, useListEditing } from "./message-edit.tsx";
+import { ListReactionPicker, ListReactionTooltip, useListReacting } from "./message-reactions.tsx";
 import {
   CouldNotLoadMessages,
   MessageRows,
@@ -53,7 +54,9 @@ import {
  * box opens in the message's place (`editing`, which the page shares with
  * the text box's Up arrow; `message-edit.tsx`). A message the person may
  * delete offers "Delete message…" in More, and Backspace: the list's one
- * confirmation opens (`message-delete.tsx`).
+ * confirmation opens (`message-delete.tsx`). Whoever may post here
+ * reacts to a message from the bar over it, and with the pills under a
+ * message that has reactions (`message-reactions.tsx`).
  *
  * A view about another channel (the main process has not replaced it yet)
  * counts as loading, so it never shows another channel's messages.
@@ -125,6 +128,7 @@ export function MessagePane({
       channel={channel}
       view={view}
       messages={messages}
+      canPost={canPost}
       offlineLineShown={offlineLineShown}
       newAfterSequence={newAfterSequence}
       editing={editing}
@@ -163,6 +167,7 @@ function MessageList({
   channel,
   view,
   messages,
+  canPost,
   offlineLineShown,
   newAfterSequence,
   editing,
@@ -173,6 +178,7 @@ function MessageList({
   channel: ChannelEntry;
   view: ChannelMessagesViewEncoded;
   messages: MessagesController;
+  canPost: boolean;
   offlineLineShown: boolean;
   newAfterSequence: number | null;
   editing: MessageEditing;
@@ -212,6 +218,12 @@ function MessageList({
     actions,
     content,
     bar,
+  });
+  const listReacting = useListReacting({
+    canReact: canPost,
+    blocked: editBlocked,
+    failures: view.reactionFailures,
+    actions,
   });
   const { listEditing, place } = useListEditing({
     entry,
@@ -273,7 +285,13 @@ function MessageList({
       className="flex min-h-0 flex-1 flex-col overflow-y-auto outline-none [overflow-anchor:none]"
     >
       {/* `mt-auto` keeps a short history at the bottom, next to the text box. */}
-      <div ref={content} className="mt-auto pt-4 pb-4" {...bar.handlers}>
+      <div
+        ref={content}
+        className="mt-auto pt-4 pb-4"
+        // Dims the pills while reacting is off: no pill renders for it.
+        data-reacting-blocked={canPost && editBlocked !== null ? "" : undefined}
+        {...bar.handlers}
+      >
         {view.messages.length > 0 || view.status === "loaded" || view.hasOlder ? (
           <OlderMessages
             hasOlder={view.hasOlder}
@@ -293,6 +311,7 @@ function MessageList({
                 threadOf={threadOf}
                 editing={listEditing}
                 deleting={listDeleting}
+                reacting={listReacting}
                 onOpenLink={messages.openLink}
                 onOpenThread={actions.openThread}
               />
@@ -326,6 +345,8 @@ function MessageList({
         content={content}
         deleteMessage={actions.deleteMessage}
       />
+      <ListReactionPicker reacting={listReacting} rows={view.messages} bar={bar} />
+      <ListReactionTooltip reacting={listReacting} rows={view.messages} content={content} />
     </section>
   );
 }

@@ -11,6 +11,8 @@ import {
   refusalStatuses,
   ReplyNotAllowed,
   SignInUnavailable,
+  ReactingTooFast,
+  TooManyReactions,
   type Workspace,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
@@ -146,6 +148,8 @@ const routeFailures = [
   routeFailure(ConversationPersonGone, refusalStatuses.ConversationPersonGone),
   routeFailure(MessageNotFound, refusalStatuses.MessageNotFound),
   routeFailure(ReplyNotAllowed, refusalStatuses.ReplyNotAllowed),
+  routeFailure(TooManyReactions, refusalStatuses.TooManyReactions),
+  routeFailure(ReactingTooFast, refusalStatuses.ReactingTooFast),
 ];
 
 type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;

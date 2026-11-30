@@ -12,6 +12,8 @@ import {
   MessageDeleted,
   MessageEdited,
   MessagePage,
+  MessageReactionChanged,
+  ReactingTooFast,
   formatCharacterCount,
   messageMaxLength,
   messagePageMaxLimit,
@@ -23,6 +25,7 @@ import {
   type ThreadSummary,
 } from "@zeke/shared";
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
+import { maxReactionEmojiLength, reactionEmojiOf } from "@zeke/shared/reactionEmoji";
 import { ByteSize, DateTime, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -42,6 +45,7 @@ import {
   tellMessageDeleted,
   tellMessageEdited,
   tellMessageSent,
+  tellReactionChanged,
   tellThreadRead,
 } from "./tellRooms.ts";
 
@@ -96,6 +100,27 @@ import {
  *   a history line, is 403 `WorkspaceActionNotAllowed` with one of
  *   `deleteRefusals`' sentences. Its author may delete it even when they
  *   can no longer post there. The room then hears `MessagesChanged`.
+ * - `PUT messages/<messageId>/reactions/<emoji>` and `DELETE` the same
+ *   path, with no body but `content-type: application/json` (the body is
+ *   never read, as for a delete): add
+ *   or take back the person's reaction, idempotently, and answer
+ *   `MessageReactionChanged` with the message as it is now. `<emoji>` is
+ *   percent-encoded; decoded, it must be one RGI emoji
+ *   (`reactionEmojiOf`), stored in its canonical form, else 400 (checked
+ *   after the channel and before the message). A message id that is not a
+ *   uuid, not a message of this channel or deleted (also a tombstone
+ *   still shown for its thread) is the one 404 `MessageNotFound`; a
+ *   history line is 403 `WorkspaceActionNotAllowed`; someone who may not
+ *   post there gets the send's refusals; a new emoji on a message that
+ *   carries `maxReactionsPerMessage` already is 409 `TooManyReactions`.
+ *   Before the write the room counts the request (`Rooms.admitReaction`,
+ *   one call to the room per reaction; a room that cannot answer within a
+ *   second refuses, one on code from before the limit admits): past
+ *   `reactionToggleLimit` per `reactionToggleWindowSeconds` for the
+ *   person in the workspace, 429 `ReactingTooFast`, checked after the
+ *   emoji and before the message.
+ *   Only a request that changed something tells the room
+ *   `MessagesChanged`, with the change the message took.
  * - `GET messages/<messageId>/replies`, with an optional `before` and
  *   `limit` (no `after`): answers a `ThreadPage`, built by
  *   `threadRepliesPath`. A message id that is not a uuid, not a message of
@@ -153,6 +178,7 @@ const encodeThreadReadPosition = HttpServerResponse.schemaJson(ThreadReadPositio
 const encodeMessageEdited = HttpServerResponse.schemaJson(MessageEdited);
 const encodeMessageDeleted = HttpServerResponse.schemaJson(MessageDeleted);
 const encodeMessageChanges = HttpServerResponse.schemaJson(MessageChanges);
+const encodeMessageReactionChanged = HttpServerResponse.schemaJson(MessageReactionChanged);
 
 /**
  * The most body bytes a message may take. A text holds at most
@@ -169,6 +195,22 @@ const invalidSendRequest = new InvalidWorkspaceRequest({
 const invalidEditRequest = new InvalidWorkspaceRequest({
   message: `Send JSON like { "text": "…" } with a text of 1 to ${formatCharacterCount(messageMaxLength)} characters that is not only whitespace and holds no NUL character or lone surrogate.`,
 });
+
+const reactingTooFast = new ReactingTooFast({
+  message: "You are reacting too fast. Try again in a moment.",
+});
+
+const invalidReactionRequest = new InvalidWorkspaceRequest({
+  message:
+    "Name the reaction as exactly one emoji, percent-encoded in the path, and send the request with the header content-type: application/json.",
+});
+
+/**
+ * The longest raw path segment read as an emoji: every UTF-16 code unit of
+ * the longest emoji allowed, percent-encoded as up to four bytes of three
+ * characters each. A longer segment is refused before it is decoded.
+ */
+const maxRawEmojiSegmentLength = maxReactionEmojiLength * 12;
 
 const invalidPageRequest = new InvalidWorkspaceRequest({
   message: `Ask for the newest messages with no query, or add before=<a sequence of 1 or more> or after=<a sequence of 0 or more>, not both, and optionally limit=<1 to ${messagePageMaxLimit}>; or ask for the changed messages with changedAfter=<a change of 0 or more> alone, and optionally limit=<1 to ${messageChangesMaxLimit}>. Each is a whole number given at most once, and nothing else may be in the query.`,
@@ -309,6 +351,7 @@ const toMessage = (message: ChannelMessage): Message => ({
   editedAt: message.editedAt === null ? null : DateTime.fromDateUnsafe(message.editedAt),
   change: message.change,
   deletedAt: message.deletedAt === null ? null : DateTime.fromDateUnsafe(message.deletedAt),
+  reactions: message.reactions,
 });
 
 const messagePageResponse = (page: ChannelMessagePage) =>
@@ -390,6 +433,39 @@ const deleteMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageI
         messages: deleted.messages.map(toMessage),
         change: deleted.change,
       },
+      privateResponse,
+    );
+  });
+
+/**
+ * `PUT` (`on`) or `DELETE` (not `on`)
+ * `/api/workspaces/<id>/channels/<channelId>/messages/<messageId>/reactions/<emoji>`.
+ * `rawEmoji` is the segment as the path holds it, not yet decoded.
+ */
+const setReaction = (
+  rawWorkspaceId: string,
+  rawChannelId: string,
+  rawMessageId: string,
+  rawEmoji: string,
+  on: boolean,
+) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    yield* requireJsonContentType.pipe(Effect.mapError(() => invalidReactionRequest));
+    const emoji =
+      rawEmoji.length > maxRawEmojiSegmentLength ? null : reactionEmojiOf(decodeSegment(rawEmoji));
+    if (emoji === null) {
+      return yield* invalidReactionRequest;
+    }
+    if (!(yield* (yield* Rooms).admitReaction(access.workspaceId, access.userId))) {
+      return yield* reactingTooFast;
+    }
+    const set = yield* (yield* Messages).react(access, { messageId: rawMessageId, emoji, on });
+    if (set.change !== null) {
+      yield* tellReactionChanged(access, set.change);
+    }
+    return yield* encodeMessageReactionChanged(
+      { _tag: "MessageReactionChanged", message: toMessage(set.message) },
       privateResponse,
     );
   });
@@ -558,6 +634,23 @@ export const routeMessages = (
   }
   if (item === undefined && method === "DELETE") {
     return answerFailures(deleteMessage(rawWorkspaceId, rawChannelId, decodeSegment(rawMessageId)));
+  }
+  const [rawEmoji, ...beyondEmoji] = rest;
+  if (
+    item === "reactions" &&
+    rawEmoji !== undefined &&
+    beyondEmoji.length === 0 &&
+    (method === "PUT" || method === "DELETE")
+  ) {
+    return answerFailures(
+      setReaction(
+        rawWorkspaceId,
+        rawChannelId,
+        decodeSegment(rawMessageId),
+        rawEmoji,
+        method === "PUT",
+      ),
+    );
   }
   if (item === "replies" && rest.length === 0 && method === "GET") {
     return answerFailures(

@@ -197,6 +197,12 @@ export interface MessageActions {
   readonly retryDelete: (messageId: string) => Promise<unknown>;
   /** Cancel on a delete that was not done: the message stays. */
   readonly cancelDelete: (messageId: string) => Promise<unknown>;
+  /** A press of a reaction: adds (`on`) or takes back the person's `emoji` on `messageId`. */
+  readonly setReaction: (messageId: string, emoji: string, on: boolean) => Promise<unknown>;
+  /** Try again on a press of a reaction that did not take. */
+  readonly retryReaction: (messageId: string, emoji: string) => Promise<unknown>;
+  /** Dismiss on a press of a reaction that did not take: the pill stays as the server has it. */
+  readonly dismissReactionFailure: (messageId: string, emoji: string) => Promise<unknown>;
 }
 
 /**
@@ -240,6 +246,14 @@ export function useMessageActions(
         act(() => window.zeke.retryMessageDelete(accountId, workspaceId, channelId, messageId)),
       cancelDelete: (messageId: string) =>
         act(() => window.zeke.cancelMessageDelete(accountId, workspaceId, channelId, messageId)),
+      setReaction: (messageId: string, emoji: string, on: boolean) =>
+        act(() => window.zeke.setReaction(accountId, workspaceId, channelId, messageId, emoji, on)),
+      retryReaction: (messageId: string, emoji: string) =>
+        act(() => window.zeke.retryReaction(accountId, workspaceId, channelId, messageId, emoji)),
+      dismissReactionFailure: (messageId: string, emoji: string) =>
+        act(() =>
+          window.zeke.dismissReactionFailure(accountId, workspaceId, channelId, messageId, emoji),
+        ),
     }),
     [act, accountId, workspaceId, channelId],
   );

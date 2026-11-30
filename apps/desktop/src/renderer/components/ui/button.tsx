@@ -2,6 +2,7 @@ import { Button as ButtonPrimitive } from "@ui-sdk/react/button";
 import { cva, type VariantProps } from "class-variance-authority";
 import type { ComponentProps } from "react";
 import { cn } from "../../lib/utils.ts";
+import { offTakesPointerClass } from "./off-control.ts";
 
 const buttonVariants = cva(
   [
@@ -37,6 +38,20 @@ const buttonVariants = cva(
         // caller gives its size and colour. Only the focus outline shows
         // it is a button. Use it with the `inline` size.
         inline: "inline rounded-xs font-normal",
+        // Add reaction beside reactions' pills (with the `pill` size): an
+        // outline on no background, its icon in the secondary colour, the
+        // focus outline inside its border as a pill's. Off, it still takes
+        // the pointer, so its tooltip can say why, but the pointer changes
+        // nothing of its look.
+        reaction: [
+          "border border-border text-muted-foreground hover:bg-accent hover:text-accent-foreground",
+          "focus-visible:-outline-offset-2",
+          offTakesPointerClass,
+          "data-disabled:hover:text-muted-foreground",
+          // Reacting off in the whole list, as a pill (`toggle.tsx`).
+          "in-data-reacting-blocked:opacity-50 in-data-reacting-blocked:hover:bg-transparent",
+          "in-data-reacting-blocked:hover:text-muted-foreground",
+        ],
         // The message box's Send: `default` while it can send; while it
         // cannot, no background and a pale icon, at full opacity (also
         // while pending, which is disabled too) so that colour is the one
@@ -53,6 +68,8 @@ const buttonVariants = cva(
         "icon-row": "h-7 w-8",
         // A 28-pixel square icon button, such as those of the bar over a message.
         "icon-sm": "size-7",
+        // A round 34-by-26 icon button beside reactions' pills (Add reaction).
+        pill: "h-6.5 w-8.5 rounded-full [&_svg]:size-[15px]",
         // A `row` with 4 pixels inside its border.
         row: "rounded-md p-1",
         // No padding: `inline` takes the room of its text only.

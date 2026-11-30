@@ -1,0 +1,308 @@
+import { isReactionEmoji, maxReactionsPerMessage } from "@zeke/shared/reactionEmoji";
+import { canPostInChannel } from "@zeke/shared/workspacePermissions";
+import { eq, sql } from "drizzle-orm";
+import { Effect, Schema } from "effect";
+import {
+  Database,
+  type DatabaseError,
+  drizzleOf,
+  inTransaction,
+  type Transaction,
+  toDatabaseError,
+} from "./Database.ts";
+import { type ChannelAccess, lockChannel, type NoChannelAccess } from "./channels.ts";
+import { latestChangeOf } from "./latestSequence.ts";
+import { type ChannelMessage, selectMessages, toChannelMessage } from "./messageRows.ts";
+import { checkConversationPerson, type ConversationPersonGone } from "./messages.ts";
+import { messageReactions, messages } from "./schema.ts";
+import {
+  type NotAWorkspaceMember,
+  peopleOfKey,
+  uuidShape,
+  WorkspaceRoleNotAllowed,
+} from "./workspaces.ts";
+
+/**
+ * Reactions on messages: one `message_reactions` row per message, emoji and
+ * person (`schema.ts`).
+ *
+ * - Whoever may post where the message is may react to it and take their
+ *   reaction back (`canPostInChannel`, and in a one-to-one the check a send
+ *   makes of the other person): the same toggle both ways. A guest reacts
+ *   where they post.
+ * - One reaction per person per emoji per message (the primary key), and
+ *   at most `maxReactionsPerMessage` different emoji on a message. Adding
+ *   an emoji the message already carries is always allowed.
+ * - A reaction changes the message: when a request adds or deletes a row,
+ *   the message takes the channel's next change number under the channel's
+ *   lock, as an edit does, touching nothing else (no text, `edited_at` or
+ *   `edit_id`), so apps catch up the message, with its reactions, through
+ *   the changed rows. A reaction on a reply stamps the reply alone. A
+ *   request that changes nothing (adding a reaction already there, taking
+ *   back one that is not) takes no number and tells nobody.
+ * - A reaction never counts as unread or as a mention: nothing here writes
+ *   a read position, a mention row or a sequence.
+ * - Deleting a message deletes its reactions (`messageDeletes.ts`); a
+ *   deleted message, also one still shown for its thread, takes none.
+ * - A deleted account's reactions go through the user's foreign key
+ *   cascade, which stamps no change number: apps that hold the message
+ *   keep the old counts and names until they read it again for another
+ *   reason (a newer change, a fresh page). Accepted: deleting an account
+ *   is rare, and nothing else is wrong meanwhile.
+ *
+ * Reads carry each message's reactions in the page's one statement
+ * (`reactionsOf` in `messageRows.ts`), naming ten people per emoji at
+ * most. A read, and the count of different emoji under the channel lock
+ * here (only when a reaction adds an emoji new to the message), still walk
+ * every reaction row of the message: fine while messages carry tens of
+ * reactions. Should messages with thousands become
+ * common, the next step is a count column kept under the channel lock.
+ *
+ * Nothing here logs, or puts in an error, an emoji, an id or a name.
+ */
+
+/**
+ * The message is not a message of this channel that may take a reaction:
+ * an unknown id, an id that is not a uuid, another channel's or another
+ * workspace's message, or a deleted one (also one still shown for its
+ * thread). One error for all of them, as for an edit and a delete.
+ */
+export class ReactedMessageNotFound extends Schema.TaggedError<
+  ReactedMessageNotFound,
+  { readonly brand: unique symbol }
+>()("ReactedMessageNotFound", {}) {}
+
+/** The message is a conversation's history line, which takes no reaction. */
+export class MessageNotReactable extends Schema.TaggedError<
+  MessageNotReactable,
+  { readonly brand: unique symbol }
+>()("MessageNotReactable", {}) {}
+
+/** A new emoji on a message that already carries `maxReactionsPerMessage` different ones. */
+export class ReactionLimitReached extends Schema.TaggedError<
+  ReactionLimitReached,
+  { readonly brand: unique symbol }
+>()("ReactionLimitReached", {}) {}
+
+/** What {@link setReaction} answers. */
+export interface ReactionSet {
+  /**
+   * The message as it is now, with its reactions as the person sees them,
+   * read after the transaction committed: it may already show a later
+   * change of someone else's (a newer change number, or a delete).
+   */
+  readonly message: ChannelMessage;
+  /** Whether a row was added or deleted, and so the message took a change number. */
+  readonly changed: boolean;
+  /**
+   * The change number this request gave the message, under the channel's
+   * lock, or `null` when it changed nothing: the room is told only then,
+   * with this number.
+   */
+  readonly change: number | null;
+}
+
+/** The message and the person a reaction names. */
+interface ReactionTarget {
+  readonly messageId: string;
+  readonly emoji: string;
+  readonly userId: string;
+  readonly on: boolean;
+}
+
+/**
+ * The one read under the lock: the message (none when it is not a message
+ * of this channel or was deleted), its kind, whether the person has this
+ * reaction, whether anyone has this emoji on it, and, only for an add of
+ * an emoji new to the message, how many different emoji it carries (a
+ * `case` runs that subquery only then). Each reaction part is a range of
+ * the primary key `(message_id, emoji, user_id)`.
+ */
+const reactionFacts = (tx: Transaction, access: ChannelAccess, target: ReactionTarget) =>
+  tx
+    .execute<{
+      readonly id: string;
+      readonly kind: string;
+      readonly mine: boolean;
+      readonly emoji_used: boolean;
+      readonly emoji_count: string | number | null;
+    }>(
+      sql`select message.id, message.kind,
+        exists (
+          select 1 from ${messageReactions} as reaction
+          where reaction.message_id = message.id and reaction.emoji = ${target.emoji}
+            and reaction.user_id = ${target.userId}
+        ) as mine,
+        exists (
+          select 1 from ${messageReactions} as reaction
+          where reaction.message_id = message.id and reaction.emoji = ${target.emoji}
+        ) as emoji_used,
+        case when ${target.on} and not exists (
+          select 1 from ${messageReactions} as reaction
+          where reaction.message_id = message.id and reaction.emoji = ${target.emoji}
+        ) then (
+          select count(distinct reaction.emoji) from ${messageReactions} as reaction
+          where reaction.message_id = message.id
+        ) end as emoji_count
+      from ${messages} as message
+      where message.workspace_id = ${access.workspaceId}::uuid
+        and message.channel_id = ${access.channelId}::uuid
+        and message.id = ${target.messageId}::uuid
+        and message.deleted_at is null`,
+      "objects",
+    )
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map(([row]) =>
+        row === undefined
+          ? null
+          : {
+              kind: row.kind,
+              mine: row.mine,
+              emojiUsed: row.emoji_used,
+              emojiCount: row.emoji_count === null ? null : Number(row.emoji_count),
+            },
+      ),
+    );
+
+/**
+ * The one write under the lock: inserts (`on`) or deletes the person's
+ * row and gives the message the channel's latest change plus 1, in one
+ * statement, answering that change. The insert takes `created_at` from
+ * `clock_timestamp()`, the time under the lock, never the column's
+ * default `now()`, the transaction's start: a reaction whose transaction
+ * started first but took the lock second would otherwise sort before the
+ * one that went first, and a pill could jump.
+ */
+const writeReaction = (tx: Transaction, access: ChannelAccess, target: ReactionTarget) => {
+  const written = target.on
+    ? sql`insert into ${messageReactions}
+          (workspace_id, channel_id, message_id, emoji, user_id, created_at)
+        values (${access.workspaceId}::uuid, ${access.channelId}::uuid,
+          ${target.messageId}::uuid, ${target.emoji}, ${target.userId}, clock_timestamp())
+        returning 1`
+    : sql`delete from ${messageReactions}
+        where message_id = ${target.messageId}::uuid and emoji = ${target.emoji}
+          and user_id = ${target.userId}
+        returning 1`;
+  return tx
+    .execute<{ readonly change: string | number }>(
+      sql`with written as (${written})
+        update ${messages}
+        set change = ${latestChangeOf(access.workspaceId, access.channelId)} + 1
+        where ${messages.workspaceId} = ${access.workspaceId}::uuid
+          and ${messages.channelId} = ${access.channelId}::uuid
+          and ${messages.id} = ${target.messageId}::uuid
+          and exists (select 1 from written)
+        returning ${messages.change} as change`,
+      "objects",
+    )
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.flatMap(([row]) =>
+        row === undefined
+          ? // The facts were read under the same lock, which every reaction takes.
+            Effect.die(new Error("A reaction's write found nothing to change."))
+          : Effect.succeed(Number(row.change)),
+      ),
+    );
+};
+
+/**
+ * Adds (`on: true`) or takes back (`on: false`) the person's reaction
+ * `emoji` on message `messageId` in the channel `access` names, in one
+ * transaction, and answers the message as it is after it.
+ *
+ * The transaction starts with `lockChannel`, as a send, an edit and a
+ * delete do: the person's member row, then the channel row. A person no
+ * longer in the workspace fails with {@link NotAWorkspaceMember}, one who
+ * can no longer see the channel with {@link NoChannelAccess}. Then one
+ * statement reads the facts ({@link reactionFacts}), checked in this order:
+ *
+ * 1. a message that is not a message of this channel, or that was deleted,
+ *    fails with {@link ReactedMessageNotFound};
+ * 2. a history line fails with {@link MessageNotReactable};
+ * 3. someone who may not post there (they only view a public channel, or
+ *    left it) fails with {@link WorkspaceRoleNotAllowed}, and in a
+ *    one-to-one whose other person left the workspace with
+ *    {@link ConversationPersonGone}, as a send does (one more statement,
+ *    in a one-to-one only);
+ * 4. adding a reaction the person has, or taking back one they do not,
+ *    changes nothing (`changed: false`);
+ * 5. a new emoji on a message with `maxReactionsPerMessage` different ones
+ *    fails with {@link ReactionLimitReached}: exact, since every reaction
+ *    reads and writes under the same channel lock.
+ *
+ * Otherwise one statement writes the row and stamps the message
+ * ({@link writeReaction}). So the channel's lock is held for the three
+ * statements of `lockChannel`, the facts and the write (and the
+ * conversation check in a one-to-one); the message is read back after the
+ * commit, outside the lock, so no send waits behind that read.
+ *
+ * `emoji` must already be canonical (`reactionEmojiOf`, which the server
+ * checks first): anything else is a bug in the caller, and a defect.
+ */
+export const setReaction = (
+  access: ChannelAccess,
+  input: { readonly messageId: string; readonly emoji: string; readonly on: boolean },
+): Effect.Effect<
+  ReactionSet,
+  | NotAWorkspaceMember
+  | NoChannelAccess
+  | ReactedMessageNotFound
+  | MessageNotReactable
+  | WorkspaceRoleNotAllowed
+  | ConversationPersonGone
+  | ReactionLimitReached
+  | DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    if (!isReactionEmoji(input.emoji)) {
+      return yield* Effect.die(new Error("A reaction takes one emoji in its canonical form."));
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const change = yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const { actor, channel } = yield* lockChannel(tx, access, []);
+        if (!uuidShape.test(input.messageId)) {
+          return yield* new ReactedMessageNotFound();
+        }
+        const target: ReactionTarget = { ...input, userId: actor.userId };
+        const facts = yield* reactionFacts(tx, access, target);
+        if (facts === null) {
+          return yield* new ReactedMessageNotFound();
+        }
+        if (facts.kind !== "text") {
+          return yield* new MessageNotReactable();
+        }
+        if (!canPostInChannel({ isInChannel: actor.isInChannel })) {
+          return yield* new WorkspaceRoleNotAllowed();
+        }
+        if (channel.peopleKey !== null) {
+          yield* checkConversationPerson(tx, access, peopleOfKey(channel.peopleKey));
+        }
+        const changed = input.on ? !facts.mine : facts.mine;
+        if (!changed) {
+          return null;
+        }
+        if (input.on && !facts.emojiUsed && (facts.emojiCount ?? 0) >= maxReactionsPerMessage) {
+          return yield* new ReactionLimitReached();
+        }
+        return yield* writeReaction(tx, access, target);
+      }),
+    );
+    const [saved] = yield* selectMessages(drizzle, access, eq(messages.id, input.messageId)).pipe(
+      Effect.mapError(toDatabaseError),
+    );
+    if (saved === undefined) {
+      // Only the deletion of its channel or workspace deletes a message
+      // row, which no operation does yet.
+      return yield* new ReactedMessageNotFound();
+    }
+    return {
+      message: yield* toChannelMessage(drizzle, access, saved),
+      changed: change !== null,
+      change,
+    };
+  }).pipe(Effect.withSpan("setReaction"));

@@ -1,5 +1,6 @@
 import {
   canDeleteMessage,
+  ChannelNotFound,
   deleteAsOf,
   type ChannelSequences,
   isDroppedMessage,
@@ -16,6 +17,7 @@ import { safeLinkUrl } from "@zeke/shared/messageLinks";
 import {
   Clock,
   Context,
+  Deferred,
   Effect,
   Fiber,
   FiberMap,
@@ -42,7 +44,7 @@ import type { UnsentMessage } from "../cache/unsentMessages.ts";
 import { type ChannelKey, channelKeyText, isSameChannel } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
 import { makeCoalesced } from "../coalesced.ts";
-import { ServerApi } from "../ServerApi.ts";
+import { type EditMessageFailure, ServerApi, type SetReactionFailure } from "../ServerApi.ts";
 import { Unread } from "../unread/Unread.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import { makeLoadFailures } from "./loadFailures.ts";
@@ -50,6 +52,7 @@ import {
   cachedChangeStep,
   cachedChannelsBehind,
   cachedPassDelayMillis,
+  reactionReadDelayMillis,
   cachedPassMovedForward,
   cachedPassSpacingMillis,
   type ChangeCatchUpStep,
@@ -82,6 +85,17 @@ import {
   startDelete,
   startWaitingDelete,
 } from "./messageDeletes.ts";
+import {
+  classifyReactionFailure,
+  dismissReactionFailure as dismissFailure,
+  finishReaction,
+  keepReactionsOf,
+  type ReactionOutcome,
+  type ReactionRequest,
+  type ReactionState,
+  retryReaction as retryPress,
+  startReaction,
+} from "./messageReactions.ts";
 import {
   cancelEdit,
   classifyEditFailure,
@@ -241,6 +255,46 @@ const deletableOnScreen = (current: MessagesState, messageId: string, moderates:
 };
 
 /**
+ * The saved message `messageId` of the channel on screen that takes a
+ * reaction, in the main list or the open thread: a written message, not
+ * deleted; `undefined` otherwise. The server still decides.
+ */
+const reactableOnScreen = (current: MessagesState, messageId: string) => {
+  const found = heldMessage(current, messageId);
+  return found !== undefined && found.event === null && !found.deleted ? found : undefined;
+};
+
+/** Whether the server's copy of `message` says the person reacted with `emoji`. */
+const reactedWith = (
+  message: {
+    readonly reactions: ReadonlyArray<{ readonly emoji: string; readonly reacted: boolean }>;
+  },
+  emoji: string,
+) => message.reactions.some((reaction) => reaction.emoji === emoji && reaction.reacted);
+
+/**
+ * What one step of the catch-up of changes found: a failure, an answer,
+ * or an answer that said more changes follow (`hasMore`).
+ */
+type ChangeStepResult = "failed" | "answered" | "more";
+
+/** The state after a step of the reaction rules, and the request it sends, if any. */
+const applyReactionStep = (
+  current: MessagesState,
+  step: readonly [ReactionRequest | undefined, ReactionState],
+) =>
+  [
+    step[0],
+    { ...current, reactionWishes: step[1].wishes, reactionFailures: step[1].failures },
+  ] as const;
+
+/** The reaction rules' part of the state. */
+const reactionStateOf = (current: MessagesState): ReactionState => ({
+  wishes: current.reactionWishes,
+  failures: current.reactionFailures,
+});
+
+/**
  * The changes the answer to a delete holds: from just before its first
  * row's change up to `change`, the channel's latest (one number for a
  * message, two for a reply and its parent).
@@ -294,6 +348,9 @@ const makeMessages = Effect.gen(function* () {
   // already set is left as it is, so notices meanwhile join that pass
   // (`catchUpCachedChangesAfter`).
   const cachedPassTimers = yield* FiberMap.make<string>();
+  // One timer per channel for the read a reaction's notice asks for, by
+  // `channelKeyText`; notices meanwhile join it (`messagesChanged`).
+  const reactionReadTimers = yield* FiberMap.make<string>();
   // The last channel each workspace's pass handled, where the next starts
   // (`cachedChannelsBehind`).
   const cachedPassResume = new Map<string, string>();
@@ -664,9 +721,10 @@ const makeMessages = Effect.gen(function* () {
   /**
    * Loads the changes of the channel on screen after `load.from` (see
    * `changeCatchUp.ts`), saves them in the cache, and records the answer
-   * while it is still the latest. Returns whether the server answered.
+   * while it is still the latest. Returns whether the server answered,
+   * and if so whether it said more changes follow.
    */
-  const loadChanges = (load: StartedChangeLoad): Effect.Effect<boolean> =>
+  const loadChanges = (load: StartedChangeLoad): Effect.Effect<ChangeStepResult> =>
     Effect.gen(function* () {
       const channelSavesBefore = yield* cache.channelSaves(load.accountId, load.workspaceId);
       const answer = yield* server
@@ -689,7 +747,7 @@ const makeMessages = Effect.gen(function* () {
         );
         yield* noteSuccess(load.accountId, load.token);
         yield* serverAnswered(load.accountId);
-        return true;
+        return answer.success.hasMore ? "more" : "answered";
       }
       yield* loadFailed(
         "Catching up changes to messages",
@@ -698,18 +756,19 @@ const makeMessages = Effect.gen(function* () {
         answer.failure,
         (current) => [undefined, finishChangeCatchUp(current, load, { kind: "failed" })] as const,
       );
-      return false;
+      return "failed";
     });
 
   /**
-   * Runs one step of catching up the changes. Returns whether the server
-   * answered. The newest page in place of the run is caught up after it
-   * (`loadNewest` says why).
+   * Runs one step of catching up the changes (`loadChanges`' answer). The
+   * newest page in place of the run is caught up after it (`loadNewest`
+   * says why).
    */
-  const runChangeStep = (step: ChangeCatchUpStep): Effect.Effect<boolean> =>
+  const runChangeStep = (step: ChangeCatchUpStep): Effect.Effect<ChangeStepResult> =>
     step.kind === "newest"
       ? loadNewest(step).pipe(
           Effect.flatMap((answered) => (answered ? catchUpMessages : Effect.succeed(false))),
+          Effect.map((answered): ChangeStepResult => (answered ? "answered" : "failed")),
         )
       : loadChanges(step);
 
@@ -717,17 +776,27 @@ const makeMessages = Effect.gen(function* () {
    * Catches the changes of the channel on screen up to the latest change
    * heard of, one load at a time (see `changeCatchUp.ts`), and waits for
    * it. It stops as `catchUpMessages` does: nothing missing, a load out, a
-   * failure, or a load that took what is known no further.
+   * failure, or a load that took what is known no further. It counts the
+   * pages in a row that said more follow, so the sixth such step is the
+   * newest page in place of the run (`maxChangeCatchUpPages`).
    */
   const catchUpChanges: Effect.Effect<void> = Effect.gen(function* () {
     let progressed = true;
+    let pagesWithMore = 0;
     while (progressed) {
       const knownBefore = (yield* Ref.get(state)).channel?.changesKnown;
       // Not told to the window: the load's number is not in the view.
-      const step = yield* Ref.modify(state, startChangeCatchUp);
-      if (step === undefined || !(yield* runChangeStep(step))) {
+      const step = yield* Ref.modify(state, (current) =>
+        startChangeCatchUp(current, pagesWithMore),
+      );
+      if (step === undefined) {
         return;
       }
+      const result = yield* runChangeStep(step);
+      if (result === "failed") {
+        return;
+      }
+      pagesWithMore = step.kind === "changes" && result === "more" ? pagesWithMore + 1 : 0;
       const knownAfter = (yield* Ref.get(state)).channel?.changesKnown;
       progressed =
         knownAfter !== undefined && (knownBefore === undefined || knownAfter > knownBefore);
@@ -790,12 +859,28 @@ const makeMessages = Effect.gen(function* () {
       yield* catchUp;
     });
 
-  const messagesChanged = (key: ChannelKey, change: number) =>
+  const messagesChanged = (key: ChannelKey, change: number, reactionOnly = false) =>
     Effect.gen(function* () {
       // Not told to the window: the number is not in the view.
       const current = yield* Ref.updateAndGet(state, (latest) =>
         raiseLatestChange(latest, key, change),
       );
+      if (isOnScreen(current, key) && reactionOnly) {
+        // A reaction alone: one read a moment later for every reaction
+        // heard meanwhile, at a random time so apps do not read together
+        // (`reactionReadDelayMillis`). A read already set is left as it is.
+        const delay = yield* Random.nextIntBetween(
+          reactionReadDelayMillis.min,
+          reactionReadDelayMillis.max,
+        );
+        yield* FiberMap.run(
+          reactionReadTimers,
+          channelKeyText(key),
+          Effect.sleep(delay).pipe(Effect.andThen(catchUpChanges)),
+          { onlyIfMissing: true },
+        );
+        return;
+      }
       if (isOnScreen(current, key)) {
         yield* catchUpChanges;
         return;
@@ -869,13 +954,15 @@ const makeMessages = Effect.gen(function* () {
   const catchUpCachedChannel = (key: ChannelKey, known: number): Effect.Effect<boolean> =>
     Effect.gen(function* () {
       let from = known;
+      // The pages in a row that said more follow (`maxChangeCatchUpPages`).
+      let pagesWithMore = 0;
       // The sequences the pages so far read deleted (`Cache.saveChanges`).
       const deleted = new Set<number>();
       for (;;) {
         const current = yield* Ref.get(state);
         const step = isOnScreen(current, key)
           ? undefined
-          : cachedChangeStep(from, latestChangeOf(current, key));
+          : cachedChangeStep(from, latestChangeOf(current, key), pagesWithMore);
         if (step === undefined) {
           return true;
         }
@@ -926,6 +1013,7 @@ const makeMessages = Effect.gen(function* () {
         if (reached <= from) {
           return true;
         }
+        pagesWithMore = answer.success.hasMore ? pagesWithMore + 1 : 0;
         from = reached;
       }
     });
@@ -1950,62 +2038,100 @@ const makeMessages = Effect.gen(function* () {
    * its token is still the account's (`repairAfter`). Then the changes are
    * caught up: none were while the edit was out (`startChangeCatchUp`).
    */
-  const runEdit = (request: EditRequest): Effect.Effect<void> =>
+  /**
+   * Sends `first`, then each request its answer hands on, one at a time:
+   * the one rule of the edit's and the reaction's loop, where a newer text
+   * or press waits behind the request out (`finishEdit`,
+   * `finishReaction`). Each request goes with the account's sending
+   * session; with none the server would take, it ends as with no
+   * connection (`offline`). A success is noted for the token and the
+   * account (`noteSuccess`, `serverAnswered`) after `saved` records it.
+   * What each answer does is the caller's: each step returns the next
+   * request, if any.
+   */
+  const sendInTurn = <Request extends { readonly key: ChannelKey }, Answer, Failure>(
+    first: Request,
+    steps: {
+      readonly send: (token: string, sent: Request) => Effect.Effect<Answer, Failure>;
+      readonly offline: (sent: Request) => Effect.Effect<Request | undefined>;
+      readonly saved: (sent: Request, answer: Answer) => Effect.Effect<Request | undefined>;
+      readonly failed: (
+        sent: Request,
+        token: string,
+        failure: Failure,
+      ) => Effect.Effect<Request | undefined>;
+    },
+  ): Effect.Effect<void> =>
     Effect.gen(function* () {
-      let next: EditRequest | undefined = request;
+      let next: Request | undefined = first;
       while (next !== undefined) {
-        const sent: EditRequest = next;
-        const { key } = sent;
-        const session = yield* sendingSession(key.accountId, true);
+        const sent: Request = next;
+        const session = yield* sendingSession(sent.key.accountId, true);
         if (session === undefined) {
-          // No session the server would take: as with no connection.
-          next = yield* finish(sent, { kind: "failed", problem: "offline" });
+          next = yield* steps.offline(sent);
           continue;
         }
-        const answer = yield* server
-          .editMessage(
-            session.token,
-            key.workspaceId,
-            key.channelId,
+        const answer = yield* steps.send(session.token, sent).pipe(Effect.result);
+        if (Result.isSuccess(answer)) {
+          next = yield* steps.saved(sent, answer.success);
+          yield* noteSuccess(sent.key.accountId, session.token);
+          yield* serverAnswered(sent.key.accountId);
+          continue;
+        }
+        next = yield* steps.failed(sent, session.token, answer.failure);
+      }
+    });
+
+  /** What a failed edit `sent`, made with `token`, does, and the newer text to send next. */
+  const editFailed = (sent: EditRequest, token: string, failure: EditMessageFailure) =>
+    Effect.gen(function* () {
+      const { key } = sent;
+      yield* Effect.logWarning(`Editing a message failed: ${describeFailure(failure)}`);
+      const outcome = classifyEditFailure(failure);
+      yield* noteChangeFailure(key, token, outcome);
+      switch (outcome.kind) {
+        case "failed":
+          return yield* finish(sent, outcome);
+        case "sign-in":
+          return yield* finish(sent, { kind: "failed", problem: "sign-in" });
+        case "gone": {
+          // The message is no longer there (deleted meanwhile): the edit
+          // ends, and the channel is read again, so what changed shows.
+          const next = yield* finish(sent, { kind: "gone" });
+          yield* setNotice(notices.editedMessageGone);
+          if (isOnScreen(yield* Ref.get(state), key)) {
+            yield* Effect.forkIn(checkForNewer, scope);
+          }
+          return next;
+        }
+      }
+      // `place-gone`: the channel or workspace is gone for the person.
+      const next = yield* finish(sent, { kind: "gone" });
+      yield* repairAfter(key, token, failure);
+      return next;
+    });
+
+  const runEdit = (request: EditRequest): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      yield* sendInTurn(request, {
+        send: (token, sent) =>
+          server.editMessage(
+            token,
+            sent.key.workspaceId,
+            sent.key.channelId,
             sent.messageId,
             sent.text,
             sent.editId,
-          )
-          .pipe(Effect.result);
-        if (Result.isSuccess(answer)) {
-          const { message } = answer.success;
-          yield* cache.saveChanges(key, [message], editCovers(message));
-          next = yield* finish(sent, { kind: "saved" }, message);
-          yield* noteSuccess(key.accountId, session.token);
-          yield* serverAnswered(key.accountId);
-          continue;
-        }
-        const failure = answer.failure;
-        yield* Effect.logWarning(`Editing a message failed: ${describeFailure(failure)}`);
-        const outcome = classifyEditFailure(failure);
-        yield* noteChangeFailure(key, session.token, outcome);
-        switch (outcome.kind) {
-          case "failed":
-            next = yield* finish(sent, outcome);
-            break;
-          case "sign-in":
-            next = yield* finish(sent, { kind: "failed", problem: "sign-in" });
-            break;
-          case "gone":
-            // The message is no longer there (deleted meanwhile): the edit
-            // ends, and the channel is read again, so what changed shows.
-            next = yield* finish(sent, { kind: "gone" });
-            yield* setNotice(notices.editedMessageGone);
-            if (isOnScreen(yield* Ref.get(state), key)) {
-              yield* Effect.forkIn(checkForNewer, scope);
-            }
-            break;
-          case "place-gone":
-            next = yield* finish(sent, { kind: "gone" });
-            yield* repairAfter(key, session.token, failure);
-            break;
-        }
-      }
+          ),
+        // No session the server would take: as with no connection.
+        offline: (sent) => finish(sent, { kind: "failed", problem: "offline" }),
+        saved: (sent, { message }) =>
+          Effect.andThen(
+            cache.saveChanges(sent.key, [message], editCovers(message)),
+            finish(sent, { kind: "saved" }, message),
+          ),
+        failed: editFailed,
+      });
       // A delete of the message asked meanwhile waited for this edit: it
       // goes now (`startWaitingDelete`).
       const waiting = yield* modifyState((current) =>
@@ -2158,6 +2284,212 @@ const makeMessages = Effect.gen(function* () {
       }
     });
 
+  /**
+   * Records the answer to the reaction `sent` (`finishReaction`), with the
+   * message as the server answered it, if any, in the same change, and
+   * returns the next request, if the person pressed again meanwhile.
+   */
+  const finishReacting = (
+    sent: ReactionRequest,
+    outcome: ReactionOutcome,
+    then: (current: MessagesState) => MessagesState = (current) => current,
+  ) =>
+    modifyState((current) => {
+      const next = then(current);
+      return applyReactionStep(next, finishReaction(reactionStateOf(next), sent, outcome));
+    });
+
+  /**
+   * Records the failure of the reaction `sent`, made with `token`, and
+   * returns the next request (`finishReacting`): what any failed change
+   * does besides (`noteChangeFailure`), then the reaction's own ends. A
+   * refusal of its own (`too-many`, `person-left`) fails like any other; a
+   * message gone (deleted meanwhile) leaves the views as a delete makes
+   * it, and the changes are caught up to learn how; a channel or workspace
+   * gone is taken away while the token is still the account's
+   * (`repairAfter`).
+   */
+  const reactionFailed = (sent: ReactionRequest, token: string, failure: SetReactionFailure) =>
+    Effect.gen(function* () {
+      const { key } = sent;
+      const outcome = classifyReactionFailure(failure);
+      yield* noteChangeFailure(key, token, outcome);
+      if (outcome.kind === "failed") {
+        return yield* finishReacting(sent, outcome);
+      }
+      if (outcome.kind === "sign-in") {
+        return yield* finishReacting(sent, { kind: "failed", problem: "sign-in" });
+      }
+      if (outcome.kind === "gone") {
+        const next = yield* finishReacting(sent, { kind: "gone" }, (current) =>
+          withMessageGone(current, key, sent.messageId),
+        );
+        yield* serverAnswered(key.accountId);
+        return next;
+      }
+      // `place-gone`: always one of these; the check narrows the type for `repairAfter`.
+      const next = yield* finishReacting(sent, { kind: "gone" });
+      if (failure instanceof ChannelNotFound || failure instanceof WorkspaceNotFound) {
+        yield* repairAfter(key, token, failure);
+      }
+      return next;
+    });
+
+  /**
+   * Sends the reaction `request`, and each newer press that waited behind
+   * it, one at a time (`sendInTurn`, `finishReaction`), and records each
+   * answer. It runs apart from the window's call, which answers at once
+   * with the press shown. Its answers apply wherever the window is
+   * meanwhile: the cache takes the message as the server answered it, and
+   * so does the state while its channel is on screen
+   * (`withChangedMessagesIn`), in the same change that ends the wish, so
+   * the pill never flickers; what the channel knows of its changes moves
+   * with no request when nothing else changed between (`editCovers`: one
+   * change). A message gone (404) ends the wish with no failure and is
+   * caught up like a delete. A refusal that says a channel or workspace is
+   * gone counts only while its token is still the account's
+   * (`repairAfter`). Then the changes are caught up: none were while the
+   * reaction was out (`startChangeCatchUp`).
+   *
+   * `requestTook`, when given, learns whether `request` itself (not a
+   * newer press sent after it) was taken by the server: `true` once its
+   * answer says so, `false` for anything else, the run ending included.
+   */
+  const runReaction = (
+    request: ReactionRequest,
+    requestTook?: Deferred.Deferred<boolean>,
+  ): Effect.Effect<void> => {
+    const answered = (sent: ReactionRequest, took: boolean) =>
+      sent === request && requestTook !== undefined
+        ? Effect.asVoid(Deferred.succeed(requestTook, took))
+        : Effect.void;
+    return sendInTurn(request, {
+      send: (token, sent) =>
+        server.setReaction(
+          token,
+          sent.key.workspaceId,
+          sent.key.channelId,
+          sent.messageId,
+          sent.emoji,
+          sent.on,
+        ),
+      // No session the server would take: as with no connection.
+      offline: (sent) =>
+        Effect.andThen(
+          answered(sent, false),
+          finishReacting(sent, { kind: "failed", problem: "offline" }),
+        ),
+      saved: (sent, { message }) =>
+        Effect.gen(function* () {
+          yield* cache.saveChanges(sent.key, [message], editCovers(message));
+          const next = yield* finishReacting(sent, { kind: "done" }, (current) =>
+            withChangedMessagesIn(current, sent.key, [message], editCovers(message)),
+          );
+          yield* answered(sent, true);
+          return next;
+        }),
+      failed: (sent, token, failure) =>
+        Effect.gen(function* () {
+          yield* Effect.logWarning(`A reaction failed: ${describeFailure(failure)}`);
+          yield* answered(sent, false);
+          return yield* reactionFailed(sent, token, failure);
+        }),
+    }).pipe(
+      Effect.andThen(catchUpChanges),
+      Effect.ensuring(
+        requestTook === undefined ? Effect.void : Deferred.succeed(requestTook, false),
+      ),
+    );
+  };
+
+  /**
+   * Applies a step of the reaction rules to the press of `emoji` on
+   * `messageId`, a message of the channel on screen that takes reactions,
+   * given whether the server's copy says the person reacted; the request
+   * it sends, if any. Nothing for a message there that takes none.
+   */
+  const pressOnScreen = (
+    messageId: string,
+    emoji: string,
+    step: (
+      current: ReactionState,
+      reacted: boolean,
+    ) => readonly [ReactionRequest | undefined, ReactionState],
+  ) =>
+    modifyState((current) => {
+      const message = reactableOnScreen(current, messageId);
+      return message === undefined
+        ? ([undefined, current] as const)
+        : applyReactionStep(current, step(reactionStateOf(current), reactedWith(message, emoji)));
+    });
+
+  const setReaction = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+    emoji: string,
+    on: boolean,
+  ) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const key = { accountId, workspaceId, channelId };
+      if (!(yield* onScreenOrLog(key, "react to a message"))) {
+        return Effect.succeed(false);
+      }
+      const request = yield* pressOnScreen(messageId, emoji, (current, reacted) =>
+        startReaction(current, key, messageId, emoji, on, reacted),
+      );
+      if (request === undefined) {
+        return Effect.succeed(false);
+      }
+      if (!request.on) {
+        yield* Effect.forkIn(runReaction(request), scope);
+        return Effect.succeed(false);
+      }
+      const took = yield* Deferred.make<boolean>();
+      yield* Effect.forkIn(runReaction(request, took), scope);
+      return Deferred.await(took);
+    });
+
+  const retryReaction = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+    emoji: string,
+  ) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const key = { accountId, workspaceId, channelId };
+      if (!(yield* onScreenOrLog(key, "react to a message again"))) {
+        return;
+      }
+      const request = yield* pressOnScreen(messageId, emoji, (current, reacted) =>
+        retryPress(current, key, messageId, emoji, reacted),
+      );
+      if (request !== undefined) {
+        yield* Effect.forkIn(runReaction(request), scope);
+      }
+    });
+
+  const dismissReactionFailure = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+    emoji: string,
+  ) =>
+    Effect.gen(function* () {
+      const key = { accountId, workspaceId, channelId };
+      if (yield* onScreenOrLog(key, "dismiss a reaction's failure")) {
+        yield* updateState((current) => ({
+          ...current,
+          reactionFailures: dismissFailure(current.reactionFailures, key, messageId, emoji),
+        }));
+      }
+    });
+
   const editMessage = (
     accountId: string,
     workspaceId: string,
@@ -2274,9 +2606,19 @@ const makeMessages = Effect.gen(function* () {
       const latest = keepLatestKnownOf(current, kept);
       const edits = keepEditsOf(latest.edits, kept);
       const deletes = keepDeletesOf(latest.deletes, kept);
-      return edits === latest.edits && deletes === latest.deletes
+      const reactions = keepReactionsOf(reactionStateOf(latest), kept);
+      return edits === latest.edits &&
+        deletes === latest.deletes &&
+        reactions.wishes === latest.reactionWishes &&
+        reactions.failures === latest.reactionFailures
         ? latest
-        : { ...latest, edits, deletes };
+        : {
+            ...latest,
+            edits,
+            deletes,
+            reactionWishes: reactions.wishes,
+            reactionFailures: reactions.failures,
+          };
     });
     // The passes of cached changes of an account signed out or removed.
     yield* stopCachedPasses((key) => !kept.has(key.slice(0, key.indexOf(" "))));
@@ -2429,6 +2771,9 @@ const makeMessages = Effect.gen(function* () {
     deleteMessage,
     retryMessageDelete,
     cancelMessageDelete,
+    setReaction,
+    retryReaction,
+    dismissReactionFailure,
     openLink,
   });
 });
@@ -2457,12 +2802,15 @@ export class Messages extends Context.Service<
     channelAdvanced(key: ChannelKey, sequence: number): Effect.Effect<void>;
     /**
      * The live connection says messages channel `key` already had changed
-     * (an edit): its latest change is at least `change`. Noted for any
-     * channel, so one opened later knows its cached run is behind; for
-     * the channel on screen, the changes are caught up (`changeCatchUp.ts`),
-     * and this waits for it. A number already reached does nothing.
+     * (an edit, a delete, a reaction): its latest change is at least
+     * `change`. Noted for any channel, so one opened later knows its cached
+     * run is behind; for the channel on screen, the changes are caught up
+     * (`changeCatchUp.ts`), and this waits for it, unless the notice said
+     * `reactionOnly`: then the read starts a moment later
+     * (`reactionReadDelayMillis`) and this does not wait. A number already
+     * reached does nothing.
      */
-    messagesChanged(key: ChannelKey, change: number): Effect.Effect<void>;
+    messagesChanged(key: ChannelKey, change: number, reactionOnly?: boolean): Effect.Effect<void>;
     /**
      * A live connection to `workspaceId` with `session` opened, or passed a
      * check: once the server answers, the account's waiting messages go;
@@ -2657,6 +3005,46 @@ export class Messages extends Context.Service<
       workspaceId: string,
       channelId: string,
       messageId: string,
+    ): Effect.Effect<void>;
+    /**
+     * A press of reaction `emoji` (as shown on a pill; the server applies
+     * the strict rule) on the saved
+     * message `messageId` of the channel on screen: adds it (`on`) or takes
+     * it back. It shows at once over the server's reactions
+     * (`messageReactions.ts`), goes to the server apart from this call
+     * (after a request about the same emoji still out), and the server's
+     * answer replaces it. Never queued for later: with no connection it
+     * fails, for Try again. Does nothing for a channel not on screen, or a
+     * message there that takes no reaction (a history line, a deleted one).
+     * Answers at once with an effect that waits for whether this press
+     * sent a request that adds the reaction and the server took it (a
+     * press that waits behind one out, or asks for what the server already
+     * says, sends none; one that fails, offline too, did not take), which
+     * the bar's quick reactions count.
+     */
+    setReaction(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+      emoji: string,
+      on: boolean,
+    ): Effect.Effect<Effect.Effect<boolean>>;
+    /** Try again: presses again the failed reaction `emoji` on `messageId` of the channel on screen. */
+    retryReaction(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+      emoji: string,
+    ): Effect.Effect<void>;
+    /** Dismiss: drops the failure of reaction `emoji` on `messageId` of the channel on screen. */
+    dismissReactionFailure(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+      emoji: string,
     ): Effect.Effect<void>;
     /** Opens a link from a message in the system browser, if `safeLinkUrl` allows it. */
     openLink(url: string): Effect.Effect<void>;

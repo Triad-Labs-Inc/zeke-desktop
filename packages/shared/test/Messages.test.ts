@@ -28,6 +28,7 @@ import {
   ThreadPage,
   threadRepliesPath,
 } from "../src/index.ts";
+import { isReactionEmoji, maxReactionEmojiLength } from "../src/reactionEmoji.ts";
 
 const fails = <A, E>(effect: Effect.Effect<A, E>) =>
   Effect.gen(function* () {
@@ -485,6 +486,48 @@ describe("a deleted message", () => {
     assert.isFalse(isDroppedMessage({ deletedAt: at, thread: { replyCount: 1 } }));
     assert.isTrue(isDroppedMessage({ deletedAt: at, thread: null }));
   });
+});
+
+describe("a message's reactions", () => {
+  it.effect("read by shape only: an emoji this runtime does not know, and wider caps", () =>
+    Effect.gen(function* () {
+      const decodePage = Schema.decodeUnknownEffect(MessagePage);
+      // A ZWJ sequence no Unicode names yet: a newer server's runtime may.
+      const unknown = "\u{1F408}\u200D\u{1F984}";
+      assert.isFalse(isReactionEmoji(unknown));
+      const people = Array.from({ length: 12 }, (_, index) => ({
+        userId: `u${index}`,
+        name: `Person ${index}`,
+      }));
+      const reactions = [
+        { emoji: unknown, count: 13, reacted: true, people },
+        ...Array.from({ length: 24 }, (_, index) => ({
+          emoji: String.fromCodePoint(0x1f600 + index),
+          count: 1,
+          reacted: false,
+          people: [],
+        })),
+      ];
+      const page = yield* decodePage({
+        _tag: "MessagePage",
+        messages: [{ ...encodedMessage, reactions }],
+        latestSequence: 1,
+        hasMore: false,
+      });
+      assert.strictEqual(page.messages[0]?.reactions?.[0]?.emoji, unknown);
+      assert.lengthOf(page.messages[0]?.reactions ?? [], 25);
+      // Still refused: an empty emoji, a control character, a negative count.
+      const decodeMessage = Schema.decodeUnknownEffect(Message);
+      for (const reaction of [
+        { emoji: "", count: 1, reacted: false, people: [] },
+        { emoji: "a\u0007", count: 1, reacted: false, people: [] },
+        { emoji: "x".repeat(maxReactionEmojiLength + 1), count: 1, reacted: false, people: [] },
+        { emoji: "👍", count: -1, reacted: false, people: [] },
+      ]) {
+        yield* fails(decodeMessage({ ...encodedMessage, reactions: [reaction] }));
+      }
+    }),
+  );
 });
 
 describe("ThreadPage", () => {

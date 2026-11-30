@@ -17,6 +17,8 @@ export const refusalStatuses = {
   ConversationPersonGone: 403,
   MessageNotFound: 404,
   ReplyNotAllowed: 403,
+  TooManyReactions: 409,
+  ReactingTooFast: 429,
 } as const;
 
 /** The tag of a refusal the server answers with (see {@link refusalStatuses}). */

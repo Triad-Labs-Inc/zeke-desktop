@@ -5,7 +5,7 @@ import {
   type OlderMessagesStatus,
 } from "@zeke/shared";
 import { ChevronRightIcon, MessageSquareIcon, TrashIcon } from "lucide-react";
-import { createContext, memo, type ReactNode, useContext, useId, useMemo } from "react";
+import { memo, type ReactNode, useId, useMemo } from "react";
 import { historyLineText } from "../lib/conversations.ts";
 import {
   deletedMessageText,
@@ -40,6 +40,8 @@ import {
 import type { MessagesController } from "../lib/useMessages.ts";
 import { cn } from "../lib/utils.ts";
 import { useMessageBar } from "../lib/messageBar.ts";
+import { type RowsBlocked, RowsBlockedContext, useRowsBlocked } from "../lib/rowsBlocked.ts";
+import { reactionFailuresByMessage, reactionsKeyOf } from "../lib/messageReactions.ts";
 import {
   MessageActionBar,
   MessageActionButton,
@@ -56,6 +58,12 @@ import {
   PendingEditText,
   useAnnouncedLine,
 } from "./message-edit.tsx";
+import {
+  BarReactions,
+  type ListReacting,
+  ReactionFailureLines,
+  ReactionPills,
+} from "./message-reactions.tsx";
 import { MessageText } from "./message-text.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { AvatarGroup } from "./ui/avatar.tsx";
@@ -135,8 +143,10 @@ export const offersNoThread = (): RowThread => noThread;
  * the "NEW" line sits above the first message past it that someone else
  * wrote. `editing` says which of the person's messages has its edit box
  * open and what each edit not saved yet shows; `deleting`, what each
- * delete not done yet shows. A deleted message that keeps its place for
- * its replies is a {@link DeletedRow}. Goes inside an `<ol>`.
+ * delete not done yet shows; `reacting`, whether the person may react
+ * and what each press that did not take shows. A deleted message that
+ * keeps its place for its replies is a {@link DeletedRow}. Goes inside an
+ * `<ol>`.
  */
 export function MessageRows({
   messages,
@@ -146,6 +156,7 @@ export function MessageRows({
   threadOf,
   editing,
   deleting,
+  reacting,
   onOpenLink,
   onOpenThread,
 }: {
@@ -158,9 +169,14 @@ export function MessageRows({
   threadOf: (message: MessageViewEncoded) => RowThread;
   editing: ListEditing;
   deleting: ListDeleting;
+  reacting: ListReacting;
   onOpenLink: (url: string) => void;
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
 }) {
+  const reactionFailures = useMemo(
+    () => reactionFailuresByMessage(reacting.failures),
+    [reacting.failures],
+  );
   const edits = useMemo(() => editsById(editing.edits), [editing.edits]);
   const deletes = useMemo(() => deletesById(deleting.deletes), [deleting.deletes]);
   // "Today" and "Yesterday" are worked out from the clock whenever the
@@ -169,11 +185,17 @@ export function MessageRows({
     () => layoutMessages(messages, undefined, days, newAfterSequence),
     [messages, days, newAfterSequence],
   );
-  // Why Edit and Delete are off, read by the one bar mounted (`RowBar`),
-  // so a connection that drops or returns renders no row.
+  // Why Edit, Delete and reacting are off, read by the one bar mounted
+  // (`RowBar`), so a connection that drops or returns renders no row and
+  // no pill. Only the rows that may be reacted to take the
+  // reason for reacting, as for Edit.
   const blocked = useMemo<RowsBlocked>(
-    () => ({ edit: editing.blocked, delete: deleting.blocked }),
-    [editing.blocked, deleting.blocked],
+    () => ({
+      edit: editing.blocked,
+      delete: deleting.blocked,
+      react: reacting.canReact ? reacting.blocked : null,
+    }),
+    [editing.blocked, deleting.blocked, reacting.canReact, reacting.blocked],
   );
   const rows = layout.map(({ message, startsGroup, dayLabel, startsNew, when }) => {
     if (message.deleted) {
@@ -222,6 +244,13 @@ export function MessageRows({
         onDelete={deleting.onDelete}
         onRetryDelete={deleting.onRetry}
         onCancelDelete={deleting.onCancel}
+        reactionsKey={reactionsKeyOf(message.reactions)}
+        reactionFailuresKey={reactionFailures.get(message.id) ?? null}
+        canReact={reacting.canReact}
+        onAddReaction={reacting.onAddReaction}
+        onReact={reacting.onReact}
+        onRetryReaction={reacting.onRetry}
+        onDismissReaction={reacting.onDismiss}
         onOpenLink={onOpenLink}
         onOpenThread={onOpenThread}
         {...threadOf(message)}
@@ -243,19 +272,6 @@ export function MessageRows({
   });
   return <RowsBlockedContext value={blocked}>{rows}</RowsBlockedContext>;
 }
-
-/** Why Edit and Delete are off in a list now (`ListEditing.blocked`, `ListDeleting.blocked`). */
-interface RowsBlocked {
-  readonly edit: string | null;
-  readonly delete: string | null;
-}
-
-/**
- * {@link RowsBlocked} of the list, provided by {@link MessageRows} and read
- * only by the bar (`RowBar`), which is mounted on one row at a time: a
- * change of it renders that bar, never the memoised rows.
- */
-const RowsBlockedContext = createContext<RowsBlocked>({ edit: null, delete: null });
 
 /**
  * The person's messages the server has not saved yet, after the loaded
@@ -456,6 +472,13 @@ function DayHeading({ label }: { label: string }) {
  * any more. Once a delete failed, the row is as usual, with the line under
  * it saying why, Try again and Cancel.
  *
+ * Its reactions (`reactionsKey`, as `reactionsKeyOf` writes them) show
+ * under its text as pills (`ReactionPills`), and each press of one that
+ * did not take as a line under them (`reactionFailuresKey`), with Try
+ * again and Dismiss. The bar over it starts with the quick reactions and
+ * Add reaction while the person may react (`canReact`). A message being
+ * deleted shows neither.
+ *
  * With `startsNew`, the "NEW" line sits above it (under its day, if it has
  * one); the layout makes such a message start a group, so its author
  * shows.
@@ -464,7 +487,8 @@ function DayHeading({ label }: { label: string }) {
  * screen. Until it has been drawn once, it counts as the estimated height
  * in `contain-intrinsic-size` (one line of text, a group's first message,
  * or one with a day above it, each 30 pixels more under the "NEW" line,
- * and {@link threadLineHeight} more with the line under it); `auto` then
+ * {@link threadLineHeight} more with the line under it, and
+ * {@link reactionsHeight} more with reactions); `auto` then
  * remembers the real height. An estimate short of the real height makes
  * the list grow as the rows near the bottom are first drawn, so keep each
  * one exact for its usual case. It also clips what the row draws
@@ -511,6 +535,13 @@ const MessageRow = memo(function MessageRow({
   onDelete,
   onRetryDelete,
   onCancelDelete,
+  reactionsKey,
+  reactionFailuresKey,
+  canReact,
+  onAddReaction,
+  onReact,
+  onRetryReaction,
+  onDismissReaction,
 }: RowThread & {
   /** For bringing it into view (`useListScroll`'s `reveal`). */
   messageId: string;
@@ -558,6 +589,17 @@ const MessageRow = memo(function MessageRow({
   onDelete: (messageId: string) => void;
   onRetryDelete: (messageId: string) => Promise<unknown>;
   onCancelDelete: (messageId: string) => Promise<unknown>;
+  /** Its reactions, as `reactionsKeyOf` writes them; `null` for none. */
+  reactionsKey: string | null;
+  /** Its presses of reactions that did not take, as `reactionFailuresByMessage` writes them; `null` for none. */
+  reactionFailuresKey: string | null;
+  /** Whether the person may react here (`ListReacting.canReact`). */
+  canReact: boolean;
+  /** Add reaction pressed: opens the list's one emoji picker (`ListReacting.onAddReaction`). */
+  onAddReaction: (messageId: string, fromBar: boolean, opener: HTMLElement) => void;
+  onReact: (messageId: string, emoji: string, on: boolean) => void;
+  onRetryReaction: (messageId: string, emoji: string) => Promise<unknown>;
+  onDismissReaction: (messageId: string, emoji: string) => Promise<unknown>;
 }) {
   const time = formatTime(sentAt);
   const deleting = deleteStatus === "deleting";
@@ -583,9 +625,12 @@ const MessageRow = memo(function MessageRow({
   const announceDeleteFailed = useAnnouncedLine(deleteFailedShown);
   const hasThreadLine =
     openThreadId !== null && (replyCount > 0 || unsentWaiting + unsentNotSent > 0);
+  // Nothing about reactions while it is being deleted: it is on its way out.
+  const showsReactions = reactionsKey !== null && !deleting;
   const estimatedHeight =
     (startsNew ? (dayLabel !== null ? 132 : 94) : dayLabel !== null ? 102 : startsGroup ? 64 : 22) +
-    (hasThreadLine ? threadLineHeight : 0);
+    (hasThreadLine ? threadLineHeight : 0) +
+    (showsReactions ? reactionsHeight : 0);
   return (
     <li
       data-message-id={messageId}
@@ -714,6 +759,21 @@ const MessageRow = memo(function MessageRow({
               onCancel={onCancelDelete}
             />
           ) : null}
+          {showsReactions ? (
+            <ReactionPills
+              messageId={messageId}
+              reactionsKey={reactionsKey}
+              canReact={canReact}
+              onAddReaction={onAddReaction}
+              onReact={onReact}
+            />
+          ) : null}
+          <ReactionFailureLines
+            messageId={messageId}
+            failuresKey={deleting ? null : reactionFailuresKey}
+            onRetry={onRetryReaction}
+            onDismiss={onDismissReaction}
+          />
           {openThreadId === null ? null : (
             <ThreadLine
               parentMessageId={openThreadId}
@@ -763,6 +823,10 @@ const MessageRow = memo(function MessageRow({
             onEdit={onEdit}
             onDelete={onDelete}
             onOpenThread={onOpenThread}
+            reactionsKey={reactionsKey}
+            canReact={canReact}
+            onAddReaction={onAddReaction}
+            onReact={onReact}
           />
         ) : (
           <MessageBarStandIn />
@@ -773,10 +837,13 @@ const MessageRow = memo(function MessageRow({
 });
 
 /**
- * The bar over a message, as {@link MessageRow} fills it: "Reply in
- * thread" with an `openThreadId`, then More, whose menu has "Edit message"
- * on the person's own (`canEdit`; off, with the reason, while editing is
- * blocked, which it reads from the list's `RowsBlockedContext`), then "Copy text", which copies the text the row shows:
+ * The bar over a message, as {@link MessageRow} fills it: while the
+ * person may react (`canReact`), the quick reactions, a divider and Add
+ * reaction (`BarReactions`), then "Reply in thread" with an
+ * `openThreadId`, then More, whose menu has "Edit message" on the
+ * person's own (`canEdit`; off, with the reason, while editing is
+ * blocked, which it reads from the list's `RowsBlockedContext`), then
+ * "Copy text", which copies the text the row shows:
  * an edit not saved yet (`pendingText`) when there is one, then, on a
  * message the person may delete (`canDelete`), a separator and "Delete
  * message…" in the destructive colour, with its key's hint (Backspace, ⌫
@@ -799,6 +866,10 @@ function RowBar({
   onEdit,
   onDelete,
   onOpenThread,
+  reactionsKey,
+  canReact,
+  onAddReaction,
+  onReact,
 }: {
   messageId: string;
   /** Mounted but out of sight: it holds the focus while another row shows its bar. */
@@ -814,9 +885,13 @@ function RowBar({
   onEdit: (messageId: string) => void;
   onDelete: (messageId: string) => void;
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
+  reactionsKey: string | null;
+  canReact: boolean;
+  onAddReaction: (messageId: string, fromBar: boolean, opener: HTMLElement) => void;
+  onReact: (messageId: string, emoji: string, on: boolean) => void;
 }) {
   const { people, inChannel } = useMentionPeople();
-  const blocked = useContext(RowsBlockedContext);
+  const blocked = useRowsBlocked();
   const editBlocked = canEdit ? blocked.edit : null;
   const deleteBlocked = canDelete ? blocked.delete : null;
   const deleteKey = useShortcutHint("backspace");
@@ -830,6 +905,14 @@ function RowBar({
         );
   return (
     <MessageActionBar messageId={messageId} hidden={hidden} className={className}>
+      {canReact ? (
+        <BarReactions
+          messageId={messageId}
+          reactionsKey={reactionsKey}
+          onAddReaction={onAddReaction}
+          onReact={onReact}
+        />
+      ) : null}
       {openThreadId === null ? null : (
         <MessageActionButton
           label="Reply in thread"
@@ -901,6 +984,12 @@ const copyText = (text: string) => {
       console.error("Could not copy a message's text");
     });
 };
+
+/**
+ * The height of {@link ReactionPills} in one line: 6 pixels above it and
+ * its 26-pixel pills. Many reactions in a narrow column wrap, taller.
+ */
+const reactionsHeight = 32;
 
 /**
  * The height of {@link ThreadLine}: 2 pixels above it, its 1px border and

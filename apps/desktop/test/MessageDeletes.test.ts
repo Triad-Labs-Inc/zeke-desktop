@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { deleteAsOf, type MessagesViewEncoded } from "@zeke/shared";
+import { deleteAsOf, messageChangesMaxLimit, type MessagesViewEncoded } from "@zeke/shared";
 import { Effect, Fiber, Logger, Random } from "effect";
 import { TestClock } from "effect/testing";
 import { existsSync, readFileSync } from "node:fs";
@@ -16,7 +16,7 @@ import {
   cachedPassDelayMillis,
   cachedPassSpacingMillis,
   maxCachedChannelsPerPass,
-  maxChangeCatchUpDistance,
+  maxChangeCatchUpPages,
 } from "../src/main/messages/changeCatchUp.ts";
 import { Messages } from "../src/main/messages/Messages.ts";
 import type { Unread } from "../src/main/unread/Unread.ts";
@@ -747,25 +747,32 @@ describe("Deletes from elsewhere", () => {
   it.effect("too far behind, the newest page replaces the run, and the old rows' text leaves", () =>
     Effect.gen(function* () {
       const setup = adaWorld();
-      const { world, liveWorld, question, hello, messageRoutes, engine, token } = setup;
+      const { world, liveWorld, general, messageRoutes, engine, token } = setup;
+      messageRoutes.postMany(general, grace, messageChangesMaxLimit * maxChangeCatchUpPages);
+      const question = messageRoutes.post(general, ada, "A question");
       yield* run(
         world,
         liveWorld,
         Effect.gen(function* () {
           const messages = yield* Messages;
-          for (let index = 0; index <= maxChangeCatchUpDistance; index += 1) {
-            messageRoutes.edit(hello, `Version ${index}`);
+          // Every message changed: more than five pages of changes.
+          const posted = messageRoutes.messagesOf(general.id).slice(2, -1);
+          for (const message of posted) {
+            messageRoutes.edit(message, `Edited ${message.sequence}`);
           }
           messageRoutes.remove(question);
+          const newest = posted.at(-1);
+          if (newest === undefined) throw new Error("No message");
           yield* messages.catchUpWorkspace({ accountId: ada.id, token }, engine);
           const caught = yield* waitForMessages(
             (view) =>
               rowOf(view, question) === undefined &&
-              rowOf(view, hello)?.text === `Version ${maxChangeCatchUpDistance}`,
+              rowOf(view, newest)?.text === `Edited ${newest.sequence}`,
           );
           assert.isDefined(caught.channel);
-          assert.deepStrictEqual(changeReads(world), []);
           yield* settleALot;
+          // Five pages that each said more follow, then the newest page.
+          assert.lengthOf(changeReads(world), maxChangeCatchUpPages);
           assert.deepStrictEqual(cacheFileHolds(setup, "A question"), {
             inRows: false,
             inLog: false,
@@ -1170,39 +1177,76 @@ describe("Changes in a saved channel not on screen", () => {
       }),
   );
 
-  it.effect("too far behind, drop the saved run with no request, and the next open loads it", () =>
-    Effect.gen(function* () {
-      const setup = adaWorld();
-      const { world, liveWorld, messageRoutes, plans, engine, token } = setup;
-      const plan = messageRoutes.post(plans, grace, "zq-old-plan");
-      const other = messageRoutes.post(plans, grace, "zq-other-plan");
-      yield* run(
-        world,
-        liveWorld,
-        Effect.gen(function* () {
-          yield* showChannel(setup, plans.id);
-          yield* showChannel(setup, setup.general.id);
-          for (let index = 0; index <= maxChangeCatchUpDistance; index += 1) {
-            messageRoutes.edit(plan, `Version ${index}`);
-          }
-          messageRoutes.remove(other);
-          const readsBefore = changeReads(world).length;
-          yield* (yield* Messages).catchUpWorkspace({ accountId: ada.id, token }, engine);
-          yield* settleALot;
-          yield* TestClock.adjust("1 second");
-          yield* settleALot;
-          assert.lengthOf(changeReads(world).slice(readsBefore), 0);
-          assert.deepStrictEqual(cacheFileHolds(setup, "zq-other-plan"), {
-            inRows: false,
-            inLog: false,
-          });
-          assert.isFalse(cacheFileHolds(setup, "zq-old-plan").inRows);
-          const opened = yield* showChannel(setup, plans.id);
-          assert.isUndefined(rowOf(opened, other));
-          assert.strictEqual(rowOf(opened, plan)?.text, `Version ${maxChangeCatchUpDistance}`);
-        }),
-      );
-    }),
+  it.effect(
+    "many changes of a few messages are one page: the saved run is caught up, not dropped",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, messageRoutes, plans, engine, token } = setup;
+        const plan = messageRoutes.post(plans, grace, "zq-old-plan");
+        const other = messageRoutes.post(plans, grace, "zq-other-plan");
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            yield* showChannel(setup, plans.id);
+            yield* showChannel(setup, setup.general.id);
+            const changes = messageChangesMaxLimit * maxChangeCatchUpPages + 1;
+            for (let index = 1; index <= changes; index += 1) {
+              messageRoutes.edit(plan, `Version ${index}`);
+            }
+            messageRoutes.remove(other);
+            const readsBefore = changeReads(world).length;
+            yield* (yield* Messages).catchUpWorkspace({ accountId: ada.id, token }, engine);
+            yield* settleALot;
+            yield* TestClock.adjust("1 second");
+            yield* settleALot;
+            // Past 500 change numbers, yet one page of two messages.
+            assert.lengthOf(changeReads(world).slice(readsBefore), 1);
+            assert.deepStrictEqual(cacheFileHolds(setup, "zq-other-plan"), {
+              inRows: false,
+              inLog: false,
+            });
+            assert.isTrue(cacheFileHolds(setup, `Version ${changes}`).inRows);
+            const opened = yield* showChannel(setup, plans.id);
+            assert.isUndefined(rowOf(opened, other));
+            assert.strictEqual(rowOf(opened, plan)?.text, `Version ${changes}`);
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "more than five pages of changed messages: drop the saved run, and the next open loads it",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, messageRoutes, plans, engine, token } = setup;
+        messageRoutes.postMany(plans, grace, messageChangesMaxLimit * maxChangeCatchUpPages);
+        const plan = messageRoutes.post(plans, grace, "zq-old-plan");
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            yield* showChannel(setup, plans.id);
+            yield* showChannel(setup, setup.general.id);
+            for (const message of messageRoutes.messagesOf(plans.id)) {
+              messageRoutes.edit(message, `Edited ${message.sequence}`);
+            }
+            const readsBefore = changeReads(world).length;
+            yield* (yield* Messages).catchUpWorkspace({ accountId: ada.id, token }, engine);
+            yield* settleALot;
+            yield* TestClock.adjust("1 second");
+            yield* settleALot;
+            // Five pages that each said more follow, then the run goes.
+            assert.lengthOf(changeReads(world).slice(readsBefore), maxChangeCatchUpPages);
+            assert.isFalse(cacheFileHolds(setup, "zq-old-plan").inRows);
+            assert.isFalse(cacheFileHolds(setup, `Edited ${plan.sequence}`).inRows);
+            const opened = yield* showChannel(setup, plans.id);
+            assert.strictEqual(rowOf(opened, plan)?.text, `Edited ${plan.sequence}`);
+          }),
+        );
+      }),
   );
 });
 

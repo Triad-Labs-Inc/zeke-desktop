@@ -47,6 +47,10 @@ import {
   MemberNotFound,
   MessageChanges,
   MessageDeleted,
+  MessageReactionChanged,
+  messageReactionPath,
+  type ReactingTooFast,
+  type TooManyReactions,
   MessageEdited,
   MessageNotFound,
   messagePath,
@@ -110,7 +114,9 @@ import {
   noSuchWorkspace,
   notAllowedOrInvalid,
   personGone,
+  reactingTooFast,
   refusalTagOf,
+  tooManyReactions,
   withSentence,
 } from "./serverRefusals.ts";
 
@@ -197,6 +203,7 @@ const encodeSetChannelNotify = Schema.encodeEffect(SetChannelNotifyRequest);
 const decodeMessageSent = Schema.decodeUnknownEffect(MessageSent);
 const decodeMessageEdited = Schema.decodeUnknownEffect(MessageEdited);
 const decodeMessageDeleted = Schema.decodeUnknownEffect(MessageDeleted);
+const decodeMessageReactionChanged = Schema.decodeUnknownEffect(MessageReactionChanged);
 const encodeEditMessage = Schema.encodeEffect(EditMessageRequest);
 const decodeMessageChanges = Schema.decodeUnknownEffect(MessageChanges);
 const encodeSendMessage = Schema.encodeEffect(SendMessageRequest);
@@ -264,6 +271,20 @@ export type EditMessageFailure = ChannelsCallFailure | ConversationPersonGone | 
  * deleted answers the same).
  */
 export type DeleteMessageFailure = ChannelsCallFailure | MessageNotFound;
+
+/**
+ * Every way adding or taking back a reaction can fail: a channel call's
+ * failures (a 403 `WorkspaceActionNotAllowed` for someone who may not post
+ * there, or a history line), a one-to-one whose other person left, a
+ * message that is not a message of the channel (any more), and a new emoji
+ * past the message's most, and too many reaction requests in a short while.
+ */
+export type SetReactionFailure =
+  | ChannelsCallFailure
+  | ConversationPersonGone
+  | MessageNotFound
+  | TooManyReactions
+  | ReactingTooFast;
 
 /**
  * Every way reading a thread can fail: a channel call's failures, and a
@@ -491,6 +512,22 @@ export class ServerApi extends Context.Service<
       channelId: string,
       messageId: string,
     ): Effect.Effect<MessageDeleted, DeleteMessageFailure>;
+
+    /**
+     * Adds (`on`) or takes back the person's reaction `emoji` on message
+     * `messageId`, with `PUT` or `DELETE …/messages/<id>/reactions/<emoji>`
+     * and no body, answered with the message as the server has it now
+     * (`MessageReactionChanged`). Idempotent on the server: asking for what
+     * is already so answers the message as it is.
+     */
+    setReaction(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+      emoji: string,
+      on: boolean,
+    ): Effect.Effect<MessageReactionChanged, SetReactionFailure>;
 
     /**
      * The messages of a channel changed after change `changedAfter`, from
@@ -728,7 +765,7 @@ const jsonRequest = (
  * body-less `DELETE` and leave routes included: it is its CSRF rule.
  */
 const bodylessJsonRequest = (
-  method: "POST" | "DELETE",
+  method: "POST" | "PUT" | "DELETE",
   headers: Record<string, string>,
 ): RequestOptions => ({
   method,
@@ -776,7 +813,16 @@ const failureFor = <Refusal extends { readonly _tag: RefusalTag }>(
       return new NotSignedIn({ message: "Sign in to continue." });
     // The server, or a proxy in front of it, says to come back later: a
     // send keeps waiting for as long as it takes (see `sendQueue.ts`).
-    case 429:
+    // Only a 429 with the tag of a 429 refusal the call lists (a reaction's
+    // `ReactingTooFast`) is that refusal: a proxy's 429 is not ours.
+    case 429: {
+      const tag = refusalTagOf(body);
+      const tooFast = refusals.find(
+        ({ _tag: candidateTag }) =>
+          candidateTag === tag && refusalStatuses[candidateTag] === status,
+      );
+      return tooFast ?? new ServerUnreachable({ reason: "unavailable" });
+    }
     case 502:
     case 503:
     case 504:
@@ -1197,6 +1243,31 @@ const makeServerApi = ({
         bodylessJsonRequest("DELETE", bearer(token)),
         [noSuchWorkspace, noSuchChannel, noSuchMessage],
         decodeMessageDeleted,
+      ),
+
+    setReaction: (token, workspaceId, channelId, messageId, emoji, on) =>
+      Effect.try({
+        // `encodeURIComponent` throws on a lone surrogate; the IPC's rule
+        // refuses one, and this keeps a throw a failure of the call, never
+        // a defect that would leave the press waiting for ever.
+        try: () => messageReactionPath(workspaceId, channelId, messageId, emoji),
+        catch: () => unexpectedAnswer,
+      }).pipe(
+        Effect.flatMap((path) =>
+          sendReadingRefusals(
+            path,
+            bodylessJsonRequest(on ? "PUT" : "DELETE", bearer(token)),
+            [
+              noSuchWorkspace,
+              noSuchChannel,
+              personGone,
+              noSuchMessage,
+              tooManyReactions,
+              reactingTooFast,
+            ],
+            decodeMessageReactionChanged,
+          ),
+        ),
       ),
 
     listMessagesChangedAfter: (token, workspaceId, channelId, options) =>

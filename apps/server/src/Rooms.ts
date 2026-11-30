@@ -26,6 +26,12 @@ const checkTimeout = Duration.seconds(2);
  */
 const onlineTimeout = Duration.seconds(2);
 
+/**
+ * How long a reaction waits for the room to count it: past it the
+ * reaction is refused as too fast (`admitReaction`).
+ */
+const admitTimeout = Duration.seconds(1);
+
 /** How long the room may take to accept a WebSocket. */
 const connectTimeout = Duration.seconds(10);
 
@@ -52,6 +58,13 @@ export interface RoomTransport {
   readonly tell: (workspaceId: string, command: RoomCommand) => Effect.Effect<void, unknown>;
   /** The user ids the room says are online now (`onlineUserIds` in `roomRouting.ts`). */
   readonly online: (workspaceId: string) => Effect.Effect<ReadonlyArray<string>, unknown>;
+  /**
+   * Counts one reaction request of `userId`; whether it is within their
+   * limit. A room still on code from before the limit answers yes: the
+   * transport tells that case apart (`cloudflareRooms.ts`), since any
+   * failure here refuses the reaction.
+   */
+  readonly admitReaction: (workspaceId: string, userId: string) => Effect.Effect<boolean, unknown>;
   /**
    * Runs `effect` after the current request without delaying its response,
    * and keeps the request alive until it ends (a Worker's `waitUntil`).
@@ -135,6 +148,20 @@ export class Rooms extends Context.Service<
     readonly onlineUsers: (workspaceId: string) => Effect.Effect<ReadonlyArray<string>>;
 
     /**
+     * Counts one reaction request of `userId` (read from the session) in
+     * the workspace's room, before the write, and answers whether it is
+     * within `reactionToggleLimit` (`live/reactionLimits.ts`). It never
+     * fails: when the room cannot be asked, or takes more than a second,
+     * it answers no (logged as a fixed sentence), and the route refuses
+     * with 429 `ReactingTooFast`. Answering yes there would let a burst
+     * that queues the room past the second, or gets it reported
+     * overloaded, through uncounted: the very flood the limit stops. Only
+     * a room on code from before the limit (a deploy in progress) lets
+     * reactions through, and the transport answers yes for it.
+     */
+    readonly admitReaction: (workspaceId: string, userId: string) => Effect.Effect<boolean>;
+
+    /**
      * Runs `work` after the current request, without delaying its answer:
      * what a write does for the rooms once it is saved (`tellRooms.ts`).
      * It returns at once and never fails; `work` has ten seconds, and
@@ -155,6 +182,7 @@ export class Rooms extends Context.Service<
     check: () => Effect.fail(liveUnavailable),
     tell: () => Effect.void,
     onlineUsers: () => Effect.succeed([]),
+    admitReaction: () => Effect.succeed(true),
     inBackground: () => Effect.void,
   });
 
@@ -219,6 +247,21 @@ export class Rooms extends Context.Service<
             Effect.logWarning("Asking a room who is online failed.").pipe(
               Effect.as<ReadonlyArray<string>>([]),
             ),
+          ),
+        ),
+
+      admitReaction: (workspaceId, userId) =>
+        transport.admitReaction(workspaceId, userId).pipe(
+          Effect.timeoutOption(admitTimeout),
+          Effect.flatMap((answer) =>
+            Option.isNone(answer)
+              ? Effect.logWarning("Asking a room to count a reaction failed: it timed out.").pipe(
+                  Effect.as(false),
+                )
+              : Effect.succeed(answer.value),
+          ),
+          Effect.catchCause(() =>
+            Effect.logWarning("Asking a room to count a reaction failed.").pipe(Effect.as(false)),
           ),
         ),
 

@@ -99,6 +99,9 @@ export const IpcChannel = {
   deleteMessage: "messages:delete",
   retryMessageDelete: "messages:retry-delete",
   cancelMessageDelete: "messages:cancel-delete",
+  setReaction: "messages:set-reaction",
+  retryReaction: "messages:retry-reaction",
+  dismissReactionFailure: "messages:dismiss-reaction-failure",
   openMessageLink: "messages:open-link",
   /** Main to window: the messages of the channel on screen, or the notice, changed. */
   messagesChanged: "messages:changed",
@@ -252,6 +255,9 @@ export const messagesChannels = [
   IpcChannel.deleteMessage,
   IpcChannel.retryMessageDelete,
   IpcChannel.cancelMessageDelete,
+  IpcChannel.setReaction,
+  IpcChannel.retryReaction,
+  IpcChannel.dismissReactionFailure,
   IpcChannel.openMessageLink,
 ] as const;
 
@@ -737,6 +743,47 @@ export interface ZekeApi {
     workspaceId: string,
     channelId: string,
     messageId: string,
+  ): Promise<MessagesViewEncoded>;
+  /**
+   * A press of a reaction: adds (`on`) or takes back the person's `emoji`
+   * on the saved message `messageId` (a written message of
+   * `channel.messages` or the open thread, not deleted). It answers at once
+   * with the view showing the press in the message's `reactions`; the
+   * server's answer then replaces the pill with the server's own, with no
+   * flicker. A newer press of the same emoji while one is out shows at
+   * once and goes after it. It is never kept for later: with no
+   * connection it fails, and the pill is back as it was, with a failure in
+   * `channel.reactionFailures`. `emoji` is a pill's emoji as shown, or,
+   * from the picker and the bar, one RGI emoji in its canonical form
+   * (`reactionEmojiOf` gives it, so "❤" is sent as "❤️"); the main process
+   * checks only its shape, and the server refuses one its rule does not
+   * take, which shows as the failure. It does nothing for a channel no longer on screen or a message that
+   * takes no reaction. A press that sends an add also counts toward the
+   * bar's quick reactions (`quickReactions`).
+   */
+  setReaction(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+    emoji: string,
+    on: boolean,
+  ): Promise<MessagesViewEncoded>;
+  /** Try again: presses again the failed reaction `emoji` on `messageId` (of `channel.reactionFailures`). */
+  retryReaction(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+    emoji: string,
+  ): Promise<MessagesViewEncoded>;
+  /** Dismiss: drops the failure of reaction `emoji` on `messageId`, leaving the pill as it is. */
+  dismissReactionFailure(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+    emoji: string,
   ): Promise<MessagesViewEncoded>;
   /**
    * Opens a link from a message in the system browser, after the main

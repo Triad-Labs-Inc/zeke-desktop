@@ -2,9 +2,11 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { MessagesViewEncoded } from "@zeke/shared";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
+import { loadEmojiNames } from "../src/renderer/lib/emojiNames.ts";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
+import { quickReactionLabel, reactionPillLabel } from "../src/renderer/lib/messageReactions.ts";
 import {
   adaAccount,
   emptyChannels,
@@ -23,8 +25,24 @@ vi.mock("../src/renderer/lib/messageGroups.ts", async (importOriginal) => {
   return { ...original, formatTime: vi.fn<typeof original.formatTime>(original.formatTime) };
 });
 
+// A pill names itself once per render, and the bar names each quick
+// reaction once per render: how the connection test counts them.
+vi.mock("../src/renderer/lib/messageReactions.ts", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../src/renderer/lib/messageReactions.ts")>();
+  return {
+    ...original,
+    reactionPillLabel: vi.fn<typeof original.reactionPillLabel>(original.reactionPillLabel),
+    quickReactionLabel: vi.fn<typeof original.quickReactionLabel>(original.quickReactionLabel),
+  };
+});
+
 // The edit box scrolls itself into view, which jsdom cannot.
 installDialogShims();
+
+// The emoji's names, which the quick reactions say, loaded before any row draws.
+beforeAll(async () => {
+  await loadEmojiNames();
+});
 
 afterEach(() => {
   cleanup();
@@ -65,6 +83,19 @@ const manyMessages = (count: number): MessageEncoded[] =>
       change: index % 5 === 0 ? index + 1 : 0,
       canEdit: person === 0,
       deleted: false,
+      // Some with reactions, which must not make a row render again when
+      // they did not change either.
+      reactions:
+        index % 7 === 0
+          ? [
+              {
+                emoji: "👍",
+                count: 2,
+                reacted: false,
+                people: [{ userId: "u-1", name: "Grace Hopper" }],
+              },
+            ]
+          : [],
     };
   });
 
@@ -91,6 +122,7 @@ const messagesView = (
     deletes: [],
     editAvailability: "available",
     moderates: false,
+    reactionFailures: [],
     ...extra,
   },
 });
@@ -238,4 +270,95 @@ describe("Adding a message to the list", () => {
       expect(item.textContent).toContain("You are offline");
     });
   }
+
+  it("renders only the row whose reactions change", async () => {
+    const zeke = renderList(manyMessages(loaded));
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const renders = vi.mocked(formatTime);
+    renders.mockClear();
+    const changed = manyMessages(loaded).map((message) =>
+      message.id === "m-50"
+        ? {
+            ...message,
+            reactions: [{ emoji: "🎉", count: 1, reacted: true, people: [] }],
+          }
+        : message,
+    );
+    act(() => zeke.pushMessages(messagesView(changed)));
+    const row = within(list).getAllByRole("listitem")[49]!;
+    expect(
+      within(row).getByRole("button", { name: "party popper, 1 reaction, including yours" }),
+    ).toBeTruthy();
+    expect(renders).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders no row when the quick reactions change", async () => {
+    const zeke = renderList(manyMessages(loaded));
+    await screen.findByRole("region", { name: "Messages in #general" });
+    const renders = vi.mocked(formatTime);
+    renders.mockClear();
+    act(() =>
+      zeke.pushComposerChoices({
+        _tag: "ComposerChoicesView",
+        formattingShown: true,
+        recentEmoji: [],
+        quickReactions: ["🚀", "👍", "✅"],
+      }),
+    );
+    expect(renders).not.toHaveBeenCalled();
+  });
+
+  it("renders no row when the emoji picker opens", async () => {
+    // The picker measures its rows; jsdom lays nothing out.
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    renderList(manyMessages(loaded));
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const row = within(list).getAllByRole("listitem")[0]!;
+    const user = userEvent.setup();
+    // The bar comes to the row first, which renders it.
+    await user.hover(row);
+    const renders = vi.mocked(formatTime);
+    renders.mockClear();
+    // The one under its pills; the bar has its own.
+    await user.click(
+      within(within(row).getByRole("toolbar", { name: "Reactions" })).getByRole("button", {
+        name: "Add reaction",
+      }),
+    );
+    expect(await screen.findByRole("dialog", { name: "Add reaction" })).toBeTruthy();
+    expect(renders).not.toHaveBeenCalled();
+  });
+
+  it("renders no row and no pill when the connection drops: only the one bar", async () => {
+    const messages = manyMessages(loaded);
+    const zeke = renderList(messages);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const user = userEvent.setup();
+    await user.hover(within(list).getAllByRole("listitem")[3]!);
+    const rows = vi.mocked(formatTime);
+    const pills = vi.mocked(reactionPillLabel);
+    const bars = vi.mocked(quickReactionLabel);
+    rows.mockClear();
+    pills.mockClear();
+    bars.mockClear();
+    act(() => zeke.pushMessages(messagesView(messages, { editAvailability: "offline" })));
+    expect(
+      within(list)
+        .getAllByRole("button", { name: "React with thumbs up" })[0]
+        ?.getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(rows).not.toHaveBeenCalled();
+    // No pill: the list's mark dims them (`data-reacting-blocked`).
+    expect(pills).not.toHaveBeenCalled();
+    expect(list.querySelector("[data-reacting-blocked]")).not.toBeNull();
+    // The one bar, with its three quick reactions.
+    expect(bars).toHaveBeenCalledTimes(3);
+  });
 });

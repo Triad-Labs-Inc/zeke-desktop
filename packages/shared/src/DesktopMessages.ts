@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { MessageId } from "./Messages.ts";
+import { MessageId, ShownEmoji } from "./Messages.ts";
 
 /**
  * What the desktop window may know about the messages of the channel on
@@ -117,6 +117,32 @@ export const MessageMentionsView = Schema.Struct({
 
 export type MessageMentionsView = typeof MessageMentionsView.Type;
 
+/**
+ * One emoji's reactions on a message, as the window shows its pill, from
+ * the server's `MessageReaction` with the person's own press shown at
+ * once over it (see `ChannelMessagesView.reactionFailures` for a press
+ * that failed):
+ *
+ * - `count`: how many people reacted with it (1 or more).
+ * - `reacted`: whether the person looking did; the pill shows pressed, and
+ *   a press takes it back (`setReaction` with `on: false`).
+ * - `people`: up to ten of the others, never the person looking, in the
+ *   order they reacted, for the tooltip: the emoji, then "Lauren, Varun,
+ *   Priya and you" ("you" last, only when `reacted`), then "and 6 others"
+ *   for the rest (`count` less the people named, less one when
+ *   `reacted`). A press shown before the server answers changes `count`
+ *   and `reacted`, never `people`.
+ */
+export const MessageReactionView = Schema.Struct({
+  /** As the server stored it: only its shape is checked (`ShownEmoji`). */
+  emoji: ShownEmoji,
+  count: Schema.Int,
+  reacted: Schema.Boolean,
+  people: Schema.Array(MessageAuthorView),
+});
+
+export type MessageReactionView = typeof MessageReactionView.Type;
+
 /** One message, as the window shows it. */
 export const MessageView = Schema.Struct({
   id: Schema.String,
@@ -187,6 +213,14 @@ export const MessageView = Schema.Struct({
    * views instead.
    */
   deleted: Schema.Boolean,
+  /**
+   * Its reactions, one pill per emoji in order of first use (the server's
+   * order; a pill the person's press adds shows last), with the person's
+   * presses shown at once. Empty for none, and for a deleted message. The
+   * window offers reactions on a written message only: not on a history
+   * line (`event`), a deleted message, or an unsent one.
+   */
+  reactions: Schema.Array(MessageReactionView),
 });
 
 export type MessageView = typeof MessageView.Type;
@@ -564,6 +598,56 @@ export const MessageDeleteView = Schema.Struct({
 export type MessageDeleteView = typeof MessageDeleteView.Type;
 
 /**
+ * Why a press of a reaction did not take, for the window to say in its own
+ * words:
+ *
+ * - `offline`: the server could not be reached (no connection, a timeout,
+ *   or the server said to come back later). A reaction needs a connection:
+ *   it never waits on this computer.
+ * - `sign-in`: the server did not take the account's sign-in; the app is
+ *   checking it again.
+ * - `not-allowed`: the server refused it: the person may not post here
+ *   (they only view the channel, or left it: they join it first), or the
+ *   message takes no reaction.
+ * - `person-left`: a one-to-one whose other person left the workspace.
+ * - `too-many`: the message already carries the most different emoji
+ *   (`maxReactionsPerMessage`, 20); one of those may still be added.
+ * - `too-fast`: the person made more reaction requests in the workspace
+ *   than the server takes in a short while (`reactionToggleLimit`).
+ * - `not-done`: an answer the app did not expect.
+ */
+export const ReactionProblem = Schema.Literals([
+  "offline",
+  "sign-in",
+  "not-allowed",
+  "person-left",
+  "too-many",
+  "too-fast",
+  "not-done",
+]);
+
+export type ReactionProblem = typeof ReactionProblem.Type;
+
+/**
+ * A press of a reaction that did not take, on a message of the main list or
+ * the open thread (`messageId` names it in either): adding (`on`) or taking
+ * back `emoji`. The pill is back as the server has it. The window shows a
+ * small line by the message's reactions with Try again (`retryReaction`)
+ * and a way to dismiss it (`dismissReactionFailure`); a newer press of the
+ * same emoji on the same message replaces it. A message deleted meanwhile
+ * leaves no failure: it simply goes.
+ */
+export const ReactionFailureView = Schema.Struct({
+  messageId: Schema.String,
+  /** The pill's emoji as pressed: its shape only, as a pill shows it (`ShownEmoji`). */
+  emoji: ShownEmoji,
+  on: Schema.Boolean,
+  problem: ReactionProblem,
+});
+
+export type ReactionFailureView = typeof ReactionFailureView.Type;
+
+/**
  * Whether editing, and deleting, can work now through the account of the
  * channel on screen, for the window's Edit and Delete items (disabled,
  * with the reason, when they cannot):
@@ -662,6 +746,13 @@ export const ChannelMessagesView = Schema.Struct({
    * the server still decides.
    */
   moderates: Schema.Boolean,
+  /**
+   * The person's presses of reactions in this channel that did not take,
+   * each once by message and emoji (see {@link ReactionFailureView}).
+   * Reactions need the server, like editing: the window offers them only
+   * while `editAvailability` is `available`.
+   */
+  reactionFailures: Schema.Array(ReactionFailureView),
 });
 
 export type ChannelMessagesView = typeof ChannelMessagesView.Type;

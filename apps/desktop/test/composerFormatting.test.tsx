@@ -146,6 +146,7 @@ const messages: MessagesViewEncoded = {
     deletes: [],
     editAvailability: "available",
     moderates: false,
+    reactionFailures: [],
   },
 };
 
@@ -153,6 +154,7 @@ const choices = (extra: Partial<ComposerChoicesViewEncoded> = {}): ComposerChoic
   _tag: "ComposerChoicesView",
   formattingShown: true,
   recentEmoji: [],
+  quickReactions: ["👍", "✅", "🎉"],
   ...extra,
 });
 

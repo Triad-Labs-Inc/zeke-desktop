@@ -2,7 +2,6 @@ import {
   isDroppedMessage,
   type Message,
   type MessageChanges,
-  messageChangesMaxLimit,
   type MessageViewEncoded,
   NotSignedIn,
   WorkspaceNotFound,
@@ -13,6 +12,7 @@ import { isSameChannel } from "../channelKey.ts";
 import { latestChangeOf, raiseLatestChange } from "./latestKnown.ts";
 import { hasDeleteOut, withoutMessagesGone } from "./messageDeletes.ts";
 import { hasEditOut } from "./messageEdits.ts";
+import { hasReactionOut, withoutFailuresOf } from "./messageReactions.ts";
 import { type StartedMessagesLoad, startNewestLoad, withSummariesFrom } from "./messageLists.ts";
 import { heldMessage, type MessagesState } from "./messagesState.ts";
 import {
@@ -27,8 +27,8 @@ import { type OpenThread, threadWithout } from "./openThread.ts";
 import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
 
 /**
- * The catch-up of changes to messages the app holds (edits and deletes;
- * reactions will use the same numbers), as pure functions over the
+ * The catch-up of changes to messages the app holds (edits, deletes and
+ * reactions), as pure functions over the
  * messages' state. A live notice can be lost, so whatever one could change
  * is caught up too, without a request per message:
  *
@@ -41,7 +41,15 @@ import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
  * - While that is past the changes the channel on screen knows
  *   (`changesKnown`, the rule of `messageRuns.ts`), it reads
  *   `messagesChangedAfterPath` from there ({@link startChangeCatchUp}),
- *   one load at a time, page after page while `hasMore`. Each changed
+ *   one load at a time, page after page while `hasMore`. After a notice
+ *   that says it is a reaction alone (`reactionOnly`), not at once but a
+ *   random {@link reactionReadDelayMillis} later, timed from the first
+ *   such notice: the notices heard meanwhile join that one read, so a
+ *   burst of reactions is one read per app per window however long it
+ *   lasts, and the apps showing the channel do not all read in the same
+ *   instant. The person's own reaction shows at once from its answer; an
+ *   edit's or a delete's notice still reads at once (and covers the
+ *   reactions before it). Each changed
  *   message the app holds takes the newer copy by `change`; one it does
  *   not hold is left out, but the number moves all the same
  *   ({@link finishChangeCatchUp}). Another channel is caught up when it
@@ -63,20 +71,25 @@ import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
  *   moved one forward ({@link cachedPassMovedForward}; a pass a failure
  *   ended, or one that moved none, does not: the next notice or live check
  *   starts one), and each pass starts after the last channel the one
- *   before handled; past
- *   {@link maxChangeCatchUpDistance} its cached run is dropped with no
+ *   before handled; when {@link maxChangeCatchUpPages} pages in a row
+ *   each said more follow, its cached run is dropped with no further
  *   request, and the next open loads it ({@link cachedChangeStep}). A
  *   workspace's pass is coalesced (`makeCoalesced`): a storm of notices
  *   starts at most one more.
- * - More than {@link maxChangeCatchUpDistance} behind (an old cache file,
- *   or a long sleep), one newest page replaces the run instead (`fresh`),
- *   as `maxCatchUpDistance` does for messages: older messages then load on
- *   scrolling up, as fresh as that page says.
- * - Nothing starts while one of the person's edits or deletes is out in
- *   the channel: its answer moves the number with no request when nothing
- *   else changed between (`changesKnownAfterFeed`), and `Messages` catches
- *   up after it otherwise. So the notice of the person's own edit or
- *   delete, before or after its answer, costs nothing.
+ * - When {@link maxChangeCatchUpPages} pages in a row each said more follow
+ *   (`hasMore`: an old cache file, or a long sleep), one newest page
+ *   replaces the run instead (`fresh`), as `maxCatchUpDistance` does for
+ *   messages: older messages then load on scrolling up, as fresh as that
+ *   page says. Pages, never the distance in change numbers: a change
+ *   number counts every reaction toggled, and a page carries each changed
+ *   message once, so five hundred toggles on five messages are one small
+ *   page.
+ * - Nothing starts while one of the person's edits, deletes or reactions
+ *   is out in the channel: its answer moves the number with no request
+ *   when nothing else changed between (`changesKnownAfterFeed`), and
+ *   `Messages` catches up after it otherwise. So the notice of the
+ *   person's own edit, delete or reaction, before or after its answer,
+ *   costs nothing.
  * - A deleted message the app drops (`isDroppedMessage`) leaves the main
  *   list, the open thread and the edits and deletes with nothing out, and
  *   is remembered for the channel's stay on screen (`dropped`), so a page
@@ -86,14 +99,16 @@ import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
  * What it costs: no request while nothing changed (the numbers come with
  * answers the app asks for anyway); otherwise one request per changed
  * channel on screen, opened, or holding a cached run, per
- * {@link messageChangesMaxLimit} changes.
+ * `messageChangesMaxLimit` changed messages.
  */
 
 /**
- * How far behind (in changes) a channel's changes are caught up page by
- * page; past this one newest page replaces the run (see the top).
+ * How many pages of changes in a row may each say more follow before the
+ * catch-up gives up on the run: the next step replaces it with the newest
+ * page on screen, or drops it off screen (see the top). Up to
+ * `messageChangesMaxLimit` changed messages each.
  */
-export const maxChangeCatchUpDistance = messageChangesMaxLimit * 5;
+export const maxChangeCatchUpPages = 5;
 
 /** How many channels not on screen one pass catches up at most; the rest wait for the next. */
 export const maxCachedChannelsPerPass = 10;
@@ -103,6 +118,13 @@ export const maxCachedChannelsPerPass = 10;
  * asks for starts, at random (see the top).
  */
 export const cachedPassDelayMillis = { min: 1_000, max: 30_000 } as const;
+
+/**
+ * The window, in milliseconds, after a reaction's notice (`reactionOnly`)
+ * within which the channel on screen reads its changes, at random (see
+ * the top).
+ */
+export const reactionReadDelayMillis = { min: 1_000, max: 2_000 } as const;
 
 /** How long after a pass that left channels behind the next starts (see the top). */
 export const cachedPassSpacingMillis = 5_000;
@@ -175,17 +197,19 @@ export const cachedPassMovedForward = (
 
 /**
  * What catching up a cached channel not on screen does next, from the
- * changes its run knows and the latest it heard of: nothing when it is up
- * to date, a page of changes after `from`, or, past
- * {@link maxChangeCatchUpDistance}, dropping its run with no request.
+ * changes its run knows, the latest it heard of, and how many pages in a
+ * row said more follow (`pagesWithMore`): nothing when it is up to date, a
+ * page of changes after `from`, or, after {@link maxChangeCatchUpPages}
+ * such pages, dropping its run with no further request.
  */
 export const cachedChangeStep = (
   known: number,
   heard: number,
+  pagesWithMore: number,
 ): { readonly kind: "changes"; readonly from: number } | { readonly kind: "drop" } | undefined =>
   heard <= known
     ? undefined
-    : heard - known > maxChangeCatchUpDistance
+    : pagesWithMore >= maxChangeCatchUpPages
       ? { kind: "drop" }
       : { kind: "changes", from: known };
 
@@ -218,13 +242,16 @@ export type ChangeCatchUpStep =
 
 /**
  * Starts catching up the changes of the channel on screen, when the
- * latest change heard is past what it knows (see the top). Nothing while
- * any load of it is out (a newest page may replace the run and what it
+ * latest change heard is past what it knows (see the top): a page of
+ * changes, or, once `pagesWithMore` pages in a row said more follow
+ * ({@link maxChangeCatchUpPages}), the newest page in place of the run.
+ * Nothing while any load of it is out (a newest page may replace the run and what it
  * knows; the caller looks again after it), before it has a run, while one
  * of the person's edits is out there, or without a token it may use.
  */
 export const startChangeCatchUp = (
   state: MessagesState,
+  pagesWithMore = 0,
 ): readonly [ChangeCatchUpStep | undefined, MessagesState] => {
   const { channel } = state;
   if (
@@ -238,7 +265,8 @@ export const startChangeCatchUp = (
     channel.run === undefined ||
     channel.changesKnown === undefined ||
     hasEditOut(state.edits, channel.target) ||
-    hasDeleteOut(state.deletes, channel.target)
+    hasDeleteOut(state.deletes, channel.target) ||
+    hasReactionOut(state.reactionWishes, channel.target)
   ) {
     return [undefined, state];
   }
@@ -247,7 +275,7 @@ export const startChangeCatchUp = (
   if (heard <= known) {
     return [undefined, state];
   }
-  if (heard - known > maxChangeCatchUpDistance) {
+  if (pagesWithMore >= maxChangeCatchUpPages) {
     const [load, next] = startNewestLoad(state);
     return [load === undefined ? undefined : { kind: "newest", ...load, fresh: true }, next];
   }
@@ -330,13 +358,15 @@ const withChangedCopies = (
     droppedIds,
   );
   const gone = withoutMessagesGone(heard, key, droppedIds);
+  const reactionFailures = withoutFailuresOf(heard.reactionFailures, key, droppedIds);
   if (
     listed === channel.messages &&
     changesKnown === channel.changesKnown &&
     dropped === channel.dropped &&
     nextThread === thread &&
     gone.edits === heard.edits &&
-    gone.deletes === heard.deletes
+    gone.deletes === heard.deletes &&
+    reactionFailures === heard.reactionFailures
   ) {
     return heard;
   }
@@ -344,6 +374,7 @@ const withChangedCopies = (
     ...heard,
     edits: gone.edits,
     deletes: gone.deletes,
+    reactionFailures,
     channel: { ...channel, messages: listed, changesKnown, dropped },
     thread: nextThread,
   };
@@ -401,6 +432,7 @@ export const withMessageGone = (
     ...heard,
     edits: gone.edits,
     deletes: gone.deletes,
+    reactionFailures: withoutFailuresOf(heard.reactionFailures, key, ids),
     channel: {
       ...channel,
       messages: withoutMessages(channel.messages, ids),

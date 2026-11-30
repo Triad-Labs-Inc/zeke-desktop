@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import type { MessagesViewEncoded } from "@zeke/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/renderer/App.tsx";
@@ -34,8 +34,24 @@ const engineId = "w-engine";
 const generalId = "c-general";
 type MessageEncoded = NonNullable<MessagesViewEncoded["channel"]>["messages"][number];
 
-/** `count` messages from three people in runs of four; the first person's are the reader's. */
-const manyMessages = (count: number): MessageEncoded[] =>
+/** Five pills, each with a few people named; the reader has two of them. */
+const fivePills: MessageEncoded["reactions"] = ["👍", "🎉", "❤️", "😂", "👀"].map(
+  (emoji, index) => ({
+    emoji,
+    count: index + 2,
+    reacted: index % 2 === 0,
+    people: [
+      { userId: "u-1", name: "Grace Hopper" },
+      { userId: "u-2", name: "Alan Turing" },
+    ],
+  }),
+);
+
+/**
+ * `count` messages from three people in runs of four; the first person's
+ * are the reader's. The last `withPills` carry five pills each.
+ */
+const manyMessages = (count: number, withPills = 0): MessageEncoded[] =>
   Array.from({ length: count }, (_, index) => {
     const person = Math.floor(index / 4) % 3;
     return {
@@ -57,11 +73,40 @@ const manyMessages = (count: number): MessageEncoded[] =>
       change: index % 5 === 0 ? index + 1 : 0,
       canEdit: person === 0,
       deleted: false,
+      reactions: index >= count - withPills ? fivePills : [],
     };
   });
 
-async function timeMount(count: number) {
-  stubZeke({
+/**
+ * Mounts the list of `count` rows, the last `withPills` with five pills;
+ * the time to mount it, and the time of one connection change (the main
+ * process saying it is offline, which turns reacting off).
+ */
+async function timeMount(count: number, withPills = 0) {
+  const shown: MessagesViewEncoded = {
+    ...emptyMessages,
+    channel: {
+      accountId: adaAccount.id,
+      workspaceId: engineId,
+      channelId: generalId,
+      status: "loaded",
+      messages: manyMessages(count, withPills),
+      hasOlder: false,
+      olderStatus: "idle",
+      unsent: [],
+      unsentReplies: [],
+      thread: null,
+      sendQueueStatus: "idle",
+      queueFull: null,
+      savedOnComputer: true,
+      edits: [],
+      deletes: [],
+      editAvailability: "available",
+      moderates: false,
+      reactionFailures: [],
+    },
+  };
+  const zeke = stubZeke({
     view: { ...emptyView, accounts: [adaAccount] },
     workspaces: {
       _tag: "WorkspacesView",
@@ -100,49 +145,50 @@ async function timeMount(count: number) {
         candidates: null,
       },
     },
-    messages: {
-      ...emptyMessages,
-      channel: {
-        accountId: adaAccount.id,
-        workspaceId: engineId,
-        channelId: generalId,
-        status: "loaded",
-        messages: manyMessages(count),
-        hasOlder: false,
-        olderStatus: "idle",
-        unsent: [],
-        unsentReplies: [],
-        thread: null,
-        sendQueueStatus: "idle",
-        queueFull: null,
-        savedOnComputer: true,
-        edits: [],
-        deletes: [],
-        editAvailability: "available",
-        moderates: false,
-      },
-    },
+    messages: shown,
   });
   const started = performance.now();
   render(<App />);
   const list = await screen.findByRole("region", { name: "Messages in #general" });
   const elapsed = performance.now() - started;
   expect(within(list).getAllByRole("listitem")).toHaveLength(count);
+  const channel = shown.channel;
+  if (channel === null) throw new Error("No channel");
+  const changeStarted = performance.now();
+  act(() => {
+    zeke.pushMessages({ ...shown, channel: { ...channel, editAvailability: "offline" } });
+  });
+  const changed = performance.now() - changeStarted;
   cleanup();
-  return elapsed;
+  return { mount: elapsed, change: changed };
 }
+
+/** Times as whole milliseconds, for the log. */
+const ms = (values: ReadonlyArray<number>) => values.map((value) => Math.round(value)).join(", ");
 
 // Vitest reads `import.meta.env` from the environment; the window's types have no `process`.
 describe.runIf(import.meta.env["ZEKE_LIST_BENCHMARK"] !== undefined)(
   "Mounting the main list",
   () => {
-    it("times 200 and 1,000 rows", { timeout: 120_000 }, async () => {
+    it("times 200 and 1,000 rows, and rows with pills", { timeout: 300_000 }, async () => {
       // A first run warms up the modules and jsdom.
       await timeMount(50);
-      for (const count of [200, 1_000]) {
-        const runs = [await timeMount(count), await timeMount(count), await timeMount(count)];
-        console.log(`${count} rows: ${runs.map((run) => Math.round(run)).join(", ")} ms`);
-        expect(Math.min(...runs)).toBeGreaterThan(0);
+      await timeMount(50, 50);
+      for (const [count, withPills] of [
+        [200, 0],
+        [200, 50],
+        [200, 200],
+        [1_000, 0],
+      ] as const) {
+        const runs = [
+          await timeMount(count, withPills),
+          await timeMount(count, withPills),
+          await timeMount(count, withPills),
+        ];
+        console.log(
+          `${count} rows, ${withPills} with 5 pills: mount ${ms(runs.map((run) => run.mount))} ms; connection change ${ms(runs.map((run) => run.change))} ms`,
+        );
+        expect(Math.min(...runs.map((run) => run.mount))).toBeGreaterThan(0);
       }
     });
   },

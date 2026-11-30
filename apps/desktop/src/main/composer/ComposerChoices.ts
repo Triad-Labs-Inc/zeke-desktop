@@ -1,14 +1,22 @@
-import { type ComposerChoicesView, RecentEmoji, recentEmojiLimit } from "@zeke/shared";
+import {
+  type ComposerChoicesView,
+  defaultQuickReactions,
+  quickReactionCount,
+  ReactionEmoji,
+  RecentEmoji,
+  recentEmojiLimit,
+} from "@zeke/shared";
 import { Context, Effect, Layer, Option, Ref, Schema, Semaphore } from "effect";
 import type { SelectionFile } from "../workspaces/SelectionFile.ts";
 
 /**
  * The message box's choices on this computer: whether its formatting row
- * shows ("Aa" in the box's bottom row), and the emoji used last (the
- * emoji picker's "Recently used"). They belong to the computer, not to an
- * account, so they live in `composer.json` at the root of the user-data
- * folder, beside `appearance.json` and `mac-options.json`, and hold
- * nothing of an account's.
+ * shows ("Aa" in the box's bottom row), the emoji used last (the emoji
+ * picker's "Recently used"), and how often the person reacted with each
+ * emoji (the bar's quick reactions, {@link quickReactionsOf}). They belong
+ * to the computer, not to an account, so they live in `composer.json` at
+ * the root of the user-data folder, beside `appearance.json` and
+ * `mac-options.json`, and hold nothing of an account's.
  *
  * The row is shown until the person hides it. A file that is there but
  * cannot be read or decoded (a disk error, a newer app's layout) means
@@ -32,17 +40,85 @@ export class ComposerChoicesListener extends Context.Service<
 >()("@zeke/desktop/ComposerChoicesListener") {}
 
 /**
- * The file as written: version 1. The recent emoji are read one by one
- * (`isRecentEmoji`): a bad entry is dropped alone, and never costs the
- * row's choice.
+ * The file as written: version 1. The recent emoji and the reaction uses
+ * are read one by one (`isRecentEmoji`, `isReactionUse`): a bad entry is
+ * dropped alone, and never costs the row's choice. `reactionUses` came
+ * later; a file without it has none, and an app from before it ignores it
+ * (a struct's other keys are not read), so the version stays 1.
  */
 const ComposerChoicesFileContents = Schema.fromJsonString(
   Schema.Struct({
     version: Schema.Literal(1),
     formattingShown: Schema.Boolean,
     recentEmoji: Schema.Array(Schema.Unknown),
+    reactionUses: Schema.optionalKey(Schema.Array(Schema.Unknown)),
   }),
 );
+
+/**
+ * How often the person reacted with one emoji on this computer, and when
+ * last: `last` is a running number, larger for a later use, so ties break
+ * with no clock.
+ */
+interface ReactionUse {
+  readonly emoji: string;
+  readonly count: number;
+  readonly last: number;
+}
+
+const ReactionUseEntry = Schema.Struct({
+  emoji: ReactionEmoji,
+  count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  last: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+
+const isReactionUse = Schema.is(ReactionUseEntry);
+
+/**
+ * How many emoji's uses are kept: plenty to find the three used most, and
+ * a bound on the file. Past it, the least used goes (of those, the one
+ * used longest ago).
+ */
+export const reactionUsesLimit = 30;
+
+/** Most used first; of the same count, the one used last first. */
+const byUse = (left: ReactionUse, right: ReactionUse) =>
+  right.count - left.count || right.last - left.last;
+
+/**
+ * `uses` with one more use of `emoji`, now the latest, at most
+ * {@link reactionUsesLimit} kept. The emoji just used always stays; of
+ * the others, the least used goes first (of those, the one used longest
+ * ago), so a new emoji is never cut at once when every kept one was used
+ * more often.
+ */
+export const withReactionUse = (
+  uses: ReadonlyArray<ReactionUse>,
+  emoji: string,
+): ReadonlyArray<ReactionUse> => {
+  const last = Math.max(0, ...uses.map((use) => use.last)) + 1;
+  const known = uses.find((use) => use.emoji === emoji);
+  const others = uses
+    .filter((use) => use.emoji !== emoji)
+    .toSorted(byUse)
+    .slice(0, reactionUsesLimit - 1);
+  const used = { emoji, count: (known?.count ?? 0) + 1, last };
+  return [used, ...others].toSorted(byUse);
+};
+
+/**
+ * The bar's quick reactions from `uses`: the {@link quickReactionCount}
+ * emoji used most (ties: the one used last first), filled up with the
+ * defaults (`defaultQuickReactions`) not among them, in their order.
+ */
+export const quickReactionsOf = (uses: ReadonlyArray<ReactionUse>): ReadonlyArray<string> => {
+  const most = uses
+    .toSorted(byUse)
+    .slice(0, quickReactionCount)
+    .map((use) => use.emoji);
+  const fill = defaultQuickReactions.filter((emoji) => !most.includes(emoji));
+  return [...most, ...fill].slice(0, quickReactionCount);
+};
 
 const decodeContents = Schema.decodeUnknownOption(ComposerChoicesFileContents);
 const isRecentEmoji = Schema.is(RecentEmoji);
@@ -50,9 +126,10 @@ const isRecentEmoji = Schema.is(RecentEmoji);
 interface Choices {
   readonly formattingShown: boolean;
   readonly recentEmoji: ReadonlyArray<string>;
+  readonly reactionUses: ReadonlyArray<ReactionUse>;
 }
 
-const defaultChoices: Choices = { formattingShown: true, recentEmoji: [] };
+const defaultChoices: Choices = { formattingShown: true, recentEmoji: [], reactionUses: [] };
 
 /**
  * `recent` with `emoji` first, each emoji once, at most
@@ -83,6 +160,11 @@ const readChoices = (file: ComposerChoicesFile["Service"]) =>
     return {
       formattingShown: contents.value.formattingShown,
       recentEmoji: contents.value.recentEmoji.filter(isRecentEmoji).slice(0, recentEmojiLimit),
+      reactionUses: (contents.value.reactionUses ?? [])
+        .filter(isReactionUse)
+        .filter((use, index, all) => all.findIndex((other) => other.emoji === use.emoji) === index)
+        .toSorted(byUse)
+        .slice(0, reactionUsesLimit),
     };
   });
 
@@ -99,6 +181,7 @@ const makeComposerChoices = Effect.gen(function* () {
       _tag: "ComposerChoicesView" as const,
       formattingShown: current.formattingShown,
       recentEmoji: current.recentEmoji,
+      quickReactions: quickReactionsOf(current.reactionUses),
     })),
   );
 
@@ -129,6 +212,11 @@ const makeComposerChoices = Effect.gen(function* () {
         ...current,
         recentEmoji: withRecentEmoji(current.recentEmoji, emoji),
       })),
+    rememberReaction: (emoji) =>
+      change((current) => ({
+        ...current,
+        reactionUses: withReactionUse(current.reactionUses, emoji),
+      })),
   });
 });
 
@@ -140,6 +228,13 @@ export class ComposerChoices extends Context.Service<
     setFormattingShown(shown: boolean): Effect.Effect<void>;
     /** Puts `emoji` first among the recently used, remembers it, and tells the window. */
     rememberEmoji(emoji: string): Effect.Effect<void>;
+    /**
+     * Counts one more reaction with `emoji` (one RGI emoji, canonical: the
+     * caller checks it), remembers it, and tells the window, whose quick
+     * reactions may change. `messagesIpc.ts` calls it for each press that
+     * sends an add.
+     */
+    rememberReaction(emoji: string): Effect.Effect<void>;
   }
 >()("@zeke/desktop/ComposerChoices") {
   static readonly layer = Layer.effect(ComposerChoices, makeComposerChoices);

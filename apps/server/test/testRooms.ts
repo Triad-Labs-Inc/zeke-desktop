@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import type * as Headers from "effect/http/Headers";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { admitReactionOf, type ReactionWindow } from "../src/live/reactionLimits.ts";
 import type { RoomCheck, RoomCommand } from "../src/live/roomProtocol.ts";
 import { Rooms, type RoomTransport } from "../src/Rooms.ts";
 
@@ -21,6 +22,8 @@ export interface RecordedRooms {
   readonly onlineAsks: Array<string>;
   /** Who the rooms answer is online; empty unless a test sets it. */
   readonly online: Array<string>;
+  /** The workspace and user of every reaction a route asked a room to count. */
+  readonly reactionAsks: Array<{ readonly workspaceId: string; readonly userId: string }>;
 }
 
 /**
@@ -36,6 +39,9 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
   const connects: RecordedRooms["connects"] = [];
   const onlineAsks: Array<string> = [];
   const online: Array<string> = [];
+  const reactionAsks: RecordedRooms["reactionAsks"] = [];
+  // The room's own limit, per workspace, by the wall clock.
+  const reactionWindows = new Map<string, Map<string, ReactionWindow>>();
   const rooms = Rooms.make({
     forward: (workspaceId, request) =>
       Effect.sync(() => {
@@ -49,8 +55,15 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
         onlineAsks.push(workspaceId);
         return [...online];
       }),
+    admitReaction: (workspaceId, userId) =>
+      Effect.sync(() => {
+        reactionAsks.push({ workspaceId, userId });
+        const windows = reactionWindows.get(workspaceId) ?? new Map<string, ReactionWindow>();
+        reactionWindows.set(workspaceId, windows);
+        return admitReactionOf(windows, userId, Date.now());
+      }),
     inBackground: (effect) => effect,
     ...transport,
   });
-  return { rooms, told, checks, connects, onlineAsks, online };
+  return { rooms, told, checks, connects, onlineAsks, online, reactionAsks };
 };

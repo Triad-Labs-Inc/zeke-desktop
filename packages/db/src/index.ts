@@ -98,6 +98,7 @@ export type {
   ChannelMessageEvent,
   ChannelMessageMentions,
   ChannelMessagePage,
+  ChannelMessageReaction,
   MessageReplyDetails,
   ThreadReplierDetails,
   ThreadSummaryDetails,
@@ -126,6 +127,13 @@ export {
   deleteMessage,
   MessageNotDeletable,
 } from "./messageDeletes.ts";
+export {
+  MessageNotReactable,
+  ReactedMessageNotFound,
+  ReactionLimitReached,
+  type ReactionSet,
+  setReaction,
+} from "./messageReactions.ts";
 export { type MentionRowsWritten, TooManyMentions } from "./mentions.ts";
 export { markChannelRead } from "./readPositions.ts";
 export { markThreadRead, type ThreadSeen } from "./threadReads.ts";

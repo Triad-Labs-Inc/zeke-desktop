@@ -28,6 +28,7 @@ import { draftKeyOf, type MessagesController, useMessageActions } from "../lib/u
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { MessageComposer } from "./message-composer.tsx";
 import { type ComposerMentions, noComposerMentions } from "./mention-picker.tsx";
+import { ListReactionPicker, ListReactionTooltip, useListReacting } from "./message-reactions.tsx";
 import { DeleteMessageDialog, useListDeleting } from "./message-delete.tsx";
 import { EditBoxContext, useListEditing } from "./message-edit.tsx";
 import {
@@ -86,6 +87,7 @@ export function ThreadPanel({
   focusWhenClosed,
   mentions = noComposerMentions,
   editBlocked,
+  canPost,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -105,6 +107,8 @@ export function ThreadPanel({
   mentions?: ComposerMentions;
   /** Why editing is off now, or `null` (`editBlockedReason`). */
   editBlocked: string | null;
+  /** Whether the person may post here: whoever may also reacts. */
+  canPost: boolean;
 }) {
   // The page keys the panel by its thread: its edit box starts afresh too.
   const editing = useMessageEditing(thread.parentMessageId);
@@ -249,6 +253,7 @@ export function ThreadPanel({
         focusAfterDeleted={focusAfterDeleted}
         editing={editing}
         editBlocked={editBlocked}
+        canPost={canPost}
         mentions={mentions}
       />
       {!canReply
@@ -323,6 +328,7 @@ function ThreadBody({
   focusAfterDeleted,
   editing,
   editBlocked,
+  canPost,
   mentions,
 }: {
   entry: AccountWorkspace;
@@ -334,6 +340,7 @@ function ThreadBody({
   focusAfterDeleted: (closeButton: HTMLElement | null) => void;
   editing: MessageEditing;
   editBlocked: string | null;
+  canPost: boolean;
   mentions: ComposerMentions;
 }) {
   const unsent = { entry, channel, messages, rows: thread.unsent };
@@ -403,6 +410,7 @@ function ThreadBody({
       offlineLineShown={queueLine?.kind === "offline"}
       editing={editing}
       editBlocked={editBlocked}
+      canPost={canPost}
       mentions={mentions}
     />
   );
@@ -462,6 +470,7 @@ function ThreadReplies({
   offlineLineShown,
   editing,
   editBlocked,
+  canPost,
   mentions,
 }: {
   entry: AccountWorkspace;
@@ -473,6 +482,7 @@ function ThreadReplies({
   offlineLineShown: boolean;
   editing: MessageEditing;
   editBlocked: string | null;
+  canPost: boolean;
   mentions: ComposerMentions;
 }) {
   const actions = useMessageActions(messages, entry, channel);
@@ -509,6 +519,12 @@ function ThreadReplies({
     content,
     bar,
   });
+  const listReacting = useListReacting({
+    canReact: canPost,
+    blocked: editBlocked,
+    failures: messages.view?.channel?.reactionFailures ?? noReactionFailures,
+    actions,
+  });
   const { listEditing, place } = useListEditing({
     entry,
     channel,
@@ -542,7 +558,13 @@ function ThreadReplies({
       tabIndex={-1}
       className="flex min-h-0 flex-1 flex-col overflow-y-auto outline-none [overflow-anchor:none]"
     >
-      <div ref={content} className="pb-4" {...bar.handlers}>
+      <div
+        ref={content}
+        className="pb-4"
+        // Dims the pills while reacting is off: no pill renders for it.
+        data-reacting-blocked={canPost && editBlocked !== null ? "" : undefined}
+        {...bar.handlers}
+      >
         <MessageBarContext value={bar}>
           {/* Each list that can hold the edit box reads it from here. */}
           <EditBoxContext value={place}>
@@ -555,6 +577,7 @@ function ThreadReplies({
                 threadOf={offersNoThread}
                 editing={listEditing}
                 deleting={listDeleting}
+                reacting={listReacting}
                 onOpenLink={messages.openLink}
                 onOpenThread={actions.openThread}
               />
@@ -590,6 +613,7 @@ function ThreadReplies({
                 threadOf={offersNoThread}
                 editing={listEditing}
                 deleting={listDeleting}
+                reacting={listReacting}
                 onOpenLink={messages.openLink}
                 onOpenThread={actions.openThread}
               />
@@ -623,12 +647,17 @@ function ThreadReplies({
         content={content}
         deleteMessage={actions.deleteMessage}
       />
+      <ListReactionPicker reacting={listReacting} rows={rows} bar={bar} />
+      <ListReactionTooltip reacting={listReacting} rows={rows} content={content} />
     </section>
   );
 }
 
 /** No edits, for a view that holds none. */
 const noEdits: ChannelMessagesViewEncoded["edits"] = [];
+
+/** No failed reactions, for a view that holds none. */
+const noReactionFailures: ChannelMessagesViewEncoded["reactionFailures"] = [];
 
 /** No deletes, for a view that holds none. */
 const noDeletes: ChannelMessagesViewEncoded["deletes"] = [];

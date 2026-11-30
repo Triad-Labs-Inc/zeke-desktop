@@ -450,5 +450,6 @@ const generalMessages: MessagesViewEncoded = {
     deletes: [],
     editAvailability: "available",
     moderates: false,
+    reactionFailures: [],
   },
 };

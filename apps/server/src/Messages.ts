@@ -15,7 +15,9 @@ import {
   listThreadReplies,
   markChannelRead,
   markThreadRead,
+  type ReactionSet,
   type ReplyTo,
+  setReaction,
   type ThreadSeen,
   sendMessage,
   type SentMessage,
@@ -29,11 +31,14 @@ import {
   editRefusals,
   InvalidWorkspaceRequest,
   MessageNotFound,
+  reactionRefusals,
   ReplyNotAllowed,
+  TooManyReactions,
   tooManyMentionsMessage,
   WorkspaceActionNotAllowed,
   type WorkspacesUnavailable,
 } from "@zeke/shared";
+import { maxReactionsPerMessage } from "@zeke/shared/reactionEmoji";
 import { Context, Effect } from "effect";
 import { channelFailures, channelNotFound, type ChannelWriteFailure } from "./Channels.ts";
 import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";
@@ -98,6 +103,14 @@ const notEditable = new WorkspaceActionNotAllowed({ message: editRefusals.notTex
  */
 const notYoursToDelete = new WorkspaceActionNotAllowed({ message: deleteRefusals.notAllowed });
 const notDeletable = new WorkspaceActionNotAllowed({ message: deleteRefusals.notText });
+
+/** The answer to reacting to a history line. */
+const notReactable = new WorkspaceActionNotAllowed({ message: reactionRefusals.notText });
+
+/** The answer to a new emoji on a message that already carries the most different ones. */
+const tooManyReactions = new TooManyReactions({
+  message: `A message can carry at most ${maxReactionsPerMessage} different reactions.`,
+});
 
 /** The answer to a reply whose parent is itself a reply, or a history line. */
 const cannotReply = new ReplyNotAllowed({
@@ -184,6 +197,23 @@ export class Messages extends Context.Service<
       input: { readonly messageId: string },
     ) => Effect.Effect<DeletedMessage, ChannelWriteFailure | MessageNotFound>;
 
+    /**
+     * Adds (`on`) or takes back the person's reaction `emoji` (already
+     * canonical: the route checks it) on message `messageId`, for whoever
+     * may post there. A message that is not a message of this channel, or
+     * that was deleted, gets 404 {@link messageNotFound}; a history line
+     * 403 `WorkspaceActionNotAllowed`; someone who may not post the send's
+     * own refusals (join first, `ConversationPersonGone`); a new emoji past
+     * `maxReactionsPerMessage` 409 `TooManyReactions`.
+     */
+    readonly react: (
+      access: ChannelAccess,
+      input: { readonly messageId: string; readonly emoji: string; readonly on: boolean },
+    ) => Effect.Effect<
+      ReactionSet,
+      ChannelWriteFailure | ConversationPersonGone | MessageNotFound | TooManyReactions
+    >;
+
     /** The messages changed after change `changedAfter`, at most `limit`. */
     readonly listChangedAfter: (
       access: ChannelAccess,
@@ -262,6 +292,7 @@ export class Messages extends Context.Service<
     send: () => Effect.fail(workspacesUnavailable),
     edit: () => Effect.fail(workspacesUnavailable),
     remove: () => Effect.fail(workspacesUnavailable),
+    react: () => Effect.fail(workspacesUnavailable),
     listChangedAfter: () => Effect.fail(workspacesUnavailable),
     listBefore: () => Effect.fail(workspacesUnavailable),
     listAfter: () => Effect.fail(workspacesUnavailable),
@@ -314,6 +345,18 @@ export class Messages extends Context.Service<
             DeletedMessageNotFound: () => Effect.fail(messageNotFound),
             MessageNotDeletable: (refusal) =>
               Effect.fail(refusal.reason === "not-allowed" ? notYoursToDelete : notDeletable),
+          }),
+        ),
+
+      react: (access, input) =>
+        run(setReaction(access, input)).pipe(
+          Effect.catchTags({
+            ...channelFailures,
+            WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelFirst),
+            ConversationPersonGone: () => Effect.fail(personGone),
+            ReactedMessageNotFound: () => Effect.fail(messageNotFound),
+            MessageNotReactable: () => Effect.fail(notReactable),
+            ReactionLimitReached: () => Effect.fail(tooManyReactions),
           }),
         ),
 

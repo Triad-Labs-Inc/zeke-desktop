@@ -32,7 +32,8 @@ const electronComposerChoicesListener = (appPageUrl: string) =>
  * Reads the remembered choices, apart from the other services, so the
  * window has them at once and they never wait for a Keychain prompt. It
  * lives as long as the scope it is started in. Returns the window's
- * handlers.
+ * handlers, and the service, which the messages' handlers count reactions
+ * with.
  */
 export const startComposerChoices = (appPageUrl: string, filePath: string) =>
   Effect.gen(function* () {
@@ -47,7 +48,8 @@ export const startComposerChoices = (appPageUrl: string, filePath: string) =>
       ),
       ComposerChoices,
     );
-    return yield* makeComposerChoicesIpcHandlers.pipe(
+    const handlers = yield* makeComposerChoicesIpcHandlers.pipe(
       Effect.provideService(ComposerChoices, composerChoices),
     );
+    return { handlers, composerChoices };
   });
