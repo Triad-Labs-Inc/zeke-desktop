@@ -70,6 +70,34 @@ export function uploadPercent(uploadedBytes: number, size: number): number {
   return Math.min(100, Math.max(0, Math.floor((uploadedBytes / size) * 100)));
 }
 
+/**
+ * Where an attachment in the tray stands, in words for a screen reader:
+ * "uploading 40%", "waiting", "upload failed", "too large" or "ready".
+ */
+export function attachmentStateWords(
+  status: "too-large" | "waiting" | "uploading" | "ready" | "failed",
+  uploadedBytes: number,
+  size: number,
+): string {
+  if (status === "uploading") {
+    return `uploading ${uploadPercent(uploadedBytes, size)}%`;
+  }
+  if (status === "failed") {
+    return "upload failed";
+  }
+  return status === "too-large" ? "too large" : status;
+}
+
+/** A tray item's name for a screen reader: its file's name and where it stands ("report.pdf, uploading 40%"). */
+export function attachmentLabel(attachment: {
+  readonly name: string;
+  readonly status: "too-large" | "waiting" | "uploading" | "ready" | "failed";
+  readonly uploadedBytes: number;
+  readonly size: number;
+}): string {
+  return `${attachment.name}, ${attachmentStateWords(attachment.status, attachment.uploadedBytes, attachment.size)}`;
+}
+
 /** The extension a pasted image gets from its type. */
 const pastedExtensions: Readonly<Record<string, string>> = {
   "image/png": "png",

@@ -1,6 +1,7 @@
 import type { DraftPlace } from "@zeke/shared";
-import { ImageIcon, PlusIcon, XIcon } from "lucide-react";
-import { fileDetail, uploadPercent } from "../lib/fileWords.ts";
+import { ClockIcon, ImageIcon, PlusIcon, XIcon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { attachmentLabel, fileDetail, uploadPercent } from "../lib/fileWords.ts";
 import { type AttachmentEncoded, useAttachmentActions } from "../lib/useAttachments.ts";
 import type { ComposerFiles } from "../lib/useComposerFiles.ts";
 import { FileTile } from "./file-tile.tsx";
@@ -78,14 +79,18 @@ function UploadBar({ attachment }: { attachment: AttachmentEncoded }) {
  *   can be made (too large a file, too many pixels, no readable header).
  * - Any other file is a {@link FileTile} with its type and size.
  * - While uploading, an item is dimmed with its bar along its bottom;
- *   waiting shows no bar (the offline line under the box says why).
+ *   waiting shows no bar but a clock (an image) or "Waiting" (a file),
+ *   and the offline line under the box says why when it is the connection.
  * - Too large or failed, it is a file tile with the destructive outline
  *   and the problem: too large says its size and the limit, failed offers
  *   Try again (`canRetry`), except a file that needs adding again.
  *
- * Each has a remove button at its top right, named for its file.
- * `focusText` gives the focus back to the box's text once a removed
- * item's button is gone.
+ * Each has a remove button at its top right, named for its file, and is
+ * named for its file and where it stands (`attachmentLabel`: "report.pdf,
+ * uploading 40%"). Each problem is said once, through the tray's one
+ * polite status region ({@link useProblemAnnouncement}), never on a
+ * progress tick. `focusText` gives the focus back to the box's text once a
+ * removed item's button is gone.
  */
 export function AttachmentTray({
   draft,
@@ -99,96 +104,153 @@ export function AttachmentTray({
   focusText: () => void;
 }) {
   const actions = useAttachmentActions();
+  const announcement = useProblemAnnouncement(attachments);
+  // The region stays mounted while the box is, so a problem that comes
+  // with the tray itself (a file too large) is said too.
+  const status = (
+    <p aria-live="polite" aria-atomic="true" data-file-problems="" className="sr-only">
+      {announcement}
+    </p>
+  );
   if (attachments.length === 0) {
-    return null;
+    return status;
   }
   return (
-    <ul aria-label="Files to send" className="flex flex-wrap gap-2.5 px-3.5 pt-2 pb-1.5">
-      {attachments.map((attachment) => {
-        const remove = () => {
-          focusText();
-          return actions.remove(draft, attachment.id);
-        };
-        const uploading = attachment.status === "uploading";
-        const removeButton = <RemoveButton name={attachment.name} onRemove={remove} />;
-        if (attachment.status === "too-large" || attachment.status === "failed") {
+    <>
+      {status}
+      <ul aria-label="Files to send" className="flex flex-wrap gap-2.5 px-3.5 pt-2 pb-1.5">
+        {attachments.map((attachment) => {
+          const label = attachmentLabel(attachment);
+          const remove = () => {
+            focusText();
+            return actions.remove(draft, attachment.id);
+          };
+          const uploading = attachment.status === "uploading";
+          const removeButton = <RemoveButton name={attachment.name} onRemove={remove} />;
+          if (attachment.status === "too-large" || attachment.status === "failed") {
+            return (
+              <li key={attachment.id} aria-label={label}>
+                <FileTile
+                  name={attachment.name}
+                  problem
+                  detail={
+                    attachment.canRetry ? (
+                      <>
+                        {attachment.problem}{" "}
+                        <Button
+                          variant="inline"
+                          size="inline"
+                          className="font-semibold text-destructive underline decoration-1"
+                          aria-label={`Try again: ${attachment.name}`}
+                          onClick={() => actions.retry(draft, attachment.id)}
+                        >
+                          Try again
+                        </Button>
+                      </>
+                    ) : (
+                      attachment.problem
+                    )
+                  }
+                >
+                  {removeButton}
+                </FileTile>
+              </li>
+            );
+          }
+          if (attachment.kind !== null) {
+            const url = imageUrls.get(attachment.id);
+            return (
+              <li key={attachment.id} aria-label={label} className="relative size-16 shrink-0">
+                {url === undefined ? (
+                  <span
+                    aria-label={attachment.name}
+                    role="img"
+                    className="flex size-16 items-center justify-center rounded-lg bg-secondary text-muted-foreground"
+                  >
+                    <ImageIcon aria-hidden="true" className="size-5" />
+                  </span>
+                ) : (
+                  <img
+                    src={url}
+                    alt={attachment.name}
+                    title={attachment.name}
+                    className="size-16 rounded-lg object-cover"
+                  />
+                )}
+                {uploading ? (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-0 rounded-lg bg-background/45"
+                    />
+                    <UploadBar attachment={attachment} />
+                  </>
+                ) : null}
+                {attachment.status === "waiting" ? (
+                  <span
+                    aria-hidden="true"
+                    title="Waiting"
+                    className="absolute bottom-1 left-1 flex size-5 items-center justify-center rounded-full bg-background/85 text-muted-foreground"
+                  >
+                    <ClockIcon className="size-3" />
+                  </span>
+                ) : null}
+                {removeButton}
+              </li>
+            );
+          }
           return (
-            <li key={attachment.id}>
+            <li key={attachment.id} aria-label={label}>
               <FileTile
                 name={attachment.name}
-                problem
                 detail={
-                  attachment.canRetry ? (
-                    <>
-                      {attachment.problem}{" "}
-                      <Button
-                        variant="inline"
-                        size="inline"
-                        className="font-semibold text-destructive underline decoration-1"
-                        aria-label={`Try again: ${attachment.name}`}
-                        onClick={() => actions.retry(draft, attachment.id)}
-                      >
-                        Try again
-                      </Button>
-                    </>
+                  attachment.status === "waiting" ? (
+                    <span className="inline-flex items-center gap-1">
+                      {fileDetail(attachment.name, attachment.size)} ·
+                      <ClockIcon aria-hidden="true" className="size-3" />
+                      Waiting
+                    </span>
                   ) : (
-                    attachment.problem
+                    fileDetail(attachment.name, attachment.size)
                   )
                 }
+                dimmed={uploading}
               >
+                {uploading ? <UploadBar attachment={attachment} /> : null}
                 {removeButton}
               </FileTile>
             </li>
           );
-        }
-        if (attachment.kind !== null) {
-          const url = imageUrls.get(attachment.id);
-          return (
-            <li key={attachment.id} className="relative size-16 shrink-0">
-              {url === undefined ? (
-                <span
-                  aria-label={attachment.name}
-                  role="img"
-                  className="flex size-16 items-center justify-center rounded-lg bg-secondary text-muted-foreground"
-                >
-                  <ImageIcon aria-hidden="true" className="size-5" />
-                </span>
-              ) : (
-                <img
-                  src={url}
-                  alt={attachment.name}
-                  title={attachment.name}
-                  className="size-16 rounded-lg object-cover"
-                />
-              )}
-              {uploading ? (
-                <>
-                  <span
-                    aria-hidden="true"
-                    className="absolute inset-0 rounded-lg bg-background/45"
-                  />
-                  <UploadBar attachment={attachment} />
-                </>
-              ) : null}
-              {removeButton}
-            </li>
-          );
-        }
-        return (
-          <li key={attachment.id}>
-            <FileTile
-              name={attachment.name}
-              detail={fileDetail(attachment.name, attachment.size)}
-              dimmed={uploading}
-            >
-              {uploading ? <UploadBar attachment={attachment} /> : null}
-              {removeButton}
-            </FileTile>
-          </li>
-        );
-      })}
-    </ul>
+        })}
+      </ul>
+    </>
   );
+}
+
+/**
+ * What the tray's status region says: each attachment's problem, once,
+ * as it first appears ("report.pdf: Upload failed."), several at once
+ * joined. A problem already said is not said again on a re-render or a
+ * progress tick; one that comes back after Try again is said again.
+ */
+function useProblemAnnouncement(attachments: ReadonlyArray<AttachmentEncoded>): string {
+  const said = useRef(new Set<string>());
+  const [announcement, setAnnouncement] = useState("");
+  useEffect(() => {
+    const problems = attachments
+      .filter((attachment) => attachment.problem !== null)
+      .map((attachment) => ({
+        key: `${attachment.id} ${attachment.problem}`,
+        sentence: `${attachment.name}: ${attachment.problem}`,
+      }));
+    const fresh = problems.filter((problem) => !said.current.has(problem.key));
+    // Forget what is gone, so a problem that comes back is said again.
+    said.current = new Set(problems.map((problem) => problem.key));
+    if (fresh.length > 0) {
+      setAnnouncement(fresh.map((problem) => problem.sentence).join(" "));
+    }
+  }, [attachments]);
+  return announcement;
 }
 
 /** Under the box while its uploads wait for the connection. */

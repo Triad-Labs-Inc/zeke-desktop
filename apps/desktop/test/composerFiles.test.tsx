@@ -437,6 +437,95 @@ describe("The tray", () => {
     expect(screen.queryByRole("progressbar")).toBeNull();
   });
 
+  it("names each item by its file and where it stands, and shows a waiting one as waiting", async () => {
+    show({
+      attachments: draftWith(
+        [
+          attachment("a-1", "report.pdf", { status: "uploading", uploadedBytes: 0.96 * megabyte }),
+          attachment("a-2", "notes.txt", { status: "waiting", uploadedBytes: 0 }),
+          attachment("a-3", "photo.png", { kind: "png", status: "waiting", uploadedBytes: 0 }),
+          attachment("a-4", "plan.pdf", { status: "failed", problem: "Upload failed." }),
+          attachment("a-5", "film.mov", { status: "too-large", problem: "312 MB." }),
+          attachment("a-6", "done.pdf"),
+        ],
+        { canSend: false },
+      ),
+    });
+    const tray = await screen.findByRole("list", { name: "Files to send" });
+    expect(
+      within(tray)
+        .getAllByRole("listitem")
+        .map((item) => item.getAttribute("aria-label")),
+    ).toEqual([
+      "report.pdf, uploading 40%",
+      "notes.txt, waiting",
+      "photo.png, waiting",
+      "plan.pdf, upload failed",
+      "film.mov, too large",
+      "done.pdf, ready",
+    ]);
+    // A waiting file says so, and a waiting image shows a clock.
+    const waitingFile = within(tray).getByRole("listitem", { name: "notes.txt, waiting" });
+    expect(within(waitingFile).getByText(/Waiting/)).toBeTruthy();
+    const waitingImage = within(tray).getByRole("listitem", { name: "photo.png, waiting" });
+    expect(waitingImage.querySelector('[title="Waiting"]')).not.toBeNull();
+  });
+
+  it("says each problem once, through one polite status region", async () => {
+    const zeke = show({
+      attachments: draftWith([
+        attachment("a-1", "report.pdf", { status: "uploading", uploadedBytes: 0 }),
+        attachment("a-2", "notes.txt", { status: "uploading", uploadedBytes: 0 }),
+      ]),
+    });
+    await screen.findByRole("list", { name: "Files to send" });
+    const region = document.querySelector("[data-file-problems]");
+    if (region === null) {
+      throw new Error("The tray has no status region.");
+    }
+    expect(region.getAttribute("aria-live")).toBe("polite");
+    expect(region.textContent).toBe("");
+    const failedOne = attachment("a-1", "report.pdf", {
+      status: "failed",
+      problem: "Upload failed.",
+    });
+    act(() =>
+      zeke.pushAttachments(
+        draftWith([failedOne, attachment("a-2", "notes.txt", { status: "uploading" })], {
+          canSend: false,
+        }),
+      ),
+    );
+    expect(region.textContent).toBe("report.pdf: Upload failed.");
+    // Progress of another file says nothing new.
+    act(() =>
+      zeke.pushAttachments(
+        draftWith(
+          [failedOne, attachment("a-2", "notes.txt", { status: "uploading", uploadedBytes: 10 })],
+          { canSend: false },
+        ),
+      ),
+    );
+    expect(region.textContent).toBe("report.pdf: Upload failed.");
+    // A second problem is said alone, never the first again.
+    act(() =>
+      zeke.pushAttachments(
+        draftWith(
+          [
+            failedOne,
+            attachment("a-2", "notes.txt", {
+              status: "failed",
+              problem: "You can't add files here.",
+            }),
+          ],
+          { canSend: false },
+        ),
+      ),
+    );
+    expect(region.textContent).toBe("notes.txt: You can't add files here.");
+    expect(document.querySelectorAll("[data-file-problems]")).toHaveLength(1);
+  });
+
   it("shows a file too large with its problem, and Send is off", async () => {
     show({
       attachments: draftWith(
@@ -470,7 +559,8 @@ describe("The tray", () => {
         { canSend: false },
       ),
     });
-    expect(await screen.findByText(/Upload failed\./)).toBeTruthy();
+    const tray = await screen.findByRole("list", { name: "Files to send" });
+    expect(within(tray).getByText(/Upload failed\./)).toBeTruthy();
     // The main process's sentence says what failed; the tile alone offers Try again.
     expect(screen.getAllByText(/Try again/)).toHaveLength(1);
     await userEvent.setup().click(screen.getByRole("button", { name: "Try again: site-plan.png" }));
@@ -492,7 +582,8 @@ describe("The tray", () => {
         { canSend: false },
       ),
     });
-    expect(await screen.findByText("This file needs adding again.")).toBeTruthy();
+    const tray = await screen.findByRole("list", { name: "Files to send" });
+    expect(within(tray).getByText("This file needs adding again.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Try again/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Remove notes.txt" })).toBeTruthy();
   });

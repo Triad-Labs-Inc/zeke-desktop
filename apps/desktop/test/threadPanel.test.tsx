@@ -1091,11 +1091,11 @@ describe("Unsent replies in the panel", () => {
 });
 
 const typingLineIn = (container: HTMLElement) =>
-  container.querySelector("[aria-live=polite]")?.textContent;
+  container.querySelector("[aria-live=polite]:not([data-file-problems])")?.textContent;
 const channelTypingLine = () =>
-  [...screen.getByRole("main").querySelectorAll("[aria-live=polite]")].find(
-    (element) => !panel().contains(element),
-  )?.textContent;
+  [
+    ...screen.getByRole("main").querySelectorAll("[aria-live=polite]:not([data-file-problems])"),
+  ].find((element) => !panel().contains(element))?.textContent;
 
 describe("Typing in a thread", () => {
   it("shows who types in the open thread only in its panel, and the channel's only in the channel's line", async () => {
