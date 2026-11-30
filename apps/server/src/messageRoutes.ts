@@ -1,4 +1,9 @@
-import type { ChannelMessage, ChannelMessagePage, ThreadSummaryDetails } from "@zeke/db";
+import type {
+  ChannelMessage,
+  ChannelMessagePage,
+  MessageFileDetails,
+  ThreadSummaryDetails,
+} from "@zeke/db";
 import {
   ChannelReadPosition,
   ChannelSequences,
@@ -8,6 +13,7 @@ import {
   MarkThreadReadRequest,
   type Message,
   MessageChanges,
+  type MessageFile,
   messageChangesMaxLimit,
   MessageDeleted,
   MessageEdited,
@@ -15,6 +21,7 @@ import {
   MessageReactionChanged,
   ReactingTooFast,
   formatCharacterCount,
+  maxFilesPerMessage,
   messageMaxLength,
   messagePageMaxLimit,
   messagePageSize,
@@ -191,11 +198,11 @@ const encodeMessageReactionChanged = HttpServerResponse.schemaJson(MessageReacti
 const maxMessageBodySize = ByteSize.kibibytes(64);
 
 const invalidSendRequest = new InvalidWorkspaceRequest({
-  message: `Send JSON like { "clientMessageId": "<a new random uuid>", "text": "…" } with a text of 1 to ${formatCharacterCount(messageMaxLength)} characters that is not only whitespace and holds no NUL character or lone surrogate. For a reply, add "parentMessageId": "<uuid>", and "alsoInChannel": true to show it in the channel too; "alsoInChannel" needs a parent.`,
+  message: `Send JSON like { "clientMessageId": "<a new random uuid>", "text": "…" } with a text of 1 to ${formatCharacterCount(messageMaxLength)} characters that is not only whitespace and holds no NUL character or lone surrogate. For a reply, add "parentMessageId": "<uuid>", and "alsoInChannel": true to show it in the channel too; "alsoInChannel" needs a parent. To send files, add "fileIds": ["<uuid>", …], at most ${maxFilesPerMessage}, each once; then the text may be empty.`,
 });
 
 const invalidEditRequest = new InvalidWorkspaceRequest({
-  message: `Send JSON like { "text": "…" } with a text of 1 to ${formatCharacterCount(messageMaxLength)} characters that is not only whitespace and holds no NUL character or lone surrogate.`,
+  message: `Send JSON like { "text": "…" } with a text of at most ${formatCharacterCount(messageMaxLength)} characters that holds no NUL character or lone surrogate, and is not only whitespace unless the message has files.`,
 });
 
 const reactingTooFast = new ReactingTooFast({
@@ -318,6 +325,17 @@ const toThreadSummary = (summary: ThreadSummaryDetails): ThreadSummary => ({
   lastSeenSequence: summary.lastSeenSequence,
 });
 
+/** A file as a message carries it. */
+export const toMessageFile = (file: MessageFileDetails): MessageFile => ({
+  id: file.id,
+  name: file.name,
+  size: file.size,
+  kind: file.kind,
+  width: file.width,
+  height: file.height,
+  hasPreview: file.hasPreview,
+});
+
 const toMessage = (message: ChannelMessage): Message => ({
   _tag: "Message",
   id: message.id,
@@ -354,6 +372,7 @@ const toMessage = (message: ChannelMessage): Message => ({
   change: message.change,
   deletedAt: message.deletedAt === null ? null : DateTime.fromDateUnsafe(message.deletedAt),
   reactions: message.reactions,
+  files: message.files.map(toMessageFile),
 });
 
 const messagePageResponse = (page: ChannelMessagePage) =>
@@ -387,6 +406,7 @@ const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
           ? null
           : { parentMessageId: body.parentMessageId, alsoInChannel: body.alsoInChannel ?? false },
       onlineUserIds,
+      fileIds: body.fileIds ?? [],
     });
     yield* tellMessageSent(access, sent);
     return yield* encodeMessageSent(

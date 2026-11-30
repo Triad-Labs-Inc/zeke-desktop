@@ -162,6 +162,7 @@ describe("the message routes", () => {
               change: null,
               deletedAt: null,
               reactions: [],
+              files: [],
             },
           );
 

@@ -3,6 +3,8 @@ import {
   ChannelNameTaken,
   ChannelNotFound,
   ConversationPersonGone,
+  FileNotFound,
+  FileNotReady,
   InvalidWorkspaceRequest,
   InviteNotFound,
   MemberNotFound,
@@ -13,6 +15,7 @@ import {
   SignInUnavailable,
   ReactingTooFast,
   TooManyReactions,
+  TooManyUploads,
   type Workspace,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
@@ -150,6 +153,9 @@ const routeFailures = [
   routeFailure(ReplyNotAllowed, refusalStatuses.ReplyNotAllowed),
   routeFailure(TooManyReactions, refusalStatuses.TooManyReactions),
   routeFailure(ReactingTooFast, refusalStatuses.ReactingTooFast),
+  routeFailure(FileNotFound, refusalStatuses.FileNotFound),
+  routeFailure(FileNotReady, refusalStatuses.FileNotReady),
+  routeFailure(TooManyUploads, refusalStatuses.TooManyUploads),
 ];
 
 type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;

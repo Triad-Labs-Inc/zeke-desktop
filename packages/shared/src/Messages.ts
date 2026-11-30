@@ -9,6 +9,8 @@ import {
 } from "./messageText.ts";
 import { maxMentionedPeople } from "./mentionTokens.ts";
 import { isReactionEmoji, isShownEmoji } from "./reactionEmoji.ts";
+import { maxFilesPerMessage } from "./messageFileRules.ts";
+import { FileId, MessageFile } from "./MessageFiles.ts";
 import { maxRecentRepliers } from "./threadSummaries.ts";
 import { ChannelNotify } from "./NotificationSettings.ts";
 import { unreadCountCap } from "./unreadCounts.ts";
@@ -179,6 +181,38 @@ export const MessageText = Schema.String.check(
 );
 
 /**
+ * The text of a message that may carry files: as {@link MessageText}, but
+ * it may be empty or only whitespace, since a message may be files with no
+ * text. The send's body refuses an empty text with no file
+ * ({@link SendMessageRequest}); an edit's, only once the server knows
+ * whether the message has files.
+ */
+export const MessageCaption = Schema.String.check(
+  Schema.makeFilter((text: string) => {
+    const problem = messageTextProblem(text, { withFiles: true });
+    return problem === undefined ? undefined : problemMessages[problem];
+  }),
+);
+
+/**
+ * The files a message is sent with: the ids of the person's own completed
+ * uploads for this channel, in the order the message shows them, each
+ * once, at most {@link maxFilesPerMessage}.
+ */
+export const MessageFileIds = Schema.Array(FileId)
+  .check(Schema.isMaxLength(maxFilesPerMessage))
+  .check(
+    Schema.makeFilter((ids: ReadonlyArray<string>) =>
+      new Set(ids.map((id) => id.toLowerCase())).size === ids.length
+        ? undefined
+        : "Name each file once.",
+    ),
+  );
+
+/** What the send's body says of a text that is empty with no file. */
+export const emptyMessageMessage = problemMessages.empty;
+
+/**
  * The refusal of a message that mentions more than {@link maxMentionedPeople}
  * people, with the routes' usual invalid-request answer. It never repeats
  * the text.
@@ -189,20 +223,27 @@ export const tooManyMentionsMessage = `A message mentions at most ${maxMentioned
  * The JSON body of `POST /api/workspaces/<id>/channels/<channelId>/messages`.
  * With `parentMessageId` the message is a reply in that message's thread;
  * with `alsoInChannel: true` as well, the reply also shows in the main
- * list. `alsoInChannel: true` without a parent is refused. Other fields are
- * ignored.
+ * list. `alsoInChannel: true` without a parent is refused. `fileIds`
+ * attaches completed uploads ({@link MessageFileIds}; see
+ * `MessageFiles.ts`); with at least one, the text may be empty. Other
+ * fields are ignored.
  */
 export const SendMessageRequest = Schema.Struct({
   clientMessageId: ClientMessageId,
-  text: MessageText,
+  text: MessageCaption,
   parentMessageId: Schema.optionalKey(MessageId),
   alsoInChannel: Schema.optionalKey(Schema.Boolean),
+  fileIds: Schema.optionalKey(MessageFileIds),
 }).check(
-  Schema.makeFilter((body) =>
-    body.alsoInChannel === true && body.parentMessageId === undefined
-      ? "Only a reply can also be sent to the channel."
-      : undefined,
-  ),
+  Schema.makeFilter((body) => {
+    if (body.alsoInChannel === true && body.parentMessageId === undefined) {
+      return "Only a reply can also be sent to the channel.";
+    }
+    const withFiles = body.fileIds !== undefined && body.fileIds.length > 0;
+    return messageTextProblem(body.text, { withFiles }) === "empty"
+      ? emptyMessageMessage
+      : undefined;
+  }),
 );
 
 export type SendMessageRequest = typeof SendMessageRequest.Type;
@@ -210,7 +251,9 @@ export type SendMessageRequest = typeof SendMessageRequest.Type;
 /**
  * The JSON body of `PATCH …/messages/<messageId>` ({@link messagePath}):
  * the message's new text, checked as a sent one is. Saved exactly as
- * given; an empty text is refused (removing a message is not an edit).
+ * given. An empty text is refused for a message with no file (removing a
+ * message is not an edit); a message with files may lose its text, as it
+ * could be sent with none. An edit never changes a message's files.
  * Other fields are ignored.
  *
  * `editId` is the id the desktop app gives this edit request, a random
@@ -221,7 +264,7 @@ export type SendMessageRequest = typeof SendMessageRequest.Type;
  * before it still edits; a same text without it tells nothing.
  */
 export const EditMessageRequest = Schema.Struct({
-  text: MessageText,
+  text: MessageCaption,
   editId: Schema.optionalKey(Schema.String.check(Schema.isUUID())),
 });
 
@@ -514,6 +557,15 @@ export const Message = Schema.TaggedStruct("Message", {
    * missing from one from before (a rollback), which reads as none.
    */
   reactions: Schema.optionalKey(Schema.Array(MessageReaction)),
+  /**
+   * The files sent with it, in the order it shows them, at most
+   * {@link maxFilesPerMessage} (see `MessageFiles.ts`): empty for a message
+   * with none and for a deleted one. Missing from a server from before
+   * files, which reads as none.
+   */
+  files: Schema.optionalKey(
+    Schema.Array(MessageFile).check(Schema.isMaxLength(maxFilesPerMessage)),
+  ),
 });
 
 export type Message = typeof Message.Type;

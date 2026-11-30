@@ -24,6 +24,7 @@ import {
 import {
   channelMembers,
   channels,
+  messageFiles,
   messages,
   type WorkspaceRole,
   workspaceInvites,
@@ -34,7 +35,7 @@ import { addToGeneralChannel, peopleKey, restoreConversations } from "./workspac
 
 /**
  * Deletes every workspace `userId` created or is a member of, with all of
- * their members. For tests only.
+ * their members and files. For tests only.
  *
  * Each deleted message runs the parent foreign key's cascade, one query per
  * row, planned from the statistics of `messages`. A test writes a channel
@@ -71,6 +72,13 @@ export const deleteWorkspacesOfUserForTests = (
     if (longChannels.length > 0) {
       yield* drizzle.execute(sql`analyze ${messages}`).pipe(Effect.mapError(toDatabaseError));
     }
+    // A sent file's foreign key refuses its message's deletion (shipped code
+    // must remove files first), and an unsent upload has no key to cascade
+    // through: a test's files go first. Their bytes were in a test's store.
+    yield* drizzle
+      .delete(messageFiles)
+      .where(inArray(messageFiles.workspaceId, workspaceIds))
+      .pipe(Effect.mapError(toDatabaseError));
     yield* drizzle.delete(workspaces).where(ofUser).pipe(Effect.mapError(toDatabaseError));
   });
 

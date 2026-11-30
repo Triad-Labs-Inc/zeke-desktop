@@ -1,0 +1,612 @@
+import { assert, describe, it } from "@effect/vitest";
+import { fileUploadsPerMinute, maxOpenUploads } from "@zeke/shared/messageFileRules";
+import { eq, inArray, sql } from "drizzle-orm";
+import { Effect, Predicate, Result } from "effect";
+import { drizzleOf, inTransaction, toDatabaseError } from "../src/Database.ts";
+import {
+  createChannel,
+  createWorkspace,
+  Database,
+  deleteMessage,
+  EditEmptiesMessage,
+  editMessage,
+  findChannelAccess,
+  findOwnUpload,
+  findReadableFile,
+  findWorkspaceMember,
+  forgetFiles,
+  listChannelsOf,
+  listFilesToForget,
+  listMessagesAfter,
+  listMessagesBefore,
+  listMessagesChangedAfter,
+  listThreadReplies,
+  markFileReady,
+  markUnsentFilesRemoving,
+  MessageFileNotFound,
+  MessageFileNotReady,
+  NoChannelAccess,
+  recordPiece,
+  recordPreview,
+  recordUploadId,
+  sendMessage,
+  startFileUpload,
+  startRemovingUpload,
+  UploadLimitReached,
+  WorkspaceRoleNotAllowed,
+} from "../src/index.ts";
+import { filesToForgetQuery, unsentFilesQuery, uploadCountsQuery } from "../src/messageFiles.ts";
+import { pageQuery } from "../src/messageRows.ts";
+import { mainListPageFilter } from "../src/messages.ts";
+import { messageFiles, type WorkspaceRole } from "../src/schema.ts";
+import { addWorkspaceMemberForTests } from "../src/testing.ts";
+import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
+
+/**
+ * The rows of message files against the real local Postgres: starting an
+ * upload and its limits, pieces, completing, sending with files, reading
+ * them in pages, who may download, deleting a message's files, the
+ * sweep's steps, and the plans of their statements. The bytes are the
+ * server's (its tests use an in-memory store); here only the rows.
+ */
+
+const makeTeam = Effect.gen(function* () {
+  const owner = yield* insertUser("Owner");
+  const workspace = yield* createWorkspace({ name: "Team", userId: owner });
+  const add = (name: string, role: WorkspaceRole = "member") =>
+    Effect.gen(function* () {
+      const userId = yield* insertUser(name);
+      yield* addWorkspaceMemberForTests({ workspaceId: workspace.id, userId, role });
+      return userId;
+    });
+  const ada = yield* add("Ada");
+  const linus = yield* add("Linus");
+  const memberOf = (userId: string) => findWorkspaceMember({ workspaceId: workspace.id, userId });
+  const accessOf = (userId: string, channelId: string) =>
+    Effect.flatMap(memberOf(userId), (member) => findChannelAccess(member, channelId));
+  const generalId = (yield* listChannelsOf(yield* memberOf(owner)))[0]?.id ?? "";
+  /** A complete upload of `size` bytes by `userId` in `channelId`: its id. */
+  const upload = (
+    userId: string,
+    channelId: string,
+    input: { readonly kind?: "png" | null; readonly size?: number; readonly ready?: boolean } = {},
+  ) =>
+    Effect.gen(function* () {
+      const access = yield* accessOf(userId, channelId);
+      const { fileId } = yield* startFileUpload(access, {
+        name: "photo.png",
+        size: input.size ?? 10,
+        width: 4,
+        height: 3,
+      });
+      yield* recordUploadId(access, { fileId, uploadId: `upload-${fileId}` });
+      yield* recordPiece(access, { fileId, piece: 1, tag: "tag-1", kind: input.kind ?? "png" });
+      if (input.ready !== false) {
+        yield* markFileReady(access, fileId);
+      }
+      return fileId;
+    });
+  const send = (userId: string, channelId: string, text: string, fileIds: Array<string>) =>
+    Effect.flatMap(accessOf(userId, channelId), (access) =>
+      sendMessage(access, { clientMessageId: crypto.randomUUID(), text, reply: null, fileIds }),
+    );
+  return { workspaceId: workspace.id, owner, ada, linus, generalId, add, accessOf, upload, send };
+});
+
+const rowOf = (fileId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle.select().from(messageFiles).where(eq(messageFiles.id, fileId));
+    return row;
+  });
+
+/** Moves the rows' clocks back by `interval`, as if they were that old. */
+const age = (
+  fileIds: ReadonlyArray<string>,
+  column: "created_at" | "removing_at",
+  interval: string,
+) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle.execute(
+      sql`update message_files set ${sql.raw(column)} = ${sql.raw(column)} - ${interval}::interval
+        where id in ${fileIds}`,
+    );
+  });
+
+describe("starting an upload", () => {
+  it.live(
+    "writes the row first, for someone who may post, and limits starts and open uploads",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const access = yield* team.accessOf(team.ada, team.generalId);
+          const { fileId } = yield* startFileUpload(access, {
+            name: "notes.txt",
+            size: 5,
+            width: null,
+            height: null,
+          });
+          const row = yield* rowOf(fileId);
+          assert.strictEqual(row?.status, "uploading");
+          assert.strictEqual(row?.uploadId, null);
+          assert.strictEqual(row?.workspaceId, team.workspaceId);
+          assert.strictEqual(row?.channelId, team.generalId);
+          assert.isTrue(yield* recordUploadId(access, { fileId, uploadId: "u-1" }));
+          // Only once: a second id is never written over the first.
+          assert.isFalse(yield* recordUploadId(access, { fileId, uploadId: "u-2" }));
+
+          // Someone who only sees a public channel may read it, not upload.
+          const owner = yield* findWorkspaceMember({
+            workspaceId: team.workspaceId,
+            userId: team.owner,
+          });
+          const open = yield* createChannel(owner, { name: "open", visibility: "public" });
+          const viewer = yield* team.accessOf(team.linus, open.id);
+          const refused = yield* Effect.result(
+            startFileUpload(viewer, { name: "a", size: 1, width: null, height: null }),
+          );
+          assert.isTrue(Result.isFailure(refused));
+          if (Result.isFailure(refused)) {
+            assert.instanceOf(refused.failure, WorkspaceRoleNotAllowed);
+          }
+
+          // Open uploads: `maxOpenUploads` at once (one is open already).
+          for (let index = 1; index < maxOpenUploads; index += 1) {
+            yield* startFileUpload(access, { name: "a", size: 1, width: null, height: null });
+          }
+          const tooMany = yield* Effect.result(
+            startFileUpload(access, { name: "a", size: 1, width: null, height: null }),
+          );
+          assert.isTrue(Result.isFailure(tooMany));
+          if (Result.isFailure(tooMany)) {
+            assert.instanceOf(tooMany.failure, UploadLimitReached);
+            assert.propertyVal(tooMany.failure, "reason", "open");
+          }
+
+          // Starts per minute: Linus starts and completes until the limit.
+          const linusAccess = yield* team.accessOf(team.linus, team.generalId);
+          for (let index = 0; index < fileUploadsPerMinute; index += 1) {
+            const started = yield* startFileUpload(linusAccess, {
+              name: "a",
+              size: 1,
+              width: null,
+              height: null,
+            });
+            yield* recordPiece(linusAccess, {
+              fileId: started.fileId,
+              piece: 1,
+              tag: "t",
+              kind: null,
+            });
+            yield* markFileReady(linusAccess, started.fileId);
+          }
+          const tooFast = yield* Effect.result(
+            startFileUpload(linusAccess, { name: "a", size: 1, width: null, height: null }),
+          );
+          assert.isTrue(Result.isFailure(tooFast));
+          if (Result.isFailure(tooFast)) {
+            assert.propertyVal(tooFast.failure, "reason", "per-minute");
+          }
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("pieces, the preview and completing", () => {
+  it.live(
+    "keeps every piece's tag, the kind of the first piece, and only while uploading",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const access = yield* team.accessOf(team.ada, team.generalId);
+          const { fileId } = yield* startFileUpload(access, {
+            name: "page.png",
+            size: 20,
+            width: 10,
+            height: 10,
+          });
+          // Pieces stored at the same moment keep each other's tags.
+          yield* Effect.all(
+            [2, 3, 4, 5].map((piece) =>
+              recordPiece(access, { fileId, piece, tag: `tag-${piece}`, kind: null }),
+            ),
+            { concurrency: "unbounded" },
+          );
+          // A piece sent again replaces its tag; the first decides the kind.
+          yield* recordPiece(access, { fileId, piece: 2, tag: "tag-2b", kind: null });
+          const first = yield* recordPiece(access, { fileId, piece: 1, tag: "tag-1", kind: null });
+          assert.strictEqual(first.kind, null);
+          const upload = yield* findOwnUpload(access, fileId);
+          assert.deepStrictEqual(
+            [...upload.pieces.entries()].toSorted(([a], [b]) => a - b),
+            [
+              [1, "tag-1"],
+              [2, "tag-2b"],
+              [3, "tag-3"],
+              [4, "tag-4"],
+              [5, "tag-5"],
+            ],
+          );
+          // Not an image: the width and height the app gave are cleared,
+          // and no preview is taken.
+          const row = yield* rowOf(fileId);
+          assert.strictEqual(row?.width, null);
+          assert.strictEqual(row?.height, null);
+          const noPreview = yield* Effect.result(
+            recordPreview(access, { fileId, size: 100, kind: "png" }),
+          );
+          assert.isTrue(Result.isFailure(noPreview));
+
+          // Someone else never finds it.
+          const linus = yield* team.accessOf(team.linus, team.generalId);
+          const notTheirs = yield* Effect.result(findOwnUpload(linus, fileId));
+          assert.isTrue(Result.isFailure(notTheirs));
+          if (Result.isFailure(notTheirs)) {
+            assert.instanceOf(notTheirs.failure, MessageFileNotFound);
+          }
+
+          const done = yield* markFileReady(access, fileId);
+          assert.strictEqual(done.kind, null);
+          const after = yield* rowOf(fileId);
+          assert.strictEqual(after?.status, "ready");
+          assert.deepStrictEqual(after?.pieces, {});
+          // After completing, nothing more is recorded.
+          const late = yield* Effect.result(
+            recordPiece(access, { fileId, piece: 1, tag: "x", kind: "png" }),
+          );
+          assert.isTrue(Result.isFailure(late));
+          if (Result.isFailure(late)) {
+            assert.instanceOf(late.failure, MessageFileNotReady);
+          }
+
+          // An image takes its preview while uploading.
+          const image = yield* team.upload(team.ada, team.generalId, { ready: false });
+          yield* recordPreview(access, { fileId: image, size: 1_000, kind: "webp" });
+          const ready = yield* markFileReady(access, image);
+          assert.deepStrictEqual(
+            {
+              kind: ready.kind,
+              width: ready.width,
+              height: ready.height,
+              preview: ready.hasPreview,
+            },
+            { kind: "png", width: 4, height: 3, preview: true },
+          );
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("sending with files", () => {
+  it.live(
+    "attaches the sender's own complete uploads for the channel, in order, or nothing",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const first = yield* team.upload(team.ada, team.generalId);
+          const second = yield* team.upload(team.ada, team.generalId, { kind: null });
+          const sent = yield* team.send(team.ada, team.generalId, "", [second, first]);
+          assert.deepStrictEqual(
+            sent.message.files.map((file) => file.id),
+            [second, first],
+          );
+          assert.strictEqual(sent.message.text, "");
+          assert.deepStrictEqual(sent.message.files[1], {
+            id: first,
+            name: "photo.png",
+            size: 10,
+            kind: "png",
+            width: 4,
+            height: 3,
+            hasPreview: false,
+          });
+
+          // A retry answers the message with its files and attaches nothing.
+          const access = yield* team.accessOf(team.ada, team.generalId);
+          const retried = yield* sendMessage(access, {
+            clientMessageId: sent.message.clientMessageId,
+            text: "",
+            reply: null,
+            fileIds: [first],
+          });
+          assert.strictEqual(retried.message.id, sent.message.id);
+          assert.lengthOf(retried.message.files, 2);
+
+          // A file sent already, someone else's, one still uploading, and
+          // one of another channel: the whole send fails and saves nothing.
+          const linusFile = yield* team.upload(team.linus, team.generalId);
+          const uploading = yield* team.upload(team.ada, team.generalId, { ready: false });
+          const owner = yield* findWorkspaceMember({
+            workspaceId: team.workspaceId,
+            userId: team.owner,
+          });
+          const other = yield* createChannel(owner, { name: "other", visibility: "public" });
+          const elsewhere = yield* team.upload(team.owner, other.id);
+          const fresh = yield* team.upload(team.ada, team.generalId);
+          for (const [fileIds, expected] of [
+            [[fresh, first], "MessageFileNotFound"],
+            [[fresh, linusFile], "MessageFileNotFound"],
+            [[fresh, uploading], "MessageFileNotReady"],
+          ] as const) {
+            const failed = yield* Effect.result(
+              team.send(team.ada, team.generalId, "x", [...fileIds]),
+            );
+            assert.isTrue(Result.isFailure(failed));
+            if (Result.isFailure(failed)) {
+              assert.isTrue(Predicate.isTagged(failed.failure, expected));
+            }
+          }
+          const ownerFailed = yield* Effect.result(
+            team.send(team.owner, team.generalId, "x", [elsewhere]),
+          );
+          assert.isTrue(Result.isFailure(ownerFailed));
+          // Nothing of those sends was saved, and `fresh` is still free.
+          const page = yield* listMessagesBefore(access, { before: undefined, limit: 50 });
+          assert.lengthOf(page.messages, 1);
+          assert.strictEqual((yield* rowOf(fresh))?.messageId, null);
+
+          // Two sends of one file racing: one wins.
+          const raced = yield* team.upload(team.ada, team.generalId);
+          const results = yield* Effect.all(
+            [
+              Effect.result(team.send(team.ada, team.generalId, "a", [raced])),
+              Effect.result(team.send(team.ada, team.generalId, "b", [raced])),
+            ],
+            { concurrency: "unbounded" },
+          );
+          assert.strictEqual(results.filter(Result.isSuccess).length, 1);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "reads files with every page, the thread and the changes, and none for a tombstone",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const file = yield* team.upload(team.ada, team.generalId);
+          const sent = yield* team.send(team.ada, team.generalId, "look", [file]);
+          const access = yield* team.accessOf(team.linus, team.generalId);
+          const reply = yield* Effect.flatMap(team.accessOf(team.ada, team.generalId), (ada) =>
+            Effect.flatMap(team.upload(team.ada, team.generalId), (replyFile) =>
+              sendMessage(ada, {
+                clientMessageId: crypto.randomUUID(),
+                text: "",
+                reply: { parentMessageId: sent.message.id, alsoInChannel: false },
+                fileIds: [replyFile],
+              }),
+            ),
+          );
+          assert.lengthOf(reply.message.files, 1);
+          const newest = yield* listMessagesBefore(access, { before: undefined, limit: 50 });
+          assert.deepStrictEqual(
+            newest.messages.map((message) => message.files.map((f) => f.id)),
+            [[file]],
+          );
+          const after = yield* listMessagesAfter(access, { after: 0, limit: 50 });
+          assert.deepStrictEqual(
+            after.messages.map((message) => message.files.length),
+            [1, 1],
+          );
+          const thread = yield* listThreadReplies(access, {
+            parentMessageId: sent.message.id,
+            before: undefined,
+            limit: 50,
+          });
+          assert.lengthOf(thread.parent.files, 1);
+          assert.lengthOf(thread.replies[0]?.files ?? [], 1);
+
+          // An edit keeps the files, and may empty the text of a message with files.
+          const ada = yield* team.accessOf(team.ada, team.generalId);
+          const edited = yield* editMessage(ada, { messageId: sent.message.id, text: "" });
+          assert.strictEqual(edited.message.text, "");
+          assert.lengthOf(edited.message.files, 1);
+          const plain = yield* team.send(team.ada, team.generalId, "words", []);
+          const emptied = yield* Effect.result(
+            editMessage(ada, { messageId: plain.message.id, text: "  " }),
+          );
+          assert.isTrue(Result.isFailure(emptied));
+          if (Result.isFailure(emptied)) {
+            assert.instanceOf(emptied.failure, EditEmptiesMessage);
+          }
+
+          // Linus can download it; after the delete nobody can, and the
+          // tombstone carries no files.
+          assert.strictEqual((yield* findReadableFile(access, file)).fileId, file);
+          const deleted = yield* deleteMessage(ada, { messageId: reply.message.id });
+          assert.lengthOf(deleted.removedFiles, 1);
+          const removedId = deleted.removedFiles[0]?.fileId ?? "";
+          assert.strictEqual((yield* rowOf(removedId))?.status, "removing");
+          assert.deepStrictEqual(
+            deleted.messages.map((message) => message.files.length),
+            [0, 1],
+          );
+          const changes = yield* listMessagesChangedAfter(access, { changedAfter: 0, limit: 50 });
+          assert.isTrue(
+            changes.messages
+              .filter((message) => message.deletedAt !== null)
+              .every((message) => message.files.length === 0),
+          );
+          const gone = yield* Effect.result(findReadableFile(access, removedId));
+          assert.isTrue(Result.isFailure(gone));
+          // A sent file's row is forgotten as soon as its bytes are gone.
+          assert.strictEqual(yield* forgetFiles([removedId]), 1);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("downloads", () => {
+  it.live(
+    "go to whoever can read the channel, for a sent file, and to the uploader before",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const owner = yield* findWorkspaceMember({
+            workspaceId: team.workspaceId,
+            userId: team.owner,
+          });
+          const open = yield* createChannel(owner, { name: "open", visibility: "public" });
+          const secret = yield* createChannel(owner, { name: "secret", visibility: "private" });
+          const unsent = yield* team.upload(team.owner, open.id);
+          const sentFile = yield* team.upload(team.owner, open.id);
+          yield* team.send(team.owner, open.id, "", [sentFile]);
+          // Linus only sees the public channel: he reads the sent file.
+          const viewer = yield* team.accessOf(team.linus, open.id);
+          assert.strictEqual((yield* findReadableFile(viewer, sentFile)).fileId, sentFile);
+          const notYet = yield* Effect.result(findReadableFile(viewer, unsent));
+          assert.isTrue(Result.isFailure(notYet));
+          // Its uploader reads it before it is sent.
+          const ownerAccess = yield* team.accessOf(team.owner, open.id);
+          assert.strictEqual((yield* findReadableFile(ownerAccess, unsent)).fileId, unsent);
+          // A private channel the person is not in is refused before the file.
+          const privateFile = yield* team.upload(team.owner, secret.id);
+          const noAccess = yield* Effect.result(team.accessOf(team.linus, secret.id));
+          assert.isTrue(Result.isFailure(noAccess));
+          if (Result.isFailure(noAccess)) {
+            assert.instanceOf(noAccess.failure, NoChannelAccess);
+          }
+          // Another channel's file, a bad id, and an upload still going: one answer.
+          const general = yield* team.accessOf(team.linus, team.generalId);
+          const uploading = yield* team.upload(team.owner, open.id, { ready: false });
+          for (const fileId of [sentFile, privateFile, "not-a-uuid", uploading]) {
+            const refused = yield* Effect.result(findReadableFile(general, fileId));
+            assert.isTrue(Result.isFailure(refused));
+            if (Result.isFailure(refused)) {
+              assert.instanceOf(refused.failure, MessageFileNotFound);
+            }
+          }
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("removing and the sweep", () => {
+  it.live(
+    "removes an unsent upload, keeps its row for the grace, and sweeps old uploads",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const access = yield* team.accessOf(team.ada, team.generalId);
+          const removed = yield* team.upload(team.ada, team.generalId, { ready: false });
+          const objects = yield* startRemovingUpload(access, removed);
+          assert.deepStrictEqual(objects, {
+            workspaceId: team.workspaceId,
+            fileId: removed,
+            uploadId: `upload-${removed}`,
+          });
+          // No writer records anything for it any more.
+          const late = yield* Effect.result(
+            recordPiece(access, { fileId: removed, piece: 1, tag: "t", kind: null }),
+          );
+          assert.isTrue(Result.isFailure(late));
+          // A sent file goes only with its message.
+          const sentFile = yield* team.upload(team.ada, team.generalId);
+          yield* team.send(team.ada, team.generalId, "", [sentFile]);
+          const notUnsent = yield* Effect.result(startRemovingUpload(access, sentFile));
+          assert.isTrue(Result.isFailure(notUnsent));
+          // The row waits out the grace before it is forgotten.
+          assert.strictEqual(yield* forgetFiles([removed]), 0);
+
+          // The sweep: an upload a day old is marked, a newer one is not.
+          const old = yield* team.upload(team.ada, team.generalId);
+          const recent = yield* team.upload(team.ada, team.generalId);
+          yield* age([old], "created_at", "25 hours");
+          const marked = (yield* markUnsentFilesRemoving(100)).map((file) => file.fileId);
+          assert.include(marked, old);
+          assert.notInclude(marked, recent);
+          assert.notInclude(marked, sentFile);
+          // Idempotent: a second run marks it no more.
+          assert.notInclude(
+            (yield* markUnsentFilesRemoving(100)).map((file) => file.fileId),
+            old,
+          );
+          // Past the grace, both removals are listed, then forgotten.
+          yield* age([old, removed], "removing_at", "61 minutes");
+          const listed = (yield* listFilesToForget(100)).map((file) => file.fileId);
+          assert.includeMembers(listed, [old, removed]);
+          assert.strictEqual(yield* forgetFiles([old, removed]), 2);
+          const drizzle = drizzleOf(yield* Database);
+          const left = yield* drizzle
+            .select({ id: messageFiles.id })
+            .from(messageFiles)
+            .where(inArray(messageFiles.id, [old, removed]));
+          assert.lengthOf(left, 0);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("the plans", () => {
+  it.live(
+    "use the files' indexes",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const file = yield* team.upload(team.ada, team.generalId);
+          yield* team.send(team.ada, team.generalId, "", [file]);
+          const drizzle = drizzleOf(yield* Database);
+          yield* drizzle.execute(sql`analyze message_files`);
+          const access = yield* team.accessOf(team.linus, team.generalId);
+          const plans = yield* inTransaction(drizzle, (tx) =>
+            Effect.gen(function* () {
+              yield* tx.execute(sql`set local enable_seqscan = off`);
+              yield* tx.execute(sql`set local enable_bitmapscan = off`);
+              const plan = (query: { getSQL: () => ReturnType<typeof sql> }) =>
+                Effect.map(tx.execute(sql`explain (format json) ${query.getSQL()}`), (result) =>
+                  JSON.stringify(result.rows),
+                );
+              const explain = (statement: ReturnType<typeof sql>) =>
+                Effect.map(tx.execute(sql`explain (format json) ${statement}`), (result) =>
+                  JSON.stringify(result.rows),
+                );
+              return {
+                page: yield* plan(
+                  pageQuery(tx, access, {
+                    filter: mainListPageFilter({ before: undefined, latestSequence: 100 }),
+                    order: "descending",
+                    limit: 50,
+                  }),
+                ),
+                counts: yield* explain(
+                  sql`select
+                    (select count(*) from (select 1 from message_files
+                      where uploader_user_id = ${team.ada}
+                        and created_at > now() - interval '1 minute' limit 31) as recent) as recent,
+                    (select count(*) from (select 1 from message_files
+                      where uploader_user_id = ${team.ada} and message_id is null
+                        and status = 'uploading'
+                      limit 21) as open) as open`,
+                ),
+                unsent: yield* plan(unsentFilesQuery(tx, 100)),
+                forget: yield* plan(filesToForgetQuery(tx, 100)),
+              };
+            }).pipe(Effect.mapError(toDatabaseError)),
+          );
+          assert.include(plans.page, `"Index Name":"message_files_message_idx"`);
+          assert.include(plans.counts, `"Index Name":"message_files_uploader_idx"`);
+          assert.include(plans.counts, `"Index Name":"message_files_open_idx"`);
+          assert.include(plans.unsent, `"Index Name":"message_files_unsent_idx"`);
+          assert.include(plans.forget, `"Index Name":"message_files_removing_idx"`);
+          // The counts the start runs are exactly that statement.
+          const [counts] = yield* uploadCountsQuery(drizzle, team.ada);
+          assert.strictEqual(Number(counts?.recent), 1);
+        }),
+      ),
+    timeout,
+  );
+});

@@ -6,6 +6,14 @@ import {
   defaultNotificationSettings,
   notifyAboutValues,
 } from "@zeke/shared/notifySettings";
+import {
+  fileKinds,
+  filePreviewMaxSize,
+  maxFilesPerMessage,
+  maxFileSize,
+  maxImageSide,
+  previewKinds,
+} from "@zeke/shared/messageFileRules";
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import { grantableRoles } from "@zeke/shared/workspacePermissions";
 import { defineRelationsPart, sql } from "drizzle-orm";
@@ -20,6 +28,7 @@ import {
   jsonb,
   pgTable,
   primaryKey,
+  smallint,
   text,
   timestamp,
   unique,
@@ -659,6 +668,25 @@ const mainListCondition = (parentMessageId: AnyPgColumn, alsoInChannel: AnyPgCol
  * `messageDeletes.ts`). A tombstone with no reply, and every deleted reply,
  * is hidden: read only as a change ({@link isShownRow}). Nullable, like
  * `edited_at`.
+ *
+ * `file_count` is how many files the send attached ({@link messageFiles}),
+ * set by the insert itself, so a read joins the files only for a row that
+ * has some and a message with none costs nothing more. An edit leaves it
+ * (and the message's files). A delete sets it to 0 in the statement that
+ * marks the message deleted, after marking its files `removing`, and every
+ * read answers a deleted message with no files. So a deleted row with a
+ * count above 0 is one a Worker from before files deleted (a rollback),
+ * whose files are still `ready`: the sweep finds those through
+ * `messages_deleted_with_files_idx`, which holds only them, and removes
+ * their files (`markFilesOfDeletedRemoving` in `messageFiles.ts`). A Worker
+ * from before files writes the default, 0.
+ *
+ * `files_not_copied` is how many files the original of a copied message
+ * had (`historyCopy.ts`), which the copy did not carry over, so the window
+ * can say so; 0 for every message sent, and for a copy of one with no
+ * file. A row with a count above 0 may have an empty text, which an edit
+ * may leave it with too, as a message sent with files. Reads answer no
+ * count for a deleted row. A Worker from before it writes the default, 0.
  */
 export const messages = pgTable(
   "messages",
@@ -687,6 +715,8 @@ export const messages = pgTable(
     change: bigint("change", { mode: "number" }),
     editId: uuid("edit_id"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    fileCount: integer("file_count").default(0).notNull(),
+    filesNotCopied: smallint("files_not_copied").default(0).notNull(),
   },
   (table) => [
     // Like `channel_members`: the channel and the row always belong to the
@@ -735,6 +765,12 @@ export const messages = pgTable(
     uniqueIndex("messages_channel_id_change_idx")
       .on(table.channelId, table.change)
       .where(sql`${table.change} is not null`),
+    // The messages a Worker from before files deleted while they still had
+    // files (see `file_count` above): empty but for a rollback, so the
+    // sweep's walk is bounded by what it has to do.
+    index("messages_deleted_with_files_idx")
+      .on(table.deletedAt)
+      .where(sql`${table.deletedAt} is not null and ${table.fileCount} > 0`),
     check("messages_sequence_check", sql`${table.sequence} >= 1`),
     check("messages_change_check", sql`${table.change} >= 1`),
     // The same list as `messageKinds` above.
@@ -756,6 +792,14 @@ export const messages = pgTable(
     check(
       "messages_recent_repliers_check",
       sql`cardinality(${table.recentReplierIds}) <= ${sql.raw(String(maxRecentRepliers))}`,
+    ),
+    check(
+      "messages_file_count_check",
+      sql`${table.fileCount} between 0 and ${sql.raw(String(maxFilesPerMessage))}`,
+    ),
+    check(
+      "messages_files_not_copied_check",
+      sql`${table.filesNotCopied} between 0 and ${sql.raw(String(maxFilesPerMessage))}`,
     ),
   ],
 );
@@ -936,5 +980,137 @@ export const threadReads = pgTable(
     // The foreign key to `users` when a user is deleted.
     index("thread_reads_user_id_idx").on(table.userId),
     check("thread_reads_last_seen_sequence_check", sql`${table.lastSeenSequence} >= 0`),
+  ],
+);
+
+/** Where an upload is: see {@link messageFiles}. */
+export const messageFileStatuses = ["uploading", "ready", "removing"] as const;
+
+export type MessageFileStatus = (typeof messageFileStatuses)[number];
+
+/**
+ * The files sent with messages, and the uploads not sent yet
+ * (`messageFiles.ts` says the rules). The bytes are in the server's file
+ * store under keys made from ids only (`files/<workspace_id>/<id>` and
+ * `…/preview`, `fileKeys` in the server's `FileStore.ts`), never from the name.
+ *
+ * - `workspace_id` and `channel_id` are the channel the upload was started
+ *   for, copied from the same `ChannelAccess`; a file can be sent only
+ *   there. `uploader_user_id` becomes null when that user is deleted: an
+ *   unsent upload of theirs is then swept, a sent file stays with its
+ *   message.
+ * - `name` is shown and offered as the download's name, never used as a
+ *   path or a key; `size` is declared at the start and every piece is
+ *   held to it, so a stored file is never larger. `kind` is read from the
+ *   first piece's bytes (`detectFileKind`), null for any file that is not
+ *   one of `fileKinds`; `width` and `height` are what the app said at the
+ *   start, cleared by the first piece when its bytes are not an image;
+ *   `preview_size` and `preview_kind` are the preview's size and kind
+ *   (read from its own bytes), both null with none.
+ * - `status`: `uploading` from the start until the store completes the
+ *   upload, then `ready`; `removing` once its removal began (the uploader
+ *   removed it, its message was deleted, or the sweep found it unsent
+ *   after a day). A removing row is read by nobody but the sweep.
+ * - `upload_id` is the store's id of the unfinished upload, null before
+ *   the store gave one and once it completed; `pieces` maps each piece
+ *   stored (`"1"`, `"2"`, …) to the tag the store answered, so completing
+ *   never trusts the app with them.
+ * - `message_id` is null until a send attaches the file, with its
+ *   `position` in the message (0 to 9) and `attached_at`; then it never
+ *   changes. The foreign key to `messages` refuses to delete a message
+ *   with files (no shipped code deletes a message row: a delete keeps a
+ *   tombstone): a cascade would take rows whose bytes are still stored.
+ *   Code that ever deletes messages, channels or workspaces must remove
+ *   their files first.
+ * - `removing_at` is when its removal began, for the sweep.
+ *
+ * Nothing is orphaned (`messageFiles.ts` says how): a row is written
+ * before anything is stored for it, and deleted only after its bytes are.
+ */
+export const messageFiles = pgTable(
+  "message_files",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id").notNull(),
+    channelId: uuid("channel_id").notNull(),
+    uploaderUserId: text("uploader_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    name: text("name").notNull(),
+    size: bigint("size", { mode: "number" }).notNull(),
+    kind: text("kind", { enum: fileKinds }),
+    width: integer("width"),
+    height: integer("height"),
+    previewSize: integer("preview_size"),
+    previewKind: text("preview_kind", { enum: previewKinds }),
+    status: text("status", { enum: messageFileStatuses }).default("uploading").notNull(),
+    uploadId: text("upload_id"),
+    pieces: jsonb("pieces")
+      .$type<Readonly<Record<string, string>>>()
+      .default(sql`'{}'::jsonb`)
+      .notNull(),
+    messageId: uuid("message_id"),
+    position: integer("position"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    attachedAt: timestamp("attached_at", { withTimezone: true }),
+    removingAt: timestamp("removing_at", { withTimezone: true }),
+  },
+  (table) => [
+    // A sent file belongs to a message of the channel it was uploaded for.
+    foreignKey({
+      name: "message_files_message_fkey",
+      columns: [table.messageId, table.channelId],
+      foreignColumns: [messages.id, messages.channelId],
+    }).onDelete("restrict"),
+    // The files of a page's messages, in order, one per place; it also
+    // serves the foreign key above.
+    uniqueIndex("message_files_message_idx")
+      .on(table.messageId, table.position)
+      .where(sql`${table.messageId} is not null`),
+    // The uploader's starts in the last minute (the rate limit), and the
+    // foreign key to `users` when a user is deleted.
+    index("message_files_uploader_idx").on(table.uploaderUserId, table.createdAt),
+    // The uploader's open uploads (not sent and not being removed: still
+    // uploading, or complete and waiting to be sent), counted at each start.
+    index("message_files_open_idx")
+      .on(table.uploaderUserId)
+      .where(sql`${table.messageId} is null and ${table.status} <> 'removing'`),
+    // The sweep's unsent uploads, oldest first.
+    index("message_files_unsent_idx")
+      .on(table.createdAt)
+      .where(sql`${table.messageId} is null and ${table.status} <> 'removing'`),
+    // The sweep's removals, oldest first.
+    index("message_files_removing_idx")
+      .on(table.removingAt)
+      .where(sql`${table.status} = 'removing'`),
+    check(
+      "message_files_size_check",
+      sql`${table.size} between 1 and ${sql.raw(String(maxFileSize))}`,
+    ),
+    // The same list as `fileKinds`.
+    check("message_files_kind_check", sql`${table.kind} in ${valueList(fileKinds)}`),
+    check("message_files_status_check", sql`${table.status} in ${valueList(messageFileStatuses)}`),
+    check(
+      "message_files_image_check",
+      sql`(${table.width} is null) = (${table.height} is null) and (${table.width} is null or (${table.width} between 1 and ${sql.raw(String(maxImageSide))} and ${table.height} between 1 and ${sql.raw(String(maxImageSide))}))`,
+    ),
+    // A width and height only for an image: the first piece clears them
+    // when its bytes are not one, and completing needs the first piece.
+    check(
+      "message_files_dimensions_check",
+      sql`${table.status} <> 'ready' or ${table.kind} is not null or ${table.width} is null`,
+    ),
+    check(
+      "message_files_preview_check",
+      sql`(${table.previewSize} is null) = (${table.previewKind} is null) and (${table.previewSize} is null or (${table.kind} is not null and ${table.previewSize} between 1 and ${sql.raw(String(filePreviewMaxSize))} and ${table.previewKind} in ${valueList(previewKinds)}))`,
+    ),
+    check(
+      "message_files_attached_check",
+      sql`(${table.messageId} is null) = (${table.position} is null) and (${table.messageId} is null) = (${table.attachedAt} is null) and (${table.position} is null or ${table.position} between 0 and ${sql.raw(String(maxFilesPerMessage - 1))}) and (${table.messageId} is null or ${table.status} <> 'uploading')`,
+    ),
+    check(
+      "message_files_removing_check",
+      sql`(${table.status} = 'removing') = (${table.removingAt} is not null)`,
+    ),
   ],
 );

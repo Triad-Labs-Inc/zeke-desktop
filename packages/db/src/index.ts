@@ -117,6 +117,7 @@ export {
   type SentMessage,
 } from "./messages.ts";
 export {
+  EditEmptiesMessage,
   EditedMessageNotFound,
   type EditedMessage,
   editMessage,
@@ -136,6 +137,26 @@ export {
   setReaction,
 } from "./messageReactions.ts";
 export { type MentionRowsWritten, TooManyMentions } from "./mentions.ts";
+export {
+  findOwnUpload,
+  findReadableFile,
+  type FileObjects,
+  forgetFiles,
+  listFilesToForget,
+  markFileReady,
+  markUnsentFilesRemoving,
+  MessageFileNotFound,
+  MessageFileNotReady,
+  type MessageFileDetails,
+  type OwnUpload,
+  type ReadableFile,
+  recordPiece,
+  recordPreview,
+  recordUploadId,
+  startFileUpload,
+  startRemovingUpload,
+  UploadLimitReached,
+} from "./messageFiles.ts";
 export { markChannelRead } from "./readPositions.ts";
 export { markThreadRead, type ThreadSeen } from "./threadReads.ts";
 export {

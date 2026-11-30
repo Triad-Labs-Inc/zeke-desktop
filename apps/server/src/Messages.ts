@@ -29,6 +29,9 @@ import {
   ConversationPersonGone,
   deleteRefusals,
   editRefusals,
+  emptyMessageMessage,
+  FileNotFound,
+  FileNotReady,
   InvalidWorkspaceRequest,
   MessageNotFound,
   reactionRefusals,
@@ -112,6 +115,24 @@ const tooManyReactions = new TooManyReactions({
   message: `A message can carry at most ${maxReactionsPerMessage} different reactions.`,
 });
 
+/**
+ * The answer to a send naming a file that is not the sender's own
+ * complete upload for this channel: the one `FileNotFound` body, whoever's
+ * file it is, so no file id tells anything (`fileRoutes.ts` answers the
+ * same).
+ */
+export const fileNotFound = new FileNotFound({
+  message: "This file is not here, or it was removed.",
+});
+
+/** The answer to a send naming the sender's own upload not yet complete. */
+const fileStillUploading = new FileNotReady({
+  message: "A file is still uploading. Send the message once it is complete.",
+});
+
+/** The answer to an edit that empties a message with no file. */
+const editEmptiesMessage = new InvalidWorkspaceRequest({ message: emptyMessageMessage });
+
 /** The answer to a reply whose parent is itself a reply, or a history line. */
 const cannotReply = new ReplyNotAllowed({
   message: "You cannot reply to this message.",
@@ -139,7 +160,10 @@ export class Messages extends Context.Service<
      * line 403 `ReplyNotAllowed`, both after the "join first" check. A text
      * that names more people than a message may mention gets 400
      * `InvalidWorkspaceRequest` before anything is read. `onlineUserIds`
-     * are who the room says is online, for `<!here>`.
+     * are who the room says is online, for `<!here>`. A file id that is
+     * not the sender's own complete upload for this channel gets 404
+     * {@link fileNotFound}, one still uploading 409 `FileNotReady`, and
+     * nothing is sent.
      */
     readonly send: (
       access: ChannelAccess,
@@ -148,6 +172,8 @@ export class Messages extends Context.Service<
         readonly text: string;
         readonly reply: ReplyTo | null;
         readonly onlineUserIds: ReadonlyArray<string>;
+        /** The sender's complete uploads for this channel, sent with it in order. */
+        readonly fileIds: ReadonlyArray<string>;
       },
     ) => Effect.Effect<
       SentMessage,
@@ -156,6 +182,8 @@ export class Messages extends Context.Service<
       | MessageNotFound
       | ReplyNotAllowed
       | InvalidWorkspaceRequest
+      | FileNotFound
+      | FileNotReady
     >;
 
     /**
@@ -169,7 +197,8 @@ export class Messages extends Context.Service<
      * `ConversationPersonGone`, as a send. A text that names more people
      * than a message may mention gets 400 `InvalidWorkspaceRequest` before
      * anything is read. `onlineUserIds` are who the room says is online,
-     * for `<!here>`.
+     * for `<!here>`. An empty text for a message with no file gets 400
+     * `InvalidWorkspaceRequest`; a message with files may lose its text.
      */
     readonly edit: (
       access: ChannelAccess,
@@ -320,6 +349,8 @@ export class Messages extends Context.Service<
             ParentMessageNotFound: () => Effect.fail(messageNotFound),
             ReplyNotAllowed: () => Effect.fail(cannotReply),
             TooManyMentions: () => Effect.fail(tooManyMentions),
+            MessageFileNotFound: () => Effect.fail(fileNotFound),
+            MessageFileNotReady: () => Effect.fail(fileStillUploading),
           }),
         ),
 
@@ -332,6 +363,7 @@ export class Messages extends Context.Service<
             EditedMessageNotFound: () => Effect.fail(messageNotFound),
             MessageNotEditable: (refusal) =>
               Effect.fail(refusal.reason === "not-author" ? notYourMessage : notEditable),
+            EditEmptiesMessage: () => Effect.fail(editEmptiesMessage),
             TooManyMentions: () => Effect.fail(tooManyMentions),
           }),
         ),

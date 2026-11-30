@@ -16,6 +16,7 @@ import {
 import { type ChannelAccess, lockChannel, type NoChannelAccess } from "./channels.ts";
 import { isListedFor } from "./conversationLists.ts";
 import { latestChangeOf, latestSequenceOf } from "./latestSequence.ts";
+import { attachFiles, type MessageFileNotFound, type MessageFileNotReady } from "./messageFiles.ts";
 import {
   checkMentionClaims,
   mentionCountOf,
@@ -233,6 +234,16 @@ export const checkConversationPerson = (
  * in this transaction. `onlineUserIds` are the people the workspace's room
  * says are online, read only for a text with `<!here>` (empty otherwise, or
  * when the room could not say).
+ *
+ * Files (`messageFiles.ts`): with `fileIds`, the insert sets the message's
+ * `file_count` and one statement attaches the person's completed uploads
+ * for this channel to it, in order (`attachFiles`), after the checks
+ * above; one that is not theirs, not complete, sent already or not of
+ * this channel fails the whole send with {@link MessageFileNotFound} or
+ * {@link MessageFileNotReady}, and nothing is saved. A send without files
+ * runs no statement more. A retry answers the message saved with its
+ * files, and attaches nothing again. The text may then be empty: the
+ * server checks that rule (`SendMessageRequest`).
  */
 export const sendMessage = (
   access: ChannelAccess,
@@ -242,6 +253,8 @@ export const sendMessage = (
     readonly reply: ReplyTo | null;
     /** Read only for a text with `<!here>`; none when left out. */
     readonly onlineUserIds?: ReadonlyArray<string>;
+    /** The person's completed uploads to send with it, in order; none when left out. */
+    readonly fileIds?: ReadonlyArray<string>;
   },
 ): Effect.Effect<
   SentMessage,
@@ -252,6 +265,8 @@ export const sendMessage = (
   | ConversationPersonGone
   | ParentMessageNotFound
   | ReplyNotAllowed
+  | MessageFileNotFound
+  | MessageFileNotReady
   | DatabaseError,
   Database
 > =>
@@ -261,6 +276,7 @@ export const sendMessage = (
     }
     const claims = mentionClaimsOf(input.text);
     yield* checkMentionClaims(claims);
+    const fileIds = input.fileIds ?? [];
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
@@ -317,12 +333,16 @@ export const sendMessage = (
             parentMessageId,
             alsoInChannel: input.reply?.alsoInChannel ?? false,
             mentions,
+            fileCount: fileIds.length,
           })
           .returning({ id: messages.id })
           .pipe(Effect.mapError(toDatabaseError));
         if (inserted === undefined) {
           // `insert ... returning` gives back the row it wrote.
           return yield* Effect.die(new Error("Saving a message returned no row."));
+        }
+        if (fileIds.length > 0) {
+          yield* attachFiles(tx, access, { messageId: inserted.id, fileIds });
         }
         if (parentMessageId !== null) {
           // The people it names by name follow the thread from now on.

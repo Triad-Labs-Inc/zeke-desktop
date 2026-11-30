@@ -1,0 +1,227 @@
+import { Schema } from "effect";
+import { channelPath } from "./Channels.ts";
+import {
+  fileKinds,
+  fileNameMaxLength,
+  fileNameProblem,
+  maxFileSize,
+  maxImageSide,
+} from "./messageFileRules.ts";
+
+/**
+ * Files sent with messages: the server paths, what an app sends and what
+ * it gets back. The rules themselves (sizes, kinds, names) are in
+ * `messageFileRules.ts`, which the window reads without Effect.
+ *
+ * How an app sends a file, step by step:
+ *
+ * 1. As soon as the file is attached in the message box, `POST`
+ *    {@link channelFilesPath} with {@link StartFileUploadRequest}: its
+ *    name and size, and for an image the width and height the app read.
+ *    The answer, {@link FileUploadStarted}, gives the file's id, the size
+ *    of a piece and how many pieces to send.
+ * 2. `PUT` each piece to {@link filePiecePath}, numbered from 1, its raw
+ *    bytes as the body with `content-type: application/octet-stream`:
+ *    every piece but the last is exactly `pieceSize` bytes, the last holds
+ *    the rest. Pieces may go in any order, one at a time or several
+ *    together; a piece sent again replaces the one before. The first
+ *    piece decides the file's kind from its bytes ({@link FilePieceStored}
+ *    says it).
+ * 3. For an image whose kind came back as `png`, `jpeg`, `gif` or `webp`,
+ *    and only after piece 1 and before step 4, the app may `PUT` a small
+ *    preview it made itself (PNG, JPEG or WebP, at most
+ *    `filePreviewMaxSize` bytes) to {@link filePreviewPath}.
+ * 4. `POST` {@link fileCompletePath} once every piece is stored: the file
+ *    is then `ready` ({@link FileUploadCompleted}).
+ * 5. Send the message with the file's id in `fileIds`. Until then only
+ *    its uploader can read it, and it is deleted a day after it was
+ *    started. `DELETE` {@link channelFilePath} removes it before then (the
+ *    remove button, or cancelling).
+ *
+ * Reading: `GET` {@link channelFilePath} and {@link filePreviewPath}, with
+ * the session as for every route, answer the bytes to whoever can read
+ * the channel, for a file of a message shown there.
+ *
+ * Every refusal is a tagged body: {@link FileNotFound} (404) for any file
+ * the person may not act on, {@link FileNotReady} (409) for their own file
+ * in the wrong step, {@link TooManyUploads} (429), and the usual
+ * `InvalidWorkspaceRequest` (400) for a body or piece that breaks a rule.
+ */
+
+/** The server path of a channel's files: `POST` starts an upload. */
+export const channelFilesPath = (workspaceId: string, channelId: string) =>
+  `${channelPath(workspaceId, channelId)}/files`;
+
+/** One file: `GET` reads it, `DELETE` removes the person's own unsent upload. */
+export const channelFilePath = (workspaceId: string, channelId: string, fileId: string) =>
+  `${channelFilesPath(workspaceId, channelId)}/${encodeURIComponent(fileId)}`;
+
+/** One piece of an upload, numbered from 1: `PUT` its bytes. */
+export const filePiecePath = (
+  workspaceId: string,
+  channelId: string,
+  fileId: string,
+  piece: number,
+) => `${channelFilePath(workspaceId, channelId, fileId)}/pieces/${piece}`;
+
+/** `POST` once every piece is stored. */
+export const fileCompletePath = (workspaceId: string, channelId: string, fileId: string) =>
+  `${channelFilePath(workspaceId, channelId, fileId)}/complete`;
+
+/** An image's preview: `PUT` its bytes while uploading, `GET` reads it. */
+export const filePreviewPath = (workspaceId: string, channelId: string, fileId: string) =>
+  `${channelFilePath(workspaceId, channelId, fileId)}/preview`;
+
+/** A file's id: a UUID the server gives it when its upload starts. */
+export const FileId = Schema.String.check(Schema.isUUID());
+
+export type FileId = typeof FileId.Type;
+
+/** A file's kind, decided by the server from its first bytes. */
+export const FileKind = Schema.Literals(fileKinds);
+
+/** What each problem of `fileNameProblem` says when the server refuses a name. */
+const nameProblemMessages = {
+  empty: "A file needs a name with at least one character that is not a space.",
+  "too-long": `A file name holds at most ${fileNameMaxLength} characters.`,
+  "not-allowed":
+    "A file name cannot hold control characters, line separators or text direction controls.",
+} as const;
+
+/** A file's name as the person's computer gave it; see `fileNameProblem`. */
+export const FileName = Schema.String.check(
+  Schema.makeFilter((name: string) => {
+    const problem = fileNameProblem(name);
+    return problem === undefined ? undefined : nameProblemMessages[problem];
+  }),
+);
+
+/** A file's size in bytes: 1 to `maxFileSize`. */
+export const FileSize = Schema.Int.check(
+  Schema.isGreaterThanOrEqualTo(1),
+  Schema.isLessThanOrEqualTo(maxFileSize),
+);
+
+/** An image's width or height, as the app read it: for layout only. */
+const ImageSide = Schema.Int.check(
+  Schema.isGreaterThanOrEqualTo(1),
+  Schema.isLessThanOrEqualTo(maxImageSide),
+);
+
+/**
+ * The JSON body of `POST` {@link channelFilesPath}. `width` and `height`
+ * go together, for an image only; the server keeps them only when the
+ * bytes turn out to be an image. Other fields are ignored.
+ */
+export const StartFileUploadRequest = Schema.Struct({
+  name: FileName,
+  size: FileSize,
+  width: Schema.optionalKey(ImageSide),
+  height: Schema.optionalKey(ImageSide),
+}).check(
+  Schema.makeFilter((body) =>
+    (body.width === undefined) !== (body.height === undefined)
+      ? "Give both the width and the height of an image, or neither."
+      : undefined,
+  ),
+);
+
+export type StartFileUploadRequest = typeof StartFileUploadRequest.Type;
+
+/**
+ * The answer to starting an upload: the new file's id, and how to send
+ * it: `pieces` pieces of `pieceSize` bytes, the last holding the rest.
+ */
+export const FileUploadStarted = Schema.TaggedStruct("FileUploadStarted", {
+  fileId: FileId,
+  pieceSize: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  pieces: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+});
+
+export type FileUploadStarted = typeof FileUploadStarted.Type;
+
+/**
+ * The answer to a piece: which piece was stored, and the file's kind as
+ * its first piece showed it (`null` before piece 1, and for every file
+ * that is not one of the image kinds).
+ */
+export const FilePieceStored = Schema.TaggedStruct("FilePieceStored", {
+  piece: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  kind: Schema.NullOr(FileKind),
+});
+
+export type FilePieceStored = typeof FilePieceStored.Type;
+
+/**
+ * A file as a message carries it, and as its uploader sees it once
+ * completed. `kind` is decided from the bytes: only these four are ever
+ * shown inline, everything else is a download. `width` and `height` are
+ * what the app said, for layout only, and only for a file of an image
+ * kind. `hasPreview`: whether {@link filePreviewPath} has a preview.
+ */
+export const MessageFile = Schema.Struct({
+  id: FileId,
+  name: Schema.String,
+  size: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  kind: Schema.NullOr(FileKind),
+  width: Schema.NullOr(Schema.Int),
+  height: Schema.NullOr(Schema.Int),
+  hasPreview: Schema.Boolean,
+});
+
+export type MessageFile = typeof MessageFile.Type;
+
+/** The answer to completing an upload: the file, now ready to send. */
+export const FileUploadCompleted = Schema.TaggedStruct("FileUploadCompleted", {
+  file: MessageFile,
+});
+
+export type FileUploadCompleted = typeof FileUploadCompleted.Type;
+
+/** The answer to storing a preview. */
+export const FilePreviewStored = Schema.TaggedStruct("FilePreviewStored", {
+  fileId: FileId,
+});
+
+export type FilePreviewStored = typeof FilePreviewStored.Type;
+
+/** The answer to removing an upload. */
+export const FileUploadRemoved = Schema.TaggedStruct("FileUploadRemoved", {
+  fileId: FileId,
+});
+
+export type FileUploadRemoved = typeof FileUploadRemoved.Type;
+
+/**
+ * There is no such file for this person here: one answer, with one body,
+ * for an unknown id, an id that is not a uuid, another channel's or
+ * another workspace's file, the file of a deleted message, someone else's
+ * upload not yet sent, and a file being removed. Sending a message with
+ * such a file id answers it too, and sends nothing. The server answers 404.
+ */
+export class FileNotFound extends Schema.TaggedError<
+  FileNotFound,
+  { readonly brand: unique symbol }
+>()("FileNotFound", { message: Schema.String }) {}
+
+/**
+ * The person's own upload is not at the step this asks for: a piece,
+ * a preview or completing an upload that is already complete, completing
+ * one with pieces missing, a preview for a file that is not an image or
+ * before its first piece, or sending a message with a file not yet
+ * complete. The server answers 409; the message says which.
+ */
+export class FileNotReady extends Schema.TaggedError<
+  FileNotReady,
+  { readonly brand: unique symbol }
+>()("FileNotReady", { message: Schema.String }) {}
+
+/**
+ * The person started too many uploads in the last minute, or has too many
+ * open (`fileUploadsPerMinute`, `maxOpenUploads`). The server answers
+ * 429; the app waits a little and starts it again.
+ */
+export class TooManyUploads extends Schema.TaggedError<
+  TooManyUploads,
+  { readonly brand: unique symbol }
+>()("TooManyUploads", { message: Schema.String }) {}

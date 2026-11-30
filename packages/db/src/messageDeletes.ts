@@ -12,6 +12,7 @@ import {
 } from "./Database.ts";
 import { type ChannelAccess, lockChannel, type NoChannelAccess } from "./channels.ts";
 import { latestChangeOf } from "./latestSequence.ts";
+import { type FileObjects, startRemovingFilesOf } from "./messageFiles.ts";
 import { type ChannelMessage, selectMessages, toChannelMessages } from "./messageRows.ts";
 import { isNotDeleted, messageMentions, messageReactions, messages } from "./schema.ts";
 import { type NotAWorkspaceMember, uuidShape } from "./workspaces.ts";
@@ -24,8 +25,7 @@ import { type NotAWorkspaceMember, uuidShape } from "./workspaces.ts";
  * catching up learns of it (`listMessagesChangedAfter`).
  *
  * What goes with a deleted message, in {@link deleteMessage}'s
- * transaction (add a later layer's rows here, reactions and files among
- * them):
+ * transaction (add here any rows a later change ties to a message):
  *
  * - its text (`text` becomes empty), what it mentions (`mentions`) and
  *   when it was edited (`edited_at`), with the id of the edit request
@@ -38,7 +38,11 @@ import { type NotAWorkspaceMember, uuidShape } from "./workspaces.ts";
  *   thread carries none, and nobody can react to it again
  *   (`messageReactions.ts` refuses a deleted message);
  * - for a reply, its place in the parent's thread summary
- *   (`reply_count`, the last reply, the recent repliers).
+ *   (`reply_count`, the last reply, the recent repliers);
+ * - its files (`message_files`): marked `removing`, so no download serves
+ *   them from now on, and answered (`removedFiles`) for the server to
+ *   delete their bytes and then their rows after the commit
+ *   (`messageFiles.ts`); the sweep finishes a removal that did not.
  *
  * What stays: its id, sequence, `client_message_id` (so a retry of its
  * send finds it and saves nothing again), its author (read by nobody:
@@ -102,6 +106,8 @@ export interface DeletedMessage {
   readonly mentionsRemoved: boolean;
   /** The deleted message's sequence. */
   readonly sequence: number;
+  /** Its files, now `removing`: what the server deletes from the store. */
+  readonly removedFiles: ReadonlyArray<FileObjects>;
 }
 
 /**
@@ -159,6 +165,7 @@ export const deleteMessage = (
             authorUserId: messages.authorUserId,
             parentMessageId: messages.parentMessageId,
             alsoInChannel: messages.alsoInChannel,
+            fileCount: messages.fileCount,
           })
           .from(messages)
           .where(
@@ -214,6 +221,9 @@ export const deleteMessage = (
           )
           .returning({ change: messages.change })
           .pipe(Effect.mapError(toDatabaseError));
+        // Only a message sent with files has any to remove: no statement for the rest.
+        const removedFiles =
+          row.fileCount > 0 ? yield* startRemovingFilesOf(tx, access, row.id) : [];
         let change = deleted[0]?.change ?? null;
         if (deleted.length !== 1 || change === null) {
           // The row was read under the channel's lock, and nothing removes a row.
@@ -238,6 +248,7 @@ export const deleteMessage = (
           countsChanged: row.parentMessageId === null || row.alsoInChannel || mentionsRemoved,
           mentionsRemoved,
           sequence: row.sequence,
+          removedFiles,
         };
       }),
     );

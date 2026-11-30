@@ -166,6 +166,7 @@ describe("sendMessage", () => {
               change: null,
               deletedAt: null,
               reactions: [],
+              files: [],
             },
           );
           assert.instanceOf(first.message.createdAt, Date);
