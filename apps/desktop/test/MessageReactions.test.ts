@@ -1,0 +1,601 @@
+import { assert, describe, it } from "@effect/vitest";
+import { messageReactionPath, type MessagesViewEncoded } from "@zeke/shared";
+import { Effect, Logger, Random } from "effect";
+import { afterEach } from "vitest";
+import type { Accounts } from "../src/main/accounts/Accounts.ts";
+import { Cache } from "../src/main/cache/Cache.ts";
+import { Channels } from "../src/main/channels/Channels.ts";
+import type { Live } from "../src/main/live/Live.ts";
+import type { Members } from "../src/main/members/Members.ts";
+import { Messages } from "../src/main/messages/Messages.ts";
+import type { Unread } from "../src/main/unread/Unread.ts";
+import type { Workspaces } from "../src/main/workspaces/Workspaces.ts";
+import {
+  ada,
+  grace,
+  holdRequests,
+  makeWorld,
+  requestUrl,
+  sealForTest,
+  settle,
+  type TestWorld,
+  waitForView,
+} from "./accountsFakes.ts";
+import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
+import { installChannelRoutes, makeChannelsWorld, waitForChannels } from "./channelsFakes.ts";
+import { type LiveWorld, liveLayer, makeLiveWorld, waitForLive, waitUntil } from "./liveFakes.ts";
+import { installMemberRoutes, makeMembersWorld } from "./membersFakes.ts";
+import {
+  type FakeMessage,
+  installMessageRoutes,
+  makeMessagesWorld,
+  waitForMessages,
+} from "./messagesFakes.ts";
+import { makeWorkspacesWorld, waitForWorkspaces } from "./workspacesFakes.ts";
+
+/**
+ * Reactions in the main process (`messageReactions.ts`, and the change
+ * path of `changeCatchUp.ts`), with the fake server, the fake room standing
+ * in for Grace and for Ada's other computer, and a real local cache: a
+ * press shows at once and the answer replaces it with no flicker, the
+ * person's own notice costs nothing before or after the answer, others'
+ * reactions meanwhile never count twice, a newer press waits behind the
+ * one out, a message deleted meanwhile, a channel switched away, a failure
+ * with Try again, and the counts that never move.
+ */
+
+type Services = Unread | Live | Messages | Channels | Members | Workspaces | Accounts;
+
+/**
+ * Ada, signed in here, owns the Analytical Engine, with Grace as a member.
+ * Its "general" holds Grace's "Hello" and Ada's "A question"; #plans,
+ * private, has both.
+ */
+const adaWorld = () => {
+  const folder = makeCacheFolder();
+  const world = makeWorld({ cache: Cache.layer({ folder }) });
+  installMemberRoutes(world.server);
+  const routes = installChannelRoutes(world.server);
+  const messageRoutes = installMessageRoutes(world.server, routes);
+  const liveWorld = makeLiveWorld(world);
+  const token = world.server.addSession(ada);
+  world.file.contents = JSON.stringify({
+    version: 1,
+    accounts: [{ ...ada, encryptedToken: sealForTest(token) }],
+  });
+  const engine = world.server.addWorkspace("Analytical Engine", [
+    [ada, "owner"],
+    [grace, "member"],
+  ]);
+  const workspace = world.server.workspaces.find((candidate) => candidate.id === engine);
+  if (workspace === undefined) throw new Error("No workspace");
+  const general = routes.generalOf(workspace);
+  const hello = messageRoutes.post(general, grace, "Hello");
+  const question = messageRoutes.post(general, ada, "A question");
+  const plans = routes.addChannel(engine, "plans", "private", [ada, grace], grace);
+  return {
+    folder,
+    world,
+    routes,
+    liveWorld,
+    room: liveWorld.room,
+    messageRoutes,
+    token,
+    engine,
+    general,
+    plans,
+    hello,
+    question,
+  };
+};
+
+type AdaWorld = ReturnType<typeof adaWorld>;
+
+/** No randomness: every pause is exactly its middle value. */
+const middleRandom: Random.Random = { nextDoubleUnsafe: () => 0.5, nextIntUnsafe: () => 0 };
+
+/** Every line logged, to check none holds an id or a name. */
+const logged: Array<string> = [];
+const captureLogs = Logger.layer([
+  Logger.make((options) => {
+    logged.push(JSON.stringify(Logger.formatStructured.log(options)));
+  }),
+]);
+
+/**
+ * Holds the answer to the next request to `heldPath`, read when it
+ * arrives (the server has saved it), until `release`.
+ */
+const holdAnswer = (world: TestWorld, heldPath: string) => {
+  const answering = world.server.answer;
+  const release = Promise.withResolvers<void>();
+  let held = 0;
+  world.server.answer = async (input, init) => {
+    if (requestUrl(input).pathname !== heldPath || held >= 1) {
+      return answering(input, init);
+    }
+    held += 1;
+    const answer = await answering(input, init);
+    await release.promise;
+    return answer;
+  };
+  return { release: () => release.resolve(), held: () => held };
+};
+
+/** Runs `use` once start-up has settled and Ada's connection is open. */
+const run = <A, E>(world: TestWorld, liveWorld: LiveWorld, use: Effect.Effect<A, E, Services>) =>
+  Effect.gen(function* () {
+    yield* waitForView((view) => view.accounts.every((account) => account.status === "signed-in"));
+    yield* waitForWorkspaces((view) =>
+      view.accounts.every((account) => account.status !== "loading"),
+    );
+    yield* waitForChannels((view) => view.workspace?.status === "loaded");
+    yield* waitForMessages((view) => view.channel?.status === "loaded");
+    yield* waitUntil("the connection open", () => liveWorld.room.openSockets().length > 0);
+    yield* waitForLive((view) => view.workspace?.connection === "connected");
+    yield* settleALot;
+    return yield* use;
+  }).pipe(
+    Effect.provide([
+      liveLayer(
+        world,
+        makeWorkspacesWorld(),
+        makeMembersWorld(),
+        makeChannelsWorld(),
+        makeMessagesWorld(),
+        liveWorld,
+      ),
+      captureLogs,
+    ]),
+    Effect.provideService(Random.Random, middleRandom),
+  );
+
+/** Lets background work run, without moving the clock. */
+const settleALot = Effect.gen(function* () {
+  for (let index = 0; index < 20; index += 1) yield* settle;
+});
+
+afterEach(() => {
+  removeCacheFolders();
+  logged.length = 0;
+});
+
+/** The room tells Ada's app that messages of `channelId` changed, up to `change`. */
+const tellChanged = (setup: AdaWorld, channelId: string, change: number) => {
+  for (const socket of setup.room.openSockets(setup.engine)) {
+    socket.notify({ _tag: "MessagesChanged", channelId, change });
+  }
+};
+
+/** The catch-ups of changes Ada's app asked for, as their queries. */
+const changeReads = (world: TestWorld) =>
+  world.server.requests
+    .filter((request) => request.method === "GET" && request.path.includes("changedAfter="))
+    .map((request) => request.path.slice(request.path.indexOf("?")));
+
+/** The reactions Ada's app sent, as method and emoji. */
+const reactionsSent = (world: TestWorld) =>
+  world.server.requests
+    .filter((request) => request.path.includes("/reactions/"))
+    .map((request) => [
+      request.method,
+      decodeURIComponent(request.path.slice(request.path.lastIndexOf("/") + 1)),
+    ]);
+
+/** How many times Ada's app asked the Engine's latest sequences (and counts). */
+const sequenceReads = (setup: AdaWorld) =>
+  setup.world.server.requests.filter(
+    (request) =>
+      request.method === "GET" && request.path.endsWith(`/${setup.engine}/channel-sequences`),
+  ).length;
+
+const reactionPathOf = (setup: AdaWorld, message: FakeMessage, emoji: string) =>
+  messageReactionPath(setup.engine, message.channelId, message.id, emoji);
+
+const react = (setup: AdaWorld, message: FakeMessage, emoji: string, on = true) =>
+  Effect.gen(function* () {
+    const messages = yield* Messages;
+    yield* messages.setReaction(ada.id, setup.engine, message.channelId, message.id, emoji, on);
+    return yield* messages.view;
+  });
+
+const rowOf = (view: MessagesViewEncoded, message: FakeMessage) =>
+  view.channel?.messages.find((candidate) => candidate.id === message.id);
+
+/** The pills of `message`'s row as [emoji, count, reacted], `undefined` with no row. */
+const pillsOf = (view: MessagesViewEncoded, message: FakeMessage) =>
+  rowOf(view, message)?.reactions.map((reaction) => [
+    reaction.emoji,
+    reaction.count,
+    reaction.reacted,
+  ]);
+
+/** Shows channel `channelId` of the Engine, and waits until its messages loaded. */
+const showChannel = (setup: AdaWorld, channelId: string) =>
+  Effect.gen(function* () {
+    yield* (yield* Channels).select(ada.id, setup.engine, channelId);
+    return yield* waitForMessages(
+      (current) => current.channel?.channelId === channelId && current.channel.status === "loaded",
+    );
+  });
+
+/** Waits until no reaction of the channel on screen is out: the pill is the server's. */
+const waitForPills = (message: FakeMessage, pills: ReadonlyArray<unknown>) =>
+  waitForMessages((view) => JSON.stringify(pillsOf(view, message)) === JSON.stringify(pills));
+
+describe("Reacting to a message", () => {
+  it.effect("shows a press at once, then the server's pill, with no flicker and no read", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, hello, general, plans, messageRoutes } = setup;
+      messageRoutes.react(hello, grace, "👍", true);
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          // Grace's reaction came with the page: hers alone.
+          const before = yield* (yield* Messages).view;
+          assert.deepStrictEqual(rowOf(before, hello)?.reactions, [
+            {
+              emoji: "👍",
+              count: 1,
+              reacted: false,
+              people: [{ userId: grace.id, name: grace.name }],
+            },
+          ]);
+          const pressed = yield* react(setup, hello, "👍");
+          // At once: counted with Ada's, pressed, Grace still named.
+          assert.deepStrictEqual(rowOf(pressed, hello)?.reactions, [
+            {
+              emoji: "👍",
+              count: 2,
+              reacted: true,
+              people: [{ userId: grace.id, name: grace.name }],
+            },
+          ]);
+          // A second emoji, new: last.
+          const second = yield* react(setup, hello, "🎉");
+          assert.deepStrictEqual(pillsOf(second, hello), [
+            ["👍", 2, true],
+            ["🎉", 1, true],
+          ]);
+          const done = yield* waitForPills(hello, [
+            ["👍", 2, true],
+            ["🎉", 1, true],
+          ]);
+          assert.deepStrictEqual(done.channel?.reactionFailures, []);
+          yield* settleALot;
+          assert.deepStrictEqual(reactionsSent(world), [
+            ["PUT", "👍"],
+            ["PUT", "🎉"],
+          ]);
+          // The room's notices of both, after the answers, cost nothing.
+          tellChanged(setup, general.id, hello.change ?? 0);
+          yield* settleALot;
+          assert.deepStrictEqual(changeReads(world), []);
+          // Away and back: the cached run keeps them.
+          yield* showChannel(setup, plans.id);
+          const back = yield* showChannel(setup, general.id);
+          assert.deepStrictEqual(pillsOf(back, hello), [
+            ["👍", 2, true],
+            ["🎉", 1, true],
+          ]);
+          // Taken back: the pill goes at once when it was Ada's alone.
+          const off = yield* react(setup, hello, "🎉", false);
+          assert.deepStrictEqual(pillsOf(off, hello), [["👍", 2, true]]);
+          yield* waitForPills(hello, [["👍", 2, true]]);
+          assert.isFalse(
+            logged.some((line) => line.includes(hello.id) || line.includes(grace.name)),
+          );
+        }),
+      );
+    }),
+  );
+
+  it.effect("costs nothing when its own notice comes before its answer", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, general } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const held = holdAnswer(world, reactionPathOf(setup, question, "🚀"));
+          yield* react(setup, question, "🚀");
+          yield* waitUntil("the reaction saved, its answer held", () => held.held() === 1);
+          tellChanged(setup, general.id, question.change ?? 0);
+          yield* settleALot;
+          // The catch-up waits for the answer: nothing read, the press shown.
+          assert.deepStrictEqual(changeReads(world), []);
+          assert.deepStrictEqual(pillsOf(yield* (yield* Messages).view, question), [
+            ["🚀", 1, true],
+          ]);
+          held.release();
+          yield* waitForMessages((view) => view.channel !== null);
+          yield* settleALot;
+          assert.deepStrictEqual(pillsOf(yield* (yield* Messages).view, question), [
+            ["🚀", 1, true],
+          ]);
+          assert.deepStrictEqual(changeReads(world), []);
+        }),
+      );
+    }),
+  );
+
+  it.effect("merges someone else's reaction made at the same time by the server's answer", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, general, messageRoutes } = setup;
+      const held = holdRequests(world, reactionPathOf(setup, question, "👍"), { count: 1 });
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* react(setup, question, "👍");
+          yield* waitUntil("the reaction out", () => held.held() === 1);
+          // Grace reacts with the same emoji first; the room tells Ada's app.
+          messageRoutes.react(question, grace, "👍", true);
+          tellChanged(setup, general.id, question.change ?? 0);
+          yield* settleALot;
+          assert.deepStrictEqual(pillsOf(yield* (yield* Messages).view, question), [
+            ["👍", 1, true],
+          ]);
+          held.release();
+          // Two, never three: the press applies to the server's list again.
+          yield* waitForPills(question, [["👍", 2, true]]);
+          yield* settleALot;
+          assert.deepStrictEqual(pillsOf(yield* (yield* Messages).view, question), [
+            ["👍", 2, true],
+          ]);
+          // Grace's change and Ada's are two numbers: read once, after the answer.
+          assert.isAtMost(changeReads(world).length, 1);
+        }),
+      );
+    }),
+  );
+
+  it.effect("takes the same reaction made from another computer meanwhile as done", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, messageRoutes } = setup;
+      const held = holdRequests(world, reactionPathOf(setup, question, "👀"), { count: 1 });
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* react(setup, question, "👀");
+          yield* waitUntil("the reaction out", () => held.held() === 1);
+          messageRoutes.react(question, ada, "👀", true);
+          held.release();
+          const done = yield* waitForPills(question, [["👀", 1, true]]);
+          assert.deepStrictEqual(done.channel?.reactionFailures, []);
+        }),
+      );
+    }),
+  );
+
+  it.effect("sends a press again quickly after the one out: added, then taken back", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, hello } = setup;
+      const held = holdRequests(world, reactionPathOf(setup, hello, "🎉"), { count: 1 });
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* react(setup, hello, "🎉");
+          yield* waitUntil("the reaction out", () => held.held() === 1);
+          const off = yield* react(setup, hello, "🎉", false);
+          // Shown at once, and nothing sent beside the one out.
+          assert.deepStrictEqual(pillsOf(off, hello), []);
+          // Pressed on again, off again: the wish only changes.
+          yield* react(setup, hello, "🎉");
+          yield* react(setup, hello, "🎉", false);
+          // The one out is held before the server sees it: nothing else sent.
+          assert.deepStrictEqual(reactionsSent(world), []);
+          held.release();
+          yield* waitUntil("the second sent", () => reactionsSent(world).length === 2);
+          yield* settleALot;
+          assert.deepStrictEqual(reactionsSent(world), [
+            ["PUT", "🎉"],
+            ["DELETE", "🎉"],
+          ]);
+          assert.deepStrictEqual(pillsOf(yield* (yield* Messages).view, hello), []);
+          assert.deepStrictEqual(hello.reactions, []);
+        }),
+      );
+    }),
+  );
+
+  it.effect("drops a press on a message deleted meanwhile, with no failure", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, hello, messageRoutes } = setup;
+      const held = holdRequests(world, reactionPathOf(setup, hello, "👍"), { count: 1 });
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* react(setup, hello, "👍");
+          yield* waitUntil("the reaction out", () => held.held() === 1);
+          messageRoutes.remove(hello);
+          held.release();
+          const gone = yield* waitForMessages(
+            (view) => view.channel !== null && rowOf(view, hello) === undefined,
+          );
+          assert.deepStrictEqual(gone.channel?.reactionFailures, []);
+          assert.isNull(gone.notice);
+          assert.deepStrictEqual(hello.reactions, []);
+        }),
+      );
+    }),
+  );
+
+  it.effect("keeps the answer when the channel was switched away meanwhile", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, general, plans } = setup;
+      const held = holdRequests(world, reactionPathOf(setup, question, "✅"), { count: 1 });
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* react(setup, question, "✅");
+          yield* waitUntil("the reaction out", () => held.held() === 1);
+          yield* showChannel(setup, plans.id);
+          held.release();
+          yield* settleALot;
+          // Back from the cache: the server's pill, with no press left out.
+          world.server.mode = "down";
+          yield* (yield* Channels).select(ada.id, setup.engine, general.id);
+          const back = yield* waitForMessages(
+            (view) =>
+              view.channel?.channelId === general.id && pillsOf(view, question)?.length === 1,
+          );
+          assert.deepStrictEqual(pillsOf(back, question), [["✅", 1, true]]);
+        }),
+      );
+    }),
+  );
+
+  it.effect("needs a connection: fails offline, back as the server has it, Try again works", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, engine, general } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const messages = yield* Messages;
+          world.server.mode = "down";
+          yield* react(setup, question, "🙏");
+          const failed = yield* waitForMessages(
+            (view) => (view.channel?.reactionFailures.length ?? 0) > 0,
+          );
+          assert.deepStrictEqual(failed.channel?.reactionFailures, [
+            { messageId: question.id, emoji: "🙏", on: true, problem: "offline" },
+          ]);
+          assert.deepStrictEqual(pillsOf(failed, question), []);
+          assert.strictEqual(failed.channel?.editAvailability, "offline");
+          world.server.mode = "up";
+          yield* messages.retryReaction(ada.id, engine, general.id, question.id, "🙏");
+          yield* waitUntil("the server has it", () => question.reactions.length === 1);
+          yield* settleALot;
+          const done = yield* waitForPills(question, [["🙏", 1, true]]);
+          assert.deepStrictEqual(done.channel?.reactionFailures, []);
+          // A failure dismissed leaves the pill as it is.
+          world.server.mode = "down";
+          yield* react(setup, question, "🙏", false);
+          yield* waitForMessages((view) => (view.channel?.reactionFailures.length ?? 0) > 0);
+          yield* messages.dismissReactionFailure(ada.id, engine, general.id, question.id, "🙏");
+          const dismissed = yield* messages.view;
+          assert.deepStrictEqual(dismissed.channel?.reactionFailures, []);
+          assert.deepStrictEqual(pillsOf(dismissed, question), [["🙏", 1, true]]);
+          assert.isTrue(logged.some((line) => line.includes("A reaction failed")));
+          assert.isFalse(logged.some((line) => line.includes(question.id)));
+        }),
+      );
+    }),
+  );
+
+  it.effect("says when the message carries the most different emoji", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, hello, messageRoutes } = setup;
+      for (const emoji of Array.from("😀😃😄😁😆😅🤣😂🙂🙃😉😊😇🥰😍🤩😘😗😚😙")) {
+        messageRoutes.react(hello, grace, emoji, true);
+      }
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* react(setup, hello, "🤔");
+          const refused = yield* waitForMessages(
+            (view) => (view.channel?.reactionFailures.length ?? 0) > 0,
+          );
+          assert.deepStrictEqual(refused.channel?.reactionFailures, [
+            { messageId: hello.id, emoji: "🤔", on: true, problem: "too-many" },
+          ]);
+          assert.lengthOf(rowOf(refused, hello)?.reactions ?? [], 20);
+          // One of the twenty still goes.
+          yield* react(setup, hello, "😀");
+          const added = yield* waitForMessages(
+            (view) => rowOf(view, hello)?.reactions[0]?.count === 2,
+          );
+          // A newer press of the same emoji would replace the failure; this
+          // is another emoji, so it stays until dismissed.
+          assert.lengthOf(added.channel?.reactionFailures ?? [], 1);
+        }),
+      );
+    }),
+  );
+
+  it.effect("shows reactions on the open thread's replies, and takes a press there", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, hello, messageRoutes, engine, general } = setup;
+      const reply = messageRoutes.reply(hello, grace, "A reply");
+      messageRoutes.react(reply, grace, "👀", true);
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const messages = yield* Messages;
+          yield* messages.openThread(ada.id, engine, general.id, hello.id);
+          yield* waitForMessages((view) => view.channel?.thread?.status === "loaded");
+          yield* messages.setReaction(ada.id, engine, general.id, reply.id, "👀", true);
+          const shown = yield* messages.view;
+          assert.deepStrictEqual(
+            shown.channel?.thread?.replies[0]?.reactions.map((reaction) => reaction.count),
+            [2],
+          );
+          const done = yield* waitForMessages(
+            (view) =>
+              view.channel?.thread?.replies[0]?.reactions[0]?.count === 2 &&
+              reactionsSent(world).length === 1,
+          );
+          yield* settleALot;
+          assert.isTrue(done.channel?.thread?.replies[0]?.reactions[0]?.reacted);
+          assert.deepStrictEqual(
+            reply.reactions.map((reaction) => reaction.person.id),
+            [grace.id, ada.id],
+          );
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "never asks for counts again, and never takes a history line or a deleted message",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, hello, question, general, messageRoutes } = setup;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const reads = sequenceReads(setup);
+            // Grace reacts to Ada's message: the room tells Ada's app.
+            messageRoutes.react(question, grace, "❤️", true);
+            tellChanged(setup, general.id, question.change ?? 0);
+            yield* waitForPills(question, [["❤️", 1, false]]);
+            yield* settleALot;
+            assert.strictEqual(sequenceReads(setup), reads);
+            // A press on a message not on screen does nothing.
+            yield* (yield* Messages).setReaction(
+              ada.id,
+              setup.engine,
+              general.id,
+              crypto.randomUUID(),
+              "👍",
+              true,
+            );
+            yield* settleALot;
+            assert.deepStrictEqual(reactionsSent(world), []);
+            assert.isDefined(rowOf(yield* (yield* Messages).view, hello));
+          }),
+        );
+      }),
+  );
+});

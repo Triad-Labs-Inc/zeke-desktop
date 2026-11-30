@@ -2214,9 +2214,10 @@ const makeMessages = Effect.gen(function* () {
     outcome: ReactionOutcome,
     then: (current: MessagesState) => MessagesState = (current) => current,
   ) =>
-    modifyState((current) =>
-      applyReactionStep(then(current), finishReaction(reactionStateOf(current), sent, outcome)),
-    );
+    modifyState((current) => {
+      const next = then(current);
+      return applyReactionStep(next, finishReaction(reactionStateOf(next), sent, outcome));
+    });
 
   /**
    * Sends the reaction `request`, and each newer press that waited behind

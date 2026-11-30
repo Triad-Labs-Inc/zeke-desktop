@@ -16,7 +16,9 @@ import {
   SendMessageRequest,
   excerptOf,
   messageChangesMaxLimit,
+  reactionRefusals,
 } from "@zeke/shared";
+import { reactionEmojiOf } from "@zeke/shared/reactionEmoji";
 import { channelToken, hereToken, personToken } from "@zeke/shared/mentionTokens";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { Effect, Layer, Option, Schema } from "effect";
@@ -96,6 +98,16 @@ import { type AccountsOptions, serverAddressOf, type WorkspacesWorld } from "./w
  * reply, is in no page and no count, only in `?changedAfter=` and the
  * delete's answer; a send retried after its message was deleted answers
  * the tombstone.
+ *
+ * Reactions as the real server keeps them (`messageReactions.ts` in
+ * `@zeke/db`): `PUT` and `DELETE …/messages/<id>/reactions/<emoji>` (or
+ * `react`, as another person or computer would) add or take back one
+ * person's emoji, idempotently; a change gives the message the channel's
+ * next change; at most 20 different emoji (a 409 `TooManyReactions`);
+ * every read carries each emoji's count, whether the reader reacted and up
+ * to ten others, in order of first use. A delete takes them away.
+ * `reactionGate`, when set, holds a reaction's answer until it resolves,
+ * after the server has saved it, so a test can act while one is out.
  */
 
 /** A message on the fake server. */
@@ -126,6 +138,8 @@ export interface FakeMessage {
   readonly alsoInChannel: boolean;
   /** When it was deleted (`remove`), `null` while it is not. */
   deletedAt: string | null;
+  /** Its reactions, one per person and emoji, in the order they were added. */
+  reactions: Array<{ readonly emoji: string; readonly person: TestUser }>;
 }
 
 /** Whether a message shows in the main list: every one but the plain replies. */
@@ -285,6 +299,7 @@ export const installMessageRoutes = (
     message.deletedAt = new Date(Date.UTC(2026, 10, 29, 12, 0, change)).toISOString();
     message.change = change;
     message.editedAt = null;
+    message.reactions = [];
     for (const person of [ada, grace]) {
       mentionChanges.delete(readKey(message.id, person.id));
     }
@@ -294,6 +309,52 @@ export const installMessageRoutes = (
     message.parent.change = change + 1;
     return [message, message.parent];
   };
+
+  /**
+   * Adds (`on`) or takes back `person`'s `emoji` on `message`, as the server
+   * does: a change takes the channel's next change number; asking for what
+   * is so changes nothing. Returns whether it changed, or `too-many` for a
+   * twenty-first different emoji.
+   */
+  const react = (message: FakeMessage, person: TestUser, emoji: string, on: boolean) => {
+    const index = message.reactions.findIndex(
+      (reaction) => reaction.emoji === emoji && reaction.person.id === person.id,
+    );
+    if (on === index >= 0) {
+      return false;
+    }
+    if (on) {
+      const kinds = new Set(message.reactions.map((reaction) => reaction.emoji));
+      if (!kinds.has(emoji) && kinds.size >= 20) {
+        return "too-many" as const;
+      }
+      message.reactions.push({ emoji, person });
+    } else {
+      message.reactions.splice(index, 1);
+    }
+    message.change = latestChangeOf(message.channelId) + 1;
+    return true;
+  };
+
+  /** A message's reactions as `readerId` reads them (`MessageReaction`), in order of first use. */
+  const reactionsJson = (message: FakeMessage, readerId: string | undefined) => {
+    const kinds = [...new Set(message.reactions.map((reaction) => reaction.emoji))];
+    return kinds.map((emoji) => {
+      const of = message.reactions.filter((reaction) => reaction.emoji === emoji);
+      return {
+        emoji,
+        count: of.length,
+        reacted: of.some((reaction) => reaction.person.id === readerId),
+        people: of
+          .filter((reaction) => reaction.person.id !== readerId)
+          .slice(0, 10)
+          .map((reaction) => ({ userId: reaction.person.id, name: reaction.person.name })),
+      };
+    });
+  };
+
+  /** When set, holds each reaction's answer, after it is saved, until it resolves. */
+  const hooks: { reactionGate: Promise<void> | undefined } = { reactionGate: undefined };
 
   /** Each person's seen position in each thread, by `readKey` of the parent's id and the person. */
   const seenPositions = new Map<string, number>();
@@ -384,6 +445,7 @@ export const installMessageRoutes = (
     reply: null,
     thread: message.parent === null ? summaryOf(message, readerId) : null,
     deletedAt: message.deletedAt,
+    reactions: [],
   });
 
   const liveJson = (message: FakeMessage, readerId?: string) => ({
@@ -429,6 +491,7 @@ export const installMessageRoutes = (
             alsoInChannel: message.alsoInChannel,
             thread: summaryOf(message.parent, readerId),
           },
+    reactions: reactionsJson(message, readerId),
   });
 
   /** Saves a message, as a send does; returns it. With `parent`, a reply in its thread. */
@@ -457,6 +520,7 @@ export const installMessageRoutes = (
       parent,
       alsoInChannel,
       deletedAt: null,
+      reactions: [],
     };
     messages.push(message);
     postedAt.set(channel.id, routes.hooks.tick());
@@ -759,6 +823,78 @@ export const installMessageRoutes = (
   };
 
   /**
+   * `PUT` and `DELETE …/messages/<messageId>/reactions/<emoji>`, as the real
+   * server answers them (`messageRoutes.ts`).
+   */
+  const answerReaction = async (
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+    emoji: string,
+    url: URL,
+    init: RequestInit | undefined,
+  ): Promise<Response> => {
+    const method = init?.method ?? "GET";
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    server.requests.push({ method, path: url.pathname, headers, body: undefined });
+    if (server.mode === "down") {
+      throw new TypeError("fetch failed");
+    }
+    if (server.mode === "unavailable") {
+      return json(503, { _tag: "WorkspacesUnavailable", message: "Not now." });
+    }
+    const bearer = headers["authorization"]?.replace(/^Bearer /, "");
+    const user = bearer === undefined ? undefined : server.sessions.get(bearer);
+    if (user === undefined) return json(401, { _tag: "NotSignedIn", message: "Sign in." });
+    const workspace = server.workspaces.find(
+      (candidate) => candidate.id === workspaceId && isActiveMember(candidate, user.id),
+    );
+    if (workspace === undefined) return notFound("WorkspaceNotFound");
+    const role = workspace.roles.get(user.id) ?? "guest";
+    const channel = routes.channels.find(
+      (candidate) => candidate.id === channelId && candidate.workspaceId === workspace.id,
+    );
+    const isInChannel = channel?.members.has(user.id) ?? false;
+    if (
+      channel === undefined ||
+      !canReadChannel({ role, visibility: channel.visibility, isInChannel })
+    ) {
+      return notFound("ChannelNotFound");
+    }
+    if (
+      (method !== "PUT" && method !== "DELETE") ||
+      headers["content-type"] !== "application/json" ||
+      reactionEmojiOf(emoji) !== emoji
+    ) {
+      return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+    }
+    const found = messagesOf(channel.id).find(
+      (candidate) => candidate.id === messageId && candidate.deletedAt === null,
+    );
+    if (found === undefined) {
+      return json(404, { _tag: "MessageNotFound", message: "No such message." });
+    }
+    if (found.event !== null) {
+      return json(403, { _tag: "WorkspaceActionNotAllowed", message: reactionRefusals.notText });
+    }
+    if (!canPostInChannel({ isInChannel })) {
+      return json(403, { _tag: "WorkspaceActionNotAllowed", message: "Join first." });
+    }
+    const changed = react(found, user, emoji, method === "PUT");
+    if (changed === "too-many") {
+      return json(409, { _tag: "TooManyReactions", message: "Too many." });
+    }
+    const answer = json(200, {
+      _tag: "MessageReactionChanged",
+      message: messageJson(found, user.id),
+    });
+    if (hooks.reactionGate !== undefined) {
+      await hooks.reactionGate;
+    }
+    return answer;
+  };
+
+  /**
    * `PATCH` and `DELETE …/messages/<messageId>`, as the real server answers
    * them (`messageRoutes.ts`).
    */
@@ -890,6 +1026,20 @@ export const installMessageRoutes = (
     const read = /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/read$/.exec(url.pathname);
     if (read !== null) {
       return answerMarkRead(read[1] ?? "", decodeURIComponent(read[2] ?? ""), url, init);
+    }
+    const reaction =
+      /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/messages\/([^/]+)\/reactions\/([^/]+)$/.exec(
+        url.pathname,
+      );
+    if (reaction !== null) {
+      return answerReaction(
+        reaction[1] ?? "",
+        decodeURIComponent(reaction[2] ?? ""),
+        decodeURIComponent(reaction[3] ?? ""),
+        decodeURIComponent(reaction[4] ?? ""),
+        url,
+        init,
+      );
     }
     const edited = /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/messages\/([^/]+)$/.exec(
       url.pathname,
@@ -1114,6 +1264,8 @@ export const installMessageRoutes = (
     postMany,
     edit,
     remove,
+    react,
+    hooks,
     latestChangeOf,
     messagesOf,
     reply,

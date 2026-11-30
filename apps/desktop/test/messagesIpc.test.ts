@@ -265,4 +265,53 @@ describe("Messages IPC handlers", () => {
       assert.isFalse(world.server.requests.some((request) => request.path.includes("before=")));
     }),
   );
+  it.effect(
+    "take a reaction's emoji by the server's rule, in its canonical form, and refuse the rest",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = adaWorld();
+        const hello = messageRoutes.messagesOf(general.id)[0];
+        if (hello === undefined) throw new Error("No message");
+        yield* withHandlers(world, (handlers) =>
+          Effect.gen(function* () {
+            const onScreen = { accountId: ada.id, workspaceId: engine, channelId: general.id };
+            for (const input of [
+              undefined,
+              { ...onScreen, messageId: hello.id, emoji: "👍" },
+              { ...onScreen, messageId: hello.id, emoji: "ok", on: true },
+              { ...onScreen, messageId: hello.id, emoji: "👍👍", on: true },
+              { ...onScreen, messageId: hello.id, emoji: "", on: true },
+              { ...onScreen, messageId: hello.id, emoji: "x".repeat(10_000), on: true },
+              { ...onScreen, messageId: "not-a-uuid", emoji: "👍", on: true },
+              { ...onScreen, messageId: hello.id, emoji: "👍", on: "yes" },
+            ]) {
+              yield* handlers[IpcChannel.setReaction](input);
+              yield* handlers[IpcChannel.retryReaction](input);
+              yield* handlers[IpcChannel.dismissReactionFailure](input);
+            }
+            assert.isFalse(
+              world.server.requests.some((request) => request.path.includes("/reactions/")),
+            );
+            // "❤" is the same heart as "❤️": the canonical one is sent and shown.
+            const shown = Schema.decodeUnknownSync(MessagesView)(
+              yield* handlers[IpcChannel.setReaction]({
+                ...onScreen,
+                messageId: hello.id,
+                emoji: "❤",
+                on: true,
+              }),
+            );
+            assert.deepStrictEqual(
+              shown.channel?.messages[0]?.reactions.map((reaction) => reaction.emoji),
+              ["❤️"],
+            );
+            yield* waitForMessages(() => hello.reactions.length === 1);
+            assert.deepStrictEqual(
+              hello.reactions.map((reaction) => reaction.emoji),
+              ["❤️"],
+            );
+          }),
+        );
+      }),
+  );
 });
