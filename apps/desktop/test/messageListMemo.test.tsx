@@ -8,6 +8,7 @@ import { messageTextProblem } from "@zeke/shared/messageText";
 import { loadEmojiNames } from "../src/renderer/lib/emojiNames.ts";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
 import { quickReactionLabel, reactionPillLabel } from "../src/renderer/lib/messageReactions.ts";
+import { useFileState } from "../src/renderer/lib/useMessageFiles.ts";
 import {
   adaAccount,
   emptyChannels,
@@ -46,6 +47,14 @@ vi.mock("@zeke/shared/messageText", async (importOriginal) => {
     ...original,
     messageTextProblem: vi.fn<typeof original.messageTextProblem>(original.messageTextProblem),
   };
+});
+
+// Checks that a download's progress renders only its own card. It counts
+// each picture tile's and file card's renders by watching the real
+// `useFileState`, which each calls once per render for its own file.
+vi.mock("../src/renderer/lib/useMessageFiles.ts", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../src/renderer/lib/useMessageFiles.ts")>();
+  return { ...original, useFileState: vi.fn<typeof original.useFileState>(original.useFileState) };
 });
 
 // The edit box scrolls itself into view, which jsdom cannot.
@@ -274,6 +283,9 @@ const downloading = (received: number) => ({
     },
   ],
 });
+
+/** A download's progress alone: no picture's state changes with it. */
+const onlyProgress = (received: number) => ({ ...downloading(received), attempt: 0, waiting: [] });
 
 describe("Adding a message to the list", () => {
   it("renders only the new row when a push adds one message", async () => {
@@ -518,6 +530,23 @@ describe("Adding a message to the list", () => {
     expect(within(list).getByText("This file is no longer available.")).toBeTruthy();
     // Only the tiles and the card drew the changes; no row rendered.
     expect(renders).not.toHaveBeenCalled();
+  });
+
+  it("renders only the downloading card when its progress moves on", async () => {
+    const zeke = renderList(withFiles());
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    act(() => zeke.pushMessageFiles(onlyProgress(100)));
+    expect(within(list).getByText("Downloading… 10%")).toBeTruthy();
+    const fileRenders = vi.mocked(useFileState);
+    fileRenders.mockClear();
+    act(() => zeke.pushMessageFiles(onlyProgress(400)));
+    act(() => zeke.pushMessageFiles(onlyProgress(700)));
+    expect(within(list).getByText("Downloading… 70%")).toBeTruthy();
+    const rendersOf = (fileId: string) =>
+      fileRenders.mock.calls.filter(([, id]) => id === fileId).length;
+    expect(rendersOf("f-report")).toBe(2);
+    // The pictures' state did not change: no tile rendered.
+    expect(["f-1", "f-2", "f-3"].map(rendersOf)).toEqual([0, 0, 0]);
   });
 
   it("renders no row when a picture opens large, moves on or closes", async () => {

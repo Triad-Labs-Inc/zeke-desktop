@@ -210,6 +210,24 @@ export const fileStateOf = (
   };
 };
 
+const sameDownload = (
+  left: FileDownloadEncoded | undefined,
+  right: FileDownloadEncoded | undefined,
+) =>
+  left === right ||
+  (left !== undefined &&
+    right !== undefined &&
+    left.status === right.status &&
+    left.received === right.received &&
+    left.size === right.size);
+
+/** Whether two states of one file say the same. */
+export const sameFileState = (left: FileState, right: FileState): boolean =>
+  left.unavailable === right.unavailable &&
+  left.waiting === right.waiting &&
+  left.attempt === right.attempt &&
+  sameDownload(left.download, right.download);
+
 /** The ids `messageFileUrl` and `downloadMessageFile` take for a file of a message. */
 export const filePlaceOf = (
   place: MessagePlace,

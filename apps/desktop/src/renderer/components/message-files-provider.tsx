@@ -1,11 +1,12 @@
 import type { MessageFilesViewEncoded } from "@zeke/shared";
-import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useMemo, useState } from "react";
 import { useMainProcessView } from "../lib/useMainProcessView.ts";
 import {
+  createMessageFilesStore,
   type LargeViewRequest,
   type MessageFileActions,
   MessageFileActionsContext,
-  MessageFilesContext,
+  MessageFilesStoreContext,
 } from "../lib/useMessageFiles.ts";
 import { ImageViewer } from "./image-viewer.tsx";
 
@@ -32,10 +33,13 @@ const onMessageFilesChanged = (listener: (view: TaggedFilesView) => void) =>
  * it renders this provider and the viewer, never a message row.
  *
  * Its children are created by the app shell, so a new view (a download's
- * progress) renders only what reads the contexts.
+ * progress) renders only the parts whose file it changed (the store's).
  */
 export function MessageFilesProvider({ children }: { children: ReactNode }) {
   const { view, act } = useMainProcessView("message files", getMessageFiles, onMessageFilesChanged);
+  const [store] = useState(createMessageFilesStore);
+  // Before paint, so a file's new state never shows a frame late.
+  useLayoutEffect(() => store.setView(view), [store, view]);
   const [large, setLarge] = useState<LargeViewRequest | null>(null);
 
   const actions = useMemo(
@@ -53,13 +57,13 @@ export function MessageFilesProvider({ children }: { children: ReactNode }) {
 
   return (
     <MessageFileActionsContext value={actions}>
-      <MessageFilesContext value={view}>
+      <MessageFilesStoreContext value={store}>
         {children}
         {large === null ? null : (
           // Keyed by the message, so another message's pictures start afresh.
           <ImageViewer key={large.messageId} request={large} onClose={close} />
         )}
-      </MessageFilesContext>
+      </MessageFilesStoreContext>
     </MessageFileActionsContext>
   );
 }

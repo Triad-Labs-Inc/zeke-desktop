@@ -1,11 +1,12 @@
 import type { MessageFilePlaceView, MessageFilesViewEncoded } from "@zeke/shared";
-import { createContext, useContext, useMemo } from "react";
+import { createContext, useCallback, useContext, useMemo, useSyncExternalStore } from "react";
 import { placeName } from "./conversations.ts";
 import {
   type FileState,
   fileStateOf,
   type MessageFileValues,
   type MessagePlace,
+  sameFileState,
 } from "./messageFiles.ts";
 import type { ChannelEntry } from "./useChannels.ts";
 import type { AccountWorkspace } from "./workspaces.ts";
@@ -18,9 +19,12 @@ import type { AccountWorkspace } from "./workspaces.ts";
  * and hands it out through three contexts, so each part re-renders only
  * for what it reads:
  *
- * - {@link MessageFilesContext}: the view. Only the picture tiles, the
- *   file cards and the large view read it, so a download's progress
- *   renders them and never a message row.
+ * - {@link MessageFilesStoreContext}: the view, in a store read per file
+ *   ({@link useFileState}). Only the picture tiles, the file cards and the
+ *   large view read it, each its own file's state, which stays the same
+ *   object while nothing about that file changes: a download's progress,
+ *   pushed every 100 ms, renders the downloading card alone, never
+ *   another tile or card, nor a message row.
  * - {@link MessageFileActionsContext}: the calls, and opening the large
  *   view, which never change.
  * - {@link MessagePlaceContext}: the channel a list of messages belongs
@@ -48,7 +52,77 @@ export const useMessagePlace = (entry: AccountWorkspace, channel: ChannelEntry):
   );
 };
 
-export const MessageFilesContext = createContext<MessageFilesViewEncoded | undefined>(undefined);
+/** The files view, read one file at a time (see the top of this file). */
+export interface MessageFilesStore {
+  /** What the view says of the file; the same object until that changes. */
+  readonly fileStateOf: (accountId: string, fileId: string) => FileState;
+  /** Calls `listener` when the state of that one file changes. */
+  readonly subscribe: (accountId: string, fileId: string, listener: () => void) => () => void;
+  /** A new view from the main process: tells only the files whose state it changed. */
+  readonly setView: (view: MessageFilesViewEncoded | undefined) => void;
+}
+
+interface HeldState {
+  readonly accountId: string;
+  readonly fileId: string;
+  state: FileState;
+}
+
+const keyOf = (accountId: string, fileId: string) => `${accountId} ${fileId}`;
+
+export function createMessageFilesStore(): MessageFilesStore {
+  let view: MessageFilesViewEncoded | undefined;
+  // By `accountId fileId`: the states read, kept while a part follows them.
+  const held = new Map<string, HeldState>();
+  const listeners = new Map<string, Set<() => void>>();
+
+  return {
+    fileStateOf: (accountId, fileId) => {
+      const key = keyOf(accountId, fileId);
+      const found = held.get(key);
+      if (found !== undefined) {
+        return found.state;
+      }
+      const state = fileStateOf(view, accountId, fileId);
+      held.set(key, { accountId, fileId, state });
+      return state;
+    },
+    subscribe: (accountId, fileId, listener) => {
+      const key = keyOf(accountId, fileId);
+      const set = listeners.get(key) ?? new Set();
+      set.add(listener);
+      listeners.set(key, set);
+      return () => {
+        set.delete(listener);
+        if (set.size === 0) {
+          listeners.delete(key);
+          held.delete(key);
+        }
+      };
+    },
+    setView: (next) => {
+      if (next === view) {
+        return;
+      }
+      view = next;
+      const changed: Array<string> = [];
+      for (const [key, entry] of held) {
+        const state = fileStateOf(view, entry.accountId, entry.fileId);
+        if (!sameFileState(entry.state, state)) {
+          entry.state = state;
+          changed.push(key);
+        }
+      }
+      for (const key of changed) {
+        for (const listener of listeners.get(key) ?? []) {
+          listener();
+        }
+      }
+    },
+  };
+}
+
+export const MessageFilesStoreContext = createContext<MessageFilesStore | null>(null);
 
 /** One message's pictures to open large, and which of them first. */
 export interface LargeViewRequest {
@@ -85,6 +159,23 @@ export const MessageFileActionsContext = createContext<MessageFileActions>(noAct
 
 export const useMessageFileActions = () => useContext(MessageFileActionsContext);
 
-/** {@link fileStateOf} for the view on screen; only file tiles, cards and the large view call it. */
-export const useFileState = (accountId: string, fileId: string): FileState =>
-  fileStateOf(useContext(MessageFilesContext), accountId, fileId);
+const noFileState = fileStateOf(undefined, "", "");
+const noSubscription = () => () => {};
+
+/**
+ * {@link fileStateOf} for the view on screen, for one file: renders only
+ * when that file's state changes. Only file tiles, cards and the large
+ * view call it.
+ */
+export const useFileState = (accountId: string, fileId: string): FileState => {
+  const store = useContext(MessageFilesStoreContext);
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      store === null ? noSubscription() : store.subscribe(accountId, fileId, listener),
+    [store, accountId, fileId],
+  );
+  return useSyncExternalStore(
+    subscribe,
+    () => store?.fileStateOf(accountId, fileId) ?? noFileState,
+  );
+};
