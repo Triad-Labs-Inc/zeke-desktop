@@ -893,6 +893,94 @@ describe("the queue and the account's files", () => {
   );
 
   it.effect(
+    "forgets queued replies' excerpts once a run is emptied or replaced fresh, but a parent the page holds, and a thread's parent gone",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const marker = "zq-parent-of-unsent-52210";
+        const filePath = path.join(folder, cacheFileName(ada));
+        const key = { accountId: ada, workspaceId: engine, channelId: generalId };
+        const parents = [1, 2].map((sequence): Message => ({
+          ...savedCopy(unsent(sequence), sequence, grace),
+          text: `${marker} ${sequence}`,
+        }));
+        const replyTo = (sequence: number, parent: Message, channelId = generalId) => ({
+          ...unsent(sequence, channelId),
+          reply: {
+            parentMessageId: parent.id,
+            parentExcerpt: parent.text,
+            parentExcerptCut: false,
+            alsoInChannel: false,
+          },
+        });
+        const [one, two] = parents;
+        if (one === undefined || two === undefined) throw new Error("No parents");
+        const excerptsOnDisk = () => {
+          const database = new DatabaseSync(filePath);
+          try {
+            return database
+              .prepare("SELECT parent_excerpt FROM unsent_messages ORDER BY position")
+              .all()
+              .map((row) => row["parent_excerpt"]);
+          } finally {
+            database.close();
+          }
+        };
+        const onDisk = () =>
+          [filePath, `${filePath}-wal`].some(
+            (file) => existsSync(file) && readFileSync(file).includes(`${marker} 1`),
+          );
+        const result = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(key, stretchOf(parents));
+            const queue = () => cache.unsentMessages(ada).pipe(Effect.map(excerptsOf));
+            const fill = Effect.gen(function* () {
+              yield* cache.queueUnsent(replyTo(3, one));
+              yield* cache.queueUnsent(replyTo(4, two));
+              // Another channel's reply is not touched.
+              yield* cache.queueUnsent(replyTo(5, one, designId));
+            });
+            yield* fill;
+            // A fresh newest page holding only the second parent.
+            yield* cache.saveMessages(key, { ...stretchOf([two]), fresh: true });
+            const afterFresh = yield* queue();
+            const diskAfterFresh = excerptsOnDisk();
+            // A run emptied: no parent is known any more.
+            yield* cache.emptyRun(key);
+            const afterEmpty = yield* queue();
+            const diskAfterEmpty = excerptsOnDisk();
+            const keptBefore = onDisk();
+            // A thread whose parent answered not found, in the other channel.
+            yield* cache.parentGone({ ...key, channelId: designId }, one.id);
+            const afterGone = yield* queue();
+            // The log is truncated a moment later, as after an edit.
+            yield* TestClock.adjust("1 second");
+            return {
+              afterFresh,
+              diskAfterFresh,
+              afterEmpty,
+              diskAfterEmpty,
+              keptBefore,
+              afterGone,
+              diskAfterGone: excerptsOnDisk(),
+              keptAfter: onDisk(),
+            };
+          }),
+        );
+        assert.deepStrictEqual(result.afterFresh, ["", two.text, one.text]);
+        assert.deepStrictEqual(result.diskAfterFresh, ["", two.text, one.text]);
+        assert.deepStrictEqual(result.afterEmpty, ["", "", one.text]);
+        assert.deepStrictEqual(result.diskAfterEmpty, ["", "", one.text]);
+        // Only the other channel's reply kept the first parent's text.
+        assert.isTrue(result.keptBefore);
+        assert.deepStrictEqual(result.afterGone, ["", "", ""]);
+        assert.deepStrictEqual(result.diskAfterGone, ["", "", ""]);
+        assert.isFalse(result.keptAfter);
+      }),
+  );
+
+  it.effect(
     "leaves no earlier text of an edited parent in any queue file once its replies take the new excerpt",
     () =>
       Effect.gen(function* () {

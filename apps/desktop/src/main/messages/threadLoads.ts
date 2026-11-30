@@ -117,6 +117,10 @@ export const makeThreadLoads = (deps: {
       if (failure instanceof MessageNotFound) {
         yield* Effect.logWarning("Loading a thread failed: MessageNotFound");
         yield* finish((current) => finishThreadLoad(current, started, { kind: "not-found" }));
+        // Gone, if it was ever there: its queued replies keep no excerpt of
+        // it, and the catch-up of changes reads how it went.
+        yield* cache.parentGone(started, parentMessageId);
+        yield* catchUp();
         return;
       }
       yield* loadFailed(

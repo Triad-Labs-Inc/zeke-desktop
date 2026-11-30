@@ -38,6 +38,7 @@ import {
   withChannelList,
   withGone,
   withoutUnsent,
+  queuedParentTexts,
   withParentTexts,
   withStatus,
   withUnsent,
@@ -1011,7 +1012,10 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
      * `maxUnsentPerChannel` that count toward the caps, plus any marked
      * gone.
      */
-    const updateQueuedExcerpts = (key: ChannelKey, parents: ReadonlyArray<Message>) =>
+    const updateQueuedExcerpts = (
+      key: ChannelKey,
+      parents: ReadonlyArray<{ readonly id: string; readonly text: string }>,
+    ) =>
       Effect.gen(function* () {
         if (parents.length === 0 || forgotten.has(key.accountId)) {
           return;
@@ -1038,6 +1042,44 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
             return false;
           },
         );
+      });
+
+    /**
+     * The app no longer knows which parents of `key` were deleted: its
+     * saved run was emptied, or replaced by a fresh newest page, so the
+     * tombstones between were never read. Every queued reply of the channel
+     * takes the excerpt of its parent's text in `known` (messages just
+     * read), else none, as for a deleted parent, in memory and on the file
+     * in one durable write, with the write-ahead log truncated after, as in
+     * {@link updateQueuedExcerpts}. Nothing is written when no queued reply
+     * changes, unless the file's queue is not read yet.
+     */
+    const resetQueuedExcerpts = (key: ChannelKey, known: ReadonlyArray<Message>) =>
+      Effect.gen(function* () {
+        if (forgotten.has(key.accountId)) {
+          return;
+        }
+        const knownTexts: ReadonlyMap<string, string> = new Map(
+          known
+            .filter((message) => message.channelId === key.channelId)
+            .map((message) => [message.id, message.text] as const),
+        );
+        const update = (queue: ReadonlyArray<UnsentMessage>) =>
+          withParentTexts(queue, key, queuedParentTexts(queue, key, knownTexts));
+        if (
+          keeper.isWhole(key.accountId) &&
+          update(keeper.queueOf(key.accountId)) === keeper.queueOf(key.accountId)
+        ) {
+          return;
+        }
+        yield* changeQueue(key.accountId, { create: false }, update, (database) => {
+          database.resetUnsentExcerpts(
+            key.workspaceId,
+            key.channelId,
+            [...knownTexts].map(([id, text]) => ({ id, text })),
+          );
+          return false;
+        });
       });
 
     return Cache.of({
@@ -1119,12 +1161,17 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           database.threadPage(key.workspaceId, key.channelId, parent, before, limit),
         ),
       saveMessages: (key, stretch) =>
-        writeSaved(
-          key,
-          stretch.messages,
-          (database) =>
-            database.saveMessages(key.workspaceId, key.channelId, stretch) === "replaced",
-        ),
+        Effect.gen(function* () {
+          yield* writeSaved(
+            key,
+            stretch.messages,
+            (database) =>
+              database.saveMessages(key.workspaceId, key.channelId, stretch) === "replaced",
+          );
+          if (stretch.fresh === true) {
+            yield* resetQueuedExcerpts(key, stretch.messages);
+          }
+        }),
       saveThreadPage: (key, page) =>
         writeSaved(key, [page.parent, ...page.replies], (database) => {
           database.saveThreadPage(key.workspaceId, key.channelId, page);
@@ -1170,11 +1217,16 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           },
         ),
       emptyRun: (key) =>
-        write(key.accountId, false, (database) => {
-          database.emptyRun(key.workspaceId, key.channelId);
-          // Its rows are deleted with the dropped runs, which truncates after.
-          return false;
+        Effect.gen(function* () {
+          yield* write(key.accountId, false, (database) => {
+            database.emptyRun(key.workspaceId, key.channelId);
+            // Its rows are deleted with the dropped runs, which truncates after.
+            return false;
+          });
+          yield* resetQueuedExcerpts(key, []);
         }),
+      parentGone: (key, parentMessageId) =>
+        updateQueuedExcerpts(key, [{ id: parentMessageId, text: "" }]),
       saveThreadSeen: (key, parentMessageId, sequence) =>
         write(key.accountId, false, (database) => {
           database.saveThreadSeen(key.workspaceId, key.channelId, parentMessageId, sequence);
@@ -1571,6 +1623,12 @@ export class Cache extends Context.Service<
      */
     emptyRun(key: ChannelKey): Effect.Effect<void>;
     /**
+     * Message `parentMessageId` of `key` is gone (its thread answered
+     * `MessageNotFound`): the queued replies to it keep no excerpt of it,
+     * as for a deleted parent (`updateQueuedExcerpts`).
+     */
+    parentGone(key: ChannelKey, parentMessageId: string): Effect.Effect<void>;
+    /**
      * The account's unsent messages, in the order written. The first call
      * for an account reads them from its file; later calls answer from
      * memory.
@@ -1728,6 +1786,10 @@ export class Cache extends Context.Service<
         saveChanges: () => Effect.void,
         changesKnownOfRuns: () => Effect.succeed(new Map<string, number>()),
         emptyRun: () => Effect.void,
+        parentGone: (key, parentMessageId) =>
+          change(key.accountId, (queue) =>
+            withParentTexts(queue, key, new Map([[parentMessageId, ""]])),
+          ),
         unsentMessages: (accountId) => Effect.sync(() => keeper.queueOf(accountId)),
         allUnsent: Effect.sync(() => keeper.all()),
         queueUnread: () => Effect.succeed(false),

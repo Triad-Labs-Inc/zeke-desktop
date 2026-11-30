@@ -209,6 +209,28 @@ export const withParentTexts = (
       })
     : queue;
 
+/**
+ * The text each queued reply of the channel `key` in `queue` should take
+ * its parent's excerpt from, by parent id, once the app no longer knows
+ * which of the channel's parents were deleted (a saved run emptied, or
+ * replaced by a fresh newest page): the text in `known` (messages just
+ * read), else empty, as for a deleted parent. For {@link withParentTexts}.
+ */
+export const queuedParentTexts = (
+  queue: ReadonlyArray<UnsentMessage>,
+  key: ChannelKey,
+  known: ReadonlyMap<string, string>,
+): ReadonlyMap<string, string> =>
+  new Map(
+    queue.flatMap((entry) =>
+      entry.reply !== null &&
+      entry.accountId === key.accountId &&
+      isUnsentIn(entry, key.workspaceId, key.channelId)
+        ? [[entry.reply.parentMessageId, known.get(entry.reply.parentMessageId) ?? ""] as const]
+        : [],
+    ),
+  );
+
 /** `queue` without the messages that `remove` picks; the same list when it picks none. */
 export const withoutUnsent = (
   queue: ReadonlyArray<UnsentMessage>,

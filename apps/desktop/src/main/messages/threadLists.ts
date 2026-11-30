@@ -1,16 +1,19 @@
-import { excerptOf, type ThreadPage } from "@zeke/shared";
+import { excerptOf, type MessageViewEncoded, type ThreadPage } from "@zeke/shared";
 import { type ChannelKey } from "../channelKey.ts";
 import { statusWithoutToken } from "../channels/channelLists.ts";
 import { changesKnownAfter, threadPageClaim, type ThreadStretch } from "../cache/messageRuns.ts";
 import { raiseLatestChange, raiseLatestKnown } from "./latestKnown.ts";
 import { confirmToken, isOnScreen, type MessagesState } from "./messagesState.ts";
+import { withoutMessagesGone } from "./messageDeletes.ts";
 import {
   summariesIn,
   toMessageView,
   withChangedMessages,
+  withDropped,
   withNewerSummaries,
+  withoutMessages,
 } from "./messageViews.ts";
-import { newThread, threadAfterPage, threadHasOlder } from "./openThread.ts";
+import { newThread, threadAfterPage, threadHasOlder, withParentDeleted } from "./openThread.ts";
 
 /**
  * The open thread's part of the messages' state, as pure functions over
@@ -288,6 +291,14 @@ export const finishThreadLoad = (
   if (thread === undefined) {
     return [undefined, loaded];
   }
+  if (outcome.kind === "not-found" && thread.parent !== undefined) {
+    // A parent the app held is gone: deleted with no reply left, maybe
+    // while the app slept. As its deleted copy would make it: out of the
+    // views, the thread `deleted` with no parent (so no reply copies its
+    // text), and a change heard past what the run knows, which the
+    // catch-up of changes then reads.
+    return [undefined, withThreadParentGone(loaded, started, thread.parent)];
+  }
   if (started.before !== undefined) {
     return startStaleThreadLoad({
       ...loaded,
@@ -313,6 +324,38 @@ export const finishThreadLoad = (
               : "unreachable",
     },
   });
+};
+
+/**
+ * The open thread's parent `parent`, of `key`, answered `MessageNotFound`:
+ * it leaves the main list and is remembered dropped, the edits and
+ * deletes of it with nothing out end, the thread turns `deleted`
+ * (`withParentDeleted`), and the latest change heard is raised past what
+ * the run knows, as `withMessageGone` does for the person's own delete.
+ */
+const withThreadParentGone = (
+  state: MessagesState,
+  key: ChannelKey,
+  parent: MessageViewEncoded,
+): MessagesState => {
+  const { channel, thread } = state;
+  if (channel === undefined || thread === undefined) {
+    return state;
+  }
+  const heard = raiseLatestChange(state, key, (channel.changesKnown ?? 0) + 1);
+  const ids = new Set([parent.id]);
+  const gone = withoutMessagesGone(heard, key, ids);
+  return {
+    ...heard,
+    edits: gone.edits,
+    deletes: gone.deletes,
+    channel: {
+      ...channel,
+      messages: withoutMessages(channel.messages, ids),
+      dropped: withDropped(channel.dropped, [parent]),
+    },
+    thread: withParentDeleted(thread),
+  };
 };
 
 /**

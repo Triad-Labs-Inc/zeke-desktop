@@ -458,6 +458,14 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
        WHERE workspace_id = ? AND channel_id = ? AND parent_message_id = ?
          AND (parent_excerpt <> ? OR parent_excerpt_cut <> ?)`,
     ),
+    // Every queued reply of a channel without its parent's excerpt, once
+    // the app no longer knows which parents were deleted: through
+    // `unsent_messages_channel_idx`, as above.
+    blankUnsentExcerpts: database.prepare(
+      `UPDATE unsent_messages SET parent_excerpt = '', parent_excerpt_cut = 0
+       WHERE workspace_id = ? AND channel_id = ? AND parent_message_id IS NOT NULL
+         AND (parent_excerpt <> '' OR parent_excerpt_cut <> 0)`,
+    ),
     deleteUnsent: database.prepare("DELETE FROM unsent_messages WHERE client_message_id = ?"),
     deleteUnsentOfChannel: database.prepare(
       "DELETE FROM unsent_messages WHERE workspace_id = ? AND channel_id = ?",
@@ -1002,6 +1010,40 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
             if (Number(changes) > 0) {
               textOverwritten = true;
             }
+          }
+        }),
+      ),
+
+    /**
+     * Gives every queued reply of the channel the excerpt of its parent's
+     * text in `known` (messages just read), else none, in one transaction:
+     * for when the app no longer knows which of the channel's parents were
+     * deleted (`Cache.ts`). A row it changes is a text written over, as for
+     * {@link setUnsentExcerpts}.
+     */
+    resetUnsentExcerpts: (
+      workspaceId: string,
+      channelId: string,
+      known: ReadonlyArray<{ readonly id: string; readonly text: string }>,
+    ): void =>
+      durably(database, () =>
+        inTransaction(database, () => {
+          const { changes } = statements.blankUnsentExcerpts.run(workspaceId, channelId);
+          if (Number(changes) > 0) {
+            textOverwritten = true;
+          }
+          for (const parent of known) {
+            const { excerpt, cut } = excerptOf(parent.text);
+            const cutColumn = cut ? 1 : 0;
+            statements.setUnsentExcerpts.run(
+              excerpt,
+              cutColumn,
+              workspaceId,
+              channelId,
+              parent.id,
+              excerpt,
+              cutColumn,
+            );
           }
         }),
       ),

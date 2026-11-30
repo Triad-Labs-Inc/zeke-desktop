@@ -1208,6 +1208,50 @@ describe("Deletes and unsent replies", () => {
   );
 });
 
+describe("A thread whose parent is gone", () => {
+  it.effect(
+    "turns deleted when its load answers not found, its parent out of the lists, and a reply written then keeps no excerpt",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, hello, messageRoutes, engine, general } = setup;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const messages = yield* Messages;
+            yield* messages.openThread(ada.id, engine, general.id, hello.id);
+            yield* waitForMessages((view) => view.channel?.thread?.status === "loaded");
+            yield* messages.closeThread(ada.id, engine, general.id);
+            // Deleted elsewhere with no reply, its notice lost.
+            messageRoutes.remove(hello);
+            yield* messages.openThread(ada.id, engine, general.id, hello.id);
+            const gone = yield* waitForMessages(
+              (view) => view.channel?.thread?.status === "deleted",
+            );
+            assert.isNull(gone.channel?.thread?.parent);
+            assert.isUndefined(rowOf(gone, hello));
+            // A reply written now copies nothing of it.
+            world.server.mode = "down";
+            yield* messages.send(ada.id, engine, general.id, "Too late", {
+              parentMessageId: hello.id,
+              alsoInChannel: false,
+            });
+            const queued = yield* waitForMessages(
+              (view) => view.channel?.sendQueueStatus === "offline",
+            );
+            const unsentReply = [
+              ...(queued.channel?.unsent ?? []),
+              ...(queued.channel?.thread?.unsent ?? []),
+              ...queued.goneUnsent,
+            ].find((entry) => entry.text === "Too late");
+            assert.strictEqual(unsentReply?.reply?.parentExcerpt ?? "", "");
+          }),
+        );
+      }),
+  );
+});
+
 describe("Deletes and the counts", () => {
   it.effect("ask the workspace's counts once per delete, the answer before the notice", () =>
     Effect.gen(function* () {
