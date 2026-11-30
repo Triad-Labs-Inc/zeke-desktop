@@ -46,7 +46,7 @@ export interface ListEditing {
   readonly blocked: string | null;
   /** The person's edits not saved yet (`ChannelMessagesView.edits`). */
   readonly edits: ReadonlyArray<MessageEditViewEncoded>;
-  /** Edits saved in this list whose save has not answered yet (`MessageEditing.justSaved`). */
+  /** Edits saved in this list that no view speaks for yet (`MessageEditing.justSaved`). */
   readonly justSaved: ReadonlyMap<string, JustSavedEdit>;
   readonly onEdit: (messageId: string) => void;
   readonly onRetry: (messageId: string) => Promise<unknown>;
@@ -162,7 +162,7 @@ export function MessageEditBox({
 /**
  * The text of an edit not saved yet, drawn in place of the saved text:
  * the main process shows it from the save on (`edits`), and the window
- * until the save's call answers (`shownEditOf`). Its tokens show by
+ * until a view of the main process takes over (`shownEditOf`). Its tokens show by
  * the message's own mentions, then the people at hand, since the server
  * has not said yet what it mentions. While it is on its way, a quiet
  * "Saving…" follows it where "(edited)" goes.

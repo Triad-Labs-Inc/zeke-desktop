@@ -54,13 +54,14 @@ export const editsById = (
   new Map(edits.map((edit) => [edit.messageId, edit]));
 
 /**
- * An edit the window has just saved and the main process has not answered
- * yet: the edit box closes at Save, and the main process's view, with
+ * An edit the window has just saved and no view of the main process
+ * speaks for yet: the edit box closes at Save, and the main process's view, with
  * that edit in `edits`, arrives a frame or two later, so the window shows
  * `text` meanwhile, in place of the saved text it was edited from
- * (`savedText`), rather than flash the old text. It lasts only until the
- * call answers (`useListEditing`), whatever the answer; from then on the
- * view alone says what shows.
+ * (`savedText`), rather than flash the old text. It lasts until a view
+ * takes over (`MessageEditing.viewArrived`): one that shows the edit
+ * itself ({@link isShownByView}), or any view after the save answered;
+ * from then on the view alone says what shows.
  */
 export interface JustSavedEdit {
   readonly messageId: string;
