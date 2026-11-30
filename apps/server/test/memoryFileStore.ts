@@ -1,5 +1,6 @@
 import { Effect, Option } from "effect";
-import { FileStore, FileStoreUnavailable } from "../src/FileStore.ts";
+import { storeMinPieceSize } from "@zeke/shared";
+import { FileStore, FileStoreUnavailable, type StoredPiece } from "../src/FileStore.ts";
 
 /** Every byte of `body`; a stream that errors fails, as a store's piece would. */
 const readAll = (body: ReadableStream<Uint8Array>) =>
@@ -9,11 +10,48 @@ const readAll = (body: ReadableStream<Uint8Array>) =>
   });
 
 /**
+ * The parts a complete names, in order, as R2 takes them, or `undefined`
+ * where R2 would refuse: they must be numbered 1, 2, 3 and on with no gap,
+ * each with the tag its stored part got, and every part but the last of
+ * one size of at least `storeMinPieceSize`, the last no larger.
+ */
+const completedParts = (
+  stored: ReadonlyMap<number, { readonly tag: string; readonly bytes: Uint8Array }>,
+  pieces: ReadonlyArray<StoredPiece>,
+): ReadonlyArray<Uint8Array> | undefined => {
+  const parts: Array<Uint8Array> = [];
+  for (const [index, { piece, tag }] of pieces.entries()) {
+    const part = stored.get(piece);
+    if (piece !== index + 1 || part === undefined || part.tag !== tag) {
+      return undefined;
+    }
+    parts.push(part.bytes);
+  }
+  const [first] = parts;
+  if (first === undefined) {
+    return undefined;
+  }
+  const partSize = first.length;
+  const allButLast = parts.slice(0, -1);
+  if (allButLast.length > 0 && partSize < storeMinPieceSize) {
+    return undefined;
+  }
+  if (allButLast.some((part) => part.length !== partSize)) {
+    return undefined;
+  }
+  if (parts.length > 1 && (parts.at(-1)?.length ?? 0) > partSize) {
+    return undefined;
+  }
+  return parts;
+};
+
+/**
  * A `FileStore` in memory, for tests: what R2's multipart uploads do, as
- * far as the routes can tell. A piece's body must hold exactly its length
- * (as R2's fixed length stream insists), and a stream that errors fails
- * the piece. `failNext` makes the next call of a kind fail, as an outage
- * would.
+ * far as the routes can tell, and as strict: a piece's body must hold
+ * exactly its length (as R2's fixed length stream insists), a stream that
+ * errors fails the piece, and a complete is refused as R2 refuses one
+ * ({@link completedParts}), so a test catches a mistake in the protocol.
+ * `failNext` makes the next call of a kind fail, as an outage would.
  */
 export const makeMemoryFileStore = () => {
   const objects = new Map<string, Uint8Array>();
@@ -59,17 +97,14 @@ export const makeMemoryFileStore = () => {
         if (failsNow("finishUpload")) return yield* unavailable;
         const upload = uploads.get(uploadId);
         if (upload === undefined || upload.key !== key) return yield* unavailable;
-        const parts = pieces.map(({ piece, tag }) => {
-          const stored = upload.pieces.get(piece);
-          return stored?.tag === tag ? stored.bytes : undefined;
-        });
-        if (parts.some((part) => part === undefined)) return yield* unavailable;
-        const total = parts.reduce((sum, part) => sum + (part?.length ?? 0), 0);
+        const parts = completedParts(upload.pieces, pieces);
+        if (parts === undefined) return yield* unavailable;
+        const total = parts.reduce((sum, part) => sum + part.length, 0);
         const bytes = new Uint8Array(total);
         let offset = 0;
         for (const part of parts) {
-          bytes.set(part ?? new Uint8Array(), offset);
-          offset += part?.length ?? 0;
+          bytes.set(part, offset);
+          offset += part.length;
         }
         objects.set(key, bytes);
         uploads.delete(uploadId);
