@@ -59,8 +59,8 @@ describe("reading the draft", () => {
     const after = before.replace("@Sam and ", "");
     const left = picksAfterChange(before, after, sams, 0);
     expect(left).toHaveLength(29);
-    // Where the name counts, in the text before and after: one reading each.
-    expect(vi.mocked(countedMentions).mock.calls.length).toBe(2);
+    // Which pick holds each place of the name, in the text before: one reading.
+    expect(vi.mocked(countedMentions).mock.calls.length).toBe(1);
     vi.mocked(countedMentions).mockClear();
     expect(withPickAt(after, after.length, left, sams[0]!)).toHaveLength(30);
     expect(vi.mocked(countedMentions).mock.calls.length).toBe(1);

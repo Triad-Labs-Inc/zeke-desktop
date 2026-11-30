@@ -1926,10 +1926,13 @@ still written, and in a channel `@channel` and `@here`, into tokens
 - A picked name goes in the text escaped (`writtenName`), so no name can
   put a token that counts in the text, even once edited.
 - Two people of one name are told apart only by order: the picks keep
-  the text's order, one per name written where it counts (`withPickAt`,
-  `picksAfterChange`, `toTypedText`), and the n-th `@Sam` that counts is
-  the n-th Sam picked: a `@Sam` in code or after a backslash takes no
-  one's pick. Moving one past the other swaps them.
+  the text's order (`withPickAt`, `picksAfterChange`, `toTypedText`).
+  With a pick for every `@Sam` written, the n-th `@Sam` is the n-th Sam
+  picked, counting or not, so one a backslash or backticks stop counting
+  for a moment keeps its pick and gets it back; only deleting the name
+  drops it. With fewer picks than names (one typed by hand in code), the
+  n-th `@Sam` that counts is the n-th Sam. Moving one past the other
+  swaps them (`withTokens` in `lib/mentions.ts`).
 - An edited message's mentions are resolved again by the server. Its
   `MessagesChanged` says what the edit newly claims, but its `channel` or
   `here` also covers people told before, so a notification of an edit

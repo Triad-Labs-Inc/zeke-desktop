@@ -134,6 +134,19 @@ describe("toTypedText", () => {
 const ids = (picked: ReadonlyArray<{ readonly userId: string }>) =>
   picked.map((person) => person.userId);
 
+/** The draft after the text changed to `next`, the caret at `caret`, as the box keeps it. */
+const change = (
+  from: {
+    readonly text: string;
+    readonly picked: ReadonlyArray<{ readonly userId: string; readonly name: string }>;
+  },
+  next: string,
+  caret: number,
+) => ({
+  text: next,
+  picked: pickedStillIn(next, picksAfterChange(from.text, next, from.picked, caret)),
+});
+
 describe("two people of the same name", () => {
   const sam1 = { userId: "u-sam1", name: "Sam" };
   const sam2 = { userId: "u-sam2", name: "Sam" };
@@ -216,14 +229,50 @@ describe("two people of the same name", () => {
     );
   });
 
-  it("drop the pick of a name that no longer counts", () => {
-    const typed = toTypedText("<@u-sam1> <@u-sam2>", names, false);
-    // A backslash typed before the first, outside the name: it no longer
-    // counts, and the second keeps its own person.
-    const escaped = "\\@Sam @Sam";
-    const picked = pickedStillIn(escaped, picksAfterChange(typed.text, escaped, typed.picked, 1));
-    assert.deepStrictEqual(ids(picked), ["u-sam2"]);
-    assert.strictEqual(toSentText(escaped, picked, false), "\\@Sam <@u-sam2>");
+  it("keep the pick of a name that stops counting for a moment, so it comes back", () => {
+    const typed = toTypedText("<@u-sam1> hi <@u-sam2>", names, false);
+    assert.strictEqual(typed.text, "@Sam hi @Sam");
+    for (const [stopped, caret, back] of [
+      // A backslash typed before the first, then Backspace.
+      ["\\@Sam hi @Sam", 1, 0],
+      // A backtick pair typed around the first, then taken away.
+      ["`@Sam` hi @Sam", 6, 0],
+    ] as const) {
+      // While it does not count, the first sends no token and the second
+      // keeps its own person.
+      const escaped = change(typed, stopped, caret);
+      assert.deepStrictEqual(ids(escaped.picked), ["u-sam1", "u-sam2"]);
+      assert.strictEqual(
+        toSentText(escaped.text, escaped.picked, false),
+        stopped.replace("hi @Sam", "hi <@u-sam2>"),
+      );
+      const restored = change(escaped, typed.text, back);
+      assert.deepStrictEqual(ids(restored.picked), ["u-sam1", "u-sam2"]);
+      assert.strictEqual(
+        toSentText(restored.text, restored.picked, false),
+        "<@u-sam1> hi <@u-sam2>",
+      );
+    }
+    // The backtick pair typed one at a time, and taken away one at a time.
+    let state = change(typed, "`@Sam hi @Sam", 1);
+    state = change(state, "`@Sam` hi @Sam", 6);
+    state = change(state, "@Sam` hi @Sam", 0);
+    state = change(state, "@Sam hi @Sam", 4);
+    assert.strictEqual(toSentText(state.text, state.picked, false), "<@u-sam1> hi <@u-sam2>");
+    // A name deleted still takes its own pick, counting or not.
+    const deleted = change(change(typed, "\\@Sam hi @Sam", 1), "\\ hi @Sam", 1);
+    assert.deepStrictEqual(ids(deleted.picked), ["u-sam2"]);
+  });
+
+  it("are ordered among every name written when each has its pick, counting or not", () => {
+    // Sam 1's name escaped for now; Sam 2 picked after it, then before it.
+    const after = withPickAt("\\@Sam hi @", "\\@Sam hi ".length, [sam1], sam2);
+    assert.deepStrictEqual(ids(after), ["u-sam1", "u-sam2"]);
+    assert.strictEqual(toSentText("\\@Sam hi @Sam", after, false), "\\@Sam hi <@u-sam2>");
+    assert.strictEqual(toSentText("@Sam hi @Sam", after, false), "<@u-sam1> hi <@u-sam2>");
+    const first = withPickAt("@ hi \\@Sam", 0, [sam1], sam2);
+    assert.deepStrictEqual(ids(first), ["u-sam2", "u-sam1"]);
+    assert.strictEqual(toSentText("@Sam hi @Sam", first, false), "<@u-sam2> hi <@u-sam1>");
   });
 
   it("a name written more often than picked is the last one picked", () => {
