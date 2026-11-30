@@ -89,7 +89,7 @@ export const removeFilesInBackground = (objects: ReadonlyArray<FileObjects>) =>
  *    removal grace (step 3 of a later run forgets them).
  * 2. The files of messages a Worker from before files deleted (after a
  *    rollback), which it left `ready`: marked `removing`, their bytes
- *    deleted and their rows forgotten at once, as for a delete now. This
+ *    deleted and their rows forgotten, as for a delete now. This
  *    keeps every stored byte under a shown message's row across a rollback.
  * 3. Rows `removing` for longer than the grace: their bytes deleted once
  *    more (a writer that checked the row before it was marked may have

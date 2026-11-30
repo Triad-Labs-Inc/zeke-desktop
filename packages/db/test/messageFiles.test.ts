@@ -218,6 +218,24 @@ describe("starting an upload", () => {
           if (Result.isFailure(tooFast)) {
             assert.propertyVal(tooFast.failure, "reason", "per-minute");
           }
+
+          // Starts sent and deleted at once still count: their rows stay
+          // for the minute after their start.
+          const grace = yield* team.add("Grace");
+          const graceAccess = yield* team.accessOf(grace, team.generalId);
+          for (let index = 0; index < fileUploadsPerMinute; index += 1) {
+            const sentFile = yield* team.upload(grace, team.generalId, { kind: null });
+            const sent = yield* team.send(grace, team.generalId, "", [sentFile]);
+            const deleted = yield* deleteMessage(graceAccess, { messageId: sent.message.id });
+            yield* forgetFiles(deleted.removedFiles.map((file) => file.fileId));
+          }
+          const stillCounted = yield* Effect.result(
+            startFileUpload(graceAccess, { name: "a", size: 1, width: null, height: null }),
+          );
+          assert.isTrue(Result.isFailure(stillCounted));
+          if (Result.isFailure(stillCounted)) {
+            assert.propertyVal(stillCounted.failure, "reason", "per-minute");
+          }
         }),
       ),
     timeout,
@@ -479,7 +497,10 @@ describe("sending with files", () => {
           );
           const gone = yield* Effect.result(findReadableFile(access, removedId));
           assert.isTrue(Result.isFailure(gone));
-          // A sent file's row is forgotten as soon as its bytes are gone.
+          // A sent file's row is forgotten once its bytes are gone, but
+          // not in the minute after its start, which it still counts in.
+          assert.strictEqual(yield* forgetFiles([removedId]), 0);
+          yield* age([removedId], "created_at", "61 seconds");
           assert.strictEqual(yield* forgetFiles([removedId]), 1);
         }),
       ),
@@ -921,7 +942,9 @@ describe("the sweep after a rollback", () => {
             (yield* markFilesOfDeletedRemoving(100)).map((file) => file.fileId),
             oldFile,
           );
-          // A sent file's row is forgotten as soon as its bytes are gone.
+          // A sent file's row is forgotten once its bytes are gone, a
+          // minute after its start.
+          yield* age([oldFile], "created_at", "61 seconds");
           assert.strictEqual(yield* forgetFiles([oldFile]), 1);
         }),
       ),

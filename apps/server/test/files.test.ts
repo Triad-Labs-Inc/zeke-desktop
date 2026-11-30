@@ -879,13 +879,15 @@ describe("nothing is orphaned", () => {
             },
           );
           assert.strictEqual(deleted.status, 200);
-          // The background removal ran (the test rooms run it inline).
+          // The background removal ran (the test rooms run it inline). The
+          // rows of files started in the last minute stay `removing`, so
+          // the start rate still counts them; the sweep forgets them.
           assert.strictEqual(team.memoryFiles.objects.size, 0);
           const rows = yield* onDatabase(
             team.database,
             messageFileStatusesForTests([first.id, second.id]),
           );
-          assert.strictEqual(rows.size, 0);
+          assert.deepStrictEqual([...rows.values()], ["removing", "removing"]);
           yield* expectJson(
             yield* download(team, team.grace, generalId, first.id),
             404,
@@ -1095,6 +1097,11 @@ describe("nothing is orphaned", () => {
             MessageSent,
           );
           yield* onDatabase(team.database, deleteMessageAsBeforeFilesForTests(sent.message.id));
+          // Started long before, as such a file would be.
+          yield* onDatabase(
+            team.database,
+            ageMessageFilesForTests({ fileIds: [file.id], startedHoursAgo: 2 }),
+          );
           // No download serves it, but its bytes are still stored.
           yield* expectJson(
             yield* download(team, team.grace, generalId, file.id),

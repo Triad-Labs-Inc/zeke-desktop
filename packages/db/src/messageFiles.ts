@@ -55,7 +55,8 @@ import { uuidShape, WorkspaceRoleNotAllowed } from "./workspaces.ts";
  *    first, longer than any request that checked it before it was marked
  *    can still be writing, and the sweep deletes its bytes once more just
  *    before forgetting it. A sent file is `ready`, which nothing writes, so
- *    its row goes as soon as its bytes have.
+ *    its row goes as soon as its bytes have, once it was started more than
+ *    a minute ago (so a delete never lowers the start rate's count).
  * 4. The sweep finds what any step above left half done: unsent uploads a
  *    day old, `removing` rows a failed or lost background removal left,
  *    and the `ready` files of a message a Worker from before files deleted
@@ -742,8 +743,12 @@ export const startRemovingFilesOf = (
  * Forgets the rows of `fileIds` once the server deleted their bytes:
  * only rows `removing`, and of an unsent upload only after
  * {@link removalGraceMinutes} (see the top of this file); a sent file's
- * row at once. Answers how many were deleted. Used by the background
- * removal after a delete and by the sweep.
+ * row as soon as it was started more than a minute ago, so the starts a
+ * person made in the last minute stay counted ({@link uploadCountsStatement}
+ * counts rows) however fast they send and delete. A row kept back stays
+ * `removing`, read by nobody, and the sweep forgets it after the grace.
+ * Answers how many were deleted. Used by the background removal after a
+ * delete and by the sweep.
  */
 export const forgetFiles = (
   fileIds: ReadonlyArray<string>,
@@ -759,7 +764,7 @@ export const forgetFiles = (
         and(
           inArray(messageFiles.id, [...fileIds]),
           eq(messageFiles.status, "removing"),
-          sql`(${messageFiles.messageId} is not null or ${messageFiles.removingAt} < now() - make_interval(mins => ${removalGraceMinutes}))`,
+          sql`((${messageFiles.messageId} is not null and ${messageFiles.createdAt} < now() - interval '1 minute') or ${messageFiles.removingAt} < now() - make_interval(mins => ${removalGraceMinutes}))`,
         ),
       )
       .returning({ id: messageFiles.id })
