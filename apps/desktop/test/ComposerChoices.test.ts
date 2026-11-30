@@ -191,6 +191,27 @@ describe("quick reactions", () => {
     assert.isFalse(uses.some((use) => use.emoji === String.fromCodePoint(0x1f600)));
   });
 
+  it("always keep the emoji just used, even when every kept one was used more", () => {
+    let uses: ReturnType<typeof withReactionUse> = [];
+    for (let index = 0; index < reactionUsesLimit; index += 1) {
+      const emoji = String.fromCodePoint(0x1f600 + index);
+      uses = withReactionUse(withReactionUse(uses, emoji), emoji);
+    }
+    assert.isTrue(uses.every((use) => use.count === 2));
+    for (const fresh of ["🙏", "🚀"]) {
+      uses = withReactionUse(uses, fresh);
+      assert.lengthOf(uses, reactionUsesLimit);
+      assert.isTrue(uses.some((use) => use.emoji === fresh && use.count === 1));
+    }
+    // 🙏 made room by taking the oldest of those used twice; 🚀 then took
+    // the place of 🙏, the least used of the others.
+    assert.isFalse(uses.some((use) => use.emoji === String.fromCodePoint(0x1f600)));
+    assert.isFalse(uses.some((use) => use.emoji === "🙏"));
+    // Used again, 🚀 counts on from there.
+    uses = withReactionUse(uses, "🚀");
+    assert.strictEqual(uses.find((use) => use.emoji === "🚀")?.count, 2);
+  });
+
   it.effect("are remembered in the file, and read back strictly", () =>
     Effect.gen(function* () {
       const world = makeWorld();

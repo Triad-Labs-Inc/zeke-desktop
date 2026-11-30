@@ -2,10 +2,10 @@ import {
   type ComposerChoicesView,
   defaultQuickReactions,
   quickReactionCount,
+  ReactionEmoji,
   RecentEmoji,
   recentEmojiLimit,
 } from "@zeke/shared";
-import { isReactionEmoji } from "@zeke/shared/reactionEmoji";
 import { Context, Effect, Layer, Option, Ref, Schema, Semaphore } from "effect";
 import type { SelectionFile } from "../workspaces/SelectionFile.ts";
 
@@ -67,7 +67,7 @@ interface ReactionUse {
 }
 
 const ReactionUseEntry = Schema.Struct({
-  emoji: Schema.String.check(Schema.makeFilter((value) => isReactionEmoji(value) || "an emoji")),
+  emoji: ReactionEmoji,
   count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   last: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
@@ -87,7 +87,10 @@ const byUse = (left: ReactionUse, right: ReactionUse) =>
 
 /**
  * `uses` with one more use of `emoji`, now the latest, at most
- * {@link reactionUsesLimit} kept (the least used goes first).
+ * {@link reactionUsesLimit} kept. The emoji just used always stays; of
+ * the others, the least used goes first (of those, the one used longest
+ * ago), so a new emoji is never cut at once when every kept one was used
+ * more often.
  */
 export const withReactionUse = (
   uses: ReadonlyArray<ReactionUse>,
@@ -95,9 +98,12 @@ export const withReactionUse = (
 ): ReadonlyArray<ReactionUse> => {
   const last = Math.max(0, ...uses.map((use) => use.last)) + 1;
   const known = uses.find((use) => use.emoji === emoji);
-  const others = uses.filter((use) => use.emoji !== emoji);
+  const others = uses
+    .filter((use) => use.emoji !== emoji)
+    .toSorted(byUse)
+    .slice(0, reactionUsesLimit - 1);
   const used = { emoji, count: (known?.count ?? 0) + 1, last };
-  return [used, ...others].toSorted(byUse).slice(0, reactionUsesLimit);
+  return [used, ...others].toSorted(byUse);
 };
 
 /**
