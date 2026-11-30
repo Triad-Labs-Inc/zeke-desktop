@@ -455,9 +455,11 @@ const makeUnread = Effect.gen(function* () {
     // The workspace's answer is asked again, coalesced, when the change
     // may have changed an unread or mention count (`changeTouchesCounts`).
     messagesChanged: (key, notice) =>
-      changeTouchesCounts(notice, key.accountId)
-        ? reload(key.accountId, key.workspaceId)
-        : Effect.void,
+      Effect.gen(function* () {
+        if (changeTouchesCounts(yield* Ref.get(state), key, notice, key.accountId)) {
+          yield* reload(key.accountId, key.workspaceId);
+        }
+      }),
     channelRead: (key, lastReadSequence) =>
       changeAndReload(key, (current) => withReadPosition(current, key, lastReadSequence)),
     channelNotifyChanged: (key, setting) =>

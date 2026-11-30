@@ -280,7 +280,12 @@ export type LiveChangedMessage = typeof LiveChangedMessage.Type;
  * delete of a main-list message, or of one that counted as a mention):
  * ask for `channel-sequences` again. A delete that took a mention away
  * sets `mentionsRemoved` too, so an app that knows only that field still
- * asks for the mention counts. Missing otherwise.
+ * asks for the mention counts. Missing otherwise. With it goes
+ * `deletedSequence`, the deleted message's sequence: an app whose read
+ * position is at or past it need not ask, since a message read past counts
+ * in neither count. A sequence names no person and holds no text, and
+ * everyone who hears the channel reads its sequences. An app that does not
+ * know the field asks, as before.
  */
 export const LiveMessagesChanged = Schema.TaggedStruct("MessagesChanged", {
   channelId: ChannelId,
@@ -289,6 +294,7 @@ export const LiveMessagesChanged = Schema.TaggedStruct("MessagesChanged", {
   mentions: Schema.optionalKey(LiveMentionNotice),
   mentionsRemoved: Schema.optionalKey(Schema.Boolean),
   countsChanged: Schema.optionalKey(Schema.Boolean),
+  deletedSequence: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
 });
 
 export type LiveMessagesChanged = typeof LiveMessagesChanged.Type;

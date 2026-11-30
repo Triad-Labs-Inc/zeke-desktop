@@ -205,7 +205,8 @@ export interface RoomChangedMention {
  *   count as a mention for someone (see {@link RoomChangedMention}) or
  *   `null`, `mentionsRemoved` whether it took a mention away, and
  *   `countsChanged` whether unread or mention counts may have dropped (a
- *   delete). Routed as a `ChannelMessage` is.
+ *   delete), with `deletedSequence` the deleted message's sequence then
+ *   (else `null`). Routed as a `ChannelMessage` is.
  * - `ChannelRead`: the person `userId` moved their read position in a
  *   channel: tell their own connections, and nobody else's.
  * - `ThreadRead`: the person `userId` moved their seen position in a
@@ -251,6 +252,7 @@ export type RoomCommand =
       readonly mentioned: RoomChangedMention | null;
       readonly mentionsRemoved: boolean;
       readonly countsChanged: boolean;
+      readonly deletedSequence: number | null;
     }
   | {
       readonly kind: "ChannelRead";

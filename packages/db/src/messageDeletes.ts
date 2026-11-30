@@ -97,6 +97,8 @@ export interface DeletedMessage {
   readonly countsChanged: boolean;
   /** Whether it counted as a mention for anyone (rows were deleted). */
   readonly mentionsRemoved: boolean;
+  /** The deleted message's sequence. */
+  readonly sequence: number;
 }
 
 /**
@@ -148,6 +150,7 @@ export const deleteMessage = (
         const [row] = yield* tx
           .select({
             id: messages.id,
+            sequence: messages.sequence,
             kind: messages.kind,
             authorUserId: messages.authorUserId,
             parentMessageId: messages.parentMessageId,
@@ -226,6 +229,7 @@ export const deleteMessage = (
           change,
           countsChanged: row.parentMessageId === null || row.alsoInChannel || mentionsRemoved,
           mentionsRemoved,
+          sequence: row.sequence,
         };
       }),
     );

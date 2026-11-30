@@ -777,6 +777,9 @@ const messagesChanged = (
           }),
       ...(command.mentionsRemoved ? { mentionsRemoved: true } : {}),
       ...(command.countsChanged ? { countsChanged: true } : {}),
+      ...(command.countsChanged && command.deletedSequence !== null
+        ? { deletedSequence: command.deletedSequence }
+        : {}),
     },
     hearsChannel(command.channelId, command.isPublic),
   ),

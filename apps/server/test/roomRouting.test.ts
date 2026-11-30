@@ -398,6 +398,7 @@ const edited = (
   mentioned: null,
   mentionsRemoved: false,
   countsChanged: false,
+  deletedSequence: null,
   ...extra,
 });
 
@@ -478,7 +479,7 @@ describe("a channel's changed messages", () => {
   it("say when a delete may have changed someone's counts", () => {
     const outcome = applyCommand(
       fullRoom(),
-      edited(secret, false, { mentionsRemoved: true, countsChanged: true }),
+      edited(secret, false, { mentionsRemoved: true, countsChanged: true, deletedSequence: 7 }),
       now,
     );
     assert.deepStrictEqual(recipients(outcome, "MessagesChanged"), ["ada-1", "grace-1"]);
@@ -489,6 +490,7 @@ describe("a channel's changed messages", () => {
         change: 4,
         mentionsRemoved: true,
         countsChanged: true,
+        deletedSequence: 7,
       });
     }
   });

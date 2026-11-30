@@ -163,6 +163,7 @@ describe("deleting a message", () => {
           assert.isNotNull((yield* storedRow(secret.message.id)).editId);
           const deleted = yield* team.remove(team.ada, team.generalId, secret.message.id);
           assert.strictEqual(deleted.change, 2);
+          assert.strictEqual(deleted.sequence, secret.message.sequence);
           assert.isTrue(deleted.countsChanged);
           assert.isTrue(deleted.mentionsRemoved);
           assert.lengthOf(deleted.messages, 1);

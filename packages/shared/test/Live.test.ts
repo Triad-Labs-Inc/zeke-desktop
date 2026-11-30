@@ -58,6 +58,7 @@ describe("readLiveNotice", () => {
         change: 6,
         mentionsRemoved: true,
         countsChanged: true,
+        deletedSequence: 12,
       },
       {
         _tag: "MessagesChanged",

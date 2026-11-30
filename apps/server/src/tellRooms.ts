@@ -175,6 +175,7 @@ export const tellMessageEdited = (access: ChannelAccess, edited: EditedMessage) 
             },
       mentionsRemoved: edited.mentionsRemoved,
       countsChanged: false,
+      deletedSequence: null,
     });
   });
 
@@ -184,8 +185,13 @@ export const tellMessageEdited = (access: ChannelAccess, edited: EditedMessage) 
  * edit's notice is, never any text or id. `countsChanged` when the message
  * showed in the main list or counted as a mention, so apps ask for fresh
  * unread and mention counts; `mentionsRemoved` when it counted as a
- * mention, which an app from before deleting already reads. The author of
- * a message an owner or admin deleted hears the same notice as everyone.
+ * mention, which an app from before deleting already reads. With
+ * `countsChanged` goes the deleted message's sequence (`deletedSequence`),
+ * so an app whose read position is at or past it, whose counts it cannot
+ * have been in, asks for nothing: a sequence names no person and holds no
+ * text, and everyone who hears the channel reads its sequences anyway. The
+ * author of a message an owner or admin deleted hears the same notice as
+ * everyone.
  */
 export const tellMessageDeleted = (access: ChannelAccess, deleted: DeletedMessage) =>
   Effect.gen(function* () {
@@ -197,6 +203,7 @@ export const tellMessageDeleted = (access: ChannelAccess, deleted: DeletedMessag
       mentioned: null,
       mentionsRemoved: deleted.mentionsRemoved,
       countsChanged: deleted.countsChanged,
+      deletedSequence: deleted.countsChanged ? deleted.sequence : null,
     });
   });
 
