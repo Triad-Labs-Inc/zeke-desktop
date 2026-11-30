@@ -210,28 +210,38 @@ const seenSequenceOf = (parentMessageId: SQLWrapper, userId: string) => sql`(
  * first use, or `null` with none. Each part is a range of the primary key
  * `(message_id, emoji, user_id)`: the message's rows, grouped by emoji, and
  * for each emoji the first `maxReactionPeopleNamed` others by when they
- * reacted, each name from `users` by its primary key (the user's foreign
- * key keeps a row's account there). It walks every reaction row of the
- * message (at most `maxReactionsPerMessage` emoji, each once per person),
- * and names at most `maxReactionPeopleNamed` people per emoji.
+ * reacted, chosen from `message_reactions` alone and limited there, and
+ * only then joined to `users` for their names, each by its primary key (the
+ * user's foreign key keeps a row's account there). So a read looks up at
+ * most `maxReactionPeopleNamed` names per emoji, however many reacted.
+ *
+ * It still walks every reaction row of the message, twice: the count of
+ * each emoji, and the top-N sort of each emoji's people, which with the
+ * primary key's order is a pass over the same rows (an index on
+ * `(message_id, emoji, created_at, user_id)` would make that one a ten-row
+ * walk, but the count walks them all anyway, so it is not worth its writes
+ * yet). A message with thousands of reactions costs thousands of index
+ * entries per read; should such messages become common, the next step is a
+ * count column kept under the channel lock, as a thread's `reply_count` is,
+ * and that index.
  */
 const reactionsOf = (messageId: SQLWrapper, readerId: string) => sql<unknown>`(
   select json_agg(json_build_object(
       'emoji', grouped.emoji, 'count', grouped.count, 'reacted', grouped.reacted,
       'people', (
         select coalesce(
-          json_agg(json_build_object('userId', named.user_id, 'name', named.name)
-            order by named.created_at, named.user_id),
+          json_agg(json_build_object('userId', first.user_id, 'name', person.name)
+            order by first.created_at, first.user_id),
           '[]'::json)
         from (
-          select other.user_id, other.created_at, person.name
+          select other.user_id, other.created_at
           from ${messageReactions} as other
-          join ${users} as person on person.id = other.user_id
           where other.message_id = ${messageId} and other.emoji = grouped.emoji
             and other.user_id <> ${readerId}
           order by other.created_at, other.user_id
           limit ${sql.raw(String(maxReactionPeopleNamed))}
-        ) as named
+        ) as first
+        join ${users} as person on person.id = first.user_id
       ))
     order by grouped.first_at, grouped.emoji)
   from (

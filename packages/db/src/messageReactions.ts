@@ -46,7 +46,11 @@ import {
  *   deleted message, also one still shown for its thread, takes none.
  *
  * Reads carry each message's reactions in the page's one statement
- * (`reactionsOf` in `messageRows.ts`).
+ * (`reactionsOf` in `messageRows.ts`), naming ten people per emoji at
+ * most. A read, and the count of different emoji under the channel lock
+ * here, still walk every reaction row of the message: fine while
+ * messages carry tens of reactions. Should messages with thousands become
+ * common, the next step is a count column kept under the channel lock.
  *
  * Nothing here logs, or puts in an error, an emoji, an id or a name.
  */

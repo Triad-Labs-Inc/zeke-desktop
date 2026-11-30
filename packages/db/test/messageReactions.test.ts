@@ -742,4 +742,67 @@ describe("the pages that read reactions", () => {
       ),
     timeout,
   );
+
+  it.live(
+    "look up the names of ten people per emoji, however many reacted",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const parent = yield* team.send(team.ada, team.generalId, "Popular");
+          const drizzle = drizzleOf(yield* Database);
+          const prefix = `test-many-${crypto.randomUUID()}-`;
+          const reactors = 3_000;
+          const plan = yield* Effect.gen(function* () {
+            yield* drizzle.execute(
+              sql`insert into users (id, name, email)
+                select ${prefix} || g, 'Person ' || g, ${prefix} || g || '@test.invalid'
+                from generate_series(1, ${reactors}) as g`,
+            );
+            // Person 1 reacted first, then 2, and so on; Linus last.
+            yield* drizzle.execute(
+              sql`insert into message_reactions
+                  (workspace_id, channel_id, message_id, emoji, user_id, created_at)
+                select ${team.workspaceId}::uuid, ${team.generalId}::uuid,
+                  ${parent.message.id}::uuid, '👍', ${prefix} || g,
+                  now() - interval '1 hour' + g * interval '1 millisecond'
+                from generate_series(1, ${reactors}) as g`,
+            );
+            yield* team.react(team.linus, team.generalId, parent.message.id, "👍");
+            yield* drizzle.execute(sql`analyze message_reactions`);
+            yield* drizzle.execute(sql`analyze users`);
+            const access = yield* team.accessOf(team.linus, team.generalId);
+            const latestSequence = parent.message.sequence;
+            const explained = yield* drizzle.execute(
+              sql`explain (analyze, format json) ${pageQuery(drizzle, access, {
+                filter: mainListPageFilter({ before: undefined, latestSequence }),
+                order: "descending",
+                limit: 50,
+              }).getSQL()}`,
+            );
+            const page = yield* listMessagesBefore(access, { before: undefined, limit: 50 });
+            return { nodes: nodesOf(explained.rows), page };
+          }).pipe(
+            Effect.ensuring(
+              drizzle
+                .execute(sql`delete from users where id like ${prefix} || '%'`)
+                .pipe(Effect.orDie),
+            ),
+          );
+          // Every look-up of a reactor's name: ten, never three thousand.
+          const nameLookups = plan.nodes
+            .filter((node) => node["Relation Name"] === "users" && node["Alias"] === "person")
+            .map((node) => Number(node["Actual Rows"]) * Number(node["Actual Loops"]));
+          assert.deepStrictEqual(nameLookups, [10]);
+          const [reaction] = plan.page.messages[0]?.reactions ?? [];
+          assert.strictEqual(reaction?.count, reactors + 1);
+          assert.isTrue(reaction?.reacted);
+          assert.deepStrictEqual(
+            reaction?.people.map((person) => person.name),
+            Array.from({ length: 10 }, (_, index) => `Person ${index + 1}`),
+          );
+        }),
+      ),
+    timeout,
+  );
 });
