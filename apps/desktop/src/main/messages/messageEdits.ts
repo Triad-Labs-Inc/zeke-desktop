@@ -10,7 +10,11 @@ import {
   WorkspaceNotFound,
 } from "@zeke/shared";
 import { type ChannelKey, channelKeyText, isSameChannel } from "../channelKey.ts";
-import { type EditMessageFailure, ServerUnreachable } from "../ServerApi.ts";
+import {
+  type DeleteMessageFailure,
+  type EditMessageFailure,
+  ServerUnreachable,
+} from "../ServerApi.ts";
 
 /**
  * The rules of editing the person's saved messages, as pure functions over
@@ -253,7 +257,19 @@ export type EditFailureOutcome =
   | { readonly kind: "gone" }
   | { readonly kind: "place-gone" };
 
-export const classifyEditFailure = (failure: EditMessageFailure): EditFailureOutcome => {
+/**
+ * What a failed edit or delete of a saved message means, the same for
+ * both: the checks they share. A failure neither route answers in its own
+ * way (`RequestNotEncoded`, a bug in the app, and what the route never
+ * answers) is `not-done`.
+ */
+export const classifyMessageChangeFailure = (
+  failure: EditMessageFailure | DeleteMessageFailure,
+):
+  | { readonly kind: "failed"; readonly problem: "offline" | "not-allowed" | "not-done" }
+  | { readonly kind: "sign-in" }
+  | { readonly kind: "gone" }
+  | { readonly kind: "place-gone" } => {
   if (failure instanceof ServerUnreachable) {
     // `unavailable` is a 502, 503, 504 or 429: come back later, as for no
     // connection. An answer the app did not expect is not that.
@@ -270,15 +286,19 @@ export const classifyEditFailure = (failure: EditMessageFailure): EditFailureOut
   if (failure instanceof WorkspaceActionNotAllowed) {
     return { kind: "failed", problem: "not-allowed" };
   }
+  if (failure instanceof ChannelNotFound || failure instanceof WorkspaceNotFound) {
+    return { kind: "place-gone" };
+  }
+  return { kind: "failed", problem: "not-done" };
+};
+
+/** {@link classifyMessageChangeFailure}, with the refusals only an edit gets. */
+export const classifyEditFailure = (failure: EditMessageFailure): EditFailureOutcome => {
   if (failure instanceof ConversationPersonGone) {
     return { kind: "failed", problem: "person-left" };
   }
   if (failure instanceof InvalidWorkspaceRequest) {
     return { kind: "failed", problem: "invalid" };
   }
-  if (failure instanceof ChannelNotFound || failure instanceof WorkspaceNotFound) {
-    return { kind: "place-gone" };
-  }
-  // `RequestNotEncoded` (a bug in the app), and what the route never answers.
-  return { kind: "failed", problem: "not-done" };
+  return classifyMessageChangeFailure(failure);
 };

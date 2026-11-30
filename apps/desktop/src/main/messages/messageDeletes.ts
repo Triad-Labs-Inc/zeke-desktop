@@ -1,16 +1,7 @@
-import {
-  ChannelNotFound,
-  InvalidWorkspaceRequest,
-  type MessageDeleteProblem,
-  type MessageDeleteView,
-  MessageNotFound,
-  NotSignedIn,
-  WorkspaceActionNotAllowed,
-  WorkspaceNotFound,
-} from "@zeke/shared";
+import { type MessageDeleteProblem, type MessageDeleteView } from "@zeke/shared";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
-import { type DeleteMessageFailure, ServerUnreachable } from "../ServerApi.ts";
-import { editKeyOf, type MessageEdits } from "./messageEdits.ts";
+import type { DeleteMessageFailure } from "../ServerApi.ts";
+import { classifyMessageChangeFailure, editKeyOf, type MessageEdits } from "./messageEdits.ts";
 
 /**
  * The rules of deleting a saved message, as pure functions over
@@ -274,29 +265,5 @@ export type DeleteFailureOutcome =
   | { readonly kind: "gone" }
   | { readonly kind: "place-gone" };
 
-export const classifyDeleteFailure = (failure: DeleteMessageFailure): DeleteFailureOutcome => {
-  if (failure instanceof ServerUnreachable) {
-    // `unavailable` is a 502, 503, 504 or 429: come back later, as for no
-    // connection. An answer the app did not expect is not that.
-    return failure.reason === "unexpected-answer"
-      ? { kind: "failed", problem: "not-done" }
-      : { kind: "failed", problem: "offline" };
-  }
-  if (failure instanceof NotSignedIn) {
-    return { kind: "sign-in" };
-  }
-  if (failure instanceof MessageNotFound) {
-    return { kind: "gone" };
-  }
-  if (failure instanceof WorkspaceActionNotAllowed) {
-    return { kind: "failed", problem: "not-allowed" };
-  }
-  if (failure instanceof ChannelNotFound || failure instanceof WorkspaceNotFound) {
-    return { kind: "place-gone" };
-  }
-  if (failure instanceof InvalidWorkspaceRequest) {
-    return { kind: "failed", problem: "not-done" };
-  }
-  // `RequestNotEncoded` (a bug in the app), and what the route never answers.
-  return { kind: "failed", problem: "not-done" };
-};
+export const classifyDeleteFailure = (failure: DeleteMessageFailure): DeleteFailureOutcome =>
+  classifyMessageChangeFailure(failure);
