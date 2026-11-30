@@ -20,7 +20,7 @@ import {
   placesLoadGapMillis,
   plainName,
   reactionContent,
-  reactionEmojiShown,
+  maxReactionEmojiShown,
   type ReactionGroup,
   type ReadMessageFacts,
   reactionGroupKey,
@@ -679,7 +679,7 @@ const group = (overrides: Partial<ReactionGroup> = {}): ReactionGroup => ({
   id: "id",
   startedAt: 0,
   reactors: ["priya"],
-  firstName: "Priya",
+  firstReactorName: "Priya",
   emoji: ["🎉"],
   ...overrides,
 });
@@ -695,7 +695,7 @@ describe("Reactions to one message within a minute", () => {
       id: "id-1",
       startedAt: 1_000,
       reactors: ["priya"],
-      firstName: "Priya",
+      firstReactorName: "Priya",
       emoji: ["🎉"],
     });
     // Another emoji from Priya, then three more people, two with an emoji already there.
@@ -714,7 +714,7 @@ describe("Reactions to one message within a minute", () => {
     }
     assert.deepStrictEqual(last.group.reactors, ["priya", "linus", "mary", "quinn"]);
     assert.deepStrictEqual(last.group.emoji, ["🎉", "👍", "🚀"]);
-    assert.strictEqual(last.group.firstName, "Priya");
+    assert.strictEqual(last.group.firstReactorName, "Priya");
     // A minute after the first: a new notification, the old group forgotten.
     const later = withReaction(groups, groupKey, priya(), 1_000 + reactionGroupMillis, "id-2");
     assert.isFalse(later.replaces);
@@ -791,17 +791,17 @@ describe("What a reaction's notification says", () => {
 
   it("shows at most a few emoji, and Someone for a reactor it could not name", () => {
     const many = ["🎉", "👍", "🚀", "❤️", "👀", "🙌", "🔥"];
-    assert.strictEqual(many.length > reactionEmojiShown, true);
+    assert.strictEqual(many.length > maxReactionEmojiShown, true);
     assert.strictEqual(
       content({ group: group({ reactors: ["x", "y"], emoji: many }), showMessage: false }).body,
       "🎉 👍 🚀 ❤️ 👀 …",
     );
     assert.strictEqual(
-      content({ group: group({ firstName: null }) }).title,
+      content({ group: group({ firstReactorName: null }) }).title,
       "Someone reacted 🎉 in # general",
     );
     assert.strictEqual(
-      content({ group: group({ firstName: "Pri\u202Eya" }) }).title,
+      content({ group: group({ firstReactorName: "Pri\u202Eya" }) }).title,
       "Priya reacted 🎉 in # general",
     );
   });

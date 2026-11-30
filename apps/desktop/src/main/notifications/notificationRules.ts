@@ -531,7 +531,7 @@ export const reactorNameIn = (reactions: ReadonlyArray<MessageReaction>, userId:
 export const reactionGroupMillis = 60_000;
 
 /** The most emoji a combined notification shows; more end with "…". */
-export const reactionEmojiShown = 5;
+export const maxReactionEmojiShown = 5;
 
 /**
  * The reactions to one message within {@link reactionGroupMillis} of the
@@ -546,7 +546,7 @@ export interface ReactionGroup {
   /** Who reacted, each once, the first first. */
   readonly reactors: ReadonlyArray<string>;
   /** The first reactor's name, or `null` when the app could not know it. */
-  readonly firstName: string | null;
+  readonly firstReactorName: string | null;
   /** The emoji, each once, in the order they came. */
   readonly emoji: ReadonlyArray<string>;
 }
@@ -592,7 +592,7 @@ export const withReaction = (
           id: newId,
           startedAt: now,
           reactors: [reaction.reactorUserId],
-          firstName: reaction.reactorName,
+          firstReactorName: reaction.reactorName,
           emoji: [reaction.emoji],
         }
       : {
@@ -627,7 +627,7 @@ export interface ReactionContentFacts {
  * person and one emoji, "Priya reacted 🎉 in # general"; otherwise "Priya
  * reacted in # general" or "Priya and 3 others reacted in # general",
  * counting people, with the emoji (each once, at most
- * {@link reactionEmojiShown}) before the body. The first to react is
+ * {@link maxReactionEmojiShown}) before the body. The first to react is
  * named; one the app could not name is "Someone". The workspace's name
  * below, and the body "To your message: " and the text, plain, cut to
  * {@link bodyMaxLength}; with "Show the message" off, the text is left
@@ -635,7 +635,7 @@ export interface ReactionContentFacts {
  */
 export const reactionContent = (facts: ReactionContentFacts): NotificationContent => {
   const { group } = facts;
-  const name = plainName(group.firstName ?? "", "Someone");
+  const name = plainName(group.firstReactorName ?? "", "Someone");
   const others = group.reactors.length - 1;
   const who =
     others <= 0 ? name : `${name} and ${String(others)} ${others === 1 ? "other" : "others"}`;
@@ -645,8 +645,8 @@ export const reactionContent = (facts: ReactionContentFacts): NotificationConten
   const text = facts.showMessage
     ? `To your message: ${plainTextOf(facts.text, facts.mentions)}`
     : "";
-  const emoji = `${group.emoji.slice(0, reactionEmojiShown).join(" ")}${
-    group.emoji.length > reactionEmojiShown ? " …" : ""
+  const emoji = `${group.emoji.slice(0, maxReactionEmojiShown).join(" ")}${
+    group.emoji.length > maxReactionEmojiShown ? " …" : ""
   }`;
   const body = single ? text : [emoji, text].filter((part) => part !== "").join(" ");
   return { title, subtitle: facts.workspaceName, body: cut(body, bodyMaxLength) };
