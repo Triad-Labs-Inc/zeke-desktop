@@ -199,17 +199,20 @@ const settleALot = Effect.gen(function* () {
   for (let index = 0; index < 20; index += 1) yield* settle;
 });
 
-/** A gate the fake server waits on before answering a matching file request. */
+/**
+ * A gate the fake server waits on before answering a matching file
+ * request; `whenReached` settles once the first such request waits there.
+ */
 const gateOn = (setup: AdaWorld, method: string, pathEnd: string) => {
   const gate = Promise.withResolvers<void>();
-  let reached = 0;
+  const reached = Promise.withResolvers<void>();
   setup.files.watchers.push(async (requestMethod, requestPath) => {
     if (requestMethod === method && requestPath.endsWith(pathEnd)) {
-      reached += 1;
+      reached.resolve();
       await gate.promise;
     }
   });
-  return { open: () => gate.resolve(), reached: () => reached };
+  return { open: () => gate.resolve(), whenReached: Effect.promise(() => reached.promise) };
 };
 
 afterEach(() => {
@@ -425,9 +428,7 @@ describe("attaching a file", () => {
       return run(world, (attachments) =>
         Effect.gen(function* () {
           yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
-          yield* Effect.promise(async () => {
-            while (gate.reached() === 0) await new Promise((resolve) => setTimeout(resolve, 1));
-          });
+          yield* gate.whenReached;
           rmSync(filePath);
           gate.open();
           const failed = yield* waitForAll(world.draft, "failed", 1);
@@ -495,9 +496,7 @@ describe("an attachment's upload", () => {
     return run(world, (attachments) =>
       Effect.gen(function* () {
         yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
-        yield* Effect.promise(async () => {
-          while (gate.reached() === 0) await new Promise((resolve) => setTimeout(resolve, 1));
-        });
+        yield* gate.whenReached;
         const [attachment] = draftIn(yield* attachments.view, world.draft)?.attachments ?? [];
         assert.strictEqual(attachment?.status, "uploading");
         yield* attachments.remove(world.draft, attachment?.id ?? "");
@@ -683,19 +682,17 @@ describe("an attachment's upload", () => {
         // The check of the token waits until released, so it is seen.
         const answering = world.world.server.answer;
         const release = Promise.withResolvers<void>();
-        const seen = { checks: 0 };
+        const checked = Promise.withResolvers<void>();
         world.world.server.answer = async (input, init) => {
           const response = await answering(input, init);
           if (requestUrl(input).pathname === "/api/me") {
-            seen.checks += 1;
+            checked.resolve();
             await release.promise;
           }
           return response;
         };
         yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
-        yield* Effect.promise(async () => {
-          while (seen.checks === 0) await new Promise((resolve) => setTimeout(resolve, 1));
-        });
+        yield* Effect.promise(() => checked.promise);
         yield* settleALot;
         assert.deepStrictEqual(statusesIn(yield* attachments.view, world.draft), ["waiting"]);
         assert.strictEqual(fileRequests(world, "POST", "/files").length, 1);
@@ -731,9 +728,7 @@ describe("an attachment's upload", () => {
     return run(world, (attachments) =>
       Effect.gen(function* () {
         yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
-        yield* Effect.promise(async () => {
-          while (gate.reached() === 0) await new Promise((resolve) => setTimeout(resolve, 1));
-        });
+        yield* gate.whenReached;
         // The sweep removed it meanwhile.
         world.files.sweep();
         gate.open();
@@ -809,9 +804,7 @@ describe("an attachment's upload", () => {
     return run(world, (attachments) =>
       Effect.gen(function* () {
         yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
-        yield* Effect.promise(async () => {
-          while (gate.reached() === 0) await new Promise((resolve) => setTimeout(resolve, 1));
-        });
+        yield* gate.whenReached;
         yield* (yield* Accounts).signOut(ada.id);
         yield* waitForAttachments((view) => view.drafts.length === 0);
         gate.open();
@@ -889,9 +882,7 @@ describe("sending with files", () => {
       return run(world, (attachments) =>
         Effect.gen(function* () {
           yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
-          yield* Effect.promise(async () => {
-            while (gate.reached() === 0) await new Promise((resolve) => setTimeout(resolve, 1));
-          });
+          yield* gate.whenReached;
           const ids =
             draftIn(yield* attachments.view, world.draft)?.attachments.map(({ id }) => id) ?? [];
           const sent = yield* attachments.send(world.draft, "Look", ids, false);
@@ -944,9 +935,7 @@ describe("sending with files", () => {
     return run(world, (attachments) =>
       Effect.gen(function* () {
         yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
-        yield* Effect.promise(async () => {
-          while (gate.reached() === 0) await new Promise((resolve) => setTimeout(resolve, 1));
-        });
+        yield* gate.whenReached;
         const ids =
           draftIn(yield* attachments.view, world.draft)?.attachments.map(({ id }) => id) ?? [];
         const sent = yield* attachments.send(world.draft, "Look", ids, false);

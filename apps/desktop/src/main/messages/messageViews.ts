@@ -2,6 +2,8 @@ import {
   excerptOf,
   isDroppedMessage,
   type Message,
+  type MessageFile,
+  type MessageFileView,
   MessageView,
   type MessageViewEncoded,
   ThreadSummaryView,
@@ -228,18 +230,21 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
     ...(deleted || message.files === undefined || message.files.length === 0
       ? {}
       : {
-          files: message.files.map((file) => ({
-            id: file.id,
-            name: file.name,
-            size: file.size,
-            kind: file.kind,
-            width: file.width,
-            height: file.height,
-            hasPreview: file.hasPreview,
-          })),
+          files: message.files.map(fileViewOf),
         }),
   });
 };
+
+/** A file of a message, saved or queued, as the window gets it: its plain values, never bytes. */
+export const fileViewOf = (file: MessageFile): MessageFileView => ({
+  id: file.id,
+  name: file.name,
+  size: file.size,
+  kind: file.kind,
+  width: file.width,
+  height: file.height,
+  hasPreview: file.hasPreview,
+});
 
 /**
  * Whether `copy`, a copy of the message `held`, brings its thread's

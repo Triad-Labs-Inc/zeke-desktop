@@ -3,7 +3,6 @@ import {
   type DraftPlace,
   FileNotFound,
   FileNotReady,
-  InvalidWorkspaceRequest,
   type AttachmentsView,
   type DraftAttachmentsView,
   type MessageFile,
@@ -588,9 +587,7 @@ export const classifyUploadFailure = (failure: FileCallFailure): UploadFailureOu
   if (failure instanceof WorkspaceActionNotAllowed) {
     return { kind: "failed", problem: "not-allowed" };
   }
-  if (failure instanceof InvalidWorkspaceRequest) {
-    return { kind: "failed", problem: "upload-failed" };
-  }
+  // `InvalidWorkspaceRequest` (a piece or a body that breaks a rule),
   // `RequestNotEncoded` (a bug), and answers the file routes never give.
   return { kind: "failed", problem: "upload-failed" };
 };

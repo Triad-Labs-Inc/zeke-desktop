@@ -29,6 +29,7 @@ import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import { isGone, type UnsentMessage, type UnsentProblem } from "../cache/unsentMessages.ts";
 import type { ListOnScreen } from "../channels/Channels.ts";
 import { type SendMessageFailure, ServerUnreachable } from "../ServerApi.ts";
+import { fileViewOf } from "./messageViews.ts";
 
 /**
  * The rules of sending what the person writes, as pure functions.
@@ -373,15 +374,7 @@ const filesView = (entry: UnsentMessage) =>
   entry.files === undefined || entry.files.length === 0
     ? {}
     : {
-        files: entry.files.map((file) => ({
-          id: file.id,
-          name: file.name,
-          size: file.size,
-          kind: file.kind,
-          width: file.width,
-          height: file.height,
-          hasPreview: file.hasPreview,
-        })),
+        files: entry.files.map(fileViewOf),
       };
 
 /** A queued reply's thread as the window gets it; `null` for a message of the channel. */
