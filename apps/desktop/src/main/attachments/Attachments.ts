@@ -1,3 +1,5 @@
+import { imageHeaderBytes, imageSizeOf } from "@zeke/shared/imageSizes";
+import { canDecodeForPreview, previewSourceMaxSize } from "@zeke/shared/messageFileRules";
 import {
   type AttachmentsSendOutcome,
   type AttachmentsView,
@@ -33,7 +35,6 @@ import {
   type LeftOut,
   type NewAttachment,
   noAttachments,
-  previewSourceMaxSize,
   previewWaitMillis,
   progressPushInterval,
   sendableIds,
@@ -1050,7 +1051,13 @@ const makeAttachments = Effect.gen(function* () {
       if (held === undefined || held.kind === null || held.source === null) {
         return null;
       }
-      return (yield* readWhole(held.source, previewSourceMaxSize)) ?? null;
+      const bytes = yield* readWhole(held.source, previewSourceMaxSize);
+      // Never handed over when its header says a picture too large to
+      // decode, or no size: the window would refuse it anyway.
+      return bytes !== undefined &&
+        canDecodeForPreview(imageSizeOf(bytes.subarray(0, imageHeaderBytes)))
+        ? bytes
+        : null;
     });
 
   return Attachments.of({
@@ -1134,7 +1141,9 @@ export class Attachments extends Context.Service<
     ): Effect.Effect<AttachmentsSendResult>;
     /**
      * The bytes of the image attachment `id`, for the window to make its
-     * preview from, at most `previewSourceMaxSize`; `null` otherwise.
+     * preview from: at most `previewSourceMaxSize`, and only when its
+     * header says a size it may decode (`canDecodeForPreview`); `null`
+     * otherwise.
      */
     readImage(place: DraftPlace, id: string): Effect.Effect<Uint8Array | null>;
     /**

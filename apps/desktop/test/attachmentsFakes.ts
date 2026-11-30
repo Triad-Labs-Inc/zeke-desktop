@@ -544,10 +544,19 @@ export const removeFileFolders = () => {
   }
 };
 
-/** The first bytes of a PNG, then `size - 8` bytes of a pattern. */
-export const pngBytes = (size: number) => {
+/**
+ * The first bytes of a PNG and, from 24 bytes, its header naming a size
+ * of `width` by `height` (64 by 48 unless said), then a pattern.
+ */
+export const pngBytes = (size: number, width = 64, height = 48) => {
   const bytes = patternBytes(size);
   bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  if (size >= 24) {
+    bytes.set([0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52], 8);
+    const view = new DataView(bytes.buffer);
+    view.setUint32(16, width);
+    view.setUint32(20, height);
+  }
   return bytes;
 };
 

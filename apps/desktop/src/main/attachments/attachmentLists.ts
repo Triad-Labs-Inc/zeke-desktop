@@ -96,9 +96,6 @@ export const tooManyUploadsPause = 20_000;
  */
 export const progressPushInterval = 250;
 
-/** The largest image whose bytes the window may ask for to make a preview (`readAttachmentImage`). */
-export const previewSourceMaxSize = 32 * 1024 * 1024;
-
 /** How many removals of open uploads go to the server at once. */
 export const removalsAtOnce = 3;
 

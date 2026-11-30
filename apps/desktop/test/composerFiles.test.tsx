@@ -35,13 +35,12 @@ installDialogShims();
 let objectUrls = 0;
 // jsdom has no object URLs: these stand in, numbered, and record the revoked.
 const revokeObjectURL = vi.fn<(url: string) => void>();
+const createObjectURL = vi.fn<(image: Blob) => string>(() => `blob:picture-${(objectUrls += 1)}`);
 beforeEach(() => {
   objectUrls = 0;
   revokeObjectURL.mockClear();
-  Object.defineProperty(URL, "createObjectURL", {
-    value: vi.fn<(image: Blob) => string>(() => `blob:picture-${(objectUrls += 1)}`),
-    configurable: true,
-  });
+  createObjectURL.mockClear();
+  Object.defineProperty(URL, "createObjectURL", { value: createObjectURL, configurable: true });
   Object.defineProperty(URL, "revokeObjectURL", { value: revokeObjectURL, configurable: true });
 });
 
@@ -352,24 +351,49 @@ describe("The tray", () => {
     expect(within(tray).getByText("PDF · 2.4 MB")).toBeTruthy();
   });
 
-  it("shows an image as its picture, from the bytes the main process reads for a chosen file", async () => {
+  it("shows an image as its preview, made from the bytes the main process reads for a chosen file", async () => {
+    const preview = new ArrayBuffer(12);
+    const makePreview = vi
+      .spyOn(imageWork, "makePreview")
+      .mockResolvedValue({ bytes: preview, width: 64, height: 48 });
     const zeke = show({
       attachments: draftWith([attachment("a-1", "site.png", { kind: "png" })]),
       attachmentImage: new Uint8Array([1, 2, 3]),
     });
-    // An image icon until the bytes arrive, then the picture.
+    // An image icon until the preview is made, then the preview, never the original.
     expect(await screen.findByRole("img", { name: "site.png" })).toBeTruthy();
     await waitFor(() =>
       expect(screen.getByRole("img", { name: "site.png" }).getAttribute("src")).toBe(
         "blob:picture-1",
       ),
     );
+    expect(makePreview.mock.calls[0]![0].size).toBe(3);
+    expect(createObjectURL.mock.calls.map(([drawn]) => drawn.size)).toEqual([12]);
     expect(callsOf(zeke, "readAttachmentImage")).toEqual([
       { name: "readAttachmentImage", draft: channelBox, args: ["a-1"] },
     ]);
     // Taken out: its picture goes.
     act(() => zeke.pushAttachments({ _tag: "AttachmentsView", drafts: [] }));
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:picture-1");
+  });
+
+  it("keeps an image an icon when no preview can be made, never drawing the original", async () => {
+    const makePreview = vi.spyOn(imageWork, "makePreview").mockResolvedValue(null);
+    const photo = new File(["a huge picture"], "huge.png", { type: "image/png" });
+    show({
+      answerAttachments: {
+        addDroppedFiles: draftWith([
+          attachment("a-1", "huge.png", { kind: "png", size: photo.size, status: "waiting" }),
+        ]),
+      },
+    });
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    fireEvent.dragEnter(list, filesDrag([photo]));
+    fireEvent.drop(screen.getByText("Drop to add to #general"), filesDrag([photo]));
+    await waitFor(() => expect(makePreview).toHaveBeenCalledWith(photo));
+    await act(() => Promise.resolve());
+    expect(screen.getByRole("img", { name: /^huge\.png/ }).getAttribute("src")).toBeNull();
+    expect(createObjectURL.mock.calls).toEqual([]);
   });
 
   it("dims an uploading file with its named progress, and shows none while it waits", async () => {

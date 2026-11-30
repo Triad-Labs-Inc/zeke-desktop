@@ -908,6 +908,29 @@ describe("an attachment's upload", () => {
     },
   );
 
+  it.effect(
+    "hands the window no bytes of an image whose header says too many pixels to decode",
+    () => {
+      const world = adaWorld();
+      const huge = writeTestFile(world.folder, "huge.png", pngBytes(5000, 30_000, 30_000));
+      const plain = writeTestFile(world.folder, "plain.png", pngBytes(5000));
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(world.draft, [
+            { kind: "path", path: huge },
+            { kind: "path", path: plain },
+          ]);
+          const [first, second] = draftIn(yield* attachments.view, world.draft)?.attachments ?? [];
+          assert.isNull(yield* attachments.readImage(world.draft, first?.id ?? ""));
+          assert.strictEqual(
+            (yield* attachments.readImage(world.draft, second?.id ?? ""))?.length,
+            5000,
+          );
+        }),
+      );
+    },
+  );
+
   it.effect("starts without a preview when the window does not answer in time", () => {
     const world = adaWorld();
     const image = writeTestFile(world.folder, "photo.png", pngBytes(100));

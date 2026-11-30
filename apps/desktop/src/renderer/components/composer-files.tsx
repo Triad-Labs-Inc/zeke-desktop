@@ -73,8 +73,9 @@ function UploadBar({ attachment }: { attachment: AttachmentEncoded }) {
  * The files of a box, in the order attached, wrapping with a gap of 10.
  *
  * - An image (one of the kinds a message shows) is a 64-pixel square tile
- *   of its picture, once the window has its bytes (`imageUrls`), and an
- *   image icon until then.
+ *   of the small preview the window made of it (`imageUrls`), never the
+ *   original, and an image icon until then, or for good when no preview
+ *   can be made (too large a file, too many pixels, no readable header).
  * - Any other file is a {@link FileTile} with its type and size.
  * - While uploading, an item is dimmed with its bar along its bottom;
  *   waiting shows no bar (the offline line under the box says why).

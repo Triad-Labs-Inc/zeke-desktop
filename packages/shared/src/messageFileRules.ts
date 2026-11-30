@@ -48,6 +48,37 @@ export const fileNameMaxLength = 255;
 export const maxImageSide = 65_535;
 
 /**
+ * The largest image file, in bytes, the desktop app reads whole to make
+ * its preview, whatever it came from (dropped, pasted or chosen): 32 MiB.
+ * A larger one is sent with no preview.
+ */
+export const previewSourceMaxSize = 32 * 1024 * 1024;
+
+/**
+ * The most pixels (width times height, as the image's own header says
+ * them) of an image the desktop app decodes to make its preview: 50
+ * megapixels, 200 MB once decoded, past any phone's or most cameras'
+ * photos. A larger one, or one whose header says no size, is sent with no
+ * preview and never decoded: a small file can say a picture whose pixels
+ * would take gigabytes.
+ */
+export const previewDecodeMaxPixels = 50_000_000;
+
+/**
+ * Whether an image whose header says `size` (`imageSizeOf`, `null` for
+ * none) may be decoded for a preview: a size, each side within
+ * {@link maxImageSide}, and no more than {@link previewDecodeMaxPixels}.
+ * A photo's orientation turns it, which changes neither.
+ */
+export const canDecodeForPreview = (
+  size: { readonly width: number; readonly height: number } | null,
+): boolean =>
+  size !== null &&
+  size.width <= maxImageSide &&
+  size.height <= maxImageSide &&
+  size.width * size.height <= previewDecodeMaxPixels;
+
+/**
  * How many uploads one person may start in a minute, across every
  * workspace and channel: past it the start is refused with
  * `TooManyUploads` (429), and the app waits a little.

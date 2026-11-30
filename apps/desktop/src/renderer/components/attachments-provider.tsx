@@ -4,7 +4,7 @@ import type {
   DraftPlace,
 } from "@zeke/shared";
 import { draftKeyOf } from "@zeke/shared/draftKeys";
-import { fileContentTypes } from "@zeke/shared/messageFileRules";
+import { detectFileKind, fileContentTypes } from "@zeke/shared/messageFileRules";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isFileDrag } from "../lib/fileWords.ts";
 import { previewOf } from "../lib/imagePreviews.ts";
@@ -30,10 +30,14 @@ const getAttachments = () => window.zeke.getAttachments();
  * - It keeps each image attachment's bytes the window has: the `File` a
  *   drop or a paste gave, matched to the attachment the add answered (by
  *   name and size, in order), or, for a file from the chooser, the bytes
- *   `readAttachmentImage` gives. From them it draws the tray's tile (an
- *   object URL, revoked once the attachment is gone) and, for one that
- *   `wantsPreview`, makes the preview and hands it over
- *   (`setAttachmentPreview`), or hands over none when it cannot in time.
+ *   `readAttachmentImage` gives. From them it makes the small preview
+ *   (`previewOf`: one at a time, and only for an image whose header says
+ *   a size it may decode), and draws the tray's tile from that preview (an
+ *   object URL, revoked once the attachment is gone), never from the
+ *   original, which the browser would decode at full size: until there is
+ *   one, or when there is none, the tile is an icon. For one that
+ *   `wantsPreview`, it hands the preview over (`setAttachmentPreview`), or
+ *   none when it cannot in time.
  * - It follows file drags over the window: one listener on the window
  *   counts `dragenter` and `dragleave`, so the drop areas do not flicker
  *   as the pointer crosses their children, and a drop anywhere outside a
@@ -44,9 +48,11 @@ const getAttachments = () => window.zeke.getAttachments();
  * what reads the contexts.
  */
 export function AttachmentsProvider({ children }: { children: ReactNode }) {
-  // The picture drawn for each image attachment the window has bytes of:
+  // The preview drawn for each image attachment the window made one of:
   // an object URL, by id.
   const [imageUrls, setImageUrls] = useState<ReadonlyMap<string, string>>(() => new Map());
+  // The ids whose bytes the window holds to make a preview from (`images`).
+  const [heldIds, setHeldIds] = useState<ReadonlySet<string>>(() => new Set());
   const [dragging, setDragging] = useState(false);
   // Drafts with an add of dropped or pasted files still out, by
   // `draftKeyOf`: their new ids wait for its answer, which brings the
@@ -54,9 +60,9 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
   const [addsOut, setAddsOut] = useState<ReadonlyMap<string, number>>(() => new Map());
 
   const work = useRef({
-    /** The bytes the window holds of each image attachment, by id; `urls` draws them. */
+    /** The bytes the window holds of each image attachment, by id, until its preview is made. */
     images: new Map<string, Blob>(),
-    /** What `imageUrls` holds, kept here so a URL is revoked once, outside React's updates. */
+    /** What `imageUrls` holds (previews), kept here so a URL is revoked once, outside React's updates. */
     urls: new Map<string, string>(),
     /** Ids whose bytes were asked of the main process (once). */
     asked: new Set<string>(),
@@ -77,13 +83,28 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
   const keeper = useMemo(() => {
     const { current } = work;
     return {
-      /** Keeps an image attachment's bytes and draws them. */
+      /** Keeps an image attachment's bytes, to make its preview from. */
       hold: (id: string, image: Blob) => {
         current.images.set(id, image);
-        if (!current.urls.has(id)) {
-          current.urls.set(id, URL.createObjectURL(image));
-          setImageUrls(new Map(current.urls));
+        setHeldIds(new Set(current.images.keys()));
+      },
+      /** Draws the preview made of an attachment still shown. */
+      draw: (id: string, preview: ArrayBuffer) => {
+        const shown = current.view?.drafts.some((draft) =>
+          draft.attachments.some((attachment) => attachment.id === id),
+        );
+        if (shown !== true || current.urls.has(id)) {
+          return;
         }
+        const bytes = new Uint8Array(preview);
+        const kind = detectFileKind(bytes);
+        current.urls.set(
+          id,
+          URL.createObjectURL(
+            new Blob([bytes], kind === null ? {} : { type: fileContentTypes[kind] }),
+          ),
+        );
+        setImageUrls(new Map(current.urls));
       },
       /** Follows a new view: forgets the bytes and pictures of attachments gone from every draft. */
       follow: (next: AttachmentsViewEncoded | undefined) => {
@@ -246,7 +267,8 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
   }, [act, keeper]);
 
   // The bytes of each image attachment, asked of the main process when the
-  // window has no `File` for it, and the previews it waits for.
+  // window has no `File` for it, and its preview: drawn on the tile, and
+  // handed over when the main process waits for it.
   useEffect(() => {
     const { current } = work;
     keeper.follow(view);
@@ -264,7 +286,10 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
         if (kind === null || attachment.status === "too-large") {
           continue;
         }
-        const image = imageUrls.has(id) ? current.images.get(id) : undefined;
+        if (current.previewed.has(id)) {
+          continue;
+        }
+        const image = heldIds.has(id) ? current.images.get(id) : undefined;
         if (image === undefined) {
           // Wait for an add still out for this draft: its answer brings the
           // `File`, and the main process may have no bytes to give for it.
@@ -275,7 +300,7 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
           window.zeke.readAttachmentImage(place, id).then(
             (bytes) => {
               if (bytes === null) {
-                // No bytes: no picture, and no preview to make.
+                // No bytes (too large, or too many pixels): an icon, and no preview.
                 handOverNoPreview(place, id, wantsPreview);
               } else {
                 keeper.hold(
@@ -291,10 +316,14 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
           );
           continue;
         }
-        if (wantsPreview && !current.previewed.has(id)) {
-          current.previewed.add(id);
-          void previewOf(image).then((preview) =>
-            act(() =>
+        current.previewed.add(id);
+        void previewOf(image).then(async (preview) => {
+          current.images.delete(id);
+          if (preview !== null) {
+            keeper.draw(id, preview.bytes);
+          }
+          if (wantsPreview) {
+            await act(() =>
               preview === null
                 ? window.zeke.setAttachmentPreview(place, id, null, null, null)
                 : window.zeke.setAttachmentPreview(
@@ -304,12 +333,12 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
                     preview.width,
                     preview.height,
                   ),
-            ),
-          );
-        }
+            );
+          }
+        });
       }
     }
-  }, [view, imageUrls, addsOut, act, keeper]);
+  }, [view, heldIds, addsOut, act, keeper]);
 
   // Every picture still drawn goes with the window's page.
   useEffect(() => {
