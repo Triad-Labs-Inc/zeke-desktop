@@ -213,7 +213,7 @@ export const withParentTexts = (
  * The text each queued reply of the channel `key` in `queue` should take
  * its parent's excerpt from, by parent id, once the app no longer knows
  * which of the channel's parents were deleted (a saved run emptied, or
- * replaced by a fresh newest page): the text in `known` (messages just
+ * replaced): the text in `known` (messages just
  * read), else empty, as for a deleted parent. For {@link withParentTexts}.
  */
 export const queuedParentTexts = (

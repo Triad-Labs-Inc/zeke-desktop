@@ -661,6 +661,26 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
     },
 
     /**
+     * The text each of `messages` has in the run `runId` (the newer copy by
+     * `change`, so a stale read never brings back a text edited or deleted
+     * since), by id; one the run does not hold is left out. One lookup by
+     * the primary key each.
+     */
+    textsHeld: (
+      runId: string,
+      messages: ReadonlyArray<Pick<Message, "id" | "sequence">>,
+    ): ReadonlyMap<string, string> => {
+      const texts = new Map<string, string>();
+      for (const message of messages) {
+        const held = statements.heldText.get(runId, message.sequence, message.id);
+        if (held !== undefined) {
+          texts.set(message.id, textOf(held["text"]));
+        }
+      }
+      return texts;
+    },
+
+    /**
      * The person has seen the thread of `parentMessageId` up to
      * `sequence`: moved forward on its parent's row, if the run `runId`
      * holds it with replies, and followed. Never back.

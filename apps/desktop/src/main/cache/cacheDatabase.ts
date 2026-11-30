@@ -782,6 +782,26 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     },
 
     /**
+     * The text each of `messages` of the channel has in its cached run, by
+     * id (`textsHeld` in `cacheMessages.ts`: the newer copy by `change`);
+     * `undefined` when the channel has no run, so the caller knows the
+     * file said nothing. For the send queue's replies (`Cache.ts`).
+     */
+    heldTexts: (
+      workspaceId: string,
+      channelId: string,
+      messages: ReadonlyArray<Message>,
+    ): ReadonlyMap<string, string> | undefined => {
+      const run = runOf(workspaceId, channelId);
+      return run === undefined
+        ? undefined
+        : rows.textsHeld(
+            run.runId,
+            messages.filter((message) => message.channelId === channelId),
+          );
+    },
+
+    /**
      * Adds a page of a thread that the server answered to the channel's
      * cached run, its parent with it (see `writeThreadPage` in
      * `cacheMessages.ts`).

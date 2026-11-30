@@ -45,6 +45,14 @@ import {
   withWorkspaceList,
 } from "./unsentMessages.ts";
 
+/** The texts of `messages` of channel `key`, by id, as read. */
+const textsAsRead = (key: ChannelKey, messages: ReadonlyArray<Message>) =>
+  new Map(
+    messages
+      .filter((message) => message.channelId === key.channelId)
+      .map((message) => [message.id, message.text] as const),
+  );
+
 /**
  * The local cache: what the server last answered each signed-in account
  * (workspaces, channels, messages and their authors), kept on this
@@ -1045,25 +1053,45 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
       });
 
     /**
+     * The messages of `messages` in channel `key` that a reply in the
+     * account's queue (as memory holds it) answers.
+     */
+    const queuedParentsIn = (key: ChannelKey, messages: ReadonlyArray<Message>) => {
+      const parentIds = new Set(
+        keeper
+          .queueOf(key.accountId)
+          .flatMap((entry) =>
+            entry.reply !== null &&
+            entry.accountId === key.accountId &&
+            isUnsentIn(entry, key.workspaceId, key.channelId)
+              ? [entry.reply.parentMessageId]
+              : [],
+          ),
+      );
+      return parentIds.size === 0
+        ? []
+        : messages.filter(
+            (message) => message.channelId === key.channelId && parentIds.has(message.id),
+          );
+    };
+
+    /**
      * The app no longer knows which parents of `key` were deleted: its
-     * saved run was emptied, or replaced by a fresh newest page, so the
-     * tombstones between were never read. Every queued reply of the channel
-     * takes the excerpt of its parent's text in `known` (messages just
-     * read), else none, as for a deleted parent, in memory and on the file
+     * saved run was emptied, or replaced (by a fresh newest page, or a
+     * page that reaches past it or lies past it), so the tombstones of the
+     * part dropped were never read. Every queued reply of the channel
+     * takes the excerpt of its parent's text in `knownTexts` (by id: as
+     * the run holds it after the read, or as read when the file said
+     * nothing), else none, as for a deleted parent, in memory and on the file
      * in one durable write, with the write-ahead log truncated after, as in
      * {@link updateQueuedExcerpts}. Nothing is written when no queued reply
      * changes, unless the file's queue is not read yet.
      */
-    const resetQueuedExcerpts = (key: ChannelKey, known: ReadonlyArray<Message>) =>
+    const resetQueuedExcerpts = (key: ChannelKey, knownTexts: ReadonlyMap<string, string>) =>
       Effect.gen(function* () {
         if (forgotten.has(key.accountId)) {
           return;
         }
-        const knownTexts: ReadonlyMap<string, string> = new Map(
-          known
-            .filter((message) => message.channelId === key.channelId)
-            .map((message) => [message.id, message.text] as const),
-        );
         const update = (queue: ReadonlyArray<UnsentMessage>) =>
           withParentTexts(queue, key, queuedParentTexts(queue, key, knownTexts));
         if (
@@ -1162,14 +1190,27 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
         ),
       saveMessages: (key, stretch) =>
         Effect.gen(function* () {
-          yield* writeSaved(
-            key,
-            stretch.messages,
-            (database) =>
-              database.saveMessages(key.workspaceId, key.channelId, stretch) === "replaced",
-          );
-          if (stretch.fresh === true) {
-            yield* resetQueuedExcerpts(key, stretch.messages);
+          let replaced = false;
+          // The texts the run now holds of the queued replies' parents the
+          // stretch carries: the newer copy by `change`, never a stale read's.
+          let held: ReadonlyMap<string, string> | undefined;
+          yield* writeSaved(key, stretch.messages, (database) => {
+            replaced =
+              database.saveMessages(key.workspaceId, key.channelId, stretch) === "replaced";
+            held = database.heldTexts(
+              key.workspaceId,
+              key.channelId,
+              queuedParentsIn(key, stretch.messages),
+            );
+            return replaced;
+          });
+          // A run replaced (a fresh page, or any page reaching past it or
+          // lying past it) takes the tombstones of the part dropped with
+          // it, never read. A fresh stretch resets even when the write was
+          // skipped (no file, a busy or full disk): the app's own run was
+          // replaced all the same.
+          if (replaced || stretch.fresh === true) {
+            yield* resetQueuedExcerpts(key, held ?? textsAsRead(key, stretch.messages));
           }
         }),
       saveThreadPage: (key, page) =>
@@ -1223,7 +1264,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
             // Its rows are deleted with the dropped runs, which truncates after.
             return false;
           });
-          yield* resetQueuedExcerpts(key, []);
+          yield* resetQueuedExcerpts(key, new Map());
         }),
       parentGone: (key, parentMessageId) =>
         updateQueuedExcerpts(key, [{ id: parentMessageId, text: "" }]),

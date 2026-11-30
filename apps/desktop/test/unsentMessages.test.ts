@@ -125,6 +125,17 @@ const statusesOf = (queue: ReadonlyArray<UnsentMessage>) =>
 const excerptsOf = (queue: ReadonlyArray<UnsentMessage>) =>
   queue.map((entry) => entry.reply?.parentExcerpt ?? null);
 
+/** Unsent message `sequence` of "general", a reply to `parent` with its excerpt. */
+const queuedReplyTo = (sequence: number, parent: Message): UnsentMessage => ({
+  ...unsent(sequence),
+  reply: {
+    parentMessageId: parent.id,
+    parentExcerpt: parent.text,
+    parentExcerptCut: false,
+    alsoInChannel: false,
+  },
+});
+
 /** The cache files in the folder, side files and files moved to deletion left out. */
 const liveFilesOf = (folder: string) =>
   existsSync(folder)
@@ -977,6 +988,64 @@ describe("the queue and the account's files", () => {
         assert.deepStrictEqual(result.afterGone, ["", "", ""]);
         assert.deepStrictEqual(result.diskAfterGone, ["", "", ""]);
         assert.isFalse(result.keptAfter);
+      }),
+  );
+
+  it.effect(
+    "forgets queued replies' excerpts once an ordinary page replaces the run, reaching past it or lying past it",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const filePath = path.join(folder, cacheFileName(ada));
+        const key = { accountId: ada, workspaceId: engine, channelId: generalId };
+        const [one, two, ten, twenty] = [1, 2, 10, 20].map((sequence): Message => ({
+          ...savedCopy(unsent(sequence), sequence, grace),
+          text: `zq-parent ${sequence}`,
+        }));
+        if (one === undefined || two === undefined || ten === undefined || twenty === undefined) {
+          throw new Error("No parents");
+        }
+        const excerptsOnDisk = () => {
+          const database = new DatabaseSync(filePath);
+          try {
+            return database
+              .prepare("SELECT parent_excerpt FROM unsent_messages ORDER BY position")
+              .all()
+              .map((row) => row["parent_excerpt"]);
+          } finally {
+            database.close();
+          }
+        };
+        const result = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(key, stretchOf([one, two]));
+            yield* cache.queueUnsent(queuedReplyTo(3, one));
+            yield* cache.queueUnsent(queuedReplyTo(4, two));
+            const queue = () => cache.unsentMessages(ada).pipe(Effect.map(excerptsOf));
+            // A newest page reaching past the run, not fresh: the run is
+            // replaced, and only the second parent is on it.
+            yield* cache.saveMessages(key, {
+              ...stretchOf([two, ten]),
+              kind: "page",
+              span: { first: 2, last: 10 },
+            });
+            const afterReaching = yield* queue();
+            const diskAfterReaching = excerptsOnDisk();
+            // A catch-up's newest page lying past the run, with a gap.
+            yield* cache.saveMessages(key, { ...stretchOf([twenty]), kind: "page" });
+            return {
+              afterReaching,
+              diskAfterReaching,
+              afterPast: yield* queue(),
+              diskAfterPast: excerptsOnDisk(),
+            };
+          }),
+        );
+        assert.deepStrictEqual(result.afterReaching, ["", two.text]);
+        assert.deepStrictEqual(result.diskAfterReaching, ["", two.text]);
+        assert.deepStrictEqual(result.afterPast, ["", ""]);
+        assert.deepStrictEqual(result.diskAfterPast, ["", ""]);
       }),
   );
 
