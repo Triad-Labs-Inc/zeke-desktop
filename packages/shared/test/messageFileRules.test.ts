@@ -9,6 +9,7 @@ import {
   maxFileSize,
   pieceLengthOf,
   piecesOf,
+  storeMinPieceSize,
 } from "../src/messageFileRules.ts";
 import { StartFileUploadRequest } from "../src/MessageFiles.ts";
 
@@ -43,21 +44,27 @@ describe("detectFileKind", () => {
 
 describe("pieces", () => {
   it("are all one size but the last, which holds the rest", () => {
-    assert.strictEqual(piecesOf(1), 1);
-    assert.strictEqual(pieceLengthOf(1, 1), 1);
-    assert.strictEqual(piecesOf(filePieceSize), 1);
-    assert.strictEqual(pieceLengthOf(filePieceSize, 1), filePieceSize);
-    assert.strictEqual(piecesOf(filePieceSize + 1), 2);
-    assert.strictEqual(pieceLengthOf(filePieceSize + 1, 1), filePieceSize);
-    assert.strictEqual(pieceLengthOf(filePieceSize + 1, 2), 1);
-    assert.strictEqual(piecesOf(maxFileSize), 13);
+    assert.strictEqual(piecesOf(1, filePieceSize), 1);
+    assert.strictEqual(pieceLengthOf(1, 1, filePieceSize), 1);
+    assert.strictEqual(piecesOf(filePieceSize, filePieceSize), 1);
+    assert.strictEqual(pieceLengthOf(filePieceSize, 1, filePieceSize), filePieceSize);
+    assert.strictEqual(piecesOf(filePieceSize + 1, filePieceSize), 2);
+    assert.strictEqual(pieceLengthOf(filePieceSize + 1, 1, filePieceSize), filePieceSize);
+    assert.strictEqual(pieceLengthOf(filePieceSize + 1, 2, filePieceSize), 1);
+    assert.strictEqual(piecesOf(maxFileSize, filePieceSize), 13);
     assert.strictEqual(
-      Array.from({ length: 13 }, (_, index) => pieceLengthOf(maxFileSize, index + 1)).reduce(
-        (sum, length) => sum + length,
-        0,
-      ),
+      Array.from({ length: 13 }, (_, index) =>
+        pieceLengthOf(maxFileSize, index + 1, filePieceSize),
+      ).reduce((sum, length) => sum + length, 0),
       maxFileSize,
     );
+    // Another piece size, as a server could answer it.
+    assert.strictEqual(piecesOf(10, 4), 3);
+    assert.deepStrictEqual(
+      [1, 2, 3].map((piece) => pieceLengthOf(10, piece, 4)),
+      [4, 4, 2],
+    );
+    assert.isAtLeast(filePieceSize, storeMinPieceSize);
   });
 });
 

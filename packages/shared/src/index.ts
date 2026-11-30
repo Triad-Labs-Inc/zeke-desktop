@@ -213,6 +213,7 @@ export {
   pieceLengthOf,
   piecesOf,
   previewKinds,
+  storeMinPieceSize,
 } from "./messageFileRules.ts";
 export { CurrentUser, currentUserPath, NotSignedIn, SignInUnavailable } from "./CurrentUser.ts";
 export {

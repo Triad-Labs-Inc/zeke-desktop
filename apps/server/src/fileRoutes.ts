@@ -200,7 +200,7 @@ const startUpload = (rawWorkspaceId: string, rawChannelId: string) =>
         _tag: "FileUploadStarted",
         fileId,
         pieceSize: filePieceSize,
-        pieces: piecesOf(body.size),
+        pieces: piecesOf(body.size, filePieceSize),
       },
       privateResponse,
     );
@@ -226,10 +226,10 @@ const storePiece = (
       return yield* uploadNotOpen;
     }
     const piece = readPieceNumber(rawPiece);
-    if (piece === undefined || piece > piecesOf(upload.size)) {
+    if (piece === undefined || piece > piecesOf(upload.size, filePieceSize)) {
       return yield* invalidPiece;
     }
-    const length = pieceLengthOf(upload.size, piece);
+    const length = pieceLengthOf(upload.size, piece, filePieceSize);
     const declared = yield* declaredLength;
     if (declared !== undefined && declared !== length) {
       return yield* invalidPiece;
@@ -339,7 +339,7 @@ const completeUpload = (rawWorkspaceId: string, rawChannelId: string, rawFileId:
       return yield* uploadNotOpen;
     }
     // The tags come from our rows, never from the app.
-    const pieces = Array.from({ length: piecesOf(upload.size) }, (_, index) => ({
+    const pieces = Array.from({ length: piecesOf(upload.size, filePieceSize) }, (_, index) => ({
       piece: index + 1,
       tag: upload.pieces.get(index + 1),
     }));

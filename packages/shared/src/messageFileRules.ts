@@ -15,12 +15,20 @@
 export const maxFileSize = 100 * 1024 * 1024;
 
 /**
+ * The smallest size R2 takes for every part of a multipart upload but the
+ * last, which must all have one size: 5 MiB. {@link filePieceSize} keeps
+ * above it; the tests' in-memory store holds every upload to it.
+ */
+export const storeMinPieceSize = 5 * 1024 * 1024;
+
+/**
  * The size of every piece of a file but the last, in bytes: 8 MiB. R2
- * wants every part of a multipart upload but the last to have one size of
- * at least 5 MiB, and a Worker's request body is limited (100 MB on the
- * smaller plans): 8 MiB keeps well inside both. The server answers it at
- * the start of each upload (`FileUploadStarted.pieceSize`), so an app
- * reads it from there rather than from here.
+ * wants every part but the last at least {@link storeMinPieceSize}, all of
+ * one size, and a Worker's request body is limited (100 MB on the smaller
+ * plans): 8 MiB keeps well inside both. The server answers it at the start
+ * of each upload (`FileUploadStarted.pieceSize`), so an app reads it from
+ * there rather than from here, and passes it to {@link piecesOf} and
+ * {@link pieceLengthOf}.
  */
 export const filePieceSize = 8 * 1024 * 1024;
 
@@ -113,15 +121,22 @@ export const detectFileKind = (bytes: Uint8Array): FileKind | null => {
 export const isPreviewKind = (kind: FileKind | null): kind is PreviewKind =>
   kind !== null && (previewKinds as ReadonlyArray<FileKind>).includes(kind);
 
-/** How many pieces a file of `size` bytes is sent in. */
-export const piecesOf = (size: number) => Math.ceil(size / filePieceSize);
+/**
+ * How many pieces a file of `size` bytes is sent in, in pieces of
+ * `pieceSize` bytes: the app passes the `pieceSize` the server answered at
+ * the start (`FileUploadStarted`), the server its own {@link filePieceSize}.
+ */
+export const piecesOf = (size: number, pieceSize: number) => Math.ceil(size / pieceSize);
 
 /**
  * The length of piece `piece` (1 to {@link piecesOf}) of a file of `size`
- * bytes: {@link filePieceSize}, except the last, which holds the rest.
+ * bytes sent in pieces of `pieceSize` bytes: `pieceSize`, except the last,
+ * which holds the rest.
  */
-export const pieceLengthOf = (size: number, piece: number) =>
-  piece < piecesOf(size) ? filePieceSize : size - filePieceSize * (piecesOf(size) - 1);
+export const pieceLengthOf = (size: number, piece: number, pieceSize: number) => {
+  const pieces = piecesOf(size, pieceSize);
+  return piece < pieces ? pieceSize : size - pieceSize * (pieces - 1);
+};
 
 /**
  * Characters a file name may not hold: the C0 and C1 controls and DEL,
