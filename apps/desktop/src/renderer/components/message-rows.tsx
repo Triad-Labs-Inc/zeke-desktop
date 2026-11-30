@@ -855,7 +855,10 @@ function RowBar({
             <DropdownMenuItem
               variant="destructive"
               disabled={deleteBlocked !== null}
-              aria-keyshortcuts={deleteBlocked === null ? deleteKey.ariaKeyshortcuts : undefined}
+              // Delete works too (`useListDeleting`); the hint shows Backspace alone.
+              aria-keyshortcuts={
+                deleteBlocked === null ? `${deleteKey.ariaKeyshortcuts} Delete` : undefined
+              }
               onSelect={() => onDelete(messageId)}
             >
               Delete message…

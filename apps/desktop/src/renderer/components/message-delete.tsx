@@ -16,11 +16,11 @@ import {
 } from "react";
 import { useMentionPeople } from "../lib/mentionPeople.ts";
 import { focusRowActions, type MessageBarStore } from "../lib/messageBar.ts";
-import { deleteDialogWords } from "../lib/messageDeletes.ts";
+import { deleteDialogWords, deleteNotTakenLine } from "../lib/messageDeletes.ts";
 import { deletedAccountName, formatTime } from "../lib/messageGroups.ts";
 import { mentionNamesOf, mentionsKeyOf, pendingEditMentionNames } from "../lib/mentions.ts";
+import { rowUnderKey } from "../lib/rowKeys.ts";
 import type { MessageActions } from "../lib/useMessages.ts";
-import { rowUnderKey } from "./message-edit.tsx";
 import { MessageText } from "./message-text.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
 import {
@@ -93,6 +93,28 @@ const deleteFailedIn = (answer: MessagesViewEncoded | undefined, messageId: stri
   answer?.channel?.deletes.some(
     (entry) => entry.messageId === messageId && entry.status === "failed",
   ) === true;
+
+/**
+ * Whether the main process did not take the delete of `messageId`: its
+ * call failed (no `answer`), or its answer holds no delete of it while
+ * still showing the message, not deleted (in the main list or the open
+ * thread). A message the answer no longer shows is gone: taken.
+ */
+export const deleteNotTaken = (answer: MessagesViewEncoded | undefined, messageId: string) => {
+  const channel = answer?.channel;
+  if (channel === undefined) {
+    return true;
+  }
+  if (channel === null || channel.deletes.some((entry) => entry.messageId === messageId)) {
+    return false;
+  }
+  const shown = [
+    ...channel.messages,
+    ...(channel.thread?.parent === null || channel.thread === null ? [] : [channel.thread.parent]),
+    ...(channel.thread?.replies ?? []),
+  ].find((message) => message.id === messageId);
+  return shown !== undefined && !shown.deleted;
+};
 
 /** A confirmation asked for, by a row or by an edit box saved empty. */
 export interface DeleteRequest {
@@ -172,9 +194,8 @@ export function useListDeleting({
   return { listDeleting, ask, dialogRef };
 }
 
-/** What the confirmation shows of the message, taken when it opens. */
+/** What the confirmation shows of the message: as the list shows it now. */
 interface Shown {
-  readonly request: DeleteRequest;
   readonly deleteAs: "own" | "moderator";
   readonly authorId: string | null;
   /** `null` for an account that no longer exists. */
@@ -184,8 +205,43 @@ interface Shown {
   /** Whether `text` is an edit not saved yet, whose tokens show by the people at hand too. */
   readonly pending: boolean;
   readonly mentionsKey: string | null;
+}
+
+/**
+ * Message `messageId` as {@link Shown} from the list's rows and edits now,
+ * or `undefined` once it is not there to delete: gone, deleted, or no
+ * longer the person's to delete (`deleteAsOf`).
+ */
+const shownOf = (
+  messageId: string,
+  rows: ReadonlyArray<MessageViewEncoded>,
+  edits: ReadonlyArray<MessageEditViewEncoded>,
+  moderates: boolean,
+): Shown | undefined => {
+  const message = rows.find((row) => row.id === messageId);
+  const deleteAs = message === undefined ? null : deleteAsOf(message, moderates);
+  if (message === undefined || deleteAs === null) {
+    return undefined;
+  }
+  const edit = edits.find((entry) => entry.messageId === message.id);
+  return {
+    deleteAs,
+    authorId: message.author?.userId ?? null,
+    authorName: message.author?.name ?? null,
+    sentAt: message.sentAt,
+    text: edit?.text ?? message.text,
+    pending: edit !== undefined,
+    mentionsKey: mentionsKeyOf(message.mentions),
+  };
+};
+
+/** The confirmation open: what asked for it and what had the focus then. */
+interface Asked {
+  readonly request: DeleteRequest;
   /** What had the focus when it opened. */
   readonly opener: Element | null;
+  /** The message as the list showed it then. */
+  readonly atOpen: Shown;
 }
 
 /**
@@ -197,16 +253,20 @@ interface Shown {
  * "Delete this message?", or for an owner or admin deleting someone
  * else's, "Delete Maya's message?" with "Maya is not told."
  * (`deleteDialogWords`). The message is
- * quoted on a panel, as the row shows it (an edit not saved yet included):
- * its author, time and text, drawn by `MessageText` as text only; a long
- * one scrolls inside the panel (at most 8 lines high), so the person can
- * read all of what they delete. The focus starts on Cancel, the safe
- * choice; Escape or Cancel close it and the focus goes back
- * ({@link DeleteRequest.returnFocus}). Delete hands the delete to the main
- * process and the dialog closes when that call answers, which is at once:
- * the row then says "Deleting…", and once the server answers it leaves the
- * list, or says why it was not deleted with Try again. A call the main
- * process does not answer closes it too: nothing is left waiting in it.
+ * quoted on a panel, as the row shows it now (an edit not saved yet
+ * included, and an edit from elsewhere as soon as the view brings it, so
+ * nobody confirms deleting text they have not seen): its author, time and
+ * text, drawn by `MessageText` as text only, links included; a long one
+ * scrolls inside the panel (at most 7 lines high), so the person can read
+ * all of what they delete. A message deleted elsewhere, or no longer
+ * theirs to delete, while it is open closes it. The focus starts on
+ * Cancel, the safe choice; Escape or Cancel close it and the focus goes
+ * back ({@link DeleteRequest.returnFocus}). Delete hands the delete to the
+ * main process and the dialog closes when that call answers, which is at
+ * once: the row then says "Deleting…", and once the server answers it
+ * leaves the list, or says why it was not deleted with Try again. A call
+ * the main process does not take (`deleteNotTaken`) keeps the dialog open
+ * and says so, for Delete again or Cancel.
  * After Delete the focus goes to the list's text box (`listTextBox`),
  * or the list itself when it has none (`listScroller`): the row is on its
  * way out, and a deleted message that keeps its place for its replies
@@ -235,37 +295,37 @@ export function DeleteMessageDialog({
   deleteMessage: MessageActions["deleteMessage"];
 }) {
   const [open, setOpen] = useState(false);
-  // The words stay while the dialog closes.
-  const [shown, setShown] = useState<Shown | null>(null);
+  const [asked, setAsked] = useState<Asked | null>(null);
+  const [notTaken, setNotTaken] = useState(false);
   const confirmed = useRef(false);
   // The delete failed at once (offline): its row stays, saying why.
   const failedAtOnce = useRef(false);
   const cancelId = useId();
   const { people, inChannel } = useMentionPeople();
+  // Delete was pressed and its call has not said it was not taken.
+  const [confirming, setConfirming] = useState(false);
+  // As the list shows the message now; once it is gone, as it was when the
+  // dialog opened, while the dialog closes.
+  const live =
+    asked === null ? undefined : shownOf(asked.request.messageId, rows, edits, moderates);
+  const shown = live ?? asked?.atOpen ?? null;
+  // Deleted elsewhere (or no longer the person's to delete) while open:
+  // nothing is left to confirm, so it closes.
+  const shownOpen = open && (live !== undefined || confirming);
 
   useImperativeHandle(
     ref,
     () => ({
       open: (request) => {
-        const message = rows.find((row) => row.id === request.messageId);
-        const deleteAs = message === undefined ? null : deleteAsOf(message, moderates);
-        if (message === undefined || deleteAs === null) {
+        const atOpen = shownOf(request.messageId, rows, edits, moderates);
+        if (atOpen === undefined) {
           return;
         }
-        const edit = edits.find((entry) => entry.messageId === message.id);
         confirmed.current = false;
         failedAtOnce.current = false;
-        setShown({
-          request,
-          deleteAs,
-          authorId: message.author?.userId ?? null,
-          authorName: message.author?.name ?? null,
-          sentAt: message.sentAt,
-          text: edit?.text ?? message.text,
-          pending: edit !== undefined,
-          mentionsKey: mentionsKeyOf(message.mentions),
-          opener: document.activeElement,
-        });
+        setConfirming(false);
+        setNotTaken(false);
+        setAsked({ request, opener: document.activeElement, atOpen });
         setOpen(true);
       },
     }),
@@ -274,10 +334,10 @@ export function DeleteMessageDialog({
 
   /** The row of the message asked about, if it is still in the list. */
   const shownRow = () =>
-    shown === null
+    asked === null
       ? undefined
       : [...(content.current?.querySelectorAll<HTMLElement>("[data-message-id]") ?? [])].find(
-          (element) => element.dataset["messageId"] === shown.request.messageId,
+          (element) => element.dataset["messageId"] === asked.request.messageId,
         );
 
   /** Focuses the More of the shown message's row; returns what took the focus, if anything. */
@@ -291,7 +351,7 @@ export function DeleteMessageDialog({
   };
 
   const finalFocus = () => {
-    if (shown === null) {
+    if (asked === null) {
       return null;
     }
     if (confirmed.current) {
@@ -301,11 +361,11 @@ export function DeleteMessageDialog({
         listScroller(content.current)
       );
     }
-    const back = shown.request.returnFocus;
+    const back = asked.request.returnFocus;
     if (back?.isConnected === true) {
       return back;
     }
-    const opener = shown.opener;
+    const opener = asked.opener;
     if (
       opener instanceof HTMLElement &&
       opener.isConnected &&
@@ -314,7 +374,8 @@ export function DeleteMessageDialog({
     ) {
       return opener;
     }
-    return focusRowMore();
+    // Its row may be gone (deleted elsewhere): the list's text box, else the list.
+    return focusRowMore() ?? listTextBox(content.current) ?? listScroller(content.current);
   };
 
   const words = shown === null ? null : deleteDialogWords(shown.deleteAs, shown.authorName);
@@ -326,7 +387,7 @@ export function DeleteMessageDialog({
         : mentionNamesOf(shown.mentionsKey, viewerId);
 
   return (
-    <AlertDialog open={open} onOpenChange={setOpen}>
+    <AlertDialog open={shownOpen} onOpenChange={setOpen}>
       <AlertDialogContent
         initialFocus={() => document.getElementById(cancelId)}
         finalFocus={finalFocus}
@@ -347,22 +408,36 @@ export function DeleteMessageDialog({
                   {formatTime(shown.sentAt)}
                 </time>
               </p>
-              {/* Links in a quote open nothing: the dialog is about deleting. */}
-              <MessageText text={shown.text} onOpenLink={ignoreLink} mentions={mentions} />
+              {/* Links in a quote are plain text: the dialog is about deleting. */}
+              <MessageText text={shown.text} mentions={mentions} />
             </div>
           </div>
         )}
+        {notTaken ? (
+          <p role="alert" className="text-[13px]/5 text-destructive">
+            {deleteNotTakenLine}
+          </p>
+        ) : null}
         <AlertDialogFooter>
           <AlertDialogCancel id={cancelId}>Cancel</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
             action={() => {
-              if (shown === null) {
+              if (asked === null) {
                 return undefined;
               }
               confirmed.current = true;
-              const { request } = shown;
+              setConfirming(true);
+              setNotTaken(false);
+              const { request } = asked;
               return deleteMessage(request.messageId).then((answer) => {
+                if (deleteNotTaken(answer, request.messageId)) {
+                  // Rejected, so the dialog stays open, saying so.
+                  confirmed.current = false;
+                  setConfirming(false);
+                  setNotTaken(true);
+                  throw new Error("The delete was not taken.");
+                }
                 failedAtOnce.current = deleteFailedIn(answer, request.messageId);
                 request.onConfirmed?.();
               });
@@ -375,5 +450,3 @@ export function DeleteMessageDialog({
     </AlertDialog>
   );
 }
-
-const ignoreLink = () => {};

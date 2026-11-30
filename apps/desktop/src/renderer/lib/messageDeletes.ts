@@ -62,8 +62,14 @@ const problemSentences: Readonly<Record<MessageDeleteProblem, string>> = {
 export const deleteProblemLine = (problem: MessageDeleteProblem | null) =>
   `Not deleted. ${problemSentences[problem ?? "not-done"]}`;
 
+/** What the confirmation says when the main process did not take the delete, kept open. */
+export const deleteNotTakenLine = "Zeke could not delete it. Try again.";
+
 /** What a message being deleted says where "(edited)" goes. */
 export const deletingLabel = "Deleting…";
 
 /** What a deleted message that still has replies says in its place. */
 export const deletedMessageText = "This message was deleted.";
+
+/** Above the reply a person was writing when its thread's parent was deleted. */
+export const keptReplyLine = "Your reply was not sent. Here it is, to copy:";

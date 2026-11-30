@@ -45,7 +45,8 @@ export const MessageText = memo(function MessageText({
   after = null,
 }: {
   text: string;
-  onOpenLink: (url: string) => void;
+  /** Opens a link; without it, links show as plain text (a quote that opens nothing). */
+  onOpenLink?: ((url: string) => void) | undefined;
   /** What the text's mention tokens show by; none mentioned when left out. */
   mentions?: MentionNames;
   /** What follows the text inline, such as "(edited)"; keep its identity between renders. */
@@ -74,11 +75,14 @@ export const MessageText = memo(function MessageText({
  */
 export const maxShownListStart = 999;
 
+/** What opens a link, or `undefined` where links are plain text. */
+type OpenLink = ((url: string) => void) | undefined;
+
 /** The element for one block of the message. */
 function renderBlock(
   block: MessageBlock,
   key: number,
-  onOpenLink: (url: string) => void,
+  onOpenLink: OpenLink,
   mentions: MentionNames,
   after: ReactNode,
 ): ReactNode {
@@ -144,7 +148,7 @@ function renderBlock(
  */
 function renderInlines(
   pieces: MessageInline[],
-  onOpenLink: (url: string) => void,
+  onOpenLink: OpenLink,
   mentions: MentionNames,
 ): ReactNode[] {
   return pieces.map((piece, index) => {
@@ -182,7 +186,9 @@ function renderInlines(
         );
       }
       case "link":
-        return (
+        return onOpenLink === undefined ? (
+          <span key={index}>{renderInlines(piece.children, onOpenLink, mentions)}</span>
+        ) : (
           <MessageLink key={index} url={piece.url} onOpenLink={onOpenLink}>
             {renderInlines(piece.children, onOpenLink, mentions)}
           </MessageLink>

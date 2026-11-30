@@ -17,14 +17,14 @@ import {
   MessageBarContext,
   useMessageBarStore,
 } from "../lib/messageBar.ts";
-import { deletedMessageText } from "../lib/messageDeletes.ts";
+import { deletedMessageText, keptReplyLine } from "../lib/messageDeletes.ts";
 import { editLastOf } from "../lib/messageEdits.ts";
 import { isInsidePopup } from "../lib/modalDialog.ts";
 import { repliesCount } from "../lib/threads.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { useListScroll } from "../lib/useListScroll.ts";
 import { type MessageEditing, useMessageEditing } from "../lib/useMessageEditing.ts";
-import { type MessagesController, useMessageActions } from "../lib/useMessages.ts";
+import { draftKeyOf, type MessagesController, useMessageActions } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { MessageComposer } from "./message-composer.tsx";
 import { type ComposerMentions, noComposerMentions } from "./mention-picker.tsx";
@@ -67,7 +67,13 @@ type OpenThread = NonNullable<ChannelMessagesViewEncoded["thread"]>;
  * confirmation, the broadcast warning): it closes the dialog only. The
  * messages the person may delete there can be deleted, with the panel's
  * own confirmation (`message-delete.tsx`). Once the thread's parent is
- * deleted with no reply left (`deleted`), the panel says so, with Close.
+ * deleted with no reply left (`deleted`), the panel says so, with Close,
+ * and shows what the person had typed in its text box, kept as the
+ * draft, for them to copy (nothing can be sent there any more). The focus
+ * fallen to the page's body with the text box goes to Close only after a
+ * delete the person confirmed themselves; deleted elsewhere while they
+ * typed, it goes to the panel itself, never onto a button their next
+ * Space or Enter would press.
  */
 export function ThreadPanel({
   entry,
@@ -124,6 +130,29 @@ export function ThreadPanel({
     return row == null || label == null ? null : { row, label };
   });
   const [alsoInChannel, setAlsoInChannel] = useState(false);
+  const panel = useRef<HTMLElement>(null);
+  // Whether the person's own delete of the parent was out (or failed and
+  // not cancelled) when the thread turned deleted: only then may Close
+  // take the focus.
+  const ownDeleteOfParent = useRef(false);
+  const deletesParent = (messages.view?.channel?.deletes ?? []).some(
+    (pending) => pending.messageId === thread.parentMessageId,
+  );
+  useEffect(() => {
+    if (deletesParent) {
+      ownDeleteOfParent.current = true;
+    } else if (thread.status !== "deleted") {
+      ownDeleteOfParent.current = false;
+    }
+  }, [deletesParent, thread.status]);
+  /** The panel turned deleted: where the focus goes if it fell to the page's body. */
+  const focusAfterDeleted = (closeButton: HTMLElement | null) => {
+    const active = document.activeElement;
+    if (active !== null && active !== document.body) {
+      return;
+    }
+    (ownDeleteOfParent.current ? closeButton : panel.current)?.focus();
+  };
   const { parent } = thread;
   const canReply = parent !== null && thread.status !== "not-found";
   const hasTextBox = canReply && postingBar === null;
@@ -181,6 +210,9 @@ export function ThreadPanel({
 
   return (
     <aside
+      ref={panel}
+      // Focusable from code only: where the focus goes when what had it goes.
+      tabIndex={-1}
       aria-labelledby={titleId}
       // A list of messages and its text box (`listTextBox`).
       data-message-column=""
@@ -189,7 +221,7 @@ export function ThreadPanel({
       // (`createWindow`). It shrinks only when the window is narrower
       // still (macOS split view can ignore the minimum): the main list
       // keeps its own minimum of 360 (`channel-page.tsx`).
-      className="flex w-[400px] min-w-0 shrink flex-col border-l bg-background"
+      className="flex w-[400px] min-w-0 shrink flex-col border-l bg-background outline-none"
     >
       <header className="flex h-12 shrink-0 items-center gap-2 border-b pr-2 pl-4">
         <h2
@@ -214,6 +246,7 @@ export function ThreadPanel({
         thread={thread}
         queueLine={queueLine}
         onClose={close}
+        focusAfterDeleted={focusAfterDeleted}
         editing={editing}
         editBlocked={editBlocked}
         mentions={mentions}
@@ -250,18 +283,23 @@ export function ThreadPanel({
 }
 
 /**
- * The Close thread button of a thread whose parent was deleted. It takes
- * the focus when it comes, if the focus fell to the page's body: deleting
- * the parent of a thread with no reply turns the panel into this line, and
- * the reply box that had the focus (`listTextBox`) goes with the list.
+ * The Close thread button of a thread whose parent was deleted. When it
+ * comes, `focusAfterDeleted` decides where a focus fallen to the page's
+ * body goes (the reply box that had it goes with the list): to this
+ * button after the person's own delete, else to the panel.
  */
-function CloseDeletedThread({ onClose }: { onClose: () => Promise<unknown> }) {
+function CloseDeletedThread({
+  onClose,
+  focusAfterDeleted,
+}: {
+  onClose: () => Promise<unknown>;
+  focusAfterDeleted: (closeButton: HTMLElement | null) => void;
+}) {
   const button = useRef<HTMLButtonElement>(null);
+  const [focusOnce] = useState(() => focusAfterDeleted);
   useEffect(() => {
-    if (document.activeElement === null || document.activeElement === document.body) {
-      button.current?.focus();
-    }
-  }, []);
+    focusOnce(button.current);
+  }, [focusOnce]);
   return (
     <Button ref={button} variant="outline" onClick={onClose}>
       Close thread
@@ -282,6 +320,7 @@ function ThreadBody({
   thread,
   queueLine,
   onClose,
+  focusAfterDeleted,
   editing,
   editBlocked,
   mentions,
@@ -292,16 +331,27 @@ function ThreadBody({
   thread: OpenThread;
   queueLine: SendQueueLine | null;
   onClose: () => Promise<unknown>;
+  focusAfterDeleted: (closeButton: HTMLElement | null) => void;
   editing: MessageEditing;
   editBlocked: string | null;
   mentions: ComposerMentions;
 }) {
   const unsent = { entry, channel, messages, rows: thread.unsent };
   if (thread.status === "deleted") {
+    // What the person was typing stays their draft: shown, to copy.
+    const draft = messages.draftOf(draftKeyOf(entry, channel, thread.parentMessageId)).trim();
     return (
       <ThreadStatus unsent={unsent}>
         <p className="text-muted-foreground">{deletedMessageText}</p>
-        <CloseDeletedThread onClose={onClose} />
+        {draft === "" ? null : (
+          <div className="flex w-full flex-col gap-1 text-left">
+            <p className="text-[13px]/5 text-muted-foreground">{keptReplyLine}</p>
+            <p className="rounded-lg bg-sidebar px-3 py-2 text-[13px]/5 whitespace-pre-wrap wrap-anywhere select-text">
+              {draft}
+            </p>
+          </div>
+        )}
+        <CloseDeletedThread onClose={onClose} focusAfterDeleted={focusAfterDeleted} />
       </ThreadStatus>
     );
   }
@@ -467,6 +517,7 @@ function ThreadReplies({
     blocked: editBlocked,
     edits,
     rows,
+    deletes,
     actions,
     content,
     bar,

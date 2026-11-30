@@ -222,6 +222,7 @@ function MessageList({
     blocked: editBlocked,
     edits: view.edits,
     rows: view.messages,
+    deletes: view.deletes,
     actions,
     content,
     bar,
