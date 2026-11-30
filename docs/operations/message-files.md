@@ -54,7 +54,8 @@ Only PNG, JPEG, GIF and WebP are ever served inline, decided from the file's
 first bytes. Everything else, SVG and HTML included, is a download
 (`application/octet-stream`, `attachment`), and every answer says `nosniff`,
 `default-src 'none'; sandbox; frame-ancestors 'none'` (nothing runs, and no
-page may frame it) and `private, no-store`.
+page may frame it) and `private, no-store, no-transform` (so Cloudflare neither
+compresses a file nor drops its length).
 
 **There is no virus or malware scanning.** A file is stored and served as
 uploaded; people open downloads at their own risk, as in any chat.

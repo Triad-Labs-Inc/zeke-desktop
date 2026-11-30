@@ -232,7 +232,7 @@ const assertDownloadHeaders = (response: Response) => {
     response.headers.get("content-security-policy"),
     "default-src 'none'; sandbox; frame-ancestors 'none'",
   );
-  assert.strictEqual(response.headers.get("cache-control"), "private, no-store");
+  assert.strictEqual(response.headers.get("cache-control"), "private, no-store, no-transform");
   assert.strictEqual(response.headers.get("cross-origin-resource-policy"), "same-origin");
 };
 
