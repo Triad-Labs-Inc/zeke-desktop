@@ -11,6 +11,7 @@
     "./desktopInvites": "./src/desktopInvites.ts",
     "./desktopSignIn": "./src/desktopSignIn.ts",
     "./fileSizes": "./src/fileSizes.ts",
+    "./imageSizes": "./src/imageSizes.ts",
     "./mentionClaims": "./src/mentionClaims.ts",
     "./mentionTokens": "./src/mentionTokens.ts",
     "./messageFileRules": "./src/messageFileRules.ts",
