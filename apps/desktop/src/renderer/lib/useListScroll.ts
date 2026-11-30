@@ -6,18 +6,66 @@ const nearBottomPx = 8;
 /** Scrolling to within this many pixels of the top loads the older messages. */
 const loadOlderWithinPx = 300;
 
+/**
+ * The row at the view's top: the first whose bottom is below where the
+ * view starts, with where it starts (pixels from the top of the content).
+ * Rows that leave above it leave wholly above the view, so how far it
+ * moved up is the height to scroll back by (`scrollAfterRemoval`).
+ */
+interface RowAnchor {
+  readonly id: string;
+  readonly top: number;
+}
+
 /** Where the scroller stood after the last change or scroll. */
 interface ScrollSnapshot {
   readonly scrollTop: number;
   readonly scrollHeight: number;
   readonly atBottom: boolean;
+  /** Not read at the bottom, where a removal keeps the list at the bottom. */
+  readonly anchor?: RowAnchor | undefined;
 }
 
-const measure = (scroller: HTMLElement): ScrollSnapshot => ({
-  scrollTop: scroller.scrollTop,
-  scrollHeight: scroller.scrollHeight,
-  atBottom: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= nearBottomPx,
-});
+/**
+ * The row at the top of `scroller`'s view among the rows in `content`
+ * ({@link RowAnchor}), found by halving: a few measurements whatever the
+ * number of rows.
+ */
+const anchorAt = (scroller: HTMLElement, content: HTMLElement | null): RowAnchor | undefined => {
+  if (content === null) {
+    return undefined;
+  }
+  const rows = content.querySelectorAll<HTMLElement>("[data-message-id]");
+  // Where the content's top is, in the window's coordinates.
+  const origin = scroller.getBoundingClientRect().top - scroller.scrollTop;
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    const row = rows[middle];
+    if (row !== undefined && row.getBoundingClientRect().bottom - origin > scroller.scrollTop) {
+      high = middle;
+    } else {
+      low = middle + 1;
+    }
+  }
+  const row = rows[low];
+  const id = row?.dataset["messageId"];
+  return row === undefined || id === undefined
+    ? undefined
+    : { id, top: row.getBoundingClientRect().top - origin };
+};
+
+const measure = (scroller: HTMLElement, content: HTMLElement | null): ScrollSnapshot => {
+  const atBottom =
+    scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= nearBottomPx;
+  return {
+    scrollTop: scroller.scrollTop,
+    scrollHeight: scroller.scrollHeight,
+    atBottom,
+    anchor: atBottom ? undefined : anchorAt(scroller, content),
+  };
+};
 
 /**
  * Whether `scroller` has a size. While Settings is open the list is
@@ -87,6 +135,28 @@ export const isRemoval = (before: ReadonlyArray<string>, after: ReadonlyArray<st
 };
 
 /**
+ * Whether `after` is `before` with rows taken out, then maybe new rows
+ * added at the end only (a message deleted while another arrived, in one
+ * view): the rows of `after` that `before` holds come first, in
+ * `before`'s order, as a removal ({@link isRemoval}), and every row after
+ * them is new. `kept` is those rows, `appended` whether new rows follow.
+ * `undefined` for anything else (a reload, an older page, a new message
+ * alone, no change).
+ */
+export const removalOf = (
+  before: ReadonlyArray<string>,
+  after: ReadonlyArray<string>,
+): { readonly kept: ReadonlyArray<string>; readonly appended: boolean } | undefined => {
+  const held = new Set(before);
+  const firstNew = after.findIndex((id) => !held.has(id));
+  const kept = firstNew === -1 ? after : after.slice(0, firstNew);
+  if (!after.slice(kept.length).every((id) => !held.has(id)) || !isRemoval(before, kept)) {
+    return undefined;
+  }
+  return { kept, appended: kept.length < after.length };
+};
+
+/**
  * In a removal ({@link isRemoval}), the id of the first row that stays
  * after the first row that left: that row now stands where the one that
  * left stood. `undefined` when the rows that left were the last.
@@ -104,23 +174,35 @@ export const keptAfterRemoved = (
 };
 
 /**
- * Where the list scrolls once rows left it (see {@link isRemoval}), so
+ * Where the list scrolls once rows left it (see {@link removalOf}), so
  * what the person is looking at stays where it is: to the bottom if they
  * were there (`wasAtBottom`); else up by the height that left above the
- * view (`removedHeight`, from `removedTop`, where the rows that left
- * started, at most up to where the view starts), and not at all for rows
- * that left within or below the view. Positions are pixels from the top of
- * the content; `removedTop` is `undefined` for rows that left at the end.
+ * view, and not at all for rows that left within or below the view.
+ * That height is how far the row at the view's top moved up
+ * (`anchorMoved`, {@link RowAnchor}), when that row stays: rows that left
+ * both above and below the view in one update then move the scroll by the
+ * height above alone. When it left too (a row straddling the view's top),
+ * it is read from where the rows that left started (`removedTop`, the row
+ * now standing where the first that left stood) and the whole height that
+ * left (`removedHeight`), at most up to where the view starts: exact for
+ * rows that left together, and an estimate when others left further down
+ * too, since where each stood is no longer known. Positions are pixels
+ * from the top of the content; `removedTop` is `undefined` for rows that
+ * left at the end.
  */
 export const scrollAfterRemoval = (removal: {
   readonly wasScrollTop: number;
   readonly wasAtBottom: boolean;
+  readonly anchorMoved?: number | undefined;
   readonly removedTop: number | undefined;
   readonly removedHeight: number;
 }): number | "bottom" => {
-  const { wasScrollTop, wasAtBottom, removedTop, removedHeight } = removal;
+  const { wasScrollTop, wasAtBottom, anchorMoved, removedTop, removedHeight } = removal;
   if (wasAtBottom) {
     return "bottom";
+  }
+  if (anchorMoved !== undefined) {
+    return Math.max(0, wasScrollTop - Math.max(anchorMoved, 0));
   }
   if (removedTop === undefined || removedTop >= wasScrollTop) {
     return wasScrollTop;
@@ -144,6 +226,13 @@ const rowOf = (content: HTMLElement | null, messageId: string) => {
   }
   return undefined;
 };
+
+/** The height of the rows of `messageIds` drawn inside `content`, in pixels. */
+const appendedHeightOf = (content: HTMLElement | null, messageIds: ReadonlyArray<string>) =>
+  messageIds.reduce(
+    (total, messageId) => total + (rowOf(content, messageId)?.getBoundingClientRect().height ?? 0),
+    0,
+  );
 
 /** A message to bring into view, and whom to tell once it is. */
 interface RevealTarget {
@@ -201,12 +290,14 @@ const revealIfDue = (
  *   at the bottom stays there. Only a scroll upwards leaves the bottom
  *   (`followsBottom`): a render or a scroll event that comes with such a
  *   change does not.
- * - When rows leave (a message deleted, here or elsewhere: `isRemoval`),
- *   nothing the person is looking at moves: at the bottom it stays there;
- *   above, the scroll position moves up by the height that left above the
- *   view, and not at all for rows that left within or below it
+ * - When rows leave (a message deleted, here or elsewhere: `removalOf`,
+ *   new rows arriving at the end in the same view included), nothing the
+ *   person is looking at moves: at the bottom it stays there; above, the
+ *   scroll position moves up by the height that left above the view, and
+ *   not at all for rows that left within or below it
  *   (`scrollAfterRemoval`). A removal is never taken for a reload or an
- *   older page, even when the first or last row is the one that left.
+ *   older page, even when the first or last row is the one that left;
+ *   the rows added at the end then count as any new message does.
  * - A message to bring into view (`reveal`, a notification's click) is
  *   scrolled to the middle once its row is drawn, once per `reveal.id`,
  *   after everything above, so it wins over staying at the bottom; then
@@ -269,7 +360,8 @@ export function useListScroll({
     const was = snapshot.current;
     const beforeIds = before.messages.map((message) => message.id);
     const afterIds = messages.map((message) => message.id);
-    const removed = before.firstId !== undefined && isRemoval(beforeIds, afterIds);
+    const removal = before.firstId === undefined ? undefined : removalOf(beforeIds, afterIds);
+    const removed = removal !== undefined;
     let move: OwedMove | undefined;
     if (before.firstId === undefined) {
       move = "bottom";
@@ -280,7 +372,9 @@ export function useListScroll({
       // reload that replaced the messages has nothing to keep in view.
       move = messages.some((message) => message.id === before.firstId) ? "keep-first" : "bottom";
     }
-    if (!removed && before.lastId !== undefined && lastId !== before.lastId) {
+    // Rows that left with new ones added at the end: the new ones count
+    // as any new message does.
+    if ((!removed || removal.appended) && before.lastId !== undefined && lastId !== before.lastId) {
       // The person's own new message is shown even if they had scrolled up.
       if (was.atBottom || lastIsOwn) {
         move = "bottom";
@@ -302,13 +396,24 @@ export function useListScroll({
       makeMove(element, due, was);
     } else if (removed) {
       // The row that now stands where the first one that left stood.
-      const keptId = keptAfterRemoved(beforeIds, afterIds);
+      const keptId = keptAfterRemoved(beforeIds, removal.kept);
       const keptRow = keptId === undefined ? undefined : rowOf(content.current, keptId);
+      // The row that stood at the view's top, if it stays.
+      const anchorRow =
+        was.anchor === undefined ? undefined : rowOf(content.current, was.anchor.id);
+      // Rows added at the end are below: they add nothing above the view.
+      const appendedHeight = removal.appended
+        ? appendedHeightOf(content.current, afterIds.slice(removal.kept.length))
+        : 0;
       const target = scrollAfterRemoval({
         wasScrollTop: was.scrollTop,
         wasAtBottom: was.atBottom,
+        anchorMoved:
+          was.anchor === undefined || anchorRow === undefined
+            ? undefined
+            : was.anchor.top - topInContent(element, anchorRow),
         removedTop: keptRow === undefined ? undefined : topInContent(element, keptRow),
-        removedHeight: was.scrollHeight - element.scrollHeight,
+        removedHeight: was.scrollHeight - element.scrollHeight + appendedHeight,
       });
       if (target === "bottom") {
         scrollToBottom(element);
@@ -319,11 +424,11 @@ export function useListScroll({
     const revealedNow = revealIfDue(content.current, toReveal.current, revealed);
     // Rows that grew in this render (a thread's line appeared) moved the
     // end down: someone at the bottom stays there.
-    const now = measure(element);
+    const now = measure(element, content.current);
     if (!revealedNow && !now.atBottom && followsBottom(was, now)) {
       scrollToBottom(element);
     }
-    snapshot.current = measure(element);
+    snapshot.current = measure(element, content.current);
   }, [messages, firstId, lastId, lastIsOwn, reveal, onRevealed]);
 
   useEffect(() => {
@@ -344,7 +449,7 @@ export function useListScroll({
         scrollToBottom(element);
       }
       revealIfDue(content.current, toReveal.current, revealed);
-      snapshot.current = measure(element);
+      snapshot.current = measure(element, content.current);
     });
     observer.observe(inner);
     observer.observe(element);
@@ -358,7 +463,7 @@ export function useListScroll({
     if (element === null || owed.current !== undefined) {
       return;
     }
-    const now = measure(element);
+    const now = measure(element, content.current);
     // A scroll event can come after the content grew below: setting the
     // scroll position draws the rows near the bottom for the first time
     // (`content-visibility`). Read as "not at the bottom", the resize that

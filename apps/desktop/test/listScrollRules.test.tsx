@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   isRemoval,
   keptAfterRemoved,
+  removalOf,
   scrollAfterRemoval,
 } from "../src/renderer/lib/useListScroll.ts";
 
@@ -29,6 +30,24 @@ describe("A removal", () => {
     // Reordered.
     expect(isRemoval(["a", "b", "c"], ["c", "a"])).toBe(false);
     expect(isRemoval([], [])).toBe(false);
+  });
+
+  it("may come with new rows at the end only, in the same view", () => {
+    // The first row loaded deleted while a new message arrived.
+    expect(removalOf(["a", "b", "c"], ["b", "c", "x"])).toEqual({
+      kept: ["b", "c"],
+      appended: true,
+    });
+    expect(removalOf(["a", "b", "c"], ["a", "c"])).toEqual({ kept: ["a", "c"], appended: false });
+    // Nothing left: a new message alone, or no change.
+    expect(removalOf(["a", "b"], ["a", "b", "x"])).toBeUndefined();
+    expect(removalOf(["a", "b"], ["a", "b"])).toBeUndefined();
+    // New rows anywhere but the end: a reload or an older page.
+    expect(removalOf(["a", "b", "c"], ["x", "b", "c"])).toBeUndefined();
+    expect(removalOf(["a", "b", "c"], ["b", "x", "c"])).toBeUndefined();
+    // Reordered.
+    expect(removalOf(["a", "b", "c"], ["c", "a", "x"])).toBeUndefined();
+    expect(removalOf([], ["x"])).toBeUndefined();
   });
 
   it("names the row that now stands where the first row that left stood", () => {
@@ -61,6 +80,27 @@ describe("The scroll position after a removal", () => {
     expect(scrollAfterRemoval({ ...reading, removedTop: 100, removedHeight: 50 })).toBe(450);
     // A row that straddled the view's top: only the part above it.
     expect(scrollAfterRemoval({ ...reading, removedTop: 480, removedHeight: 50 })).toBe(480);
+  });
+
+  it("moves by the height that left above the view alone when rows left above and below it", () => {
+    // The row at the view's top stays, and moved up 50: rows that left
+    // above it. The 300 that left below it move nothing.
+    expect(
+      scrollAfterRemoval({ ...reading, anchorMoved: 50, removedTop: 100, removedHeight: 350 }),
+    ).toBe(450);
+    // Nothing left above the row at the top: nothing moves.
+    expect(
+      scrollAfterRemoval({ ...reading, anchorMoved: 0, removedTop: 700, removedHeight: 50 }),
+    ).toBe(500);
+    expect(
+      scrollAfterRemoval({
+        ...reading,
+        wasAtBottom: true,
+        anchorMoved: 50,
+        removedTop: 100,
+        removedHeight: 50,
+      }),
+    ).toBe("bottom");
   });
 
   it("moves nothing for rows that left within or below the view, or at the end", () => {
