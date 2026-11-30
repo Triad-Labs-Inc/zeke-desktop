@@ -1,6 +1,5 @@
 import type {
   ChannelAccess,
-  ChannelMessage,
   DeletedMessage,
   EditedMessage,
   PeopleAddedToConversation,
@@ -182,7 +181,7 @@ export const tellMessageEdited = (access: ChannelAccess, edited: EditedMessage) 
 
 /**
  * A reaction was added or taken back: the channel's latest change is now
- * the message's (`message.change`), routed as an edit's notice is, with no
+ * the one the reaction took (`change`), routed as an edit's notice is, with no
  * mention, no count and never an emoji or an id. Called only when the
  * request changed something.
  *
@@ -193,15 +192,12 @@ export const tellMessageEdited = (access: ChannelAccess, edited: EditedMessage) 
  * delayed background pass. Nothing limits how fast one member toggles: a
  * rate limit is for later, if that cost shows.
  */
-export const tellReactionChanged = (access: ChannelAccess, message: ChannelMessage) =>
+export const tellReactionChanged = (access: ChannelAccess, change: number) =>
   Effect.gen(function* () {
-    if (message.change === null) {
-      return;
-    }
     yield* (yield* Rooms).tell(access.workspaceId, {
       kind: "MessagesChanged",
       channelId: access.channelId,
-      change: message.change,
+      change,
       isPublic: access.visibility === "public",
       mentioned: null,
       mentionsRemoved: false,

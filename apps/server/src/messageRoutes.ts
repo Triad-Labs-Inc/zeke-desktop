@@ -447,8 +447,8 @@ const setReaction = (
       return yield* invalidReactionRequest;
     }
     const set = yield* (yield* Messages).react(access, { messageId: rawMessageId, emoji, on });
-    if (set.changed) {
-      yield* tellReactionChanged(access, set.message);
+    if (set.change !== null) {
+      yield* tellReactionChanged(access, set.change);
     }
     return yield* encodeMessageReactionChanged(
       { _tag: "MessageReactionChanged", message: toMessage(set.message) },

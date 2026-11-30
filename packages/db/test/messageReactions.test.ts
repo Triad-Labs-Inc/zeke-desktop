@@ -542,7 +542,7 @@ describe("a reaction racing", () => {
             if (Result.isFailure(reaction)) {
               assert.instanceOf(reaction.failure, ReactedMessageNotFound);
             } else {
-              assert.isBelow(reaction.success.message.change ?? 0, removed.change);
+              assert.isBelow(reaction.success.change ?? 0, removed.change);
             }
             assert.deepStrictEqual(yield* storedReactions(sent.message.id), []);
             assert.deepStrictEqual(removed.messages[0]?.reactions, []);
@@ -569,14 +569,20 @@ describe("a reaction racing", () => {
               ],
               { concurrency: "unbounded" },
             );
-            assert.notStrictEqual(reaction.message.change, edit.message.change);
-            const later =
-              (reaction.message.change ?? 0) > (edit.message.change ?? 0)
-                ? reaction.message
-                : edit.message;
-            // Whichever went second answers the other's work too.
-            assert.strictEqual(later.text, `edited ${round}`);
-            assert.strictEqual(later.reactions[0]?.count, 1);
+            assert.notStrictEqual(reaction.change, edit.message.change);
+            // The reaction's answer is read after its commit, so it holds
+            // at least its own change; the edit's, read under the lock,
+            // holds the reaction when the reaction went first.
+            assert.isAtLeast(reaction.message.change ?? 0, reaction.change ?? 0);
+            assert.strictEqual(reaction.message.reactions[0]?.count, 1);
+            if ((reaction.change ?? 0) < (edit.message.change ?? 0)) {
+              assert.strictEqual(edit.message.reactions[0]?.count, 1);
+            }
+            const stored = (yield* team.mainList(team.ada, team.generalId)).messages.find(
+              (message) => message.id === sent.message.id,
+            );
+            assert.strictEqual(stored?.text, `edited ${round}`);
+            assert.strictEqual(stored?.reactions[0]?.count, 1);
           }
         }),
       ),
@@ -601,6 +607,41 @@ describe("a reaction racing", () => {
           const reaction = (yield* team.mainList(team.ada, team.generalId)).messages[0]
             ?.reactions[0];
           assert.strictEqual(reaction?.count, 2);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "the 20th and 21st new emoji at once: exactly one lands, the other is refused",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const emoji = Array.from("😀😃😄😁😆😅🤣😂🙂🙃😉😊😇🥰😍🤩😘😗😚");
+          assert.lengthOf(emoji, maxReactionsPerMessage - 1);
+          for (let round = 0; round < 4; round += 1) {
+            const sent = yield* team.send(team.ada, team.generalId, `race ${round}`);
+            for (const each of emoji) {
+              yield* team.react(team.ada, team.generalId, sent.message.id, each);
+            }
+            const [first, second] = yield* Effect.all(
+              [
+                Effect.result(team.react(team.linus, team.generalId, sent.message.id, "🤔")),
+                Effect.result(team.react(team.owner, team.generalId, sent.message.id, "🙏")),
+              ],
+              { concurrency: "unbounded" },
+            );
+            const landed = [first, second].filter(Result.isSuccess);
+            const refused = [first, second].filter(Result.isFailure);
+            assert.lengthOf(landed, 1);
+            assert.lengthOf(refused, 1);
+            assert.instanceOf(refused[0]?.failure, ReactionLimitReached);
+            const stored = new Set(
+              (yield* storedReactions(sent.message.id)).map((row) => row.emoji),
+            );
+            assert.strictEqual(stored.size, maxReactionsPerMessage);
+          }
         }),
       ),
     timeout,
