@@ -369,6 +369,15 @@ export const canDeleteUnsent = (
   entry.status === "not-sent" ||
   (failed.has(entry.clientMessageId) && !sending.has(entry.clientMessageId));
 
+/**
+ * Whether the person may send the queued message `entry` again (Try
+ * again): one not sent, unless its files are no longer on the server
+ * (`files-gone`): they are not kept here to upload again, so every try
+ * would be refused again, and it offers Delete only.
+ */
+export const canTryAgainUnsent = (entry: UnsentMessage) =>
+  entry.status === "not-sent" && entry.problem !== "files-gone";
+
 /** A queued message's files as the window gets them: missing for none. */
 const filesView = (entry: UnsentMessage) =>
   entry.files === undefined || entry.files.length === 0
@@ -417,6 +426,7 @@ export const unsentRowsFor = (
             : "waiting",
       problem: entry.status === "not-sent" ? problemSentenceFor(entry) : null,
       canDelete: canDeleteUnsent(entry, sending, failed),
+      canTryAgain: canTryAgainUnsent(entry),
       authorName,
       reply: replyView(entry),
       ...filesView(entry),
@@ -537,11 +547,12 @@ export interface NotSentListing {
  *
  * - a message whose channel or workspace is gone for the person
  *   (`isGone`), with Delete only;
- * - a reply refused because its thread cannot be replied to, by the
- *   reason the answer gave (`thread-gone`, `cannot-reply`): the panel of
- *   a thread that is not found may be nowhere on screen, and the main
- *   list never shows a plain reply. It says why, with Delete only, since
- *   sending it again would be refused again;
+ * - a message refused for a reason a try would meet again: a reply whose
+ *   thread cannot be replied to (`thread-gone`, `cannot-reply`), whose
+ *   panel may be nowhere on screen, as the main list never shows a plain
+ *   reply; and a message whose files are no longer on the server
+ *   (`files-gone`, {@link canTryAgainUnsent}). It says why, with Delete
+ *   only, since sending it again would be refused again;
  * - a message refused in a conversation out of the list on screen
  *   ({@link isNotSentOutOfList}), which says why and may be tried again.
  */
@@ -554,7 +565,9 @@ export const notSentListingOf = (
   }
   if (
     entry.status === "not-sent" &&
-    (entry.problem === "thread-gone" || entry.problem === "cannot-reply")
+    (entry.problem === "thread-gone" ||
+      entry.problem === "cannot-reply" ||
+      entry.problem === "files-gone")
   ) {
     return { saysWhy: true, canTryAgain: false };
   }

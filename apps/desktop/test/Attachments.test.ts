@@ -1207,7 +1207,20 @@ describe("sending with files", () => {
         assert.deepInclude(view.channel?.unsent[0], {
           text: "Late",
           problem: problemSentences["files-gone"],
+          canTryAgain: false,
+          canDelete: true,
         });
+        // A try would be refused again: Try again does nothing.
+        const sends = sendBodies(world).length;
+        yield* (yield* Messages).retryUnsent(
+          ada.id,
+          world.engine,
+          world.general.id,
+          view.channel?.unsent[0]?.clientMessageId ?? "",
+        );
+        yield* settleALot;
+        assert.strictEqual(sendBodies(world).length, sends);
+        assert.strictEqual((yield* (yield* Cache).unsentMessages(ada.id))[0]?.status, "not-sent");
       }),
     );
   });

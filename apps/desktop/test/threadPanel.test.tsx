@@ -257,6 +257,7 @@ const unsentRow = (
   status,
   problem: status === "not-sent" ? "This message can't be replied to." : null,
   canDelete: status === "not-sent",
+  canTryAgain: status === "not-sent",
   authorName: "Ada Lovelace",
   reply: replyTo,
 });

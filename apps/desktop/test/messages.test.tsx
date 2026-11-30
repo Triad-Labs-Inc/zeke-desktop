@@ -203,6 +203,7 @@ const unsentRow = (
   status,
   problem,
   canDelete,
+  canTryAgain: status === "not-sent",
   authorName: "Ada Lovelace",
   reply: null,
 });

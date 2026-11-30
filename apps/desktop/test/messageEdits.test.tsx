@@ -163,6 +163,7 @@ const unsent = (
   status,
   problem: status === "not-sent" ? "Zeke could not send it." : null,
   canDelete: status === "not-sent",
+  canTryAgain: status === "not-sent",
   authorName: ada.name,
   reply,
 });

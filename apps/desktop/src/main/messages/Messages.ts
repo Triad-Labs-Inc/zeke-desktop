@@ -147,6 +147,7 @@ import {
 } from "./messagesState.ts";
 import {
   canDeleteUnsent,
+  canTryAgainUnsent,
   channelsWaiting,
   classifySendFailure,
   goneNotice,
@@ -1975,7 +1976,8 @@ const makeMessages = Effect.gen(function* () {
       );
       const entry =
         outOfList ?? (yield* queuedOnScreen(key, clientMessageId, "send a message again"));
-      if (entry === undefined || entry.status !== "not-sent") {
+      if (entry === undefined || !canTryAgainUnsent(entry)) {
+        // Not sent for a reason a try would meet again: Delete only.
         return;
       }
       // The same message with the same id: the server saves it at most

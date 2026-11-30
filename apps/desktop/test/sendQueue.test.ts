@@ -17,6 +17,7 @@ import { describe, expect, it } from "vitest";
 import type { UnsentMessage } from "../src/main/cache/unsentMessages.ts";
 import {
   canDeleteUnsent,
+  canTryAgainUnsent,
   channelsWaiting,
   classifySendFailure,
   goneNotice,
@@ -490,6 +491,34 @@ describe("unsent replies", () => {
       { saysWhy: true, canTryAgain: false },
       undefined,
       undefined,
+    ]);
+  });
+
+  it("offer Delete only, never Try again, for a reason a try would meet again", () => {
+    const queue = [
+      unsent(1, "general", notSent("files-gone")),
+      unsent(2, "general", { ...thread("p-1", true), ...notSent("thread-gone") }),
+      unsent(3, "general", notSent("not-done")),
+      unsent(4),
+    ];
+    expect(
+      unsentRowsFor(queue, key("general"), new Set(), new Set(), "Ada").map((row) => [
+        row.clientMessageId,
+        row.canTryAgain,
+        row.canDelete,
+      ]),
+    ).toEqual([
+      ["id-general-1", false, true],
+      ["id-general-2", true, true],
+      ["id-general-3", true, true],
+      ["id-general-4", false, false],
+    ]);
+    expect(canTryAgainUnsent(queue[0]!)).toBe(false);
+    // Its files gone, it shows in Messages not sent too, saying why, with Delete only.
+    expect(notSentListingOf(queue[0]!, undefined)).toEqual({ saysWhy: true, canTryAgain: false });
+    expect(goneRowsOf(queue, new Set(["ada"]), undefined).map((row) => row.problem)).toEqual([
+      problemSentences["files-gone"],
+      problemSentences["thread-gone"],
     ]);
   });
 

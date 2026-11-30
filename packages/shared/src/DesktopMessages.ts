@@ -338,6 +338,12 @@ export const UnsentMessageView = Schema.Struct({
    * The main process checks it again.
    */
   canDelete: Schema.Boolean,
+  /**
+   * Whether the window offers Try again: for one `not-sent`, unless its
+   * files are no longer on the server, when every try would be refused
+   * again and only Delete is offered. The main process checks it again.
+   */
+  canTryAgain: Schema.Boolean,
   /** The name of the account that wrote it, as its messages show it. */
   authorName: Schema.String,
   /** `null` for a message of the channel; for a reply, its thread. */

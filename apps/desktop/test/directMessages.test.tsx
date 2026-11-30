@@ -520,6 +520,7 @@ describe("The conversation page", () => {
               status: "not-sent",
               problem: "Grace Hopper is no longer in this workspace.",
               canDelete: true,
+              canTryAgain: true,
               authorName: "Ada Lovelace",
               reply: null,
             },

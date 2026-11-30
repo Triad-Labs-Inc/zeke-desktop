@@ -811,6 +811,7 @@ const unsent = (extra: Partial<UnsentEncoded>): UnsentEncoded => ({
   status: "sending",
   problem: null,
   canDelete: false,
+  canTryAgain: false,
   authorName: "Ada Lovelace",
   reply: null,
   files: [
@@ -843,6 +844,7 @@ describe("An unsent message's files", () => {
           unsent({
             status: "not-sent",
             canDelete: true,
+            canTryAgain: false,
             problem: "Its files are no longer on the server. Add them again in a new message.",
           }),
         ],
@@ -853,6 +855,9 @@ describe("An unsent message's files", () => {
         "Not sent. Its files are no longer on the server. Add them again in a new message.",
       ),
     ).toBeTruthy();
+    // A try would be refused again: Delete only.
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Delete" })).toBeTruthy();
   });
 
   it("show in Messages not sent, with the reason its files are gone", async () => {

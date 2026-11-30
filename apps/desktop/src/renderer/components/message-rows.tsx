@@ -312,6 +312,7 @@ export function UnsentRows({
       problem={row.problem}
       filesKey={filesKeyOf(row.files)}
       canDelete={row.canDelete}
+      canTryAgain={row.canTryAgain}
       startsGroup={index === 0}
       replyParentId={marksReplies ? (row.reply?.parentMessageId ?? null) : null}
       replyExcerpt={row.reply === null ? "" : threadExcerpt(row.reply)}
@@ -1294,8 +1295,9 @@ const unsentStatusLabels = {
  * One of the person's messages the server has not saved yet, after the
  * loaded ones: its text, dimmed while it waits, and where it stands. One
  * that was not sent says why, with Try again, which sends that same
- * message again (the main process keeps its send-once id), and Delete,
- * which takes it off this computer. One waiting gets Delete too once a
+ * message again (the main process keeps its send-once id), unless its
+ * files are no longer on the server (`canTryAgain`), and Delete, which
+ * takes it off this computer. One waiting gets Delete too once a
  * try of it failed and none is out (`canDelete`), so a message that keeps
  * failing need not hold up the ones after it. No confirmation for Delete:
  * the person sees the very text they delete. The buttons are described by
@@ -1313,6 +1315,7 @@ const UnsentRow = memo(function UnsentRow({
   problem,
   filesKey,
   canDelete,
+  canTryAgain,
   startsGroup,
   replyParentId,
   replyExcerpt,
@@ -1330,6 +1333,7 @@ const UnsentRow = memo(function UnsentRow({
   /** Its files as one string (`filesKeyOf`), `null` for none. */
   filesKey: string | null;
   canDelete: boolean;
+  canTryAgain: boolean;
   startsGroup: boolean;
   replyParentId: string | null;
   replyExcerpt: string;
@@ -1382,15 +1386,17 @@ const UnsentRow = memo(function UnsentRow({
               <p id={reasonId} className="text-xs/[18px] text-destructive">
                 {label}. {problem}
               </p>
-              <Button
-                variant="outline"
-                className="px-2 py-0.5"
-                aria-describedby={`${reasonId} ${textId}`}
-                pendingAnnouncement="Sending"
-                onClick={() => onRetry(clientMessageId)}
-              >
-                Try again
-              </Button>
+              {canTryAgain ? (
+                <Button
+                  variant="outline"
+                  className="px-2 py-0.5"
+                  aria-describedby={`${reasonId} ${textId}`}
+                  pendingAnnouncement="Sending"
+                  onClick={() => onRetry(clientMessageId)}
+                >
+                  Try again
+                </Button>
+              ) : null}
               <Button
                 variant="ghost"
                 className="px-2 py-0.5"
