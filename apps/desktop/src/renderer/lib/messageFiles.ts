@@ -4,7 +4,7 @@ import type {
   MessagesViewEncoded,
 } from "@zeke/shared";
 import { fileKinds, type FileKind, maxImageSide } from "@zeke/shared/messageFileRules";
-import { largeViewMaxPixels } from "@zeke/shared/messageFileUrls";
+import { largeViewMaxPixels, previewSourceOf } from "@zeke/shared/messageFileUrls";
 import { dayAndTime } from "./messageGroups.ts";
 
 /**
@@ -91,6 +91,27 @@ export const splitFiles = (files: ReadonlyArray<MessageFileValues>) => ({
   images: files.filter(isShownAsImage),
   others: files.filter((file) => !isShownAsImage(file)),
 });
+
+/**
+ * Whether `file` may move: an animated GIF (a GIF is the one image kind
+ * the window shows that can be animated in practice). With reduced motion
+ * on, its tile shows only its preview, a still, and the large view opens
+ * on that still with Play.
+ */
+export const mayAnimate = (file: Pick<MessageFileValues, "kind">): boolean => file.kind === "gif";
+
+/**
+ * Where a tile's picture comes from (`previewSourceOf`), with reduced
+ * motion (`stillOnly`) never the whole picture of one that may animate:
+ * its preview, a still, or a placeholder for one with none.
+ */
+export const tileSourceOf = (
+  file: MessageFileValues,
+  stillOnly: boolean,
+): "preview" | "image" | "none" => {
+  const source = previewSourceOf(file);
+  return stillOnly && source === "image" && mayAnimate(file) ? "none" : source;
+};
 
 /** The largest box one picture of a message shows in. */
 export const singleImageMax = { width: 360, height: 280 } as const;

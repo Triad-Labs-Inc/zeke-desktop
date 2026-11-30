@@ -4,17 +4,20 @@ import {
   ChevronRightIcon,
   DownloadIcon,
   LoaderCircleIcon,
+  PlayIcon,
   XIcon,
 } from "lucide-react";
 import { type KeyboardEvent, type MouseEvent, useMemo, useState } from "react";
 import { percentOf } from "../lib/fileWords.ts";
 import { deletedAccountName } from "../lib/messageGroups.ts";
 import { useNow } from "../lib/useNow.ts";
+import { useReducedMotion } from "../lib/useReducedMotion.ts";
 import {
   fileGoneSentence,
   filePlaceOf,
   isTooLargeToShow,
   largeViewLine,
+  mayAnimate,
   shownPictureIndex,
   type MessageFileValues,
   pictureNotLoadedSentence,
@@ -54,6 +57,8 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dial
  * with none), and a failed load says so with Try again. A file the server
  * no longer has says so and loads nothing. One too large to load whole
  * (`isTooLargeToShow`) shows its preview only, and says to download it.
+ * With reduced motion on, an animated picture (a GIF) opens on its
+ * preview, a still, with Play, which loads the moving picture.
  */
 export function ImageViewer({
   request,
@@ -259,6 +264,9 @@ function LargePicture({ request, file }: { request: LargeViewRequest; file: Mess
   const actions = useMessageFileActions();
   const tries = usePictureTries(state.attempt);
   const [loaded, setLoaded] = useState(false);
+  // With reduced motion, an animated picture opens still, until Play.
+  const reduced = useReducedMotion();
+  const [playing, setPlaying] = useState(false);
   const place = filePlaceOf(request.place, request.messageId, file.id);
   if (state.unavailable) {
     return (
@@ -284,6 +292,26 @@ function LargePicture({ request, file }: { request: LargeViewRequest; file: Mess
         <p role="status" className="text-muted-foreground">
           {pictureTooLargeSentence}
         </p>
+      </div>
+    );
+  }
+  if (reduced && mayAnimate(file) && !playing) {
+    // Its preview, a still (or nothing for one with none), and Play,
+    // which loads the moving picture.
+    return (
+      <div className="flex size-full min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-3">
+        {preview === "preview" ? (
+          <img
+            src={messageFileUrl(place, "preview")}
+            alt={file.name}
+            draggable={false}
+            className="min-h-0 max-w-full flex-1 rounded-md object-contain"
+          />
+        ) : null}
+        <Button variant="secondary" size="md" onClick={() => setPlaying(true)}>
+          <PlayIcon aria-hidden="true" />
+          Play
+        </Button>
       </div>
     );
   }

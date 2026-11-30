@@ -909,3 +909,71 @@ describe("where files show", () => {
     expect(within(rowOf(list, "m-2")).getByText("1 file was not carried over.")).toBeTruthy();
   });
 });
+
+/** `prefers-reduced-motion: reduce` answered `reduce`. */
+const stubMotion = (reduce: boolean) =>
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: reduce && query === "(prefers-reduced-motion: reduce)",
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }));
+
+const gif = (id: string, name: string, hasPreview: boolean) =>
+  photo(id, name, { kind: "gif", size: 300_000, width: 400, height: 300, hasPreview });
+
+describe("reduced motion", () => {
+  it("shows an animated picture's tile still: its preview, or a placeholder, never the whole picture", async () => {
+    stubMotion(true);
+    renderFiles([
+      message("m-1", "", {
+        files: [gif("f-1", "still.gif", true), gif("f-2", "moving.gif", false)],
+      }),
+    ]);
+    const list = await mainList();
+    const withPreview = within(list).getByRole("button", { name: "Open still.gif" });
+    expect(within(withPreview).getByRole("img", { name: "still.gif" }).getAttribute("src")).toBe(
+      messageFileUrl(placeOf("m-1", "f-1"), "preview"),
+    );
+    // No preview: the tile would get the whole, moving picture, so it shows none.
+    const without = within(list).getByRole("button", { name: "Open moving.gif" });
+    expect(without.querySelector("img")).toBeNull();
+  });
+
+  it("shows the whole picture in a tile as before with reduced motion off", async () => {
+    stubMotion(false);
+    renderFiles([
+      message("m-1", "", { files: [gif("f-1", "a.gif", true), gif("f-2", "moving.gif", false)] }),
+    ]);
+    const list = await mainList();
+    const without = within(list).getByRole("button", { name: "Open moving.gif" });
+    expect(without.querySelector("img")).not.toBeNull();
+  });
+
+  it("opens an animated picture still in the large view, and Play loads it moving", async () => {
+    stubMotion(true);
+    const user = userEvent.setup();
+    renderFiles([message("m-1", "", { files: [gif("f-1", "dance.gif", true)] })]);
+    await user.click(within(await mainList()).getByRole("button", { name: "Open dance.gif" }));
+    const viewer = await screen.findByRole("dialog", { name: "dance.gif" });
+    const whole = messageFileUrl(placeOf("m-1", "f-1"), "image");
+    expect(within(viewer).getByRole("img", { name: "dance.gif" }).getAttribute("src")).toBe(
+      messageFileUrl(placeOf("m-1", "f-1"), "preview"),
+    );
+    expect(viewer.querySelector(`img[src="${whole}"]`)).toBeNull();
+    await user.click(within(viewer).getByRole("button", { name: "Play" }));
+    expect(viewer.querySelector(`img[src="${whole}"]`)).not.toBeNull();
+  });
+
+  it("opens an animated picture moving with reduced motion off, and a still one as ever", async () => {
+    stubMotion(false);
+    const user = userEvent.setup();
+    renderFiles([message("m-1", "", { files: [gif("f-1", "dance.gif", true)] })]);
+    await user.click(within(await mainList()).getByRole("button", { name: "Open dance.gif" }));
+    const viewer = await screen.findByRole("dialog", { name: "dance.gif" });
+    expect(
+      viewer.querySelector(`img[src="${messageFileUrl(placeOf("m-1", "f-1"), "image")}"]`),
+    ).not.toBeNull();
+    expect(within(viewer).queryByRole("button", { name: "Play" })).toBeNull();
+  });
+});

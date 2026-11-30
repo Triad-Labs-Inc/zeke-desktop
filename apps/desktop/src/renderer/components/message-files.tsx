@@ -1,4 +1,4 @@
-import { messageFileUrl, previewSourceOf } from "@zeke/shared/messageFileUrls";
+import { messageFileUrl } from "@zeke/shared/messageFileUrls";
 import { ImageIcon } from "lucide-react";
 import {
   memo,
@@ -25,7 +25,9 @@ import {
   singleImageBox,
   splitFiles,
   tileNotLoadedSentence,
+  tileSourceOf,
 } from "../lib/messageFiles.ts";
+import { useReducedMotion } from "../lib/useReducedMotion.ts";
 import {
   createDownloadAnnouncer,
   DownloadAnnouncerContext,
@@ -110,7 +112,9 @@ export const MessageFiles = memo(function MessageFiles({
  * the connection, or failed to load, says {@link tileNotLoadedSentence} with Try
  * again, and loads again by itself when the view's `attempt` grows. One
  * the main process refused for its own header (`tileRefused`) is a
- * placeholder, whatever its `<img>` said, and asks nothing again.
+ * placeholder, whatever its `<img>` said, and asks nothing again. With
+ * reduced motion on, an animated picture (a GIF) shows only its preview,
+ * a still, never the whole picture: a placeholder when it has none.
  */
 function MessageImage({
   place,
@@ -136,6 +140,8 @@ function MessageImage({
   const state = useFileState(place.accountId, file.id);
   const actions = useMessageFileActions();
   const tries = usePictureTries(state.attempt);
+  // With reduced motion, an animated picture shows only its still preview.
+  const reduced = useReducedMotion();
   // `max-w-full` on each: a tile's box is fixed, the only picture's
   // height follows its width.
   const size: CSSProperties = scales
@@ -174,7 +180,7 @@ function MessageImage({
       </div>
     );
   }
-  const source = state.tileRefused ? "none" : previewSourceOf(file);
+  const source = state.tileRefused ? "none" : tileSourceOf(file, reduced);
   return (
     // A plain button: a channel of pictures mounts one per tile.
     <PlainButton
