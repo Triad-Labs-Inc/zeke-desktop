@@ -260,8 +260,9 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
     // `Cache.ts` deletes the rows a chunk at a time after start-up, and
     // truncates the log once that ends, and the next load fills each
     // channel again from the server, with no excerpt on a plain reply. The
-    // send queue is not touched (a queued reply keeps the excerpt the
-    // person saw while writing it, until it is sent or deleted).
+    // send queue is not touched (a queued reply shows its parent's excerpt
+    // in the main list; it follows the parent's edits and delete through
+    // `updateQueuedExcerpts` in `Cache.ts`).
     database.exec(`
       INSERT OR IGNORE INTO dropped_runs (run_id) SELECT run_id FROM channels;
       UPDATE channels SET run_id = lower(hex(randomblob(16))), run_first = NULL, run_last = NULL,

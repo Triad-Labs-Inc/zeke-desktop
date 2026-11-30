@@ -121,6 +121,10 @@ const textsOf = (queue: ReadonlyArray<UnsentMessage>) => queue.map((entry) => en
 const statusesOf = (queue: ReadonlyArray<UnsentMessage>) =>
   queue.map((entry) => `${entry.status} ${entry.problem}`);
 
+/** The parent's excerpt of each queued message, `null` for one that is not a reply. */
+const excerptsOf = (queue: ReadonlyArray<UnsentMessage>) =>
+  queue.map((entry) => entry.reply?.parentExcerpt ?? null);
+
 /** The cache files in the folder, side files and files moved to deletion left out. */
 const liveFilesOf = (folder: string) =>
   existsSync(folder)
@@ -775,6 +779,165 @@ describe("the queue and the account's files", () => {
       assert.isFalse(fileAfter.includes(secret));
       assert.deepStrictEqual(queueOnDisk(folder), ["Unsent 2 waiting"]);
     }),
+  );
+
+  it.effect(
+    "gives queued replies their parent's new excerpt after an edit and none after a delete, in memory and on every file",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const earlier = "zq-earlier-parent-of-unsent-52207";
+        const edited = "zq-edited-parent-of-unsent-52208";
+        const filePath = path.join(folder, cacheFileName(ada));
+        const key = { accountId: ada, workspaceId: engine, channelId: generalId };
+        const parent: Message = {
+          ...savedCopy(unsent(1), 1, grace),
+          text: `${earlier} parent`,
+        };
+        /** Ada's queued reply number `sequence` to `parent`, in `channelId`. */
+        const replyOf = (sequence: number, channelId = generalId): UnsentMessage => ({
+          ...unsent(sequence, channelId),
+          reply: {
+            parentMessageId: parent.id,
+            parentExcerpt: parent.text,
+            parentExcerptCut: false,
+            alsoInChannel: sequence % 2 === 0,
+          },
+        });
+        /** The excerpts of the queued replies on the disk, in order. */
+        const excerptsOnDisk = () => {
+          const database = new DatabaseSync(filePath);
+          try {
+            return database
+              .prepare("SELECT parent_excerpt FROM unsent_messages ORDER BY position")
+              .all()
+              .map((row) => row["parent_excerpt"]);
+          } finally {
+            database.close();
+          }
+        };
+        /** Whether `marker` is in the file or its write-ahead log. */
+        const onDisk = (marker: string) =>
+          [filePath, `${filePath}-wal`].some(
+            (file) => existsSync(file) && readFileSync(file).includes(marker),
+          );
+        const result = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(key, stretchOf([parent]));
+            yield* cache.queueUnsent(replyOf(2));
+            yield* cache.queueUnsent(replyOf(3));
+            yield* cache.queueUnsent(unsent(4));
+            // Another channel's message that names the same id is not touched.
+            yield* cache.queueUnsent(replyOf(5, designId));
+            const raw = new DatabaseSync(filePath);
+            raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+            raw.close();
+            const before = onDisk(earlier);
+            // The edit's answer, or the catch-up of changes.
+            yield* cache.saveChanges(key, [{ ...parent, text: `${edited} parent`, change: 2 }], {
+              from: 0,
+              reached: 2,
+            });
+            const afterEdit = excerptsOf(yield* cache.unsentMessages(ada));
+            const diskAfterEdit = excerptsOnDisk();
+            const earlierAfterEdit = onDisk(earlier);
+            // A copy read before that edit takes nothing back.
+            yield* cache.saveChanges(key, [{ ...parent, text: "Stale", change: 1 }], undefined);
+            const afterStale = excerptsOf(yield* cache.unsentMessages(ada));
+            // The delete's answer: no excerpt is left.
+            yield* cache.saveChanges(
+              key,
+              [
+                {
+                  ...parent,
+                  text: "",
+                  author: null,
+                  change: 3,
+                  deletedAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 30)),
+                },
+              ],
+              { from: 2, reached: 3 },
+            );
+            // The log is truncated a moment later, as after an edit.
+            yield* TestClock.adjust("1 second");
+            return {
+              before,
+              afterEdit,
+              diskAfterEdit,
+              earlierAfterEdit,
+              afterStale,
+              afterDelete: excerptsOf(yield* cache.unsentMessages(ada)),
+              diskAfterDelete: excerptsOnDisk(),
+              editedAfterDelete: onDisk(edited),
+            };
+          }),
+        );
+        assert.isTrue(result.before);
+        const editedExcerpt = `${edited} parent`;
+        assert.deepStrictEqual(result.afterEdit, [editedExcerpt, editedExcerpt, null, parent.text]);
+        assert.deepStrictEqual(result.diskAfterEdit, [
+          editedExcerpt,
+          editedExcerpt,
+          "",
+          parent.text,
+        ]);
+        assert.deepStrictEqual(result.afterStale, result.afterEdit);
+        assert.deepStrictEqual(result.afterDelete, ["", "", null, parent.text]);
+        assert.deepStrictEqual(result.diskAfterDelete, ["", "", "", parent.text]);
+        assert.isFalse(result.editedAfterDelete);
+        // The design channel's reply still holds the earlier text, so it is
+        // on the disk: only the general channel's replies took the change.
+        assert.isTrue(result.earlierAfterEdit);
+      }),
+  );
+
+  it.effect(
+    "leaves no earlier text of an edited parent in any queue file once its replies take the new excerpt",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const earlier = "zq-earlier-parent-of-unsent-52209";
+        const filePath = path.join(folder, cacheFileName(ada));
+        const key = { accountId: ada, workspaceId: engine, channelId: generalId };
+        const parent: Message = { ...savedCopy(unsent(1), 1, grace), text: `${earlier} parent` };
+        const onDisk = () =>
+          [filePath, `${filePath}-wal`].some(
+            (file) => existsSync(file) && readFileSync(file).includes(earlier),
+          );
+        const [before, overwritten, after] = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            // The parent is not in the cache: only the queue holds its text.
+            yield* cache.queueUnsent({
+              ...unsent(2),
+              reply: {
+                parentMessageId: parent.id,
+                parentExcerpt: parent.text,
+                parentExcerptCut: false,
+                alsoInChannel: false,
+              },
+            });
+            const raw = new DatabaseSync(filePath);
+            raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+            raw.close();
+            const found = onDisk();
+            yield* cache.saveChanges(key, [{ ...parent, text: "Rewritten", change: 1 }], {
+              from: 0,
+              reached: 1,
+            });
+            // Written over, still in the log until it is truncated a moment
+            // later, as after an edit.
+            const beforeTimer = onDisk();
+            yield* TestClock.adjust("1 second");
+            return [found, beforeTimer, onDisk()] as const;
+          }),
+        );
+        assert.isTrue(before);
+        assert.isTrue(overwritten);
+        assert.isFalse(after);
+        assert.isFalse(onDisk());
+      }),
   );
 
   it.effect("reads, and brings up to date, the queue of a file of layout 2", () =>

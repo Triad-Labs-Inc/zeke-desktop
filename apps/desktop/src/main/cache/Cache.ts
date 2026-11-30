@@ -9,6 +9,7 @@ import {
   describeCacheError,
   openCacheDatabase,
 } from "./cacheDatabase.ts";
+import { isChangedParent } from "./cacheMessages.ts";
 import {
   accountFileNamesIn,
   cacheFileExists,
@@ -27,6 +28,7 @@ import { maxKeptFileTries, reduceToQueue } from "./queueFiles.ts";
 import { makePendingRemovals } from "./pendingRemovals.ts";
 import { makeQueueKeeper, type SettleReport } from "./queueKeeper.ts";
 import {
+  hasOlderExcerpt,
   isSavedIn,
   isUnsentIn,
   ownClientIds,
@@ -36,6 +38,7 @@ import {
   withChannelList,
   withGone,
   withoutUnsent,
+  withParentTexts,
   withStatus,
   withUnsent,
   withWorkspaceList,
@@ -660,13 +663,14 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
      * ends.
      *
      * A write that put a newer text over an older one
-     * (`takeTextOverwritten`: an edit, an edited parent's excerpt) only
-     * marks the truncation due, for a timer of its own (`truncateSoon`,
-     * about half a second): a truncation syncs the whole file with
-     * `checkpoint_fullfsync`, about 8 milliseconds on a Mac's disk, on the
-     * main process, and a burst of edits by others would pay that once per
-     * edit. The timer truncates once for the burst, and quitting truncates
-     * whatever is still due (`truncateDueLogs`).
+     * (`takeTextOverwritten`: an edit, a delete, an edited or deleted
+     * parent's excerpt) only marks the truncation due, for a timer of its
+     * own (`truncateSoon`, about half a second): a truncation syncs the
+     * whole file with `checkpoint_fullfsync`, about 8 milliseconds on a
+     * Mac's disk, on the main process, and a burst of edits by others
+     * would pay that once per edit. The timer truncates once for the
+     * burst, and quitting truncates whatever is still due
+     * (`truncateDueLogs`).
      */
     const write = (
       accountId: string,
@@ -993,6 +997,49 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
         );
       });
 
+    /**
+     * After parents of `key` were edited or deleted (`parents`, copies whose
+     * text is the one now: see `saveChanges` in `cacheDatabase.ts`), the
+     * queued replies to them take the excerpt of that text, empty for a
+     * deleted one, in memory and on the file in one durable write
+     * (`changeQueue`), so the parent's earlier text is kept nowhere on this
+     * computer; the write-ahead log is then truncated a moment later, as
+     * after an edit (`truncateSoon`). Nothing is written when no queued
+     * reply of the channel needs it, unless the file's queue is not read
+     * yet (its rows may). The statement looks only at the channel's queued
+     * messages (`unsent_messages_channel_idx`): at most
+     * `maxUnsentPerChannel` that count toward the caps, plus any marked
+     * gone.
+     */
+    const updateQueuedExcerpts = (key: ChannelKey, parents: ReadonlyArray<Message>) =>
+      Effect.gen(function* () {
+        if (parents.length === 0 || forgotten.has(key.accountId)) {
+          return;
+        }
+        const texts: ReadonlyMap<string, string> = new Map(
+          parents.map((parent) => [parent.id, parent.text] as const),
+        );
+        if (
+          keeper.isWhole(key.accountId) &&
+          !keeper.queueOf(key.accountId).some((entry) => hasOlderExcerpt(entry, key, texts))
+        ) {
+          return;
+        }
+        yield* changeQueue(
+          key.accountId,
+          { create: false },
+          (queue) => withParentTexts(queue, key, texts),
+          (database) => {
+            database.setUnsentExcerpts(
+              key.workspaceId,
+              key.channelId,
+              parents.map((parent) => ({ id: parent.id, text: parent.text })),
+            );
+            return false;
+          },
+        );
+      });
+
     return Cache.of({
       workspaces: (accountId) =>
         withFile(accountId, { ...read, fallback: [] }, (database) => database.workspaces()).pipe(
@@ -1089,9 +1136,16 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           return false;
         }),
       saveChanges: (key, messages, covered) =>
-        write(key.accountId, false, (database) => {
-          database.saveChanges(key.workspaceId, key.channelId, messages, covered);
-          return false;
+        Effect.gen(function* () {
+          // Every edited or deleted parent, when the file did not say which.
+          let current: ReadonlyArray<Message> = messages.filter(
+            (message) => message.channelId === key.channelId && isChangedParent(message),
+          );
+          yield* write(key.accountId, false, (database) => {
+            current = database.saveChanges(key.workspaceId, key.channelId, messages, covered);
+            return false;
+          });
+          yield* updateQueuedExcerpts(key, current);
         }),
       saveThreadSeen: (key, parentMessageId, sequence) =>
         write(key.accountId, false, (database) => {
@@ -1454,7 +1508,8 @@ export class Cache extends Context.Service<
      * delete's answer, a page of the catch-up of changes): each row of the
      * saved run takes the newer copy by `change` (a deleted one keeps no
      * text, and the write-ahead log is truncated after it, so the text
-     * leaves the files), a changed parent's replies their new excerpt,
+     * leaves the files), a changed parent's replies their new excerpt (its
+     * queued replies in the send queue too, `updateQueuedExcerpts`),
      * and, with `covered` (every change after `from` up to `reached`), what
      * the run knows of its changes moves forward by the rule of
      * `messageRuns.ts`. Nothing is added, but a tombstone for a dropped

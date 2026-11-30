@@ -1142,7 +1142,7 @@ describe("what an edit leaves on the disk", () => {
   );
 
   it.effect(
-    "leaves a queued reply the excerpt it was written under: only cached server rows follow",
+    "gives a queued reply its parent's text after an edit, as cached server rows take it",
     () =>
       Effect.gen(function* () {
         const folder = makeCacheFolder();
@@ -1178,7 +1178,7 @@ describe("what an edit leaves on the disk", () => {
         );
         assert.deepStrictEqual(
           queue.map((entry) => entry.reply?.parentExcerpt),
-          ["Lunch at noon"],
+          ["Fixed"],
         );
       }),
   );

@@ -62,10 +62,10 @@ import {
  * calls `noteTextOverwritten`, so `Cache.ts` truncates the write-ahead log
  * after the write.
  *
- * A reply's `parent_excerpt` is the start of its parent's text, which no
- * cached server row may keep once the parent is edited or deleted (a
- * queued reply in `unsent_messages` keeps the excerpt the person saw while
- * writing it, until it is sent or deleted). So it is stored only on a
+ * A reply's `parent_excerpt` is the start of its parent's text, which
+ * nothing may keep once the parent is edited or deleted (a queued reply in
+ * `unsent_messages` follows it too: `updateQueuedExcerpts` in `Cache.ts`).
+ * So it is stored only on a
  * reply that shows in the main list too, the only one that draws it; a
  * plain reply stores an empty excerpt (the thread panel shows the parent
  * itself). On such a reply it follows the parent: every one of them takes
@@ -259,6 +259,14 @@ const seenColumns = (summary: ThreadSummary | null) =>
 
 /** A text column that may be NULL, as it reads. */
 const textOrNull = (value: SQLOutputValue | undefined) => (value === null ? null : textOf(value));
+
+/**
+ * Whether `message`, a copy read after a change, is an edited or deleted
+ * message that can be a thread's parent (not a reply, not a history line):
+ * its replies' excerpts follow its text.
+ */
+export const isChangedParent = (message: Message) =>
+  message.reply === null && message.event === null && (message.change ?? 0) > 0;
 
 /** A row's summary columns as a summary: `null` when it counts no reply. */
 const summaryOf = (row: Row) =>
@@ -484,9 +492,15 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
    * deleted reply lowers its parent's `change` (`lowerParentChange`); a
    * dropped copy of a message the run does not hold is written as a
    * tombstone when it lies inside `span`; and, for a message that can be a
-   * thread's parent, its replies' excerpt follows its text.
+   * thread's parent, its replies' excerpt follows its text. Returns whether
+   * the copy is not older than the row the run holds (none counts as not
+   * older), so its text is the message's text now.
    */
-  const applyChange = (runId: string, message: Message, span: SequenceSpan | undefined) => {
+  const applyChange = (
+    runId: string,
+    message: Message,
+    span: SequenceSpan | undefined,
+  ): boolean => {
     const change = message.change ?? 0;
     const deletedAt = deletedAtOf(message);
     const held = statements.rowState.get(runId, message.sequence, message.id);
@@ -534,6 +548,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
     if (message.reply === null && message.event === null && !heldIsNewer) {
       rewriteExcerpts(runId, message.id, message.text);
     }
+    return !heldIsNewer;
   };
 
   /**
@@ -583,19 +598,26 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
      * Copies of `messages` read after a change: each row the run `runId`
      * (whose span is `span`) holds takes the newer one, and the excerpt on
      * a changed parent's replies follows (see {@link applyChange}). Inside
-     * a transaction.
+     * a transaction. Returns the copies of {@link isChangedParent} messages
+     * that are not older than the run's rows: their text (empty once
+     * deleted) is the one their replies' excerpts take, also in the send
+     * queue (see `saveChanges` in `Cache.ts`).
      */
     applyChanges: (
       runId: string,
       span: SequenceSpan | undefined,
       messages: ReadonlyArray<Message>,
-    ) => {
+    ): ReadonlyArray<Message> => {
+      const current: Array<Message> = [];
       for (const message of messages) {
-        applyChange(runId, message, span);
+        if (applyChange(runId, message, span) && isChangedParent(message)) {
+          current.push(message);
+        }
         if (message.author !== null) {
           statements.saveAuthor.run(message.author.userId, message.author.name);
         }
       }
+      return current;
     },
 
     /**
