@@ -237,15 +237,22 @@ A pnpm workspace run by Turborepo.
   words about threads. `lib/mentions.ts` holds the rules of mentions in
   the window (how a token shows, what the text box sends, who the
   picker offers) and `lib/mentionPeople.ts` the people at hand for
-  them; see "Mentions" below. `lib/messageFiles.ts` carries an unsent
-  message's files to its row as one string, as its mentions are. `lib/titleBar.ts` marks `<html>` with the
+  them; see "Mentions" below. `lib/messageFiles.ts` carries a
+  message's files to its row as one string, as its mentions are, and
+  holds the rules of how a saved message lays them out. A saved
+  message's files are `message-files.tsx` (its pictures and file
+  cards), `image-viewer.tsx` (the large view), `message-files-provider.tsx`
+  (the main process's files view and the window's one large view) and
+  `lib/useMessageFiles.ts` (their contexts); see "Files in messages in
+  the desktop app" below. `lib/titleBar.ts` marks `<html>` with the
   title bar; see "The title bar on macOS" below. The message box is
   `message-composer.tsx`, with `composer-formatting.tsx` (its formatting
   row, shortcuts and link box) and `composer-emoji.tsx` (its emoji
   picker); see "Formatting and emoji in the message box" below. Its files
   are `lib/useComposerFiles.ts` (a sending box's files and sending with
   them), `composer-files.tsx` (the "+", the tray, the lines under the
-  box), `file-tile.tsx` (the tile a file is drawn as), `file-drop.tsx`
+  box), `file-tile.tsx` (the tile and the saved message's card a file
+  is drawn as, one face), `file-drop.tsx`
   (the drop areas over the list and the thread),
   `attachments-provider.tsx` (the main process's view, the pictures and
   previews, and the window's file drags), `lib/useAttachments.ts` (its
@@ -1952,6 +1959,31 @@ messages and downloads their files; the rules are at the top of
 - Never log a file's name, a path, an id or bytes;
   `test/MessageFiles.test.ts` checks the captured logs.
 
+In the window (`message-files.tsx`, `image-viewer.tsx`,
+`message-files-provider.tsx`):
+
+- A row takes its files as one string (`filesKey`) and never reads the
+  files view: only the picture tiles, the cards and the large view do
+  (`useFileState`), and the place comes from the list's
+  `MessagePlaceContext`, so a download's progress, a file gone and the
+  large view render no row (`test/messageListMemo.test.tsx`).
+- A picture's box is reserved from the file's `width` and `height`
+  before it loads (`singleImageBox`, tiles of 150 by 110), and the row's
+  estimate counts it (`filesHeightOf`): that is what keeps the list on
+  the bottom while the newest pictures load. Never size a box from the
+  loaded image.
+- A picture that failed asks again only under a new address
+  (`?attempt=`, from the view's `attempt` plus the tile's own Try
+  again); a first load has none, so it stays the same address.
+- The large view is one per window, held by the provider and keyed by
+  the message, never one per row. It is a dialog with `layout="window"`
+  whose content carries the `dark` class: the dark theme's tokens in
+  both themes, never a colour of its own. It keeps the strip under
+  macOS's lights clear (`inset-title-bar:`), and gives the focus back to
+  the picture pressed.
+- An SVG or an HTML file is a card like any other, never an `<img>`:
+  only the server's image kinds show (`isShownAsImage`).
+
 ### Live delivery in the desktop app
 
 `Live` (`src/main/live`) holds one WebSocket per confirmed account (see
@@ -3014,12 +3046,17 @@ to confirm on a Mac.
 Files in messages in the desktop app (`src/main/messageFiles`, the
 previews beside the cache) have run only with the fake server's file
 routes, no Electron, a real cache in a temporary folder and a temporary
-Downloads folder; the window draws none of it yet. Nothing of it has run
-in a real Electron window: the `zeke-file:` scheme under the real
-Content Security Policy, `<img>` loading and streaming through it,
+Downloads folder, and the window's side (the pictures, the large view,
+the file cards and their downloads) only in jsdom, where no `<img>`
+loads. Nothing of it has run in a real Electron window: the `zeke-file:`
+scheme under the real Content Security Policy, `<img>` loading and
+streaming through it, the reserved boxes keeping the list on the bottom
+as pictures load, the large view (its dark surface, the strip under the
+lights, the arrows and keys, a whole picture loading over its preview),
 cancelling a whole image by closing the view, `app.getPath("downloads")`
-and Finder, and the quarantine mark on a download (in a development and
-a packaged build) are for a maintainer to confirm on a Mac.
+and Finder, the cards' hover in both themes, and the quarantine mark on
+a download (in a development and a packaged build) are for a maintainer
+to confirm on a Mac.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
