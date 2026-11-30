@@ -4,7 +4,7 @@ import type { ChannelKey } from "../channelKey.ts";
 import { isSameChannel } from "../channelKey.ts";
 import { latestChangeOf, raiseLatestChange } from "./latestKnown.ts";
 import { hasEditOut } from "./messageEdits.ts";
-import { type StartedMessagesLoad, startNewestLoad } from "./messageLists.ts";
+import { type StartedMessagesLoad, startNewestLoad, withSummariesFrom } from "./messageLists.ts";
 import type { MessagesState } from "./messagesState.ts";
 import { newerMessage, toMessageView, withChangedMessages } from "./messageViews.ts";
 
@@ -118,7 +118,10 @@ export const reachedBy = (answer: MessageChanges) =>
  * Messages of `key` read again after a change (the answer to an edit, a
  * page of changes): each the state holds, in the main list or the open
  * thread, takes the newer copy by `change` (`newerMessage`), and a reply
- * whose parent is among them shows the parent's newer text. With
+ * whose parent is among them shows the parent's newer text. The thread
+ * summaries they carry move forward too (`withSummariesFrom`): an edit
+ * that names someone in a reply makes them follow its thread, which the
+ * reply's copy of its parent's summary says. With
  * `covered`, the answer holds every change after `from` up to `reached`,
  * and what the run knows moves by `changesKnownAfterFeed`. The latest
  * change heard is raised to `reached`. Nothing but that while `key` is not
@@ -131,14 +134,27 @@ export const withChangedMessagesIn = (
   covered: { readonly from: number; readonly reached: number } | undefined,
 ): MessagesState => {
   const heard = raiseLatestChange(state, key, covered?.reached);
-  const { channel, thread } = heard;
+  const { channel } = heard;
   if (channel === undefined || !isSameChannel(channel.target, key)) {
     return heard;
   }
+  const ofChannel = messages.filter((message) => message.channelId === key.channelId);
+  return withSummariesFrom(withChangedCopies(heard, key, ofChannel, covered), key, ofChannel);
+};
+
+/** {@link withChangedMessagesIn}'s copies and what the run knows, for the channel on screen. */
+const withChangedCopies = (
+  heard: MessagesState,
+  key: ChannelKey,
+  messages: ReadonlyArray<Message>,
+  covered: { readonly from: number; readonly reached: number } | undefined,
+): MessagesState => {
+  const { channel, thread } = heard;
+  if (channel === undefined) {
+    return heard;
+  }
   const changed = new Map(
-    messages
-      .filter((message) => message.channelId === key.channelId)
-      .map((message) => [message.id, toMessageView(message, key.accountId)] as const),
+    messages.map((message) => [message.id, toMessageView(message, key.accountId)] as const),
   );
   const listed = withChangedMessages(channel.messages, changed, key.accountId);
   const changesKnown =

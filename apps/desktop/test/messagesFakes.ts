@@ -206,8 +206,9 @@ export const installMessageRoutes = (
 
   /**
    * Edits `message`'s text as the server does: the channel's next change
-   * number, and `editedAt` now; the same text changes nothing. Returns the
-   * change number it took (`null` for none).
+   * number, and `editedAt` now; the same text changes nothing. In a reply,
+   * someone it newly names by name, in the channel, follows the thread, as
+   * at a send. Returns the change number it took (`null` for none).
    */
   const edit = (message: FakeMessage, text: string) => {
     if (message.text === text) {
@@ -215,6 +216,21 @@ export const installMessageRoutes = (
     }
     const change = latestChangeOf(message.channelId) + 1;
     const readersBefore = [ada, grace].filter((person) => mentionsReaderOf(message, person.id));
+    const channel = routes.channels.find((candidate) => candidate.id === message.channelId);
+    if (message.parent !== null && channel !== undefined) {
+      for (const person of [ada, grace]) {
+        const key = readKey(message.parent.id, person.id);
+        if (
+          person.id !== message.author?.id &&
+          text.includes(personToken(person.id)) &&
+          !message.text.includes(personToken(person.id)) &&
+          channel.members.has(person.id) &&
+          !seenPositions.has(key)
+        ) {
+          seenPositions.set(key, 0);
+        }
+      }
+    }
     message.text = text;
     message.change = change;
     message.editedAt = new Date(Date.UTC(2026, 10, 28, 12, 0, change)).toISOString();

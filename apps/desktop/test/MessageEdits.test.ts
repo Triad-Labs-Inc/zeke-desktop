@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { MessagesViewEncoded } from "@zeke/shared";
+import { personToken } from "@zeke/shared/mentionTokens";
 import { Effect, Logger, Random } from "effect";
 import { afterEach } from "vitest";
 import type { Accounts } from "../src/main/accounts/Accounts.ts";
@@ -480,5 +481,35 @@ describe("Changes from elsewhere", () => {
         }),
       );
     }),
+  );
+
+  it.effect(
+    "follow a thread an edit named Ada in, from the changes' summaries, in the cache too",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, messageRoutes, general, plans } = setup;
+        const plan = messageRoutes.post(general, grace, "A plan");
+        const thoughts = messageRoutes.reply(plan, grace, "Thoughts?");
+        const threadOf = (view: MessagesViewEncoded) => rowOf(view, plan)?.thread;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const before = yield* (yield* Messages).view;
+            assert.strictEqual(threadOf(before)?.following, false);
+            // Grace's edit of her plain reply names Ada: Ada follows the thread.
+            const change = messageRoutes.edit(thoughts, `Thoughts, ${personToken(ada.id)}?`) ?? 0;
+            tellChanged(setup, general.id, change);
+            const followed = yield* waitForMessages((view) => threadOf(view)?.following === true);
+            assert.strictEqual(threadOf(followed)?.hasNew, true);
+            assert.deepStrictEqual(changeReads(world), ["?changedAfter=0&limit=100"]);
+            // The cached run holds it too: away and back, nothing read again.
+            yield* showChannel(setup, plans.id);
+            const back = yield* showChannel(setup, general.id);
+            assert.strictEqual(threadOf(back)?.following, true);
+          }),
+        );
+      }),
   );
 });
