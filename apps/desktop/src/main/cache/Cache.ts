@@ -1137,7 +1137,9 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
         }),
       saveChanges: (key, messages, covered) =>
         Effect.gen(function* () {
-          // Every edited or deleted parent, when the file did not say which.
+          // Every edited or deleted parent, when the file did not say which:
+          // no file, or a write that was skipped (busy, locked, a full
+          // disk), so the queued replies' excerpts follow all the same.
           let current: ReadonlyArray<Message> = messages.filter(
             (message) => message.channelId === key.channelId && isChangedParent(message),
           );

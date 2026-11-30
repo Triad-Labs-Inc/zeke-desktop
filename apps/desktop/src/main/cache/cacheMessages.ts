@@ -545,16 +545,11 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
   ): boolean => {
     const change = message.change ?? 0;
     const held = statements.rowState.get(runId, message.sequence, message.id);
-    if (held === undefined) {
-      if (
-        isDroppedMessage(message) &&
-        span !== undefined &&
-        message.sequence >= span.first &&
-        message.sequence <= span.last
-      ) {
-        insert(runId, message);
-      }
-    } else {
+    const inSpan =
+      span !== undefined && message.sequence >= span.first && message.sequence <= span.last;
+    if (held === undefined && isDroppedMessage(message) && inSpan) {
+      insert(runId, message);
+    } else if (held !== undefined) {
       // Decided on the row as it was, before the copy is written over it.
       const summaryWhole =
         held["parent_message_id"] === null &&
