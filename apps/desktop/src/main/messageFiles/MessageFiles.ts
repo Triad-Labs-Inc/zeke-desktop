@@ -20,8 +20,9 @@ import type { ChannelKey } from "../channelKey.ts";
 import { Messages } from "../messages/Messages.ts";
 import type { HeldFile } from "../messages/messagesState.ts";
 import { type FileBody, type FileReadFailure, ServerApi, ServerUnreachable } from "../ServerApi.ts";
-import { writeDownload } from "./downloadFiles.ts";
+import { nextChunk, writeDownload } from "./downloadFiles.ts";
 import {
+  bodyStallMillis,
   downloadProgressInterval,
   type FilesState,
   filesViewOf,
@@ -37,6 +38,7 @@ import {
   withRetried,
   withUnavailable,
   withWaiting,
+  wholeImagesAtOnce,
 } from "./messageFileLists.ts";
 
 /**
@@ -191,23 +193,49 @@ const readPreviewBody = (body: FileBody) =>
 /**
  * A whole image's body as the window's `<img>` reads it: exactly `size`
  * bytes (the file's, from its message), else it breaks, so a body a proxy
- * cut short, compressed or lengthened never passes for the picture.
+ * cut short, compressed or lengthened never passes for the picture. It
+ * breaks too once the server sends nothing for {@link bodyStallMillis},
+ * or the window reads nothing for as long, so a stream never holds its
+ * slot for good. `ended` runs once, however it ends.
  */
-const exactBody = (body: FileBody, size: number): ReadableStream<Uint8Array> => {
+export const exactBody = (
+  body: FileBody,
+  size: number,
+  ended: () => void,
+  stallMillis = bodyStallMillis,
+): ReadableStream<Uint8Array> => {
   const reader = body.body.getReader();
   let received = 0;
+  let over = false;
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  const end = () => {
+    clearTimeout(idle);
+    if (!over) {
+      over = true;
+      ended();
+    }
+  };
   const stop = () => {
     body.cancel();
     reader.cancel().catch(() => {});
+    end();
   };
   return new ReadableStream<Uint8Array>({
+    start(controller) {
+      idle = setTimeout(() => {
+        stop();
+        controller.error(new Error("The picture was not read."));
+      }, stallMillis);
+    },
     async pull(controller) {
+      clearTimeout(idle);
       try {
-        const chunk = await reader.read();
+        const chunk = await nextChunk(reader, stallMillis);
         if (chunk.done) {
           if (received !== size) {
             throw new Error("shorter than said");
           }
+          end();
           controller.close();
           return;
         }
@@ -219,7 +247,13 @@ const exactBody = (body: FileBody, size: number): ReadableStream<Uint8Array> => 
       } catch {
         stop();
         controller.error(new Error("The picture did not arrive whole."));
+        return;
       }
+      // The window reads on, or the stream stops.
+      idle = setTimeout(() => {
+        stop();
+        controller.error(new Error("The picture was not read."));
+      }, stallMillis);
     },
     cancel: stop,
   });
@@ -242,6 +276,8 @@ const makeMessageFiles = Effect.gen(function* () {
   // Each download's fiber, by `fileKeyOf`: one at a time per file.
   const downloads = yield* FiberMap.make<string>();
   const previewSlots = yield* Semaphore.make(previewFetchesAtOnce);
+  // Taken for a whole image's request, and given back once its stream ends.
+  const wholeSlots = yield* Semaphore.make(wholeImagesAtOnce);
   // The preview fetch out for each file, by `fileKeyOf`, which every tile
   // asking meanwhile waits for.
   const previewFetches = new Map<string, Deferred.Deferred<PreviewFetch>>();
@@ -318,6 +354,28 @@ const makeMessageFiles = Effect.gen(function* () {
       if (session === undefined) {
         return yield* waitForSession(place.accountId, place.fileId);
       }
+      // The slot is given back here unless a stream took it, which gives
+      // it back as it ends.
+      let streaming = false;
+      return yield* Effect.acquireUseRelease(
+        Semaphore.take(wholeSlots, 1),
+        () =>
+          streamWhole(place, held, maxSize, session, () => {
+            streaming = true;
+          }),
+        () => (streaming ? Effect.void : Semaphore.release(wholeSlots, 1).pipe(Effect.asVoid)),
+      );
+    });
+
+  /** {@link serveWhole} once it holds a slot; `streams` when a stream took it. */
+  const streamWhole = (
+    place: MessageFilePlace,
+    held: HeldFile,
+    maxSize: number | undefined,
+    session: SignedInSession,
+    streams: () => void,
+  ) =>
+    Effect.gen(function* () {
       const opened = yield* server
         .readFile(session.token, place.workspaceId, place.channelId, place.fileId, "file")
         .pipe(Effect.result);
@@ -340,7 +398,9 @@ const makeMessageFiles = Effect.gen(function* () {
         return notFound;
       }
       yield* update((current) => withLoaded(current, place.accountId, place.fileId));
-      return { status: "ok", kind: body.kind, size, body: exactBody(body, size) } as const;
+      streams();
+      const stream = exactBody(body, size, () => runForkHere(Semaphore.release(wholeSlots, 1)));
+      return { status: "ok", kind: body.kind, size, body: stream } as const;
     });
 
   /** One fetch of a preview from the server, kept on the disk when the cache may hold it. */

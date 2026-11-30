@@ -27,6 +27,9 @@ export const fileRetryPause = 10_000;
 /** How many previews are fetched from the server at once, over the whole app. */
 export const previewFetchesAtOnce = 4;
 
+/** How many whole images stream from the server to the window at once, over the whole app. */
+export const wholeImagesAtOnce = 4;
+
 /** How often, at most, a download's progress is sent to the window, in milliseconds. */
 export const downloadProgressInterval = 100;
 

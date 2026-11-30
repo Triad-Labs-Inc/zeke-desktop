@@ -28,7 +28,7 @@ const isCode = (error: unknown, code: string) =>
   typeof error === "object" && error !== null && "code" in error && error.code === code;
 
 /** The next chunk of `reader`, or a failure once `stallMillis` pass without one. */
-const nextChunk = (reader: ReadableStreamDefaultReader<Uint8Array>, stallMillis: number) => {
+export const nextChunk = (reader: ReadableStreamDefaultReader<Uint8Array>, stallMillis: number) => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const stalled = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("stalled")), stallMillis);

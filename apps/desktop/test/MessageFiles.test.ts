@@ -17,6 +17,7 @@ import { answerFileRequest } from "../src/main/messageFiles/fileProtocol.ts";
 import { fileRetryPause } from "../src/main/messageFiles/messageFileLists.ts";
 import {
   DownloadsFolder,
+  exactBody,
   MessageFiles,
   MessageFilesListener,
 } from "../src/main/messageFiles/MessageFiles.ts";
@@ -568,6 +569,32 @@ describe("Message pictures through the app's scheme", () => {
       }),
   );
 
+  it.effect("streams at most four whole images at once", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const address = messageFileUrl(setup.photoPlace, "image");
+      const [reachedWhileGated, answers] = yield* run(setup, () =>
+        Effect.gen(function* () {
+          const gate = gateOn(setup, "GET", setup.photo.id);
+          const asks = yield* Effect.forEach([1, 2, 3, 4, 5], () =>
+            Effect.forkChild(askScheme(address)),
+          );
+          yield* waitUntil(() => gate.reached() === 4, "four images were asked for");
+          yield* settleALot;
+          const reached = gate.reached();
+          gate.open();
+          return [reached, yield* Effect.forEach(asks, Fiber.join)] as const;
+        }),
+      );
+      assert.strictEqual(reachedWhileGated, 4);
+      assert.deepStrictEqual(
+        answers.map((answer) => answer.status),
+        [200, 200, 200, 200, 200],
+      );
+      assert.strictEqual(fileRequests(setup, "GET", setup.photo.id).length, 5);
+    }),
+  );
+
   it.effect("refuses a preview of no length past the most a preview holds", () =>
     Effect.gen(function* () {
       const setup = adaWorld();
@@ -932,6 +959,49 @@ describe("Downloads", () => {
       );
       assert.deepStrictEqual(view.downloads, []);
       assert.strictEqual(fileRequests(setup, "GET", setup.report.id).length, 0);
+    }),
+  );
+});
+
+/** A body that sends `first`, then nothing, for as long as it is read. */
+const silentAfter = (first: Uint8Array) => {
+  let cancelled = 0;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(first);
+    },
+  });
+  return {
+    file: { kind: "png" as const, size: undefined, body, cancel: () => (cancelled += 1) },
+    cancelled: () => cancelled,
+  };
+};
+
+describe("A whole image's stream", () => {
+  it.effect("breaks, and gives its slot back once, when the server goes silent", () =>
+    Effect.gen(function* () {
+      const source = silentAfter(new Uint8Array(10));
+      let ended = 0;
+      const stream = exactBody(source.file, 100, () => (ended += 1), 20);
+      const read = yield* Effect.promise(() =>
+        new Response(stream).arrayBuffer().then(
+          () => "read",
+          () => "broke",
+        ),
+      );
+      assert.strictEqual(read, "broke");
+      assert.strictEqual(ended, 1);
+      assert.isAtLeast(source.cancelled(), 1);
+    }),
+  );
+
+  it.effect("stops, and gives its slot back, when the window reads nothing", () =>
+    Effect.gen(function* () {
+      const source = silentAfter(new Uint8Array(10));
+      let ended = 0;
+      exactBody(source.file, 10, () => (ended += 1), 20);
+      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 80)));
+      assert.strictEqual(ended, 1);
     }),
   );
 });
