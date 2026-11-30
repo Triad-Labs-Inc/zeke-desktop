@@ -122,7 +122,7 @@ export interface ChannelMessageReaction {
 export interface ChannelMessage {
   readonly id: string;
   readonly channelId: string;
-  /** Its place in the channel: 1, 2, 3 and on, with no gaps. */
+  /** Its place in the channel: 1, 2, 3 and on, with no gaps but in a copied history (`historyCopy.ts`). */
   readonly sequence: number;
   readonly clientMessageId: string;
   /** `null` when the account that wrote it no longer exists. */

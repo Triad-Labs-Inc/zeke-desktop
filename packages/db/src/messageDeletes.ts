@@ -1,6 +1,6 @@
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import { canDeleteMessage } from "@zeke/shared/workspacePermissions";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import {
   Database,
@@ -303,7 +303,7 @@ const uncountReply = (
         recent_replier_ids = case
           when parent.reply_count = 1 then '{}'::text[]
           when ${input.authorUserId}::text = any(parent.recent_replier_ids)
-            then ${recentRepliersLeft(input.parentMessageId, access.channelId)}
+            then ${recentRepliersLeft(sql`${input.parentMessageId}`, access.channelId)}
           else parent.recent_replier_ids
         end,
         change = ${latestChangeOf(access.workspaceId, access.channelId)} + 1
@@ -326,9 +326,12 @@ const uncountReply = (
 /**
  * The recent repliers of a thread from the replies it has left: a
  * recursive walk down `messages_thread_idx`, each step the newest reply
- * below the last one found whose author is not found yet.
+ * below the last one found whose author is not found yet. `parentMessageId`
+ * is the parent's id as SQL (a value, or a column of an outer statement),
+ * cast to a uuid here.
+ * `copyHistory` uses it too, for a copied thread that lost a reply.
  */
-const recentRepliersLeft = (parentMessageId: string, channelId: string) => sql`(
+export const recentRepliersLeft = (parentMessageId: SQL, channelId: string) => sql`(
   with recursive walk (found, ids, below) as (
     select 0, '{}'::text[], 9223372036854775807::bigint
     union all

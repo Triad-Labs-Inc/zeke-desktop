@@ -2,6 +2,7 @@ import { type SQL, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Transaction, toDatabaseError } from "./Database.ts";
 import type { ChannelAccess } from "./channels.ts";
+import { recentRepliersLeft } from "./messageDeletes.ts";
 
 /**
  * Copies every entry of the conversation `access` names into the new
@@ -28,7 +29,22 @@ import type { ChannelAccess } from "./channels.ts";
  * a mention for nobody. A tombstone is copied as a tombstone, with its
  * `deleted_at`: its text and mentions are already gone, so nothing comes
  * back, a hidden one stays hidden in the copy as in the original, a shown
- * one keeps its thread, and the copy's sequences keep no gap.
+ * one keeps its thread.
+ *
+ * Files are not copied: they stay with the original conversation (no row
+ * is shared, so their removal rules do not change), and a copied message
+ * has a `file_count` of 0. A message sent with files and a text is copied
+ * with its text alone. A message of files alone, not deleted, is left out
+ * (copied, it would be a blank message, which nothing else lets exist),
+ * and so are the replies of its thread: their parent is not there. A
+ * thread that keeps its parent but loses a reply of files alone has its
+ * summary worked out again from the replies copied ({@link fixSummaries}).
+ * Every copied row keeps its sequence, so the copy has a gap where a row
+ * was left out, as a page has where it hides a deleted message; its latest
+ * sequence, and so the read positions and the next history line, stay the
+ * original's. The copy limit counts the original's entries (its latest
+ * sequence), what the statement reads, so it can refuse a history whose
+ * copy would hold fewer.
  *
  * A second statement copies what each person had seen of the copied
  * threads (`thread_reads`), onto the copied parents: everyone who had a
@@ -39,7 +55,33 @@ import type { ChannelAccess } from "./channels.ts";
  * thread only opened) says nothing worth copying.
  */
 export const copyHistory = (tx: Transaction, access: ChannelAccess, channelId: string) =>
-  Effect.andThen(copyEntries(tx, access, channelId), copyThreadReads(tx, access, channelId));
+  copyEntries(tx, access, channelId).pipe(
+    Effect.andThen(fixSummaries(tx, access, channelId)),
+    Effect.andThen(copyThreadReads(tx, access, channelId)),
+  );
+
+/**
+ * The text of a message with no words: only the whitespace
+ * `String.prototype.trim` removes, which is what `messageTextProblem` calls
+ * empty (tab, vertical tab, form feed, space, no-break space, the other
+ * space separators, the byte order mark, and the line terminators), as a
+ * Postgres regular expression. Exported so a test can hold it to `trim`.
+ */
+export const blankTextPattern =
+  "^[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*$";
+
+/** Whether the row `alias` names is a message of files alone, not deleted: left out of a copy. */
+const isFilesAlone = (alias: string) => {
+  const row = sql.raw(alias);
+  return sql`(${row}.file_count > 0 and ${row}.deleted_at is null and ${row}.text ~ ${blankTextPattern})`;
+};
+
+/** The ids of the original's messages of files alone (see the top of this file). */
+const filesAloneIds = (access: ChannelAccess) =>
+  sql`select alone.id from messages as alone
+    where alone.workspace_id = ${access.workspaceId}::uuid
+      and alone.channel_id = ${access.channelId}::uuid
+      and ${isFilesAlone("alone")}`;
 
 const copyEntries = (tx: Transaction, access: ChannelAccess, channelId: string) =>
   tx
@@ -59,7 +101,58 @@ const copyEntries = (tx: Transaction, access: ChannelAccess, channelId: string) 
         original.deleted_at
       from messages as original
       where original.workspace_id = ${access.workspaceId}::uuid
-        and original.channel_id = ${access.channelId}::uuid`,
+        and original.channel_id = ${access.channelId}::uuid
+        and not ${isFilesAlone("original")}
+        and (original.parent_message_id is null
+          or original.parent_message_id not in (${filesAloneIds(access)}))`,
+    )
+    .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+
+/**
+ * Works out again, from the replies copied, the summary of each copied
+ * thread that lost a reply of files alone: as `uncountReply` in
+ * `messageDeletes.ts` keeps it, the replies not deleted counted, the
+ * newest of them, and the recent repliers walked down
+ * `messages_thread_idx`. A history with no such reply (nearly every one)
+ * updates nothing.
+ */
+const fixSummaries = (tx: Transaction, access: ChannelAccess, channelId: string) =>
+  tx
+    .execute(
+      sql`with lost as (
+        select distinct ${copyIdOf(channelId, sql`reply.parent_message_id`)} as id
+        from messages as reply
+        where reply.workspace_id = ${access.workspaceId}::uuid
+          and reply.channel_id = ${access.channelId}::uuid
+          and reply.parent_message_id is not null
+          and ${isFilesAlone("reply")}
+      )
+      update messages as parent
+      set reply_count = counted.replies,
+        last_reply_at = newest.created_at,
+        last_reply_sequence = newest.sequence,
+        recent_replier_ids = case
+          when counted.replies = 0 then '{}'::text[]
+          else ${recentRepliersLeft(sql`parent.id`, channelId)}
+        end
+      from lost
+      cross join lateral (
+        select count(*)::integer as replies from messages as copied
+        where copied.parent_message_id = lost.id
+          and copied.channel_id = ${channelId}::uuid
+          and copied.deleted_at is null
+      ) as counted
+      left join lateral (
+        select copied.created_at, copied.sequence from messages as copied
+        where copied.parent_message_id = lost.id
+          and copied.channel_id = ${channelId}::uuid
+          and copied.deleted_at is null
+        order by copied.sequence desc
+        limit 1
+      ) as newest on true
+      where parent.workspace_id = ${access.workspaceId}::uuid
+        and parent.channel_id = ${channelId}::uuid
+        and parent.id = lost.id`,
     )
     .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
 
@@ -76,7 +169,8 @@ const copyThreadReads = (tx: Transaction, access: ChannelAccess, channelId: stri
       join thread_reads as seen on seen.parent_message_id = parent.id
       where parent.workspace_id = ${access.workspaceId}::uuid
         and parent.channel_id = ${access.channelId}::uuid
-        and parent.reply_count > 0`,
+        and parent.reply_count > 0
+        and not ${isFilesAlone("parent")}`,
     )
     .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
 

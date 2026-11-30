@@ -4,6 +4,8 @@ import { eq, inArray, sql } from "drizzle-orm";
 import { Effect, Predicate, Result } from "effect";
 import { drizzleOf, inTransaction, toDatabaseError } from "../src/Database.ts";
 import {
+  addConversationPeople,
+  type ChannelAccess,
   createChannel,
   createWorkspace,
   Database,
@@ -31,6 +33,7 @@ import {
   recordPreview,
   recordUploadId,
   sendMessage,
+  startConversation,
   startFileUpload,
   startRemovingUpload,
   UploadLimitReached,
@@ -42,6 +45,7 @@ import {
   unsentFilesQuery,
   uploadCountsStatement,
 } from "../src/messageFiles.ts";
+import { blankTextPattern } from "../src/historyCopy.ts";
 import { pageQuery } from "../src/messageRows.ts";
 import { mainListPageFilter } from "../src/messages.ts";
 import { messageFiles, messages, type WorkspaceRole } from "../src/schema.ts";
@@ -96,7 +100,18 @@ const makeTeam = Effect.gen(function* () {
     Effect.flatMap(accessOf(userId, channelId), (access) =>
       sendMessage(access, { clientMessageId: crypto.randomUUID(), text, reply: null, fileIds }),
     );
-  return { workspaceId: workspace.id, owner, ada, linus, generalId, add, accessOf, upload, send };
+  return {
+    workspaceId: workspace.id,
+    owner,
+    ada,
+    linus,
+    generalId,
+    add,
+    memberOf,
+    accessOf,
+    upload,
+    send,
+  };
 });
 
 const rowOf = (fileId: string) =>
@@ -575,6 +590,96 @@ describe("removing and the sweep", () => {
       ),
     timeout,
   );
+});
+
+/** Sends `text` as `access`, with files or in a thread. */
+const say = (
+  access: ChannelAccess,
+  text: string,
+  input: { readonly fileIds?: Array<string>; readonly parentMessageId?: string } = {},
+) =>
+  sendMessage(access, {
+    clientMessageId: crypto.randomUUID(),
+    text,
+    reply:
+      input.parentMessageId === undefined
+        ? null
+        : { parentMessageId: input.parentMessageId, alsoInChannel: false },
+    fileIds: input.fileIds ?? [],
+  });
+
+describe("copying a conversation's history", () => {
+  it.live(
+    "copies no file, and leaves out a message of files alone and its thread",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const started = yield* startConversation(yield* team.memberOf(team.ada), [team.linus]);
+          const pairId = started.conversation.id;
+          const ada = yield* team.accessOf(team.ada, pairId);
+          const linus = yield* team.accessOf(team.linus, pairId);
+          const upload = () => team.upload(team.ada, pairId);
+          yield* say(ada, "hello");
+          // Files alone, with no words or only whitespace `trim` removes.
+          yield* say(ada, "", { fileIds: [yield* upload()] });
+          yield* say(ada, " \n\u3000", { fileIds: [yield* upload()] });
+          yield* say(ada, "caption", { fileIds: [yield* upload()] });
+          // A thread under a message of files alone goes with it.
+          const alone = yield* say(ada, "", { fileIds: [yield* upload()] });
+          yield* say(linus, "under files", { parentMessageId: alone.message.id });
+          // A thread that loses a reply of files alone keeps the others.
+          const thread = yield* say(ada, "thread");
+          yield* say(linus, "first", { parentMessageId: thread.message.id });
+          const last = yield* say(linus, "second", { parentMessageId: thread.message.id });
+          yield* say(ada, "", { fileIds: [yield* upload()], parentMessageId: thread.message.id });
+          const originalLatest = (yield* listMessagesAfter(ada, { after: 0, limit: 50 }))
+            .latestSequence;
+
+          const added = yield* addConversationPeople(ada, [team.owner], "shared");
+          const copyId = added.conversation.id;
+          const copy = yield* team.accessOf(team.ada, copyId);
+          const rows = (yield* listMessagesAfter(copy, { after: 0, limit: 50 })).messages;
+          const written = rows.filter((row) => row.event === null);
+          assert.deepStrictEqual(
+            written.map((row) => row.text),
+            ["hello", "caption", "thread", "first", "second"],
+          );
+          // No file is copied, and no copy is blank.
+          assert.isTrue(written.every((row) => row.files.length === 0));
+          assert.isTrue(written.every((row) => row.text.trim().length > 0));
+          // The thread's summary counts the replies copied.
+          const copiedThread = written.find((row) => row.text === "thread");
+          assert.strictEqual(copiedThread?.thread?.replyCount, 2);
+          assert.strictEqual(copiedThread?.thread?.lastReplySequence, last.message.sequence);
+          assert.deepStrictEqual(
+            copiedThread?.thread?.recentRepliers.map((replier) => replier.userId),
+            [team.linus],
+          );
+          // Sequences are kept, with gaps where a row was left out, and the
+          // history line comes after the original's latest.
+          assert.strictEqual(added.historyLines?.conversation, originalLatest + 1);
+          // The original keeps every message and its files.
+          const original = (yield* listMessagesAfter(ada, { after: 0, limit: 50 })).messages;
+          assert.strictEqual(
+            original.reduce((sum, row) => sum + row.files.length, 0),
+            5,
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it("holds its blank text to what trim removes", () => {
+    const blank = new RegExp(blankTextPattern);
+    for (let code = 0; code <= 0xffff; code += 1) {
+      if (code >= 0xd800 && code <= 0xdfff) {
+        continue;
+      }
+      const character = String.fromCharCode(code);
+      assert.strictEqual(blank.test(character), character.trim() === "", code.toString(16));
+    }
+  });
 });
 
 describe("the sweep after a rollback", () => {

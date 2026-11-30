@@ -87,6 +87,11 @@ Every object in the bucket has a row:
    stopped between the two) is the one thing no row names: the bucket's
    lifecycle rule aborts unfinished uploads after a day.
 
+Adding people to a conversation with its history copies no file: the files
+stay with the original conversation. A message with files and a text is
+copied with its text alone; a message of files alone, and its thread, is
+left out of the copy (`packages/db/src/historyCopy.ts`).
+
 Deleting a message marks its files `removing` in the delete's transaction (no
 download serves them from then on) and removes their bytes and rows in the
 background after the commit.
