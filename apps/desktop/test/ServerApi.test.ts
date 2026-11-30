@@ -1201,6 +1201,32 @@ describe("ServerApi file calls", () => {
     }),
   );
 
+  it.effect("ask the server to remove the unsent uploads, keeping the files named", () =>
+    Effect.gen(function* () {
+      const { fetch, requests } = recording(() => ({
+        status: 200,
+        body: { _tag: "UnsentUploadsRemoved", removed: 2, remaining: 1 },
+      }));
+      const answer = yield* withFetch(fetch, (api) => api.removeUnsentUploads("token", [fileId]));
+      assert.deepInclude(answer, { removed: 2, remaining: 1 });
+      const [request] = requests;
+      assert.strictEqual(request?.url.pathname, "/api/me/unsent-uploads/remove");
+      assert.strictEqual(request?.init?.method, "POST");
+      const headers = new Headers(request?.init?.headers);
+      assert.strictEqual(headers.get("content-type"), "application/json");
+      assert.strictEqual(headers.get("authorization"), "Bearer token");
+      const body = request?.init?.body;
+      assert.deepStrictEqual(JSON.parse(typeof body === "string" ? body : "{}"), {
+        keep: [fileId],
+      });
+      // A server without the route (a 404 with no tag) is an unexpected answer.
+      const failure = yield* withFetch(answeringPage(404), (api) =>
+        api.removeUnsentUploads("token", []).pipe(Effect.flip),
+      );
+      assert.deepInclude(failure, { _tag: "ServerUnreachable", reason: "unexpected-answer" });
+    }),
+  );
+
   it.effect("read the file refusals, and a 429 without our tag as the server being busy", () =>
     Effect.gen(function* () {
       const cases = [

@@ -5,6 +5,8 @@ import {
   type DraftPlace,
   filePreviewMaxSize,
   isPreviewKind,
+  maxKeptUploads,
+  NotSignedIn,
   piecesOf,
 } from "@zeke/shared";
 import { Context, Deferred, Effect, FiberMap, Layer, Ref, Result, Schema, Semaphore } from "effect";
@@ -17,7 +19,7 @@ import { Channels } from "../channels/Channels.ts";
 import { makeCoalesced } from "../coalesced.ts";
 import { Messages, type PreparedSend } from "../messages/Messages.ts";
 import { sendRetryPause } from "../messages/sendQueue.ts";
-import { type FileCallFailure, ServerApi } from "../ServerApi.ts";
+import { type FileCallFailure, ServerApi, ServerUnreachable } from "../ServerApi.ts";
 import {
   followRefusals,
   noTokenDoubts,
@@ -37,6 +39,7 @@ import {
   draftOf,
   failedWith,
   isUsableStart,
+  neededUploads,
   type LeftOut,
   type NewAttachment,
   noAttachments,
@@ -50,6 +53,7 @@ import {
   startedOver,
   sweepMaxRemovals,
   tooManyUploadsPause,
+  unsentRemovalMaxCalls,
   uploadsAtOnce,
   uploadsToRemove,
   type WaitReason,
@@ -177,12 +181,25 @@ const makeAttachments = Effect.gen(function* () {
   // The accounts swept to the end since start-up, their sign-in, or their
   // confirmation (`sweep`); one that stopped on the connection or a 401 is not.
   const swept = new Set<string>();
+  // The accounts whose unsent uploads the server was asked to remove, to
+  // the end, since start-up, their sign-in, or their confirmation
+  // (`removeUnsentOnServer`); cleared with `swept` for an account that is
+  // not `signed-in`.
+  const serverSwept = new Set<string>();
+  // The accounts whose last such ask could not reach the server: the next
+  // answer the server gives the account asks again (`serverAnswered`).
+  const serverSweepWaiting = new Set<string>();
 
   const state = yield* Ref.make<AttachmentsState<PreparedSend>>(noAttachments);
   // Each attachment's upload, by its id, while one runs or waits its turn.
   const jobs = yield* FiberMap.make<string>();
   // At most `uploadsAtOnce` uploads send at once over the whole app.
   const slots = yield* Semaphore.make(uploadsAtOnce);
+  // Each upload's start, until its file id is in the state and recorded,
+  // holds one permit; asking the server to remove the unsent uploads holds
+  // them all, so no upload the server starts meanwhile is missing from
+  // what the app keeps.
+  const startsLock = yield* Semaphore.make(uploadsAtOnce);
   // Around every send's start and end, and every removal, so a file is
   // never removed while the message carrying it is being queued.
   const sendLock = yield* Semaphore.make(1);
@@ -296,6 +313,9 @@ const makeAttachments = Effect.gen(function* () {
         offline.delete(accountId);
         return [true, { ...current, offline }] as const;
       });
+      if (serverSweepWaiting.delete(accountId)) {
+        yield* sweep(accountId);
+      }
       if (!wasOffline) {
         return;
       }
@@ -464,6 +484,68 @@ const makeAttachments = Effect.gen(function* () {
     ).pipe(Effect.asVoid);
 
   /**
+   * Asks the server to remove every unsent upload of `session`'s person, in
+   * every workspace, but those the account's drafts and queued messages
+   * still need (`neededUploads`), once after start-up, the account's
+   * sign-in or its confirmation: it frees what the record of open uploads
+   * cannot know (a crash before an upload was recorded, a start whose
+   * answer was lost, a cache file reduced or set aside). Asks again while
+   * the answer says some remain, at most `unsentRemovalMaxCalls` times. On
+   * success the records of the uploads it removed are forgotten. The
+   * caller has read the queue (never while it is unread). Holds every
+   * permit of `startsLock`, so no start is out while it asks. Not with
+   * more to keep than `maxKeptUploads`: the server would remove some of
+   * them, so the record's own removals and the server's sweep do it.
+   * Waits for the connection (the server's next answer to the account
+   * asks again) or `Accounts` (its confirmation does); any other answer (an older server
+   * without the route, a refusal) ends it for this run.
+   */
+  const removeUnsentOnServer = (session: SignedInSession) =>
+    Effect.gen(function* () {
+      const { accountId } = session;
+      const records = yield* cache.openUploads(accountId);
+      const needed = yield* Effect.gen(function* () {
+        return neededUploads(
+          yield* Ref.get(state),
+          accountId,
+          yield* cache.unsentMessages(accountId),
+        );
+      }).pipe(Semaphore.withPermit(sendLock));
+      if (needed.size > maxKeptUploads) {
+        serverSwept.add(accountId);
+        return;
+      }
+      const keep = [...needed];
+      for (let call = 1; call <= unsentRemovalMaxCalls; call += 1) {
+        const answer = yield* server.removeUnsentUploads(session.token, keep).pipe(Effect.result);
+        if (Result.isFailure(answer)) {
+          const failure = answer.failure;
+          if (failure instanceof NotSignedIn) {
+            yield* tokenRefused(session);
+            return;
+          }
+          if (failure instanceof ServerUnreachable && failure.reason !== "unexpected-answer") {
+            serverSweepWaiting.add(accountId);
+            return;
+          }
+          yield* Effect.logWarning(
+            `Removing the unsent uploads on the server failed: ${describeFailure(failure)}`,
+          );
+          serverSwept.add(accountId);
+          return;
+        }
+        if (answer.success.remaining === 0) {
+          break;
+        }
+      }
+      serverSwept.add(accountId);
+      yield* cache.forgetOpenUploads(
+        accountId,
+        records.filter((upload) => !needed.has(upload.fileId)).map((upload) => upload.fileId),
+      );
+    }).pipe(Semaphore.withPermits(startsLock, uploadsAtOnce));
+
+  /**
    * Removes on the server, in the background, every recorded upload of
    * `accountId` that nothing will send (`uploadsToRemove`), at most
    * `sweepMaxRemovals` at a time, with its `signed-in` token not refused.
@@ -485,6 +567,9 @@ const makeAttachments = Effect.gen(function* () {
         yield* cache.unsentMessages(accountId);
         if (yield* cache.queueUnread(accountId)) {
           return;
+        }
+        if (!serverSwept.has(accountId)) {
+          yield* removeUnsentOnServer(session);
         }
         const records = yield* cache.openUploads(accountId);
         // Read after the records, under the send's lock: an upload
@@ -511,7 +596,8 @@ const makeAttachments = Effect.gen(function* () {
     );
 
   /** Sweeps `accountId` unless it was swept to the end since start-up, its sign-in or its confirmation. */
-  const sweepIfDue = (accountId: string) => (swept.has(accountId) ? Effect.void : sweep(accountId));
+  const sweepIfDue = (accountId: string) =>
+    swept.has(accountId) && serverSwept.has(accountId) ? Effect.void : sweep(accountId);
 
   /**
    * Before the person signs out an account (`Accounts.beforeSignOut`): its
@@ -598,34 +684,36 @@ const makeAttachments = Effect.gen(function* () {
         const { name, size, width, height } = attachment;
         // Started and recorded in one step: a removal waits for it, so it
         // always knows the upload to remove.
-        yield* Effect.uninterruptible(
-          Effect.gen(function* () {
-            const started = yield* server.startFileUpload(token, workspaceId, channelId, {
-              name,
-              size,
-              ...(width !== null && height !== null ? { width, height } : {}),
-            });
-            if (!isUsableStart(size, started)) {
-              yield* removeFromServer(place, started.fileId);
-              return yield* new UnusableStart();
-            }
-            // The pieces are cut as the server says (`pieceSize`).
-            yield* changeAttachment(key, id, (now) => ({
-              ...now,
-              fileId: started.fileId,
-              piecesStored: 0,
-              pieceSize: started.pieceSize,
-              serverKind: null,
-              previewStored: false,
-            }));
-            // Recorded on the disk too, so a later start can remove it if
-            // nothing sends it (`sweep`).
-            return yield* cache.recordOpenUpload(place.accountId, {
-              workspaceId,
-              channelId,
-              fileId: started.fileId,
-            });
-          }),
+        yield* Semaphore.withPermit(startsLock)(
+          Effect.uninterruptible(
+            Effect.gen(function* () {
+              const started = yield* server.startFileUpload(token, workspaceId, channelId, {
+                name,
+                size,
+                ...(width !== null && height !== null ? { width, height } : {}),
+              });
+              if (!isUsableStart(size, started)) {
+                yield* removeFromServer(place, started.fileId);
+                return yield* new UnusableStart();
+              }
+              // The pieces are cut as the server says (`pieceSize`).
+              yield* changeAttachment(key, id, (now) => ({
+                ...now,
+                fileId: started.fileId,
+                piecesStored: 0,
+                pieceSize: started.pieceSize,
+                serverKind: null,
+                previewStored: false,
+              }));
+              // Recorded on the disk too, so a later start can remove it if
+              // nothing sends it (`sweep`).
+              return yield* cache.recordOpenUpload(place.accountId, {
+                workspaceId,
+                channelId,
+                fileId: started.fileId,
+              });
+            }),
+          ),
         );
         attachment = yield* current(key, id);
       }
@@ -981,6 +1069,11 @@ const makeAttachments = Effect.gen(function* () {
     for (const accountId of swept) {
       if (!signedInAccounts.has(accountId)) {
         swept.delete(accountId);
+      }
+    }
+    for (const accountId of serverSwept) {
+      if (!signedInAccounts.has(accountId)) {
+        serverSwept.delete(accountId);
       }
     }
     for (const session of sessions) {

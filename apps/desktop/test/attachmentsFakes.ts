@@ -8,7 +8,9 @@ import {
   maxOpenUploads,
   pieceLengthOf,
   piecesOf,
+  RemoveUnsentUploadsRequest,
   StartFileUploadRequest,
+  unsentUploadsRemovePath,
 } from "@zeke/shared";
 import type { FileKind as MessageFileKind } from "@zeke/shared/messageFileRules";
 import { Effect, Layer, Option, Schema } from "effect";
@@ -58,7 +60,9 @@ import { type AccountsOptions, serverAddressOf, type WorkspacesWorld } from "./w
  * yet sent (a retry after a lost answer). A send naming files attaches the person's own `ready`
  * uploads of the channel, in order, or refuses (`FileNotReady` for one
  * still uploading, `FileNotFound` for any other), through
- * `installMessageRoutes`' hook.
+ * `installMessageRoutes`' hook. `POST /api/me/unsent-uploads/remove`
+ * removes the person's uploads not sent, in every workspace, but those it
+ * is told to keep, at most `settings.unsentRemovalsPerCall` a call.
  */
 
 /** An upload on the fake server. */
@@ -83,6 +87,9 @@ export interface FakeUpload {
 }
 
 const decodeStart = Schema.decodeUnknownOption(Schema.fromJsonString(StartFileUploadRequest));
+const decodeRemoveUnsent = Schema.decodeUnknownOption(
+  Schema.fromJsonString(RemoveUnsentUploadsRequest),
+);
 
 const fileNotFound = () => json(404, { _tag: "FileNotFound", message: "No such file." });
 const fileNotReady = () => json(409, { _tag: "FileNotReady", message: "Not at this step." });
@@ -351,8 +358,71 @@ export const installFileRoutes = (
     return response;
   };
 
-  /** `tooManyNext`: how many starts answer `TooManyUploads`; `pieceSize`: what each start answers. */
-  const settings = { tooManyNext: 0, pieceSize: filePieceSize };
+  const answeringOthers = server.answer;
+  server.answer = async (input, init) => {
+    const url = requestUrl(input);
+    if (url.pathname !== unsentUploadsRemovePath || settings.unsentRemoval === "missing") {
+      return answeringOthers(input, init);
+    }
+    const method = init?.method ?? "GET";
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    server.requests.push({ method, path: url.pathname, headers, body });
+    if (server.mode === "down" || settings.unsentRemovalDownNext > 0) {
+      settings.unsentRemovalDownNext = Math.max(0, settings.unsentRemovalDownNext - 1);
+      throw new TypeError("fetch failed");
+    }
+    if (server.mode === "unavailable") {
+      return json(503, { _tag: "WorkspacesUnavailable", message: "Not now." });
+    }
+    const bearer = headers["authorization"]?.replace(/^Bearer /, "");
+    const user = bearer === undefined ? undefined : server.sessions.get(bearer);
+    if (user === undefined) return json(401, { _tag: "NotSignedIn", message: "Sign in." });
+    if (method !== "POST") return new Response("Not found", { status: 404 });
+    if ((headers["content-type"] ?? "").split(";")[0]?.trim() !== "application/json") {
+      return invalid();
+    }
+    const request = decodeRemoveUnsent(body);
+    if (Option.isNone(request)) return invalid();
+    const keep = new Set(request.value.keep);
+    const unsent = uploads.filter(
+      (upload) =>
+        upload.uploaderId === user.id &&
+        upload.messageId === null &&
+        upload.status !== "removing" &&
+        !keep.has(upload.id),
+    );
+    const removed = unsent.slice(0, settings.unsentRemovalsPerCall);
+    for (const upload of removed) {
+      upload.status = "removing";
+    }
+    return json(200, {
+      _tag: "UnsentUploadsRemoved",
+      removed: removed.length,
+      remaining: unsent.length - removed.length,
+    });
+  };
+
+  /**
+   * `tooManyNext`: how many starts answer `TooManyUploads`; `pieceSize`:
+   * what each start answers; `unsentRemoval`: `missing` answers the route
+   * of removing unsent uploads as a server without it would (a plain 404);
+   * `unsentRemovalsPerCall`: how many uploads one such call removes;
+   * `unsentRemovalDownNext`: how many such calls fail as with no connection.
+   */
+  const settings: {
+    tooManyNext: number;
+    pieceSize: number;
+    unsentRemoval: "served" | "missing";
+    unsentRemovalsPerCall: number;
+    unsentRemovalDownNext: number;
+  } = {
+    tooManyNext: 0,
+    pieceSize: filePieceSize,
+    unsentRemoval: "served",
+    unsentRemovalsPerCall: 100,
+    unsentRemovalDownNext: 0,
+  };
 
   return {
     uploads,

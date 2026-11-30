@@ -92,6 +92,7 @@ import {
   type RefusalTag,
   refusalStatuses,
   ReplyNotAllowed,
+  RemoveUnsentUploadsRequest,
   RenameChannelRequest,
   SendMessageRequest,
   signOutPath,
@@ -104,6 +105,8 @@ import {
   TooManyFileWrites,
   TooManyOpenUploads,
   TooManyUploads,
+  UnsentUploadsRemoved,
+  unsentUploadsRemovePath,
   Workspace,
   WorkspaceActionNotAllowed,
   workspaceChannelsPath,
@@ -241,6 +244,8 @@ const decodeFilePieceStored = Schema.decodeUnknownEffect(FilePieceStored);
 const decodeFilePreviewStored = Schema.decodeUnknownEffect(FilePreviewStored);
 const decodeFileUploadCompleted = Schema.decodeUnknownEffect(FileUploadCompleted);
 const decodeFileUploadRemoved = Schema.decodeUnknownEffect(FileUploadRemoved);
+const encodeRemoveUnsentUploads = Schema.encodeEffect(RemoveUnsentUploadsRequest);
+const decodeUnsentUploadsRemoved = Schema.decodeUnknownEffect(UnsentUploadsRemoved);
 
 /** Every way a workspace call can fail. None of them holds a token or a body. */
 export type WorkspaceCallFailure =
@@ -828,6 +833,17 @@ export class ServerApi extends Context.Service<
       channelId: string,
       fileId: string,
     ): Effect.Effect<FileUploadRemoved, FileCallFailure>;
+
+    /**
+     * Removes the token's person's own uploads not sent, in every
+     * workspace, except the files of `keep` (at most `maxKeptUploads`), at
+     * `POST /api/me/unsent-uploads/remove`; answers how many it removed and
+     * how many remain (call again while some do).
+     */
+    removeUnsentUploads(
+      token: string,
+      keep: ReadonlyArray<string>,
+    ): Effect.Effect<UnsentUploadsRemoved, AccountSettingsCallFailure>;
 
     /** What an invite code is for, from `POST /api/invites/preview`. No token. */
     previewInvite(code: string): Effect.Effect<InvitePreview, InvitePreviewFailure>;
@@ -1425,6 +1441,16 @@ const makeServerApi = ({
         fileRefusals,
         decodeFileUploadRemoved,
       ),
+
+    removeUnsentUploads: (token, keep) =>
+      Effect.gen(function* () {
+        const body = yield* encodeBody(encodeRemoveUnsentUploads({ keep }));
+        return yield* sendAccountRequest(
+          unsentUploadsRemovePath,
+          jsonRequest("POST", body, bearer(token)),
+          decodeUnsentUploadsRemoved,
+        );
+      }),
 
     editMessage: (token, workspaceId, channelId, messageId, text, editId) =>
       Effect.gen(function* () {

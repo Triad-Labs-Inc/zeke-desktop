@@ -7,6 +7,7 @@ import {
   maxFileSize,
   SendMessageRequest,
   storeMinPieceSize,
+  unsentUploadsRemovePath,
   type WorkspacesView,
 } from "@zeke/shared";
 import { Effect, Fiber, Logger, Schema } from "effect";
@@ -18,6 +19,7 @@ import { Accounts } from "../src/main/accounts/Accounts.ts";
 import {
   previewWaitMillis,
   tooManyUploadsPause,
+  unsentRemovalMaxCalls,
   uploadFailedSentence,
 } from "../src/main/attachments/attachmentLists.ts";
 import { Attachments } from "../src/main/attachments/Attachments.ts";
@@ -605,6 +607,8 @@ describe("an attachment's upload", () => {
     "fails with its own sentence when too many uploads are open, and Try again goes once one is gone",
     () => {
       const world = adaWorld();
+      // Not removed at start-up by the person's unsent uploads' removal.
+      world.files.settings.unsentRemoval = "missing";
       // Twenty uploads not sent yet, from another computer of Ada's.
       for (let index = 0; index < 20; index += 1) {
         world.files.uploads.push({
@@ -1206,6 +1210,8 @@ describe("uploads nothing will send", () => {
     "are removed at the next start after a crash, but never a queued message's files",
     () => {
       const world = adaWorld();
+      // A server without the removal of unsent uploads: the record does it.
+      world.files.settings.unsentRemoval = "missing";
       const queued = writeTestFile(world.folder, "queued.txt", patternBytes(10, 1));
       const leftover = writeTestFile(world.folder, "leftover.txt", patternBytes(10, 2));
       return Effect.gen(function* () {
@@ -1246,6 +1252,127 @@ describe("uploads nothing will send", () => {
           }),
         );
       });
+    },
+  );
+
+  it.effect(
+    "are removed on the server at start-up, recorded or not, but never a draft's or a queued message's files",
+    () => {
+      const world = adaWorld();
+      const queued = writeTestFile(world.folder, "queued.txt", patternBytes(10, 1));
+      const leftover = writeTestFile(world.folder, "leftover.txt", patternBytes(10, 2));
+      return Effect.gen(function* () {
+        yield* run(world, (attachments) =>
+          Effect.gen(function* () {
+            yield* attachments.addFiles(world.draft, [
+              { kind: "path", path: queued },
+              { kind: "path", path: leftover },
+            ]);
+            const ready = yield* waitForAll(world.draft, "ready", 2);
+            const [first] = draftIn(ready, world.draft)?.attachments ?? [];
+            world.world.server.mode = "down";
+            const sent = yield* attachments.send(world.draft, "Later", [first?.id ?? ""], false);
+            assert.strictEqual(sent.outcome, "queued");
+            // The app stops here, as in a crash: nothing is removed.
+          }),
+        );
+        // An upload the server started whose answer never came back: no record names it.
+        world.files.uploads.push({
+          ...(world.files.uploads[0] ?? assert.fail("No upload")),
+          id: crypto.randomUUID(),
+          name: "unrecorded.txt",
+          status: "uploading",
+          pieces: new Map(),
+        });
+        world.world.server.mode = "up";
+        // The queued message keeps waiting: the server is busy for sends.
+        answerSendsWith(world.world.server, 503, { count: 1000 });
+        const before = world.world.server.requests.length;
+        yield* run(world, () =>
+          Effect.gen(function* () {
+            yield* waitForServer(
+              () =>
+                uploadNamed(world, "leftover.txt")?.status === "removing" &&
+                uploadNamed(world, "unrecorded.txt")?.status === "removing",
+            );
+            yield* settleALot;
+            // One call, keeping the queued message's file; no removal one by one.
+            const calls = world.world.server.requests
+              .slice(before)
+              .filter((request) => request.path === unsentUploadsRemovePath);
+            assert.deepStrictEqual(
+              calls.map((call): unknown => JSON.parse(call.body ?? "{}")),
+              [{ keep: [uploadNamed(world, "queued.txt")?.id] }],
+            );
+            assert.strictEqual(uploadNamed(world, "queued.txt")?.status, "ready");
+            assert.strictEqual(fileRequests(world, "DELETE", "").length, 0);
+            // Only the queued message's record is left.
+            assert.deepStrictEqual(
+              (yield* (yield* Cache).openUploads(ada.id)).map((upload) => upload.fileId),
+              [uploadNamed(world, "queued.txt")?.id],
+            );
+          }),
+        );
+      });
+    },
+  );
+
+  it.effect("asks again while some remain, a bounded number of times", () => {
+    const world = adaWorld();
+    world.files.settings.unsentRemovalsPerCall = 1;
+    for (let index = 0; index < 8; index += 1) {
+      world.files.uploads.push({
+        id: crypto.randomUUID(),
+        workspaceId: world.engine,
+        channelId: world.general.id,
+        uploaderId: ada.id,
+        name: `crashed-${index}.txt`,
+        size: 1,
+        width: null,
+        height: null,
+        pieceSize: filePieceSize,
+        status: "ready",
+        pieces: new Map(),
+        kind: null,
+        preview: null,
+        messageId: null,
+      });
+    }
+    return run(world, () =>
+      Effect.gen(function* () {
+        yield* settleALot;
+        const calls = world.world.server.requests.filter(
+          (request) => request.path === unsentUploadsRemovePath,
+        );
+        assert.strictEqual(calls.length, unsentRemovalMaxCalls);
+        assert.strictEqual(
+          world.files.uploads.filter((upload) => upload.status === "removing").length,
+          unsentRemovalMaxCalls,
+        );
+      }),
+    );
+  });
+
+  it.effect(
+    "asks again at the server's next answer after it could not reach it, then no more",
+    () => {
+      const world = adaWorld();
+      world.files.settings.unsentRemovalDownNext = 1;
+      const calls = () =>
+        world.world.server.requests.filter((request) => request.path === unsentUploadsRemovePath)
+          .length;
+      return run(world, (_attachments, messages) =>
+        Effect.gen(function* () {
+          // The first could not reach the server; its next answer to the
+          // account (a load, at start-up too) asked again.
+          yield* messages.refresh;
+          yield* waitForServer(() => calls() === 2);
+          // Done to the end: further answers ask nothing more.
+          yield* messages.refresh;
+          yield* settleALot;
+          assert.strictEqual(calls(), 2);
+        }),
+      );
     },
   );
 

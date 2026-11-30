@@ -1784,6 +1784,22 @@ values of the window's `draftKeyOf`. The traps:
   works (`Accounts.beforeSignOut`). Leaving a private channel or a
   workspace, and anything else the server refuses, is left to the
   server's sweep, a day after the upload started.
+- The record cannot know everything (a crash before an upload was
+  recorded, a start whose answer was lost, a cache file reduced or set
+  aside), so the same sweep, once per account after start-up, its
+  sign-in or its confirmation, first asks the server to remove every
+  unsent upload of the person but those the drafts and the queue still
+  need (`removeUnsentOnServer`, `POST /api/me/unsent-uploads/remove`,
+  asked again while some remain, at most `unsentRemovalMaxCalls` times),
+  then forgets the records of what it removed. The record stays for
+  removing one upload at a time during a run (a file taken out, a queued
+  message deleted, a sign-out). Never while the queue is unread (the app
+  would not know what to keep), never with more than `maxKeptUploads` to
+  keep, and never while an upload starts (`startsLock`: a start whose id
+  is not in the state yet would be removed). The server removes the
+  person's unsent uploads from every computer: another computer's
+  upload then starts again, and its queued message whose files went is
+  "Not sent" (`files-gone`).
 - A send with files is queued once every file is ready; until then the
   box keeps its text and takes no other send (`DraftAttachmentsView.sending`,
   then `sendEnded`), so a channel's messages keep their order. It goes

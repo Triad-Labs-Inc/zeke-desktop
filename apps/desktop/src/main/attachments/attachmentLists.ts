@@ -104,6 +104,12 @@ export const removalsAtOnce = 3;
 /** At most how many recorded uploads one sweep removes; the next trigger goes on with the rest. */
 export const sweepMaxRemovals = 50;
 
+/**
+ * At most how many times one sweep asks the server to remove the person's
+ * unsent uploads (`removeUnsentUploads`) while its answer says some remain.
+ */
+export const unsentRemovalMaxCalls = 5;
+
 /** Why an attachment waits, while `waiting`. */
 export type WaitReason = "turn" | "offline" | "sign-in" | "too-many";
 
@@ -537,20 +543,18 @@ export const withSendEnded = <Prepared>(
 };
 
 /**
- * The recorded open uploads of `accountId` (`records`, see `open_uploads`
- * in `cacheMigrations.ts`) that nothing will send: no attachment of the
- * account's drafts holds it, and no queued message carries it, except one
- * refused for its files (`files-gone`), which never sends them. Every
- * one of them holds one of the person's open-upload slots on the server
- * until removed. The caller reads `records` before `state` and `queue`,
- * so an upload recorded meanwhile is among what they hold.
+ * The file ids of the uploads `accountId` still needs: every one an
+ * attachment of the account's drafts holds, and every one a queued message
+ * carries, except one refused for its files (`files-gone`), which never
+ * sends them. What the app keeps when it asks the server to remove the
+ * person's other unsent uploads (`removeUnsentUploads`), and what
+ * {@link uploadsToRemove} leaves alone.
  */
-export const uploadsToRemove = <Prepared>(
-  records: ReadonlyArray<OpenUpload>,
+export const neededUploads = <Prepared>(
   state: AttachmentsState<Prepared>,
   accountId: string,
   queue: ReadonlyArray<Pick<UnsentMessage, "files" | "problem">>,
-): ReadonlyArray<OpenUpload> => {
+): ReadonlySet<string> => {
   const needed = new Set<string>();
   for (const draft of state.drafts.values()) {
     if (draft.place.accountId !== accountId) {
@@ -570,6 +574,23 @@ export const uploadsToRemove = <Prepared>(
       needed.add(file.id);
     }
   }
+  return needed;
+};
+
+/**
+ * The recorded open uploads of `accountId` (`records`, see `open_uploads`
+ * in `cacheMigrations.ts`) that nothing will send ({@link neededUploads}).
+ * Every one of them holds one of the person's open-upload slots on the
+ * server until removed. The caller reads `records` before `state` and
+ * `queue`, so an upload recorded meanwhile is among what they hold.
+ */
+export const uploadsToRemove = <Prepared>(
+  records: ReadonlyArray<OpenUpload>,
+  state: AttachmentsState<Prepared>,
+  accountId: string,
+  queue: ReadonlyArray<Pick<UnsentMessage, "files" | "problem">>,
+): ReadonlyArray<OpenUpload> => {
+  const needed = neededUploads(state, accountId, queue);
   return records.filter((upload) => !needed.has(upload.fileId));
 };
 
