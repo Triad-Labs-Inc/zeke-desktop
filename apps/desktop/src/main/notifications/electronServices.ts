@@ -31,14 +31,19 @@ export const electronNotifier = (appPageUrl: string) =>
 /** The notifier, for the window of the app's page `appPageUrl`. */
 function notifierFor(appPageUrl: string) {
   const held = new Set<Notification>();
-  // The notifications shown with an id, by it, while held: a new one replaces it.
-  const byId = new Map<string, Notification>();
+  // The notifications shown with an id, by it, while held, the newest
+  // last: all of them stand for the one notification the system shows.
+  const byId = new Map<string, ReadonlyArray<Notification>>();
   let refusalLogged = false;
+  // Lets go of `notification`, and of every other one shown under its id.
   const release = (notification: Notification) => {
     held.delete(notification);
     for (const [id, shown] of byId) {
-      if (shown === notification) {
+      if (shown.includes(notification)) {
         byId.delete(id);
+        for (const other of shown) {
+          held.delete(other);
+        }
       }
     }
   };
@@ -67,20 +72,28 @@ function notifierFor(appPageUrl: string) {
             ...(id === undefined ? {} : { id }),
           });
           // A notification shown with an `id` replaces the one still shown
-          // under it (the reactions to one message within a minute): the
-          // held one is closed first, which takes it off the screen and out
-          // of Notification Center, and the new one carries the same id,
-          // which macOS (`UNNotificationRequest`'s identifier) and Windows
-          // (the toast's tag) treat as the same notification, so at most
-          // one shows. Linux has no ids: closing the held one is all it
-          // does there.
-          const replaced = id === undefined ? undefined : byId.get(id);
-          if (replaced !== undefined) {
-            release(replaced);
-            replaced.close();
+          // under it (the reactions to one message within a minute). On
+          // macOS and Windows the system does it by the id
+          // (`UNNotificationRequest`'s identifier, which the system
+          // replaces on adding a request with the same one; the toast's
+          // tag), so the earlier one is NOT closed: Electron's close()
+          // removes delivered notifications by that identifier, an
+          // asynchronous call with no order against the new one's, which
+          // could take the new one away too. The earlier one stays held,
+          // with its click: Electron matches a click on macOS to the first
+          // of its notifications with the identifier, which may be the
+          // earlier object (one let go would drop the click). All of them
+          // are let go together. Linux has no ids: closing the held one is
+          // the only way to replace it there.
+          const replaced = id === undefined ? [] : (byId.get(id) ?? []);
+          if (process.platform === "linux") {
+            for (const earlier of replaced) {
+              release(earlier);
+              earlier.close();
+            }
           }
           if (id !== undefined) {
-            byId.set(id, notification);
+            byId.set(id, [...(byId.get(id) ?? []), notification]);
           }
           notification.on("click", () => {
             release(notification);

@@ -2656,8 +2656,10 @@ the route, the room's rules and the setting against the local Postgres
 and the fake rooms, the main process with the fake server, the fake room
 and a fake notifier, and the row in jsdom. A real notification, its
 click, and the combined one replacing the first in place (the same id,
-no second banner) are for a maintainer to confirm in a signed build on a
-Mac.
+no second banner, one entry in Notification Center: the grouping has
+not been seen on a signed build) are for a maintainer to confirm in a
+signed build on a Mac, on each release ("Check a release" in
+`docs/operations/releases.md`).
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
