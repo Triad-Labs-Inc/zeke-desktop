@@ -20,16 +20,17 @@ export const sweepBatchSize = 100;
 /**
  * How long each of the sweep's three steps may go on taking batches: 10
  * seconds of wall time, so a run lasts about 30 seconds at most. A
- * scheduled run may last far longer (Cloudflare documents 15 minutes of
- * wall time for a Cron Trigger, and 30 seconds of CPU time by default);
- * the run spends its time waiting on Postgres and R2, not on the CPU.
+ * scheduled run may last far longer (Cloudflare's limits, as recalled and
+ * not checked again when this was written: 15 minutes of wall time for a
+ * Cron Trigger, 30 seconds of CPU time by default); the run spends its
+ * time waiting on Postgres and R2, not on the CPU.
  */
 export const sweepStepMillis = 10_000;
 
 /**
  * The most calls to the store one run makes, so it stays well inside a
- * Worker invocation's subrequest limit (1,000 on the Workers Paid plan
- * when this was written). A batch is taken only while a whole batch's
+ * Worker invocation's subrequest limit (1,000 on the Workers Paid plan as
+ * recalled, not checked again when this was written; it may be higher). A batch is taken only while a whole batch's
  * worst case still fits: one abort per row and its removal calls.
  */
 export const sweepStoreCalls = 800;
