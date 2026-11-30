@@ -197,8 +197,10 @@ const refuseNewerLayout = (filePath: string) => {
 
 /**
  * Brings the file's layout up to date, or throws when it cannot. Returns
- * whether it ran any step: a step may write over text (layout 9 empties
- * excerpts), which the write-ahead log keeps until it is truncated.
+ * whether it ran any step: a step may write over text, which the
+ * write-ahead log keeps until it is truncated. (Step 9 writes over none:
+ * it drops every run, whose rows the chunked deletion takes, and that
+ * deletion truncates the log when it ends.)
  */
 const migrate = (database: DatabaseSync): boolean => {
   const version = layoutOf(database);

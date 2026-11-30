@@ -929,7 +929,7 @@ describe("what layout 9 leaves on the disk", () => {
           assert.isUndefined(yield* cache.newestMessages(keyOf(generalId), 50));
           yield* waitUntil(
             () => !markerOnDisk(folder, kept),
-            "The emptied excerpt stayed on the disk.",
+            "The excerpt of the dropped run stayed on the disk.",
           );
         }),
       );
