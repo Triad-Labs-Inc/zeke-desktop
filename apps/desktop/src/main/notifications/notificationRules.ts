@@ -669,15 +669,13 @@ export interface ReactionContentFacts {
 /**
  * The notification of reactions to the person's message, worded as a
  * message's is ({@link notificationContent}: "in # channel" for a
- * channel, nothing more for any conversation, one-to-one or group): one
- * person and one emoji, "Priya reacted 🎉 in # general"; otherwise "Priya
- * reacted in # general" or "Priya and 3 others reacted in # general",
- * counting people, with the emoji (each once, at most
- * {@link maxReactionEmojiShown}) before the body. The first to react is
+ * channel, nothing more for any conversation, one-to-one or group), with
+ * the emoji (each once, at most {@link maxReactionEmojiShown}, then "…")
+ * in the title: "Priya reacted 🎉 in # general", or, counting people,
+ * "Priya and 3 others reacted 🎉 👍 in # general". The first to react is
  * named; one the app could not name is "Someone". The workspace's name
  * below, and the body "To your message: " and the text, plain, cut to
- * {@link bodyMaxLength}; with "Show the message" off, the text is left
- * out (the emoji stay, for a combined one).
+ * {@link bodyMaxLength}; with "Show the message" off, the body is empty.
  */
 export const reactionContent = (facts: ReactionContentFacts): NotificationContent => {
   const { group } = facts;
@@ -685,17 +683,17 @@ export const reactionContent = (facts: ReactionContentFacts): NotificationConten
   const others = group.reactors.length - 1;
   const who =
     others <= 0 ? name : `${name} and ${String(others)} ${others === 1 ? "other" : "others"}`;
-  const single = others <= 0 && group.emoji.length === 1;
-  const verb = single ? `reacted ${group.emoji[0] ?? ""}` : "reacted";
-  const title = titleIn(`${who} ${verb}`, facts.place);
-  const text = facts.showMessage
-    ? `To your message: ${plainTextOf(group.message.text, group.message.mentions)}`
-    : "";
   const emoji = `${group.emoji.slice(0, maxReactionEmojiShown).join(" ")}${
     group.emoji.length > maxReactionEmojiShown ? " …" : ""
   }`;
-  const body = single ? text : [emoji, text].filter((part) => part !== "").join(" ");
-  return { title, subtitle: facts.workspaceName, body: cut(body, bodyMaxLength) };
+  const title = titleIn(`${who} reacted ${emoji}`, facts.place);
+  const body = facts.showMessage
+    ? cut(
+        `To your message: ${plainTextOf(group.message.text, group.message.mentions)}`,
+        bodyMaxLength,
+      )
+    : "";
+  return { title, subtitle: facts.workspaceName, body };
 };
 
 /** Where a notification's click takes the person. */

@@ -1735,9 +1735,9 @@ describe("Reactions to Ada's messages", () => {
             reacts(setup, engine, mine, linus, "👍");
             yield* waitUntil("two", () => notifier.shown.length === 2);
             assert.deepStrictEqual(said(notifier.shown[1]), {
-              title: "Grace and 1 other reacted in # plans",
+              title: "Grace and 1 other reacted 🎉 👍 in # plans",
               subtitle: "Analytical Engine",
-              body: "🎉 👍 To your message: Ship it",
+              body: "To your message: Ship it",
               // The replacement is silent: the first already sounded.
               silent: true,
             });
@@ -1746,9 +1746,9 @@ describe("Reactions to Ada's messages", () => {
             reacts(setup, engine, mine, quinn, "👍");
             yield* waitUntil("four", () => notifier.shown.length === 4);
             assert.deepStrictEqual(said(notifier.shown[3]), {
-              title: "Grace and 3 others reacted in # plans",
+              title: "Grace and 3 others reacted 🎉 👍 in # plans",
               subtitle: "Analytical Engine",
-              body: "🎉 👍 To your message: Ship it",
+              body: "To your message: Ship it",
               silent: true,
             });
             // Every one replaced the first: one notification on screen.
@@ -1797,9 +1797,9 @@ describe("Reactions to Ada's messages", () => {
           yield* waitUntil("all", () => notifier.shown.length === 1 + fans.length);
           assert.lengthOf(messageReads(world, plans), 1, "one read for the whole minute");
           assert.deepStrictEqual(said(notifier.shown.at(-1)), {
-            title: "Grace and 20 others reacted in # plans",
+            title: "Grace and 20 others reacted 🎉 👍 in # plans",
             subtitle: "Analytical Engine",
-            body: "🎉 👍 To your message: Popular",
+            body: "To your message: Popular",
             silent: true,
           });
 

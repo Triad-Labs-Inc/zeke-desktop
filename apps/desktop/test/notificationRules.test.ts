@@ -808,36 +808,34 @@ describe("What a reaction's notification says", () => {
     assert.strictEqual(content({ showMessage: false }).title, "Priya reacted 🎉 in # general");
   });
 
-  it("several: counts people, with the emoji before the body", () => {
+  it("several: counts people, with the emoji in the title", () => {
     const four = group({ reactors: ["priya", "a", "b", "c"], emoji: ["🎉", "👍"] });
     assert.deepStrictEqual(content({ group: four }), {
-      title: "Priya and 3 others reacted in # general",
+      title: "Priya and 3 others reacted 🎉 👍 in # general",
       subtitle: "Analytical Engine",
-      body: "🎉 👍 To your message: Ship it today",
+      body: "To your message: Ship it today",
     });
     assert.strictEqual(
       content({ group: group({ reactors: ["priya", "a"] }) }).title,
-      "Priya and 1 other reacted in # general",
+      "Priya and 1 other reacted 🎉 in # general",
     );
-    // One person with two emoji: no count, the emoji in the body.
-    assert.deepStrictEqual(content({ group: group({ emoji: ["🎉", "👍"] }), place: direct }), {
-      title: "Priya reacted",
+    assert.deepStrictEqual(content({ group: four, place: direct, showMessage: false }), {
+      title: "Priya and 3 others reacted 🎉 👍",
       subtitle: "Analytical Engine",
-      body: "🎉 👍 To your message: Ship it today",
+      body: "",
     });
-    assert.strictEqual(
-      content({ group: four, showMessage: false }).body,
-      "🎉 👍",
-      "the emoji stay with the text left out",
-    );
   });
 
   it("shows at most a few emoji, and Someone for a reactor it could not name", () => {
     const many = ["🎉", "👍", "🚀", "❤️", "👀", "🙌", "🔥"];
     assert.strictEqual(many.length > maxReactionEmojiShown, true);
-    assert.strictEqual(
-      content({ group: group({ reactors: ["x", "y"], emoji: many }), showMessage: false }).body,
-      "🎉 👍 🚀 ❤️ 👀 …",
+    assert.deepStrictEqual(
+      content({ group: group({ reactors: ["x", "y"], emoji: many }), showMessage: false }),
+      {
+        title: "Priya and 1 other reacted 🎉 👍 🚀 ❤️ 👀 … in # general",
+        subtitle: "Analytical Engine",
+        body: "",
+      },
     );
     assert.strictEqual(
       content({ group: group({ firstReactorName: null }) }).title,
