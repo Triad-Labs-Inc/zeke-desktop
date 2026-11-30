@@ -401,7 +401,9 @@ describe("The tray", () => {
         { canSend: false },
       ),
     });
-    expect(await screen.findByText("312 MB. The most is 100 MB.")).toBeTruthy();
+    const sentence = await screen.findByText("312 MB. The most is 100 MB.");
+    // As wide as every other tile: the sentence wraps instead.
+    expect(sentence.closest(".h-16")?.classList.contains("w-[228px]")).toBe(true);
     const send = screen.getByRole("button", { name: "Send" });
     expect(send.hasAttribute("data-disabled")).toBe(true);
   });

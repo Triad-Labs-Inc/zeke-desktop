@@ -7,7 +7,7 @@ import { cn } from "../lib/utils.ts";
  * A file named on a 228 by 64 tile: a 36-pixel icon, its name cut in the
  * middle (`middleCut`, the whole name in its tooltip) and `detail` under
  * it ("PDF · 2.4 MB"), or for a file with a problem, the problem, in the
- * destructive colour with its outline. `children` go on top (the tray's
+ * destructive colour with its outline, on two lines when it needs them. `children` go on top (the tray's
  * remove button and progress bar). The tray uses it, and so does an
  * unsent message's row. Presentational: it draws what it is given.
  */
@@ -28,9 +28,11 @@ export function FileTile({
   return (
     <div
       className={cn(
-        "relative flex h-16 shrink-0 items-center gap-2.5 rounded-lg border px-3",
-        // A problem's sentence is longer than a type and a size.
-        problem ? "w-[250px] border-destructive" : "w-[228px]",
+        // Every tile is 228 wide: a problem's sentence, longer than a type
+        // and a size ("312 MB. The most is 100 MB."), wraps to a second
+        // line, which the 64-pixel height holds under the name.
+        "relative flex h-16 w-[228px] shrink-0 items-center gap-2.5 rounded-lg border px-3",
+        problem && "border-destructive",
       )}
     >
       <div className={cn("flex min-w-0 flex-1 items-center gap-2.5", dimmed && "opacity-55")}>
