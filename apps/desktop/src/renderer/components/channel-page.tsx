@@ -192,7 +192,13 @@ export function ChannelPage({
     shownMessages?.editAvailability,
     shownLive?.connection === "reconnecting",
   );
-  const editLast = () => editLastOf(shownMessages?.messages ?? [], editBlocked, mainEditing.start);
+  const editLast = () =>
+    editLastOf(
+      shownMessages?.messages ?? [],
+      shownMessages?.unsent ?? [],
+      editBlocked,
+      mainEditing.start,
+    );
   // Worked out once: the text boxes show it, and while it says the app is
   // offline the lists leave out their own "some may be missing" line.
   const queueLine = canPost ? sendQueueLine(shownMessages, messages.view?.unsentCounts) : null;

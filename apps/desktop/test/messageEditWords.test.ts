@@ -46,10 +46,19 @@ describe("editLastOf", () => {
       { id: "a", canEdit: true },
       { id: "b", canEdit: false },
     ];
-    assert.isTrue(editLastOf(messages, null, start));
-    assert.isFalse(editLastOf(messages, "You are offline", start));
-    assert.isFalse(editLastOf([{ id: "b", canEdit: false }], null, start));
+    assert.isTrue(editLastOf(messages, [], null, start));
+    assert.isFalse(editLastOf(messages, [], "You are offline", start));
+    assert.isFalse(editLastOf([{ id: "b", canEdit: false }], [], null, start));
     assert.deepStrictEqual(started, ["a"]);
+  });
+
+  it("does nothing while the person's newest message is one the server has not saved", () => {
+    const started: Array<string> = [];
+    const start = (messageId: string) => started.push(messageId);
+    assert.isFalse(
+      editLastOf([{ id: "a", canEdit: true }], [{ clientMessageId: "q-1" }], null, start),
+    );
+    assert.deepStrictEqual(started, []);
   });
 });
 

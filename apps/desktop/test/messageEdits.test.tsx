@@ -142,6 +142,22 @@ const mine = message(
 );
 const lunch = message(3, "Lunch?");
 
+type UnsentEncoded = ChannelMessages["unsent"][number];
+/** One of the person's messages the server has not saved, in the main list or (`reply`) a thread. */
+const unsent = (
+  clientMessageId: string,
+  status: UnsentEncoded["status"],
+  reply: UnsentEncoded["reply"] = null,
+): UnsentEncoded => ({
+  clientMessageId,
+  text: "On its way",
+  status,
+  problem: status === "not-sent" ? "Zeke could not send it." : null,
+  canDelete: status === "not-sent",
+  authorName: ada.name,
+  reply,
+});
+
 const messagesView = (extra: Partial<ChannelMessages> = {}): MessagesViewEncoded => ({
   ...emptyMessages,
   channel: {
@@ -529,6 +545,20 @@ describe("The keys that start an edit", () => {
     await waitFor(() => expect(document.activeElement).toBe(mainBox()));
   });
 
+  it("Up arrow does nothing while the person's newest message is not saved yet", async () => {
+    for (const status of ["waiting", "sending", "not-sent"] as const) {
+      const zeke = renderEdits({ messages: messagesView({ unsent: [unsent("q-1", status)] }) });
+      await mainList();
+      fireEvent.keyDown(mainBox(), { key: "ArrowUp" });
+      expect(queryEditBox()).toBeNull();
+      // Saved, it no longer stands in the way.
+      act(() => zeke.pushMessages(messagesView()));
+      fireEvent.keyDown(mainBox(), { key: "ArrowUp" });
+      expect(editBox(rowOf(await mainList(), "Ask"))).toBeTruthy();
+      cleanup();
+    }
+  });
+
   it("Up arrow does nothing while the mention picker is open", async () => {
     renderEdits();
     await mainList();
@@ -795,5 +825,27 @@ describe("In the thread panel", () => {
     const replyBox = within(shown).getByRole("textbox", { name: "Reply in thread" });
     fireEvent.keyDown(replyBox, { key: "ArrowUp" });
     expect(editBox(rowOf(shown, "On it"))).toBeTruthy();
+  });
+
+  it("leaves Up arrow alone while the person's newest reply is not saved yet", async () => {
+    const waitingReply = unsent("q-2", "waiting", {
+      parentMessageId: parent.id,
+      parentExcerpt: parent.text,
+      parentExcerptCut: false,
+      alsoInChannel: false,
+    });
+    renderEdits({
+      messages: messagesView({
+        messages: [fromGrace, parent],
+        thread: { ...withThread.channel!.thread!, unsent: [waitingReply] },
+      }),
+    });
+    const shown = await panel();
+    const replyBox = within(shown).getByRole("textbox", { name: "Reply in thread" });
+    fireEvent.keyDown(replyBox, { key: "ArrowUp" });
+    expect(queryEditBox()).toBeNull();
+    // The main list's box goes by the main list's unsent messages alone.
+    fireEvent.keyDown(mainBox(), { key: "ArrowUp" });
+    expect(editBox(rowOf(await mainList(), "Plan for today"))).toBeTruthy();
   });
 });

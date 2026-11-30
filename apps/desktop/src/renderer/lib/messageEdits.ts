@@ -117,16 +117,20 @@ export const editHint = "Enter saves. Esc cancels.";
 /**
  * The Up arrow in an empty text box: opens the edit box (`start`) on the
  * last of `messages` the person may edit, unless editing is off now
- * (`blocked`, from {@link editBlockedReason}) or there is none. Says
- * whether it did.
+ * (`blocked`, from {@link editBlockedReason}) or there is none. Nor while
+ * the list shows any of the person's messages the server has not saved
+ * (`unsent`, which the list draws after `messages`): the newest of theirs
+ * is then one that cannot be edited, and an older one, maybe far up the
+ * list, is not what they meant. Says whether it did.
  */
 export const editLastOf = (
   messages: ReadonlyArray<{ readonly id: string; readonly canEdit: boolean }>,
+  unsent: ReadonlyArray<unknown>,
   blocked: string | null,
   start: (messageId: string) => void,
 ): boolean => {
   const last = lastEditable(messages);
-  if (blocked !== null || last === undefined) {
+  if (blocked !== null || unsent.length > 0 || last === undefined) {
     return false;
   }
   start(last.id);
