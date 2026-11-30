@@ -8,6 +8,7 @@ import {
   InvalidWorkspaceRequest,
   maxFileSize,
   NotSignedIn,
+  storeMinPieceSize,
   TooManyOpenUploads,
   TooManyUploads,
   WorkspaceActionNotAllowed,
@@ -21,6 +22,7 @@ import {
   classifyUploadFailure,
   draftKeyOf,
   draftOf,
+  isUsableStart,
   type NewAttachment,
   noAttachments,
   problemSentence,
@@ -274,5 +276,19 @@ describe("the view", () => {
     expect(view.drafts[0]).toMatchObject({ offline: true, canSend: true, sending: null });
     const emptied = withoutAttachment(offline, draftKeyOf(place), "attachment-0");
     expect(attachmentsViewOf(emptied).drafts).toEqual([]);
+  });
+});
+
+describe("the server's answer to a start", () => {
+  it("is followed only for pieces the store takes, at most 8 MiB, as many as the size needs", () => {
+    const size = 2 * filePieceSize + 3;
+    expect(isUsableStart(size, { pieceSize: filePieceSize, pieces: 3 })).toBe(true);
+    expect(isUsableStart(size, { pieceSize: storeMinPieceSize, pieces: 4 })).toBe(true);
+    expect(isUsableStart(10, { pieceSize: filePieceSize, pieces: 1 })).toBe(true);
+    // Too small for the store, too large to hold, or the wrong count.
+    expect(isUsableStart(size, { pieceSize: storeMinPieceSize - 1, pieces: 4 })).toBe(false);
+    expect(isUsableStart(size, { pieceSize: filePieceSize + 1, pieces: 3 })).toBe(false);
+    expect(isUsableStart(size, { pieceSize: filePieceSize, pieces: 2 })).toBe(false);
+    expect(isUsableStart(size, { pieceSize: filePieceSize, pieces: 4 })).toBe(false);
   });
 });

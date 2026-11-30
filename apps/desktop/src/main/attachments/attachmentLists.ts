@@ -21,6 +21,8 @@ import {
   maxFilesPerMessage,
   maxOpenUploads,
   pieceLengthOf,
+  piecesOf,
+  storeMinPieceSize,
 } from "@zeke/shared/messageFileRules";
 import { type FileCallFailure, ServerUnreachable } from "../ServerApi.ts";
 
@@ -547,6 +549,23 @@ export const classifyUploadFailure = (failure: FileCallFailure): UploadFailureOu
   // `RequestNotEncoded` (a bug), and answers the file routes never give.
   return { kind: "failed", problem: "upload-failed" };
 };
+
+/**
+ * Whether the server's answer to starting the upload of a file of `size`
+ * bytes can be followed: pieces no smaller than the store takes
+ * (`storeMinPieceSize`) and no larger than `filePieceSize` (an upload
+ * holds one piece in memory at a time), and as many of them as `size`
+ * needs. Anything else is a server this app does not understand, and the
+ * upload fails rather than read or send what it says.
+ */
+export const isUsableStart = (
+  size: number,
+  started: { readonly pieceSize: number; readonly pieces: number },
+) =>
+  Number.isSafeInteger(started.pieceSize) &&
+  started.pieceSize >= storeMinPieceSize &&
+  started.pieceSize <= filePieceSize &&
+  started.pieces === piecesOf(size, started.pieceSize);
 
 /** `attachment` failed with `problem`: what the server holds of it is kept, to go on from. */
 export const failedWith = (

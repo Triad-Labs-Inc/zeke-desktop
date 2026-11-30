@@ -26,6 +26,7 @@ import {
   draftKeyOf,
   draftOf,
   failedWith,
+  isUsableStart,
   type LeftOut,
   type NewAttachment,
   noAttachments,
@@ -115,8 +116,14 @@ const sendResult = (
   clientMessageId: string | null,
 ): AttachmentsSendResult => ({ outcome, clientMessageId });
 
+/** The server answered a start this app cannot follow (`isUsableStart`); the upload is removed. */
+class UnusableStart extends Schema.TaggedError<UnusableStart, { readonly brand: unique symbol }>()(
+  "UnusableStart",
+  {},
+) {}
+
 /** A failure of one upload's calls, or of reading its file. */
-type UploadFailure = FileCallFailure | SourceUnreadable;
+type UploadFailure = FileCallFailure | SourceUnreadable | UnusableStart;
 
 /** An upload whose attachment was removed meanwhile, which stops quietly. */
 class AttachmentGone extends Schema.TaggedError<
@@ -432,8 +439,12 @@ const makeAttachments = Effect.gen(function* () {
               size,
               ...(width !== null && height !== null ? { width, height } : {}),
             });
+            if (!isUsableStart(size, started)) {
+              yield* removeFromServer(place, started.fileId);
+              return yield* new UnusableStart();
+            }
             // The pieces are cut as the server says (`pieceSize`).
-            yield* changeAttachment(key, id, (now) => ({
+            return yield* changeAttachment(key, id, (now) => ({
               ...now,
               fileId: started.fileId,
               piecesStored: 0,
@@ -503,9 +514,10 @@ const makeAttachments = Effect.gen(function* () {
       const startsOver =
         !(failure instanceof AttachmentGone) &&
         !(failure instanceof SourceUnreadable) &&
+        !(failure instanceof UnusableStart) &&
         classifyUploadFailure(failure).kind === "start-over";
       if (!startsOver) {
-        return yield* Effect.fail(failure);
+        return yield* failure;
       }
       const before = yield* current(key, id);
       if (before.fileId !== null) {
@@ -524,6 +536,13 @@ const makeAttachments = Effect.gen(function* () {
     failure: UploadFailure,
   ) =>
     Effect.gen(function* () {
+      if (failure instanceof UnusableStart) {
+        yield* Effect.logWarning("The server started an upload in pieces this app cannot send.");
+        yield* update((now) =>
+          withAttachment(now, key, id, (held) => failedWith(held, "upload-failed")),
+        );
+        return;
+      }
       if (failure instanceof SourceUnreadable) {
         yield* Effect.logWarning("A file changed or could not be read while it uploaded.");
         yield* update((now) =>

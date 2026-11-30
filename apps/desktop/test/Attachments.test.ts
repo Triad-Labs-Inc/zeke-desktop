@@ -632,6 +632,33 @@ describe("an attachment's upload", () => {
     },
   );
 
+  it.effect("fails, and removes the upload, when the server answers pieces it cannot send", () => {
+    const world = adaWorld();
+    const fileId = crypto.randomUUID();
+    world.files.faults.push({
+      method: "POST",
+      pathEnd: "/files",
+      answer: {
+        status: 200,
+        body: { _tag: "FileUploadStarted", fileId, pieceSize: 1024, pieces: 1 },
+      },
+    });
+    const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+        const failed = yield* waitForAll(world.draft, "failed", 1);
+        assert.strictEqual(
+          draftIn(failed, world.draft)?.attachments[0]?.problem,
+          "Upload failed. Try again",
+        );
+        yield* settleALot;
+        assert.strictEqual(fileRequests(world, "PUT", "").length, 0);
+        assert.strictEqual(fileRequests(world, "DELETE", fileId).length, 1);
+      }),
+    );
+  });
+
   it.effect("starts again on the server's limit of uploads after a pause", () => {
     const world = adaWorld();
     world.files.settings.tooManyNext = 1;
