@@ -369,6 +369,50 @@ describe("Saving and cancelling", () => {
     ]);
   });
 
+  it("cancels with Escape from anywhere in the box: Save, Cancel, the formatting row", async () => {
+    const zeke = renderEdits();
+    const user = userEvent.setup();
+    for (const name of ["Save", "Cancel", "Bold", "Show formatting"]) {
+      const row = rowOf(await mainList(), "Ask");
+      const box = await editFromMenu(user, row);
+      await user.type(box, "?", { skipClick: true });
+      within(row).getByRole("button", { name }).focus();
+      await user.keyboard("{Escape}");
+      expect(queryEditBox()).toBeNull();
+    }
+    expect(callsNamed(zeke, "editMessage")).toEqual([]);
+  });
+
+  it("leaves Escape to a popover opened from the box, then cancels", async () => {
+    // The emoji picker measures its rows; jsdom lays nothing out.
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    renderEdits();
+    const row = rowOf(await mainList(), "Ask");
+    const user = userEvent.setup();
+    const box = await editFromMenu(user, row);
+    await user.click(within(row).getByRole("button", { name: "Add an emoji" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add an emoji" });
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(editBox(row)).toBe(box);
+    await user.click(within(row).getByRole("button", { name: "Link" }));
+    await screen.findByRole("dialog", { name: "Add a link" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(editBox(row)).toBe(box);
+    box.focus();
+    await user.keyboard("{Escape}");
+    expect(queryEditBox()).toBeNull();
+  });
+
   it("keeps Enter for a new line inside a code block, where Cmd+Enter saves", async () => {
     const code = message(4, "```\nlet x = 1", {}, ada);
     const zeke = renderEdits({ messages: messagesView({ messages: [fromGrace, code] }) });
@@ -833,6 +877,14 @@ describe("In the thread panel", () => {
     expect(queryEditBox()).toBeNull();
     expect(screen.getByRole("complementary", { name: "Thread" })).toBeTruthy();
     expect(callsNamed(zeke, "closeThread")).toEqual([]);
+    // From the box's Save too: the edit first, the panel only after.
+    await editFromMenu(user, rowOf(shown, "On it"));
+    within(rowOf(shown, "On it")).getByRole("button", { name: "Save" }).focus();
+    await user.keyboard("{Escape}");
+    expect(queryEditBox()).toBeNull();
+    expect(callsNamed(zeke, "closeThread")).toEqual([]);
+    await user.keyboard("{Escape}");
+    expect(callsNamed(zeke, "closeThread")).toHaveLength(1);
   });
 
   it("edits the person's last reply with Up arrow in its empty text box", async () => {

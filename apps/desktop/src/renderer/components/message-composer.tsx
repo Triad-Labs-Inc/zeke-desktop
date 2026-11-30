@@ -168,8 +168,8 @@ export interface ComposerEdit {
  * its tokens (`toTypedText`), takes the focus with the caret at the end,
  * and keeps what is typed in `edit.drafts`, never the channel's draft. Its
  * bottom row ends with Cancel and Save in place of Send; Enter saves, with
- * the same key rules as sending, and Escape cancels, after the picker and
- * the popovers have had it (the thread panel leaves an Escape from inside
+ * the same key rules as sending, and Escape anywhere in the box cancels,
+ * after the picker and the popovers have had it (the thread panel leaves an Escape from inside
  * `[data-message-edit]` alone). Save sends what the box shows after the
  * mention conversion, as Send does; unchanged since it opened, it only
  * closes. While the box is empty or only spaces, Save is off and Enter
@@ -499,14 +499,6 @@ export function MessageComposer({
     // Chromium marks that keydown as composing, and older ones as key code 229.
     const composingNow =
       composing.current || event.nativeEvent.isComposing || event.keyCode === 229;
-    if (event.key === "Escape" && edit !== undefined) {
-      // The picker's first: Escape closes it (see `trigger-menu`).
-      if (!picker.isOpen() && !composingNow) {
-        event.preventDefault();
-        cancelEdit();
-      }
-      return;
-    }
     if (
       event.key === "ArrowUp" &&
       onEditLast !== undefined &&
@@ -555,6 +547,30 @@ export function MessageComposer({
     } else {
       save();
     }
+  };
+
+  /**
+   * Escape anywhere in the edit box (its text, Save, Cancel, the
+   * formatting row) cancels the edit, once what was opened from the box
+   * had it: the mention picker (see `trigger-menu`), a popover, the
+   * broadcast warning, or an input method's word.
+   */
+  const onEditKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (edit === undefined || event.key !== "Escape" || event.defaultPrevented) {
+      return;
+    }
+    const composingNow =
+      composing.current || event.nativeEvent.isComposing || event.keyCode === 229;
+    const openedFromBox =
+      event.target instanceof Element &&
+      event.target.closest(
+        '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
+      ) !== null;
+    if (composingNow || picker.isOpen() || linkTarget !== null || openedFromBox) {
+      return;
+    }
+    event.preventDefault();
+    cancelEdit();
   };
 
   let line: ReactNode = null;
@@ -613,6 +629,7 @@ export function MessageComposer({
       // For the thread panel: an Escape from inside an edit box (its text,
       // its popovers) is the box's, never the panel's.
       data-message-edit={edit === undefined ? undefined : "true"}
+      onKeyDown={onEditKeyDown}
       className={cn(
         "flex shrink-0 flex-col",
         edit === undefined ? "gap-1.5 px-6 pb-1" : "min-w-0 flex-1 gap-2",
