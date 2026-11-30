@@ -28,9 +28,11 @@ import {
   type NewAttachment,
   noAttachments,
   problemSentence,
+  removalOutcome,
   sendableIds,
   sendReadiness,
   uploadedBytesOf,
+  uploadsToRemove,
   withAdded,
   withAttachment,
   withDraft,
@@ -393,5 +395,67 @@ describe("Try again on a file that changed", () => {
       sourceStale: false,
       fileId: null,
     });
+  });
+});
+
+/** A recorded open upload of `place`'s channel. */
+const upload = (fileId: string) => ({
+  workspaceId: place.workspaceId,
+  channelId: place.channelId,
+  fileId,
+});
+
+/** A file a queued message carries. */
+const file = (id: string) => ({
+  id,
+  name: `${id}.txt`,
+  size: 1,
+  kind: null,
+  width: null,
+  height: null,
+  hasPreview: false,
+});
+
+describe("uploads nothing will send", () => {
+  it("are the recorded ones no draft of the account holds and no queued message carries", () => {
+    const { state } = added(1);
+    const drafted = withAttachment(state, draftKeyOf(place), "attachment-0", (attachment) => ({
+      ...attachment,
+      fileId: "in-a-draft",
+    }));
+    // Another account's draft says nothing of this one's uploads.
+    const other = withAdded(
+      drafted,
+      { ...place, accountId: "graceUserId00000000000000000000g" },
+      [newFile(9)],
+      noneLeftOut,
+    ).state;
+    const elsewhere = withAttachment(
+      other,
+      draftKeyOf({ ...place, accountId: "graceUserId00000000000000000000g" }),
+      "attachment-9",
+      (attachment) => ({ ...attachment, fileId: "graces" }),
+    );
+    const records = ["in-a-draft", "queued", "refused-for-files", "graces", "left"].map(upload);
+    const queue = [
+      { files: [file("queued")], problem: null },
+      { files: [file("refused-for-files")], problem: "files-gone" as const },
+      { problem: null },
+    ];
+    expect(
+      uploadsToRemove(records, elsewhere, place.accountId, queue).map((one) => one.fileId),
+    ).toEqual(["refused-for-files", "graces", "left"]);
+  });
+
+  it.each([
+    [new FileNotFound({ message: "" }), "done"],
+    [new ChannelNotFound({ message: "" }), "done"],
+    [new WorkspaceNotFound({ message: "" }), "done"],
+    [new ServerUnreachable({ reason: "unexpected-answer" }), "done"],
+    [new ServerUnreachable({ reason: "network" }), "wait"],
+    [new ServerUnreachable({ reason: "unavailable" }), "wait"],
+    [new NotSignedIn({ message: "" }), "sign-in"],
+  ] as const)("say what a failed removal means for its record (%o)", (failure, outcome) => {
+    expect(removalOutcome(failure)).toBe(outcome);
   });
 });

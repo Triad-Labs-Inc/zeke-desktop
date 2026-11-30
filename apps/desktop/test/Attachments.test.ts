@@ -52,7 +52,12 @@ import {
 import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
 import { installChannelRoutes, makeChannelsWorld, waitForChannels } from "./channelsFakes.ts";
 import { installMemberRoutes, makeMembersWorld } from "./membersFakes.ts";
-import { installMessageRoutes, makeMessagesWorld, waitForMessages } from "./messagesFakes.ts";
+import {
+  answerSendsWith,
+  installMessageRoutes,
+  makeMessagesWorld,
+  waitForMessages,
+} from "./messagesFakes.ts";
 import { makeWorkspacesWorld, waitForWorkspaces } from "./workspacesFakes.ts";
 
 /**
@@ -1093,6 +1098,169 @@ describe("sending with files", () => {
             alsoInChannel: true,
           },
         );
+      }),
+    );
+  });
+});
+
+/** Waits until `done` holds of the fake server, letting background work run. */
+const waitForServer = (done: () => boolean) =>
+  Effect.gen(function* () {
+    for (let attempt = 0; attempt < 400; attempt += 1) {
+      if (done()) return true;
+      yield* settle;
+    }
+    return false;
+  }).pipe(
+    Effect.flatMap((reached) =>
+      reached
+        ? Effect.void
+        : Effect.die(new Error("The fake server never reached the expected state.")),
+    ),
+  );
+
+/** The status of the upload named `name` on the fake server. */
+const uploadNamed = (setup: AdaWorld, name: string) =>
+  setup.files.uploads.find((upload) => upload.name === name);
+
+describe("uploads nothing will send", () => {
+  it.effect(
+    "are removed at the next start after a crash, but never a queued message's files",
+    () => {
+      const world = adaWorld();
+      const queued = writeTestFile(world.folder, "queued.txt", patternBytes(10, 1));
+      const leftover = writeTestFile(world.folder, "leftover.txt", patternBytes(10, 2));
+      return Effect.gen(function* () {
+        yield* run(world, (attachments) =>
+          Effect.gen(function* () {
+            yield* attachments.addFiles(world.draft, [
+              { kind: "path", path: queued },
+              { kind: "path", path: leftover },
+            ]);
+            const ready = yield* waitForAll(world.draft, "ready", 2);
+            const [first] = draftIn(ready, world.draft)?.attachments ?? [];
+            world.world.server.mode = "down";
+            const sent = yield* attachments.send(world.draft, "Later", [first?.id ?? ""], false);
+            assert.strictEqual(sent.outcome, "queued");
+            // The app stops here, as in a crash: nothing is removed.
+          }),
+        );
+        assert.deepStrictEqual(
+          world.files.uploads.map((upload) => upload.status),
+          ["ready", "ready"],
+        );
+        world.world.server.mode = "up";
+        yield* run(world, () =>
+          Effect.gen(function* () {
+            // The leftover is removed; the queued message goes with its file.
+            yield* waitForServer(() => uploadNamed(world, "leftover.txt")?.status === "removing");
+            yield* waitForMessages((view) =>
+              (view.channel?.messages ?? []).some(
+                (message) => message.text === "Later" && message.files?.length === 1,
+              ),
+            );
+            const sentUpload = uploadNamed(world, "queued.txt");
+            assert.isNotNull(sentUpload?.messageId);
+            assert.strictEqual(fileRequests(world, "DELETE", sentUpload?.id ?? "-").length, 0);
+            // Nothing left to remove: nothing more is asked.
+            yield* settleALot;
+            assert.strictEqual(fileRequests(world, "DELETE", "").length, 1);
+          }),
+        );
+      });
+    },
+  );
+
+  it.effect("are removed when the person deletes the queued message that carried them", () => {
+    const world = adaWorld();
+    const paths = [1, 2].map((seed) =>
+      writeTestFile(world.folder, `file-${seed}.txt`, patternBytes(10, seed)),
+    );
+    return run(world, (attachments, messages) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(
+          world.draft,
+          paths.map((filePath) => ({ kind: "path", path: filePath })),
+        );
+        const ready = yield* waitForAll(world.draft, "ready", 2);
+        const ids = draftIn(ready, world.draft)?.attachments.map(({ id }) => id) ?? [];
+        // The server refuses the message: it waits in the queue, not sent.
+        answerSendsWith(world.world.server, 403);
+        const sent = yield* attachments.send(world.draft, "Refused", ids, false);
+        yield* waitForMessages((view) =>
+          (view.channel?.unsent ?? []).some((row) => row.status === "not-sent"),
+        );
+        yield* settleALot;
+        // Still needed by the queued message: kept.
+        assert.strictEqual(fileRequests(world, "DELETE", "").length, 0);
+        yield* messages.deleteUnsent(
+          ada.id,
+          world.engine,
+          world.general.id,
+          sent.clientMessageId ?? "",
+        );
+        yield* waitForServer(() =>
+          world.files.uploads.every((upload) => upload.status === "removing"),
+        );
+      }),
+    );
+  });
+
+  it.effect("are removed when the server refused the message for files it no longer holds", () => {
+    const world = adaWorld();
+    const paths = [1, 2].map((seed) =>
+      writeTestFile(world.folder, `file-${seed}.txt`, patternBytes(10, seed)),
+    );
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(
+          world.draft,
+          paths.map((filePath) => ({ kind: "path", path: filePath })),
+        );
+        const ready = yield* waitForAll(world.draft, "ready", 2);
+        const ids = draftIn(ready, world.draft)?.attachments.map(({ id }) => id) ?? [];
+        // The first was swept on the server; the second is still there.
+        const swept = uploadNamed(world, "file-1.txt");
+        if (swept !== undefined) swept.status = "removing";
+        yield* attachments.send(world.draft, "Late", ids, false);
+        yield* waitForMessages((view) =>
+          (view.channel?.unsent ?? []).some((row) => row.status === "not-sent"),
+        );
+        // The message never sends them: the one left is removed too.
+        yield* waitForServer(() => uploadNamed(world, "file-2.txt")?.status === "removing");
+      }),
+    );
+  });
+
+  it.effect("are all removed before a sign-out ends the session, drafts' and queued ones", () => {
+    const world = adaWorld();
+    const drafted = writeTestFile(world.folder, "drafted.txt", patternBytes(10, 1));
+    const queued = writeTestFile(world.folder, "queued.txt", patternBytes(10, 2));
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [
+          { kind: "path", path: queued },
+          { kind: "path", path: drafted },
+        ]);
+        const ready = yield* waitForAll(world.draft, "ready", 2);
+        const [first] = draftIn(ready, world.draft)?.attachments ?? [];
+        answerSendsWith(world.world.server, 403);
+        yield* attachments.send(world.draft, "Refused", [first?.id ?? ""], false);
+        yield* waitForMessages((view) =>
+          (view.channel?.unsent ?? []).some((row) => row.status === "not-sent"),
+        );
+        yield* (yield* Accounts).signOut(ada.id);
+        assert.deepStrictEqual(
+          world.files.uploads.map((upload) => upload.status),
+          ["removing", "removing"],
+        );
+        // Asked with the token, before the session ended.
+        const requests = world.world.server.requests;
+        const signedOut = requests.findIndex((request) =>
+          request.path.endsWith("/api/auth/sign-out"),
+        );
+        const lastRemoval = requests.findLastIndex((request) => request.method === "DELETE");
+        assert.isAbove(signedOut, lastRemoval);
       }),
     );
   });

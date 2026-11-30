@@ -198,6 +198,9 @@ type AccountWithToken = StoredAccount & { readonly token: string };
  * main-process services, such as the workspaces; it never reaches the
  * window.
  */
+/** How long, in milliseconds, signing out waits for `beforeSignOut`'s hooks at most. */
+export const signOutHooksLimit = 5_000;
+
 export interface SignedInSession {
   readonly accountId: string;
   readonly token: string;
@@ -266,6 +269,16 @@ export class Accounts extends Context.Service<
      * server; it forks such work instead.
      */
     follow(follower: Effect.Effect<void>): Effect.Effect<void>;
+    /**
+     * Runs `hook` when the person signs out an account that is `signed-in`,
+     * with its session, before the session ends on the server and before
+     * anything of the account is forgotten here: for what must still be
+     * asked of the server with the token (`Attachments` removes the uploads
+     * no message will send). Sign-out waits for the hooks at most
+     * `signOutHooksLimit`, then goes on; a token that answered for someone
+     * else, or is not confirmed, runs none.
+     */
+    beforeSignOut(hook: (session: SignedInSession) => Effect.Effect<void>): Effect.Effect<void>;
   }
 >()("@zeke/desktop/Accounts") {
   static readonly layer = (settings: AccountsSettings) =>
@@ -294,6 +307,10 @@ const makeAccounts = ({
     });
     const checks = yield* Ref.make<AccountChecks>(noChecks);
     const followers = yield* Ref.make<ReadonlyArray<Effect.Effect<void>>>([]);
+    // Who runs before a signed-in account signs out, with its token (`beforeSignOut`).
+    const signOutHooks = yield* Ref.make<
+      ReadonlyArray<(session: SignedInSession) => Effect.Effect<void>>
+    >([]);
     // Starting, cancelling, finishing and expiring a sign-in run one at a time.
     const signInLock = yield* Semaphore.make(1);
     // Checking unreachable accounts again by itself: how many pauses have
@@ -695,6 +712,17 @@ const makeAccounts = ({
           return;
         }
         const { token } = account;
+        // What other services must ask the server before the session ends
+        // goes first, while the token still works, and never for long.
+        const session = (yield* signedInSessions).find(
+          (candidate) => candidate.accountId === accountId && candidate.token === token,
+        );
+        if (session !== undefined) {
+          yield* Effect.forEach(yield* Ref.get(signOutHooks), (hook) => hook(session), {
+            concurrency: "unbounded",
+            discard: true,
+          }).pipe(Effect.timeoutOption(signOutHooksLimit), Effect.asVoid);
+        }
         // The account is forgotten here even when the server cannot be
         // reached; its session then ends when it expires.
         if (token !== undefined) {
@@ -738,5 +766,6 @@ const makeAccounts = ({
       liveSessions,
       holdsToken,
       follow: (follower) => Ref.update(followers, (current) => [...current, follower]),
+      beforeSignOut: (hook) => Ref.update(signOutHooks, (current) => [...current, hook]),
     });
   });

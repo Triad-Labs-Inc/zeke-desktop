@@ -23,6 +23,8 @@ import {
   piecesOf,
   storeMinPieceSize,
 } from "@zeke/shared/messageFileRules";
+import type { OpenUpload } from "../cache/cacheDatabase.ts";
+import type { UnsentMessage } from "../cache/unsentMessages.ts";
 import { type FileCallFailure, ServerUnreachable } from "../ServerApi.ts";
 
 /**
@@ -89,6 +91,12 @@ export const progressPushInterval = 250;
 
 /** The largest image whose bytes the window may ask for to make a preview (`readAttachmentImage`). */
 export const previewSourceMaxSize = 32 * 1024 * 1024;
+
+/** How many removals of open uploads go to the server at once. */
+export const removalsAtOnce = 3;
+
+/** At most how many recorded uploads one sweep removes; the next trigger goes on with the rest. */
+export const sweepMaxRemovals = 50;
 
 /** Why an attachment waits, while `waiting`. */
 export type WaitReason = "turn" | "offline" | "sign-in" | "too-many";
@@ -527,6 +535,59 @@ export const withSendEnded = <Prepared>(
     sending: null,
     sendEnded: { clientMessageId: draft.sending.clientMessageId, queued },
   };
+};
+
+/**
+ * The recorded open uploads of `accountId` (`records`, see `open_uploads`
+ * in `cacheMigrations.ts`) that nothing will send: no attachment of the
+ * account's drafts holds it, and no queued message carries it, except one
+ * refused for its files (`files-gone`), which never sends them. Every
+ * one of them holds one of the person's open-upload slots on the server
+ * until removed. The caller reads `records` before `state` and `queue`,
+ * so an upload recorded meanwhile is among what they hold.
+ */
+export const uploadsToRemove = <Prepared>(
+  records: ReadonlyArray<OpenUpload>,
+  state: AttachmentsState<Prepared>,
+  accountId: string,
+  queue: ReadonlyArray<Pick<UnsentMessage, "files" | "problem">>,
+): ReadonlyArray<OpenUpload> => {
+  const needed = new Set<string>();
+  for (const draft of state.drafts.values()) {
+    if (draft.place.accountId !== accountId) {
+      continue;
+    }
+    for (const attachment of draft.attachments) {
+      if (attachment.fileId !== null) {
+        needed.add(attachment.fileId);
+      }
+    }
+  }
+  for (const entry of queue) {
+    if (entry.problem === "files-gone") {
+      continue;
+    }
+    for (const file of entry.files ?? []) {
+      needed.add(file.id);
+    }
+  }
+  return records.filter((upload) => !needed.has(upload.fileId));
+};
+
+/**
+ * What a failed removal of an open upload means for its record: `wait`
+ * (no connection, a timeout, the server busy: kept, tried again once the
+ * server answers), `sign-in` (a 401: kept while `Accounts` checks the
+ * token), or `done` (forgotten): the server no longer holds it for the
+ * person (sent, removed, swept, the channel or the workspace gone for
+ * them), or answered what the app cannot act on, which the server's own
+ * sweep of uploads never sent resolves a day after the upload started.
+ */
+export const removalOutcome = (failure: FileCallFailure): "done" | "wait" | "sign-in" => {
+  if (failure instanceof ServerUnreachable) {
+    return failure.reason === "unexpected-answer" ? "done" : "wait";
+  }
+  return failure instanceof NotSignedIn ? "sign-in" : "done";
 };
 
 /**
