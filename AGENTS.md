@@ -2097,8 +2097,8 @@ The traps:
   the first shows at once, the rest replace it under the same
   notification id (`Notifier.show`'s `id`; macOS and Windows treat one
   id as one notification, and the held one is closed first), silently.
-  The reactor's name comes from the read message's reactions, else the
-  members on screen, else "Someone". It never counts on the Dock or as
+  The reactor's name comes from the read message's reactions, else
+  "Someone". It never counts on the Dock or as
   unread, and a reaction taken back withdraws nothing.
 - Never log what a notification says, a name or an id;
   `test/Notifications.test.ts` checks the captured logs.

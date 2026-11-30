@@ -1850,8 +1850,7 @@ describe("Reactions to Ada's messages", () => {
       const setup = adaWorld();
       const { world, liveWorld, notifier, engine, plans, messageRoutes } = setup;
       const mine = messageRoutes.post(plans, ada, "Popular");
-      // Ten others before: the eleventh is named neither by the message's
-      // reactions nor among the members on screen.
+      // Ten others before: the message's reactions do not name the eleventh.
       for (let index = 0; index < 10; index += 1) {
         messageRoutes.react(
           mine,

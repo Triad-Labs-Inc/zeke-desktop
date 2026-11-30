@@ -15,7 +15,6 @@ import { fromChannelList } from "../channels/channelLists.ts";
 import { Channels } from "../channels/Channels.ts";
 import { makeCoalesced } from "../coalesced.ts";
 import type { NotificationSettingsValues } from "@zeke/shared/notifySettings";
-import { Members } from "../members/Members.ts";
 import { Messages } from "../messages/Messages.ts";
 import { NotificationSettings } from "../notificationSettings/NotificationSettings.ts";
 import { ServerApi } from "../ServerApi.ts";
@@ -83,14 +82,12 @@ import {
  *   reactor's name (its reactions name up to ten people) and, for a
  *   reply, its thread. A read that fails is not tried again.
  *
- * A reactor the message's reactions do not name (past ten) is looked up
- * in the members on screen (`Members.view`), when the workspace is the
- * one selected; else the notification says "Someone". Reactions to one
- * message within a minute make one notification, kept in memory per
- * account, channel and message (`withReaction`): the first shows at once,
- * each one after it within the minute replaces it in place (the same
- * notification id, so the system shows one), silently. Nothing about a
- * reaction touches the Dock's badge or unread counts.
+ * A reactor the message's reactions do not name (past ten) is "Someone".
+ * Reactions to one message within a minute make one notification, kept
+ * in memory per account, channel and message (`withReaction`): the first
+ * shows at once, each one after it within the minute replaces it in place
+ * (the same notification id, so the system shows one), silently. Nothing
+ * about a reaction touches the Dock's badge or unread counts.
  *
  * Every call carries a `signed-in` account's token; a 401 asks `Accounts`
  * to check the account. A click brings the window forward and selects the
@@ -184,7 +181,6 @@ const makeNotifications = Effect.gen(function* () {
   const channels = yield* Channels;
   const messages = yield* Messages;
   const unread = yield* Unread;
-  const members = yield* Members;
   const settings = yield* NotificationSettings;
   const cache = yield* Cache;
   const server = yield* ServerApi;
@@ -460,17 +456,6 @@ const makeNotifications = Effect.gen(function* () {
       );
     });
 
-  /** The name of `userId` among the members on screen, when `key`'s workspace is the one selected. */
-  const memberNameOf = (key: ChannelKey, userId: string) =>
-    Effect.map(members.view, (view) => {
-      const shown = view.workspace;
-      return shown !== null &&
-        shown.accountId === key.accountId &&
-        shown.workspaceId === key.workspaceId
-        ? shown.members.find((member) => member.userId === userId)?.name
-        : undefined;
-    });
-
   /**
    * Shows, or replaces, the notification of reactions to `message`, the
    * person's own, read for a reaction's notice of `key`: one per message
@@ -485,10 +470,7 @@ const makeNotifications = Effect.gen(function* () {
     { showMessage, playSound }: NotificationSettingsValues,
   ) =>
     Effect.gen(function* () {
-      const reactorName =
-        reactorNameIn(message.reactions ?? [], reaction.reactorUserId) ??
-        (yield* memberNameOf(key, reaction.reactorUserId)) ??
-        null;
+      const reactorName = reactorNameIn(message.reactions ?? [], reaction.reactorUserId) ?? null;
       const workspaceName = yield* workspaceNameOf(key);
       const target = targetOf(key, message);
       // Taken in and shown under one lock, so two reactions decided at
