@@ -193,14 +193,14 @@ export const afterFailedExchange = (
 
 type AccountWithToken = StoredAccount & { readonly token: string };
 
+/** How long, in milliseconds, signing out waits for `beforeSignOut`'s hooks at most. */
+export const signOutHooksLimit = 5_000;
+
 /**
  * An account the server confirmed this run, with its token. Only for other
  * main-process services, such as the workspaces; it never reaches the
  * window.
  */
-/** How long, in milliseconds, signing out waits for `beforeSignOut`'s hooks at most. */
-export const signOutHooksLimit = 5_000;
-
 export interface SignedInSession {
   readonly accountId: string;
   readonly token: string;
