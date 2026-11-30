@@ -2,7 +2,6 @@ import {
   isDroppedMessage,
   type Message,
   type MessageChanges,
-  messageChangesMaxLimit,
   type MessageViewEncoded,
   NotSignedIn,
   WorkspaceNotFound,
@@ -72,15 +71,19 @@ import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
  *   moved one forward ({@link cachedPassMovedForward}; a pass a failure
  *   ended, or one that moved none, does not: the next notice or live check
  *   starts one), and each pass starts after the last channel the one
- *   before handled; past
- *   {@link maxChangeCatchUpDistance} its cached run is dropped with no
+ *   before handled; when {@link maxChangeCatchUpPages} pages in a row
+ *   each said more follow, its cached run is dropped with no further
  *   request, and the next open loads it ({@link cachedChangeStep}). A
  *   workspace's pass is coalesced (`makeCoalesced`): a storm of notices
  *   starts at most one more.
- * - More than {@link maxChangeCatchUpDistance} behind (an old cache file,
- *   or a long sleep), one newest page replaces the run instead (`fresh`),
- *   as `maxCatchUpDistance` does for messages: older messages then load on
- *   scrolling up, as fresh as that page says.
+ * - When {@link maxChangeCatchUpPages} pages in a row each said more follow
+ *   (`hasMore`: an old cache file, or a long sleep), one newest page
+ *   replaces the run instead (`fresh`), as `maxCatchUpDistance` does for
+ *   messages: older messages then load on scrolling up, as fresh as that
+ *   page says. Pages, never the distance in change numbers: a change
+ *   number counts every reaction toggled, and a page carries each changed
+ *   message once, so five hundred toggles on five messages are one small
+ *   page.
  * - Nothing starts while one of the person's edits, deletes or reactions
  *   is out in the channel: its answer moves the number with no request
  *   when nothing else changed between (`changesKnownAfterFeed`), and
@@ -96,14 +99,16 @@ import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
  * What it costs: no request while nothing changed (the numbers come with
  * answers the app asks for anyway); otherwise one request per changed
  * channel on screen, opened, or holding a cached run, per
- * {@link messageChangesMaxLimit} changes.
+ * `messageChangesMaxLimit` changed messages.
  */
 
 /**
- * How far behind (in changes) a channel's changes are caught up page by
- * page; past this one newest page replaces the run (see the top).
+ * How many pages of changes in a row may each say more follow before the
+ * catch-up gives up on the run: the next step replaces it with the newest
+ * page on screen, or drops it off screen (see the top). Up to
+ * `messageChangesMaxLimit` changed messages each.
  */
-export const maxChangeCatchUpDistance = messageChangesMaxLimit * 5;
+export const maxChangeCatchUpPages = 5;
 
 /** How many channels not on screen one pass catches up at most; the rest wait for the next. */
 export const maxCachedChannelsPerPass = 10;
@@ -192,17 +197,19 @@ export const cachedPassMovedForward = (
 
 /**
  * What catching up a cached channel not on screen does next, from the
- * changes its run knows and the latest it heard of: nothing when it is up
- * to date, a page of changes after `from`, or, past
- * {@link maxChangeCatchUpDistance}, dropping its run with no request.
+ * changes its run knows, the latest it heard of, and how many pages in a
+ * row said more follow (`pagesWithMore`): nothing when it is up to date, a
+ * page of changes after `from`, or, after {@link maxChangeCatchUpPages}
+ * such pages, dropping its run with no further request.
  */
 export const cachedChangeStep = (
   known: number,
   heard: number,
+  pagesWithMore: number,
 ): { readonly kind: "changes"; readonly from: number } | { readonly kind: "drop" } | undefined =>
   heard <= known
     ? undefined
-    : heard - known > maxChangeCatchUpDistance
+    : pagesWithMore >= maxChangeCatchUpPages
       ? { kind: "drop" }
       : { kind: "changes", from: known };
 
@@ -235,13 +242,16 @@ export type ChangeCatchUpStep =
 
 /**
  * Starts catching up the changes of the channel on screen, when the
- * latest change heard is past what it knows (see the top). Nothing while
- * any load of it is out (a newest page may replace the run and what it
+ * latest change heard is past what it knows (see the top): a page of
+ * changes, or, once `pagesWithMore` pages in a row said more follow
+ * ({@link maxChangeCatchUpPages}), the newest page in place of the run.
+ * Nothing while any load of it is out (a newest page may replace the run and what it
  * knows; the caller looks again after it), before it has a run, while one
  * of the person's edits is out there, or without a token it may use.
  */
 export const startChangeCatchUp = (
   state: MessagesState,
+  pagesWithMore = 0,
 ): readonly [ChangeCatchUpStep | undefined, MessagesState] => {
   const { channel } = state;
   if (
@@ -265,7 +275,7 @@ export const startChangeCatchUp = (
   if (heard <= known) {
     return [undefined, state];
   }
-  if (heard - known > maxChangeCatchUpDistance) {
+  if (pagesWithMore >= maxChangeCatchUpPages) {
     const [load, next] = startNewestLoad(state);
     return [load === undefined ? undefined : { kind: "newest", ...load, fresh: true }, next];
   }

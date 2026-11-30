@@ -271,6 +271,12 @@ const reactedWith = (
   emoji: string,
 ) => message.reactions.some((reaction) => reaction.emoji === emoji && reaction.reacted);
 
+/**
+ * What one step of the catch-up of changes found: a failure, an answer,
+ * or an answer that said more changes follow (`hasMore`).
+ */
+type ChangeStepResult = "failed" | "answered" | "more";
+
 /** The state after a step of the reaction rules, and the request it sends, if any. */
 const applyReactionStep = (
   current: MessagesState,
@@ -714,9 +720,10 @@ const makeMessages = Effect.gen(function* () {
   /**
    * Loads the changes of the channel on screen after `load.from` (see
    * `changeCatchUp.ts`), saves them in the cache, and records the answer
-   * while it is still the latest. Returns whether the server answered.
+   * while it is still the latest. Returns whether the server answered,
+   * and if so whether it said more changes follow.
    */
-  const loadChanges = (load: StartedChangeLoad): Effect.Effect<boolean> =>
+  const loadChanges = (load: StartedChangeLoad): Effect.Effect<ChangeStepResult> =>
     Effect.gen(function* () {
       const channelSavesBefore = yield* cache.channelSaves(load.accountId, load.workspaceId);
       const answer = yield* server
@@ -739,7 +746,7 @@ const makeMessages = Effect.gen(function* () {
         );
         yield* noteSuccess(load.accountId, load.token);
         yield* serverAnswered(load.accountId);
-        return true;
+        return answer.success.hasMore ? "more" : "answered";
       }
       yield* loadFailed(
         "Catching up changes to messages",
@@ -748,18 +755,19 @@ const makeMessages = Effect.gen(function* () {
         answer.failure,
         (current) => [undefined, finishChangeCatchUp(current, load, { kind: "failed" })] as const,
       );
-      return false;
+      return "failed";
     });
 
   /**
-   * Runs one step of catching up the changes. Returns whether the server
-   * answered. The newest page in place of the run is caught up after it
-   * (`loadNewest` says why).
+   * Runs one step of catching up the changes (`loadChanges`' answer). The
+   * newest page in place of the run is caught up after it (`loadNewest`
+   * says why).
    */
-  const runChangeStep = (step: ChangeCatchUpStep): Effect.Effect<boolean> =>
+  const runChangeStep = (step: ChangeCatchUpStep): Effect.Effect<ChangeStepResult> =>
     step.kind === "newest"
       ? loadNewest(step).pipe(
           Effect.flatMap((answered) => (answered ? catchUpMessages : Effect.succeed(false))),
+          Effect.map((answered): ChangeStepResult => (answered ? "answered" : "failed")),
         )
       : loadChanges(step);
 
@@ -767,17 +775,27 @@ const makeMessages = Effect.gen(function* () {
    * Catches the changes of the channel on screen up to the latest change
    * heard of, one load at a time (see `changeCatchUp.ts`), and waits for
    * it. It stops as `catchUpMessages` does: nothing missing, a load out, a
-   * failure, or a load that took what is known no further.
+   * failure, or a load that took what is known no further. It counts the
+   * pages in a row that said more follow, so the sixth such step is the
+   * newest page in place of the run (`maxChangeCatchUpPages`).
    */
   const catchUpChanges: Effect.Effect<void> = Effect.gen(function* () {
     let progressed = true;
+    let pagesWithMore = 0;
     while (progressed) {
       const knownBefore = (yield* Ref.get(state)).channel?.changesKnown;
       // Not told to the window: the load's number is not in the view.
-      const step = yield* Ref.modify(state, startChangeCatchUp);
-      if (step === undefined || !(yield* runChangeStep(step))) {
+      const step = yield* Ref.modify(state, (current) =>
+        startChangeCatchUp(current, pagesWithMore),
+      );
+      if (step === undefined) {
         return;
       }
+      const result = yield* runChangeStep(step);
+      if (result === "failed") {
+        return;
+      }
+      pagesWithMore = step.kind === "changes" && result === "more" ? pagesWithMore + 1 : 0;
       const knownAfter = (yield* Ref.get(state)).channel?.changesKnown;
       progressed =
         knownAfter !== undefined && (knownBefore === undefined || knownAfter > knownBefore);
@@ -935,13 +953,15 @@ const makeMessages = Effect.gen(function* () {
   const catchUpCachedChannel = (key: ChannelKey, known: number): Effect.Effect<boolean> =>
     Effect.gen(function* () {
       let from = known;
+      // The pages in a row that said more follow (`maxChangeCatchUpPages`).
+      let pagesWithMore = 0;
       // The sequences the pages so far read deleted (`Cache.saveChanges`).
       const deleted = new Set<number>();
       for (;;) {
         const current = yield* Ref.get(state);
         const step = isOnScreen(current, key)
           ? undefined
-          : cachedChangeStep(from, latestChangeOf(current, key));
+          : cachedChangeStep(from, latestChangeOf(current, key), pagesWithMore);
         if (step === undefined) {
           return true;
         }
@@ -992,6 +1012,7 @@ const makeMessages = Effect.gen(function* () {
         if (reached <= from) {
           return true;
         }
+        pagesWithMore = answer.success.hasMore ? pagesWithMore + 1 : 0;
         from = reached;
       }
     });
