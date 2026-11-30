@@ -22,6 +22,23 @@ import { activeMember, WorkspaceRoleNotAllowed } from "./workspaces.ts";
  * `listWorkspacesOf` does: nobody else's id ever reaches them.
  */
 
+/** The columns every read answers, as `NotificationSettingsValues`. */
+const settingsColumns = {
+  notifyAbout: notificationSettings.notifyAbout,
+  showMessage: notificationSettings.showMessage,
+  playSound: notificationSettings.playSound,
+  notifyReactions: notificationSettings.notifyReactions,
+};
+
+/**
+ * What a save takes: every setting, but `notifyReactions` may be left out
+ * (an app from before it), which keeps the value stored, or the default
+ * for a new row.
+ */
+export type SavedNotificationSettings = Omit<NotificationSettingsValues, "notifyReactions"> & {
+  readonly notifyReactions?: boolean | undefined;
+};
+
 /** The person's account settings: the defaults when they never saved any. */
 export const findNotificationSettings = (
   userId: string,
@@ -29,11 +46,7 @@ export const findNotificationSettings = (
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     const [row] = yield* drizzle
-      .select({
-        notifyAbout: notificationSettings.notifyAbout,
-        showMessage: notificationSettings.showMessage,
-        playSound: notificationSettings.playSound,
-      })
+      .select(settingsColumns)
       .from(notificationSettings)
       .where(eq(notificationSettings.userId, userId))
       .pipe(Effect.mapError(toDatabaseError));
@@ -42,12 +55,15 @@ export const findNotificationSettings = (
 
 /**
  * Saves the person's account settings whole, in one statement (an upsert
- * on their row), and answers what was saved. Two saves at once from two
- * computers both succeed; the later one stays.
+ * on their row), and answers what is stored after it. Two saves at once
+ * from two computers both succeed; the later one stays. A save without
+ * `notifyReactions` (an app from before it) leaves that column as it is,
+ * and a new row takes its default; the Worker from before it wrote only
+ * the three other columns too, so a rollback never resets it either.
  */
 export const saveNotificationSettings = (
   userId: string,
-  values: NotificationSettingsValues,
+  values: SavedNotificationSettings,
 ): Effect.Effect<NotificationSettingsValues, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
@@ -55,6 +71,7 @@ export const saveNotificationSettings = (
       notifyAbout: values.notifyAbout,
       showMessage: values.showMessage,
       playSound: values.playSound,
+      ...(values.notifyReactions === undefined ? {} : { notifyReactions: values.notifyReactions }),
     };
     const [row] = yield* drizzle
       .insert(notificationSettings)
@@ -63,11 +80,7 @@ export const saveNotificationSettings = (
         target: notificationSettings.userId,
         set: { ...saved, updatedAt: sql`now()` },
       })
-      .returning({
-        notifyAbout: notificationSettings.notifyAbout,
-        showMessage: notificationSettings.showMessage,
-        playSound: notificationSettings.playSound,
-      })
+      .returning(settingsColumns)
       .pipe(Effect.mapError(toDatabaseError));
     if (row === undefined) {
       return yield* Effect.die(new Error("An upsert returned no row."));

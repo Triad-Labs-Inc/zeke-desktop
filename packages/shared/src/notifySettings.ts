@@ -38,6 +38,12 @@ export interface NotificationSettingsValues {
   readonly showMessage: boolean;
   /** Whether a notification plays the system's sound. */
   readonly playSound: boolean;
+  /**
+   * Whether the person hears of someone else's reaction to a message they
+   * wrote ("Reactions to my messages"). Any notification at all still
+   * needs "Notify me about" not to be "Nothing", and the channel not muted.
+   */
+  readonly notifyReactions: boolean;
 }
 
 /** What an account without saved settings gets. */
@@ -45,6 +51,7 @@ export const defaultNotificationSettings: NotificationSettingsValues = {
   notifyAbout: "direct-and-mentions",
   showMessage: true,
   playSound: true,
+  notifyReactions: true,
 };
 
 /** What a channel row starts with: the account's setting. */

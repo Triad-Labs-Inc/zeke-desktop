@@ -1687,7 +1687,12 @@ describe("ServerApi live calls", () => {
       const server = makeFakeServer();
       installNotificationSettingsRoutes(server);
       const token = server.addSession(ada);
-      const settings = { notifyAbout: "all", showMessage: false, playSound: true } as const;
+      const settings = {
+        notifyAbout: "all",
+        showMessage: false,
+        playSound: true,
+        notifyReactions: false,
+      } as const;
       const [before, saved, after, signedOut] = yield* withFetch(server.fetch, (api) =>
         Effect.all([
           api.notificationSettings(token),
@@ -1701,6 +1706,7 @@ describe("ServerApi live calls", () => {
         notifyAbout: "direct-and-mentions",
         showMessage: true,
         playSound: true,
+        notifyReactions: true,
       });
       assert.deepStrictEqual(saved, { _tag: "NotificationSettings", ...settings });
       assert.deepStrictEqual(after, saved);

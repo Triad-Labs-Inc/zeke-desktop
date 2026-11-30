@@ -1,6 +1,7 @@
 import {
   type ChannelAccess,
   type Database,
+  type SavedNotificationSettings,
   findNotificationSettings,
   saveNotificationSettings,
   setChannelNotify,
@@ -34,10 +35,13 @@ export class NotificationSettings extends Context.Service<
       userId: string,
     ) => Effect.Effect<NotificationSettingsValues, WorkspacesUnavailable>;
 
-    /** Saves the person's account settings whole, and answers what was saved. */
+    /**
+     * Saves the person's account settings whole, and answers what is
+     * stored; `notifyReactions` left out keeps the value stored.
+     */
     readonly save: (
       userId: string,
-      values: NotificationSettingsValues,
+      values: SavedNotificationSettings,
     ) => Effect.Effect<NotificationSettingsValues, WorkspacesUnavailable>;
 
     /**

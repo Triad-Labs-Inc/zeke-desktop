@@ -910,6 +910,7 @@ describe("The person's notification settings", () => {
         notifyAbout: "all",
         showMessage: false,
         playSound: false,
+        notifyReactions: true,
       });
       yield* run(
         world,
@@ -1318,7 +1319,12 @@ describe("The person's notification settings", () => {
           assert.deepStrictEqual(
             puts.map((request) => request.body),
             ["all", "direct-and-mentions"].map((notifyAbout) =>
-              JSON.stringify({ notifyAbout, showMessage: true, playSound: false }),
+              JSON.stringify({
+                notifyAbout,
+                showMessage: true,
+                playSound: false,
+                notifyReactions: true,
+              }),
             ),
           );
           assert.strictEqual(

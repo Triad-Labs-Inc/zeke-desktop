@@ -19,9 +19,10 @@ import { tellNotificationSettingsChanged } from "./tellRooms.ts";
  *   the defaults when they never saved any.
  * - `PUT /api/me/notification-settings` with the whole settings object
  *   (`SaveNotificationSettingsRequest`, `content-type: application/json`):
- *   saves them for every workspace of the account, answers what was
- *   saved, and the person's own live connections in each of their
- *   workspaces then hear `NotificationSettingsChanged`.
+ *   saves them for every workspace of the account, answers what is
+ *   stored, and the person's own live connections in each of their
+ *   workspaces then hear `NotificationSettingsChanged`. `notifyReactions`
+ *   may be left out, by an app from before it: the value stored stays.
  *
  * Only this exact path; any other method on it is 404, like any route
  * the server does not have. Sign-in comes first, then the body. Success is
@@ -36,7 +37,7 @@ const encodeSettings = HttpServerResponse.schemaJson(NotificationSettingsAnswer)
 // list that reads them, for no difference in what the app does.
 const invalidSettingsRequest = new InvalidWorkspaceRequest({
   message:
-    'Send JSON like { "notifyAbout": "all" | "direct-and-mentions" | "nothing", "showMessage": true, "playSound": true }.',
+    'Send JSON like { "notifyAbout": "all" | "direct-and-mentions" | "nothing", "showMessage": true, "playSound": true, "notifyReactions": true }.',
 });
 
 const answerSettings = (values: NotificationSettingsValues) =>

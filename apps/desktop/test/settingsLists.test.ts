@@ -28,6 +28,7 @@ const shownOf = (state: Parameters<typeof settingsForView>[0]) => {
         notifyAbout: account.notifyAbout,
         showMessage: account.showMessage,
         playSound: account.playSound,
+        notifyReactions: account.notifyReactions,
       };
 };
 

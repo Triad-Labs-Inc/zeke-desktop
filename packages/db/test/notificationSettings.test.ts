@@ -1,6 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import { defaultNotificationSettings } from "@zeke/shared/notifySettings";
+import { sql } from "drizzle-orm";
 import { Effect } from "effect";
+import { Database, drizzleOf } from "../src/Database.ts";
 import {
   addChannelMember,
   createChannel,
@@ -57,11 +59,21 @@ describe("the account's notification settings", () => {
           const grace = yield* insertUser("Grace");
           assert.deepStrictEqual(yield* findNotificationSettings(ada), defaultNotificationSettings);
 
-          const first = { notifyAbout: "all", showMessage: false, playSound: true } as const;
+          const first = {
+            notifyAbout: "all",
+            showMessage: false,
+            playSound: true,
+            notifyReactions: true,
+          } as const;
           assert.deepStrictEqual(yield* saveNotificationSettings(ada, first), first);
           assert.deepStrictEqual(yield* findNotificationSettings(ada), first);
 
-          const second = { notifyAbout: "nothing", showMessage: true, playSound: false } as const;
+          const second = {
+            notifyAbout: "nothing",
+            showMessage: true,
+            playSound: false,
+            notifyReactions: false,
+          } as const;
           assert.deepStrictEqual(yield* saveNotificationSettings(ada, second), second);
           assert.deepStrictEqual(yield* findNotificationSettings(ada), second);
 
@@ -72,6 +84,48 @@ describe("the account's notification settings", () => {
           );
           yield* saveNotificationSettings(grace, first);
           assert.deepStrictEqual(yield* findNotificationSettings(ada), second);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("reactions to my messages", () => {
+  it.live(
+    "start on, and a save without them (an older app or Worker) keeps what is stored",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const ada = yield* insertUser("Ada");
+          const older = { notifyAbout: "all", showMessage: false, playSound: true } as const;
+          // A first save without the field: the default, on.
+          assert.deepStrictEqual(yield* saveNotificationSettings(ada, older), {
+            ...older,
+            notifyReactions: true,
+          });
+          // Turned off, then an older app saves the three others: still off.
+          yield* saveNotificationSettings(ada, { ...older, notifyReactions: false });
+          const later = { notifyAbout: "nothing", showMessage: true, playSound: false } as const;
+          assert.deepStrictEqual(yield* saveNotificationSettings(ada, later), {
+            ...later,
+            notifyReactions: false,
+          });
+          // The Worker from before the column, after a rollback: its upsert
+          // names the three others alone, as it was written.
+          const drizzle = drizzleOf(yield* Database);
+          yield* drizzle.execute(
+            sql`insert into notification_settings (user_id, notify_about, show_message, play_sound)
+                values (${ada}, 'all', true, true)
+                on conflict (user_id) do update set notify_about = excluded.notify_about,
+                  show_message = excluded.show_message, play_sound = excluded.play_sound,
+                  updated_at = now()`,
+          );
+          assert.deepStrictEqual(yield* findNotificationSettings(ada), {
+            notifyAbout: "all",
+            showMessage: true,
+            playSound: true,
+            notifyReactions: false,
+          });
         }),
       ),
     timeout,

@@ -60,6 +60,7 @@ const adaSettings = (extra: Partial<Account> = {}): NotificationSettingsViewEnco
       notifyAbout: "direct-and-mentions",
       showMessage: true,
       playSound: true,
+      notifyReactions: true,
       saving: false,
       notice: null,
       ...extra,
@@ -109,7 +110,7 @@ describe("Settings' Notifications section", () => {
     expect(zeke.notificationSettingsCalls).toEqual([
       {
         accountId: adaAccount.id,
-        settings: { notifyAbout: "all", showMessage: true, playSound: true },
+        settings: { notifyAbout: "all", showMessage: true, playSound: true, notifyReactions: true },
       },
     ]);
 
@@ -123,13 +124,70 @@ describe("Settings' Notifications section", () => {
     expect(zeke.notificationSettingsCalls.slice(1)).toEqual([
       {
         accountId: adaAccount.id,
-        settings: { notifyAbout: "all", showMessage: false, playSound: true },
+        settings: {
+          notifyAbout: "all",
+          showMessage: false,
+          playSound: true,
+          notifyReactions: true,
+        },
       },
       {
         accountId: adaAccount.id,
-        settings: { notifyAbout: "all", showMessage: false, playSound: false },
+        settings: {
+          notifyAbout: "all",
+          showMessage: false,
+          playSound: false,
+          notifyReactions: true,
+        },
       },
     ]);
+  });
+
+  it("has Reactions to my messages after Play a sound, saved whole like the others", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces,
+      notificationSettings: adaSettings(),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const dialog = await openNotifications(user);
+    const switches = within(dialog).getAllByRole("switch");
+    expect(switches).toHaveLength(3);
+    const reactions = within(dialog).getByRole("switch", { name: "Reactions to my messages" });
+    expect(switches[2]).toBe(reactions);
+    expect(reactions.getAttribute("aria-checked")).toBe("true");
+    const hint = document.getElementById(reactions.getAttribute("aria-describedby") ?? "");
+    expect(hint?.textContent).toBe("A notification when someone reacts to a message you wrote.");
+    await user.click(reactions);
+    expect(zeke.notificationSettingsCalls).toEqual([
+      {
+        accountId: adaAccount.id,
+        settings: {
+          notifyAbout: "direct-and-mentions",
+          showMessage: true,
+          playSound: true,
+          notifyReactions: false,
+        },
+      },
+    ]);
+    // Off as the main process says: shown off, and turned on again whole.
+    act(() => zeke.pushNotificationSettings(adaSettings({ notifyReactions: false })));
+    await waitFor(() => expect(reactions.getAttribute("aria-checked")).toBe("false"));
+    await user.click(reactions);
+    expect(zeke.notificationSettingsCalls.at(-1)?.settings.notifyReactions).toBe(true);
+  });
+
+  it("offers no reactions switch before the settings have loaded", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces,
+      notificationSettings: adaSettings({ status: "loading" }),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const dialog = await openNotifications(user);
+    expect(within(dialog).queryByRole("switch", { name: "Reactions to my messages" })).toBeNull();
   });
 
   it("keeps every control enabled while a save is out, so the arrow keys walk the group", async () => {
@@ -264,11 +322,21 @@ describe("Settings' Notifications section", () => {
     expect(zeke.notificationSettingsCalls).toEqual([
       {
         accountId: graceAccount.id,
-        settings: { notifyAbout: "all", showMessage: true, playSound: false },
+        settings: {
+          notifyAbout: "all",
+          showMessage: true,
+          playSound: false,
+          notifyReactions: true,
+        },
       },
       {
         accountId: adaAccount.id,
-        settings: { notifyAbout: "direct-and-mentions", showMessage: true, playSound: false },
+        settings: {
+          notifyAbout: "direct-and-mentions",
+          showMessage: true,
+          playSound: false,
+          notifyReactions: true,
+        },
       },
     ]);
     // The footnote is said once, under every part.

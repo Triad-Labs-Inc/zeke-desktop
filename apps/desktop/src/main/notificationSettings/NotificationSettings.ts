@@ -3,7 +3,10 @@ import {
   type NotificationSettings as ServerNotificationSettings,
   type NotificationSettingsView,
 } from "@zeke/shared";
-import type { NotificationSettingsValues } from "@zeke/shared/notifySettings";
+import {
+  defaultNotificationSettings,
+  type NotificationSettingsValues,
+} from "@zeke/shared/notifySettings";
 import { Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
 import { Accounts } from "../accounts/Accounts.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
@@ -27,7 +30,8 @@ import {
 
 /**
  * Each confirmed account's notification settings: what to notify about,
- * whether a notification shows the message, and whether it plays a sound,
+ * whether a notification shows the message, whether it plays a sound, and
+ * whether someone else's reaction to the person's message notifies them,
  * one for all the account's workspaces on all its computers. The rules,
  * and why, are at the top of `settingsLists.ts`; this file holds the state,
  * in memory only, and makes the calls.
@@ -54,10 +58,12 @@ export class NotificationSettingsListener extends Context.Service<
   { changed(view: NotificationSettingsView): Effect.Effect<void> }
 >()("@zeke/desktop/NotificationSettingsListener") {}
 
+/** The server's answer as the settings; one from before reactions to my messages says none: on. */
 const valuesOf = (answer: ServerNotificationSettings): NotificationSettingsValues => ({
   notifyAbout: answer.notifyAbout,
   showMessage: answer.showMessage,
   playSound: answer.playSound,
+  notifyReactions: answer.notifyReactions ?? defaultNotificationSettings.notifyReactions,
 });
 
 const makeNotificationSettings = Effect.gen(function* () {

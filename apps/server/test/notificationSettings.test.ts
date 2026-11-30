@@ -49,6 +49,7 @@ const defaults = {
   notifyAbout: "direct-and-mentions",
   showMessage: true,
   playSound: true,
+  notifyReactions: true,
 } as const;
 
 const getSettings = (team: Team, session: TestSession) =>
@@ -106,7 +107,12 @@ describe("the account's notification settings", () => {
           );
           takeTold(team);
 
-          const saved = { notifyAbout: "all", showMessage: false, playSound: false } as const;
+          const saved = {
+            notifyAbout: "all",
+            showMessage: false,
+            playSound: false,
+            notifyReactions: false,
+          } as const;
           const answer = yield* expectJson(
             yield* putSettings(team, team.linus, { ...saved, extra: "ignored" }),
             200,
@@ -129,6 +135,49 @@ describe("the account's notification settings", () => {
 
           // Grace's are still the defaults.
           assert.deepStrictEqual(yield* getSettings(team, team.grace), defaults);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "keep reactions to my messages as stored when an older app saves without them",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const older = { notifyAbout: "all", showMessage: false, playSound: true } as const;
+          // Never saved: the default, on.
+          const first = yield* expectJson(
+            yield* putSettings(team, team.linus, older),
+            200,
+            NotificationSettings,
+          );
+          assert.deepStrictEqual(first, {
+            _tag: "NotificationSettings",
+            ...older,
+            notifyReactions: true,
+          });
+          yield* expectJson(
+            yield* putSettings(team, team.linus, { ...older, notifyReactions: false }),
+            200,
+            NotificationSettings,
+          );
+          // An older app's save leaves it off.
+          const later = yield* expectJson(
+            yield* putSettings(team, team.linus, { ...older, notifyAbout: "nothing" }),
+            200,
+            NotificationSettings,
+          );
+          assert.deepStrictEqual(later, {
+            _tag: "NotificationSettings",
+            ...older,
+            notifyAbout: "nothing",
+            notifyReactions: false,
+          });
+          assert.deepStrictEqual(yield* getSettings(team, team.linus), later);
+          // Not a boolean: refused.
+          const refused = yield* putSettings(team, team.linus, { ...older, notifyReactions: "no" });
+          assert.strictEqual(refused.status, 400);
         }),
       ),
     timeout,
