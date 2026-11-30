@@ -1057,8 +1057,11 @@ describe("The thread's text box", () => {
     expect(within(shown).getByText("Read me")).toBeTruthy();
     expect(within(shown).queryByRole("textbox")).toBeNull();
     expect(within(shown).getByRole("button", { name: "Join to post" })).toBeTruthy();
-    // Without a text box, the panel's heading takes the focus.
-    expect(document.activeElement).toBe(within(shown).getByRole("heading", { name: "Thread" }));
+    // Without a text box, the panel's heading takes the focus (in an effect,
+    // so a moment after the panel is found on a busy machine).
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(shown).getByRole("heading", { name: "Thread" })),
+    );
   });
 });
 
