@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import type { LiveMentionNotice, LiveMessagesChanged } from "@zeke/shared";
 import type { ChannelKey } from "../src/main/channelKey.ts";
 import {
-  changeTouchesMentionCount,
+  changeTouchesCounts,
   emptyUnread,
   markTrailingAfter,
   heldNotifyOf,
@@ -623,25 +623,28 @@ const mentioned = (mentions: LiveMentionNotice) =>
     mentions,
   });
 
-describe("Whether an edit's notice asks for the counts again", () => {
+describe("Whether a notice of changed messages asks for the counts again", () => {
   it("yes when it may have added a mention of the person, or took one away", () => {
     assert.isTrue(
-      changeTouchesMentionCount(mentioned({ userIds: [ada], channel: false, here: false }), ada),
+      changeTouchesCounts(mentioned({ userIds: [ada], channel: false, here: false }), ada),
     );
-    assert.isTrue(
-      changeTouchesMentionCount(mentioned({ userIds: [], channel: true, here: false }), ada),
-    );
-    assert.isTrue(
-      changeTouchesMentionCount(mentioned({ userIds: [], channel: false, here: true }), ada),
-    );
-    assert.isTrue(changeTouchesMentionCount(change({ mentionsRemoved: true }), ada));
+    assert.isTrue(changeTouchesCounts(mentioned({ userIds: [], channel: true, here: false }), ada));
+    assert.isTrue(changeTouchesCounts(mentioned({ userIds: [], channel: false, here: true }), ada));
+    assert.isTrue(changeTouchesCounts(change({ mentionsRemoved: true }), ada));
+  });
+
+  it("yes for a delete that may have changed a count, whoever's", () => {
+    assert.isTrue(changeTouchesCounts(change({ countsChanged: true }), ada));
+    assert.isTrue(changeTouchesCounts(change({ countsChanged: true, mentionsRemoved: true }), ada));
   });
 
   it("no for a mention of someone else only, or a change with no mention", () => {
     assert.isFalse(
-      changeTouchesMentionCount(mentioned({ userIds: [grace], channel: false, here: false }), ada),
+      changeTouchesCounts(mentioned({ userIds: [grace], channel: false, here: false }), ada),
     );
-    assert.isFalse(changeTouchesMentionCount(change(), ada));
-    assert.isFalse(changeTouchesMentionCount(change({ mentionsRemoved: false }), ada));
+    assert.isFalse(changeTouchesCounts(change(), ada));
+    assert.isFalse(changeTouchesCounts(change({ mentionsRemoved: false }), ada));
+    // A delete of a plain reply that named nobody.
+    assert.isFalse(changeTouchesCounts(change({ countsChanged: false }), ada));
   });
 });

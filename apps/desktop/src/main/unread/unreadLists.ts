@@ -442,17 +442,20 @@ export const withChannelMessage = (
 };
 
 /**
- * Whether a `MessagesChanged` notice may have changed the mention count
- * of the person `ownUserId`: the change added a mention that may be
- * theirs (their id, `channel` or `here`), or took one away from someone.
- * Only the server can count it again (a new mention of a message already
- * read past counts in none), so the workspace's answer is asked again;
- * nothing is added here.
+ * Whether a `MessagesChanged` notice may have changed the unread or
+ * mention count of the person `ownUserId`: the change added a mention that
+ * may be theirs (their id, `channel` or `here`), took one away from
+ * someone, or deleted a message the counts may have counted
+ * (`countsChanged`: one in the main list, or a mention). Only the server
+ * can count it again (a new mention of a message already read past counts
+ * in none, and a delete says nothing of whose counts it touched), so the
+ * workspace's answer is asked again, coalesced; nothing is added or taken
+ * here. Only the room's notice asks: the answer to the person's own delete
+ * asks nothing, so a delete costs one answer whichever of the two comes
+ * first (the room tells every connection of the deleter too).
  */
-export const changeTouchesMentionCount = (
-  notice: LiveMessagesChanged,
-  ownUserId: string,
-): boolean =>
+export const changeTouchesCounts = (notice: LiveMessagesChanged, ownUserId: string): boolean =>
+  notice.countsChanged === true ||
   notice.mentionsRemoved === true ||
   (notice.mentions !== undefined &&
     (notice.mentions.userIds.includes(ownUserId) ||
