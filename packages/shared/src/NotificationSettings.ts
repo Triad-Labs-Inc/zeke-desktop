@@ -48,7 +48,8 @@ export const notificationSettingsFields = {
 /**
  * The fields as the server answers and takes them: `notifyReactions` came
  * later, so it may be missing. A server from before it answers none (an
- * app reads that as the default, on), and an app from before it saves the
+ * app shows the default, on, and leaves it out of its saves until the
+ * person turns it off: `saveRequestOf`), and an app from before it saves the
  * three others alone, which the server reads as "keep what is stored":
  * an older app's save never turns it off.
  */

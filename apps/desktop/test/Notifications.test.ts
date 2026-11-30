@@ -28,6 +28,7 @@ import {
   grace,
   holdRequests,
   makeWorld,
+  requestUrl,
   sealForTest,
   settle,
   type TestUser,
@@ -1692,6 +1693,62 @@ describe("Reactions to Ada's messages", () => {
             reacts(setup, engine, inGeneral, linus, "👀");
             yield* waitUntil("shown", () => notifier.shown.length === 1);
             assert.strictEqual(notifier.shown[0]?.title, "Linus reacted 👀 in # general");
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "never save reactions on over what a server that says nothing of them holds, unless Ada changes them",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld } = setup;
+        // A server from before reactions to my messages (or an isolate of
+        // one during a deploy) answers without them; its database holds off.
+        liveWorld.savedSettings.set(ada.id, {
+          ...defaultNotificationSettings,
+          notifyReactions: false,
+        });
+        const answering = world.server.answer;
+        world.server.answer = async (input, init) => {
+          const response = await answering(input, init);
+          if (requestUrl(input).pathname !== notificationSettingsPath || response.status !== 200) {
+            return response;
+          }
+          const older = (await response.text()).replace(/,?"notifyReactions":(true|false)/, "");
+          return new Response(older, {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        };
+        const putBodies = () =>
+          world.server.requests
+            .filter(
+              (request) => request.method === "PUT" && request.path === notificationSettingsPath,
+            )
+            .map((request) => request.body ?? "");
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            // Shown on, the default.
+            const loaded = yield* waitForAdaSettings((account) => account.status === "loaded");
+            assert.isTrue(loaded.notifyReactions);
+            const settings = yield* NotificationSettings;
+            yield* settings.save(ada.id, { ...defaultNotificationSettings, showMessage: false });
+            yield* waitForAdaSettings((account) => !account.saving && !account.showMessage);
+            assert.notInclude(putBodies()[0], "notifyReactions");
+            assert.isFalse(liveWorld.savedSettings.get(ada.id)?.notifyReactions);
+            // Ada turns them off herself: that is saved.
+            yield* settings.save(ada.id, {
+              ...defaultNotificationSettings,
+              showMessage: false,
+              notifyReactions: false,
+            });
+            yield* waitUntil("the second save", () => putBodies().length === 2);
+            yield* waitForAdaSettings((account) => !account.saving);
+            assert.include(putBodies()[1], `"notifyReactions":false`);
           }),
         );
       }),
