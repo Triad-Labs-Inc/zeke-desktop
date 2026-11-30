@@ -370,9 +370,8 @@ describe("Reply in thread", () => {
     expect(standIn.className).toContain("sr-only");
     act(() => standIn.focus());
     const bar = within(lunchRow).getByRole("toolbar", { name: "Message actions" });
-    expect(document.activeElement).toBe(
-      within(bar).getByRole("button", { name: "Reply in thread" }),
-    );
+    // The first is the first quick reaction.
+    expect(document.activeElement).toBe(within(bar).getByRole("button", { name: "React with 👍" }));
     expect(allBars(list)).toEqual([bar]);
   });
 
@@ -422,18 +421,22 @@ describe("The bar over a message", () => {
     renderThreads({ messages: withThread({ replies: [reply(11, "Ship it", shipIt)] }) });
     const list = await mainList();
     const user = userEvent.setup();
+    // After the reactions' part (`message-reactions.tsx`).
+    const reactions = ["React with 👍", "React with ✅", "React with 🎉", "Add reaction"];
     expect(buttonNames(await barAt(user, rowOf(list, "Lunch?")))).toEqual([
+      ...reactions,
       "Reply in thread",
       "More",
     ]);
     expect(buttonNames(await barAt(user, rowOf(list, "Shall we ship it?")))).toEqual([
+      ...reactions,
       "Reply in thread",
       "More",
     ]);
     const shown = await findPanel();
-    // The parent and the reply: More only, the thread being open already.
+    // The parent and the reply: no Reply in thread, the thread being open already.
     for (const row of within(shown).getAllByRole("listitem")) {
-      expect(buttonNames(await barAt(user, row))).toEqual(["More"]);
+      expect(buttonNames(await barAt(user, row))).toEqual([...reactions, "More"]);
     }
   });
 
@@ -457,16 +460,20 @@ describe("The bar over a message", () => {
       .focus();
     await user.tab();
     expect(document.activeElement).toBe(
-      within(barOf(shipRow)).getByRole("button", { name: "Reply in thread" }),
+      within(barOf(shipRow)).getByRole("button", { name: "React with 👍" }),
     );
     await user.keyboard("{ArrowRight}");
+    expect(document.activeElement).toBe(
+      within(barOf(shipRow)).getByRole("button", { name: "React with ✅" }),
+    );
+    await user.keyboard("{End}");
     expect(document.activeElement).toBe(
       within(barOf(shipRow)).getByRole("button", { name: "More" }),
     );
     await user.tab();
     // The next row's bar, which came with the focus: the one bar in the list.
     expect(document.activeElement).toBe(
-      within(barOf(rowOf(list, "Lunch?"))).getByRole("button", { name: "Reply in thread" }),
+      within(barOf(rowOf(list, "Lunch?"))).getByRole("button", { name: "React with 👍" }),
     );
     expect(allBars(list)).toHaveLength(1);
     // Back: Shift+Tab leaves the bar for the row's own controls.

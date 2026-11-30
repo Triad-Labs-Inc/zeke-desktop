@@ -65,7 +65,19 @@ const manyMessages = (count: number): MessageEncoded[] =>
       change: index % 5 === 0 ? index + 1 : 0,
       canEdit: person === 0,
       deleted: false,
-      reactions: [],
+      // Some with reactions, which must not make a row render again when
+      // they did not change either.
+      reactions:
+        index % 7 === 0
+          ? [
+              {
+                emoji: "👍",
+                count: 2,
+                reacted: false,
+                people: [{ userId: "u-1", name: "Grace Hopper" }],
+              },
+            ]
+          : [],
     };
   });
 
@@ -240,4 +252,69 @@ describe("Adding a message to the list", () => {
       expect(item.textContent).toContain("You are offline");
     });
   }
+
+  it("renders only the row whose reactions change", async () => {
+    const zeke = renderList(manyMessages(loaded));
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const renders = vi.mocked(formatTime);
+    renders.mockClear();
+    const changed = manyMessages(loaded).map((message) =>
+      message.id === "m-50"
+        ? {
+            ...message,
+            reactions: [{ emoji: "🎉", count: 1, reacted: true, people: [] }],
+          }
+        : message,
+    );
+    act(() => zeke.pushMessages(messagesView(changed)));
+    const row = within(list).getAllByRole("listitem")[49]!;
+    expect(
+      within(row).getByRole("button", { name: "🎉, 1 reaction, including yours" }),
+    ).toBeTruthy();
+    expect(renders).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders no row when the quick reactions change", async () => {
+    const zeke = renderList(manyMessages(loaded));
+    await screen.findByRole("region", { name: "Messages in #general" });
+    const renders = vi.mocked(formatTime);
+    renders.mockClear();
+    act(() =>
+      zeke.pushComposerChoices({
+        _tag: "ComposerChoicesView",
+        formattingShown: true,
+        recentEmoji: [],
+        quickReactions: ["🚀", "👍", "✅"],
+      }),
+    );
+    expect(renders).not.toHaveBeenCalled();
+  });
+
+  it("renders no row when the emoji picker opens", async () => {
+    // The picker measures its rows; jsdom lays nothing out.
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    renderList(manyMessages(loaded));
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const row = within(list).getAllByRole("listitem")[0]!;
+    const user = userEvent.setup();
+    // The bar comes to the row first, which renders it.
+    await user.hover(row);
+    const renders = vi.mocked(formatTime);
+    renders.mockClear();
+    // The one under its pills; the bar has its own.
+    await user.click(
+      within(within(row).getByRole("toolbar", { name: "Reactions" })).getByRole("button", {
+        name: "Add reaction",
+      }),
+    );
+    expect(await screen.findByRole("dialog", { name: "Add reaction" })).toBeTruthy();
+    expect(renders).not.toHaveBeenCalled();
+  });
 });

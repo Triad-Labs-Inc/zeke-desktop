@@ -819,6 +819,27 @@ describe("Scrolling the messages", () => {
       act(() => zeke.pushMessages(messagesView({ messages: without(messages, "m-20") })));
       expect(list.scrollTop).toBe(550);
     });
+
+    it("takes a row that grew (its first reaction) for no removal: the bottom stays the bottom, and nothing above moves", async () => {
+      const { zeke, list, messages } = await showTwenty();
+      expect(list.scrollTop).toBe(600);
+      const withPill = messages.map((entry) =>
+        entry.id === "m-20"
+          ? { ...entry, reactions: [{ emoji: "🎉", count: 1, reacted: false, people: [] }] }
+          : entry,
+      );
+      // The last row 32 pixels taller with its pills.
+      fakeLayout.scrollHeight = 1032;
+      act(() => zeke.pushMessages(messagesView({ messages: withPill })));
+      expect(within(list).getByRole("toolbar", { name: "Reactions" })).toBeTruthy();
+      expect(list.scrollTop).toBe(632);
+      // Reading above, the pills going moves nothing either.
+      scrollTo(list, 300);
+      fakeLayout.scrollHeight = 1000;
+      act(() => zeke.pushMessages(messagesView({ messages })));
+      expect(within(list).queryByRole("toolbar", { name: "Reactions" })).toBeNull();
+      expect(list.scrollTop).toBe(300);
+    });
   });
 
   describe("while Settings hides the list", () => {

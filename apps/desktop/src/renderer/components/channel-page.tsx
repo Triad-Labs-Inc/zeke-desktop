@@ -347,6 +347,7 @@ export function ChannelPage({
                 focusWhenClosed={focusHeading}
                 mentions={composerMentions}
                 editBlocked={editBlocked}
+                canPost={canPost}
               />
             )}
           </div>

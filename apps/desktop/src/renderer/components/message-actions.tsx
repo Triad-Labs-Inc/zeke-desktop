@@ -98,7 +98,7 @@ export function MessageBarStandIn() {
 }
 
 /** The look of every button of the bar: 28 pixels square, its icon in the secondary colour. */
-const barButtonClass =
+export const barButtonClass =
   "rounded-sm text-muted-foreground hover:text-foreground aria-expanded:bg-sidebar-accent aria-expanded:text-foreground";
 
 /** One button of the bar: an icon, named by `label`, which its tooltip shows. */
