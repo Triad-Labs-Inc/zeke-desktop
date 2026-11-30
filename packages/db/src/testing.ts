@@ -250,8 +250,11 @@ export const ageMessageFilesForTests = (input: {
   readonly removingMinutesAgo?: number;
 }): Effect.Effect<void, DatabaseError, Database> =>
   Effect.gen(function* () {
+    if (input.startedHoursAgo === undefined && input.removingMinutesAgo === undefined) {
+      return yield* Effect.die(new Error("Say which clock to move back."));
+    }
     const drizzle = drizzleOf(yield* Database);
-    yield* drizzle
+    return yield* drizzle
       .update(messageFiles)
       .set({
         ...(input.startedHoursAgo === undefined
@@ -262,7 +265,7 @@ export const ageMessageFilesForTests = (input: {
           : { removingAt: sql`now() - make_interval(mins => ${input.removingMinutesAgo})` }),
       })
       .where(inArray(messageFiles.id, [...input.fileIds]))
-      .pipe(Effect.mapError(toDatabaseError));
+      .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
   });
 
 /**

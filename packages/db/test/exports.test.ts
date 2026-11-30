@@ -108,6 +108,7 @@ describe("@zeke/db exports", () => {
       "startPreviewWrite",
       "startRemovingUnsentUploadsOf",
       "startRemovingUpload",
+      "unsentFileLifetimeHours",
     ]);
   });
 

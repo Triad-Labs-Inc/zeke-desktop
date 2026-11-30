@@ -147,8 +147,6 @@ export interface OwnUpload {
   readonly kind: FileKind | null;
   readonly status: "uploading" | "ready";
   readonly uploadId: string | null;
-  /** Whether a preview is recorded for it. */
-  readonly hasPreview: boolean;
   /** The tag the store answered for each piece stored, by piece number. */
   readonly pieces: ReadonlyMap<number, string>;
 }
@@ -349,7 +347,6 @@ const ownUploadColumns = {
   kind: messageFiles.kind,
   status: messageFiles.status,
   uploadId: messageFiles.uploadId,
-  previewSize: messageFiles.previewSize,
   pieces: messageFiles.pieces,
 };
 
@@ -359,7 +356,6 @@ const toOwnUpload = (row: {
   readonly kind: FileKind | null;
   readonly status: "uploading" | "ready";
   readonly uploadId: string | null;
-  readonly previewSize: number | null;
   readonly pieces: unknown;
 }): OwnUpload => {
   const pieces = new Map<number, string>();
@@ -372,7 +368,6 @@ const toOwnUpload = (row: {
     kind: row.kind,
     status: row.status,
     uploadId: row.uploadId,
-    hasPreview: row.previewSize !== null,
     pieces,
   };
 };

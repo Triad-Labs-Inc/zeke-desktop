@@ -164,6 +164,7 @@ export {
   startPreviewWrite,
   startRemovingUnsentUploadsOf,
   startRemovingUpload,
+  unsentFileLifetimeHours,
   UploadLimitReached,
 } from "./messageFiles.ts";
 export { markChannelRead } from "./readPositions.ts";

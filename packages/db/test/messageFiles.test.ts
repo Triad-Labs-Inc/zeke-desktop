@@ -223,7 +223,10 @@ describe("starting an upload", () => {
           // Sending a complete upload frees its place, and so does removing one.
           yield* team.send(team.ada, team.generalId, "", [completed[0] ?? ""]);
           assert.isTrue(Result.isSuccess(yield* startOne));
-          assert.isTrue(Result.isFailure(yield* startOne));
+          yield* failsWith(
+            startFileUpload(access, { name: "a", size: 1, width: null, height: null }),
+            "UploadLimitReached",
+          );
           yield* startRemovingUpload(access, completed[1] ?? "");
           assert.isTrue(Result.isSuccess(yield* startOne));
 
@@ -311,10 +314,10 @@ describe("pieces, the preview and completing", () => {
           const row = yield* rowOf(fileId);
           assert.strictEqual(row?.width, null);
           assert.strictEqual(row?.height, null);
-          const noPreview = yield* Effect.result(
+          yield* failsWith(
             recordPreview(access, { fileId, number: 1, size: 100, kind: "png" }),
+            "MessageFileNotReady",
           );
-          assert.isTrue(Result.isFailure(noPreview));
 
           // Someone else never finds it.
           const linus = yield* team.accessOf(team.linus, team.generalId);
@@ -371,7 +374,7 @@ describe("pieces, the preview and completing", () => {
             size: 1_000,
             kind: "webp",
           });
-          assert.isTrue((yield* findOwnUpload(access, changed)).hasPreview);
+          assert.isNotNull((yield* rowOf(changed))?.previewSize);
           yield* recordPiece(access, { fileId: changed, piece: 1, tag: "tag-1b", kind: null });
           const cleared = yield* rowOf(changed);
           assert.deepStrictEqual(
@@ -384,7 +387,6 @@ describe("pieces, the preview and completing", () => {
             ],
             [null, null, null, null, null],
           );
-          assert.isFalse((yield* findOwnUpload(access, changed)).hasPreview);
         }),
       ),
     timeout,
@@ -538,10 +540,10 @@ describe("sending with files", () => {
               assert.isTrue(Predicate.isTagged(failed.failure, expected));
             }
           }
-          const ownerFailed = yield* Effect.result(
+          yield* failsWith(
             team.send(team.owner, team.generalId, "x", [elsewhere]),
+            "MessageFileNotFound",
           );
-          assert.isTrue(Result.isFailure(ownerFailed));
           // Nothing of those sends was saved, and `fresh` is still free.
           const page = yield* listMessagesBefore(access, { before: undefined, limit: 50 });
           assert.lengthOf(page.messages, 1);
@@ -631,8 +633,7 @@ describe("sending with files", () => {
               .filter((message) => message.deletedAt !== null)
               .every((message) => message.files.length === 0),
           );
-          const gone = yield* Effect.result(findReadableFile(access, removedId));
-          assert.isTrue(Result.isFailure(gone));
+          yield* failsWith(findReadableFile(access, removedId), "MessageFileNotFound");
           // A sent file's row is forgotten once its bytes are gone, but
           // not in the minute after its start, which it still counts in.
           assert.strictEqual(yield* forgetFiles([removedId]), 0);
@@ -663,8 +664,7 @@ describe("downloads", () => {
           // Linus only sees the public channel: he reads the sent file.
           const viewer = yield* team.accessOf(team.linus, open.id);
           assert.strictEqual((yield* findReadableFile(viewer, sentFile)).fileId, sentFile);
-          const notYet = yield* Effect.result(findReadableFile(viewer, unsent));
-          assert.isTrue(Result.isFailure(notYet));
+          yield* failsWith(findReadableFile(viewer, unsent), "MessageFileNotFound");
           // Its uploader reads it before it is sent.
           const ownerAccess = yield* team.accessOf(team.owner, open.id);
           assert.strictEqual((yield* findReadableFile(ownerAccess, unsent)).fileId, unsent);

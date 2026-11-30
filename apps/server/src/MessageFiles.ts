@@ -113,7 +113,6 @@ export const uploadNotOpen = new FileNotReady({
   message: "This upload is already complete, or it was removed.",
 });
 
-/** The upload failures the operations share, with the channel check's and the database's. */
 /** The failures of reading one's own upload: may no longer post, or not found. */
 const ownUploadFailures = {
   ...databaseFailures,
