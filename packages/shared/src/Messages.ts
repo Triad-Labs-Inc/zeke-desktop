@@ -451,8 +451,11 @@ export const isDroppedMessage = (message: {
  *
  * - The newest page and a `before` page hold main-list messages only:
  *   every message but the plain replies, so their sequences can have gaps.
- *   An `after` page holds every message, replies included, with no
- *   sequence missing.
+ *   An `after` page holds every message, replies included. Every page
+ *   leaves out the deleted messages an app drops ({@link isDroppedMessage}),
+ *   whose sequences are gaps too, also at the channel's end: an `after`
+ *   page with `hasMore` false holds every message shown up to its
+ *   `latestSequence`.
  * - `messages` is always in ascending order of sequence, whichever way the
  *   page was read.
  * - `latestSequence` is the channel's latest sequence when the page was

@@ -701,7 +701,7 @@ describe("the run rule", () => {
                         _tag: "MessagePage",
                         messages: of(sequencesFrom(after + 1, Math.min(latest, after + limit))),
                         latestSequence: latest,
-                        hasMore: false,
+                        hasMore: after + limit < latest,
                       },
                       after,
                     );

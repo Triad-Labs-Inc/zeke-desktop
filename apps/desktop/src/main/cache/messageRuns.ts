@@ -13,9 +13,11 @@ import type { Message, MessagePage, ThreadPage } from "@zeke/shared";
  * Sequences start at 1 and grow by one with each message, replies
  * included, with no gaps (the server gives them out under a lock; see
  * `sendMessage` in `packages/db/src/messages.ts`). The main list leaves
- * the plain replies out, so its messages have gaps in their sequences:
- * that is why a run's span is stored, not read off its messages, and why
- * `last` can be past the last main-list message. Sequence 1 is always a
+ * the plain replies out, so its messages have gaps in their sequences,
+ * and every page leaves out the deleted messages it hides
+ * (`isDroppedMessage`), so even a feed page has gaps: that is why a run's
+ * span is stored, not read off its messages, and why `last` can be past
+ * the last message it holds. Sequence 1 is always a
  * main-list message (a reply needs a parent before it), so older
  * main-list messages exist before a run exactly when its `first` is past 1.
  *
@@ -38,8 +40,10 @@ export interface SequenceSpan {
  * - `page`: every main-list message in the span, and no plain reply. The
  *   newest page (`[its first message, latestSequence]`), a `before X` page
  *   (`[its first message, X - 1]`), and a page of the cache.
- * - `feed`: every message in the span, replies included. A feed page
- *   `after A` (`[A + 1, its last message]`).
+ * - `feed`: every message in the span, replies included, but the deleted
+ *   ones hidden. A feed page `after A`: `[A + 1, its last message]` while
+ *   more follow, and `[A + 1, latestSequence]` once none do
+ *   ({@link feedPageStretch}).
  * - `sent`: the answer to a send (`[s, s]`), the one message saved, so
  *   every message in its span too; but it says nothing of the messages
  *   around it, so it never stands for the channel's history alone (see
@@ -99,13 +103,27 @@ export const beforePageStretch = (page: MessagePage, before: number): MessageStr
   latestChange: page.latestChange ?? 0,
 });
 
-/** The stretch of a feed page read after sequence `after`: from `after + 1` to its last message. */
-export const feedPageStretch = (page: MessagePage, after: number): MessageStretch => ({
-  span: { first: after + 1, last: page.messages.at(-1)?.sequence ?? after },
-  kind: "feed",
-  messages: page.messages,
-  latestChange: page.latestChange ?? 0,
-});
+/**
+ * The stretch of a feed page read after sequence `after`: from `after + 1`
+ * to its last message while more follow (`hasMore`), else to the
+ * channel's `latestSequence`, read before its rows, since it holds every
+ * message shown up to there. So messages hidden at the channel's end
+ * (deleted, with no reply left) still bring the run to the latest
+ * sequence, and the next look, and the person's next send, start from
+ * there.
+ */
+export const feedPageStretch = (page: MessagePage, after: number): MessageStretch => {
+  const lastHeld = page.messages.at(-1)?.sequence ?? after;
+  return {
+    span: {
+      first: after + 1,
+      last: page.hasMore ? lastHeld : Math.max(lastHeld, page.latestSequence),
+    },
+    kind: "feed",
+    messages: page.messages,
+    latestChange: page.latestChange ?? 0,
+  };
+};
 
 /** The stretch of the answer to a send: the one message saved. */
 export const sentStretch = (message: Message): MessageStretch => ({

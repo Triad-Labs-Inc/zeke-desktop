@@ -9,6 +9,7 @@ import { messageRowStatements } from "../src/main/cache/cacheMessages.ts";
 import {
   feedPageStretch,
   newestPageStretch,
+  sentStretch,
   threadPageClaim,
 } from "../src/main/cache/messageRuns.ts";
 import { cachedMessages, makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
@@ -985,6 +986,40 @@ describe("deletes in the cache", () => {
     assert.strictEqual(page?.parent.change, 3);
     assert.strictEqual(page?.parent.thread?.replyCount, 1);
     database.close();
+  });
+
+  it("read a run whose newest sequences are hidden tombstones, and take the next send into it", () => {
+    const { filePath, database } = openFile();
+    database.saveMessages(engine, generalId, pageAt([written(1), written(2)], 2, 0));
+    // 3 and 4 were deleted with no reply left: a feed page leaves them out,
+    // with nothing more after it.
+    database.saveMessages(
+      engine,
+      generalId,
+      feedPageStretch(
+        { _tag: "MessagePage", messages: [], latestSequence: 4, latestChange: 2, hasMore: false },
+        2,
+      ),
+    );
+    const shown = () =>
+      cachedMessages(database.newestMessages(engine, generalId, 50)).map((entry) => entry.sequence);
+    assert.deepStrictEqual(shown(), [1, 2]);
+    assert.deepStrictEqual(database.newestMessages(engine, generalId, 50)?.span, {
+      first: 1,
+      last: 4,
+    });
+    assert.strictEqual(database.saveMessages(engine, generalId, sentStretch(written(5))), "merged");
+    assert.deepStrictEqual(shown(), [1, 2, 5]);
+    // A page read across the gap is no hole: the file stays usable.
+    database.close();
+    const reopened = openCacheDatabase(filePath);
+    assert.deepStrictEqual(
+      cachedMessages(reopened.messagesBefore(engine, generalId, 6, 50)).map(
+        (entry) => entry.sequence,
+      ),
+      [1, 2, 5],
+    );
+    reopened.close();
   });
 
   it("keep the tombstone when a page read before the delete replaces the run", () => {

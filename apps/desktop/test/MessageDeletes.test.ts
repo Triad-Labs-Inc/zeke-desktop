@@ -183,6 +183,12 @@ const changeReads = (world: TestWorld) =>
     .filter((request) => request.method === "GET" && request.path.includes("changedAfter="))
     .map((request) => request.path.slice(request.path.indexOf("?")));
 
+/** The reads of what came after a sequence Ada's app asked for. */
+const afterReads = (world: TestWorld) =>
+  world.server.requests.filter(
+    (request) => request.method === "GET" && request.path.includes("after="),
+  );
+
 /** The deletes Ada's app sent, as their paths. */
 const deletesSent = (world: TestWorld) =>
   world.server.requests
@@ -751,6 +757,50 @@ describe("Deletes from elsewhere", () => {
         }),
       );
     }),
+  );
+});
+
+describe("Deletes at the channel's end", () => {
+  it.effect(
+    "bring the run to the latest sequence: no read again for them, and the next send joins the run",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, messageRoutes, engine, general, token } = setup;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const messages = yield* Messages;
+            // Grace posts twice and deletes both, on another computer.
+            const gone = [
+              messageRoutes.post(general, grace, "Soon gone"),
+              messageRoutes.post(general, grace, "Also gone"),
+            ];
+            for (const message of gone) messageRoutes.remove(message);
+            const latest = gone[1]?.sequence ?? 0;
+            yield* messages.refresh;
+            yield* settleALot;
+            const readsBefore = afterReads(world).length;
+            // The latest sequences after a reconnect name them: nothing to read.
+            yield* messages.catchUpWorkspace({ accountId: ada.id, token }, engine);
+            yield* settleALot;
+            assert.strictEqual(afterReads(world).length, readsBefore);
+            // The window's refresh asks from the latest sequence.
+            yield* messages.refresh;
+            yield* settleALot;
+            assert.include(afterReads(world).at(-1)?.path ?? "", `after=${latest}&`);
+            // Ada's send continues the run: shown saved at once, from its answer.
+            yield* messages.send(ada.id, engine, general.id, "Right after", null);
+            const sent = yield* waitForMessages((view) => view.channel?.unsent.length === 0);
+            assert.isTrue(
+              sent.channel?.messages.some(
+                (message) => message.text === "Right after" && message.sequence === latest + 1,
+              ),
+            );
+          }),
+        );
+      }),
   );
 });
 
