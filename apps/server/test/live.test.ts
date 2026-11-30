@@ -15,18 +15,19 @@ import {
   leaveWorkspacePath,
   LiveChecked,
   liveCheckPath,
-  MessageReactionChanged,
   messageReactionPath,
   MemberList,
   liveSocketPath,
   MessageSent,
   NotSignedIn,
+  ReactingTooFast,
   SignInUnavailable,
   workspaceChannelsPath,
   workspaceMemberPath,
   WorkspaceNotFound,
   WorkspacesUnavailable,
 } from "@zeke/shared";
+import { RpcCallError } from "alchemy/Rpc";
 import { Effect, Logger, Option } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
 import { Auth } from "../src/Auth.ts";
@@ -812,7 +813,7 @@ describe("a room that cannot say who is online", () => {
 
 describe("a room that cannot count a reaction", () => {
   it.live(
-    "lets the reaction through, logged without ids",
+    "refuses the reaction with 429 ReactingTooFast on a failure or a timeout, logged without ids",
     () =>
       withTeam((team) =>
         Effect.gen(function* () {
@@ -840,7 +841,7 @@ describe("a room that cannot count a reaction", () => {
                 method: "PUT",
                 headers: jsonHeaders(team.linus.token),
               });
-              yield* expectJson(response, 200, MessageReactionChanged);
+              yield* expectJson(response, 429, ReactingTooFast);
               return Date.now() - started;
             });
           yield* reactWith(
@@ -848,6 +849,19 @@ describe("a room that cannot count a reaction", () => {
               admitReaction: () => Effect.die(new Error(`room ${team.workspaceId} exploded`)),
             }).rooms,
             "👍",
+          );
+          // What Cloudflare answers for a room with too many requests queued.
+          yield* reactWith(
+            makeRecordingRooms({
+              admitReaction: () =>
+                Effect.fail(
+                  new RpcCallError({
+                    method: "admitReaction",
+                    cause: new Error("Durable Object is overloaded. Too many requests queued."),
+                  }),
+                ),
+            }).rooms,
+            "🚀",
           );
           const hung = yield* reactWith(
             makeRecordingRooms({ admitReaction: () => Effect.never }).rooms,

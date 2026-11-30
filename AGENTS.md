@@ -862,8 +862,12 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   read per window for a burst; what one reaction and a burst cost is the
   comment of `tellReactionChanged`. The room limits each member to
   `reactionToggleLimit` requests per `reactionToggleWindowSeconds` in a
-  workspace, asked before the write (`Rooms.admitReaction`, in memory,
-  failing open): past it, 429 `ReactingTooFast`.
+  workspace, asked before the write (`Rooms.admitReaction`, in memory):
+  past it, 429 `ReactingTooFast`. A room that fails or takes over a
+  second to answer (a burst can queue it there, or get it reported
+  overloaded) refuses with the same 429; only a room still on code from
+  before the method (a deploy in progress, `isMissingRoomMethod` in
+  `live/cloudflareRooms.ts`) lets the reaction through.
 - Removing a `messages` row runs the parent foreign key's cascade, one
   query per row, which scans the whole channel when Postgres' statistics
   are older than the channel: an operation that removes many rows must
@@ -2619,6 +2623,9 @@ Layout 11 keeps every run because no released server had reactions: it
 assumes editing, deleting and reactions ship in one release. The one tooltip and plain pills, the
 room's toggle limit, the delayed read of a reaction's notice and the
 emoji's names have run only in tests.
+With VoiceOver, a pill may be read before its who-reacted description
+exists (the description renders after the tooltip opens, on keyboard
+focus): check with real VoiceOver.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

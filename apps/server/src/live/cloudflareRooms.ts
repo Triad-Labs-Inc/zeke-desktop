@@ -1,6 +1,6 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { RuntimeContext } from "alchemy";
-import { Effect } from "effect";
+import { Cause, Effect, Predicate } from "effect";
 import { Rooms } from "../Rooms.ts";
 import type Room from "./Room.ts";
 
@@ -13,12 +13,48 @@ import type Room from "./Room.ts";
 const inWorker = Effect.provide(RuntimeContext.phantom);
 
 /**
+ * Whether a call to the room's `method` failed because the room runs code
+ * from before that method existed: during a deploy, Cloudflare keeps a busy
+ * room on its old code for a few minutes. The stub turns any rejected call
+ * into an `RpcCallError` naming the method; its cause then carries one of
+ * two fixed sentences: Alchemy's bridge, through which our rooms answer,
+ * dies with `Method "<name>" not found on Durable Object`, and workerd
+ * itself, for a class without that bridge, throws `The RPC receiver does
+ * not implement the method "<name>"`. Anything else (a timeout, an
+ * overloaded room, a reset) is not this case. Matched by tag, not by
+ * class, so two copies of Alchemy's module cannot make it miss.
+ */
+export const isMissingRoomMethod =
+  (method: string) =>
+  (error: unknown): boolean => {
+    if (
+      !Predicate.isTagged(error, "RpcCallError") ||
+      !Predicate.hasProperty(error, "method") ||
+      !Predicate.hasProperty(error, "cause") ||
+      error.method !== method ||
+      !(error.cause instanceof Error)
+    ) {
+      return false;
+    }
+    const cause = error.cause;
+    return (
+      cause.message === `Method "${method}" not found on Durable Object` ||
+      cause.message.startsWith(`The RPC receiver does not implement the method "${method}"`)
+    );
+  };
+
+/**
  * The `Rooms` service over the rooms' Durable Object namespace: one room per
  * workspace, named by the workspace id. `Server.ts` builds it from
  * `yield* Room`.
  *
  * Background work goes to the request's `waitUntil`, so the Worker answers
  * at once and is not cut off before the room has been told.
+ *
+ * A room still on code from before `admitReaction` (a deploy in progress)
+ * admits the reaction: that one failure, told apart by
+ * {@link isMissingRoomMethod}, lets reactions through uncounted for those
+ * few minutes; every other failure refuses them (`Rooms.admitReaction`).
  */
 export const roomsFromNamespace = (rooms: Cloudflare.DurableObject<Room>) =>
   Rooms.make({
@@ -27,6 +63,19 @@ export const roomsFromNamespace = (rooms: Cloudflare.DurableObject<Room>) =>
     tell: (workspaceId, command) => rooms.getByName(workspaceId).tell(command).pipe(inWorker),
     online: (workspaceId) => rooms.getByName(workspaceId).onlineUsers().pipe(inWorker),
     admitReaction: (workspaceId, userId) =>
-      rooms.getByName(workspaceId).admitReaction(userId).pipe(inWorker),
+      rooms
+        .getByName(workspaceId)
+        .admitReaction(userId)
+        .pipe(
+          inWorker,
+          // The stub's type says it never fails; it fails with `RpcCallError`.
+          Effect.catchCauseIf(
+            (cause) => isMissingRoomMethod("admitReaction")(Cause.squash(cause)),
+            () =>
+              Effect.logWarning("A room cannot count reactions yet: it runs older code.").pipe(
+                Effect.as(true),
+              ),
+          ),
+        ),
     inBackground: (effect) => Cloudflare.waitUntil(effect).pipe(inWorker),
   });

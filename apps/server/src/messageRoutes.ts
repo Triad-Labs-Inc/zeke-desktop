@@ -114,7 +114,8 @@ import {
  *   post there gets the send's refusals; a new emoji on a message that
  *   carries `maxReactionsPerMessage` already is 409 `TooManyReactions`.
  *   Before the write the room counts the request (`Rooms.admitReaction`,
- *   one call to the room per reaction, which fails open): past
+ *   one call to the room per reaction; a room that cannot answer within a
+ *   second refuses, one on code from before the limit admits): past
  *   `reactionToggleLimit` per `reactionToggleWindowSeconds` for the
  *   person in the workspace, 429 `ReactingTooFast`, checked after the
  *   emoji and before the message.

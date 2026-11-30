@@ -28,7 +28,7 @@ const onlineTimeout = Duration.seconds(2);
 
 /**
  * How long a reaction waits for the room to count it: past it the
- * reaction goes through all the same (`admitReaction` fails open).
+ * reaction is refused as too fast (`admitReaction`).
  */
 const admitTimeout = Duration.seconds(1);
 
@@ -58,7 +58,12 @@ export interface RoomTransport {
   readonly tell: (workspaceId: string, command: RoomCommand) => Effect.Effect<void, unknown>;
   /** The user ids the room says are online now (`onlineUserIds` in `roomRouting.ts`). */
   readonly online: (workspaceId: string) => Effect.Effect<ReadonlyArray<string>, unknown>;
-  /** Counts one reaction request of `userId`; whether it is within their limit. */
+  /**
+   * Counts one reaction request of `userId`; whether it is within their
+   * limit. A room still on code from before the limit answers yes: the
+   * transport tells that case apart (`cloudflareRooms.ts`), since any
+   * failure here refuses the reaction.
+   */
   readonly admitReaction: (workspaceId: string, userId: string) => Effect.Effect<boolean, unknown>;
   /**
    * Runs `effect` after the current request without delaying its response,
@@ -147,8 +152,12 @@ export class Rooms extends Context.Service<
      * the workspace's room, before the write, and answers whether it is
      * within `reactionToggleLimit` (`live/reactionLimits.ts`). It never
      * fails: when the room cannot be asked, or takes more than a second,
-     * it answers yes (logged as a fixed sentence), so a room that is down
-     * never stops a reaction.
+     * it answers no (logged as a fixed sentence), and the route refuses
+     * with 429 `ReactingTooFast`. Answering yes there would let a burst
+     * that queues the room past the second, or gets it reported
+     * overloaded, through uncounted: the very flood the limit stops. Only
+     * a room on code from before the limit (a deploy in progress) lets
+     * reactions through, and the transport answers yes for it.
      */
     readonly admitReaction: (workspaceId: string, userId: string) => Effect.Effect<boolean>;
 
@@ -247,12 +256,12 @@ export class Rooms extends Context.Service<
           Effect.flatMap((answer) =>
             Option.isNone(answer)
               ? Effect.logWarning("Asking a room to count a reaction failed: it timed out.").pipe(
-                  Effect.as(true),
+                  Effect.as(false),
                 )
               : Effect.succeed(answer.value),
           ),
           Effect.catchCause(() =>
-            Effect.logWarning("Asking a room to count a reaction failed.").pipe(Effect.as(true)),
+            Effect.logWarning("Asking a room to count a reaction failed.").pipe(Effect.as(false)),
           ),
         ),
 
