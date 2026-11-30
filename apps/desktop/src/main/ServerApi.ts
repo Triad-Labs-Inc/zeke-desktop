@@ -782,13 +782,17 @@ export class ServerApi extends Context.Service<
     /**
      * Starts the upload of a file to a channel, at `POST …/files` (the
      * steps are the header of `MessageFiles.ts`): the answer gives the
-     * file's id, the size of a piece and how many to send.
+     * file's id, the size of a piece and how many to send. Every start
+     * names this installation's id (`installationId`, its own argument so
+     * no call leaves it out), which the removal of unsent uploads names
+     * too.
      */
     startFileUpload(
       token: string,
       workspaceId: string,
       channelId: string,
-      request: StartFileUploadRequest,
+      installationId: string,
+      request: Omit<StartFileUploadRequest, "installationId">,
     ): Effect.Effect<FileUploadStarted, FileCallFailure>;
 
     /**
@@ -1401,9 +1405,9 @@ const makeServerApi = ({
         );
       }),
 
-    startFileUpload: (token, workspaceId, channelId, request) =>
+    startFileUpload: (token, workspaceId, channelId, installationId, request) =>
       Effect.gen(function* () {
-        const body = yield* encodeBody(encodeStartFileUpload(request));
+        const body = yield* encodeBody(encodeStartFileUpload({ ...request, installationId }));
         return yield* sendReadingRefusals(
           channelFilesPath(workspaceId, channelId),
           jsonRequest("POST", body, bearer(token)),

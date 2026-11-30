@@ -689,12 +689,17 @@ const makeAttachments = Effect.gen(function* () {
         yield* Semaphore.withPermit(startsLock)(
           Effect.uninterruptible(
             Effect.gen(function* () {
-              const started = yield* server.startFileUpload(token, workspaceId, channelId, {
-                name,
-                size,
-                installationId: installation.id,
-                ...(width !== null && height !== null ? { width, height } : {}),
-              });
+              const started = yield* server.startFileUpload(
+                token,
+                workspaceId,
+                channelId,
+                installation.id,
+                {
+                  name,
+                  size,
+                  ...(width !== null && height !== null ? { width, height } : {}),
+                },
+              );
               if (!isUsableStart(size, started)) {
                 yield* removeFromServer(place, started.fileId);
                 return yield* new UnusableStart();

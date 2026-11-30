@@ -1146,6 +1146,7 @@ describe("ServerApi file calls", () => {
 
   it.effect("send each step as the server's file routes read it", () =>
     Effect.gen(function* () {
+      const installationId = crypto.randomUUID();
       const { fetch, requests } = recording((url) => {
         if (url.pathname.endsWith("/files")) {
           return {
@@ -1167,7 +1168,10 @@ describe("ServerApi file calls", () => {
       const bytes = new Uint8Array([1, 2, 3]);
       const [started, stored, , completed] = yield* withFetch(fetch, (api) =>
         Effect.all([
-          api.startFileUpload("token", workspaceId, workspaceId, { name: "photo.png", size: 10 }),
+          api.startFileUpload("token", workspaceId, workspaceId, installationId, {
+            name: "photo.png",
+            size: 10,
+          }),
           api.putFilePiece("token", workspaceId, workspaceId, fileId, 1, bytes),
           api.putFilePreview("token", workspaceId, workspaceId, fileId, bytes),
           api.completeFileUpload("token", workspaceId, workspaceId, fileId),
@@ -1192,6 +1196,13 @@ describe("ServerApi file calls", () => {
           ["DELETE", `${base}/${fileId}`, "application/json"],
         ],
       );
+      // The start names the installation's id.
+      const startBody = requests[0]?.init?.body;
+      assert.deepStrictEqual(JSON.parse(typeof startBody === "string" ? startBody : "{}"), {
+        name: "photo.png",
+        size: 10,
+        installationId,
+      });
       // The bytes go as they are, never as JSON.
       assert.strictEqual(requests[1]?.init?.body, bytes);
       assert.strictEqual(
