@@ -204,7 +204,6 @@ export interface RoomReaction {
   readonly reactorUserId: string;
   readonly messageId: string;
   readonly sequence: number;
-  readonly inMainList: boolean;
   readonly emoji: string;
 }
 

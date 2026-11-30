@@ -516,7 +516,6 @@ const reactedBy = (authorUserId: string, reactorUserId: string) => ({
   reactorUserId,
   messageId: "00000000-0000-4000-8000-0000000000bb",
   sequence: 5,
-  inMainList: true,
   emoji: "🎉",
 });
 
@@ -553,7 +552,6 @@ describe("a reaction added to someone's message", () => {
         channelId: secret,
         messageId: "00000000-0000-4000-8000-0000000000bb",
         sequence: 5,
-        inMainList: true,
         emoji: "🎉",
         reactorUserId: "grace",
         change: 4,

@@ -711,7 +711,7 @@ const makeNotifications = Effect.gen(function* () {
         messageId: notice.messageId,
         authorUserId: undefined,
         mentions: undefined,
-        inMainList: notice.inMainList,
+        inMainList: undefined,
         editChange: undefined,
         reaction: { reactorUserId: notice.reactorUserId, emoji: notice.emoji },
       },

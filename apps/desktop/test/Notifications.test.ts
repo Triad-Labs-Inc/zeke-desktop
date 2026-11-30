@@ -1523,7 +1523,6 @@ const tellReacted = (
       channelId: message.channelId,
       messageId: message.id,
       sequence: message.sequence,
-      inMainList: message.parent === null || message.alsoInChannel,
       emoji,
       reactorUserId: reactor.id,
       change,

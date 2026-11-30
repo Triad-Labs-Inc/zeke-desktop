@@ -179,7 +179,6 @@ describe("reacting through the routes", () => {
                 reactorUserId: team.linus.user.id,
                 messageId: sent.message.id,
                 sequence: sent.message.sequence,
-                inMainList: true,
                 emoji: "👍",
               },
             },
@@ -430,7 +429,6 @@ describe("reacting through the routes", () => {
                 reactorUserId: team.linus.user.id,
                 messageId: inPair.message.id,
                 sequence: inPair.message.sequence,
-                inMainList: true,
                 emoji: "🙌",
               },
             },
@@ -439,7 +437,7 @@ describe("reacting through the routes", () => {
           const reply = yield* send(team, team.grace, generalId, "reply", sent.message.id);
           takeTold(team);
           yield* react(team, team.linus, generalId, reply.message.id, "👀");
-          // A plain reply's author is named too, with its place out of the main list.
+          // A plain reply's author is named too.
           const toldOfReply = takeTold(team).at(-1);
           assert.deepStrictEqual(
             toldOfReply?.kind === "MessagesChanged" ? toldOfReply.reacted : undefined,
@@ -448,7 +446,6 @@ describe("reacting through the routes", () => {
               reactorUserId: team.linus.user.id,
               messageId: reply.message.id,
               sequence: reply.message.sequence,
-              inMainList: false,
               emoji: "👀",
             },
           );

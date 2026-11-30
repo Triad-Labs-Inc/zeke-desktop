@@ -812,7 +812,6 @@ const messagesChanged = (
               channelId: command.channelId,
               messageId: reacted.messageId,
               sequence: reacted.sequence,
-              inMainList: reacted.inMainList,
               emoji: reacted.emoji,
               reactorUserId: reacted.reactorUserId,
               change: command.change,

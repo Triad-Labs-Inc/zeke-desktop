@@ -262,7 +262,6 @@ export const tellReactionChanged = (
             reactorUserId: access.userId,
             messageId: message.id,
             sequence: message.sequence,
-            inMainList: isInMainList(message),
             emoji: reaction.emoji,
           }
         : null,

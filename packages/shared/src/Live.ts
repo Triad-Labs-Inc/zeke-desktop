@@ -328,8 +328,8 @@ export type LiveMembersChanged = typeof LiveMembersChanged.Type;
 /**
  * Someone else added a reaction to a message the person wrote: `emoji` by
  * `reactorUserId`, on message `messageId` at `sequence` (read it with
- * `messagesAfterPath` from `sequence - 1`), which shows in the main list
- * or not (`inMainList`), taking the channel's change `change`. Sent only
+ * `messagesAfterPath` from `sequence - 1`), taking the channel's change
+ * `change`. Sent only
  * to the connections of the message's author, and only while a
  * {@link LiveMessagesChanged} of the channel would reach them, beside the
  * one everyone hears: nobody else learns who reacted to what from it, and
@@ -342,7 +342,6 @@ export const LiveMessageReacted = Schema.TaggedStruct("MessageReacted", {
   channelId: ChannelId,
   messageId: MessageId,
   sequence: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
-  inMainList: Schema.Boolean,
   // Loose on read: the Worker may know an emoji newer than this app does.
   emoji: ShownEmoji,
   reactorUserId: Schema.String,
