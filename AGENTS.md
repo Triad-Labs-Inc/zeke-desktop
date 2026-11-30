@@ -124,8 +124,8 @@ A pnpm workspace run by Turborepo.
   state's shape; `messageLists.ts` the main
   list; `openThread.ts`, `threadLists.ts` and `threadLoads.ts` the open
   thread; `threadSeen.ts` marking the open thread seen;
-  `messageEdits.ts` editing the person's messages; `changeCatchUp.ts`
-  catching up changes to messages;
+  `messageEdits.ts` editing the person's messages; `messageDeletes.ts`
+  deleting messages; `changeCatchUp.ts` catching up changes to messages;
   `messageViews.ts` messages as the window gets them;
   `latestKnown.ts` how far each channel has got; `loadFailures.ts` what a
   failed call says is gone),
@@ -1387,12 +1387,18 @@ explained in the file named:
 - Of two copies of a message, the one with the larger `change` (0 for
   never) is the newer, wherever it comes from (`newerMessage` in
   `messageViews.ts`, the cache's `insert`): never take a row because it
-  arrived later. A plain reply, whose excerpt is drawn nowhere, holds
-  none (state and cache); after an edit of a parent, every reply of it
-  shown in the main list takes its new excerpt, and a reply read again
-  takes the excerpt read, so no cached server row keeps a parent's
-  earlier text (a queued reply keeps the excerpt it was written under,
-  until it is sent or deleted).
+  arrived later. It brings its thread summary whole: a delete of a reply,
+  the one thing that moves a summary back, gives the parent the next
+  change. Otherwise summaries move forward by `lastReplySequence`, but
+  never to a last reply known deleted (the state's `dropped`, the
+  cache's tombstone rows), so a page read before a delete never brings a
+  count back (top of `messageViews.ts`). A plain reply, whose excerpt is
+  drawn nowhere, holds none (state and cache); after an edit or a delete
+  of a parent, every reply of it shown in the main list takes its new
+  excerpt (none for a deleted parent), and a reply read again takes the
+  excerpt read, so no cached server row keeps a parent's earlier text (a
+  queued reply keeps the excerpt it was written under, until it is sent
+  or deleted).
 - Editing (`messageEdits.ts` says the rules) needs the server: it is
   never queued, fails `offline` with Try again and Cancel, one request is
   out per message, and a newer text waits behind it and goes whatever
@@ -1404,6 +1410,22 @@ explained in the file named:
   the edit can arrive a frame after the answer), so the old text never
   shows for a frame. An answer applies wherever the window is meanwhile
   (cache, and state if on screen).
+- Deleting (`messageDeletes.ts` says the rules) needs the server like
+  editing (`editAvailability` covers both): never queued, `failed` with
+  Try again and Cancel, never beside an edit's request (it waits behind
+  one out, drops the text waiting behind it and a failed edit, and no
+  edit starts after it). The row stays shown, `deleting`, until the
+  answer, whose rows enter as a change (`withChangedMessagesIn`) in the
+  step that ends the delete; a 404 is done (deleted elsewhere). A dropped
+  message (`isDroppedMessage`) leaves the lists and is remembered for the
+  stay (`ChannelMessages.dropped`) so a stale page never brings it back;
+  an open thread whose parent drops turns `deleted`. A row's `canDelete`
+  is set for the person's own when built and for others' at view time
+  (`withDeleteRights`), from `canDeleteMessage` with the role
+  `Workspaces` holds and the channel's kind (`refreshModeration`, no
+  request). A send retried after its message was deleted answers the
+  tombstone: it leaves the queue and shows nothing
+  (`recordSavedAndDeleted`).
 - In the window, each list (the main list, the thread panel) has one
   edit box at a time (`useMessageEditing`), window state that a channel
   change forgets, with drafts of its own, never the message box's
@@ -1424,8 +1446,8 @@ explained in the file named:
 - `changeCatchUp.ts` reads `?changedAfter=` for the channel on screen
   while the latest change heard (`latestChanges`: notices, every page's
   and the catch-up's `latestChange`) is past it, one load at a time,
-  never while an edit of the person's is out there (its answer moves the
-  number instead, so its own notice costs nothing), and loads a fresh
+  never while an edit or delete of the person's is out there (its answer
+  moves the number instead, so its own notice costs nothing), and loads a fresh
   newest page instead past `maxChangeCatchUpDistance`. Another channel
   is caught up when opened. No request while nothing changed.
 
@@ -1541,8 +1563,11 @@ of them depends on it. The traps:
   sits behind it.
 - `MessagesChanged` goes to `Messages.messagesChanged` (the catch-up of
   changes), to `Unread`, which asks the workspace's counts again when it
-  added a mention that may be the person's or took one away (never
-  counted here), and to `Notifications`, which shows a mention the edit
+  added a mention that may be the person's, took one away, or a delete
+  may have changed a count (`countsChanged`; `changeTouchesCounts`,
+  never counted here; the answer to the person's own delete asks
+  nothing, so one delete costs one answer), and to `Notifications`,
+  which shows a mention the edit
   added through `notifyDecision`, only as a mention (`onlyAsMention`),
   noted by change number so a repeat notifies once.
 - Calls into other services run in their own fiber (`runApart`), and each
@@ -1659,7 +1684,14 @@ Each file's header has the details; the traps:
   file of layout 7 gets layout 8's columns and index, then loses its
   runs: the first open after the update loads each channel from the
   server, the old rows go a chunk at a time in the background, and the
-  send queue stays as it was.
+  send queue stays as it was. Layout 10 adds `deleted_at`, keeping every
+  run: a deleted message stays a tombstone row with no text, author or
+  mentions (a stale copy cannot bring it back, and the span stays
+  honest); only a parent with replies left shows, every read filters the
+  rest (`shownRow` after the index), and a dropped copy of a row the run
+  lacks is written as a tombstone inside the span. Overwriting a row's
+  text, by an edit or a delete, makes the write truncate the log
+  (`noteTextOverwritten`).
 - A run's span is on its channel row (`run_first`, `run_last`, layout
   5); reads stay inside it, and a stretch writes only its rows inside the
   span it claims. A run's gaps are legitimate, so a row deleted behind the
@@ -2392,8 +2424,15 @@ server.
 
 Deleting a message on the server (the route, tombstones, thread
 summaries, counts, `MessagesChanged` with `countsChanged`) has run only
-in tests against the local Postgres; the desktop app does not delete
-yet.
+in tests against the local Postgres. The desktop main process's side
+(the delete and its interplay with edits, dropped rows and the
+`deleted` thread, the summary rules, layout 10's tombstones and the
+log's truncation, the send retried into a tombstone, the recount in
+`Unread` and the notification read's checks) has run only with the fake
+server, the fake room and real SQLite files under Node; the window does
+not draw deletes yet. For a maintainer to confirm: the flow against
+`pnpm alchemy dev` between two computers, and the one-time step of a
+large cache file to layout 10 (one `ALTER TABLE`, no backfill).
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
