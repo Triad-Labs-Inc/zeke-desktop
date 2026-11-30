@@ -1026,7 +1026,7 @@ describe("Downloads", () => {
         }),
       );
       assert.strictEqual(view.downloads[0]?.status, "failed");
-      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      // The temporary file went before the failure was told.
       assert.deepStrictEqual(readdirSync(setup.downloads.folder), []);
       assert.deepStrictEqual(setup.downloads.shown, []);
     }),
