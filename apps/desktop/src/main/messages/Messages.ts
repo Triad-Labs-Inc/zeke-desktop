@@ -43,7 +43,7 @@ import type { UnsentMessage } from "../cache/unsentMessages.ts";
 import { type ChannelKey, channelKeyText, isSameChannel } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
 import { makeCoalesced } from "../coalesced.ts";
-import { ServerApi } from "../ServerApi.ts";
+import { ServerApi, type SetReactionFailure } from "../ServerApi.ts";
 import { Unread } from "../unread/Unread.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import { makeLoadFailures } from "./loadFailures.ts";
@@ -2220,6 +2220,42 @@ const makeMessages = Effect.gen(function* () {
     });
 
   /**
+   * Records the failure of the reaction `sent`, made with `token`, and
+   * returns the next request (`finishReacting`): what any failed change
+   * does besides (`noteChangeFailure`), then the reaction's own ends. A
+   * refusal of its own (`too-many`, `person-left`) fails like any other; a
+   * message gone (deleted meanwhile) leaves the views as a delete makes
+   * it, and the changes are caught up to learn how; a channel or workspace
+   * gone is taken away while the token is still the account's
+   * (`repairAfter`).
+   */
+  const reactionFailed = (sent: ReactionRequest, token: string, failure: SetReactionFailure) =>
+    Effect.gen(function* () {
+      const { key } = sent;
+      const outcome = classifyReactionFailure(failure);
+      yield* noteChangeFailure(key, token, outcome);
+      if (outcome.kind === "failed") {
+        return yield* finishReacting(sent, outcome);
+      }
+      if (outcome.kind === "sign-in") {
+        return yield* finishReacting(sent, { kind: "failed", problem: "sign-in" });
+      }
+      if (outcome.kind === "gone") {
+        const next = yield* finishReacting(sent, { kind: "gone" }, (current) =>
+          withMessageGone(current, key, sent.messageId),
+        );
+        yield* serverAnswered(key.accountId);
+        return next;
+      }
+      // `place-gone`: always one of these; the check narrows the type for `repairAfter`.
+      const next = yield* finishReacting(sent, { kind: "gone" });
+      if (failure instanceof ChannelNotFound || failure instanceof WorkspaceNotFound) {
+        yield* repairAfter(key, token, failure);
+      }
+      return next;
+    });
+
+  /**
    * Sends the reaction `request`, and each newer press that waited behind
    * it, one at a time (`finishReaction`), and records each answer. It runs
    * apart from the window's call, which answers at once with the press
@@ -2266,43 +2302,8 @@ const makeMessages = Effect.gen(function* () {
           yield* serverAnswered(key.accountId);
           continue;
         }
-        const failure = answer.failure;
-        yield* Effect.logWarning(`A reaction failed: ${describeFailure(failure)}`);
-        const outcome = classifyReactionFailure(failure);
-        switch (outcome.kind) {
-          case "failed":
-            if (outcome.problem === "offline") {
-              // The account counts as offline until something answers, as
-              // after a send that got no answer.
-              yield* updateState((current) => markOffline(current, key.accountId, true));
-            } else {
-              yield* serverAnswered(key.accountId);
-            }
-            next = yield* finishReacting(sent, outcome);
-            break;
-          case "sign-in":
-            // `Accounts` decides what the 401 means.
-            yield* updateState((current) => refuseToken(current, session.token));
-            yield* checkAccountsLater;
-            next = yield* finishReacting(sent, { kind: "failed", problem: "sign-in" });
-            break;
-          case "gone":
-            // Deleted meanwhile (or never a message here): nothing to
-            // react to. It leaves the views as a delete makes it, and the
-            // changes are caught up to learn how.
-            next = yield* finishReacting(sent, { kind: "gone" }, (current) =>
-              withMessageGone(current, key, sent.messageId),
-            );
-            yield* serverAnswered(key.accountId);
-            break;
-          case "place-gone":
-            next = yield* finishReacting(sent, { kind: "gone" });
-            // Only these two say a place is gone (`classifyReactionFailure`).
-            if (failure instanceof ChannelNotFound || failure instanceof WorkspaceNotFound) {
-              yield* repairAfter(key, session.token, failure);
-            }
-            break;
-        }
+        yield* Effect.logWarning(`A reaction failed: ${describeFailure(answer.failure)}`);
+        next = yield* reactionFailed(sent, session.token, answer.failure);
       }
       yield* catchUpChanges;
     });
