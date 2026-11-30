@@ -71,10 +71,13 @@ import {
  *   admins included) or a history line is 403 `WorkspaceActionNotAllowed`
  *   with one of `editRefusals`' sentences; the author no longer in the
  *   channel gets the send's 403 "join first", and in a one-to-one whose
- *   other person left, 403 `ConversationPersonGone`. A text with
+ *   other person left, 403 `ConversationPersonGone`; but the author's
+ *   message that already holds this very text is answered before those
+ *   two, as a send's retry is. A text with
  *   `<!here>` in a channel asks the room who is online first, as a send
- *   does. After an edit that changed the text, the room hears
- *   `MessagesChanged`, never the text.
+ *   does. After an edit that changed the text, and again after a same
+ *   text for a message edited before (a retry), the room hears
+ *   `MessagesChanged` for the message's latest change, never the text.
  * - `GET messages/<messageId>/replies`, with an optional `before` and
  *   `limit` (no `after`): answers a `ThreadPage`, built by
  *   `threadRepliesPath`. A message id that is not a uuid, not a message of

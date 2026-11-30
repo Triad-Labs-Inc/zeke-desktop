@@ -321,6 +321,95 @@ describe("editing a message", () => {
   );
 });
 
+describe("a retried edit", () => {
+  it.live(
+    "is answered for the author even after they left, and refused for anyone else as before",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const news = yield* createChannel(yield* team.memberOf(team.ada), {
+            name: "news",
+            visibility: "public",
+          });
+          const sent = yield* team.send(team.ada, news.id, "frist");
+          const edited = yield* team.edit(team.ada, news.id, sent.message.id, "first");
+          // The answer was lost, and Ada left before her app tried again.
+          yield* leaveChannel(yield* team.accessOf(team.ada, news.id));
+          const retried = yield* team.edit(team.ada, news.id, sent.message.id, "first");
+          assert.isFalse(retried.changed);
+          assert.strictEqual(retried.message.change, edited.message.change);
+          assert.strictEqual(retried.message.text, "first");
+          // Another text is a new edit: she may no longer make one.
+          assert.instanceOf(
+            yield* Effect.flip(team.edit(team.ada, news.id, sent.message.id, "1st")),
+            WorkspaceRoleNotAllowed,
+          );
+          // Someone else sending the very text learns nothing more: not the author.
+          assert.instanceOf(
+            yield* Effect.flip(team.edit(team.linus, news.id, sent.message.id, "first")),
+            MessageNotEditable,
+          );
+          assert.instanceOf(
+            yield* Effect.flip(team.edit(team.ada, news.id, crypto.randomUUID(), "first")),
+            EditedMessageNotFound,
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "carries who the message's latest change newly mentioned, read back from its rows",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const sent = yield* team.send(team.owner, team.generalId, personToken(team.ada));
+          // Never edited: a same text has no change to tell.
+          const unedited = yield* team.edit(
+            team.owner,
+            team.generalId,
+            sent.message.id,
+            personToken(team.ada),
+          );
+          assert.isNull(unedited.message.change);
+          assert.isNull(unedited.mentionRows);
+          // Linus newly named, with @channel new to the text: what the first telling said.
+          const text = `${personToken(team.ada)} ${personToken(team.linus)} ${channelToken}`;
+          const first = yield* team.edit(team.owner, team.generalId, sent.message.id, text);
+          assert.deepStrictEqual(first.mentionRows, {
+            userIds: [team.linus],
+            channel: true,
+            here: false,
+          });
+          const retried = yield* team.edit(team.owner, team.generalId, sent.message.id, text);
+          assert.isFalse(retried.changed);
+          assert.deepStrictEqual(retried.mentionRows, first.mentionRows);
+          assert.isFalse(retried.mentionsRemoved);
+          // Edited away and back: the latest change, which reached nobody new.
+          yield* team.edit(team.owner, team.generalId, sent.message.id, "nobody");
+          const back = yield* team.edit(team.owner, team.generalId, sent.message.id, text);
+          const backAgain = yield* team.edit(team.owner, team.generalId, sent.message.id, text);
+          assert.deepStrictEqual(backAgain.message.change, back.message.change);
+          assert.deepStrictEqual(backAgain.mentionRows, back.mentionRows);
+          // A change that newly mentioned nobody tells no one again.
+          const plain = yield* team.send(team.owner, team.generalId, "plain");
+          yield* team.edit(team.owner, team.generalId, plain.message.id, "plainer");
+          const plainAgain = yield* team.edit(
+            team.owner,
+            team.generalId,
+            plain.message.id,
+            "plainer",
+          );
+          assert.isNull(plainAgain.mentionRows);
+          assert.isNotNull(plainAgain.message.change);
+        }),
+      ),
+    timeout,
+  );
+});
+
 describe("the mentions of an edited message", () => {
   it.live(
     "adds a row only for someone newly named and takes away the row of someone no longer named",

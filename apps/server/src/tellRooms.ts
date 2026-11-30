@@ -137,13 +137,20 @@ export const tellMessageSent = (access: ChannelAccess, sent: SentMessage) =>
  * someone (`mentionRows`), the notice says which message, its sequence,
  * who wrote it and whether it is in the main list, so an app notifies as
  * for a new message, and for whom; and whether the edit took a mention
- * away (`mentionsRemoved`), so an app asks for fresh counts. An edit that
- * changed nothing tells nothing.
+ * away (`mentionsRemoved`), so an app asks for fresh counts.
+ *
+ * A same text (`changed: false`), most often a retry after a lost answer,
+ * tells the message's latest change again, with who that change newly
+ * made it count for, as `editMessage` read it back, as a send's retry
+ * tells its message again: the first notice may have been lost with the
+ * answer. That costs an app nothing it already heard (a change at or
+ * below what it knows asks nothing, and a notification is decided once per
+ * change). A message never edited tells nothing.
  */
 export const tellMessageEdited = (access: ChannelAccess, edited: EditedMessage) =>
   Effect.gen(function* () {
     const { message } = edited;
-    if (!edited.changed || message.change === null) {
+    if (message.change === null) {
       return;
     }
     yield* (yield* Rooms).tell(access.workspaceId, {

@@ -333,6 +333,68 @@ export const rewriteMentionRows = (
   });
 
 /**
+ * Who change `change` of message `messageId` newly made it count as a
+ * mention for, read back from the rows that edit added (each keeps the
+ * edit's change: {@link rewriteMentionRows}), as that edit's
+ * `MentionRowsRewritten.added` said it: the people named in `stored` (the
+ * message's mentions now) whose row it added, and, when it added a row for
+ * anyone else, the broadcast that did (`<!channel>` when the text says it,
+ * else `<!here>`). For telling the room again after a retry of that edit
+ * whose first notice may have been lost. At most two statements, by the
+ * primary key's `message_id` (the second stops at one row), and none when
+ * the message mentions nothing.
+ */
+export const mentionRowsOfChange = (
+  tx: Transaction,
+  access: ChannelAccess,
+  input: {
+    readonly messageId: string;
+    readonly change: number;
+    readonly stored: StoredMentions | null;
+  },
+): Effect.Effect<MentionRowsWritten, DatabaseError> =>
+  Effect.gen(function* () {
+    const stored = input.stored ?? mentionsNone;
+    const rowsOfChange = and(
+      eq(messageMentions.messageId, input.messageId),
+      eq(messageMentions.channelId, access.channelId),
+      eq(messageMentions.workspaceId, access.workspaceId),
+      eq(messageMentions.change, input.change),
+    );
+    const named =
+      stored.userIds.length === 0
+        ? []
+        : yield* tx
+            .select({ userId: messageMentions.userId })
+            .from(messageMentions)
+            .where(and(rowsOfChange, inArray(messageMentions.userId, [...stored.userIds])))
+            .pipe(Effect.mapError(toDatabaseError));
+    const namedIds = new Set(named.map((row) => row.userId));
+    const broadcast =
+      !stored.channel && !stored.here
+        ? []
+        : yield* tx
+            .select({ userId: messageMentions.userId })
+            .from(messageMentions)
+            .where(
+              and(
+                rowsOfChange,
+                stored.userIds.length === 0
+                  ? undefined
+                  : notInArray(messageMentions.userId, [...stored.userIds]),
+              ),
+            )
+            .limit(1)
+            .pipe(Effect.mapError(toDatabaseError));
+    const reachedOthers = broadcast.length > 0;
+    return {
+      userIds: stored.userIds.filter((userId) => namedIds.has(userId)),
+      channel: reachedOthers && stored.channel,
+      here: reachedOthers && !stored.channel && stored.here,
+    };
+  });
+
+/**
  * How many mentions of the person whose `channel_members` row the outer
  * query reads are past their read position, at most `unreadCountCap`:
  * their `message_mentions` rows in the channel with a later sequence, read

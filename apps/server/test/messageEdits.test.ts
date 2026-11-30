@@ -10,6 +10,7 @@ import {
   conversationsPath,
   editRefusals,
   InvalidWorkspaceRequest,
+  joinChannelPath,
   leaveChannelPath,
   MessageChanges,
   MessageEdited,
@@ -163,9 +164,22 @@ describe("editing a message", () => {
               mentionsRemoved: false,
             },
           ]);
-          // The same text again changes nothing and tells nobody.
+          // The same text again (a retry after a lost answer) changes nothing,
+          // and tells the same change again, in case its notice was lost too.
           const same = yield* edit(team, team.linus, generalId, sent.message.id, text);
           assert.strictEqual(same.message.change, 1);
+          assert.deepStrictEqual(takeTold(team), [
+            {
+              kind: "MessagesChanged",
+              channelId: generalId,
+              change: 1,
+              isPublic: true,
+              mentioned: null,
+              mentionsRemoved: false,
+            },
+          ]);
+          // A message never edited, sent its own text, tells nothing.
+          yield* edit(team, team.linus, generalId, second.message.id, "second");
           assert.deepStrictEqual(takeTold(team), []);
           yield* edit(team, team.linus, generalId, second.message.id, "2nd");
 
@@ -569,6 +583,47 @@ describe("the mentions of an edit", () => {
           // @channel without <!here> asks nobody.
           yield* edit(team, team.ada, generalId, sent.message.id, channelToken);
           assert.deepStrictEqual(team.recordedRooms.onlineAsks, [team.workspaceId]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "tells a retried edit's mention again, with the facts of its first telling, even after the author left",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const news = yield* createChannel(team, team.ada, "news", "public");
+          for (const session of [team.linus, team.grace]) {
+            yield* team.fetch(joinChannelPath(team.workspaceId, news.id), {
+              method: "POST",
+              headers: jsonHeaders(session.token),
+            });
+          }
+          /** The edits' notices the routes told since the last call (joins and leaves tell too). */
+          const takeChanged = () =>
+            takeTold(team).filter((command) => command.kind === "MessagesChanged");
+          const sent = yield* send(team, team.ada, news.id, "hello");
+          const text = `hello ${personToken(team.grace.user.id)}`;
+          yield* edit(team, team.ada, news.id, sent.message.id, text);
+          const [first] = takeChanged();
+          assert.strictEqual(first?.kind, "MessagesChanged");
+          assert.deepStrictEqual(
+            first?.kind === "MessagesChanged" ? first.mentioned?.mentions : null,
+            { userIds: [team.grace.user.id], channel: false, here: false },
+          );
+          // The answer and the notice were lost; Ada left before her app tried again.
+          yield* team.fetch(leaveChannelPath(team.workspaceId, news.id), {
+            method: "POST",
+            headers: jsonHeaders(team.ada.token),
+          });
+          const retried = yield* edit(team, team.ada, news.id, sent.message.id, text);
+          assert.strictEqual(retried.message.change, 1);
+          assert.deepStrictEqual(takeChanged(), [first]);
+          // A new text is a new edit, which she may no longer make.
+          const refused = yield* patch(team, team.ada, news.id, sent.message.id, { text: "new" });
+          assert.strictEqual(refused.status, 403);
+          assert.deepStrictEqual(takeChanged(), []);
         }),
       ),
     timeout,

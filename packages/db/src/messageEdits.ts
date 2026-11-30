@@ -13,6 +13,7 @@ import { type ChannelAccess, lockChannel, type NoChannelAccess } from "./channel
 import { latestChangeOf } from "./latestSequence.ts";
 import {
   checkMentionClaims,
+  mentionRowsOfChange,
   type MentionRowsWritten,
   resolveMentions,
   rewriteMentionRows,
@@ -76,15 +77,23 @@ export interface EditedMessage {
   readonly message: ChannelMessage;
   /**
    * Whether anything was written: `false` for a text the same as the one
-   * saved, which changes nothing and takes no change number.
+   * saved, which changes nothing and takes no change number (a retry of an
+   * edit whose answer was lost, most often).
    */
   readonly changed: boolean;
   /**
    * Who the edit newly made the message count as a mention for (the rows
-   * it added, see `rewriteMentionRows`): `null` when it added none.
+   * it added, see `rewriteMentionRows`): `null` when it added none. For a
+   * text the same as the one saved, who the message's latest change (its
+   * `change`) newly made it count for, read back from its rows
+   * (`mentionRowsOfChange`), so the room can be told that change again.
    */
   readonly mentionRows: MentionRowsWritten | null;
-  /** Whether the edit took away any mention row, so a mention count dropped. */
+  /**
+   * Whether the edit took away any mention row, so a mention count dropped.
+   * Always `false` for a text the same as the one saved: a row taken away
+   * leaves nothing to read back (the counts heal at the app's next check).
+   */
   readonly mentionsRemoved: boolean;
 }
 
@@ -100,18 +109,25 @@ export interface EditedMessage {
  * 1. a message that is not a message of this channel fails with
  *    {@link EditedMessageNotFound};
  * 2. a history line fails with {@link MessageNotEditable} (`not-text`);
- * 3. `canEditMessage` decides, against the role and the channel just
- *    locked: someone else's message fails with {@link MessageNotEditable}
- *    (`not-author`), owners and admins included, and the author's own
- *    message while they are no longer in the channel (someone who only
- *    views a public channel, or who left it) with
- *    {@link WorkspaceRoleNotAllowed}, as a send does;
- * 4. in a one-to-one whose other person left the workspace, as for a new
+ * 3. someone else's message fails with {@link MessageNotEditable}
+ *    (`not-author`), owners and admins included;
+ * 4. the author's own message that already holds exactly this text writes
+ *    nothing and answers the message as it is (`changed: false`): a retry
+ *    after a lost answer is answered, as a send's retry is, even when the
+ *    author may no longer edit (they left the channel since). It comes
+ *    after the checks above, so it tells nobody anything about a message
+ *    they may not edit;
+ * 5. `canEditMessage` decides, against the role and the channel just
+ *    locked: the author's own message while they are no longer in the
+ *    channel (someone who only views a public channel, or who left it)
+ *    fails with {@link WorkspaceRoleNotAllowed}, as a send does;
+ * 6. in a one-to-one whose other person left the workspace, as for a new
  *    message, {@link ConversationPersonGone}.
  *
- * A text the same as the one saved writes nothing and answers the message
- * as it is (`changed: false`), so a retry after a lost answer changes
- * nothing twice. Otherwise the row gets the new text, exactly as given
+ * For a message edited before, the answer to a same text carries who its
+ * latest change newly made it count as a mention for (`mentionRows`), so
+ * the route can tell the room that change again: the first notice of an
+ * edit whose answer was lost may have been lost too. Otherwise the row gets the new text, exactly as given
  * (the server checks it first, as for a send: `messageText.ts`), what it
  * now mentions, `edited_at` now, and the channel's latest change plus 1
  * (`latestChangeOf`), read and written while this transaction holds the
@@ -170,21 +186,30 @@ export const editMessage = (
           return yield* new MessageNotEditable({ reason: "not-text" });
         }
         const isAuthor = row.authorUserId === actor.userId;
-        if (!canEditMessage({ isAuthor, isInChannel: actor.isInChannel })) {
-          return yield* isAuthor
-            ? new WorkspaceRoleNotAllowed()
-            : new MessageNotEditable({ reason: "not-author" });
-        }
-        if (channel.peopleKey !== null) {
-          yield* checkConversationPerson(tx, access, peopleOfKey(channel.peopleKey));
+        if (!isAuthor) {
+          return yield* new MessageNotEditable({ reason: "not-author" });
         }
         if (row.text === input.text) {
+          const rows =
+            row.change === null
+              ? null
+              : yield* mentionRowsOfChange(tx, access, {
+                  messageId: row.id,
+                  change: row.change,
+                  stored: storedMentionsOf(row),
+                });
           return {
             message: yield* toChannelMessage(tx, access, row),
             changed: false,
-            mentionRows: null,
+            mentionRows: rows === null || mentionsNothing(rows) ? null : rows,
             mentionsRemoved: false,
           };
+        }
+        if (!canEditMessage({ isAuthor, isInChannel: actor.isInChannel })) {
+          return yield* new WorkspaceRoleNotAllowed();
+        }
+        if (channel.peopleKey !== null) {
+          yield* checkConversationPerson(tx, access, peopleOfKey(channel.peopleKey));
         }
         const before = storedMentionsOf(row);
         const after = yield* resolveMentions(tx, access, claims, channel.kind);
