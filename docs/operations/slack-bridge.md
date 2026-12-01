@@ -31,12 +31,27 @@ the Slack app and giving the server its secrets is
   large Slack takes several runs: the People tab fills in over an hour
   or so. A member who connected their own Slack account is matched to
   that account's person ("Connected their Slack"); otherwise a person
-  with the same email as a member is matched to them. An owner or admin
-  can change either by hand, and their choice stays when the member
-  connects again. Connecting the workspace to a different Slack
-  workspace than before deletes the old one's people and matches.
+  with the same email as a member is matched to them, only when the
+  member's sign-in email is verified and Slack does not mark the
+  person's email unconfirmed. An owner or admin can change either by
+  hand ("Set by an admin" for "Not in Zeke"), and their choice stays
+  when the member connects again until they choose "Match
+  automatically". Connecting another Slack account ends the member's
+  match to the old one; disconnecting keeps it. Connecting the workspace
+  to a different Slack workspace than before deletes the old one's
+  people and matches.
 - **People leaving.** A member who leaves the workspace or is removed
-  takes their Slack token with them.
+  takes their Slack token with them, and loses every match at once (an
+  admin's too); a guest whose access ended loses theirs at the next
+  rematch.
+- **Known limits of reading people.** A read moves about 2,000 people
+  per workspace per hour (30 seconds a run, a page of 200 every 3
+  seconds), so a Slack of tens of thousands takes many hours, and its
+  email matches are worked out again only once the read reaches the
+  end. The hourly sweep starts at most 10 reads a run, so with more than
+  a couple of hundred connected workspaces the daily re-reads fall
+  behind. People of another company who leave the shared channels stay
+  listed.
 - **Revoking.** Every token that leaves Zeke (a disconnect, one's own
   account disconnected, a member leaving, a refused or expired attempt, a
   token the callback did not keep, an account whose token no longer
@@ -124,8 +139,10 @@ problem.
   owner or admin connects again.
 - **Nobody is matched by email.** The people were read with a token
   whose person did not grant `users:read.email`, so Slack gave no
-  emails. Matching by hand still works; the person reconnects their
-  account to grant it, then an owner or admin presses Refresh from Slack.
+  emails (such a read keeps any email an earlier read stored, and its
+  match), or the members' sign-in emails are not verified. Matching by
+  hand still works; the person reconnects their account to grant it,
+  then an owner or admin presses Refresh from Slack.
 - **The People tab stays short.** The read waits for Slack's rate limit
   ("Reading Slack's people waits for Slack's rate limit." in the logs)
   and goes on in the next hourly sweep. "No connected Slack account could

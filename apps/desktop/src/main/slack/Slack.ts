@@ -2,39 +2,22 @@ import {
   type DesktopBuild,
   isSlackAuthorizeUrl,
   type MatchSlackPersonRequest,
-  MemberNotFound,
   NotSignedIn,
-  SlackAlreadyConnected,
   type SlackConnection,
   SlackConnectNotFound,
   type SlackConnectPurpose,
-  SlackMatchTaken,
-  SlackNotConnected,
-  SlackNotSetUp,
-  SlackOtherTeam,
-  SlackPersonNotFound,
-  SlackTeamTaken,
-  SlackTooManyAttempts,
   type SlackView,
-  WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
 import { Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
 import { Accounts, type SignedInSession, SystemBrowser } from "../accounts/Accounts.ts";
-import {
-  describeFailure,
-  findSession,
-  isUnconfirmed,
-  sessionNotices,
-} from "../accounts/accountSessions.ts";
-import { refusalSentence } from "../serverRefusals.ts";
+import { describeFailure, findSession, isUnconfirmed } from "../accounts/accountSessions.ts";
 import { type SlackCallFailure, ServerApi, ServerUnreachable } from "../ServerApi.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import { readPastedSlackCode, type SlackFinishCode } from "./slackCode.ts";
 import {
   codeKeyOf,
   finishLoad,
-  finishPeopleLoad,
   followSelection,
   type HeldCode,
   heldCodeOnScreen,
@@ -46,20 +29,21 @@ import {
   type ReceivedCode,
   type SlackState,
   slackForView,
-  type StartedPeopleLoad,
   type StartedSlackLoad,
   startLoad,
-  startPeopleLoad,
+  withActionFailed,
   withActionOut,
   withAttemptStarted,
   withConnection,
   withFinished,
   withFinishFailed,
-  withMatching,
   withoutHeldCode,
-  withPersonMatched,
   workspaceKey,
 } from "./slackLists.ts";
+import { noticeFor, slackNotices } from "./slackNotices.ts";
+import { makePeopleActions } from "./slackPeopleActions.ts";
+
+export { slackNotices } from "./slackNotices.ts";
 
 /**
  * The selected workspace's Slack connection (Settings › Slack), and
@@ -108,14 +92,15 @@ import {
  *
  * The person's own account connects the same way (`connect` with
  * `own`), and disconnects alone (`disconnectOwn`). The People tab
- * (`searchPeople`, `morePeople`) loads only once the window opens it, and
- * an owner or admin matches a person by hand (`matchPerson`) or reads the
- * people from Slack again (`refreshFromSlack`).
+ * (`slackPeopleActions.ts`) is held only while the window shows it
+ * (`setPeopleShown`), and an owner or admin matches a person by hand
+ * (`matchPerson`) or reads the people from Slack again
+ * (`refreshFromSlack`).
  *
  * `Live` calls `refreshQuietly` on a `SlackChanged` notice, and after each
  * live open and passed check, which loads the People tab's search again
- * too when it is open; the window asks again on focus while it shows
- * Settings › Slack.
+ * too while the window shows it; the window asks again on focus while it
+ * shows Settings › Slack.
  */
 
 /** Hears about every change, to pass it on to the window. */
@@ -128,50 +113,6 @@ export interface SlackSettings {
   /** Which app Slack's page opens at the end: this one. */
   readonly build: DesktopBuild;
 }
-
-/** What people read when something about Slack goes wrong. No ids, codes or jargon. */
-export const slackNotices = {
-  ...sessionNotices,
-  notSetUp: "Slack is not set up on this server.",
-  notAllowed: "Only owners and admins can connect or disconnect Slack.",
-  notAllowedPeople: "Only owners and admins can match people or refresh them from Slack.",
-  notConnected: "Slack is not connected to this workspace yet.",
-  otherTeam: "That Slack account is in a different Slack workspace. Connect your account there.",
-  personGone: "That person is no longer in the list.",
-  matchTaken: "That member is matched to another person from Slack. Undo that match first.",
-  memberGone: "That person is no longer a member of this workspace.",
-  codeNotValid: "This code does not work. Start connecting Slack again.",
-  teamTaken: "That Slack workspace is connected to another Zeke workspace.",
-  alreadyConnected: "This workspace is connected to another Slack workspace. Disconnect it first.",
-  browserNotOpened: "Zeke could not open your browser. Try again.",
-  notDone: "Zeke could not do that. Try again.",
-  notACode: "That is not a code from Slack's page. Copy the whole code and paste it again.",
-  tooManyAttempts:
-    "Several Slack connections are waiting to finish. Finish one, or start again in ten minutes.",
-} as const;
-
-/**
- * The notice for a failed Slack call; `notAllowed` is what a refusal for
- * the person's role says when the server gave no sentence.
- */
-const noticeFor = (failure: SlackCallFailure, notAllowed: string = slackNotices.notAllowed) => {
-  if (failure instanceof NotSignedIn) return slackNotices.signInAgain;
-  if (failure instanceof SlackNotSetUp) return slackNotices.notSetUp;
-  if (failure instanceof SlackConnectNotFound) return slackNotices.codeNotValid;
-  if (failure instanceof SlackTeamTaken) return slackNotices.teamTaken;
-  if (failure instanceof SlackAlreadyConnected) return slackNotices.alreadyConnected;
-  if (failure instanceof SlackTooManyAttempts) return slackNotices.tooManyAttempts;
-  if (failure instanceof SlackNotConnected) return slackNotices.notConnected;
-  if (failure instanceof SlackOtherTeam) return slackNotices.otherTeam;
-  if (failure instanceof SlackPersonNotFound) return slackNotices.personGone;
-  if (failure instanceof SlackMatchTaken) return slackNotices.matchTaken;
-  if (failure instanceof MemberNotFound) return slackNotices.memberGone;
-  if (failure instanceof WorkspaceActionNotAllowed) {
-    return refusalSentence(failure) ?? notAllowed;
-  }
-  if (failure instanceof ServerUnreachable) return slackNotices.unreachable;
-  return slackNotices.notDone;
-};
 
 /** Where `accountId` comes in `preferred`; after all of them when it is not there. */
 const rankIn = (preferred: ReadonlyArray<string | undefined>, accountId: string) => {
@@ -350,7 +291,10 @@ const makeSlack = ({ build }: SlackSettings) =>
           );
           yield* updateState((current) => ({
             ...endThisStart(current),
-            notice: noticeFor(answer.failure),
+            notice: noticeFor(
+              answer.failure,
+              purpose === "own" ? slackNotices.notAllowedOwn : slackNotices.notAllowed,
+            ),
           }));
           yield* afterRefusal(session, workspaceId, answer.failure);
           return;
@@ -430,7 +374,7 @@ const makeSlack = ({ build }: SlackSettings) =>
         yield* updateState((current) => ({
           ...withoutHeldCode(current, code.key),
           notice: null,
-          finishing: { attempt: code.attempt },
+          finishing: { attempt: code.attempt, purpose: code.purpose },
         }));
         let failure: SlackCallFailure | undefined;
         for (const session of sessions) {
@@ -537,21 +481,26 @@ const makeSlack = ({ build }: SlackSettings) =>
       }
     }).pipe(Semaphore.withPermit(finishLock));
 
-    const pasteCode = (text: string) =>
+    const pasteCode = (text: string, purpose?: SlackConnectPurpose) =>
       Effect.gen(function* () {
         const code = readPastedSlackCode(text);
         if (code === undefined) {
           yield* setNotice(slackNotices.notACode);
           return;
         }
-        yield* finishWith({ ...code, via: "paste" });
+        yield* finishWith({ ...code, via: "paste", ...(purpose === undefined ? {} : { purpose }) });
       });
 
     /** Sends again the code held for the workspace on screen. */
     const tryAgain = Effect.gen(function* () {
       const held = heldCodeOnScreen(yield* Ref.get(state));
       if (held !== undefined) {
-        yield* finishWith({ code: held.code, attemptId: held.attemptId, via: held.via });
+        yield* finishWith({
+          code: held.code,
+          attemptId: held.attemptId,
+          via: held.via,
+          ...(held.purpose === undefined ? {} : { purpose: held.purpose }),
+        });
       }
     });
 
@@ -599,7 +548,8 @@ const makeSlack = ({ build }: SlackSettings) =>
     /**
      * Runs an action on the workspace on screen that answers its
      * connection (a disconnect of the person's own account, a Refresh from
-     * Slack), kept out for that workspace meanwhile.
+     * Slack), kept out for that workspace meanwhile. A failure stays on
+     * the row it was taken from, for Try again (`withActionFailed`).
      */
     const runWorkspaceAction = (
       action: "disconnectingAccount" | "refreshing",
@@ -630,12 +580,15 @@ const makeSlack = ({ build }: SlackSettings) =>
           return;
         }
         yield* Effect.logWarning(`${failed.log}: ${describeFailure(answer.failure)}`);
-        yield* updateState((current) => ({
-          ...withActionOut(current, action, accountId, workspaceId, false),
-          notice: isOnScreen(current, accountId, workspaceId)
-            ? noticeFor(answer.failure, failed.notAllowed)
-            : current.notice,
-        }));
+        yield* updateState((current) =>
+          withActionFailed(
+            withActionOut(current, action, accountId, workspaceId, false),
+            action,
+            accountId,
+            workspaceId,
+            noticeFor(answer.failure, failed.notAllowed),
+          ),
+        );
         yield* afterRefusal(session, workspaceId, answer.failure);
       });
 
@@ -658,106 +611,14 @@ const makeSlack = ({ build }: SlackSettings) =>
         { log: "Refreshing Slack's people failed", notAllowed: slackNotices.notAllowedPeople },
       );
 
-    const runPeopleLoad = (load: StartedPeopleLoad): Effect.Effect<void> =>
-      Effect.gen(function* () {
-        const answer = yield* server
-          .listSlackPeople(load.token, load.workspaceId, {
-            query: load.query,
-            cursor: load.cursor,
-            ...(load.limit === undefined ? {} : { limit: load.limit }),
-          })
-          .pipe(Effect.result);
-        if (Result.isSuccess(answer)) {
-          yield* updateState((current) => finishPeopleLoad(current, load.number, answer.success));
-          return;
-        }
-        yield* Effect.logWarning(
-          `Loading Slack's people failed: ${describeFailure(answer.failure)}`,
-        );
-        const latest = (yield* Ref.get(state)).people?.load?.number === load.number;
-        yield* updateState((current) => finishPeopleLoad(current, load.number, undefined));
-        if (latest) {
-          yield* afterRefusal(
-            { accountId: load.accountId, token: load.token },
-            load.workspaceId,
-            answer.failure,
-          );
-        }
-      });
-
-    const loadPeople = (
-      request: { readonly kind: "search"; readonly query: string } | { readonly kind: "more" },
-    ) =>
-      Effect.gen(function* () {
-        const started = yield* modifyState((current) => startPeopleLoad(current, request));
-        if (started !== undefined) {
-          yield* runPeopleLoad(started);
-        }
-      });
-
-    const searchPeople = (accountId: string, workspaceId: string, query: string) =>
-      Effect.gen(function* () {
-        if ((yield* sessionFor(accountId, workspaceId)) !== undefined) {
-          yield* loadPeople({ kind: "search", query });
-        }
-      });
-
-    const morePeople = (accountId: string, workspaceId: string) =>
-      Effect.gen(function* () {
-        if ((yield* sessionFor(accountId, workspaceId)) !== undefined) {
-          yield* loadPeople({ kind: "more" });
-        }
-      });
-
-    const matchPerson = (
-      accountId: string,
-      workspaceId: string,
-      personId: string,
-      choice: MatchSlackPersonRequest,
-    ) =>
-      Effect.gen(function* () {
-        yield* setNotice(null);
-        const session = yield* sessionFor(accountId, workspaceId);
-        if (session === undefined) {
-          return;
-        }
-        yield* updateState((current) => withMatching(current, personId, true));
-        const answer = yield* server
-          .matchSlackPerson(session.token, workspaceId, personId, choice)
-          .pipe(Effect.result);
-        if (Result.isSuccess(answer)) {
-          yield* updateState((current) =>
-            withMatching(
-              withPersonMatched(current, workspaceId, answer.success.person),
-              personId,
-              false,
-            ),
-          );
-          return;
-        }
-        yield* Effect.logWarning(
-          `Matching a Slack person failed: ${describeFailure(answer.failure)}`,
-        );
-        yield* updateState((current) => ({
-          ...withMatching(current, personId, false),
-          notice: isOnScreen(current, accountId, workspaceId)
-            ? noticeFor(answer.failure, slackNotices.notAllowedPeople)
-            : current.notice,
-        }));
-        yield* afterRefusal(session, workspaceId, answer.failure);
-        // The list is out of date: someone else matched or removed meanwhile.
-        const failure = answer.failure;
-        if (
-          failure instanceof SlackPersonNotFound ||
-          failure instanceof SlackMatchTaken ||
-          failure instanceof MemberNotFound
-        ) {
-          const query = (yield* Ref.get(state)).people?.query;
-          if (query !== undefined) {
-            yield* loadPeople({ kind: "search", query });
-          }
-        }
-      });
+    const people = makePeopleActions({
+      server,
+      getState: Ref.get(state),
+      modifyState,
+      updateState,
+      sessionFor,
+      afterRefusal,
+    });
 
     const refresh = Effect.gen(function* () {
       yield* setNotice(null);
@@ -772,12 +633,11 @@ const makeSlack = ({ build }: SlackSettings) =>
     });
 
     const refreshQuietly = Effect.gen(function* () {
-      const { target, people } = yield* Ref.get(state);
+      const { target } = yield* Ref.get(state);
       if (target?.token !== undefined) {
         yield* reload;
-        if (people !== undefined) {
-          yield* loadPeople({ kind: "search", query: people.query });
-        }
+        // Only while the window shows the People tab: hidden, none are held.
+        yield* people.reloadPeople;
       }
     });
 
@@ -799,9 +659,10 @@ const makeSlack = ({ build }: SlackSettings) =>
       disconnect,
       disconnectOwn,
       refreshFromSlack,
-      searchPeople,
-      morePeople,
-      matchPerson,
+      searchPeople: people.searchPeople,
+      morePeople: people.morePeople,
+      setPeopleShown: people.setPeopleShown,
+      matchPerson: people.matchPerson,
     });
   });
 
@@ -824,8 +685,11 @@ export class Slack extends Context.Service<
     ): Effect.Effect<void>;
     /** A finish code, with its attempt, from a `<scheme>://slack` link (`appLinks.ts`). */
     receiveCode(code: SlackFinishCode): Effect.Effect<void>;
-    /** A finish code pasted in the window, read with `readPastedSlackCode`. */
-    pasteCode(text: string): Effect.Effect<void>;
+    /**
+     * A finish code pasted in the window, read with `readPastedSlackCode`;
+     * `purpose`: what the row it was pasted in connects.
+     */
+    pasteCode(text: string, purpose?: SlackConnectPurpose): Effect.Effect<void>;
     /** Finishes again with the code a finish could not send. */
     readonly tryAgain: Effect.Effect<void>;
     /** Stops waiting for the browser. */
@@ -840,6 +704,8 @@ export class Slack extends Context.Service<
     searchPeople(accountId: string, workspaceId: string, query: string): Effect.Effect<void>;
     /** Loads the People tab's next page. */
     morePeople(accountId: string, workspaceId: string): Effect.Effect<void>;
+    /** The window shows the People tab of the workspace on screen, or no longer does. */
+    setPeopleShown(accountId: string, workspaceId: string, shown: boolean): Effect.Effect<void>;
     /** An owner's or admin's choice for a Slack person: a member, "Not in Zeke" or automatic. */
     matchPerson(
       accountId: string,

@@ -1,20 +1,13 @@
-import type { SlackMatchKind } from "@zeke/shared";
-import { type FormEvent, type RefObject, useEffect, useId, useRef, useState } from "react";
+import type { MatchSlackPersonRequest } from "@zeke/shared";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import type { MembersController } from "../lib/useMembers.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
+import { FailureLine } from "./slack-failure-line.tsx";
+import { MatchDialog, matchWords } from "./slack-match-dialog.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "./ui/dialog.tsx";
-import { RadioGroup, RadioGroupItem } from "./ui/radio-group.tsx";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table.tsx";
 
 type PeopleView = NonNullable<SlackWorkspace["people"]>;
 type SlackPersonRow = PeopleView["people"][number];
@@ -22,26 +15,19 @@ type SlackPersonRow = PeopleView["people"][number];
 /** How long typing pauses before the search goes to the server. */
 const searchPauseMillis = 250;
 
-/** The value of "Not in Zeke" in the match picker; never a user id. */
-const notInZeke = "not-in-zeke";
-
-/** How a match was made, under the member's name. */
-const matchWords: Record<SlackMatchKind, string> = {
-  email: "Matched by email",
-  account: "Connected their Slack",
-  admin: "Matched by an admin",
-};
-
 /**
  * Settings › Slack › People: the people Zeke read from Slack and who each
  * is in Zeke, for everyone but guests. The main process holds the pages
- * loaded for one search; this asks for the first page when it opens and
- * after a pause in typing (the search box is the tabs row's, so `query`
- * comes from there), and for the next on Show more. Owners and admins
- * match a person by hand ("Match", "Change"); members see the list without
- * that column. Pictures are initials for now: the window never fetches
- * one. The page belongs to one workspace: Settings keys it by the
- * workspace, so another one starts afresh.
+ * loaded for one search only while this tab is on screen (it is told so on
+ * mount and unmount, `reportSlackPeopleShown`); this asks for the first
+ * page whenever it holds none and no request is out, and after a pause in
+ * typing (the search box is the tabs row's, so `query` comes from there),
+ * and for the next on Show more, after which the focus moves to the first
+ * new row. Owners and admins match a person by hand ("Match", "Change");
+ * members see the list without that column, and a match that failed says
+ * so under its row, with Try again. Pictures are initials for now: the
+ * window never fetches one. The page belongs to one workspace: Settings
+ * keys it by the workspace, so another one starts afresh.
  *
  * A known limit: the match picker lists every member who can be matched,
  * with no search of its own, which a workspace of hundreds will want.
@@ -67,28 +53,48 @@ export function SlackPeople({
   const opener = useRef<HTMLElement | null>(null);
   const lastAsked = useRef<string | undefined>(people === null ? undefined : people.query);
   const { act } = slack;
+  const noPeople = people === null;
 
-  // The first page when the tab opens, then each search after a pause.
+  // The main process holds the People tab only while it is on screen.
   useEffect(() => {
-    if (lastAsked.current === query) {
+    void act(() => window.zeke.reportSlackPeopleShown(accountId, workspaceId, true));
+    return () => {
+      window.zeke.reportSlackPeopleShown(accountId, workspaceId, false).catch((error: unknown) => {
+        console.error("Could not say the Slack People tab closed", error);
+      });
+    };
+  }, [act, accountId, workspaceId]);
+
+  // No people held and no request out (the tab opened, or the main process
+  // dropped them): ask at once for the search in the box, read when asked.
+  const askNow = useEffectEvent(() => {
+    lastAsked.current = query;
+    void act(() => window.zeke.searchSlackPeople(accountId, workspaceId, query));
+  });
+  useEffect(() => {
+    if (noPeople) {
+      askNow();
+    }
+  }, [noPeople]);
+
+  // Each search after a pause in typing.
+  useEffect(() => {
+    if (noPeople || lastAsked.current === query) {
       return undefined;
     }
-    const ask = () => {
+    const timer = setTimeout(() => {
       lastAsked.current = query;
       void act(() => window.zeke.searchSlackPeople(accountId, workspaceId, query));
-    };
-    if (lastAsked.current === undefined) {
-      ask();
-      return undefined;
-    }
-    const timer = setTimeout(ask, searchPauseMillis);
+    }, searchPauseMillis);
     return () => clearTimeout(timer);
-  }, [act, accountId, workspaceId, query]);
+  }, [noPeople, act, accountId, workspaceId, query]);
 
   const searchAgain = () => {
     lastAsked.current = query;
     void act(() => window.zeke.searchSlackPeople(accountId, workspaceId, query));
   };
+  const matchAgain = (personId: string, choice: MatchSlackPersonRequest) =>
+    void act(() => window.zeke.matchSlackPerson(accountId, workspaceId, personId, choice));
 
   return (
     <div className="flex flex-col gap-3.5">
@@ -100,6 +106,7 @@ export function SlackPeople({
           opener.current = button;
           setMatching(person);
         }}
+        onMatchAgain={matchAgain}
         onTryAgain={searchAgain}
         onMore={() => void act(() => window.zeke.moreSlackPeople(accountId, workspaceId))}
       />
@@ -120,6 +127,7 @@ function PeopleBody({
   query,
   canMatch,
   onMatch,
+  onMatchAgain,
   onTryAgain,
   onMore,
 }: {
@@ -127,9 +135,30 @@ function PeopleBody({
   query: string;
   canMatch: boolean;
   onMatch: (person: SlackPersonRow, button: HTMLElement) => void;
+  onMatchAgain: (personId: string, choice: MatchSlackPersonRequest) => void;
   onTryAgain: () => void;
   onMore: () => void;
 }) {
+  const tableRef = useRef<HTMLTableElement>(null);
+  // How many rows were shown when Show more was pressed: the first row
+  // after them takes the focus once its page is in.
+  const focusFrom = useRef<number | null>(null);
+  const rowCount = people?.people.length ?? 0;
+  const loadingMore = people?.loadingMore ?? false;
+  useLayoutEffect(() => {
+    const from = focusFrom.current;
+    if (from === null) {
+      return;
+    }
+    if (rowCount > from) {
+      focusFrom.current = null;
+      tableRef.current?.querySelectorAll<HTMLElement>("tbody tr[data-person]")[from]?.focus();
+    } else if (!loadingMore) {
+      // The page failed or added no one: the focus stays on Show more.
+      focusFrom.current = null;
+    }
+  }, [rowCount, loadingMore]);
+
   if (people === null || (people.status === "loading" && people.people.length === 0)) {
     return (
       <p role="status" className="text-[13px]/[18px] text-muted-foreground">
@@ -139,14 +168,14 @@ function PeopleBody({
   }
   if (people.status === "unreachable" && people.people.length === 0) {
     return (
-      <div className="flex items-center gap-3">
-        <p className="text-[13px]/[18px] text-muted-foreground">
-          Zeke could not load the people from Slack.
-        </p>
-        <Button variant="outline" onClick={onTryAgain}>
-          Try again
-        </Button>
-      </div>
+      <FailureLine
+        text={
+          people.refused
+            ? "Only owners, admins and members can see the people from Slack."
+            : "Zeke could not load the people from Slack."
+        }
+        onTryAgain={onTryAgain}
+      />
     );
   }
   if (people.people.length === 0) {
@@ -158,260 +187,164 @@ function PeopleBody({
       </p>
     );
   }
+  const failures = new Map(people.matchFailures.map((failure) => [failure.personId, failure]));
   return (
     <div className="flex flex-col gap-3">
       {people.status === "unreachable" ? (
-        <div className="flex items-center gap-3">
-          <p className="text-[13px]/[18px] text-muted-foreground">
-            Zeke could not reach the server, so this may be out of date.
-          </p>
-          <Button variant="outline" onClick={onTryAgain}>
-            Try again
-          </Button>
-        </div>
+        <FailureLine
+          text={
+            people.refused
+              ? "Only owners, admins and members can see the people from Slack."
+              : "Zeke could not reach the server, so this may be out of date."
+          }
+          onTryAgain={onTryAgain}
+        />
       ) : null}
-      {/* Fixed columns, so a long name is cut instead of widening the table. */}
-      <table className="w-full table-fixed border-collapse text-left">
-        <thead>
-          <tr className="h-8 text-[11px]/[14px] font-medium tracking-[0.06em] text-muted-foreground uppercase">
-            <th scope="col" className="pr-4 font-medium">
-              Person in Slack
-            </th>
-            <th scope="col" className="w-[170px] pr-4 font-medium">
+      <Table ref={tableRef}>
+        <TableHeader>
+          <TableRow>
+            <TableHead scope="col">Person in Slack</TableHead>
+            <TableHead scope="col" className="w-[170px]">
               In Zeke
-            </th>
+            </TableHead>
             {canMatch ? (
-              <th scope="col" className="w-16">
+              <TableHead scope="col" className="w-16">
                 <span className="sr-only">Match</span>
-              </th>
+              </TableHead>
             ) : null}
-          </tr>
-        </thead>
-        <tbody>
-          {people.people.map((person) => (
-            <PersonRow
-              key={person.id}
-              person={person}
-              canMatch={canMatch}
-              saving={people.matching.includes(person.id)}
-              onMatch={onMatch}
-            />
-          ))}
-        </tbody>
-      </table>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {people.people.map((person) => {
+            const failure = failures.get(person.id);
+            return (
+              <PersonRows
+                key={person.id}
+                person={person}
+                canMatch={canMatch}
+                saving={people.matching.includes(person.id)}
+                failure={failure}
+                onMatch={onMatch}
+                onMatchAgain={onMatchAgain}
+              />
+            );
+          })}
+        </TableBody>
+      </Table>
       {people.hasMore ? (
-        <Button
-          variant="outline"
-          className="self-start"
-          disabled={people.loadingMore}
-          onClick={onMore}
-        >
-          Show more
-        </Button>
+        <div className="flex items-center gap-3">
+          <Button
+            variant="outline"
+            // Not `disabled` while the page loads: the button keeps the focus.
+            aria-disabled={people.loadingMore ? true : undefined}
+            onClick={() => {
+              if (people.loadingMore) return;
+              focusFrom.current = people.people.length;
+              onMore();
+            }}
+          >
+            Show more
+          </Button>
+          {people.loadingMore ? (
+            <p role="status" className="text-[13px]/[18px] text-muted-foreground">
+              Loading more people…
+            </p>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );
 }
 
-function PersonRow({
+/** A person's row, and under it, when their match failed, why, with Try again. */
+function PersonRows({
   person,
   canMatch,
   saving,
+  failure,
   onMatch,
+  onMatchAgain,
 }: {
   person: SlackPersonRow;
   canMatch: boolean;
   saving: boolean;
+  failure: PeopleView["matchFailures"][number] | undefined;
   onMatch: (person: SlackPersonRow, button: HTMLElement) => void;
+  onMatchAgain: (personId: string, choice: MatchSlackPersonRequest) => void;
 }) {
   const matchable = person.kind === "person" && !person.external;
   const app = person.kind === "app";
   return (
-    <tr className="h-[50px] border-t">
-      <td className="min-w-0 pr-4">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <InitialAvatar
-            userId={app ? null : person.id}
-            name={person.name}
-            size="row"
-            shape={app ? "square" : "circle"}
-          />
-          <span data-slot="slack-person-name" className="min-w-0 truncate text-sm/5 font-medium">
-            {person.name}
-          </span>
-          {person.company === null ? null : (
-            <span className="min-w-0 truncate text-[13px]/[18px] text-muted-foreground">
-              {person.company}
+    <>
+      <TableRow data-person="" tabIndex={-1} className="h-[50px]">
+        <TableCell>
+          <div className="flex min-w-0 items-center gap-2.5">
+            <InitialAvatar
+              userId={app ? null : person.id}
+              name={person.name}
+              size="row"
+              shape={app ? "square" : "circle"}
+            />
+            <span className="min-w-0 truncate text-sm/5 font-medium">{person.name}</span>
+            {person.company === null ? null : (
+              <span className="min-w-0 truncate text-[13px]/[18px] text-muted-foreground">
+                {person.company}
+              </span>
+            )}
+            {app ? <Badge variant="tag">Slack app</Badge> : null}
+          </div>
+        </TableCell>
+        <TableCell>
+          {person.match === null ? (
+            <span className="flex min-w-0 flex-col">
+              <span className="text-[13px]/[18px] text-muted-foreground">Not in Zeke</span>
+              {person.pinned ? (
+                <span className="text-xs/4 text-muted-foreground">Set by an admin</span>
+              ) : null}
+            </span>
+          ) : (
+            <span className="flex min-w-0 flex-col">
+              <span className="truncate text-[13px]/[18px]">{person.match.name}</span>
+              <span className="text-xs/4 text-muted-foreground">
+                {matchWords[person.match.how]}
+              </span>
             </span>
           )}
-          {app ? <Badge variant="tag">Slack app</Badge> : null}
-        </div>
-      </td>
-      <td className="min-w-0 pr-4">
-        {person.match === null ? (
-          <span className="text-[13px]/[18px] text-muted-foreground">Not in Zeke</span>
-        ) : (
-          <span className="flex min-w-0 flex-col">
-            <span className="truncate text-[13px]/[18px]">{person.match.name}</span>
-            <span className="text-xs/4 text-muted-foreground">{matchWords[person.match.how]}</span>
-          </span>
-        )}
-      </td>
-      {canMatch ? (
-        <td className="w-16 text-right">
-          {matchable ? (
-            <Button
-              variant="link"
-              size="inline"
-              className="text-[13px]/[18px] font-medium text-foreground"
-              aria-label={
-                person.match === null
-                  ? `Match ${person.name}`
-                  : `Change the match of ${person.name}`
-              }
-              // Not `disabled` while a match saves: the button keeps the
-              // focus the picker gave back to it.
-              aria-disabled={saving ? true : undefined}
-              onClick={(event) => {
-                if (!saving) onMatch(person, event.currentTarget);
-              }}
-            >
-              {person.match === null ? "Match" : "Change"}
-            </Button>
-          ) : null}
-        </td>
-      ) : null}
-    </tr>
-  );
-}
-
-/**
- * The match picker: the workspace's active members not matched to someone
- * else, and "Not in Zeke". The server decides; a refusal comes back as the
- * page's notice.
- */
-function MatchDialog({
-  person,
-  view,
-  slack,
-  members,
-  opener,
-  onClose,
-}: {
-  person: SlackPersonRow | undefined;
-  view: SlackWorkspace;
-  slack: SlackController;
-  members: MembersController;
-  /** The row's button that opened the picker. */
-  opener: RefObject<HTMLElement | null>;
-  onClose: () => void;
-}) {
-  return (
-    <Dialog
-      open={person !== undefined}
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-    >
-      <DialogContent
-        className="sm:max-w-md"
-        // The row stays after a match (its button reads Change), so the
-        // focus goes back to the button that opened the picker.
-        finalFocus={() => (opener.current?.isConnected === true ? opener.current : undefined)}
-      >
-        {person === undefined ? null : (
-          // Keyed by the person, so each opening starts from their match.
-          <MatchForm
-            key={person.id}
-            person={person}
-            view={view}
-            slack={slack}
-            members={members}
-            onClose={onClose}
-          />
-        )}
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function MatchForm({
-  person,
-  view,
-  slack,
-  members,
-  onClose,
-}: {
-  person: SlackPersonRow;
-  view: SlackWorkspace;
-  slack: SlackController;
-  members: MembersController;
-  onClose: () => void;
-}) {
-  const labelId = useId();
-  const [choice, setChoice] = useState<string | null>(person.match?.userId ?? notInZeke);
-  const matched = new Set(view.people?.matchedUserIds ?? []);
-  const workspaceMembers = members.view?.workspace;
-  const candidates =
-    workspaceMembers?.workspaceId === view.workspaceId &&
-    workspaceMembers.accountId === view.accountId
-      ? workspaceMembers.members.filter(
-          (member) =>
-            !member.accessEnded &&
-            (!matched.has(member.userId) || member.userId === person.match?.userId),
-        )
-      : [];
-
-  const save = (event: FormEvent) => {
-    event.preventDefault();
-    if (choice === null) return;
-    onClose();
-    void slack.act(() =>
-      window.zeke.matchSlackPerson(
-        view.accountId,
-        view.workspaceId,
-        person.id,
-        choice === notInZeke ? { kind: "notInZeke" } : { kind: "member", userId: choice },
-      ),
-    );
-  };
-
-  return (
-    <>
-      <DialogHeader>
-        <DialogTitle>Match {person.name}</DialogTitle>
-        <DialogDescription>
-          Choose who this person is in Zeke. Their Slack messages then show as that member.
-        </DialogDescription>
-      </DialogHeader>
-      <form onSubmit={save} className="flex flex-col gap-4">
-        <span id={labelId} className="sr-only">
-          Member in Zeke
-        </span>
-        <RadioGroup
-          aria-labelledby={labelId}
-          value={choice}
-          onValueChange={(value) => setChoice(value ?? null)}
-          className="max-h-72 overflow-y-auto"
-        >
-          {candidates.map((member) => (
-            <label key={member.userId} className="flex items-center gap-2.5">
-              <RadioGroupItem value={member.userId} />
-              <span className="min-w-0 truncate">{member.name}</span>
-            </label>
-          ))}
-          <label className="flex items-center gap-2.5">
-            <RadioGroupItem value={notInZeke} />
-            <span>Not in Zeke</span>
-          </label>
-        </RadioGroup>
-        <DialogFooter>
-          <DialogClose render={<Button variant="outline" type="button" />}>Cancel</DialogClose>
-          <Button type="submit" disabled={choice === null}>
-            Save
-          </Button>
-        </DialogFooter>
-      </form>
+        </TableCell>
+        {canMatch ? (
+          <TableCell className="text-right">
+            {matchable ? (
+              <Button
+                variant="row-action"
+                size="inline"
+                aria-label={
+                  person.match === null
+                    ? `Match ${person.name}`
+                    : `Change the match of ${person.name}`
+                }
+                // Not `disabled` while a match saves: the button keeps the
+                // focus the picker gave back to it.
+                aria-disabled={saving ? true : undefined}
+                onClick={(event) => {
+                  if (!saving) onMatch(person, event.currentTarget);
+                }}
+              >
+                {person.match === null ? "Match" : "Change"}
+              </Button>
+            ) : null}
+          </TableCell>
+        ) : null}
+      </TableRow>
+      {failure === undefined ? null : (
+        <TableRow className="border-t-0">
+          <TableCell colSpan={canMatch ? 3 : 2} className="pb-2">
+            <FailureLine
+              text={failure.notice}
+              onTryAgain={() => onMatchAgain(person.id, failure.choice)}
+            />
+          </TableCell>
+        </TableRow>
+      )}
     </>
   );
 }

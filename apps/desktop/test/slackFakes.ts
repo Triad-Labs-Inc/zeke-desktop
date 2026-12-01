@@ -81,6 +81,8 @@ export const installSlackRoutes = (server: FakeServer) => {
     peopleLimits: [] as Array<string | null>,
     /** Each match request's body, as sent. */
     matchRequests: [] as Array<unknown>,
+    /** Starts of one's own account are refused for the role, with no sentence. */
+    ownStartRefused: false,
   };
   const peopleOf = (workspaceId: string) => people.get(workspaceId) ?? [];
 
@@ -268,7 +270,10 @@ export const installSlackRoutes = (server: FakeServer) => {
       parsedStart.purpose === "own"
         ? "own"
         : "workspace";
-    if (purpose === "workspace" && !canManageSlack(role)) {
+    if (
+      (purpose === "workspace" && !canManageSlack(role)) ||
+      (purpose === "own" && action === "connect" && routes.ownStartRefused)
+    ) {
       return json(403, { _tag: "WorkspaceActionNotAllowed", message: "" });
     }
     if (action === "refresh") {

@@ -1,6 +1,11 @@
 import { Schema } from "effect";
 import { AccountId } from "./DesktopAccounts.ts";
-import { SlackConnectPurpose, slackConnectionFields, SlackPerson } from "./Slack.ts";
+import {
+  MatchSlackPersonRequest,
+  SlackConnectPurpose,
+  slackConnectionFields,
+  SlackPerson,
+} from "./Slack.ts";
 import { WorkspaceId } from "./Workspaces.ts";
 
 /**
@@ -50,6 +55,19 @@ export const SlackPeopleView = Schema.Struct({
   matchedUserIds: Schema.Array(Schema.String),
   /** The people whose match is being saved. */
   matching: Schema.Array(Schema.String),
+  /** The last load was refused for the person's role (a guest now): the list is not theirs to see. */
+  refused: Schema.Boolean,
+  /**
+   * The matches that failed, each shown on its person's row with Try
+   * again, which sends the same choice.
+   */
+  matchFailures: Schema.Array(
+    Schema.Struct({
+      personId: Schema.String,
+      notice: Schema.String,
+      choice: MatchSlackPersonRequest,
+    }),
+  ),
 });
 
 export type SlackPeopleView = typeof SlackPeopleView.Type;
@@ -75,7 +93,11 @@ export const SlackWorkspaceView = Schema.Struct({
   disconnectingAccount: Schema.Boolean,
   /** Whether a Refresh from Slack is out. */
   refreshing: Schema.Boolean,
-  /** The People tab, or `null` until the window opens it. */
+  /** Why the last Refresh from Slack failed, shown in the workspace's row with Try again. */
+  refreshFailure: Schema.NullOr(Schema.String),
+  /** Why the last disconnect of the person's own account failed, shown in its row with Try again. */
+  disconnectAccountFailure: Schema.NullOr(Schema.String),
+  /** The People tab, or `null` while the window does not show it. */
   people: Schema.NullOr(SlackPeopleView),
 });
 

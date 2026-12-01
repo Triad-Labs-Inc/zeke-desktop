@@ -41,6 +41,11 @@ const buttonVariants = cva(
         // caller gives its size and colour. Only the focus outline shows
         // it is a button. Use it with the `inline` size.
         inline: "inline rounded-xs font-normal",
+        // A table row's action in words, such as the People tab's Match:
+        // the text colour, underlined on hover, no box of its own. Use it
+        // with the `inline` size.
+        "row-action":
+          "rounded-xs text-[13px]/[18px] text-foreground underline-offset-4 hover:underline",
         // Add reaction beside reactions' pills (with the `pill` size): an
         // outline on no background, its icon in the secondary colour, the
         // focus outline inside its border as a pill's. Off, it still takes

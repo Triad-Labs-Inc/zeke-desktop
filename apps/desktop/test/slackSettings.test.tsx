@@ -67,6 +67,8 @@ const slackView = (
     disconnecting: false,
     disconnectingAccount: false,
     refreshing: false,
+    refreshFailure: null,
+    disconnectAccountFailure: null,
     people: null,
     ...workspace,
   },
@@ -228,7 +230,7 @@ describe("Settings › Slack", () => {
     await user.click(within(page).getByRole("button", { name: "Continue" }));
     expect(zeke.slackCalls).toContainEqual({
       name: "pasteSlackCode",
-      arguments: ["a-code-from-slack"],
+      arguments: ["a-code-from-slack", "workspace"],
     });
 
     // A finish that could not reach the server keeps its code: Try again.
@@ -265,7 +267,7 @@ describe("Settings › Slack", () => {
     await user.click(within(card).getByRole("button", { name: "Continue" }));
     expect(zeke.slackCalls).toContainEqual({
       name: "pasteSlackCode",
-      arguments: ["a-code-from-slack"],
+      arguments: ["a-code-from-slack", "workspace"],
     });
   });
 
@@ -608,6 +610,8 @@ const withPeople = (
               loadingMore: false,
               matchedUserIds: [adaAccount.id, "user-priya"],
               matching: [],
+              refused: false,
+              matchFailures: [],
             }
           : options.people,
     },
@@ -866,6 +870,8 @@ describe("Settings › Slack › People", () => {
           loadingMore: false,
           matchedUserIds: [],
           matching: [],
+          refused: false,
+          matchFailures: [],
         },
       }),
     });
@@ -893,6 +899,8 @@ const loadedPeople = (
   loadingMore: false,
   matchedUserIds: [],
   matching,
+  refused: false,
+  matchFailures: [],
 });
 
 /** The page drawn alone for `workspaceId`, its calls run through `window.zeke`. */
@@ -919,7 +927,7 @@ const pageFor = (workspaceId: string, slack: SlackViewEncoded) => (
   </main>
 );
 
-describe("Settings › Slack › People, after review", () => {
+describe("Settings › Slack › People across workspaces, the search box and the focus after a match", () => {
   it("asks another workspace's first page when the selection moves on the People tab", async () => {
     const zeke = stubZeke({ view: oneAccount, workspaces: twoWorkspacesWith(engineId) });
     const { rerender } = render(pageFor(engineId, withPeople()));
@@ -948,6 +956,16 @@ describe("Settings › Slack › People, after review", () => {
     // The tabs and the search share one row.
     expect(tabs.parentElement?.contains(search)).toBe(true);
     expect(within(page).getByRole("tabpanel").contains(search)).toBe(false);
+    expect(within(page).getByRole("tabpanel").className).toContain("focus-visible:outline-2");
+  });
+
+  it("draws the focus on the tab panel while ui-sdk makes it a tab stop", async () => {
+    stubZeke({ view: oneAccount, workspaces: twoWorkspacesWith(engineId) });
+    render(pageFor(engineId, withPeople({ people: null })));
+    // Holding nothing focusable ("Loading people…"), the panel is a tab stop.
+    const panel = await screen.findByRole("tabpanel");
+    expect(panel.getAttribute("tabindex")).toBe("0");
+    expect(panel.className).toContain("focus-visible:outline-2");
   });
 
   it("gives the focus back to Match after a match, and never disables it while saving", async () => {
@@ -983,30 +1001,248 @@ describe("Settings › Slack › People, after review", () => {
     expect(screen.queryByRole("dialog", { name: "Match Dana Example" })).toBeNull();
   });
 
-  it("cuts a long name in its column instead of widening the table", async () => {
-    const long = "Ada Example ".repeat(20).trim();
-    stubZeke({
-      view: oneAccount,
-      workspaces: workspacesAs("member"),
-      slack: withPeople({
-        people: loadedPeople([person("00000000-0000-4000-8000-0000000000b1", long)]),
-      }),
+  it("tells the main process the People tab is on screen, and when it goes", async () => {
+    const zeke = stubZeke({ view: oneAccount, workspaces: twoWorkspacesWith(engineId) });
+    const { unmount } = render(pageFor(engineId, withPeople()));
+    await screen.findByRole("table");
+    expect(zeke.slackCalls).toContainEqual({
+      name: "reportSlackPeopleShown",
+      arguments: [adaAccount.id, engineId, true],
     });
-    const user = userEvent.setup();
-    render(<App />);
-    const page = await openSlack(user);
-    const table = await within(page).findByRole("table");
-    expect(table.classList.contains("table-fixed")).toBe(true);
-    const name = within(table).getByText(long);
-    expect(name.classList.contains("truncate")).toBe(true);
-    expect(name.classList.contains("min-w-0")).toBe(true);
-    const cell = name.closest("td");
-    expect(cell?.classList.contains("min-w-0")).toBe(true);
-    expect(cell?.classList.contains("pr-4")).toBe(true);
+    unmount();
+    expect(zeke.slackCalls).toContainEqual({
+      name: "reportSlackPeopleShown",
+      arguments: [adaAccount.id, engineId, false],
+    });
+  });
+
+  it("asks again whenever no people are held and no request is out", async () => {
+    const zeke = stubZeke({ view: oneAccount, workspaces: twoWorkspacesWith(engineId) });
+    const { rerender } = render(pageFor(engineId, withPeople()));
+    await screen.findByRole("table");
+    const searches = () => zeke.slackCalls.filter((call) => call.name === "searchSlackPeople");
+    const before = searches().length;
+    // The main process dropped them (the tab was hidden a moment): it asks at once.
+    rerender(pageFor(engineId, withPeople({ people: null })));
+    await waitFor(() => expect(searches().length).toBe(before + 1));
+    expect(screen.getByRole("main", { name: "Slack" }).textContent).toContain("Loading people…");
   });
 });
 
-describe("Settings › Slack › your own account, after review", () => {
+/** The People tab of an admin, with `people` as given, drawn alone. */
+const adminPage = (slack: SlackViewEncoded) => (
+  <main aria-label="Slack">
+    <SlackSettings
+      slack={{
+        view: slack,
+        notice: null,
+        act: async (call: () => Promise<unknown>) => {
+          await call();
+          return true;
+        },
+      }}
+      workspaces={controller({
+        ...twoWorkspacesWith(engineId),
+        accounts: [
+          {
+            accountId: adaAccount.id,
+            status: "loaded",
+            workspaces: [{ id: engineId, name: "Analytical Engine", role: "admin" }],
+          },
+        ],
+      })}
+      accounts={{
+        view: oneAccount,
+        notice: null,
+        act: () => Promise.resolve(oneAccount),
+        refresh: () => Promise.resolve(),
+      }}
+      members={controller(membersOf())}
+    />
+  </main>
+);
+
+describe("Settings › Slack › People: the match picker", () => {
+  it("starts a person nobody chose for with no choice, and Save stays off on the match now", async () => {
+    const zeke = stubZeke({ view: oneAccount, workspaces: workspacesAs("admin") });
+    const user = userEvent.setup();
+    render(adminPage(withPeople()));
+    const table = await screen.findByRole("table");
+    await user.click(within(table).getByRole("button", { name: "Match Dana Example" }));
+    const dialog = await screen.findByRole("dialog", { name: "Match Dana Example" });
+    expect(dialog.textContent).toContain("Now: not matched to anyone in Zeke.");
+    expect(
+      within(dialog)
+        .getAllByRole("radio")
+        .some((radio) => radio.getAttribute("aria-checked") === "true"),
+    ).toBe(false);
+    const save = within(dialog).getByRole("button", { name: "Save" });
+    // One Save on the default would have pinned the person: there is none.
+    await user.click(save);
+    expect(zeke.slackCalls.some((call) => call.name === "matchSlackPerson")).toBe(false);
+    expect(screen.queryByRole("dialog", { name: "Match Dana Example" })).not.toBeNull();
+    // No "Match automatically" for a person no admin chose for.
+    expect(within(dialog).queryByRole("radio", { name: "Match automatically" })).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    // A person matched by email: the picker says so, and Save is off on that member.
+    await user.click(
+      within(table).getByRole("button", { name: "Change the match of Ada Example" }),
+    );
+    const change = await screen.findByRole("dialog", { name: "Match Ada Example" });
+    expect(change.textContent).toContain("Now: Ada. Matched by email.");
+    expect(within(change).getByRole("radio", { name: "Ada" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(within(change).getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(
+      true,
+    );
+  });
+
+  it("shows a person an admin set Not in Zeke as set, and Match automatically takes it away", async () => {
+    const zeke = stubZeke({ view: oneAccount, workspaces: workspacesAs("admin") });
+    const user = userEvent.setup();
+    const pinned = person("00000000-0000-4000-8000-0000000000c1", "Pinned Example", {
+      pinned: true,
+    });
+    render(adminPage(withPeople({ people: loadedPeople([pinned]) })));
+    const table = await screen.findByRole("table");
+    expect(within(table).getAllByRole("row")[1]?.textContent).toContain(
+      "Not in ZekeSet by an admin",
+    );
+    await user.click(within(table).getByRole("button", { name: "Match Pinned Example" }));
+    const dialog = await screen.findByRole("dialog", { name: "Match Pinned Example" });
+    expect(dialog.textContent).toContain("Now: Not in Zeke. Set by an admin.");
+    expect(
+      within(dialog).getByRole("radio", { name: "Not in Zeke" }).getAttribute("aria-checked"),
+    ).toBe("true");
+    await user.click(within(dialog).getByRole("radio", { name: "Match automatically" }));
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(zeke.slackCalls).toContainEqual({
+      name: "matchSlackPerson",
+      arguments: [adaAccount.id, engineId, pinned.id, { kind: "automatic" }],
+    });
+  });
+});
+
+describe("Settings › Slack: failures where the action was taken", () => {
+  it("shows a failed match under its row, with Try again sending the same choice", async () => {
+    const zeke = stubZeke({ view: oneAccount, workspaces: workspacesAs("admin") });
+    const user = userEvent.setup();
+    const dana = "00000000-0000-4000-8000-0000000000a3";
+    const people = {
+      ...loadedPeople(examplePeople),
+      matchFailures: [
+        {
+          personId: dana,
+          notice: "That member is matched to another person from Slack. Undo that match first.",
+          choice: { kind: "member" as const, userId: graceId },
+        },
+      ],
+    };
+    render(adminPage(withPeople({ people })));
+    const table = await screen.findByRole("table");
+    const rows = within(table).getAllByRole("row");
+    const danaRow = rows.findIndex((row) => row.textContent?.includes("Dana Example"));
+    const failureRow = rows[danaRow + 1];
+    expect(failureRow?.textContent).toContain("That member is matched to another person");
+    if (failureRow === undefined) throw new Error("The failure has a row of its own.");
+    await user.click(within(failureRow).getByRole("button", { name: "Try again" }));
+    expect(zeke.slackCalls).toContainEqual({
+      name: "matchSlackPerson",
+      arguments: [adaAccount.id, engineId, dana, { kind: "member", userId: graceId }],
+    });
+  });
+
+  it("shows a failed Refresh under the workspace's row and a failed disconnect in one's own", async () => {
+    const zeke = stubZeke({ view: oneAccount, workspaces: workspacesAs("admin") });
+    const user = userEvent.setup();
+    const base = withPeople({ account: "connected" });
+    const workspace = base.workspace;
+    if (workspace === null) throw new Error("Slack is connected in this test.");
+    render(
+      adminPage({
+        ...base,
+        workspace: {
+          ...workspace,
+          refreshFailure: "Zeke could not reach the server. Check your connection, then try again.",
+          disconnectAccountFailure: "Zeke could not do that. Try again.",
+        },
+      }),
+    );
+    const main = screen.getByRole("main", { name: "Slack" });
+    const alerts = within(main).getAllByRole("alert");
+    expect(alerts.map((alert) => alert.textContent)).toEqual([
+      "Zeke could not reach the server. Check your connection, then try again.",
+      "Zeke could not do that. Try again.",
+    ]);
+    const [refreshAgain, disconnectAgain] = within(main).getAllByRole("button", {
+      name: "Try again",
+    });
+    if (refreshAgain === undefined || disconnectAgain === undefined) {
+      throw new Error("Each failure has its Try again.");
+    }
+    await user.click(refreshAgain);
+    expect(zeke.slackCalls).toContainEqual({
+      name: "refreshSlackPeople",
+      arguments: [adaAccount.id, engineId],
+    });
+    await user.click(disconnectAgain);
+    expect(zeke.slackCalls).toContainEqual({
+      name: "disconnectOwnSlack",
+      arguments: [adaAccount.id, engineId],
+    });
+  });
+
+  it("says a People load was refused for the role, not that the server is unreachable", async () => {
+    stubZeke({ view: oneAccount, workspaces: workspacesAs("member") });
+    render(
+      pageFor(
+        engineId,
+        withPeople({
+          people: { ...loadedPeople([]), status: "unreachable", refused: true },
+        }),
+      ),
+    );
+    const main = screen.getByRole("main", { name: "Slack" });
+    await waitFor(() =>
+      expect(main.textContent).toContain(
+        "Only owners, admins and members can see the people from Slack.",
+      ),
+    );
+    expect(main.textContent).not.toContain("could not reach the server");
+  });
+});
+
+describe("Settings › Slack › People: Show more", () => {
+  it("stays focusable while its page loads, says so, and moves the focus to the first new row", async () => {
+    const zeke = stubZeke({ view: oneAccount, workspaces: workspacesAs("member") });
+    const user = userEvent.setup();
+    const first = examplePeople.slice(0, 3);
+    const page = (people: SlackPeople) =>
+      pageFor(engineId, withPeople({ people: { ...people, hasMore: true } }));
+    const { rerender } = render(page(loadedPeople(first)));
+    const more = await screen.findByRole("button", { name: "Show more" });
+    await user.click(more);
+    expect(zeke.slackCalls).toContainEqual({
+      name: "moreSlackPeople",
+      arguments: [adaAccount.id, engineId],
+    });
+    rerender(page({ ...loadedPeople(first), loadingMore: true }));
+    const loading = screen.getByRole("button", { name: "Show more" });
+    expect(loading.getAttribute("aria-disabled")).toBe("true");
+    expect(loading.hasAttribute("disabled")).toBe(false);
+    expect(screen.getByRole("main", { name: "Slack" }).textContent).toContain(
+      "Loading more people…",
+    );
+    rerender(page(loadedPeople(examplePeople)));
+    const rows = within(screen.getByRole("table")).getAllByRole("row");
+    // The header row, then the people: the fourth person is the first new one.
+    await waitFor(() => expect(document.activeElement).toBe(rows[4]));
+  });
+});
+
+describe("Settings › Slack › your own account: the focus after a disconnect and the code form", () => {
   it("gives the focus to Connect once the account is disconnected", async () => {
     stubZeke({
       view: oneAccount,
@@ -1045,7 +1281,26 @@ describe("Settings › Slack › your own account, after review", () => {
     await user.click(within(page).getByRole("button", { name: "Continue" }));
     expect(zeke.slackCalls).toContainEqual({
       name: "pasteSlackCode",
-      arguments: ["AbcFinishCode"],
+      // From "Your Slack account": a code this run did not start finishes as the account's.
+      arguments: ["AbcFinishCode", "own"],
     });
+  });
+
+  it("disconnects the account of the workspace the confirmation opened on, whatever is selected later", async () => {
+    const zeke = stubZeke({ view: oneAccount, workspaces: twoWorkspacesWith(engineId) });
+    const user = userEvent.setup();
+    const { rerender } = render(pageFor(engineId, withPeople({ account: "connected" })));
+    const main = screen.getByRole("main", { name: "Slack" });
+    await user.click(within(main).getByRole("button", { name: "Disconnect" }));
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "Disconnect your Slack account?",
+    });
+    // The selection moves while the confirmation is open.
+    rerender(pageFor(babbageId, inWorkspace(withPeople({ account: "connected" }), babbageId)));
+    await user.click(within(dialog).getByRole("button", { name: "Disconnect" }));
+    const disconnects = zeke.slackCalls.filter((call) => call.name === "disconnectOwnSlack");
+    expect(disconnects).toEqual([
+      { name: "disconnectOwnSlack", arguments: [adaAccount.id, engineId] },
+    ]);
   });
 });

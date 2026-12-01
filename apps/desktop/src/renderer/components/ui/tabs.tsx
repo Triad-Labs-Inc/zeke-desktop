@@ -54,9 +54,20 @@ type TabsContentProps = Omit<ComponentProps<typeof TabsPanelPrimitive>, "classNa
   className?: string;
 };
 
-/** The content of the tab with the same `value`. */
+/**
+ * The content of the tab with the same `value`. ui-sdk makes a panel a
+ * tab stop (`bindTabStop`), so it shows the focus as the tabs do.
+ */
 function TabsContent({ className, ...props }: TabsContentProps) {
-  return <TabsPanelPrimitive className={cn("outline-none", className)} {...props} />;
+  return (
+    <TabsPanelPrimitive
+      className={cn(
+        "rounded-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+        className,
+      )}
+      {...props}
+    />
+  );
 }
 
 export { Tabs, TabsContent, TabsList, TabsTrigger };

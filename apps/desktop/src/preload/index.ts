@@ -91,7 +91,11 @@ const api: ZekeApi = {
   reloadSlack: () => ipcRenderer.invoke(IpcChannel.reloadSlack),
   connectSlack: (accountId, workspaceId) =>
     ipcRenderer.invoke(IpcChannel.connectSlack, { accountId, workspaceId }),
-  pasteSlackCode: (text) => ipcRenderer.invoke(IpcChannel.pasteSlackCode, text),
+  pasteSlackCode: (text, purpose) =>
+    ipcRenderer.invoke(
+      IpcChannel.pasteSlackCode,
+      purpose === undefined ? { text } : { text, purpose },
+    ),
   retrySlackConnect: () => ipcRenderer.invoke(IpcChannel.retrySlackConnect),
   cancelSlackConnect: () => ipcRenderer.invoke(IpcChannel.cancelSlackConnect),
   disconnectSlack: (accountId, workspaceId) =>
@@ -106,6 +110,8 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.searchSlackPeople, { accountId, workspaceId, query }),
   moreSlackPeople: (accountId, workspaceId) =>
     ipcRenderer.invoke(IpcChannel.moreSlackPeople, { accountId, workspaceId }),
+  reportSlackPeopleShown: (accountId, workspaceId, shown) =>
+    ipcRenderer.invoke(IpcChannel.reportSlackPeopleShown, { accountId, workspaceId, shown }),
   matchSlackPerson: (accountId, workspaceId, personId, choice) =>
     ipcRenderer.invoke(IpcChannel.matchSlackPerson, { accountId, workspaceId, personId, choice }),
   onSlackChanged: (listener) => {

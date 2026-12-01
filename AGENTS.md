@@ -477,7 +477,8 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    `slack_workspaces` row, only while that row is still connected to the
    same Slack team, and answers ids and encrypted tokens only; a
    `user_change` or `team_join` event saves one person for the workspace
-   whose connected row has the event's team.
+   whose connected row has the event's team, checked again under the
+   workspace's Slack lock.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -2858,33 +2859,57 @@ the steps are the header of
   cursor under the read's lease, so a read cut short goes on where it
   stopped, and Slack's `Retry-After` pauses it in Postgres; never read
   the whole list in one request. A token Slack ends turns that account
-  `revoked` and the next is tried. Only active members' tokens read (an
-  expired guest keeps their row). Connecting the workspace to another
-  Slack workspace deletes the old one's people and read state in the
-  finish.
-- Email matching (`email`) is for a person of the connected Slack
-  workspace with an active member's email, in any case; an admin's
-  match (`admin`) and "Not in Zeke" (`admin_unmatched`) win over it, and
-  apps, people of another company and people Slack says are deleted
-  are never matched (a deleted person loses every match, an admin's
-  too). A member who
-  connects their own Slack account (either purpose) is that account's
-  person (`account`, "Connected their Slack"), over any email match on
-  either side, but never over an admin's hand: made in the finish under
-  the Slack lock (`matchSlackAccountOf`) when the person was read
-  already, else by the next rematch from the `slack_accounts` row. A
-  disconnect keeps it; a member no longer active loses it, as an email
-  match. Matches are worked out again lazily: after a read, after an
-  event for that person, and before the People tab's first page without
-  a search, once a minute at most (`rematched_at`, claimed in one
-  statement before the Slack lock). Joining or leaving a
-  workspace writes nothing here; keep it so. Every write of
-  `slack_people`, and of `slack_people_reads` from a member or a page,
-  takes the workspace's Slack lock (`lockSlackOf`, `slackLock.ts`) first.
+  `revoked` and the next is tried. Only active members' connected
+  tokens read (an expired guest keeps their row), asked again before
+  every page. Connecting the workspace to another Slack workspace
+  deletes the old one's people and read state in the finish. Known
+  limits, not fixed: a read moves about 2,000 people per workspace per
+  hour (the sweep's 30 seconds, plus 8 per request), so a very large
+  Slack takes many hours and its matches are worked out again only at
+  its end; with more than a couple of hundred connected workspaces the
+  daily reads fall behind (`sweepReadsPerRun` a run); and people of
+  another company who leave the shared channels stay listed.
+- A wrong match is an impersonation: it will put a Slack person's words
+  under a member's name. Email matching (`email`) needs a person of the
+  connected Slack workspace whose email Slack does not mark unconfirmed
+  (`is_email_confirmed` false keeps none, `slackUsers.ts`) and an active
+  member whose sign-in email is verified (`users.email_verified`), in
+  any case. A missing email means "not told", never "none": a read with
+  a token without `users:read.email`, or a user object with no
+  `profile.email`, keeps the stored email and its match (`emailTold`).
+  An admin's match (`admin`) and "Not in Zeke" (`admin_unmatched`, shown
+  "Set by an admin") win over it, and apps, people of another company
+  and people Slack says are deleted are never matched (a deleted person
+  loses every match, an admin's too). A member who connects their own
+  Slack account (either purpose) is that account's person (`account`,
+  "Connected their Slack"), over any email match on either side, but
+  never over an admin's hand: made in the finish under the Slack lock
+  (`matchSlackAccountOf`) when the person was read already, else by the
+  next rematch from the `slack_accounts` row. Connecting another Slack
+  user's account ends the old account match, matched anew or not;
+  disconnecting keeps it (decided: the person stays who they were).
+  Every match, an admin's too, ends at once when the member leaves or is
+  removed (`endSlackMatchesOf`, in `takeSlackTokensOf`), and at the next
+  rematch once they are no longer active (a guest's end date). Matches
+  are worked out again lazily: after a read, after an event for that
+  person, and before the People tab's first page without a search, once
+  a minute at most (`rematched_at`, claimed in one statement before the
+  Slack lock). Joining a workspace writes nothing here; keep it so. Every
+  write of `slack_people`, and of `slack_people_reads` from a member or a
+  page, takes the workspace's Slack lock (`lockSlackOf`, `slackLock.ts`)
+  first; the leave's one update skips it, as `takeSlackTokensOf` does.
+- An admin's choice (`MatchSlackPersonRequest`: a member, `notInZeke` or
+  `automatic`, which takes their earlier choice away and works the
+  person's match out again) that changes nothing writes and tells
+  nothing: choosing the member already matched keeps how ("Matched by
+  email" never turns "Matched by an admin" by a Save).
 - For the later layers: an email match will attribute that Slack
   person's messages to the member, so it trusts the email as Slack stores
   it, including one an identity provider set through SCIM; an owner or
-  admin who doubts one unmatches it by hand ("Not in Zeke").
+  admin who doubts one unmatches it by hand ("Not in Zeke"). Attribution
+  must ask for an active member (`activeMember`) whenever it reads a
+  match, never take `matched_user_id` alone: a guest's end date passes
+  with no write.
 - An email is kept only for matching and never answered, logged or sent
   to the window; nor is a Slack id (a person's id in the answers is
   Zeke's own). `is_app_user` is no app (it says the person authorized
@@ -2917,9 +2942,12 @@ the steps are the header of
   other code any stored account `checking` or `unreachable`; it is read
   and cleared under the finish lock, so it goes once. The code that just
   finished is remembered, so its repeat says nothing. A link the server
-  does not find says nothing while the workspace on screen is connected
-  (Slack's page opening the app again after a restart); a pasted code
-  always says it does not work (`isQuietNotFound`).
+  does not find says nothing while what it would connect is connected on
+  screen (Slack's page opening the app again after a restart): one's own
+  account for an own attempt, the workspace for a workspace attempt,
+  both for a link of no known attempt; a pasted code always says it does
+  not work (`isQuietNotFound`). A pasted code carries what the row it was
+  pasted in connects (`purpose`), so "Finishing…" shows in that row.
 - The code, Slack's address and every token stay in the main process:
   the view carries none, and a finish that could not reach the server
   keeps its code in memory only, for Try again on that workspace's page
@@ -2936,22 +2964,33 @@ the steps are the header of
   while Settings › Slack is on screen, which is also when the person
   comes back from the browser.
 - The person's own Slack account is its own row, "Your Slack account",
-  for every member (`OwnAccountRow` in `slack-settings.tsx`): its connect
+  for every member (`slack-own-account.tsx`): its connect
   is `purpose` `own`, its code handling the same attempt-tied one
   (`connectingPurpose` in the view says which row a connection under way
   belongs to), and a revoked account says why (`revokedReason`) with
   Connect again for the person's own account. The workspace's row no
-  longer offers it.
-- The People tab (`slack-people.tsx`) loads only once the window opens
-  it, one search at a time, page by page (`startPeopleLoad` in
-  `slackLists.ts`); a reload after `SlackChanged` loads the search shown
-  again from its first page with as many rows as are shown (`limit`, up
-  to `slackPeopleReloadMaxSize`), so Show more's pages stay, keeping
-  what is on screen until its answer. The window sends a search after a
-  pause in typing, never per key. The tabs (`components/ui/tabs.tsx`)
-  hold only People for now; Channels goes first once it exists. The
-  active tab's search box sits in the tabs row (`TabSearch` in
-  `slack-settings.tsx`, one per tab), and the tabs are keyed by the
+  longer offers it. Its disconnect confirmation keeps the workspace it
+  opened on (`slack-dialogs.tsx`).
+- A failed Refresh from Slack, own disconnect or match shows where it
+  was taken (the workspace's row, the own row, under the person's row),
+  with Try again (`refreshFailure`, `disconnectAccountFailure`,
+  `matchFailures` in the view); the page's notice is for the rest.
+- The People tab (`slack-people.tsx`; the main process's side is
+  `slackPeopleLists.ts` and `slackPeopleActions.ts`) is held only while
+  the window shows it: the window reports it (`reportSlackPeopleShown`,
+  on mount and unmount; a search says so too), and hidden, its people
+  are dropped and nothing reloads them. One search at a time, page by
+  page; a reload after `SlackChanged` or a live open loads the search
+  shown again from its first page with as many rows as are shown
+  (`limit`, up to `slackPeopleReloadMaxSize`), so Show more's pages stay,
+  keeping what is on screen until its answer, and never cancels a Show
+  more that is out: it runs after that page (`reloadWanted`). The window
+  asks whenever no people are held, and sends a search after a pause in
+  typing, never per key. The tabs (`components/ui/tabs.tsx`) hold only
+  People for now; Channels goes first once it exists
+  (`slack-connection-tabs.tsx`). The active tab's search box sits in the
+  tabs row (`components/ui/search-input.tsx`, one per tab), the tables
+  are `components/ui/table.tsx`, and the tabs are keyed by the
   workspace, so another workspace starts them afresh.
 - A Slack person's picture is initials tinted by `avatarTint` of the
   person's Zeke id, square for an app: the window fetches no picture.
@@ -3469,9 +3508,12 @@ run against real Slack: `users.list` paging and its rate limit, emails
 with `users:read.email`, `team.info` for another company's team with a
 user token (not documented; a refusal leaves the name empty), the
 `team=` hint for a second person's install, and `user_change` and
-`team_join` as user events. The own-account row, the People tab, its
-tabs, the match dialog and the "Have a code?" disclosure
-(`components/ui/collapsible.tsx`) have run only in jsdom.
+`team_join` as user events, and `is_email_confirmed` in a real answer.
+The own-account row, the People tab, its tabs, the table
+(`components/ui/table.tsx`), the search field
+(`components/ui/search-input.tsx`), the match dialog and the "Have a
+code?" disclosure (`components/ui/collapsible.tsx`) have run only in
+jsdom.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

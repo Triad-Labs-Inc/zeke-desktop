@@ -1269,6 +1269,24 @@ describe("the People tab's matched members", () => {
       Effect.gen(function* () {
         const team = yield* makeTeam;
         const drizzle = drizzleOf(yield* Database);
+        // Many members matched in other workspaces, none here, so the
+        // planner's choice does not hang on a tie in a table near empty:
+        // the matched members' own index (matched_user_id first) would walk
+        // every workspace's matches.
+        const matched: Array<string> = [];
+        for (let index = 0; index < 40; index += 1) {
+          matched.push(yield* insertUser(`Matched ${index}`));
+        }
+        for (let workspace = 0; workspace < 25; workspace += 1) {
+          const other = yield* createWorkspace({ name: `Other ${workspace}`, userId: team.owner });
+          yield* drizzle.execute(
+            sql`insert into slack_people (workspace_id, slack_user_id, name, sort_key, kind,
+                is_external, deleted, matched_user_id, match, admin_unmatched)
+              select ${other.id}::uuid, 'U0000PLAN' || n, 'Plan Example', 'plan example',
+                'person', false, false, ${JSON.stringify(matched)}::jsonb ->> (n - 1), 'admin', false
+              from generate_series(1, ${matched.length}) as n`,
+          );
+        }
         yield* drizzle.execute(sql`analyze slack_people`);
         const plan = yield* inTransaction(drizzle, (tx) =>
           Effect.gen(function* () {
