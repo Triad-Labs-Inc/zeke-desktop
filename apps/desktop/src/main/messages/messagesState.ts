@@ -6,6 +6,7 @@ import type {
   OlderMessagesStatus,
   RevealMessageView,
 } from "@zeke/shared";
+import { slackFileLinkOf } from "@zeke/shared/slackFiles";
 import { slackReplierPersonId } from "@zeke/shared/threadSummaries";
 import { DateTime } from "effect";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
@@ -20,7 +21,6 @@ import {
   type ReactionFailures,
   type ReactionWishes,
 } from "./messageReactions.ts";
-import { slackFileLinkOf } from "@zeke/shared/slackFiles";
 import type { OpenThread } from "./openThread.ts";
 import type { ThreadMark } from "./threadSeen.ts";
 

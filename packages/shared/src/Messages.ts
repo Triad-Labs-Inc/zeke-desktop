@@ -9,7 +9,7 @@ import {
 } from "./messageText.ts";
 import { maxMentionedPeople } from "./mentionTokens.ts";
 import { isReactionEmoji, isShownEmoji } from "./reactionEmoji.ts";
-import { maxFilesPerMessage } from "./messageFileRules.ts";
+import { fileNameMaxLength, maxFilesPerMessage } from "./messageFileRules.ts";
 import { slackFileLinkMaxLength, slackFilesPerMessage, slackFileStates } from "./slackFiles.ts";
 import { FileId, MessageFile } from "./MessageFiles.ts";
 import { maxRecentRepliers } from "./threadSummaries.ts";
@@ -507,8 +507,8 @@ export const SlackFile = Schema.Struct({
     Schema.isGreaterThanOrEqualTo(0),
     Schema.isLessThan(slackFilesPerMessage),
   ),
-  name: Schema.String,
-  size: Schema.NullOr(Schema.Number),
+  name: Schema.String.check(Schema.isMaxLength(fileNameMaxLength)),
+  size: Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   state: Schema.Literals(slackFileStates),
   link: Schema.NullOr(Schema.String.check(Schema.isMaxLength(slackFileLinkMaxLength))),
 });

@@ -27,7 +27,8 @@ describe("why something did not reach Slack", () => {
     expect(slackRetryHelps("no-thread")).toBe(true);
     expect(slackRetryHelps("too-long")).toBe(false);
     expect(slackRetryHelps("link-off")).toBe(false);
-    expect(slackRetryHelps("files-only")).toBe(false);
+    expect(slackRetryHelps("files-only")).toBe(true);
+    expect(slackRetryHelps("file-refused")).toBe(false);
     expect(slackRetryHelps("other-account")).toBe(false);
     expect(slackRetryHelps("restricted")).toBe(false);
     expect(slackRetryHelps("from-a-newer-server")).toBe(true);

@@ -1,16 +1,16 @@
-import { maxFilesPerMessage, maxFileSize } from "./messageFileRules.ts";
+import { maxFilesPerMessage } from "./messageFileRules.ts";
 
 /**
  * The files of messages that come from Slack, and of Zeke messages that go
- * to Slack, in a file that imports nothing, so the window reads the same
- * rules without bundling Effect.
+ * to Slack, in a file with no Effect import (only `messageFileRules.ts`),
+ * so the window reads the same rules without bundling Effect.
  *
  * From Slack: a message from a linked Slack channel is written at once
  * with its text, and each of its Slack files is then either copied into
  * Zeke's own file store as one of the message's files (the server's file
  * copy, one bounded step at a time), or left in Slack and shown as a card
  * with "Open in Slack". A file stays in Slack when it is larger than
- * Zeke's {@link maxFileSize}, when Slack does not host it (a remote file:
+ * Zeke's `maxFileSize`, when Slack does not host it (a remote file:
  * its address is another service's), or when its bytes cannot be read
  * from Slack's file host. Until its copy lands, a file shows as a card
  * that says it is on its way.
@@ -93,7 +93,7 @@ export type SlackFileState = (typeof slackFileStates)[number];
 
 /**
  * Why a Slack file stays in Slack: `too-large`, past Zeke's
- * {@link maxFileSize}; `not-hosted`, Slack does not hold its bytes for
+ * `maxFileSize`; `not-hosted`, Slack does not hold its bytes for
  * Zeke to read (a remote file, a file Slack hides past a plan's limit);
  * `unreadable`, Slack's file host did not give its bytes after every try,
  * or gave other bytes than it said; `unlinked`, the channel stopped
@@ -106,6 +106,3 @@ export type SlackFileReason = (typeof slackFileReasons)[number];
 /** What a file card from Slack says under its name. */
 export const slackFileStateWords = (state: SlackFileState): string =>
   state === "copying" ? "Copying from Slack…" : "In Slack";
-
-/** Zeke's largest file, for the server's checks of a Slack file's size: {@link maxFileSize}. */
-export const slackFileCopyMaxSize = maxFileSize;

@@ -322,6 +322,50 @@ describe("Messages IPC handlers", () => {
       }),
   );
 
+  it.effect(
+    "open in Slack a Slack file of a reply in the open thread, and say so when the browser does not open it",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = adaWorld();
+        const link = "https://example-team.slack.com/files/U0000GRACE/F0000NOTE1/notes.txt";
+        const parent = messageRoutes.post(general, grace, "Agenda");
+        const reply = messageRoutes.reply(parent, grace, "");
+        reply.slackFiles = [card(0, link)];
+        const notice = yield* withHandlers(world, (handlers) =>
+          Effect.gen(function* () {
+            const onScreen = { accountId: ada.id, workspaceId: engine, channelId: general.id };
+            // A reply only in its thread is held once the thread is open.
+            yield* handlers[IpcChannel.openSlackFile]({
+              ...onScreen,
+              messageId: reply.id,
+              position: 0,
+            });
+            assert.deepStrictEqual(world.browser.opened, []);
+            yield* handlers[IpcChannel.openThread]({
+              ...onScreen,
+              parentMessageId: parent.id,
+            });
+            yield* waitForMessages((view) => view.channel?.thread?.replies.length === 1);
+            yield* handlers[IpcChannel.openSlackFile]({
+              ...onScreen,
+              messageId: reply.id,
+              position: 0,
+            });
+            assert.deepStrictEqual(world.browser.opened, [link]);
+            world.browser.fail = true;
+            yield* handlers[IpcChannel.openSlackFile]({
+              ...onScreen,
+              messageId: reply.id,
+              position: 0,
+            });
+            const view = yield* waitForMessages((current) => current.notice !== null);
+            return view.notice;
+          }),
+        );
+        assert.strictEqual(notice, "Zeke could not open that link.");
+      }),
+  );
+
   it.effect("retry and delete a refused message by its id, carrying no text", () =>
     Effect.gen(function* () {
       const { world, engine, general, messageRoutes } = adaWorld();
