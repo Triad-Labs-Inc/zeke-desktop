@@ -70,6 +70,10 @@ The build order is the `desktop` issues on the
   newest release. Every installed app reads it to find updates.
 - **release notes**: `release-notes/<version>.md`, what a release changed,
   in words for people; published beside the feed as `release-notes.json`.
+- **Zeke Sync**: the Slack app that keeps chosen Slack channels in step
+  with a workspace. It has no bot and acts only as the people who connect
+  their own Slack accounts. Never call it "Zeke". See "Slack bridge on the
+  server" below.
 
 ## How it works
 
@@ -298,7 +302,17 @@ A pnpm workspace run by Turborepo.
   `src/MessageFiles.ts`, their rows; `src/FileStore.ts`, the bytes'
   service; `src/files` its R2 bucket (`messageFilesBucket.ts`), the
   removal and the sweep (`fileRemoval.ts`) and the bodies' limits
-  (`fileBodies.ts`). See "Message files on the server" below.
+  (`fileBodies.ts`). See "Message files on the server" below. The Slack
+  bridge: `src/Slack.ts`, the service; `src/slack` its parts
+  (`slackApi.ts`, the one Slack Web API module; `slackSignature.ts`,
+  Slack's request signatures; `slackTokens.ts`, the tokens' encryption;
+  `slackOAuth.ts`, the scopes and the authorize address;
+  `slackSetUp.ts`, its four optional secrets; `slackRoutes.ts`, the
+  routes; `callbackPage.ts`, the page Slack sends the browser back to);
+  `slack/manifest.yaml`, the Slack app's settings file;
+  `test/fakeSlack.ts`, the local stand-in for Slack the tests use. See
+  "Slack bridge on the server" below. `scripts/devTunnel.ts` and
+  `tunnelConfig.ts` are `pnpm dev:tunnel`.
 - The server's database, in `apps/server/src`: `serverDatabase.ts`, which
   kind a Worker gets and how it connects in each phase;
   `DatabaseHyperdrive.ts`, the Hyperdrive connection;
@@ -332,14 +346,18 @@ A pnpm workspace run by Turborepo.
   without bundling Effect. `desktopDownloads.ts` holds the feed's address
   and every release file's name, which the server, the packager, the app
   and the release scripts all read. `PublishedReleaseNotes.ts` is the
-  strict Schema of the published `release-notes.json`.
+  strict Schema of the published `release-notes.json`. `Slack.ts` holds
+  the Slack routes' Schemas, `DesktopSlack.ts` the window's view of them,
+  and `desktopSlackLinks.ts` the app link that finishes a connection
+  (`<scheme>://slack#code=…`), with no Effect import.
 - `packages/db`: the only code that talks to Postgres. It holds the Drizzle
   schema, the committed migrations that drizzle-kit generates from it, and
   the database connection, and the routing notes of live delivery
   (`routingNotes.ts`), and what each person has seen of a thread
   (`threadReads.ts`), and message files' rows (`messageFiles.ts`, which
   says the rules and re-exports `messageFileUploads.ts`,
-  `messageFileReads.ts` and `messageFileRemoval.ts`). It
+  `messageFileReads.ts` and `messageFileRemoval.ts`), and a workspace's
+  Slack connection (`slackConnections.ts`). It
   exports operations and keeps its tables private, so the checks of design
   decision 1 live in one place. Better
   Auth's tables live here too, and reach Better Auth only through
@@ -372,6 +390,11 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
 - `pnpm alchemy dev`: run the Worker locally at `http://localhost:1337`. The
   port is fixed; if it is taken, the command fails. It needs the local
   Postgres, and an Alchemy profile signed in to Cloudflare and Infisical.
+- `pnpm dev:tunnel`: the same at the developer's own named Cloudflare
+  tunnel, read from `~/.cloudflared/zeke-desktop-dev.yml` (or
+  `ZEKE_TUNNEL_CONFIG`), with the tunnel beside it; `pnpm dev:tunnel:app`
+  runs the desktop app against it. Opt-in, and it never prints the
+  address. See `docs/operations/dev-tunnel.md`.
 - `pnpm check`: format check, lint, type-check, tests and build, as CI runs
   them. The database tests need `pnpm db:up` and `pnpm db:migrate` first.
 - `pnpm format`: rewrite files with Prettier.
@@ -427,7 +450,15 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    files sweep (`markUnsentFilesRemoving`, `markFilesOfDeletedRemoving`,
    `listFilesToForget`, `forgetFiles` in `packages/db/src/messageFileRemoval.ts`):
    it acts for nobody, only on rows past a fixed age or of deleted
-   messages, and answers ids only.
+   messages, and answers ids only. The Slack connection's steps that start
+   from a capability or a signed Slack event act only on our own rows
+   (`packages/db/src/slackConnections.ts` lists them): spending an OAuth
+   state and holding Slack's answer on that one attempt (the state is the
+   capability), finding a finish code's workspace by its hash and the
+   session's user id (the finish itself then takes the `WorkspaceMember`),
+   marking tokens revoked or the app uninstalled for the workspace whose
+   connected row has the event's Slack team (the event's ids are lookup
+   keys only), and sweeping expired attempts.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -490,7 +521,9 @@ ui-sdk.dev) as the behaviour layer underneath.
   dot, the "NEW" line), and a mention in a message's text with the
   highlight behind a mention of the person and behind `@channel` and
   `@here` (`--mention`, `--mention-highlight`), and the More menu's
-  lighter shadow (`--shadow-menu-sm`, a `size="sm"` dropdown menu).
+  lighter shadow (`--shadow-menu-sm`, a `size="sm"` dropdown menu), and
+  the dot of a link that works, such as Slack's "Connected"
+  (`--connected`).
 - **Dark mode is a `.dark` class on `<html>`** that follows the operating
   system. It is a class because theme exports put dark values under `.dark`.
   `public/appearance.js`, a classic script in `<head>`, sets it before the
@@ -1328,7 +1361,7 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   Finder) and `notifications`
   (which brings the window forward through `appWindows.ts`); those of
   `workspaces`, `channels`, `messages`, `live`, `unread`,
-  `notificationSettings`, `composer` and `invites` reach it through `appWindows.ts`;
+  `notificationSettings`, `composer`, `slack` and `invites` reach it through `appWindows.ts`;
   `appMenu.ts` imports only its
   types. The rest of the main process code runs in tests with fakes, so
   keep Electron calls there.
@@ -2061,8 +2094,8 @@ In the window (`message-files.tsx`, `image-viewer.tsx`,
 `Live` (`src/main/live`) holds one WebSocket per confirmed account (see
 the first trap) per workspace in the rail; each file's header says its
 part. It follows `Workspaces` and `Channels` and calls `Channels`,
-`Members`, `Messages`, `Notifications`, `Unread` and `Workspaces`; none
-of them depends on it. The traps:
+`Members`, `Messages`, `Notifications`, `Slack`, `Unread` and
+`Workspaces`; none of them depends on it. The traps:
 
 - An account checked again after the server confirmed it this run keeps
   its connections until the check answers (`Accounts.liveSessions`,
@@ -2672,6 +2705,69 @@ state, and calls `setReaction` with the canonical emoji. The traps:
   emoji, announced only when it appears on a row already drawn
   (`useAnnouncedLines`, `useAnnouncedLine` per key).
 
+### Slack bridge on the server
+
+Connecting a workspace's Slack through Zeke Sync, its events address and
+its tokens. How to create the app and where its secrets go is
+`docs/operations/slack-app.md`, running it `docs/operations/slack-bridge.md`;
+the steps are the header of
+`packages/shared/src/Slack.ts`, their rules the header of
+`packages/db/src/slackConnections.ts`. The traps:
+
+- Slack is called only through `slack/slackApi.ts` (plain `fetch`, one
+  `callSlack` that maps every failure to a tagged error, 429 with
+  `Retry-After` included). Tests hand it `test/fakeSlack.ts` as its
+  `fetch`; no test calls Slack. Slack's types come from `@slack/types`,
+  pinned exactly.
+- A user token is encrypted before it reaches Postgres
+  (`slackTokens.ts`: AES-256-GCM, the row's workspace and person as
+  additional data, the key's version stored beside it). Never log,
+  answer or put in an error a token, a code, a state, a Slack id or a
+  name; `test/slack.test.ts` checks the captured logs. Keep
+  `SLACK_TOKEN_ENCRYPTION_KEY` once tokens exist: another key reads none.
+- The four Slack secrets are optional together (`slackSetUp.ts`):
+  without them the server runs and says Slack is not set up; some of
+  them, or a key that is not 32 bytes, stop the start with a sentence
+  that quotes no value.
+- The OAuth callback never finishes a connection: the browser proves
+  nothing about who is asking. It spends the state, holds Slack's answer
+  on the attempt, and shows a finish code; only
+  `POST /api/slack/connect/finish` with the starter's own session
+  connects. The redirect address comes from the public origin alone,
+  never from the request, and the authorize address asks `user_scope`
+  only, never `scope=`, so the app gets no bot.
+- The events address (`POST /api/slack/events`) is matched before
+  anything asks `Auth`, caps the body, and checks the signature and the
+  timestamp on the raw bytes before anything parses them. It answers 200
+  at once and does any work after, in the background
+  (`Rooms.inBackground`); layer 1 acts only on `tokens_revoked` and
+  `app_uninstalled` and stores no other event.
+- A Slack workspace connects to one Zeke workspace at a time (the partial
+  unique index on `slack_workspaces`), since events are routed by team.
+- Every change tells the workspace's room `SlackChanged`, from our rows'
+  workspace id only (`tellSlackChanged`). Nothing is added to sending or
+  loading a channel.
+
+### Slack in the desktop app
+
+`Slack` (`src/main/slack`) follows the selected workspace like `Members`
+(`slackLists.ts` holds its rules), and the window draws Settings › Slack
+(`slack-settings.tsx`), listed under the workspace's name. The traps:
+
+- Connecting opens Slack's address with the accounts' `SystemBrowser`;
+  the server's page opens the app with `<scheme>://slack#code=…`
+  (`appLinks.ts`, read strictly by `slackCode.ts`) or the person pastes
+  the code. The finish goes with the token of the account that started
+  here, then the others signed in: a code is finished only by its own
+  person, so trying another account changes nothing.
+- The code, Slack's address and every token stay in the main process:
+  the view carries none, and a finish that could not reach the server
+  keeps its code in memory only, for Try again.
+- `Live` reloads the connection on `SlackChanged` and after every live
+  open and passed check; the window reloads it quietly on focus
+  (`reloadSlack`), which is also when the person comes back from the
+  browser.
+
 ### Guests
 
 A guest sees only the channels they were invited to and can message only the
@@ -3160,6 +3256,18 @@ on a tile's whole image, the referrer check removed, and a dropped
 `<img>` aborting the server's read (proven only by cancelling the
 answer's body in a test: that Electron cancels the scheme's stream when
 the page drops an `<img>` or the view closes is for a real window).
+
+The Slack bridge's first layer has run only in tests: the server against
+the local Postgres and the local stand-in for Slack (`test/fakeSlack.ts`,
+in the shapes of Slack's documented examples), the desktop main process
+with the fake server, and Settings › Slack only in jsdom. Nothing has
+called real Slack: the manifest has not been pasted into Slack (whether
+it accepts `tokens_revoked` and `app_uninstalled` under `user_events` is
+not documented), no real install, `oauth.v2.access` answer for user
+scopes only, signed event or `url_verification` from Slack, and no
+`pnpm dev:tunnel` run against a real tunnel. The page in a real window
+and the `<scheme>://slack` link opening the app are for a maintainer to
+confirm on a Mac, following `docs/operations/slack-app.md`.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
