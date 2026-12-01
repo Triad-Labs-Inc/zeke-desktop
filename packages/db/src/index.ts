@@ -328,19 +328,10 @@ export {
   type SlackAuthorsPass,
   slackAuthorsBatchRows,
 } from "./slackAuthors.ts";
-export {
-  historyBand,
-  historyCopyDays,
-  historySequenceOf,
-  isTsAfterTs,
-  microsTs,
-  type SlackHistoryStatus,
-  tsMicros,
-} from "./historyBand.ts";
+export { isTsAfterTs, type SlackHistoryStatus, tsJustAfter } from "./historyBand.ts";
 export {
   findSlackAuthors,
   findSlackHistoryCopy,
-  isAfterCopyStart,
   listStuckSlackHistoryCopies,
   saveSlackHistoryStep,
   type SlackHistoryCopy,

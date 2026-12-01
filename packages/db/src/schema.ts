@@ -2187,8 +2187,10 @@ export const slackReactions = pgTable(
  * - `boundary_ts` is the newest Slack `ts` the copy takes; `from_ts` the
  *   one it stops after (exclusive; null for none), `oldest_ts` 180 days
  *   before the link, whichever is later.
- * - `walk_ts` is the oldest message of the main list copied so far (the
- *   next page reads before it), null before the first page; `threads` the
+ * - `walk_ts` is the oldest message of the main list read so far (the
+ *   next page reads before it), null before the first page, and
+ *   `walk_done` whether the main list is read down to where the copy
+ *   stops; `threads` the
  *   threads of copied messages whose replies are still to copy, each with
  *   the last reply copied.
  * - `version` counts the steps saved: a step saves only over the version
@@ -2211,6 +2213,7 @@ export const slackHistoryCopies = pgTable(
     fromTs: text("from_ts"),
     oldestTs: text("oldest_ts").notNull(),
     walkTs: text("walk_ts"),
+    walkDone: boolean("walk_done").default(false).notNull(),
     threads: jsonb("threads")
       .$type<ReadonlyArray<{ readonly ts: string; readonly after: string | null }>>()
       .default(sql`'[]'::jsonb`)

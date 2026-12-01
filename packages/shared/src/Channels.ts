@@ -74,6 +74,22 @@ export const ChannelKind = Schema.Literals(["channel", "conversation"]);
 export type ChannelKind = typeof ChannelKind.Type;
 
 /**
+ * How a linked channel's Slack history copy stands (`historyBand.ts` in
+ * `@zeke/db`): `copying` until it is `done` (or `failed`, when the channel
+ * was linked too many times to reserve its sequences). `percent` is the
+ * share of the time back to where the copy stops that is copied, 0 to
+ * 100: Slack never says how many messages a channel has. `since` is when
+ * the oldest message copied so far was sent, `null` before the first.
+ */
+export const SlackHistory = Schema.Struct({
+  state: Schema.Literals(["copying", "done", "failed"]),
+  percent: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(100)),
+  since: Schema.NullOr(Schema.String),
+});
+
+export type SlackHistory = typeof SlackHistory.Type;
+
+/**
  * A channel as the signed-in person sees it. With their workspace role,
  * these are the inputs the channel functions in `workspacePermissions.ts`
  * need, so the window can choose its buttons from this alone.
@@ -95,7 +111,15 @@ export const Channel = Schema.TaggedStruct("Channel", {
    * shows Slack's mark after its name. Optional, so an answer from a
    * server before it still reads, and an app before it ignores it.
    */
-  slack: Schema.optionalKey(Schema.NullOr(Schema.Struct({ channelName: Schema.String }))),
+  slack: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        channelName: Schema.String,
+        /** How its Slack history copy stands; missing (or `null`) for none, and from a server before it. */
+        history: Schema.optionalKey(Schema.NullOr(SlackHistory)),
+      }),
+    ),
+  ),
 });
 
 export type Channel = typeof Channel.Type;

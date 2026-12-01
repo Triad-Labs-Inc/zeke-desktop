@@ -514,11 +514,15 @@ export const makeFakeSlack = () => {
             // `ts` may name any message of the thread: the thread is its parent's.
             const named = full.find((message) => message.ts === form.get("ts"));
             const thread = named?.["thread_ts"] ?? form.get("ts");
-            const chosen = full
+            // The main list holds a thread's parent and a reply also sent
+            // to the channel; a thread holds its parent and every reply.
+            const matching = full
               .filter((message) =>
                 method === "conversations.replies"
                   ? message.ts === thread || message["thread_ts"] === thread
-                  : message["thread_ts"] === undefined || message["thread_ts"] === message.ts,
+                  : message["thread_ts"] === undefined ||
+                    message["thread_ts"] === message.ts ||
+                    message["subtype"] === "thread_broadcast",
               )
               .filter((message) =>
                 latest === null ? true : inclusive ? message.ts <= latest : message.ts < latest,
@@ -530,9 +534,17 @@ export const makeFakeSlack = () => {
                 method === "conversations.replies"
                   ? a.ts.localeCompare(b.ts)
                   : b.ts.localeCompare(a.ts),
-              )
-              .slice(0, limit);
-            return json({ ok: true, messages: chosen, has_more: false, pin_count: 0 });
+              );
+            const chosen = matching.slice(0, limit);
+            return json({
+              ok: true,
+              messages: chosen,
+              has_more: matching.length > limit,
+              pin_count: 0,
+              ...(method === "conversations.replies"
+                ? { response_metadata: { next_cursor: "" } }
+                : {}),
+            });
           }
           const limit = Math.max(1, Number(form.get("limit") ?? "100"));
           const newest = (channel.messages ?? []).toReversed().slice(0, limit);

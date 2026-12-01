@@ -548,7 +548,7 @@ describe("linking", () => {
           const forLinus = (yield* channelList(team, team.linus)).channels.find(
             (channel) => channel.isGeneral,
           );
-          assert.deepStrictEqual(forLinus?.slack, { channelName: "general" });
+          assert.deepStrictEqual(forLinus?.slack, { channelName: "general", history: null });
 
           // A public Slack channel to a new channel: Linus is in it in Slack.
           const design = yield* expectJson(
@@ -561,7 +561,7 @@ describe("linking", () => {
           const created = linusChannels.find((channel) => channel.id === design.channelId);
           assert.strictEqual(created?.name, "design");
           assert.strictEqual(created?.visibility, "public");
-          assert.deepStrictEqual(created?.slack, { channelName: "design" });
+          assert.deepStrictEqual(created?.slack, { channelName: "design", history: null });
           const notes = team.recordedRooms.told.filter(
             (entry) => entry.command.kind === "NotesRefreshed",
           );
@@ -589,6 +589,7 @@ describe("linking", () => {
             id: general.linkId,
             channel: { id: zekeGeneral?.id ?? "", name: "general", visibility: "public" },
             attention: null,
+            history: null,
           });
           // Linus sees the private link's row nowhere, and the public one's channel.
           assert.deepStrictEqual(

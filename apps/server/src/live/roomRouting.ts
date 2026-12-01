@@ -812,6 +812,7 @@ const messagesChanged = (
           ...(command.countsChanged ? { countsChanged: true } : {}),
           ...(command.countsChanged && deletedSequence !== null ? { deletedSequence } : {}),
           ...(command.reactionOnly === true ? { reactionOnly: true } : {}),
+          ...(command.copied === true ? { copied: true } : {}),
         },
         hears,
       ),

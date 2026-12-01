@@ -222,7 +222,8 @@ export interface RoomReaction {
  *   `countsChanged` whether unread or mention counts may have dropped (a
  *   delete), with `deletedSequence` the deleted message's sequence then
  *   (else `null`); `reactionOnly` for a reaction's change, which the
- *   notice repeats so apps may read it a moment later. Routed as a
+ *   notice repeats so apps may read it a moment later; `copied` for
+ *   messages the Slack history copy wrote, which the notice repeats. Routed as a
  *   `ChannelMessage` is. With `reacted` (a reaction added to someone
  *   else's message, see {@link RoomReaction}), the message's author also
  *   hears `MessageReacted`, in the same command, so the two can never
@@ -287,6 +288,8 @@ export type RoomCommand =
       readonly deletedSequence: number | null;
       /** A reaction's change, and nothing else: the notice says so (`reactionOnly`). */
       readonly reactionOnly?: boolean;
+      /** Messages the Slack history copy wrote: the notice says so (`copied`). */
+      readonly copied?: boolean;
       /** A reaction added to someone else's message; `null` for every other change. */
       readonly reacted: RoomReaction | null;
     }

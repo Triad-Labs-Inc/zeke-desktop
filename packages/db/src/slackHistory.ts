@@ -11,7 +11,7 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
-import { historySequenceOf, isTsAfterTs, tsMicros } from "./historyBand.ts";
+import { historySequenceOf, tsMicros } from "./historyBand.ts";
 import { latestChangeOf } from "./latestSequence.ts";
 import { resolveMentions } from "./mentions.ts";
 import {
@@ -94,6 +94,8 @@ export interface SlackHistoryCopy {
   readonly fromTs: string | null;
   readonly oldestTs: string;
   readonly walkTs: string | null;
+  /** Whether the main list is read down to where the copy stops. */
+  readonly walkDone: boolean;
   readonly threads: ReadonlyArray<SlackHistoryThread>;
   readonly version: number;
 }
@@ -132,6 +134,7 @@ export const findSlackHistoryCopy = (
         fromTs: slackHistoryCopies.fromTs,
         oldestTs: slackHistoryCopies.oldestTs,
         walkTs: slackHistoryCopies.walkTs,
+        walkDone: slackHistoryCopies.walkDone,
         threads: slackHistoryCopies.threads,
         version: slackHistoryCopies.version,
       })
@@ -282,6 +285,7 @@ export const saveSlackHistoryStep = (
     readonly version: number;
     readonly messages: ReadonlyArray<SlackHistoryMessage>;
     readonly walkTs: string | null;
+    readonly walkDone: boolean;
     readonly threads: ReadonlyArray<SlackHistoryThread>;
     readonly done: boolean;
   },
@@ -329,6 +333,7 @@ export const saveSlackHistoryStep = (
           .update(slackHistoryCopies)
           .set({
             walkTs: input.walkTs,
+            walkDone: input.walkDone,
             threads: input.threads,
             state: input.done ? "done" : "copying",
             doneAt: input.done ? sql`now()` : null,
@@ -706,9 +711,3 @@ export const listStuckSlackHistoryCopies = (input: {
       .pipe(Effect.mapError(toDatabaseError));
     return rows.map((row) => row.id);
   }).pipe(Effect.withSpan("listStuckSlackHistoryCopies"));
-
-/** Whether `ts` is one the copy still reads: after where it stops. Used by the server's steps. */
-export const isAfterCopyStart = (
-  copy: Pick<SlackHistoryCopy, "fromTs" | "oldestTs">,
-  ts: string,
-) => isTsAfterTs(ts, copy.oldestTs) && (copy.fromTs === null || isTsAfterTs(ts, copy.fromTs));

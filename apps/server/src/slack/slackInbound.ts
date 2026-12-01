@@ -137,8 +137,8 @@ export interface InboxResult {
   readonly retryInSeconds: number | null;
 }
 
-/** Try the row again in `seconds`. */
-class RetryLater extends Schema.TaggedError<RetryLater>()("RetryLater", {
+/** Try the row (or the history step) again in `seconds`. */
+export class RetryLater extends Schema.TaggedError<RetryLater>()("RetryLater", {
   seconds: Schema.Number,
 }) {}
 
@@ -171,7 +171,7 @@ export const holdSeconds = (receivedAt: Date, now: Date) =>
   now.getTime() - receivedAt.getTime() < 10 * 60 * 1000 ? 60 : 15 * 60;
 
 /** The backoff of a row's `attempts`-th try: 30 seconds, doubling, at most an hour. */
-const backoffSeconds = (attempts: number) => Math.min(30 * 2 ** Math.max(attempts - 1, 0), 3600);
+export const backoffSeconds = (attempts: number) => Math.min(30 * 2 ** Math.max(attempts - 1, 0), 3600);
 
 /** The namespace of the names `client_message_id` takes for messages from Slack. */
 const slackMessageNamespace = "c32acdb5-2379-4a93-9bfc-dd929d64d9a5";
@@ -260,9 +260,9 @@ const SlackMessage = Schema.Struct({
   attachments: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
 });
 
-type SlackMessage = typeof SlackMessage.Type;
+export type SlackMessage = typeof SlackMessage.Type;
 
-const decodeMessage = Schema.decodeUnknownOption(SlackMessage);
+export const decodeMessage = Schema.decodeUnknownOption(SlackMessage);
 
 /** The Slack version of `message`'s text: when it was edited last, else its own `ts`. */
 const editedTsOf = (message: SlackMessage) => {
@@ -315,7 +315,7 @@ const decodeMessageEvent = Schema.decodeUnknownOption(MessageEvent);
 const decodeReactionEvent = Schema.decodeUnknownOption(ReactionEvent);
 
 /** The message subtypes that are a new message (`file_share`: its text; its files come later). */
-const newMessageSubtypes = new Set(["thread_broadcast", "me_message", "file_share", "bot_message"]);
+export const newMessageSubtypes = new Set(["thread_broadcast", "me_message", "file_share", "bot_message"]);
 
 const hasActions = (value: unknown) =>
   typeof value === "object" &&
@@ -406,7 +406,7 @@ export const slackPermalinkOf = (url: string): string | null => {
 };
 
 /** A message's Slack text: its `text`, else its first attachment's fallback. */
-const slackTextOf = (message: SlackMessage) => {
+export const slackTextOf = (message: SlackMessage) => {
   const text = message.text ?? "";
   if (text.trim() !== "") {
     return text;
@@ -1236,5 +1236,10 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       return rowIds.map((rowId) => ({ rowId, retryInSeconds: due.get(rowId) ?? null }));
     });
 
-  return { take };
+  /**
+   * The history copy (`slackHistory.ts`) reads Slack and Slack's people
+   * the same way: the first token of the channel that answers, Slack's
+   * pauses, a revoked token marked and the next tried.
+   */
+  return { take, readSlack, authorOf, zekeTextOf };
 };

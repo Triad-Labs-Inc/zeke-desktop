@@ -72,6 +72,16 @@ export const microsTs = (micros: bigint): string => {
   return `${seconds}.${fraction.toString().padStart(6, "0")}`;
 };
 
+/**
+ * The Slack `ts` one microsecond after `ts`, for a read that must take
+ * `ts` itself while leaving out its other end (`inclusive` covers both);
+ * `ts` itself when it is not of Slack's shape.
+ */
+export const tsJustAfter = (ts: string) => {
+  const micros = tsMicros(ts);
+  return micros === undefined ? ts : microsTs(micros + 1n);
+};
+
 /** Whether Slack `ts` `a` is after `b`; `false` when either is not of Slack's shape. */
 export const isTsAfterTs = (a: string, b: string) => {
   const left = tsMicros(a);
@@ -211,7 +221,7 @@ export interface SlackHistoryStatus {
 export const latestHistoryOf = (linkId: AnyColumn) =>
   sql<unknown>`(select json_build_object(
       'state', copy.state, 'boundaryTs', copy.boundary_ts, 'fromTs', copy.from_ts,
-      'oldestTs', copy.oldest_ts, 'walkTs', copy.walk_ts)
+      'oldestTs', copy.oldest_ts, 'walkTs', copy.walk_ts, 'walkDone', copy.walk_done)
     from ${slackHistoryCopies} as copy
     where copy.link_id = ${linkId}
     order by copy.created_at desc
@@ -225,6 +235,7 @@ const isStoredCopy = (
   readonly fromTs: string | null;
   readonly oldestTs: string;
   readonly walkTs: string | null;
+  readonly walkDone?: boolean;
 } =>
   typeof value === "object" &&
   value !== null &&
@@ -252,6 +263,10 @@ export const historyStatusOf = (value: unknown): SlackHistoryStatus | null => {
   const boundary = tsMicros(value.boundaryTs);
   const oldest = tsMicros(value.oldestTs);
   const from = value.fromTs === null ? undefined : tsMicros(value.fromTs);
+  if (value.walkDone === true) {
+    // Only threads' replies are left.
+    return { state: "copying", percent: 99, since };
+  }
   if (boundary === undefined || oldest === undefined || walk === undefined) {
     return { state: "copying", percent: 0, since };
   }

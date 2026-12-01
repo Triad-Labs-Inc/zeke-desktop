@@ -25,9 +25,11 @@ import {
   channelMembers,
   channels,
   messageFiles,
+  messageMentions,
   messages,
   slackChannelReads,
   slackChannels,
+  slackHistoryCopies,
   slackInbox,
   slackMessages,
   slackOAuthAttempts,
@@ -754,5 +756,77 @@ export const detachSlackAuthorForTests = (
       .update(messages)
       .set({ slackAuthorId: null })
       .where(eq(messages.id, messageId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Every row of a channel, by sequence, as the Slack history tests check
+ * them: hidden rows included, with whether the history copy wrote each,
+ * and how many `message_mentions` rows it has. For tests only.
+ */
+export const channelRowsForTests = (channelId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* drizzle
+      .select({
+        id: messages.id,
+        sequence: messages.sequence,
+        text: messages.text,
+        parentMessageId: messages.parentMessageId,
+        alsoInChannel: messages.alsoInChannel,
+        deletedAt: messages.deletedAt,
+        createdAt: messages.createdAt,
+        slackHistory: messages.slackHistory,
+        replyCount: messages.replyCount,
+        change: messages.change,
+        mentionRows: sql<number>`(select count(*)::int from ${messageMentions} as mention
+          where mention.message_id = ${messages.id})`,
+      })
+      .from(messages)
+      .where(eq(messages.channelId, channelId))
+      .orderBy(messages.sequence)
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** A link's history copies, oldest first, as the tests check them. For tests only. */
+export const slackHistoryCopiesForTests = (channelId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* drizzle
+      .select({
+        id: slackHistoryCopies.id,
+        state: slackHistoryCopies.state,
+        top: slackHistoryCopies.top,
+        boundaryTs: slackHistoryCopies.boundaryTs,
+        fromTs: slackHistoryCopies.fromTs,
+        walkTs: slackHistoryCopies.walkTs,
+        walkDone: slackHistoryCopies.walkDone,
+        copiedCount: slackHistoryCopies.copiedCount,
+        version: slackHistoryCopies.version,
+      })
+      .from(slackHistoryCopies)
+      .where(eq(slackHistoryCopies.channelId, channelId))
+      .orderBy(slackHistoryCopies.createdAt)
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Makes a channel's history copies look stuck (not moved for an hour) and
+ * ends its workspace's Slack pauses, for the hourly sweep. For tests only.
+ */
+export const ageSlackHistoryCopiesForTests = (input: {
+  readonly workspaceId: string;
+  readonly channelId: string;
+}) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .delete(slackPauses)
+      .where(eq(slackPauses.workspaceId, input.workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+    yield* drizzle
+      .update(slackHistoryCopies)
+      .set({ movedAt: sql`now() - interval '1 hour'` })
+      .where(eq(slackHistoryCopies.channelId, input.channelId))
       .pipe(Effect.mapError(toDatabaseError));
   });

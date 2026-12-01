@@ -25,6 +25,7 @@ import { Effect, Exit, Option } from "effect";
 import { Slack } from "../src/Slack.ts";
 import { makeSlackApi } from "../src/slack/slackApi.ts";
 import { slackRequiredUserScopes } from "../src/slack/slackOAuth.ts";
+import { noSlackWork } from "../src/slack/slackWork.ts";
 import { fakeSlackApp, fakeSlackSetUp, signedEventRequest, slackEvents } from "./fakeSlack.ts";
 import {
   callback,
@@ -756,7 +757,7 @@ describe("a dead token", () => {
             setUp: { ...fakeSlackSetUp, tokenKeyBytes: new Uint8Array(32).fill(0x2b) },
             fetch: team.slack.fetch,
             rooms: team.rooms,
-            work: { enqueue: () => Effect.void, enqueueAuthors: () => Effect.void },
+            work: noSlackWork,
           });
           const member = yield* onDatabase(
             team.database,
