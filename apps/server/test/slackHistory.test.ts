@@ -2091,16 +2091,19 @@ describe("copying a linked Slack channel's history", () => {
             ).pipe(Effect.forkChild);
             yield* Effect.sleep("200 millis");
             // The link's transaction starts, then waits for the Slack lock.
+            const linkStartedAt = Date.now();
             const linking = yield* link(team).pipe(Effect.forkChild);
-            yield* Effect.sleep("6 seconds");
-            // Posted more than five seconds after the link began, before it
-            // commits: Slack's event for it is not stored, so the copy must
-            // take it.
+            yield* Effect.sleep("2 seconds");
+            // Stamped more than five seconds after the link began (0.9 s
+            // past a stamp taken at its start), yet before it commits plus
+            // five seconds (at least 2 s after it began): Slack's event for
+            // it is not stored, so the copy must take it. A `ts` ahead of
+            // the clock, in place of waiting past five seconds for real.
             const posted = {
               type: "message",
               user: dana,
               text: "posted while linking",
-              ts: `${Math.floor(Date.now() / 1000)}.000100`,
+              ts: (linkStartedAt / 1000 + 5.9).toFixed(6),
               thread_ts: at(1),
             };
             team.slack.addMessage(general, posted);
