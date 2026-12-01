@@ -265,6 +265,30 @@ describe("messages from Slack", () => {
     await screen.findByRole("heading", { name: "Members" });
   });
 
+  it("says the name is expanded while its card is open, and gives the focus back to the name, also when the picture opened it", async () => {
+    const user = userEvent.setup();
+    const { items } = await show("member");
+    const name = within(items[0]!).getByRole("button", { name: "Dana Okafor" });
+    expect(name.getAttribute("aria-expanded")).toBe("false");
+    await user.click(name);
+    await screen.findByRole("dialog", { name: "Dana Okafor" });
+    expect(name.getAttribute("aria-expanded")).toBe("true");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Dana Okafor" })).toBeNull());
+    expect(name.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(name);
+
+    // The picture is hidden from screen readers: it hands both to the name.
+    const picture = items[0]!.querySelector<HTMLElement>("button[aria-hidden='true']")!;
+    await user.click(picture);
+    await screen.findByRole("dialog", { name: "Dana Okafor" });
+    expect(name.getAttribute("aria-expanded")).toBe("true");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Dana Okafor" })).toBeNull());
+    expect(document.activeElement).toBe(name);
+    expect(picture.getAttribute("aria-expanded")).toBeNull();
+  });
+
   it("never shows Invite to Zeke for an app", async () => {
     const user = userEvent.setup();
     const { items } = await show("owner");

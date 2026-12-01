@@ -1,6 +1,16 @@
 import type { SlackAuthorView } from "@zeke/shared";
 import { slackPictureUrl } from "@zeke/shared/slackPictures";
-import { createContext, type ReactNode, use, useId, useMemo, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  use,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { avatarTint } from "../lib/avatarTint.ts";
 import { initialOf } from "../lib/initials.ts";
 import { cn } from "../lib/utils.ts";
@@ -68,8 +78,19 @@ export const SlackInviteContext = createContext<(() => void) | null>(null);
 
 interface ProfilePayload {
   readonly author: SlackAuthorView;
-  readonly opener: HTMLElement;
+  /** The button pressed, which the card opens against. */
+  readonly anchor: HTMLElement;
+  /**
+   * The name's button, which says the card is expanded and takes the
+   * focus back when it closes: the picture is hidden from screen readers
+   * and out of the tab order, so a press on it hands both to the name
+   * beside it. `null` when the row shows no name.
+   */
+  readonly nameButton: HTMLElement | null;
 }
+
+const isProfilePayload = (value: unknown): value is ProfilePayload =>
+  typeof value === "object" && value !== null && "nameButton" in value;
 
 const SlackProfileContext = createContext<((payload: ProfilePayload) => void) | null>(null);
 
@@ -129,7 +150,16 @@ export function SlackAuthorAvatar({ author }: { author: SlackAuthorView }) {
       aria-hidden="true"
       // Its focus ring follows the picture: round, or square for an app.
       className={cn("h-8 shrink-0", author.kind === "app" ? "rounded-lg" : "rounded-full")}
-      onClick={(event) => open?.({ author, opener: event.currentTarget })}
+      onClick={(event) =>
+        open?.({
+          author,
+          anchor: event.currentTarget,
+          nameButton:
+            event.currentTarget
+              .closest("[data-message-id]")
+              ?.querySelector<HTMLElement>("[data-slack-author-name]") ?? null,
+        })
+      }
     >
       <SlackAvatar author={author} />
     </PlainButton>
@@ -145,8 +175,14 @@ export function SlackAuthorName({ author }: { author: SlackAuthorView }) {
         variant="inline"
         size="inline"
         aria-haspopup="dialog"
+        // The list's one card sets it to "true" on the name it is open
+        // from (`SlackProfiles`), so the row renders nothing for it.
+        aria-expanded="false"
+        data-slack-author-name=""
         className="truncate font-semibold hover:underline"
-        onClick={(event) => open?.({ author, opener: event.currentTarget })}
+        onClick={(event) =>
+          open?.({ author, anchor: event.currentTarget, nameButton: event.currentTarget })
+        }
       >
         {author.name}
       </PlainButton>
@@ -214,23 +250,42 @@ export function SlackProfileCard({
 export function SlackProfiles({ children }: { children: ReactNode }) {
   const [controller] = useState(() => createPopoverController<ProfilePayload>());
   const open = useMemo(
-    () => (payload: ProfilePayload) => void controller.open({ payload, anchor: payload.opener }),
+    () => (payload: ProfilePayload) => void controller.open({ payload, anchor: payload.anchor }),
     [controller],
   );
+  // The name the card is open from, which says it is expanded.
+  const expanded = useRef<HTMLElement | null>(null);
+  const expand = useCallback((nameButton: HTMLElement | null) => {
+    expanded.current?.setAttribute("aria-expanded", "false");
+    expanded.current = nameButton;
+    nameButton?.setAttribute("aria-expanded", "true");
+  }, []);
+  // A card that goes with its list sends no close.
+  useEffect(() => () => expand(null), [expand]);
   const invite = use(SlackInviteContext);
   const nameId = useId();
   return (
     <>
       <SlackProfileContext value={open}>{children}</SlackProfileContext>
-      <Popover controller={controller}>
+      <Popover
+        controller={controller}
+        onOpenChange={(isOpen) =>
+          expand(isOpen ? (controller.getPayload()?.nameButton ?? null) : null)
+        }
+        onPayloadChange={(payload) => {
+          if (controller.isOpen()) {
+            expand(isProfilePayload(payload) ? payload.nameButton : null);
+          }
+        }}
+      >
         <PopoverContent<ProfilePayload>
           // Named by the person's name on it.
           aria-labelledby={nameId}
           side="bottom"
           align="start"
           finalFocus={() => {
-            const opener = controller.getPayload()?.opener;
-            return opener?.isConnected === true ? opener : undefined;
+            const nameButton = controller.getPayload()?.nameButton;
+            return nameButton?.isConnected === true ? nameButton : undefined;
           }}
           className="w-[300px] rounded-xl p-[18px]"
         >
