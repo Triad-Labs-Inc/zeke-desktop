@@ -66,3 +66,17 @@ export const slackUnlinkReasonLines: Record<SlackUnlinkReason, string> = {
   "now-private":
     "This channel became private in Slack, so it stopped syncing. Link it to a private channel to sync it again.",
 };
+
+/**
+ * The longest text Zeke posts to Slack, counted as JavaScript string
+ * length (UTF-16 code units, never fewer than Slack's characters):
+ * `chat.update` refuses a longer `text` (`msg_too_long`: "The `text` field
+ * cannot exceed 4,000 characters",
+ * https://docs.slack.dev/reference/methods/chat.update), and
+ * `chat.postMessage` may split a longer one into several messages
+ * (https://docs.slack.dev/reference/methods/chat.postMessage), which one
+ * Zeke message could never map to. A message written in a channel synced
+ * with Slack is refused past it (by its own text, before the conversion),
+ * and a conversion that comes out longer is not posted.
+ */
+export const slackTextMaxLength = 4000;

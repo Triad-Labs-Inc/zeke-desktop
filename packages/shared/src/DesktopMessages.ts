@@ -834,6 +834,14 @@ export const ChannelMessagesView = Schema.Struct({
    * only when its id is here.
    */
   droppedIds: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * The person's messages here deleted in Zeke whose delete did not reach
+   * Slack, by when each was sent: the window lists them, "Not deleted in
+   * Slack", with Try again (`retrySlackSync`). Missing for none.
+   */
+  slackNotDeleted: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ messageId: Schema.String, sentAt: Schema.String })),
+  ),
   /** Whether editing and deleting can work now (see {@link EditAvailability}). */
   editAvailability: EditAvailability,
   /**

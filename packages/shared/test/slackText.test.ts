@@ -8,9 +8,9 @@ import {
   emojiOfSlackName,
   type SlackMentioned,
   slackTextToZeke,
-  slackMentionsIn,
   slackNameOfEmoji,
   slackUserIdsIn,
+  convertZekeText,
   type ZekeMentioned,
   zekeTextToSlack,
 } from "../src/slackText.ts";
@@ -317,9 +317,16 @@ describe("emojiOfSlackName", () => {
   });
 });
 
+/** What Slack would read as mentions in a Slack text. */
+const slackMentionsIn = (slackText: string) => ({
+  userIds: slackUserIdsIn(slackText),
+  channel: /<!(channel|everyone)(\|[^>]*)?>/.test(slackText),
+  here: /<!here(\|[^>]*)?>/.test(slackText),
+});
+
 /** Ada is matched to a Slack person; Linus has none; anyone else is unknown. */
 const members: Record<string, ZekeMentioned> = {
-  "user-ada": { kind: "slack", slackUserId: "U0000ADA01" },
+  "user-ada": { kind: "slack", slackUserId: "U0000ADA01", name: "Ada Lovelace" },
   "user-linus": { kind: "name", name: "Linus <!here> & *Example*" },
 };
 
@@ -362,7 +369,9 @@ describe("zekeTextToSlack", () => {
       "<https://example.com/x?a=1&amp;b=2%7C3|a|b>",
     );
     expect(toSlack("[click](javascript:alert(1))")).toBe("[click](javascript:alert(1))");
-    expect(toSlack("[<@user-ada>](https://example.com)")).toBe("<https://example.com/|@someone>");
+    expect(toSlack("[<@user-ada>](https://example.com)")).toBe(
+      "<https://example.com/|@Ada Lovelace>",
+    );
   });
 
   it("writes code blocks, quotes and lists", () => {
@@ -445,7 +454,10 @@ describe("zekeTextToSlack against crafted text", () => {
       for (let index = 0; index < length; index += 1) {
         text += pieces[Math.floor(next() * pieces.length)];
       }
-      const slack = toSlack(text);
+      const converted = convertZekeText(text, { person: (userId) => members[userId] });
+      // The usual reading holds for every text tried: the fallback is never needed.
+      assert(!converted.fallback, `the fallback: ${JSON.stringify(text)}`);
+      const slack = converted.text;
       const counted = countedAsSlack(text);
       const made = slackMentionsIn(slack);
       for (const userId of made.userIds) {

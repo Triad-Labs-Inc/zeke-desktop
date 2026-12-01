@@ -135,7 +135,7 @@ export const emojiOfSlackName = (name: string): string | null => {
     return reactionEmojiOf(emoji);
   }
   // The tone goes after the first character, without its variation selector.
-  const [first = "", ...others] = Array.from(emoji.replaceAll("️", ""));
+  const [first = "", ...others] = Array.from(emoji.replaceAll("\uFE0F", ""));
   return reactionEmojiOf(`${first}${modifier}${others.join("")}`) ?? reactionEmojiOf(emoji);
 };
 
@@ -441,24 +441,15 @@ export const convertSlackText = (
 export const slackTextToZeke = (text: string, context: SlackTextContext): string =>
   convertSlackText(text, context).text;
 
-/**
- * The longest text Zeke posts to Slack, counted as JavaScript string
- * length (UTF-16 code units, never fewer than Slack's characters):
- * `chat.update` refuses a longer `text` (`msg_too_long`: "The `text` field
- * cannot exceed 4,000 characters",
- * https://docs.slack.dev/reference/methods/chat.update), and
- * `chat.postMessage` may split a longer one into several messages
- * (https://docs.slack.dev/reference/methods/chat.postMessage), which one
- * Zeke message could never map to. A message written in a channel synced
- * with Slack is refused past it (by its own text, before the conversion),
- * and a conversion that comes out longer is not posted.
- */
-export const slackTextMaxLength = 4000;
+export { slackTextMaxLength } from "./slackChannelLimits.ts";
 
 /** Who a member named in a Zeke message is in Slack, for {@link zekeTextToSlack}. */
 export type ZekeMentioned =
-  /** The Slack person matched to the member: written as Slack's mention of them. */
-  | { readonly kind: "slack"; readonly slackUserId: string }
+  /**
+   * The Slack person matched to the member: written as Slack's mention of
+   * them, and by `name` where Slack draws no mention (a link's label).
+   */
+  | { readonly kind: "slack"; readonly slackUserId: string; readonly name: string }
   /** Someone with no Slack person: written as their plain name. */
   | { readonly kind: "name"; readonly name: string };
 
@@ -495,7 +486,7 @@ class ZekeConverter {
     if (found?.kind === "slack" && slackUserIdShape.test(found.slackUserId)) {
       return this.token(`<@${found.slackUserId}>`);
     }
-    return `@${escapeForSlack(found?.kind === "name" ? found.name : "someone")}`;
+    return `@${escapeForSlack(found?.name ?? "someone")}`;
   }
 
   /** A link's label: its pieces as plain text (Slack draws no formatting there). */
@@ -512,8 +503,7 @@ class ZekeConverter {
         case "mention": {
           const mention = piece.mention;
           if (mention.kind === "person") {
-            const found = this.context.person(mention.userId);
-            written += `@${found?.kind === "name" ? found.name : "someone"}`;
+            written += `@${this.context.person(mention.userId)?.name ?? "someone"}`;
           } else {
             written += mention.kind === "channel" ? "@channel" : "@here";
           }
@@ -574,7 +564,7 @@ class ZekeConverter {
     switch (block.kind) {
       case "code-block":
         // A fence inside would end Slack's block early.
-        return `\`\`\`\n${escapeForSlack(block.code).replaceAll("```", "``​`")}\n\`\`\``;
+        return `\`\`\`\n${escapeForSlack(block.code).replaceAll("```", "``\u200b`")}\n\`\`\``;
       case "list":
         return block.items
           .map((item, index) =>
@@ -625,7 +615,18 @@ const slackTokensIn = (text: string) => Array.from(text.matchAll(/<[^<>]*>/g), (
  * checks. It is posted with `parse=none` and `link_names=false`, so Slack
  * links nothing on its own.
  */
-export const zekeTextToSlack = (text: string, context: ZekeTextContext): string => {
+export const zekeTextToSlack = (text: string, context: ZekeTextContext): string =>
+  convertZekeText(text, context).text;
+
+/**
+ * {@link zekeTextToSlack} with whether its fallback gave the result: the
+ * whole text escaped as plain text, for a result that held a token the
+ * converter did not write. Tests prove no text they try ever needs it.
+ */
+export const convertZekeText = (
+  text: string,
+  context: ZekeTextContext,
+): { readonly text: string; readonly fallback: boolean } => {
   const converter = new ZekeConverter(context);
   const written = blocksWithSpacing(text)
     .map(({ block, afterBlankLine }) => (afterBlankLine ? "\n" : "") + converter.block(block))
@@ -633,25 +634,15 @@ export const zekeTextToSlack = (text: string, context: ZekeTextContext): string 
   const allowed = new Set(converter.tokens);
   const found = slackTokensIn(written);
   if (found.length <= converter.tokens.length && found.every((token) => allowed.has(token))) {
-    return written;
+    return { text: written, fallback: false };
   }
   // No known text gets here: everything escaped, so nothing is a token.
-  return escapeForSlack(plainMessageText(text, () => undefined));
+  return { text: escapeForSlack(plainMessageText(text, () => undefined)), fallback: true };
 };
-
-/**
- * The Slack users a Zeke text written by {@link zekeTextToSlack} would
- * name, for a check: what Slack would read as a person's mention.
- */
-export const slackMentionsIn = (slackText: string) => ({
-  userIds: slackUserIdsIn(slackText),
-  channel: /<!(channel|everyone)(\|[^>]*)?>/.test(slackText),
-  here: /<!here(\|[^>]*)?>/.test(slackText),
-});
 
 /** An emoji's code points in hex, joined by `-`, without variation selectors: as `slackEmojiNames` keys them. */
 const emojiCodesOf = (emoji: string) =>
-  Array.from(emoji.replaceAll("️", "").replaceAll("︎", ""), (character) =>
+  Array.from(emoji.replaceAll("\uFE0F", "").replaceAll("\uFE0E", ""), (character) =>
     (character.codePointAt(0) ?? 0).toString(16).toUpperCase(),
   ).join("-");
 
