@@ -390,6 +390,9 @@ const toMessage = (message: ChannelMessage): Message => ({
   // What the reader wrote about it that did not reach Slack, a tombstone's
   // failed delete included.
   ...(message.slackNotSent ? { slackNotSent: true } : {}),
+  ...(message.slackNotSentReason === null
+    ? {}
+    : { slackNotSentReason: message.slackNotSentReason }),
 });
 
 const messagePageResponse = (page: ChannelMessagePage) =>

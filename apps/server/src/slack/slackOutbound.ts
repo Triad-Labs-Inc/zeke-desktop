@@ -15,6 +15,7 @@ import {
   readSlackJobFacts,
   saveLostPostProgress,
   settleSlackJob,
+  slackMessageOfTs,
   type SlackJob,
   type SlackJobFacts,
   type SlackJobOutcome,
@@ -150,6 +151,14 @@ const lostCallReadGapSeconds = 30;
 /** How long a job waits for its link's boundary, read after the link commits. */
 const boundaryWaitSeconds = 10;
 
+/**
+ * How long after it was made a job waits for that boundary at most: it is
+ * read within seconds of the link; one still unread by then (Slack out of
+ * reach, which the hourly sweep retries) fails as `unavailable`, so its
+ * author sees it and can try again.
+ */
+const boundaryGiveUpSeconds = 300;
+
 /** Slack's error codes, from the methods' pages, that say what a job's failure is. */
 const closedCodes = new Set(["is_archived", "is_inactive", "channel_is_archived"]);
 const tooLongCodes = new Set(["msg_too_long"]);
@@ -158,6 +167,20 @@ const notAllowedCodes = new Set([
   "cant_delete_message",
   "edit_window_closed",
   "compliance_exports_prevent_deletion",
+]);
+/**
+ * Codes that say a setting of the Slack workspace refuses it:
+ * `restricted_action` ("A workspace preference prevents the authenticated
+ * user from posting", which is how a workspace that limits `@channel` and
+ * `@here` answers) and its kinds, and a reply sent to the channel too that
+ * Slack will not broadcast.
+ */
+const restrictedCodes = new Set([
+  "restricted_action",
+  "restricted_action_read_only_channel",
+  "restricted_action_thread_only_channel",
+  "restricted_action_non_threadable_channel",
+  "restricted_action_thread_locked",
   "cant_broadcast_message",
 ]);
 /** Codes that say Slack already is as the job wants it. */
@@ -180,7 +203,13 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
       .run(findSlackPeopleNamed(linked, slackUserIdsIn(slackText)))
       .pipe(Effect.map((named) => comparableSlackText(slackText, named)));
 
-  /** The message's text as Slack mrkdwn, its mentions named as Slack's. */
+  /**
+   * The message's text as Slack mrkdwn, its mentions named as Slack's.
+   * `@channel` and `@here` are Slack's broadcast only for a message of the
+   * main list (a top-level one, or a reply also sent to the channel); in a
+   * plain thread reply they are plain text, as such a reply notifies
+   * nobody in Zeke.
+   */
   const slackTextOf = (job: SlackJob, message: NonNullable<SlackJobFacts["message"]>) =>
     Effect.gen(function* () {
       const people = yield* deps.run(
@@ -188,6 +217,7 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
       );
       const byId = new Map(people.map((person) => [person.userId, person]));
       return zekeTextToSlack(message.text, {
+        broadcast: message.parentMessageId === null || message.alsoInChannel,
         person: (userId) => {
           const person = byId.get(userId);
           if (person === undefined) {
@@ -232,7 +262,8 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
         return { kind: "failed", reason: "not-in-channel" } as const;
       }
       if (Predicate.isTagged(failure, "SlackMissingScope")) {
-        return { kind: "failed", reason: "refused" } as const;
+        // Connecting again asks Slack for the scopes the app has now.
+        return { kind: "failed", reason: "account" } as const;
       }
       const code = failure.code;
       if (alreadyCodes.has(code) && call === "other") {
@@ -246,6 +277,9 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
       }
       if (notAllowedCodes.has(code)) {
         return { kind: "failed", reason: "not-allowed" } as const;
+      }
+      if (restrictedCodes.has(code)) {
+        return { kind: "failed", reason: "restricted" } as const;
       }
       return { kind: "failed", reason: "refused" } as const;
     });
@@ -272,8 +306,10 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
           nothingWent: true,
         } as const);
       }
-      if (!(yield* deps.run(startSlackPosting(job.id, sending)))) {
-        // The lease ended first: another consumer has the job now.
+      if (!(yield* deps.run(startSlackPosting(job, sending)))) {
+        // The claim no longer holds: its lease ran out, and another
+        // consumer may have claimed the job since. Nothing goes, and the
+        // settle that follows is fenced the same way, so it writes nothing.
         return Result.fail({
           kind: "retry",
           delaySeconds: 30,
@@ -314,7 +350,13 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
    * could not finish now (`outcomeOf`: Slack's pause or a 429 waits, a dead
    * token or no account fails): never "not found" for a read that did not
    * happen. A 429 on a try that read no page counts as a try, so a read
-   * that never gets through ends.
+   * that never gets through ends. A read that covers the whole window
+   * without it forgets its progress, so the next read (at five minutes, or
+   * after Try again) covers the whole window again.
+   *
+   * Only a message inside the window counts, never the thread's parent
+   * (which `conversations.replies` always answers, and which may hold the
+   * same text), and never one the map holds for another message.
    *
    * It is a live read, as `readSlack`'s are for events: waiting on Slack's
    * pause or a 429 notes the method (`noteSlackLiveReadWaiting`), so the
@@ -419,15 +461,22 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
           ) {
             reached = ts;
           }
+          const inWindow = !isSlackTsAfter(windowStart, ts) && !isSlackTsAfter(ts, windowEnd);
           if (
+            ts !== threadTs &&
+            inWindow &&
             user === job.slackUserId &&
             typeof text === "string" &&
             (yield* readBack(linked, text)) === sent
           ) {
-            return { kind: "found", ts } as const;
+            const holder = yield* deps.run(slackMessageOfTs(linked, ts));
+            if (holder === undefined || holder === null || holder === job.messageId) {
+              return { kind: "found", ts } as const;
+            }
           }
         }
         if (!read.hasMore || reached === null) {
+          yield* deps.run(saveLostPostProgress(job.id, null));
           return { kind: "absent" } as const;
         }
         progress = reached;
@@ -467,10 +516,14 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
             ? ({ kind: "failed", reason: "unavailable" } as const)
             : lost.outcome;
         }
-        if (lost.kind === "found") {
-          yield* deps.run(
+        // Mapped now, or the map took that `ts` for another message
+        // meanwhile: then it is not this post's, and the read found none.
+        const found =
+          lost.kind === "found" &&
+          (yield* deps.run(
             mapSlackPost(job, { slackChannelId: linked.slackChannelId, slackTs: lost.ts }),
-          );
+          ));
+        if (found) {
           return { kind: "done" } as const;
         }
         if (!job.authorRetried) {
@@ -495,13 +548,16 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
                 counted: false,
                 nothingWent: true,
               } as const)
-            : ({ kind: "failed", reason: "refused" } as const);
+            : ({ kind: "failed", reason: "no-thread" } as const);
         }
         threadTs = facts.parentTs;
       }
       const text = yield* slackTextOf(job, message);
       if (text.trim() === "") {
-        return { kind: "skipped" } as const;
+        // Files go to Slack with layer 7; until then the author is told.
+        return message.fileCount > 0
+          ? ({ kind: "failed", reason: "files-only" } as const)
+          : ({ kind: "skipped" } as const);
       }
       if (text.length > slackTextMaxLength) {
         return { kind: "failed", reason: "too-long" } as const;
@@ -536,16 +592,24 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
     Effect.gen(function* () {
       const linked = yield* deps.run(findSlackJobLink(job));
       if (linked === undefined) {
-        return { kind: "skipped" } as const;
+        // The channel stopped syncing on the way: its author is told.
+        return { kind: "failed", reason: "link-off" } as const;
       }
       if (linked.boundaryTs === null) {
         // The link's boundary is read right after it commits: until then
         // nothing goes, so every post lands above it and the history copy
         // (which takes what is at or before it) never copies it back.
+        if (
+          !job.authorRetried &&
+          (Date.now() - job.createdAt.getTime()) / 1000 >= boundaryGiveUpSeconds
+        ) {
+          return { kind: "failed", reason: "unavailable" } as const;
+        }
+        // After Try again each wait counts, so it ends after the usual tries.
         return {
           kind: "retry",
           delaySeconds: boundaryWaitSeconds,
-          counted: false,
+          counted: job.authorRetried,
           nothingWent: true,
         } as const;
       }

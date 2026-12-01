@@ -231,6 +231,24 @@ const revokedCodes = new Set([
 
 const notInChannelCodes = new Set(["not_in_channel", "channel_not_found"]);
 
+/**
+ * Codes Slack answers with HTTP 200 and `ok: false` for its own passing
+ * trouble (the Errors tables of
+ * https://docs.slack.dev/reference/methods/chat.postMessage and
+ * https://docs.slack.dev/reference/methods/chat.update): Slack out of
+ * reach, as an HTTP 5xx is. For `fatal_error` and `internal_error` Slack
+ * warns that part of the call may have succeeded, so a post taken for out
+ * of reach is `unknown` and looked for, never a refusal that forgets what
+ * it sent.
+ */
+const unavailableCodes = new Set([
+  "fatal_error",
+  "internal_error",
+  "service_unavailable",
+  "request_timeout",
+  "update_failed",
+]);
+
 /** Slack's `Retry-After`, in seconds, kept between 1 and an hour; a minute when missing. */
 export const retryAfterOf = (header: string | null) => {
   const seconds = header === null ? Number.NaN : Number(header.trim());
@@ -244,6 +262,7 @@ const failureOfCode = (code: string, retryAfter: string | null): SlackCallFailur
   if (notInChannelCodes.has(code)) return new SlackNotInChannel();
   if (code === "ratelimited")
     return new SlackRateLimited({ retryAfterSeconds: retryAfterOf(retryAfter) });
+  if (unavailableCodes.has(code)) return new SlackUnavailable();
   // Slack's codes are short lowercase words; anything else is not one.
   return new SlackRefused({ code: /^[a-z0-9_.]{1,64}$/.test(code) ? code : "unknown" });
 };
@@ -662,6 +681,13 @@ export interface SlackApi {
    * for a post (`parse` and `link_names` sent, since an update otherwise
    * sets them to `client` and `none`). `chat:write`, Tier 3
    * (https://docs.slack.dev/reference/methods/chat.update).
+   *
+   * A message written in Slack with blocks or attachments: Slack removes
+   * its blocks when an update sends `text` and no `blocks`, so the new text
+   * is what Slack draws, as Zeke shows it; its attachments (link previews,
+   * an app's cards) are kept, since an update without `attachments` keeps
+   * them ("If you don't include attachments, the message's previous
+   * attachments will be retained").
    */
   readonly updateMessage: (
     token: Redacted.Redacted,
