@@ -1,4 +1,5 @@
 import {
+  claimSlackJobForUploads,
   claimSlackJobs,
   clearSlackLiveReadWaiting,
   type Database,
@@ -38,6 +39,7 @@ import type { FileStoreUnavailable } from "../FileStore.ts";
 import type { TimeoutError } from "effect/Cause";
 import { Rooms } from "../Rooms.ts";
 import { tellSlackSyncChanged } from "../tellRooms.ts";
+import type { FileStepResult } from "./slackFiles.ts";
 import type { SlackApi, SlackCallFailure } from "./slackApi.ts";
 import { backoffSeconds, comparableSlackText } from "./slackInbound.ts";
 
@@ -63,10 +65,14 @@ import { backoffSeconds, comparableSlackText } from "./slackInbound.ts";
  *   answer's `ts` goes in the map in the same step as the job is done. A
  *   message deleted before it ran posts nothing.
  * - `post` of a message with files: Slack's upload steps, as the author.
- *   One file a run: `files.getUploadURLExternal`, then its bytes streamed
- *   from the file store to the address Slack gave (on Slack's file hosts
- *   only), its Slack id kept on the job (`recordSlackUpload`), so a
- *   message's uploads never hold the live queue for long; then one
+ *   The live queue hands the uploads to the history queue
+ *   (`takeUploads`, claimed by `claimSlackJobForUploads`) and puts the
+ *   job off, since one file's bytes can take minutes and the live queue
+ *   has one lane for every workspace. There, one file a step:
+ *   `files.getUploadURLExternal`, then its bytes streamed from the file
+ *   store to the address Slack gave (on Slack's file hosts only), its
+ *   Slack id kept on the job (`recordSlackUpload`); after the last, the
+ *   job goes back to the live queue, due a second later, and one
  *   `files.completeUploadExternal` shares them all in one message, the
  *   text as its comment, under the parent for a reply (Slack's sharing has
  *   no "also send to the channel"). Its answer names no message: the job
@@ -77,8 +83,10 @@ import { backoffSeconds, comparableSlackText } from "./slackInbound.ts";
  *   and five minutes, then fails `unavailable` and waits for its author's
  *   Try again, which looks once more and shares again: never by itself.
  *   Slack refusing a file (its type, its size, a workspace's or a Slack
- *   Connect rule) fails the job as `file-refused` ("Slack refused one of
- *   its files."); Try again then uploads them afresh.
+ *   Connect rule) fails the job as `file-refused`, which its author's app
+ *   offers no Try again for: the same file would be refused again. An
+ *   upload address off Slack's hosts, or one that redirects, is Slack out
+ *   of reach (`unavailable`).
  * - `edit`: `chat.update` of the message's Slack `ts` with its text now.
  * - `delete`: `chat.delete`; a message Slack no longer has is done.
  * - `reaction`: the author's reaction as Zeke holds it now, added or taken
@@ -125,6 +133,8 @@ export interface SlackOutboundDeps {
   readonly rooms: Rooms["Service"];
   /** Sends the live queue these jobs (`SlackWork.enqueueOutbound`). */
   readonly enqueue: (jobIds: ReadonlyArray<string>) => Effect.Effect<void>;
+  /** Sends posts' uploads to the history queue (`SlackWork.enqueueSlackUploads`). */
+  readonly enqueueUploads: (jobIds: ReadonlyArray<string>) => Effect.Effect<void>;
   /**
    * Runs `call` with the job's author's own stored token (`Slack`'s
    * `withStoredToken` over `findSlackJobToken`): `None` when they have no
@@ -142,6 +152,42 @@ export interface SlackOutboundDeps {
     fileId: string,
   ) => Effect.Effect<Option.Option<ReadableStream<Uint8Array>>, FileStoreUnavailable>;
 }
+
+/**
+ * Where a job runs: the live queue (`live`), or the history queue for a
+ * post's uploads (`uploads`), which may take minutes and so never run in
+ * the live queue's one lane.
+ */
+type Lane = "live" | "uploads";
+
+/**
+ * A job's outcome, and what the lane does once it is settled: hand the
+ * post's next upload to the history queue (`upload`), or its share back to
+ * the live queue (`share`).
+ */
+type LaneOutcome = SlackJobOutcome & { readonly handOff?: "upload" | "share" };
+
+/**
+ * How long the live queue puts off a post whose uploads it handed to the
+ * history queue: their chain brings it back for the share, and only if
+ * that chain is lost (a Worker from before it acks its message unread) is
+ * it handed over again then.
+ */
+const uploadsHandOffSeconds = 10 * 60;
+
+/**
+ * A post handed on, nothing of it gone to Slack: its next upload to the
+ * history queue, the job put off until the uploads' chain brings it back
+ * ({@link uploadsHandOffSeconds}); or its share to the live queue, due at
+ * the settle's shortest wait.
+ */
+const handOffTo = (next: "upload" | "share"): LaneOutcome => ({
+  kind: "retry",
+  delaySeconds: next === "upload" ? uploadsHandOffSeconds : 0,
+  counted: false,
+  nothingWent: true,
+  handOff: next,
+});
 
 /** How long a reply waits for its parent's post, which runs first. */
 const parentWaitSeconds = 5;
@@ -235,7 +281,6 @@ const fileRefusedCodes = new Set([
   "user_is_external_guest",
   "snippet_too_large",
   "upload_refused",
-  "upload_url_refused",
 ]);
 /** Codes that say Slack already is as the job wants it. */
 const alreadyCodes = new Set(["already_reacted", "no_reaction", "message_not_found"]);
@@ -325,6 +370,12 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
       }
       if (closedCodes.has(code)) {
         return { kind: "failed", reason: "channel-closed" } as const;
+      }
+      // An upload address off Slack's file hosts, or one that redirects:
+      // nothing is wrong with the file, so it is Slack out of reach, and
+      // the author's Try again asks for a new address.
+      if (code === "upload_url_refused") {
+        return { kind: "failed", reason: "unavailable" } as const;
       }
       if (fileRefusedCodes.has(code)) {
         return { kind: "failed", reason: "file-refused" } as const;
@@ -583,7 +634,8 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
     files: ReadonlyArray<SlackJobFile>,
     text: string,
     threadTs: string | null,
-  ): Effect.Effect<SlackJobOutcome, DatabaseError | TimeoutError> =>
+    lane: Lane,
+  ): Effect.Effect<LaneOutcome, DatabaseError | TimeoutError> =>
     Effect.gen(function* () {
       const uploaded = job.slackFileIds;
       const firstFileId = uploaded[0];
@@ -591,8 +643,18 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
         return yield* mapShared(job, linked, firstFileId);
       }
       const next = files[uploaded.length];
+      if (next !== undefined && lane === "live") {
+        // Uploads take the history queue: the live queue's one lane never
+        // waits for a file's bytes. Put off until their chain is done.
+        return handOffTo("upload");
+      }
       if (next !== undefined) {
-        return yield* uploadOne(job, next);
+        return yield* uploadOne(job, next, uploaded.length + 1 === files.length);
+      }
+      if (lane === "uploads") {
+        // Every file is in Slack: the share goes from the live queue, in
+        // its author's order.
+        return handOffTo("share");
       }
       if (firstFileId === undefined || uploaded.length !== files.length) {
         // Its files changed under it (none can be added to a sent message):
@@ -659,11 +721,16 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
     });
 
   /**
-   * Uploads the job's next file: an address from Slack, then its bytes
-   * from the file store, then its Slack id on the job. The job comes back
-   * at once for the next file or the share, its attempt given back.
+   * Uploads the job's next file (on the history queue): an address from
+   * Slack, then its bytes from the file store, then its Slack id on the
+   * job. Then the next file, or, after the `last`, the share from the live
+   * queue, its attempt given back.
    */
-  const uploadOne = (job: SlackJob, file: SlackJobFile) =>
+  const uploadOne = (
+    job: SlackJob,
+    file: SlackJobFile,
+    last: boolean,
+  ): Effect.Effect<LaneOutcome, DatabaseError | TimeoutError> =>
     Effect.gen(function* () {
       const method = "files.getUploadURLExternal";
       const paused = yield* deps.run(slackPauseLeft(job.workspaceId, method));
@@ -712,8 +779,9 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
         // The lease ended first: another consumer has the job now.
         return { kind: "retry", delaySeconds: 30, counted: false, nothingWent: true } as const;
       }
-      // No message went: an upload alone shows nothing in Slack.
-      return { kind: "retry", delaySeconds: 1, counted: false, nothingWent: true } as const;
+      // No message went: an upload alone shows nothing in Slack. Put off
+      // for the live queue while the uploads go on, due for the share.
+      return handOffTo(last ? "share" : "upload");
     });
 
   /** One post's work (see the top of this file). */
@@ -722,7 +790,8 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
     linked: LinkedChannel,
     facts: SlackJobFacts,
     message: NonNullable<SlackJobFacts["message"]>,
-  ): Effect.Effect<SlackJobOutcome, DatabaseError | TimeoutError> =>
+    lane: Lane,
+  ): Effect.Effect<LaneOutcome, DatabaseError | TimeoutError> =>
     Effect.gen(function* () {
       if (facts.slackTs !== null) {
         // Slack's event for it came first and was taken for it.
@@ -785,7 +854,7 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
         return { kind: "failed", reason: "too-long" } as const;
       }
       if (message.files.length > 0) {
-        return yield* postFiles(job, linked, message.files, text, threadTs);
+        return yield* postFiles(job, linked, message.files, text, threadTs, lane);
       }
       if (text.trim() === "") {
         return { kind: "skipped" } as const;
@@ -816,7 +885,10 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
     });
 
   /** One job's work, as Zeke holds its message now. */
-  const work = (job: SlackJob): Effect.Effect<SlackJobOutcome, DatabaseError | TimeoutError> =>
+  const work = (
+    job: SlackJob,
+    lane: Lane,
+  ): Effect.Effect<LaneOutcome, DatabaseError | TimeoutError> =>
     Effect.gen(function* () {
       const linked = yield* deps.run(findSlackJobLink(job));
       if (linked === undefined) {
@@ -847,7 +919,7 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
         return { kind: "skipped" } as const;
       }
       if (job.kind === "post") {
-        return yield* post(job, linked, facts, message);
+        return yield* post(job, linked, facts, message, lane);
       }
       const ts = facts.slackTs;
       if (ts === null) {
@@ -899,6 +971,84 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
     });
 
   /**
+   * Works one claimed job in `lane`, settles it, tells the room what its
+   * settle stamped, frees the author's next post once a post ended, and
+   * hands a post's uploads or share on. Never fails: a failure tries the
+   * job again later, and a defect is logged as a fixed sentence. Answers
+   * the outcome and the settle (`null` when it could not be saved).
+   */
+  const runJob = (job: SlackJob, lane: Lane) =>
+    Effect.gen(function* () {
+      const outcome = yield* work(job, lane).pipe(
+        Effect.catch(() =>
+          Effect.succeed<LaneOutcome>({
+            kind: "retry",
+            delaySeconds: backoffSeconds(job.attempts),
+            counted: true,
+          }),
+        ),
+        Effect.catchDefect(() =>
+          Effect.logError("A write to Slack could not be made; it is tried again later.").pipe(
+            Effect.as<LaneOutcome>({
+              kind: "retry",
+              delaySeconds: backoffSeconds(job.attempts),
+              counted: true,
+            }),
+          ),
+        ),
+      );
+      const settled = yield* deps
+        .run(settleSlackJob(job, outcome))
+        .pipe(
+          Effect.catch(() =>
+            Effect.logWarning("A job to Slack could not be settled; the sweep finds it.").pipe(
+              Effect.as(null),
+            ),
+          ),
+        );
+      if (settled?.state === "failed") {
+        yield* Effect.logWarning("A write to Slack was given up; its author is told.");
+      }
+      // A failure, or the end of a write its author tried again, stamped
+      // the message: the room tells the apps to read it.
+      if (settled !== null && settled.change !== null && settled.visibility !== null) {
+        yield* tellOf(
+          tellSlackSyncChanged(
+            {
+              workspaceId: job.workspaceId,
+              channelId: job.channelId,
+              visibility: settled.visibility,
+            },
+            settled.change,
+          ),
+        );
+      }
+      // A post that ended frees the author's next post in the link, which
+      // waited for it: it goes now, not at its queue message's next try.
+      if (
+        job.kind === "post" &&
+        settled !== null &&
+        (settled.state === "done" || settled.state === "skipped" || settled.state === "failed")
+      ) {
+        const next = yield* deps
+          .run(nextWaitingSlackPost(job))
+          .pipe(Effect.catch(() => Effect.succeed(undefined)));
+        if (next !== undefined) {
+          yield* deps.enqueue([next]);
+        }
+      }
+      // A post's uploads go on, or its share, once the settle let go of it.
+      if (settled !== null && settled.state === "queued" && outcome.kind === "retry") {
+        if (outcome.handOff === "upload") {
+          yield* deps.enqueueUploads([job.id]);
+        } else if (outcome.handOff === "share") {
+          yield* deps.enqueue([job.id]);
+        }
+      }
+      return { outcome, settled };
+    });
+
+  /**
    * Works the jobs `jobIds` (from one queue batch): claims those still to
    * do, works them oldest first, settles each, and answers when each queue
    * message should come back. Never fails: a failure tries the job again
@@ -924,66 +1074,9 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
       const due = new Map<string, number | null>();
       let wrote = 0;
       for (const job of claimed) {
-        const outcome = yield* work(job).pipe(
-          Effect.catch(() =>
-            Effect.succeed<SlackJobOutcome>({
-              kind: "retry",
-              delaySeconds: backoffSeconds(job.attempts),
-              counted: true,
-            }),
-          ),
-          Effect.catchDefect(() =>
-            Effect.logError("A write to Slack could not be made; it is tried again later.").pipe(
-              Effect.as<SlackJobOutcome>({
-                kind: "retry",
-                delaySeconds: backoffSeconds(job.attempts),
-                counted: true,
-              }),
-            ),
-          ),
-        );
-        const settled = yield* deps
-          .run(settleSlackJob(job, outcome))
-          .pipe(
-            Effect.catch(() =>
-              Effect.logWarning("A job to Slack could not be settled; the sweep finds it.").pipe(
-                Effect.as(null),
-              ),
-            ),
-          );
+        const { outcome, settled } = yield* runJob(job, "live");
         if (settled?.state === "done") {
           wrote += 1;
-        }
-        if (settled?.state === "failed") {
-          yield* Effect.logWarning("A write to Slack was given up; its author is told.");
-        }
-        // A failure, or the end of a write its author tried again, stamped
-        // the message: the room tells the apps to read it.
-        if (settled !== null && settled.change !== null && settled.visibility !== null) {
-          yield* tellOf(
-            tellSlackSyncChanged(
-              {
-                workspaceId: job.workspaceId,
-                channelId: job.channelId,
-                visibility: settled.visibility,
-              },
-              settled.change,
-            ),
-          );
-        }
-        // A post that ended frees the author's next post in the link, which
-        // waited for it: it goes now, not at its queue message's next try.
-        if (
-          job.kind === "post" &&
-          settled !== null &&
-          (settled.state === "done" || settled.state === "skipped" || settled.state === "failed")
-        ) {
-          const next = yield* deps
-            .run(nextWaitingSlackPost(job))
-            .pipe(Effect.catch(() => Effect.succeed(undefined)));
-          if (next !== undefined) {
-            yield* deps.enqueue([next]);
-          }
         }
         due.set(
           job.id,
@@ -1015,5 +1108,43 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
       return jobIds.map((jobId) => ({ jobId, retryInSeconds: due.get(jobId) ?? null }));
     });
 
-  return { take };
+  /**
+   * One step of a post's uploads, on the history queue (see the top):
+   * claims post `jobId` for them (`claimSlackJobForUploads`), uploads its
+   * next file, and answers what the queue does with the step: this
+   * message again later (`retry`), or nothing more (`ended`: the next
+   * upload was sent as a message of its own, the share went back to the
+   * live queue, the post ended, or another consumer has it). Never
+   * answers `next`: the step sends what follows itself (`runJob`). Never
+   * fails.
+   */
+  const takeUploads = (jobId: string): Effect.Effect<FileStepResult> =>
+    Effect.gen(function* () {
+      const job = yield* deps.run(claimSlackJobForUploads(jobId)).pipe(
+        Effect.map((claimed) => ({ kind: "claimed", claimed }) as const),
+        Effect.catch(() =>
+          Effect.logWarning("A post's uploads could not be read; the queue tries again.").pipe(
+            Effect.as({ kind: "unread" } as const),
+          ),
+        ),
+      );
+      if (job.kind === "unread") {
+        return { kind: "retry", seconds: 30 };
+      }
+      if (job.claimed === undefined) {
+        return { kind: "ended" };
+      }
+      const { outcome, settled } = yield* runJob(job.claimed, "uploads");
+      if (settled === null) {
+        return { kind: "retry", seconds: 30 };
+      }
+      // The next upload was sent as a message of its own, and the share
+      // to the live queue (`runJob`); a retry without either comes back.
+      if (settled.state === "queued" && outcome.kind === "retry" && outcome.handOff === undefined) {
+        return { kind: "retry", seconds: outcome.delaySeconds };
+      }
+      return { kind: "ended" };
+    });
+
+  return { take, takeUploads };
 };

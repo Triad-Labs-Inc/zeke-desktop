@@ -135,8 +135,13 @@ list is exactly `slackUserEvents` in `apps/server/src/slack/slackRoutes.ts`
 | `member_joined_channel`, `member_left_channel` | `channels:read`, `groups:read`   | Who is in a linked channel.                                                                                  |
 | `channel_shared`, `channel_unshared`           | `channels:read` or `groups:read` | A channel shared with, or unshared from, another company.                                                    |
 | `channel_id_changed`                           | none                             | A private channel shared with another company gets a new id.                                                 |
+| `file_deleted`, `file_unshared`                | `files:read`                     | A file deleted in Slack, or no longer shared in a synced channel, leaves the Zeke messages that show it.     |
 | `user_change`, `team_join`                     | `users:read`                     | A Slack person's name, picture or email, for matching people.                                                |
 | `tokens_revoked`, `app_uninstalled`            | none                             | A connection that ended in Slack.                                                                            |
+
+`file_deleted` and `file_unshared` name no channel, and Slack does not
+document whether it also sends `message_changed` then, so Zeke listens
+to both.
 
 `tokens_revoked` and `app_uninstalled` are app events, which need no scope
 ([events API](https://docs.slack.dev/apis/events-api#app-events)). With no
@@ -173,11 +178,11 @@ Not subscribed, on purpose:
   events at all: they are `message` subtypes, which the same two
   subscriptions deliver
   ([channel_convert_to_private](https://docs.slack.dev/reference/events/message/channel_convert_to_private)).
-- `file_shared`, `file_change` and `file_deleted`: a linked channel's
-  files come in the `message` events (a share's files, an edit's, and a
-  deleted file as a tombstone in `message_changed` or a `message_deleted`),
-  and these events carry only a file's id, for every file the person can
-  see. Nothing reads them, so they would only add requests.
+- `file_shared` and `file_change`: a linked channel's files come in the
+  `message` events (a share's files, an edit's), and these events carry
+  only a file's id, for every file the person can see. Nothing reads
+  them, so they would only add requests. (`file_deleted` and
+  `file_unshared` are subscribed: see the table.)
 
 ## Known risks
 

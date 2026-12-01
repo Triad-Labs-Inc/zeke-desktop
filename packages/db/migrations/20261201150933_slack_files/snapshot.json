@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "0a7d1f76-636a-4c39-905e-26232185cad1",
+  "id": "a17ddf6c-8df4-4004-851a-0aff8eadf6a4",
   "prevIds": [
     "e2c52978-40c8-4026-81d4-d2c0fd9c3d32"
   ],
@@ -134,6 +134,27 @@
         "n|tbl|public.messages",
         "n|sch|public",
         "n|col|public.messages.deleted_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_files",
+        "slack_files_slack_file_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_files_slack_file_idx",
+        "n|idx|public.slack_files_slack_file_idx",
+        "e|idx|public.slack_files_slack_file_idx",
+        "n|rel|public.slack_files_slack_file_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_files",
+        "n|sch|public",
+        "n|col|public.slack_files.workspace_id",
+        "n|col|public.slack_files.slack_file_id"
       ]
     },
     {
@@ -580,6 +601,22 @@
       "row": {
         "schema": "public",
         "table": "slack_files",
+        "name": "claim_seq",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_files",
         "name": "created_at",
         "type": "timestamp with time zone",
         "typeSchema": null,
@@ -689,6 +726,37 @@
         ],
         "isUnique": false,
         "where": "\"deleted_at\" is not null and \"file_count\" = 0 and \"slack_author_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_files",
+        "name": "slack_files_slack_file_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "slack_file_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
         "with": "",
         "method": "btree",
         "concurrently": false,

@@ -156,7 +156,7 @@ describe("files from Slack", () => {
     ]);
     render(<App />);
     const list = await screen.findByRole("region", { name: "Messages in #general" });
-    const cards = within(list).getByRole("list", { name: "Files in Slack" });
+    const cards = within(list).getByRole("list", { name: "Files from Slack" });
     const items = within(cards).getAllByRole("listitem");
     expect(items.map((item) => item.textContent)).toEqual([
       "photo.png1.2 MB · Copying from Slack…",
@@ -169,6 +169,31 @@ describe("files from Slack", () => {
     await user.click(within(items[1]!).getByRole("button", { name: "Open plan.key in Slack" }));
     expect(zeke.messageCalls.filter((call) => call.name === "openSlackFile")).toEqual([
       { name: "openSlackFile", arguments: [adaAccount.id, engineId, "c-general", "m-2", 2] },
+    ]);
+  });
+
+  it("opens a file in Slack from the keyboard", async () => {
+    const user = userEvent.setup();
+    const zeke = showing([
+      fromSlack([
+        {
+          position: 1,
+          name: "deck.pdf",
+          size: 2048,
+          state: "in-slack",
+          link: "https://acme.slack.com/files/U1/F1/x",
+        },
+      ]),
+    ]);
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const button = within(list).getByRole("button", { name: "Open deck.pdf in Slack" });
+    button.focus();
+    await user.keyboard("{Enter}");
+    await user.keyboard(" ");
+    expect(zeke.messageCalls.filter((call) => call.name === "openSlackFile")).toEqual([
+      { name: "openSlackFile", arguments: [adaAccount.id, engineId, "c-general", "m-2", 1] },
+      { name: "openSlackFile", arguments: [adaAccount.id, engineId, "c-general", "m-2", 1] },
     ]);
   });
 
@@ -195,13 +220,43 @@ describe("files from Slack", () => {
   });
 });
 
+/** A message's own file that is no picture, drawn as a card. */
+const fileCard = (id: string, name: string) => ({
+  id,
+  name,
+  size: 2048,
+  kind: null,
+  width: null,
+  height: null,
+  hasPreview: false,
+});
+
 describe("what did not reach Slack because of a file", () => {
-  it("says Slack refused one of its files, with Try again", async () => {
-    showing([{ ...own("The contract", true), slackNotSentReason: "file-refused" }]);
+  it("says Slack refused a file of a message of two, with no Try again, which would be refused again", async () => {
+    showing([
+      {
+        ...own("The contract", true),
+        files: [fileCard("f-1", "contract.pdf"), fileCard("f-2", "setup.exe")],
+        slackNotSentReason: "file-refused",
+      },
+    ]);
     render(<App />);
     const list = await screen.findByRole("region", { name: "Messages in #general" });
     const row = within(list).getAllByRole("listitem")[0]!;
-    expect(row.textContent).toContain("Not sent to Slack. Slack refused one of its files.");
+    expect(row.textContent).toContain("contract.pdf");
+    expect(row.textContent).toContain("setup.exe");
+    expect(row.textContent).toContain(
+      "Not sent to Slack. Slack refused a file in this message. Delete the message and send it again without that file.",
+    );
+    expect(within(row).queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("offers Try again for files an earlier version did not send", async () => {
+    showing([{ ...own("", true), slackNotSentReason: "files-only" }]);
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const row = within(list).getAllByRole("listitem")[0]!;
+    expect(row.textContent).toContain("Not sent to Slack. Its files weren't sent to Slack.");
     expect(within(row).getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 });

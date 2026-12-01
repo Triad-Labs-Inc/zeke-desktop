@@ -359,14 +359,16 @@ export {
 export {
   claimSlackFiles,
   finishSlackFileCopy,
+  findSlackFileHolders,
   findSlackFileLink,
-  hasSlackFilesDue,
+  slackFilesDueIn,
   listStuckSlackFiles,
   recordSlackFileUpload,
   removeSlackFileCopy,
   settleSlackFile,
   type SlackFileCopy,
   type SlackFileFinished,
+  type SlackFileHolder,
   type SlackFileInput,
   slackFileMaxAttempts,
   type SlackFilePlace,
@@ -407,6 +409,7 @@ export {
 } from "./slackMessages.ts";
 export {
   adoptSlackPost,
+  claimSlackJobForUploads,
   claimSlackJobs,
   findSlackJobLink,
   findSlackJobToken,

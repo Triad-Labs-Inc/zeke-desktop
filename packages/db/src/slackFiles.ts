@@ -23,7 +23,15 @@ import { lockChannelRow, stampMessage } from "./channelRowLock.ts";
 import { latestChangeOf } from "./latestSequence.ts";
 import type { FileObjects } from "./messageFileRows.ts";
 import { fileObjectColumns, markedRemoving } from "./messageFileRows.ts";
-import { type ChannelVisibility, messageFiles, messages, slackFiles } from "./schema.ts";
+import {
+  type ChannelVisibility,
+  messageFiles,
+  messages,
+  slackFiles,
+  slackLinks,
+  slackMessages,
+  slackWorkspaces,
+} from "./schema.ts";
 import { findLinkedChannelOfLink, type LinkedChannel } from "./slackLinks.ts";
 import { uuidShape } from "./workspaces.ts";
 
@@ -61,7 +69,11 @@ import { uuidShape } from "./workspaces.ts";
  * act for nobody, on the ids of our own rows that our own queue message
  * carried, through a {@link LinkedChannel} built only from an active link
  * of a connected workspace (`findLinkedChannelOfLink`); the writes from a
- * Slack event take the event's `LinkedChannel`.
+ * Slack event take the event's `LinkedChannel`. Slack's `file_deleted` and
+ * `file_unshared` name a file alone: {@link findSlackFileHolders} finds
+ * its messages from the workspace whose connected row has the event's
+ * team (the event's ids are lookup keys only), and each drop goes through
+ * that message's link as above.
  *
  * Lock order (step 15c of the list in the header of `slackConnections.ts`):
  * a message's rows are written in its own transaction, new rows nobody
@@ -170,6 +182,8 @@ export interface SlackFileCopy {
   readonly size: number | null;
   /** Its tries so far, this one included. */
   readonly attempts: number;
+  /** The row's claim counter at this lease (`claim_seq`): the fence of the copy's steps. */
+  readonly claimSeq: number;
 }
 
 /**
@@ -198,6 +212,7 @@ export const claimSlackFiles = (
         readonly name: string;
         readonly size: string | number | null;
         readonly attempts: number;
+        readonly claim_seq: string | number;
       }>(
         // The choice is a materialized CTE, read once: a derived table with
         // `limit` and `skip locked` may be read again per row, and would
@@ -217,11 +232,13 @@ export const claimSlackFiles = (
           )
           update ${slackFiles} as file
           set attempts = file.attempts + 1,
+            claim_seq = file.claim_seq + 1,
             lease_until = now() + make_interval(mins => ${leaseMinutes})
           from chosen
           where file.message_id = chosen.message_id and file.position = chosen.position
           returning file.workspace_id, file.channel_id, file.message_id, file.position,
-            file.link_id, file.slack_file_id, file.name, file.size, file.attempts`,
+            file.link_id, file.slack_file_id, file.name, file.size, file.attempts,
+            file.claim_seq`,
         "objects",
       )
       .pipe(Effect.mapError(toDatabaseError));
@@ -236,6 +253,7 @@ export const claimSlackFiles = (
         name: row.name,
         size: row.size === null ? null : Number(row.size),
         attempts: row.attempts,
+        claimSeq: Number(row.claim_seq),
       }))
       .toSorted((left, right) => left.position - right.position);
   }).pipe(Effect.withSpan("claimSlackFiles"));
@@ -244,8 +262,68 @@ export const claimSlackFiles = (
  * The link of a leased Slack file, as `findLinkedChannelOfLink` reads it:
  * a {@link LinkedChannel} while it still receives messages, else why not.
  */
-export const findSlackFileLink = (copy: SlackFileCopy) =>
+export const findSlackFileLink = (copy: Pick<SlackFileCopy, "linkId">) =>
   findLinkedChannelOfLink(copy.linkId).pipe(Effect.withSpan("findSlackFileLink"));
+
+/** A Zeke message from Slack that holds a Slack file, as Slack's file events reach it. */
+export interface SlackFileHolder {
+  readonly linkId: string;
+  /** The Slack channel of its link. */
+  readonly slackChannelId: string;
+  /** Its Slack message. */
+  readonly slackTs: string;
+  /** The Slack ids of its other Slack files, which stay. */
+  readonly keep: ReadonlyArray<string>;
+}
+
+/** How many messages one Slack file event reaches at most: a file is shared in a few. */
+const slackFileHoldersLimit = 100;
+
+/**
+ * The messages of Slack file `slackFileId` (Slack's `file_deleted` or
+ * `file_unshared`, which name the file alone) in the Zeke workspace whose
+ * connected Slack row has team `teamId`, through an active link, at most
+ * {@link slackFileHoldersLimit}. The team and the file are lookup keys
+ * only (see the top). One statement through `slack_files_slack_file_idx`.
+ */
+export const findSlackFileHolders = (input: {
+  readonly teamId: string;
+  readonly slackFileId: string;
+}): Effect.Effect<ReadonlyArray<SlackFileHolder>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (input.teamId === "" || input.slackFileId === "") {
+      return [];
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .execute<{
+        readonly link_id: string;
+        readonly slack_channel_id: string;
+        readonly slack_ts: string;
+        readonly keep: ReadonlyArray<string> | null;
+      }>(
+        sql`select file.link_id, link.slack_channel_id, map.slack_ts,
+            array(select other.slack_file_id from ${slackFiles} as other
+              where other.message_id = file.message_id
+                and other.slack_file_id <> ${input.slackFileId}
+              order by other.position) as keep
+          from ${slackWorkspaces} as team
+          join ${slackFiles} as file
+            on file.workspace_id = team.workspace_id and file.slack_file_id = ${input.slackFileId}
+          join ${slackLinks} as link on link.id = file.link_id and link.status = 'active'
+          join ${slackMessages} as map on map.message_id = file.message_id
+          where team.slack_team_id = ${input.teamId} and team.status = 'connected'
+          limit ${slackFileHoldersLimit}`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.map((row) => ({
+      linkId: row.link_id,
+      slackChannelId: row.slack_channel_id,
+      slackTs: row.slack_ts,
+      keep: row.keep ?? [],
+    }));
+  }).pipe(Effect.withSpan("findSlackFileHolders"));
 
 /**
  * Step 2 of the copy (see the top): the `message_files` row of the
@@ -279,6 +357,7 @@ export const startSlackFileCopy = (
             select 1 from ${slackFiles} as file
             where file.message_id = ${copy.messageId}::uuid and file.position = ${copy.position}
               and file.state = 'queued' and file.lease_until > now()
+              and file.claim_seq = ${copy.claimSeq}
           )
           returning id`,
         "objects",
@@ -394,6 +473,8 @@ export const finishSlackFileCopy = (
               eq(slackFiles.position, copy.position),
               eq(slackFiles.state, "queued"),
               sql`${slackFiles.leaseUntil} > now()`,
+              // Still this step's lease: a step that outlived it writes nothing.
+              eq(slackFiles.claimSeq, copy.claimSeq),
             ),
           )
           .for("update")
@@ -524,6 +605,8 @@ export const settleSlackFile = (
       eq(slackFiles.messageId, copy.messageId),
       eq(slackFiles.position, copy.position),
       eq(slackFiles.state, "queued"),
+      // Only this lease's: `claim_seq` moves up at every claim, never down.
+      eq(slackFiles.claimSeq, copy.claimSeq),
     );
     if (outcome.kind === "retry" && (!outcome.counted || copy.attempts < slackFileMaxAttempts)) {
       const delay = Math.min(Math.max(Math.ceil(outcome.delaySeconds), 1), 24 * 60 * 60);
@@ -566,30 +649,38 @@ export const settleSlackFile = (
   }).pipe(Effect.withSpan("settleSlackFile"));
 
 /**
- * Whether message `messageId` still has Slack files to copy that are due,
- * for the step to hand itself the message again. One range of the
- * primary key.
+ * When message `messageId`'s next Slack file to copy is due: `0` for now,
+ * the seconds until the earliest one backing off is, or `null` when none
+ * is left. The step hands the message on now, comes back then, or ends.
+ * One range of the primary key.
  */
-export const hasSlackFilesDue = (
+export const slackFilesDueIn = (
   messageId: string,
-): Effect.Effect<boolean, DatabaseError, Database> =>
+): Effect.Effect<number | null, DatabaseError, Database> =>
   Effect.gen(function* () {
     if (!uuidShape.test(messageId)) {
-      return false;
+      return null;
     }
     const drizzle = drizzleOf(yield* Database);
-    const rows = yield* drizzle
-      .select({ position: slackFiles.position })
-      .from(slackFiles)
-      .where(and(eq(slackFiles.messageId, messageId), eq(slackFiles.state, "queued")))
-      .limit(1)
+    const [row] = yield* drizzle
+      .execute<{ readonly seconds: string | number | null }>(
+        sql`select ceil(extract(epoch from (min(greatest(next_try_at,
+            coalesce(lease_until, next_try_at))) - now()))) as seconds
+          from ${slackFiles}
+          where message_id = ${messageId}::uuid and state = 'queued'`,
+        "objects",
+      )
       .pipe(Effect.mapError(toDatabaseError));
-    return rows.length > 0;
-  }).pipe(Effect.withSpan("hasSlackFilesDue"));
+    if (row === undefined || row.seconds === null) {
+      return null;
+    }
+    return Math.max(Number(row.seconds), 0);
+  }).pipe(Effect.withSpan("slackFilesDueIn"));
 
 /**
  * The messages whose Slack files have waited due for a while without a
- * step (a queue message lost to a deploy), oldest first, at most `limit`:
+ * step (a queue message lost to a deploy), the longest waiting first, at
+ * most `limit`:
  * the hourly sweep hands them to the file copy again. Through
  * `slack_files_due_idx`. `onlyWorkspaceIds` keeps it to those workspaces
  * (tests share one Postgres).
@@ -600,24 +691,29 @@ export const listStuckSlackFiles = (input: {
 }): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
-    const rows = yield* drizzle
-      .selectDistinct({ messageId: slackFiles.messageId })
-      .from(slackFiles)
-      .where(
-        and(
-          eq(slackFiles.state, "queued"),
-          sql`${slackFiles.nextTryAt} < now() - make_interval(mins => ${stuckAfterMinutes})`,
-          sql`(${slackFiles.leaseUntil} is null or ${slackFiles.leaseUntil} < now())`,
-          input.onlyWorkspaceIds === undefined
-            ? undefined
-            : inArray(
-                slackFiles.workspaceId,
-                input.onlyWorkspaceIds.filter((id) => uuidShape.test(id)),
-              ),
-        ),
-      )
-      .limit(input.limit)
-      .pipe(Effect.mapError(toDatabaseError));
+    const only = (input.onlyWorkspaceIds ?? []).filter((id) => uuidShape.test(id));
+    const rows = yield* (
+      drizzle
+        .select({ messageId: slackFiles.messageId })
+        .from(slackFiles)
+        .where(
+          and(
+            eq(slackFiles.state, "queued"),
+            sql`${slackFiles.nextTryAt} < now() - make_interval(mins => ${stuckAfterMinutes})`,
+            sql`(${slackFiles.leaseUntil} is null or ${slackFiles.leaseUntil} < now())`,
+            input.onlyWorkspaceIds === undefined
+              ? undefined
+              : only.length === 0
+                ? sql`false`
+                : inArray(slackFiles.workspaceId, only),
+          ),
+        )
+        .groupBy(slackFiles.messageId)
+        // The longest waiting first, through `slack_files_due_idx`.
+        .orderBy(sql`min(${slackFiles.nextTryAt})`)
+        .limit(input.limit)
+        .pipe(Effect.mapError(toDatabaseError))
+    );
     return rows.map((row) => row.messageId);
   }).pipe(Effect.withSpan("listStuckSlackFiles"));
 

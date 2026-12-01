@@ -37,6 +37,7 @@ import {
   privateResponse,
   requireJsonContentType,
 } from "../jsonRoutes.ts";
+import { Rooms } from "../Rooms.ts";
 import { signedInMember } from "../signedInRequests.ts";
 import { Slack } from "../Slack.ts";
 import { tellNotesChanged, tellSlackChanged, tellSlackChangedAfter } from "../tellRooms.ts";
@@ -76,8 +77,9 @@ import { slackEventsMaxBodySize } from "./slackSignature.ts";
  *   ({@link slackEventsMaxBodySize}), its signature and timestamp checked
  *   before anything parses it, then `url_verification` is answered, and of
  *   the `event_callback`s only `tokens_revoked`, `app_uninstalled`,
- *   `user_change`, `team_join` and the channel events ({@link channelEventOf})
- *   do anything, in the background after the answer. Every other event is
+ *   `user_change`, `team_join`, `file_deleted`, `file_unshared` and the
+ *   channel events ({@link channelEventOf}) do anything, in the background
+ *   after the answer. Every other event is
  *   answered 200 and not stored. It never asks `Auth`.
  *
  * Every change tells the workspace's room `SlackChanged`. Nothing here
@@ -496,7 +498,7 @@ const EventCallback = Schema.Struct({
  * names the `message` events of public and private channels; they also
  * carry the archive and conversion subtypes `channelEventOf` reads.
  * docs/operations/slack-app.md says why each is here, and why the RTM-only
- * events this route also reads, and the `file_*` events, are not.
+ * events this route also reads are not.
  */
 export const slackUserEvents = [
   "message.channels",
@@ -515,6 +517,8 @@ export const slackUserEvents = [
   "channel_unshared",
   "channel_id_changed",
   "group_deleted",
+  "file_deleted",
+  "file_unshared",
   "user_change",
   "team_join",
   "tokens_revoked",
@@ -544,6 +548,20 @@ const queuedEventChannelOf = (json: unknown) =>
   Option.map(decodeQueuedEventChannel(json), ({ event }) =>
     "channel" in event ? event.channel : event.item.channel,
   );
+
+/**
+ * `file_deleted` and `file_unshared`: the Slack file alone, no channel
+ * (https://docs.slack.dev/reference/events/file_deleted,
+ * https://docs.slack.dev/reference/events/file_unshared).
+ */
+const FileRemovedEvent = Schema.Struct({
+  event: Schema.Struct({
+    type: Schema.Literals(["file_deleted", "file_unshared"]),
+    file_id: Schema.String.check(Schema.isMaxLength(64)),
+  }),
+});
+
+const decodeFileRemovedEvent = Schema.decodeUnknownOption(FileRemovedEvent);
 
 const UrlVerification = Schema.Struct({
   type: Schema.Literal("url_verification"),
@@ -868,6 +886,21 @@ const slackEvents = Effect.gen(function* () {
           ),
         ),
     );
+  } else if (
+    envelope.value.event.type === "file_deleted" ||
+    envelope.value.event.type === "file_unshared"
+  ) {
+    const removed = decodeFileRemovedEvent(json);
+    if (Option.isSome(removed)) {
+      const rooms = yield* Rooms;
+      yield* rooms.inBackground(
+        slack.fileRemovedInSlack({
+          teamId,
+          slackFileId: removed.value.event.file_id,
+          kind: removed.value.event.type === "file_deleted" ? "deleted" : "unshared",
+        }),
+      );
+    }
   } else if (
     envelope.value.event.type === "user_change" ||
     envelope.value.event.type === "team_join"

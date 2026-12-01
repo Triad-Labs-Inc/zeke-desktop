@@ -95,7 +95,7 @@ export const MessageFiles = memo(function MessageFiles({
         />
       ) : null}
       {slackFiles.length === 0 ? null : (
-        <ul aria-label="Files in Slack" className="flex flex-col gap-1.5">
+        <ul aria-label="Files from Slack" className="flex flex-col gap-1.5">
           {slackFiles.map((file) => (
             <li key={file.position}>
               <SlackFileCard messageId={messageId} file={file} onOpenSlackFile={onOpenSlackFile} />

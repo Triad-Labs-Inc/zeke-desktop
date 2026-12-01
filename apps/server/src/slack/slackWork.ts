@@ -11,7 +11,8 @@ import { Effect } from "effect";
  * copies and of the file copy, all consumed by this same Worker. A queue
  * message carries one id (a `slack_inbox` row, a `slack_outbound` job, a
  * workspace whose authors wait, a person in a channel to mark read, a
- * `slack_history_copies` row, a message whose Slack files wait), never
+ * `slack_history_copies` row, a message whose Slack files wait, a post
+ * whose uploads wait), never
  * text.
  *
  * Tests give their own, which keeps the ids for the test to hand the
@@ -43,6 +44,12 @@ export interface SlackWork {
    * (`slackFiles.ts`) to the history queue. Never fails, as {@link enqueue}.
    */
   readonly enqueueSlackFiles: (messageIds: ReadonlyArray<string>) => Effect.Effect<void>;
+  /**
+   * Sends the next upload of posts of files to Slack (`slackOutbound.ts`)
+   * to the history queue. Never fails: one not sent waits for the live
+   * queue to hand it over again.
+   */
+  readonly enqueueSlackUploads: (jobIds: ReadonlyArray<string>) => Effect.Effect<void>;
 }
 
 /** For a server without the queues: nothing is sent, and nothing is consumed. */
@@ -53,4 +60,5 @@ export const noSlackWork: SlackWork = {
   enqueueReadMarks: () => Effect.void,
   enqueueHistory: () => Effect.void,
   enqueueSlackFiles: () => Effect.void,
+  enqueueSlackUploads: () => Effect.void,
 };

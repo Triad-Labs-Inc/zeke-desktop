@@ -75,6 +75,8 @@ settings:
       - channel_unshared
       - channel_id_changed
       - group_deleted
+      - file_deleted
+      - file_unshared
       - user_change
       - team_join
       - tokens_revoked

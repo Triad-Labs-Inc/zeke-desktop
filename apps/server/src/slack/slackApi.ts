@@ -233,7 +233,12 @@ const fetchSlackFile = (
           }
           const response = await fetch(url, {
             method: "GET",
-            headers: { authorization: `Bearer ${Redacted.value(token)}` },
+            // The bytes as they are: a compressed answer's `content-length`
+            // would not be the file's size.
+            headers: {
+              authorization: `Bearer ${Redacted.value(token)}`,
+              "accept-encoding": "identity",
+            },
             credentials: "omit",
             redirect: "manual",
             signal,
@@ -292,7 +297,7 @@ const fetchSlackFile = (
   });
 
 /** How long sending one file's bytes to Slack may take. */
-const uploadTimeout = Duration.minutes(5);
+const uploadTimeout = Duration.minutes(4);
 
 /**
  * Sends a file's bytes to the upload address `files.getUploadURLExternal`
@@ -337,11 +342,14 @@ const sendSlackUpload = (
         orElse: () => Effect.fail(new SlackUnavailable()),
       }),
     );
+    // A redirect is never followed: the address was not where the bytes go.
     return yield* status === 200
       ? Effect.void
       : status >= 500 || status === 429
         ? Effect.fail(new SlackUnavailable())
-        : Effect.fail(new SlackRefused({ code: "upload_refused" }));
+        : status >= 300 && status < 400
+          ? Effect.fail(new SlackRefused({ code: "upload_url_refused" }))
+          : Effect.fail(new SlackRefused({ code: "upload_refused" }));
   });
 
 /**

@@ -2642,10 +2642,14 @@ export const slackFiles = pgTable(
     attempts: integer("attempts").default(0).notNull(),
     nextTryAt: timestamp("next_try_at", { withTimezone: true }).defaultNow().notNull(),
     leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    claimSeq: bigint("claim_seq", { mode: "number" }).default(0).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.messageId, table.position] }),
+    // A Slack file's rows in a workspace, for Slack's `file_deleted` and
+    // `file_unshared`, which name the file alone.
+    index("slack_files_slack_file_idx").on(table.workspaceId, table.slackFileId),
     foreignKey({
       name: "slack_files_message_fkey",
       columns: [table.messageId, table.channelId],

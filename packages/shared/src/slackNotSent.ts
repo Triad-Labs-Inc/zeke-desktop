@@ -33,8 +33,9 @@ export const slackNotSentReasons = [
   /** A reply whose thread's first message is not in Slack. */
   "no-thread",
   /**
-   * A message of files alone, before files went to Slack: never given now
-   * (files go with layer 7), kept so a stored code keeps its meaning.
+   * A message of files alone, given by an earlier version before files
+   * went to Slack: never given now, kept so a stored code keeps its
+   * meaning. Try again sends its files.
    */
   "files-only",
   /**
@@ -42,7 +43,10 @@ export const slackNotSentReasons = [
    * author used before: Try again from another account could post it twice.
    */
   "other-account",
-  /** Slack refused one of the message's files (its type, its size, a workspace's rule). */
+  /**
+   * Slack refused one of the message's files (its type, its size, a
+   * workspace's rule): the same file would be refused again.
+   */
   "file-refused",
 ] as const;
 
@@ -63,9 +67,10 @@ const sentences: Readonly<Record<SlackNotSentReason, string>> = {
   unavailable: "Slack is busy, try again later.",
   "link-off": "This channel no longer syncs with Slack.",
   "no-thread": "Its thread isn't in Slack.",
-  "files-only": "Files aren't sent to Slack yet.",
+  "files-only": "Its files weren't sent to Slack.",
   "other-account": "It may already be in Slack from the Slack account you used before.",
-  "file-refused": "Slack refused one of its files.",
+  "file-refused":
+    "Slack refused a file in this message. Delete the message and send it again without that file.",
 };
 
 /** The window's sentence for a reason; an unknown one (a newer server) gets the general one. */
@@ -85,8 +90,8 @@ export const slackRetryHelps = (reason: string | null): boolean =>
     "not-allowed",
     "restricted",
     "link-off",
-    "files-only",
     "other-account",
+    "file-refused",
   ].includes(reason);
 
 /**

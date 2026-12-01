@@ -184,18 +184,27 @@ Files go both ways, within Zeke's limit of 100 MB a file.
   of someone connected who can read the channel, and copies it only when
   it is shared in that channel, Slack hosts it, and its bytes are on
   `files.slack.com`; the token is sent there and nowhere else. A file
-  Zeke does not copy shows "In Slack" with Open in Slack: larger than
+  Zeke does not copy shows as a card that says "In Slack" (its accessible
+  name is "Open … in Slack"), which opens the file's Slack page: larger than
   100 MB, a remote file of another service, one hidden by a plan's limit,
   one Slack's file host would not give (after six tries, or when it sent
   other bytes than it said), or a channel unlinked first. A copied file
   notifies nobody; the message did when it came. A file deleted in Slack
-  leaves the Zeke message. A copied file is an ordinary message file (no
+  (`file_deleted`), or no longer shared in the synced channel
+  (`file_unshared`, checked with `files.info`), leaves the Zeke message,
+  its copy included; that work runs in the events request's background
+  and is not tried again if it fails. A copied file is an ordinary message file (no
   uploader): the files sweep and
   [message-files.md](message-files.md) apply to it.
-- **From Zeke.** A message with files uploads them to Slack as its author
-  (`files.getUploadURLExternal`, then the bytes), then shares them in one
-  message with its text (`files.completeUploadExternal`). A reply with
-  files goes to its thread only. A share with no answer may have gone: it
+- **From Zeke.** A message with files uploads them to Slack as its
+  author. The uploads run on the history queue, one file a step
+  (`files.getUploadURLExternal`, then the bytes, at most four minutes
+  each), so the live queue never waits for them; then the job goes back
+  to the live queue, which shares them all in one message with its text
+  (`files.completeUploadExternal`). If the uploads' queue message is
+  lost, the live queue hands them over again ten minutes later. A reply
+  with files goes to its thread only, even one also sent to the channel
+  (Slack's sharing has no "also send to the channel"). A share with no answer may have gone: it
   is looked for in Slack (`files.info`) about one and five minutes after
   the call and, found in neither, fails as `unavailable`; it is never
   shared again by itself. Try again looks once more, then shares the same
@@ -267,9 +276,11 @@ mark itself: Slack documents a message's `ts` for it, not a reply's).
   hour, never more than a day ahead. After 12 tries an event is `failed`
   and left; later events are not held up. An event of a link whose
   boundary is not read yet waits, uncounted, and fails after a day.
-- **The history queue** runs at most five steps at once for every
-  workspace together, so one workspace's long copy or large files delay
-  the others'. Live messages are never on it.
+- **The history queue** carries every workspace's history steps, file
+  copies and uploads to Slack, at most five steps at once, so one
+  workspace's long copy or large files (up to 100 MB a step) delay the
+  others'. A file copy gives up after ten minutes and is tried again
+  later. Live messages are never on it.
 - **Pauses.** Slack counts its limits per method, per Slack workspace,
   per app, whatever the token, so more connected people add no capacity.
   A `Retry-After` is saved in `slack_pauses`, and everything that needs
@@ -366,12 +377,15 @@ Each line means Slack sends Zeke nothing from that channel:
   may use `@channel`), `refused`, `unavailable` (Slack was out of reach
   for every try, a lost post was not found, or the link's boundary was
   never read), `link-off` (the channel stopped syncing on the way),
-  `no-thread` (a reply whose thread is not in Slack), `files-only` (no
-  longer given: files go now), `other-account` (a post that may have gone
+  `no-thread` (a reply whose thread is not in Slack), `files-only` (from
+  an earlier version, before files went to Slack; Try again sends them
+  now), `other-account` (a post that may have gone
   under the Slack account the author used before; Try again from another
   account is refused, since it could post twice), `file-refused` (Slack
   would not take a file: its type, its size, a workspace that takes no
-  files or only images, a Slack Connect rule).
+  files or only images, a Slack Connect rule; the app offers no Try
+  again, since the same file would be refused again, and says to delete
+  the message and send it again without that file).
 - **A message from "Deleted account".** Zeke could not read its Slack
   author: nobody connected can read the channel, or the connection lacks
   `users:read`.
@@ -512,7 +526,8 @@ again picks it up. What each costs:
    skipped again (the pickup brings them back after). A message from
    Slack the older Worker deletes leaves its copied files stored; the
    files sweep finds those only among messages deleted in the last seven
-   days. While old and new Workers both run (a deploy, a rollback), a job
+   days, at most 2,000 messages a run (that step can be removed seven days
+   after the first deploy with files). While old and new Workers both run (a deploy, a rollback), a job
    is written only by the consumer that claimed it last: every step is
    fenced by the job's `claim_seq`, and by `attempts` for a Worker from
    before it, so one past its lease writes nothing.

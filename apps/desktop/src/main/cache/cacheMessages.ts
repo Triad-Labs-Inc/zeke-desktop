@@ -136,7 +136,6 @@ const slackNotSentFields = (column: SQLOutputValue | undefined) => {
     : { slackNotSent: true as const, slackNotSentReason: notSent.reason };
 };
 
-/** Why it did not reach Slack, as its column holds it: `null` for no reason known. */
 const encodeSlackFiles = Schema.encodeSync(Schema.Array(SlackFile));
 
 /**

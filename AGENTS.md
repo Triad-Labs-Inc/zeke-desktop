@@ -536,7 +536,12 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    the history copy does: on our own rows' ids its queue message carries,
    through a `LinkedChannel` built only from an active link
    (`findLinkedChannelOfLink`), writing a `message_files` row with no
-   uploader. Read marks
+   uploader. Slack's `file_deleted` and `file_unshared` find the file's
+   messages in the workspace whose connected row has the event's team
+   (`findSlackFileHolders`; the event's ids are lookup keys only), and
+   each drop goes through that message's link the same way. Its uploads
+   to Slack act for nobody too, claimed by the job's id
+   (`claimSlackJobForUploads`). Read marks
    (`slack_read_marks`, `packages/db/src/slackReadMarks.ts`) run for
    nobody, by the ids of one person in one channel that the mark route's
    own queue message carries (or the sweep, from our rows), read that
@@ -3753,15 +3758,13 @@ not reach Slack, and the window's words for it, are
   a plain thread reply they are plain text.
 - Whatever cannot go says so to its author, never silently: the job fails
   with its reason, which stamps the message (`slackNotSent`,
-  `slackNotSentReason`). A message of files alone posts its files (see
-  "Slack's files" below); `files-only` is no longer given. Try again's own stamp reads as on its way
+  `slackNotSentReason`). Try again's own stamp reads as on its way
   (`slackPending`, a job with `retried_at` still to do); the job's end
   stamps the message again, and only a read with neither says it went.
 - The echo checks and the lost-post read accept known windows (an echo
   outside its call's ±15 s is applied back; a post that shows up only
   after its read is the one duplicate left): the PR of layer 6 lists
   them.
-- A message with files posts them with its text; one with neither posts nothing.
 
 ### Slack's files
 
@@ -3802,18 +3805,28 @@ running it is `docs/operations/slack-bridge.md`. The traps:
   and size come from the bytes (`detectFileKind`, `imageSizeOf`), never
   from Slack's words; an image's preview is Slack's `thumb_480` (or
   `thumb_360`) when it is a preview kind within `filePreviewMaxSize`.
+- A copy has ten minutes in all (`defaultFileCopyTiming.deadline`), inside the claim's
+  15-minute lease, and every step after the claim is fenced by the row's
+  `claim_seq`, as jobs to Slack are: a copy that ran past its lease
+  attaches nothing. `content-length` only refuses an answer that says
+  too much: the bytes are asked as they are (`accept-encoding:
+identity`) and held to `files.info`'s size.
 - A page reads the Slack files not copied for a message from Slack only
   (a `case` on `slack_author_id`, one range of the primary key), as
   `slackFiles` with the file's Slack address only when it opens Slack
-  (`slackFileLinkOf`: `https`, `slack.com` or a subdomain). The view
-  carries that address (`SlackFileView.link`) only when it opens Slack;
-  the card's press names the message and the position, and the main
-  process opens the link it holds, after checking it again with
-  `slackFileLinkOf` and `safeLinkUrl`.
-- A file deleted in Slack comes as `message_changed` without it, or with
-  it as a tombstone: `dropSlackFiles` takes it out of the message (its
-  copy's bytes deleted after). A Slack delete of a message removes its
-  files as a Zeke delete does (`removedFiles`).
+  (`slackFileLinkOf`: `https`, `slack.com` or a subdomain). The card's
+  press names the message and the position, and the main process opens
+  the link it holds, after checking it again with `slackFileLinkOf` and
+  `safeLinkUrl`.
+- A file deleted in Slack may come as `message_changed` without it, or
+  with it as a tombstone (`dropSlackFiles`), and comes as `file_deleted`;
+  one no longer shared in the channel as `file_unshared`. Neither names a
+  channel: `findSlackFileHolders` finds the file's messages in the
+  workspace whose connected row has the event's team (`slack_files_slack_file_idx`),
+  and `file_unshared` asks `files.info` which channels still share it.
+  That work runs in the events request's background, not stored, so a
+  failure leaves the file. A Slack delete of a message removes its files
+  as a Zeke delete does (`removedFiles`).
 - The pickup (`saveSlackPickedUp`, from `Slack.sweepHistory`, at most
   `pickupPerRun` an hour) reads again from Slack each message of files
   alone a Worker from before files skipped (`slack_messages_pickup_idx`),
@@ -3824,10 +3837,15 @@ running it is `docs/operations/slack-bridge.md`. The traps:
   is marked `empty`; one Slack would not answer moves to the back.
 - From Zeke: a post with files is a post job like any (fenced by
   `claimedAs`, after the author's earlier posts, `slackPending` on Try
-  again); it uploads them as its author one a run
-  (`files.getUploadURLExternal`, the bytes streamed from the store to
-  the address Slack gave, only on Slack's file hosts and with no token,
-  `recordSlackUpload`), then one `files.completeUploadExternal` shares
+  again). The live queue hands its uploads to the history queue
+  (`{ slackUploadsFor }`, `claimSlackJobForUploads`, which takes a post
+  whether due or not) and puts the job off ten minutes, since an upload
+  can take minutes and the live queue has one lane; there it uploads them
+  as its author one a step (`files.getUploadURLExternal`, the bytes
+  streamed from the store to the address Slack gave, only on Slack's
+  file hosts, never following a redirect, with no token,
+  `recordSlackUpload`), then hands the job back, due a second later, and one
+  `files.completeUploadExternal` shares
   them with the text as `initial_comment`, under the parent for a reply
   (no "also send to the channel": the share has none). Its answer names
   no message, so the job asks `files.info` for the share's `ts`; else it
@@ -3843,16 +3861,9 @@ running it is `docs/operations/slack-bridge.md`. The traps:
   `other-account` rule covers a share with no text the same way.
 - Slack refusing a file (`fileRefusedCodes`: its type, its size, a
   workspace taking no files, a Slack Connect rule, the bytes' upload
-  refused) fails the job as `file-refused` (`slackNotSent.ts`): "Slack
-  refused one of its files.", with Try again, which starts the uploads
-  afresh unless the share's call may have gone.
-- In the desktop app a Slack file not copied is a file card after the
-  message's own files (`message-files.tsx`, carried to the row as one
-  string), "Copying from Slack…", or "In Slack" whose own press is "Open
-  in Slack" (`openSlackFile`, by message and position; the main process
-  checks the view's `link` again with `slackFileLinkOf` and
-  `safeLinkUrl`). A view's `link` is set only when it opens Slack. Cache
-  layout 17 keeps `slack_files`.
+  refused) fails the job as `file-refused` (`slackNotSent.ts`), which
+  offers no Try again: the same file would be refused again. An upload
+  address off Slack's hosts, or one that redirects, is `unavailable`.
 - The history queue is shared by every workspace: one workspace's large
   files (a step can move 100 MiB) delay the others' file steps and
   history steps. At its concurrency of five that means at most five such
@@ -3863,8 +3874,10 @@ running it is `docs/operations/slack-bridge.md`. The traps:
   of the files sweep of its own, one batch a run, walks the messages
   from Slack deleted in the last seven days (`messages_slack_deleted_idx`,
   `slackCopiesLookBackDays`) and their files, never every copied file;
-  a rollback longer than that leaves those bytes. `skip_reason`'s check
-  does not tie it to `skipped_at`, which that Worker clears alone.
+  a rollback longer than that leaves those bytes. It walks at most
+  `slackCopiesWalkLimit` messages a run, and goes, with its index, seven
+  days after the first deploy with files. `skip_reason`'s check does not
+  tie it to `skipped_at`, which that Worker clears alone.
 
 ### Read marks in Slack
 
@@ -4439,16 +4452,11 @@ maintainer to confirm, following `docs/operations/slack-app.md` and
   its event carries `client_msg_id` and the text unchanged, the clock
   difference between Slack's `ts` and Postgres (the echo checks allow 15
   seconds).
-- Files: whether `url_private_download` and the thumbnails are always on
-  `files.slack.com` (an Enterprise or GovSlack host would stay in Slack),
-  whether a real `message_changed` shows a deleted file as a tombstone or
-  leaves it out (both are handled), whether `files.info`'s `shares` names
-  the share's message right after `files.completeUploadExternal` (else
-  Slack's event maps it, and a lost share's lookup finds nothing, fails
-  `unavailable` and waits for Try again), what `initial_comment` does with mrkdwn and
-  mention tokens, a Slack Connect file through `check_file_info`, and a
-  100 MiB copy through a real Worker into R2 (`FixedLengthStream` for the
-  upload's body is used only on Workers).
+- Files (the rest is in layer 7's PR): whether `url_private_download`
+  and the thumbnails are always on `files.slack.com` (an Enterprise Grid
+  or GovSlack host would leave every file in Slack, and `slackFileHosts`
+  would need it), and `FixedLengthStream`, used for an upload's body only
+  on Workers, on a real 100 MiB upload.
 - Read marks: whether `conversations.info` answers `last_read` for a
   user token (without it Zeke falls back to the `ts` it set itself,
   stops asking that workspace for the Worker's life, and a read further

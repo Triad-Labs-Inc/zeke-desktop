@@ -268,6 +268,15 @@ export const forgetUploadIds = (
 export const slackCopiesLookBackDays = 7;
 
 /**
+ * How many of the window's deleted messages from Slack one run walks at
+ * most, newest first, whatever they hold: the statement's bound. Hourly
+ * runs cover a rollback's deletes unless more than this many messages
+ * from Slack are deleted within an hour, the older of which then keep
+ * their copies until the files of a deleted message leave by hand.
+ */
+export const slackCopiesWalkLimit = 2_000;
+
+/**
  * The sweep's step for Slack's copied files (no uploader) still `ready`
  * on a message from Slack deleted in the last {@link slackCopiesLookBackDays}
  * days with its count at 0: a Worker from before files (a rollback) deletes
@@ -280,7 +289,12 @@ export const slackCopiesLookBackDays = 7;
  * holds for them. One statement of its own; rows another statement holds
  * are skipped. Its cost is one range of the messages Slack deleted in the
  * window and one probe of each one's files, whatever else the database
- * holds.
+ * holds, at most {@link slackCopiesWalkLimit} messages a run.
+ *
+ * Remove this step, with `messages_slack_deleted_idx`, once no Worker
+ * from before Slack files can be rolled back to: {@link slackCopiesLookBackDays}
+ * days after the first deploy with them, every message such a Worker
+ * could have deleted is out of its window.
  */
 export const markSlackCopiesOfDeletedRemoving = (
   limit: number,
@@ -296,21 +310,25 @@ export const markSlackCopiesOfDeletedRemoving = (
 
 /** The statement of {@link markSlackCopiesOfDeletedRemoving}, for a test to `EXPLAIN`. */
 export const slackCopiesOfDeletedStatement = (limit: number, scope?: SweepScope) =>
-  sql`with copies as materialized (
-    select copy.id from ${messages} as message
-    join ${messageFiles} as copy
-      on copy.message_id = message.id and copy.channel_id = message.channel_id
+  sql`with deleted as materialized (
+    select message.id, message.channel_id, message.deleted_at from ${messages} as message
     where message.deleted_at is not null and message.file_count = 0
       and message.slack_author_id is not null
       and message.deleted_at > now() - make_interval(days => ${slackCopiesLookBackDays})
-      and copy.status = 'ready'
+      ${scope === undefined ? sql`` : sql`and message.workspace_id = ${scope.workspaceId}`}
+    order by message.deleted_at desc
+    limit ${slackCopiesWalkLimit}
+  ), copies as materialized (
+    select copy.id from deleted as message
+    join ${messageFiles} as copy
+      on copy.message_id = message.id and copy.channel_id = message.channel_id
+    where copy.status = 'ready'
       -- No uploader, written as a coalesce so the uploader's index
       -- (uploader_user_id, created_at) cannot serve it: a plain "is null"
       -- lets the planner walk every copied file (all have no uploader)
       -- instead of the week's deleted messages from Slack. User ids are
       -- never empty, so '' stands for none. The plan test holds it.
       and coalesce(copy.uploader_user_id, '') = ''
-      ${scope === undefined ? sql`` : sql`and message.workspace_id = ${scope.workspaceId}`}
     order by message.deleted_at desc
     limit ${limit}
     for update of copy skip locked

@@ -14,6 +14,7 @@ CREATE TABLE "slack_files" (
 	"attempts" integer DEFAULT 0 NOT NULL,
 	"next_try_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"lease_until" timestamp with time zone,
+	"claim_seq" bigint DEFAULT 0 NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "slack_files_pkey" PRIMARY KEY("message_id","position"),
 	CONSTRAINT "slack_files_position_check" CHECK ("position" between 0 and 9),
@@ -34,6 +35,7 @@ ALTER TABLE "slack_outbound" ADD COLUMN "files_shared_at" timestamp with time zo
 ALTER TABLE "slack_outbound" ADD COLUMN "share_may_have_gone" boolean DEFAULT false NOT NULL;--> statement-breakpoint
 ALTER TABLE "slack_outbound" ADD COLUMN "claim_seq" bigint DEFAULT 0 NOT NULL;--> statement-breakpoint
 CREATE INDEX "messages_slack_deleted_idx" ON "messages" ("deleted_at") WHERE "deleted_at" is not null and "file_count" = 0 and "slack_author_id" is not null;--> statement-breakpoint
+CREATE INDEX "slack_files_slack_file_idx" ON "slack_files" ("workspace_id","slack_file_id");--> statement-breakpoint
 CREATE INDEX "slack_files_due_idx" ON "slack_files" ("next_try_at") WHERE "state" = 'queued';--> statement-breakpoint
 CREATE INDEX "slack_files_link_idx" ON "slack_files" ("link_id");--> statement-breakpoint
 CREATE INDEX "slack_messages_pickup_idx" ON "slack_messages" ("skipped_at") WHERE "skipped_at" is not null and "skip_reason" is null;--> statement-breakpoint
