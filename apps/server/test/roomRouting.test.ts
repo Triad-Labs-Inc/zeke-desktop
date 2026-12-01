@@ -508,6 +508,25 @@ describe("a channel's changed messages", () => {
       });
     }
   });
+
+  it("say when the change is messages the Slack history copy wrote, with the counts to ask for", () => {
+    const outcome = applyCommand(
+      fullRoom(),
+      edited(secret, false, { copied: true, countsChanged: true, deletedSequence: 3 }),
+      now,
+    );
+    assert.deepStrictEqual(recipients(outcome, "MessagesChanged"), ["ada-1", "grace-1"]);
+    for (const delivery of outcome.deliveries) {
+      assert.deepStrictEqual(delivery.notice, {
+        _tag: "MessagesChanged",
+        channelId: secret,
+        change: 4,
+        countsChanged: true,
+        deletedSequence: 3,
+        copied: true,
+      });
+    }
+  });
 });
 
 /** A reaction by `reactorUserId` to a message `authorUserId` wrote. */
