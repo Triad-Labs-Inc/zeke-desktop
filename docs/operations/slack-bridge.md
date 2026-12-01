@@ -176,6 +176,16 @@ the Slack app and giving the server its secrets is
   old channels leave the Channels tab and their links are turned off;
   `select count(*) from slack_people where forgotten_at is not null`
   shows the old people still waiting.
+  alone is skipped, one with text keeps its text.
+- **History.** Linking a channel starts a copy of its last 180 days in
+  Slack, newest first, through a second Cloudflare Queue,
+  `zeke-desktop-slack-history`, so a long copy never holds up live
+  messages. Each step reads one page of Slack's history (200 messages)
+  and the replies of its threads, and writes them in one transaction.
+  Copied messages sit below every live message, in Slack's order; they
+  notify nobody and are never unread for someone who had read the
+  channel to its end. Linking the same pair again copies what was missed
+  while it was off. Older than 180 days stays in Slack.
 
 ## Without Slack
 
@@ -298,6 +308,40 @@ What to look at:
   fallback for a Slack author with no name, which should almost never
   show: the server names such a person by their Slack id, and an app
   "Slack app".)
+
+## The history copy
+
+Each link's copy is a row of `slack_history_copies` (a link made again
+has one more). Its progress shows as "Copying history · N%" in
+Settings › Slack › Channels and in the panel of the "History from Slack"
+line in the channel; N is the share of the time back to where the copy
+stops that is copied (Slack never says how many messages a channel
+has), not of the messages.
+
+- **Progress.** `select state, walk_ts, walk_done, jsonb_array_length(threads),
+copied_count, moved_at from slack_history_copies where state <> 'done'`.
+  `walk_ts` is the Slack time of the oldest message read so far; once
+  `walk_done`, only threads' replies are left.
+- **A copy that does not move.** `moved_at` stays old. The hourly sweep
+  sends a copy that has not moved for ten minutes to the queue again, up
+  to 50 a run, so a lost queue message or a deploy costs at most an hour.
+  If it still does not move:
+  - "A Slack history copy waits: nobody connected can read its channel."
+    in the logs: the link shows "Needs attention". Someone connected
+    joins the channel in Slack (or connects their account); the next
+    sweep goes on.
+  - A `slack_pauses` row for `conversations.history` or
+    `conversations.replies`: Slack's rate limit (Tier 3, 50+ calls a
+    minute per method and Slack workspace for an internal app). The step
+    comes back after Slack's `Retry-After`.
+  - "A Slack history step failed; it is tried again later.": a database
+    or code failure; the queue retries it with a backoff.
+- **`failed` with `no-room`.** The channel was linked about 500 times,
+  and no sequences are left to reserve for a copy. Live messages still
+  arrive; nothing older is copied.
+- A copy skips messages Zeke cannot show ("The Slack history copy skipped
+  N messages it cannot show."): files alone (files are carried later),
+  or an author Slack would not describe.
 
 ## When something is wrong
 
