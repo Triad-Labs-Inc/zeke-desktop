@@ -273,6 +273,7 @@ export {
   skipSlackChannelsMember,
   type SlackChannelsLease,
   type SlackChannelsPageSaved,
+  type SlackChannelsPersonPageSaved,
   type SlackChannelsPersonRead,
 } from "./slackChannelReads.ts";
 export {

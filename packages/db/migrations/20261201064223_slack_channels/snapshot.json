@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "533f86d0-7bd5-43c4-a29b-de817d3b5776",
+  "id": "80486c90-ca8f-4005-b48c-d3542f7d6dac",
   "prevIds": [
     "840a7e40-70a7-4320-8325-0a51aaa08945"
   ],
@@ -684,6 +684,22 @@
       "op": "create",
       "row": {
         "schema": "public",
+        "table": "slack_channel_members",
+        "name": "joined_event_time",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
         "table": "slack_channel_person_reads",
         "name": "workspace_id",
         "type": "uuid",
@@ -739,6 +755,22 @@
         "notNull": true,
         "dimensions": 0,
         "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_channel_person_reads",
+        "name": "due_again",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
         "generated": null,
         "identity": null,
         "entityType": "columns"
@@ -1182,6 +1214,54 @@
         "schema": "public",
         "table": "slack_channels",
         "name": "archive_marked_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_channels",
+        "name": "renamed_marked_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_channels",
+        "name": "shared_marked_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_channels",
+        "name": "marked_public_at",
         "type": "timestamp with time zone",
         "typeSchema": null,
         "notNull": false,

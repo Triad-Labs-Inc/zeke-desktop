@@ -1,5 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-import { disconnectSlackWorkspace, findLinkedChannel, findWorkspaceMember } from "@zeke/db";
+import {
+  applySlackChannelEvent,
+  disconnectSlackWorkspace,
+  findLinkedChannel,
+  findWorkspaceMember,
+} from "@zeke/db";
 import {
   endSlackChannelsReadPauseForTests,
   slackChannelsReadStateForTests,
@@ -407,6 +412,69 @@ describe("someone connecting their own account", () => {
           assert.strictEqual(count("conversations.list"), listed);
           assert.strictEqual(count("users.conversations"), own + 1);
         }),
+      ),
+    timeout,
+  );
+});
+
+describe("a person read replaced while it runs", () => {
+  it.live(
+    "starts again from their first page, never goes on with the replaced read's next page",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            addChannels(team);
+            yield* connectWorkspace(team, team.ada);
+            const rows = yield* tab(team, team.ada);
+            yield* expectJson(
+              yield* link(team, team.ada, named(rows, "general").id, { kind: "new" }),
+              200,
+              SlackChannelLinked,
+            );
+            const own = () =>
+              team.slack.calls.filter((call) => call === "users.conversations").length;
+            const before = own();
+            // While Slack answers Linus's first page, he joins a linked
+            // channel: a newer read of his own channels replaces this one.
+            team.slack.afterCall("users.conversations", before + 1, () =>
+              Effect.runPromise(
+                onDatabase(
+                  team.database,
+                  applySlackChannelEvent({
+                    teamId: team.slack.teams.test.id,
+                    event: {
+                      kind: "memberJoined",
+                      slackChannelId: ids.general,
+                      slackUserId: team.slack.people.linus.id,
+                    },
+                    eventTime: Math.floor(Date.now() / 1000),
+                  }),
+                ),
+              ),
+            );
+            const linus = yield* connectUntilCode(
+              team,
+              team.linus,
+              team.slack.people.linus,
+              undefined,
+              { purpose: "own" },
+            );
+            yield* expectJson(
+              yield* finish(team, team.linus, linus.finishCode),
+              200,
+              SlackConnectFinished,
+            );
+            // His three channels are two pages: the replaced first page,
+            // then the newer read's two, and not the replaced read's second.
+            assert.strictEqual(own(), before + 3);
+            assert.include(
+              (yield* tab(team, team.linus)).map((row) => row.name),
+              "secret",
+            );
+          }),
+        undefined,
+        { pageSize: 2 },
       ),
     timeout,
   );

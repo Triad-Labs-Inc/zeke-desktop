@@ -1588,12 +1588,18 @@ export const slackPeopleReads = pgTable(
  * - `read_id` and `gone`: the read that last saw it, and whether the last
  *   complete read did not (deleted, or private and nobody who connected is
  *   in it any more). A row is never deleted: a link may name it.
- * - `marked_private_at`, `deleted_marked_at` and `archive_marked_at`:
- *   when Slack's event last said it became private, was deleted, or was
- *   archived or unarchived. A page read that started before then keeps
- *   what the event said: it may have been fetched before the change, and
- *   a stale page must never make a private channel public or a deleted
- *   one live again.
+ * - `marked_private_at`, `deleted_marked_at`, `archive_marked_at`,
+ *   `renamed_marked_at` and `shared_marked_at`: when Slack's event last
+ *   said it became private, was deleted, was archived or unarchived, was
+ *   renamed, or was shared or unshared. A page read that started before
+ *   then keeps what the event said: it may have been fetched before the
+ *   change, and a stale page must never make a private channel public, a
+ *   deleted one live again, or undo a rename or a share.
+ * - `marked_public_at`: when it was last made public, by Slack's
+ *   `channel_convert_to_public` (its `event_time`) or by a page whose read
+ *   started then and found it public. A private channel's event Slack
+ *   dispatched before then is older than that, and never makes it private
+ *   again.
  *
  * Which connected people are in each channel is `slack_channel_members`.
  */
@@ -1617,6 +1623,9 @@ export const slackChannels = pgTable(
     markedPrivateAt: timestamp("marked_private_at", { withTimezone: true }),
     deletedMarkedAt: timestamp("deleted_marked_at", { withTimezone: true }),
     archiveMarkedAt: timestamp("archive_marked_at", { withTimezone: true }),
+    renamedMarkedAt: timestamp("renamed_marked_at", { withTimezone: true }),
+    sharedMarkedAt: timestamp("shared_marked_at", { withTimezone: true }),
+    markedPublicAt: timestamp("marked_public_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -1654,8 +1663,11 @@ export const slackChannels = pgTable(
  * next read and counts for nothing: every use joins the connected
  * `slack_accounts` rows. `seen_at` is when a page or a join last saw it:
  * once a read has gone through someone's channels, their rows not seen
- * since that read started go. Who left which channel, and when, is
- * `slack_channel_departures`.
+ * since that read started go. `joined_event_time` is when Slack
+ * dispatched the join that last added the row (its `event_time`), or
+ * `null` when a page added it: a leave dispatched at or before it is older
+ * than that join, and never takes the row away. Who left which channel,
+ * and when, is `slack_channel_departures`.
  */
 export const slackChannelMembers = pgTable(
   "slack_channel_members",
@@ -1664,6 +1676,7 @@ export const slackChannelMembers = pgTable(
     slackChannelId: text("slack_channel_id").notNull(),
     slackUserId: text("slack_user_id").notNull(),
     seenAt: timestamp("seen_at", { withTimezone: true }).defaultNow().notNull(),
+    joinedEventTime: timestamp("joined_event_time", { withTimezone: true }),
   },
   (table) => [
     primaryKey({ columns: [table.workspaceId, table.slackChannelId, table.slackUserId] }),
@@ -1688,7 +1701,8 @@ export const slackChannelMembers = pgTable(
  * whose event Slack dispatched before `left_event_time`: either may be
  * older than the leave, and a private channel is only for the people in
  * it. No foreign key to `slack_channels`: a leave of a channel Zeke does
- * not know yet counts too. The end of a read deletes those a day old.
+ * not know yet counts too. The end of a read deletes those a day old
+ * and older than every person read under way (`slack_channel_person_reads`).
  */
 export const slackChannelDepartures = pgTable(
   "slack_channel_departures",
@@ -1714,6 +1728,9 @@ export const slackChannelDepartures = pgTable(
  * Their own account connected, or they joined a channel Zeke must look at
  * again. `cursor` is their next page; `started_at` when this read of them
  * started, which the page guards and the end of their pages compare with.
+ * `due_again`: they were made due again while a page of theirs was
+ * already saved, so their last page starts a fresh read of them in place
+ * of ending it (restarting it there would let joins in a row starve it).
  */
 export const slackChannelPersonReads = pgTable(
   "slack_channel_person_reads",
@@ -1724,6 +1741,7 @@ export const slackChannelPersonReads = pgTable(
     slackUserId: text("slack_user_id").notNull(),
     cursor: text("cursor"),
     startedAt: timestamp("started_at", { withTimezone: true }).defaultNow().notNull(),
+    dueAgain: boolean("due_again").notNull().default(false),
   },
   (table) => [primaryKey({ columns: [table.workspaceId, table.slackUserId] })],
 );

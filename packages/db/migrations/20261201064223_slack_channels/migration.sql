@@ -12,6 +12,7 @@ CREATE TABLE "slack_channel_members" (
 	"slack_channel_id" text,
 	"slack_user_id" text,
 	"seen_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"joined_event_time" timestamp with time zone,
 	CONSTRAINT "slack_channel_members_pkey" PRIMARY KEY("workspace_id","slack_channel_id","slack_user_id")
 );
 --> statement-breakpoint
@@ -20,6 +21,7 @@ CREATE TABLE "slack_channel_person_reads" (
 	"slack_user_id" text,
 	"cursor" text,
 	"started_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"due_again" boolean DEFAULT false NOT NULL,
 	CONSTRAINT "slack_channel_person_reads_pkey" PRIMARY KEY("workspace_id","slack_user_id")
 );
 --> statement-breakpoint
@@ -57,6 +59,9 @@ CREATE TABLE "slack_channels" (
 	"marked_private_at" timestamp with time zone,
 	"deleted_marked_at" timestamp with time zone,
 	"archive_marked_at" timestamp with time zone,
+	"renamed_marked_at" timestamp with time zone,
+	"shared_marked_at" timestamp with time zone,
+	"marked_public_at" timestamp with time zone,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "slack_channels_workspace_slack_channel_key" UNIQUE("workspace_id","slack_channel_id"),
 	CONSTRAINT "slack_channels_lengths_check" CHECK (char_length("name") between 1 and 100 and char_length("slack_channel_id") <= 64)

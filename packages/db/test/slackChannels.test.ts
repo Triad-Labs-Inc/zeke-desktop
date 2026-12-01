@@ -56,6 +56,7 @@ import {
 import {
   channels,
   messages,
+  slackChannelDepartures,
   slackChannelMembers,
   slackChannelPersonReads,
   slackChannelReads,
@@ -2089,7 +2090,10 @@ describe("a channel id that changes onto one with a link", () => {
         Effect.gen(function* () {
           for (const olderOnOld of [true, false]) {
             const team = yield* makeTeam;
-            yield* readUsual(team);
+            // Only a private channel's id changes: a read stored the new id already.
+            const hiring = channel("G0000HIR01", "hiring", { isPrivate: true });
+            const budget = channel("G0000BUD01", "budget", { isPrivate: true });
+            yield* read(team, [], [["U0000OWN01", [hiring, budget]]]);
             const owner = yield* team.memberOf(team.owner);
             const rows = yield* tabOf(team, team.owner);
             const link = (name: string) =>
@@ -2097,13 +2101,13 @@ describe("a channel id that changes onto one with a link", () => {
                 slackChannelRowId: rowNamed(rows, name).id,
                 target: { kind: "new" },
               });
-            const first = yield* link(olderOnOld ? "hiring" : "general");
+            const first = yield* link(olderOnOld ? "hiring" : "budget");
             // Linked a moment later, so the order is plain.
             yield* Effect.sleep("20 millis");
-            const second = yield* link(olderOnOld ? "general" : "hiring");
+            const second = yield* link(olderOnOld ? "budget" : "hiring");
             const outcome = yield* applySlackChannelEvent({
               teamId: team.teamId,
-              event: { kind: "idChanged", oldChannelId: "G0000HIR01", newChannelId: "C0000GEN01" },
+              event: { kind: "idChanged", oldChannelId: "G0000HIR01", newChannelId: "G0000BUD01" },
             });
             assert.deepStrictEqual(outcome, {
               workspaceId: team.workspaceId,
@@ -2114,21 +2118,21 @@ describe("a channel id that changes onto one with a link", () => {
             assert.deepStrictEqual(yield* storedLink(first.linkId), {
               status: "active",
               unlinkedReason: null,
-              slackChannelId: "C0000GEN01",
+              slackChannelId: "G0000BUD01",
             });
             assert.deepStrictEqual(yield* storedLink(second.linkId), {
               status: "unlinked",
               unlinkedReason: "same-slack-channel",
-              slackChannelId: olderOnOld ? "C0000GEN01" : "G0000HIR01",
+              slackChannelId: olderOnOld ? "G0000BUD01" : "G0000HIR01",
             });
             const linked = yield* findLinkedChannel({
               teamId: team.teamId,
-              slackChannelId: "C0000GEN01",
+              slackChannelId: "G0000BUD01",
             });
             assert.strictEqual(linked?.channelId, first.channelId);
             assert.isTrue((yield* storedChannel(team, "G0000HIR01")).gone);
             // Who was in the old one is in the new one.
-            assert.isTrue(yield* isMemberRow(team, "C0000GEN01", "U0000OWN01"));
+            assert.isTrue(yield* isMemberRow(team, "G0000BUD01", "U0000OWN01"));
           }
         }),
       ),
@@ -2271,5 +2275,401 @@ describe("the link dialog's choices and a row after a change", () => {
           );
         }),
       ),
+  );
+});
+
+/** The departure of `slackUserId` from Slack channel `slackChannelId`, as stored. */
+const departureOf = (team: Team, slackChannelId: string, slackUserId: string) =>
+  Effect.gen(function* () {
+    const [row] = yield* drizzleOf(yield* Database)
+      .select({
+        leftAt: sql<string>`${slackChannelDepartures.leftAt}::text`,
+        leftEventTime: sql<string | null>`${slackChannelDepartures.leftEventTime}::text`,
+      })
+      .from(slackChannelDepartures)
+      .where(
+        and(
+          eq(slackChannelDepartures.workspaceId, team.workspaceId),
+          eq(slackChannelDepartures.slackChannelId, slackChannelId),
+          eq(slackChannelDepartures.slackUserId, slackUserId),
+        ),
+      );
+    return row;
+  });
+
+/** The name and share of Slack channel row `slackChannelId`, as stored. */
+const namedChannel = (team: Team, slackChannelId: string) =>
+  Effect.gen(function* () {
+    const [row] = yield* drizzleOf(yield* Database)
+      .select({ name: slackChannels.name, isShared: slackChannels.isShared })
+      .from(slackChannels)
+      .where(
+        and(
+          eq(slackChannels.workspaceId, team.workspaceId),
+          eq(slackChannels.slackChannelId, slackChannelId),
+        ),
+      );
+    assert.isDefined(row);
+    return row;
+  });
+
+/** The read of `slackUserId`'s own channels, as stored. */
+const personReadOf = (team: Team, slackUserId: string) =>
+  Effect.gen(function* () {
+    const [row] = yield* drizzleOf(yield* Database)
+      .select({
+        cursor: slackChannelPersonReads.cursor,
+        startedAt: sql<string>`${slackChannelPersonReads.startedAt}::text`,
+        dueAgain: slackChannelPersonReads.dueAgain,
+      })
+      .from(slackChannelPersonReads)
+      .where(
+        and(
+          eq(slackChannelPersonReads.workspaceId, team.workspaceId),
+          eq(slackChannelPersonReads.slackUserId, slackUserId),
+        ),
+      );
+    assert.isDefined(row);
+    return row;
+  });
+
+/** Slack's `event_time` `seconds` from now. */
+const eventTimeIn = (seconds: number) => Math.floor(Date.now() / 1000) + seconds;
+
+describe("a leave Slack dispatched before the person was back in", () => {
+  it.live("never takes them out again, and leaves the leave noted as it was", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam;
+        yield* team.connect(team.member, "U0000MEM01", "own");
+        const design = channel("C0000DES01", "design");
+        yield* read(
+          team,
+          [design],
+          [
+            ["U0000MEM01", []],
+            ["U0000OWN01", [design]],
+          ],
+        );
+        const event = (kind: "memberJoined" | "memberLeft", eventTime: number) =>
+          applySlackChannelEvent({
+            teamId: team.teamId,
+            event: { kind, slackChannelId: "C0000DES01", slackUserId: "U0000MEM01" },
+            eventTime,
+          });
+        const isIn = isMemberRow(team, "C0000DES01", "U0000MEM01");
+        yield* event("memberJoined", 1_700_000_200);
+        assert.isTrue(yield* isIn);
+        // A leave from before that join, delivered late.
+        const late = yield* event("memberLeft", 1_700_000_150);
+        assert.deepStrictEqual(late, {
+          workspaceId: team.workspaceId,
+          changed: false,
+          readDue: false,
+          linksChanged: false,
+        });
+        assert.isTrue(yield* isIn);
+        assert.isUndefined(yield* departureOf(team, "C0000DES01", "U0000MEM01"));
+        // They leave, and join again.
+        yield* event("memberLeft", 1_700_000_300);
+        assert.isFalse(yield* isIn);
+        const noted = yield* departureOf(team, "C0000DES01", "U0000MEM01");
+        assert.isDefined(noted);
+        yield* event("memberJoined", 1_700_000_400);
+        assert.isTrue(yield* isIn);
+        // Slack sends that leave again.
+        assert.isFalse((yield* event("memberLeft", 1_700_000_300))?.changed);
+        assert.isTrue(yield* isIn);
+        assert.deepStrictEqual(yield* departureOf(team, "C0000DES01", "U0000MEM01"), noted);
+        // A leave after the join counts.
+        assert.isTrue((yield* event("memberLeft", 1_700_000_500))?.changed);
+        assert.isFalse(yield* isIn);
+      }),
+    ),
+  );
+});
+
+describe("a private channel's event dispatched before the channel was made public", () => {
+  it.live("never makes it private again nor unlinks it; a later one does", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam;
+        const hiring = channel("G0000HIR01", "hiring", { isPrivate: true });
+        yield* read(team, [], [["U0000OWN01", [hiring]]]);
+        yield* applySlackChannelEvent({
+          teamId: team.teamId,
+          event: { kind: "madePublic", slackChannelId: "G0000HIR01" },
+          eventTime: eventTimeIn(-100),
+        });
+        // The read Slack's message started confirms it.
+        const madePublic = channel("G0000HIR01", "hiring");
+        yield* read(team, [madePublic], [["U0000OWN01", [madePublic]]]);
+        assert.isFalse((yield* storedChannel(team, "G0000HIR01")).isPrivate);
+        const made = yield* linkSlackChannel(yield* team.memberOf(team.owner), {
+          slackChannelRowId: rowNamed(yield* tabOf(team, team.owner), "hiring").id,
+          target: { kind: "new" },
+        });
+        const privateEvent = (eventTime: number) =>
+          applySlackChannelEvent({
+            teamId: team.teamId,
+            event: {
+              kind: "archived",
+              slackChannelId: "G0000HIR01",
+              archived: false,
+              inPrivate: true,
+            },
+            eventTime,
+          });
+        // `group_unarchive` from while it was private, delivered late.
+        const stale = yield* privateEvent(eventTimeIn(-200));
+        assert.isFalse(stale?.readDue);
+        assert.isFalse((yield* storedChannel(team, "G0000HIR01")).isPrivate);
+        assert.strictEqual((yield* storedLink(made.linkId)).status, "active");
+        // One dispatched since: it is private again.
+        const fresh = yield* privateEvent(eventTimeIn(60));
+        assert.isTrue(fresh?.linksChanged);
+        assert.isTrue((yield* storedChannel(team, "G0000HIR01")).isPrivate);
+        assert.strictEqual((yield* storedLink(made.linkId)).unlinkedReason, "now-private");
+      }),
+    ),
+  );
+});
+
+describe("a stale page and an event's rename or share", () => {
+  it.live(
+    "never undoes either, nor says a linked channel was renamed, until a read started after them",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          yield* readUsual(team);
+          yield* linkSlackChannel(yield* team.memberOf(team.owner), {
+            slackChannelRowId: rowNamed(yield* tabOf(team, team.owner), "design").id,
+            target: { kind: "new" },
+          });
+          const lease = yield* startFullRead(team, []);
+          yield* applySlackChannelEvent({
+            teamId: team.teamId,
+            event: { kind: "renamed", slackChannelId: "C0000DES01", name: "design-team" },
+          });
+          yield* applySlackChannelEvent({
+            teamId: team.teamId,
+            event: { kind: "shared", slackChannelId: "C0000GEN01", shared: true },
+          });
+          // Fetched before both events.
+          const page = yield* saveSlackChannelsMemberPage({
+            lease,
+            slackUserId: "U0000OWN01",
+            channels: [channel("C0000GEN01", "general"), channel("C0000DES01", "design")],
+            nextCursor: null,
+          });
+          assert.isTrue(page.saved);
+          assert.isFalse(page.linksChanged);
+          assert.isTrue(yield* endSlackChannelsRead({ lease }));
+          assert.strictEqual((yield* namedChannel(team, "C0000DES01")).name, "design-team");
+          assert.isTrue((yield* namedChannel(team, "C0000GEN01")).isShared);
+          // A read started after them takes Slack's word again.
+          yield* requestSlackChannelsRefresh(yield* team.memberOf(team.owner));
+          const again = yield* read(
+            team,
+            [channel("C0000GEN01", "general"), channel("C0000DES01", "design")],
+            [],
+          );
+          assert.isTrue(again.linksChanged);
+          assert.strictEqual((yield* namedChannel(team, "C0000DES01")).name, "design");
+          assert.isFalse((yield* namedChannel(team, "C0000GEN01")).isShared);
+        }),
+      ),
+  );
+});
+
+describe("a channel id that changes on a row held as public", () => {
+  it.live("makes it private, as only a private channel's id changes, unlinking its link", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam;
+        yield* readUsual(team);
+        const made = yield* linkSlackChannel(yield* team.memberOf(team.owner), {
+          slackChannelRowId: rowNamed(yield* tabOf(team, team.owner), "design").id,
+          target: { kind: "new" },
+        });
+        const outcome = yield* applySlackChannelEvent({
+          teamId: team.teamId,
+          event: { kind: "idChanged", oldChannelId: "C0000DES01", newChannelId: "C0000DES02" },
+        });
+        assert.deepStrictEqual(outcome, {
+          workspaceId: team.workspaceId,
+          changed: true,
+          readDue: true,
+          linksChanged: true,
+        });
+        assert.isTrue((yield* storedChannel(team, "C0000DES02")).isPrivate);
+        assert.deepStrictEqual(yield* storedLink(made.linkId), {
+          status: "unlinked",
+          unlinkedReason: "now-private",
+          slackChannelId: "C0000DES02",
+        });
+        const [state] = yield* drizzleOf(yield* Database)
+          .select({ due: slackChannelReads.due })
+          .from(slackChannelReads)
+          .where(eq(slackChannelReads.workspaceId, team.workspaceId));
+        assert.isTrue(state?.due);
+      }),
+    ),
+  );
+});
+
+describe("a person read made due again", () => {
+  it.live(
+    "goes on past its first page and starts afresh after its last; before its first page saved, it is replaced",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          yield* readUsual(team);
+          yield* team.connect(team.member, "U0000MEM01", "own");
+          yield* linkSlackChannel(yield* team.memberOf(team.owner), {
+            slackChannelRowId: rowNamed(yield* tabOf(team, team.owner), "design").id,
+            target: { kind: "new" },
+          });
+          // A join to a linked channel makes their own channels due again.
+          const joinDesign = (eventTime: number) =>
+            applySlackChannelEvent({
+              teamId: team.teamId,
+              event: {
+                kind: "memberJoined",
+                slackChannelId: "C0000DES01",
+                slackUserId: "U0000MEM01",
+              },
+              eventTime,
+            });
+          const secret = channel("G0000SEC01", "secret", { isPrivate: true });
+          const lease = yield* claim(team);
+          const next = nextSlackChannelsPersonRead({ lease, slackUserIds: ["U0000MEM01"] });
+          const person = yield* next;
+          assert.isDefined(person);
+          const first = yield* saveSlackChannelsPersonPage({
+            lease,
+            person,
+            channels: [secret],
+            nextCursor: "page-2",
+          });
+          assert.deepStrictEqual(first, { saved: true, linksChanged: false, replaced: false });
+          yield* joinDesign(1_700_000_000);
+          // Past its first page: it goes on, due again.
+          assert.deepStrictEqual(yield* personReadOf(team, "U0000MEM01"), {
+            cursor: "page-2",
+            startedAt: person.startedAt,
+            dueAgain: true,
+          });
+          const last = yield* saveSlackChannelsPersonPage({
+            lease,
+            person,
+            channels: [],
+            nextCursor: null,
+          });
+          assert.isFalse(last.replaced);
+          assert.isTrue(yield* isMemberRow(team, "G0000SEC01", "U0000MEM01"));
+          // Its last page starts a fresh read of them.
+          const fresh = yield* personReadOf(team, "U0000MEM01");
+          assert.strictEqual(fresh.cursor, null);
+          assert.isFalse(fresh.dueAgain);
+          assert.notStrictEqual(fresh.startedAt, person.startedAt);
+          // Made due again before its first page is saved: it is replaced.
+          const again = yield* next;
+          assert.isDefined(again);
+          yield* joinDesign(1_700_000_100);
+          const replaced = yield* saveSlackChannelsPersonPage({
+            lease,
+            person: again,
+            channels: [],
+            nextCursor: null,
+          });
+          assert.deepStrictEqual(replaced, { saved: true, linksChanged: false, replaced: true });
+          assert.isTrue(yield* isMemberRow(team, "G0000SEC01", "U0000MEM01"));
+          const newest = yield* next;
+          assert.isDefined(newest);
+          assert.notStrictEqual(newest.startedAt, again.startedAt);
+          const done = yield* saveSlackChannelsPersonPage({
+            lease,
+            person: newest,
+            channels: [secret, channel("C0000DES01", "design")],
+            nextCursor: null,
+          });
+          assert.isFalse(done.replaced);
+          assert.deepStrictEqual(yield* personReadsDue(team), []);
+        }),
+      ),
+  );
+
+  it.live("is the same read whatever text names when it started", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam;
+        yield* readUsual(team);
+        yield* team.connect(team.member, "U0000MEM01", "own");
+        const lease = yield* claim(team);
+        const person = yield* nextSlackChannelsPersonRead({ lease, slackUserIds: ["U0000MEM01"] });
+        assert.isDefined(person);
+        // The same instant, to the microsecond, in another zone's words.
+        const result = yield* drizzleOf(yield* Database).execute<{ text: string }>(
+          sql`select to_char(${person.startedAt}::timestamptz at time zone 'Asia/Kolkata',
+            'YYYY-MM-DD"T"HH24:MI:SS.US') || '+05:30' as text`,
+        );
+        const elsewhere = result.rows[0]?.text;
+        assert.isDefined(elsewhere);
+        assert.notStrictEqual(elsewhere, person.startedAt);
+        const saved = yield* saveSlackChannelsPersonPage({
+          lease,
+          person: { ...person, startedAt: elsewhere },
+          channels: [channel("G0000SEC01", "secret", { isPrivate: true })],
+          nextCursor: null,
+        });
+        assert.isFalse(saved.replaced);
+        assert.isTrue(yield* isMemberRow(team, "G0000SEC01", "U0000MEM01"));
+        assert.deepStrictEqual(yield* personReadsDue(team), []);
+      }),
+    ),
+  );
+});
+
+describe("the end of a read", () => {
+  it.live("keeps a leave newer than a person read under way, however old", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam;
+        yield* team.connect(team.member, "U0000MEM01", "own");
+        const drizzle = drizzleOf(yield* Database);
+        // Their read started three days ago and is still under way.
+        yield* drizzle
+          .update(slackChannelPersonReads)
+          .set({ startedAt: sql`now() - interval '3 days'`, cursor: "page-2" })
+          .where(eq(slackChannelPersonReads.workspaceId, team.workspaceId));
+        yield* drizzle.insert(slackChannelDepartures).values([
+          {
+            workspaceId: team.workspaceId,
+            slackChannelId: "G0000SEC01",
+            slackUserId: "U0000MEM01",
+            leftAt: sql`now() - interval '2 days'`,
+          },
+          {
+            workspaceId: team.workspaceId,
+            slackChannelId: "G0000OLD01",
+            slackUserId: "U0000MEM01",
+            leftAt: sql`now() - interval '4 days'`,
+          },
+        ]);
+        yield* read(team, [], [["U0000OWN01", []]]);
+        assert.isDefined(yield* departureOf(team, "G0000SEC01", "U0000MEM01"));
+        assert.isUndefined(yield* departureOf(team, "G0000OLD01", "U0000MEM01"));
+        // With no person read under way, a day is enough.
+        yield* drizzle
+          .delete(slackChannelPersonReads)
+          .where(eq(slackChannelPersonReads.workspaceId, team.workspaceId));
+        yield* requestSlackChannelsRefresh(yield* team.memberOf(team.owner));
+        yield* read(team, [], [["U0000OWN01", []]]);
+        assert.isUndefined(yield* departureOf(team, "G0000SEC01", "U0000MEM01"));
+      }),
+    ),
   );
 });

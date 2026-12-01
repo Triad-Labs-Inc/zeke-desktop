@@ -280,7 +280,8 @@ export const makeChannelsReader = (deps: {
           if (!(yield* steps.timeForMore(settings.membersGap))) {
             return nothingDone;
           }
-          if (answer.success.nextCursor === null) {
+          // A newer read of them replaced this one: it starts from its own place.
+          if (saved.replaced || answer.success.nextCursor === null) {
             break;
           }
           cursor = answer.success.nextCursor;

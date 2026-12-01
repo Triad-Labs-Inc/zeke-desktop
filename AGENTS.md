@@ -2973,15 +2973,24 @@ the steps are the header of
   `gone`, unless a person was skipped. Someone's own connect, or a join
   to a linked or `gone` channel, makes only that person's channels due
   (`slack_channel_person_reads`), read once no whole read is due, so
-  connections one after another never restart a read under way.
+  connections one after another never restart a read under way. Made
+  due again past its first page, a person's read goes on and its last
+  page starts a fresh one (`due_again`), so joins in a row never starve
+  it; before its first page, the newer read replaces it and the run
+  moves on to that one (`replaced`). Its start is compared as a
+  timestamp (`= $1::timestamptz`), never as text.
 - An event wins over a page fetched before it: a page whose read started
   before a leave never puts the person back (`slack_channel_departures`,
-  pruned a day after), nor does a join Slack dispatched (`event_time`) at
-  or before the leave (the joiner's own channels are read instead); a
-  page never undoes an archive, unarchive or delete an event marked
-  after its read started (`archive_marked_at`, `deleted_marked_at`), nor
-  makes public a row made private since (`marked_private_at`).
-  Membership rows carry `seen_at`, not a read id. A link to a new channel
+  pruned a day after and only before every person read under way), nor
+  does a join Slack dispatched (`event_time`) at or before the leave
+  (the joiner's own channels are read instead); a leave dispatched at or
+  before the join that put them back (`joined_event_time`), or one
+  already noted while they are back, changes nothing; a page never
+  undoes an archive, unarchive, delete, rename or share an event marked
+  after its read started (`archive_marked_at`, `deleted_marked_at`,
+  `renamed_marked_at`, `shared_marked_at`), nor makes public a row made
+  private since (`marked_private_at`). Membership rows carry `seen_at`,
+  not a read id. A link to a new channel
   reads who to add again under the Slack lock.
 - A private Slack channel is for the people in it in Slack, admins
   included: the tab, its count and the link dialog list one only for
@@ -3009,8 +3018,12 @@ the steps are the header of
   it makes the row public. Any `group_*` event (and the `group_archive`
   and `group_unarchive` subtypes) about a row held as public takes the
   same path: a channel made private with nobody connected in it sends no
-  convert message. `channel_convert_to_public` only starts a fresh read:
-  only Slack's own answer makes a row public.
+  convert message; not one Slack dispatched before the row was last made
+  public (`marked_public_at`: the convert's `event_time`, or the start
+  of the read whose page found it public). `channel_id_changed` on a row
+  held as public takes it too: only a private channel's id changes.
+  `channel_convert_to_public` only starts a fresh read: only Slack's own
+  answer makes a row public.
 - "Needs attention" is worked out when the tab is read, never stored:
   deleted, archived, `gone`, its boundary not read (`not-read`), or
   nobody connected in it (membership rows join the connected

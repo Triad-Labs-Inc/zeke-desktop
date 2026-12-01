@@ -301,6 +301,16 @@ export interface SlackChannelsPageSaved {
 
 const notSaved: SlackChannelsPageSaved = { saved: false, linksChanged: false };
 
+/** What saving a page of a person's own channels did. */
+export interface SlackChannelsPersonPageSaved extends SlackChannelsPageSaved {
+  /**
+   * A newer read of them replaced this one: nothing was saved, and the
+   * run goes on with {@link nextSlackChannelsPersonRead}, never with this
+   * read's next page.
+   */
+  readonly replaced: boolean;
+}
+
 /**
  * Inside a page's save, after its other rows: unlinks the linked channels
  * the page found private ({@link unlinkNowPrivateLinks}), and answers the
@@ -536,40 +546,42 @@ export const nextSlackChannelsPersonRead = (input: {
  * started since saves nothing here): the channels, their membership of
  * each, and their next page's cursor. Their last page (`nextCursor`
  * `null`) deletes their membership rows not seen since their read started,
- * and they are no longer due. Pages are judged by when their read
- * started, as a whole read's are.
+ * and they are no longer due, unless they were made due again meanwhile
+ * (`due_again`), when a fresh read of them starts. Pages are judged by
+ * when their read started, as a whole read's are. A read of them that a
+ * newer one replaced saves nothing and says so (`replaced`).
  */
 export const saveSlackChannelsPersonPage = (input: {
   readonly lease: SlackChannelsLease;
   readonly person: SlackChannelsPersonRead;
   readonly channels: ReadonlyArray<SlackChannelInput>;
   readonly nextCursor: string | null;
-}): Effect.Effect<SlackChannelsPageSaved, DatabaseError, Database> =>
+}): Effect.Effect<SlackChannelsPersonPageSaved, DatabaseError, Database> =>
   Effect.gen(function* () {
     const { lease, person } = input;
     if (!isSlackIdShape(person.slackUserId)) {
-      return notSaved;
+      return { ...notSaved, replaced: false };
     }
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         if ((yield* holdsLease(tx, lease)) === undefined) {
-          return notSaved;
+          return { ...notSaved, replaced: false };
         }
         const ofPerson = and(
           eq(slackChannelPersonReads.workspaceId, lease.workspaceId),
           eq(slackChannelPersonReads.slackUserId, person.slackUserId),
-          sql`${slackChannelPersonReads.startedAt}::text = ${person.startedAt}`,
+          sql`${slackChannelPersonReads.startedAt} = ${person.startedAt}::timestamptz`,
         );
         const [current] = yield* tx
-          .select({ slackUserId: slackChannelPersonReads.slackUserId })
+          .select({ dueAgain: slackChannelPersonReads.dueAgain })
           .from(slackChannelPersonReads)
           .where(ofPerson)
           .for("update")
           .pipe(Effect.mapError(toDatabaseError));
         if (current === undefined) {
           // A newer read of them replaced this one: its pages count, not these.
-          return { saved: true, linksChanged: false };
+          return { saved: true, linksChanged: false, replaced: true };
         }
         const upserted = yield* savePersonChannels(tx, lease, {
           slackUserId: person.slackUserId,
@@ -578,11 +590,18 @@ export const saveSlackChannelsPersonPage = (input: {
           last: input.nextCursor === null,
         });
         yield* (
-          input.nextCursor === null
-            ? tx.delete(slackChannelPersonReads).where(ofPerson)
-            : tx.update(slackChannelPersonReads).set({ cursor: input.nextCursor }).where(ofPerson)
+          input.nextCursor !== null
+            ? tx.update(slackChannelPersonReads).set({ cursor: input.nextCursor }).where(ofPerson)
+            : current.dueAgain
+              ? // Made due again meanwhile: a fresh read of them, from their first page.
+                tx
+                  .update(slackChannelPersonReads)
+                  .set({ cursor: null, startedAt: sql`now()`, dueAgain: false })
+                  .where(ofPerson)
+              : tx.delete(slackChannelPersonReads).where(ofPerson)
         ).pipe(Effect.mapError(toDatabaseError));
-        return yield* savedPage(tx, lease.workspaceId, upserted);
+        const saved = yield* savedPage(tx, lease.workspaceId, upserted);
+        return { ...saved, replaced: false };
       }),
     );
   }).pipe(Effect.withSpan("saveSlackChannelsPersonPage"));
@@ -604,7 +623,7 @@ export const dropSlackChannelsPersonRead = (input: {
         and(
           eq(slackChannelPersonReads.workspaceId, input.lease.workspaceId),
           eq(slackChannelPersonReads.slackUserId, input.person.slackUserId),
-          sql`${slackChannelPersonReads.startedAt}::text = ${input.person.startedAt}`,
+          sql`${slackChannelPersonReads.startedAt} = ${input.person.startedAt}::timestamptz`,
         ),
       )
       .pipe(Effect.mapError(toDatabaseError));
@@ -684,13 +703,16 @@ export const endSlackChannelsRead = (input: {
             ),
           )
           .pipe(Effect.mapError(toDatabaseError));
-        // A leave a day old is older than any page or late join still to come.
+        // A leave a day old, and older than every person read under way, is
+        // older than any page or late join still to come.
         yield* tx
           .delete(slackChannelDepartures)
           .where(
             and(
               eq(slackChannelDepartures.workspaceId, lease.workspaceId),
-              sql`${slackChannelDepartures.leftAt} < now() - interval '1 day'`,
+              sql`${slackChannelDepartures.leftAt} < least(now() - interval '1 day', (
+                select min(${slackChannelPersonReads.startedAt}) from ${slackChannelPersonReads}
+                where ${slackChannelPersonReads.workspaceId} = ${lease.workspaceId}))`,
             ),
           )
           .pipe(Effect.mapError(toDatabaseError));
