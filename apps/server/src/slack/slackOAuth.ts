@@ -1,5 +1,4 @@
-import { slackOAuthCallbackPath } from "@zeke/shared";
-import { generateInviteCode, hashInviteCode } from "../inviteCodes.ts";
+import { slackAuthorizeAddress, slackOAuthCallbackPath } from "@zeke/shared";
 
 /**
  * The OAuth side of connecting Slack: the scopes, Slack's authorize
@@ -31,9 +30,6 @@ export const slackUserScopes = [
   "groups:write",
 ] as const;
 
-/** Slack's authorize address. */
-const slackAuthorizeBase = "https://slack.com/oauth/v2/authorize";
-
 /**
  * The redirect address, from the server's public origin only, never from
  * a request: the authorize step and `oauth.v2.access` must name the same
@@ -48,16 +44,10 @@ export const slackAuthorizeUrl = (input: {
   readonly state: string;
   readonly redirectUri: string;
 }) => {
-  const url = new URL(slackAuthorizeBase);
+  const url = new URL(slackAuthorizeAddress);
   url.searchParams.set("client_id", input.clientId);
   url.searchParams.set("user_scope", slackUserScopes.join(","));
   url.searchParams.set("state", input.state);
   url.searchParams.set("redirect_uri", input.redirectUri);
   return url.toString();
 };
-
-/** A one-time value (the state sent to Slack, the finish code): 32 random bytes, base64url. */
-export const generateOneTimeValue = generateInviteCode;
-
-/** The SHA-256 of a one-time value, as stored: never the value itself. */
-export const hashOneTimeValue = hashInviteCode;

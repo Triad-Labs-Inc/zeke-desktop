@@ -1,6 +1,8 @@
 import {
   type Database,
   disconnectSlackWorkspace,
+  type EncryptedSlackToken,
+  endSlackConnectAttempt,
   findSlackConnectFinish,
   findSlackConnection,
   findWorkspaceMember,
@@ -8,6 +10,7 @@ import {
   holdSlackConnectResult,
   markSlackAppUninstalled,
   markSlackTokensRevoked,
+  type RemovedSlackToken,
   type SlackConnectionDetails,
   spendSlackConnectState,
   startSlackConnectAttempt,
@@ -29,16 +32,28 @@ import {
 } from "@zeke/shared";
 import { Context, DateTime, Effect, Option, Redacted } from "effect";
 import type { SignedInUser } from "./Auth.ts";
-import { makeSlackApi, type SlackCallFailure, slackFailureName } from "./slack/slackApi.ts";
 import {
-  generateOneTimeValue,
-  hashOneTimeValue,
-  slackAuthorizeUrl,
-  slackRedirectUri,
-} from "./slack/slackOAuth.ts";
+  makeSlackApi,
+  type SlackCallFailure,
+  slackFailureName,
+  SlackMissingScope,
+  SlackNotInChannel,
+  SlackRateLimited,
+  SlackRefused,
+  SlackTokenRevoked,
+  SlackUnavailable,
+} from "./slack/slackApi.ts";
+import { generateOneTimeValue, hashOneTimeValue } from "./oneTimeValues.ts";
+import { slackAuthorizeUrl, slackRedirectUri } from "./slack/slackOAuth.ts";
 import { isSlackSigned } from "./slack/slackSignature.ts";
 import { decryptToken, encryptToken, importTokenKey, type TokenKey } from "./slack/slackTokens.ts";
-import { databaseFailures, runOn, workspacesUnavailable, writeFailures } from "./Workspaces.ts";
+import {
+  databaseFailures,
+  runOn,
+  workspaceActionNotAllowed,
+  workspacesUnavailable,
+  writeFailures,
+} from "./Workspaces.ts";
 
 /**
  * What a server with the Slack app set up holds: the app's three secrets
@@ -112,6 +127,39 @@ const logSlackFailure = (what: string, failure: SlackCallFailure) =>
   Effect.logWarning(`${what} failed at Slack: ${slackFailureName(failure)}.`);
 
 /**
+ * What the callback page says for a failed Slack call: `unavailable` when
+ * trying again later can help, `refused` otherwise. Every kind is named,
+ * so a new kind of failure does not compile until it is placed here.
+ */
+const callbackOutcomeOf = (failure: SlackCallFailure): "unavailable" | "refused" => {
+  if (failure instanceof SlackUnavailable || failure instanceof SlackRateLimited) {
+    return "unavailable";
+  }
+  if (
+    failure instanceof SlackRefused ||
+    failure instanceof SlackTokenRevoked ||
+    failure instanceof SlackMissingScope ||
+    failure instanceof SlackNotInChannel
+  ) {
+    return "refused";
+  }
+  return failure satisfies never;
+};
+
+/** A failed query of the callback, logged by category: the page says try later. */
+const callbackQueryFailed = (what: string) =>
+  Effect.logWarning(`A Slack connection query failed: ${what}`).pipe(
+    Effect.as({ kind: "unavailable" } as const),
+  );
+
+/** A stored token, with the row it belongs to: its encryption names both ids. */
+interface StoredSlackToken {
+  readonly workspaceId: string;
+  readonly userId: string;
+  readonly token: EncryptedSlackToken;
+}
+
+/**
  * The Slack bridge's server side: a workspace's connection and the steps
  * that make and end it (`slackConnections.ts` in `@zeke/db` says the
  * rules), Slack's signed events, and the sweep. `Server.ts` picks the
@@ -156,7 +204,8 @@ export class Slack extends Context.Service<
     /**
      * Finishes with the finish code, for the session's own person only,
      * still an owner or admin of the attempt's workspace. Answers which
-     * workspace and its connection now.
+     * workspace and its connection now. A refused finish ends the attempt,
+     * and its token is revoked at Slack in the background.
      */
     readonly finish: (
       user: SignedInUser,
@@ -173,15 +222,21 @@ export class Slack extends Context.Service<
 
     /**
      * Disconnects the workspace: an owner or admin only. Its tokens leave
-     * our rows at once; `revokeTokens` ends them at Slack, for the route to
-     * run in the background.
+     * our rows at once, and are revoked at Slack in the background.
      */
     readonly disconnect: (
       member: WorkspaceMember,
-    ) => Effect.Effect<
-      { readonly revokeTokens: Effect.Effect<void> },
-      WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
-    >;
+    ) => Effect.Effect<void, WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable>;
+
+    /**
+     * Revokes at Slack, in the background, the tokens a member's leaving or
+     * removal took out of workspace `workspaceId` (`leaveWorkspace`,
+     * `removeWorkspaceMember`). Returns at once and never fails.
+     */
+    readonly revokeRemovedTokens: (
+      workspaceId: string,
+      removed: ReadonlyArray<RemovedSlackToken>,
+    ) => Effect.Effect<void>;
 
     /** Whether a request to the events address is Slack's (`slackSignature.ts`). */
     readonly isSigned: (input: {
@@ -201,7 +256,10 @@ export class Slack extends Context.Service<
       teamId: string,
     ) => Effect.Effect<string | undefined, WorkspacesUnavailable>;
 
-    /** The hourly sweep of expired attempts. Logs a failure; never fails. */
+    /**
+     * The hourly sweep of expired attempts, revoking at Slack the tokens of
+     * those approved and never finished. Logs a failure; never fails.
+     */
     readonly sweep: Effect.Effect<void>;
   }
 >()("@zeke/server/Slack") {
@@ -213,6 +271,7 @@ export class Slack extends Context.Service<
     completeCallback: () => Effect.succeed({ kind: "not-set-up" }),
     finish: () => Effect.fail(notSetUp),
     disconnect: () => Effect.fail(workspacesUnavailable),
+    revokeRemovedTokens: () => Effect.void,
     isSigned: () => Effect.succeed(false),
     tokensRevoked: () => Effect.fail(workspacesUnavailable),
     appUninstalled: () => Effect.fail(workspacesUnavailable),
@@ -223,6 +282,7 @@ export class Slack extends Context.Service<
    * For a server with a database. `setUp` is `undefined` when the Slack
    * app's secrets are not set: the connection still reads (as not
    * available), and nobody can connect. `fetch` reaches Slack.
+   * `inBackground` runs work after the current request (`Rooms.inBackground`).
    */
   static readonly fromDatabase = (
     database: Database["Service"],
@@ -230,10 +290,11 @@ export class Slack extends Context.Service<
       readonly publicOrigin: string;
       readonly setUp: SlackSetUp | undefined;
       readonly fetch: typeof globalThis.fetch;
+      readonly inBackground: (work: Effect.Effect<void>) => Effect.Effect<void>;
     },
   ) => {
     const run = runOn(database);
-    const { setUp } = options;
+    const { setUp, inBackground } = options;
     const slackApi = makeSlackApi(options.fetch);
     const redirectUri = slackRedirectUri(options.publicOrigin);
     let tokenKey: Promise<TokenKey> | undefined;
@@ -251,6 +312,35 @@ export class Slack extends Context.Service<
       slackApi
         .revoke(token)
         .pipe(Effect.catch((failure) => logSlackFailure("Revoking a Slack token", failure)));
+
+    /**
+     * Decrypts each stored token that left our rows and ends it at Slack,
+     * one after another, as well as it can. Never fails.
+     */
+    const revokeStored = (entries: ReadonlyArray<StoredSlackToken>): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        if (entries.length === 0) {
+          return;
+        }
+        if (setUp === undefined) {
+          yield* Effect.logWarning("Slack tokens could not be revoked: Slack is not set up.");
+          return;
+        }
+        const key = yield* keyOf(setUp.tokenKeyBytes);
+        for (const entry of entries) {
+          const owner = { workspaceId: entry.workspaceId, userId: entry.userId };
+          const token = yield* decryptToken(key, entry.token, owner).pipe(Effect.option);
+          if (Option.isNone(token)) {
+            yield* Effect.logWarning("A stored Slack token could not be read to revoke it.");
+            continue;
+          }
+          yield* revokeQuietly(Redacted.make(token.value));
+        }
+      });
+
+    /** {@link revokeStored} after the current request. */
+    const revokeLater = (entries: ReadonlyArray<StoredSlackToken>) =>
+      entries.length === 0 ? Effect.void : inBackground(revokeStored(entries));
 
     const completeCallback = (input: {
       readonly code: string | null;
@@ -283,6 +373,12 @@ export class Slack extends Context.Service<
           clientId: setUp.clientId,
           clientSecret: setUp.clientSecret,
         });
+        if (grant.teamId === null) {
+          // An install for a whole Enterprise organisation, which Zeke
+          // does not take: it connects one Slack workspace.
+          yield* revokeQuietly(grant.token);
+          return { kind: "refused" } as const;
+        }
         const who = yield* slackApi
           .testAuth(grant.token)
           .pipe(Effect.onError(() => revokeQuietly(grant.token)));
@@ -314,39 +410,15 @@ export class Slack extends Context.Service<
         return { kind: "ready", finishCode, desktopBuild: attempt.desktopBuild } as const;
       }).pipe(
         Effect.catchTags({
-          DatabaseError: (error) =>
-            Effect.logWarning(`A Slack connection query failed: ${error.reason} failed`).pipe(
-              Effect.as({ kind: "unavailable" } as const),
-            ),
-          TimeoutError: () =>
-            Effect.logWarning("A Slack connection query failed: timed out").pipe(
-              Effect.as({ kind: "unavailable" } as const),
-            ),
-          SlackUnavailable: (failure) =>
-            logSlackFailure("Connecting Slack", failure).pipe(
-              Effect.as({ kind: "unavailable" } as const),
-            ),
-          SlackRateLimited: (failure) =>
-            logSlackFailure("Connecting Slack", failure).pipe(
-              Effect.as({ kind: "unavailable" } as const),
-            ),
-          SlackRefused: (failure) =>
-            logSlackFailure("Connecting Slack", failure).pipe(
-              Effect.as({ kind: "refused" } as const),
-            ),
-          SlackTokenRevoked: (failure) =>
-            logSlackFailure("Connecting Slack", failure).pipe(
-              Effect.as({ kind: "refused" } as const),
-            ),
-          SlackMissingScope: (failure) =>
-            logSlackFailure("Connecting Slack", failure).pipe(
-              Effect.as({ kind: "refused" } as const),
-            ),
-          SlackNotInChannel: (failure) =>
-            logSlackFailure("Connecting Slack", failure).pipe(
-              Effect.as({ kind: "refused" } as const),
-            ),
+          DatabaseError: (error) => callbackQueryFailed(`${error.reason} failed`),
+          TimeoutError: () => callbackQueryFailed("timed out"),
         }),
+        // Every failure left is Slack's: `callbackOutcomeOf` places each tag.
+        Effect.catch((failure: SlackCallFailure) =>
+          logSlackFailure("Connecting Slack", failure).pipe(
+            Effect.as({ kind: callbackOutcomeOf(failure) } as const),
+          ),
+        ),
       );
 
     return Slack.of({
@@ -399,15 +471,32 @@ export class Slack extends Context.Service<
               NotAWorkspaceMember: () => Effect.fail(connectNotFound),
             }),
           );
+          /**
+           * A refusal that ends the attempt: its code stops working, and
+           * the token Slack gave it is revoked after the answer.
+           */
+          const refuse = <E>(answer: E) =>
+            run(endSlackConnectAttempt(member, codeHash)).pipe(
+              Effect.flatMap((token) =>
+                token === undefined
+                  ? Effect.void
+                  : revokeLater([{ workspaceId: member.workspaceId, userId: user.id, token }]),
+              ),
+              // The sweep revokes it within the hour if this failed.
+              Effect.catchTags(databaseFailures),
+              Effect.ignore,
+              Effect.andThen(Effect.fail(answer)),
+            );
           yield* run(finishSlackConnect(member, codeHash)).pipe(
             Effect.catchTags({
-              ...writeFailures,
+              ...databaseFailures,
               // Removed meanwhile: the code no longer works for them.
               NotAWorkspaceMember: () => Effect.fail(connectNotFound),
               SlackFinishNotFound: () => Effect.fail(connectNotFound),
-              SlackTeamInUse: () => Effect.fail(teamTaken),
-              SlackWorkspaceOnOtherTeam: () => Effect.fail(alreadyConnected),
-              SlackAccountInUse: () => Effect.fail(accountInUse),
+              WorkspaceRoleNotAllowed: () => refuse(workspaceActionNotAllowed),
+              SlackTeamInUse: () => refuse(teamTaken),
+              SlackWorkspaceOnOtherTeam: () => refuse(alreadyConnected),
+              SlackAccountInUse: () => refuse(accountInUse),
             }),
           );
           return { workspaceId: member.workspaceId, connection: yield* connection(member) };
@@ -418,23 +507,13 @@ export class Slack extends Context.Service<
           const removed = yield* run(disconnectSlackWorkspace(member)).pipe(
             Effect.catchTags(writeFailures),
           );
-          if (setUp === undefined || removed.length === 0) {
-            return { revokeTokens: Effect.void };
-          }
-          const revokeTokens = Effect.gen(function* () {
-            const key = yield* keyOf(setUp.tokenKeyBytes);
-            for (const entry of removed) {
-              const owner = { workspaceId: member.workspaceId, userId: entry.userId };
-              const token = yield* decryptToken(key, entry.token, owner).pipe(Effect.option);
-              if (Option.isNone(token)) {
-                yield* Effect.logWarning("A stored Slack token could not be read to revoke it.");
-                continue;
-              }
-              yield* revokeQuietly(Redacted.make(token.value));
-            }
-          });
-          return { revokeTokens };
+          yield* revokeLater(
+            removed.map((entry) => ({ ...entry, workspaceId: member.workspaceId })),
+          );
         }),
+
+      revokeRemovedTokens: (workspaceId, removed) =>
+        revokeLater(removed.map((entry) => ({ ...entry, workspaceId }))),
 
       isSigned: ({ timestamp, signature, body }) =>
         setUp === undefined
@@ -459,11 +538,12 @@ export class Slack extends Context.Service<
         run(markSlackAppUninstalled({ teamId })).pipe(Effect.catchTags(databaseFailures)),
 
       sweep: run(sweepSlackConnectAttempts()).pipe(
-        Effect.flatMap((count) =>
-          count === 0
+        Effect.tap(({ deleted }) =>
+          deleted === 0
             ? Effect.void
-            : Effect.logInfo(`The Slack sweep removed ${count} expired attempts.`),
+            : Effect.logInfo(`The Slack sweep removed ${deleted} expired attempts.`),
         ),
+        Effect.flatMap(({ tokens }) => revokeStored(tokens)),
         Effect.catchTags(databaseFailures),
         Effect.ignore,
       ),

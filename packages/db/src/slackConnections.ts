@@ -7,6 +7,7 @@ import {
   drizzleOf,
   inTransaction,
   isUniqueViolation,
+  type Transaction,
   toDatabaseError,
 } from "./Database.ts";
 import {
@@ -65,9 +66,25 @@ import {
  * - {@link sweepSlackConnectAttempts} acts for nobody, on expired attempts.
  *
  * Lock order, extending the one beside `lockMemberRows`: a member row
- * first (`lockActor`), then at most one `slack_oauth_attempts` row, then
- * the workspace's `slack_workspaces` row, then `slack_accounts` rows. The
- * events skip the member row and keep the rest of that order.
+ * first (`lockActor`), then the workspace's Slack lock
+ * ({@link lockSlackOf}, an advisory lock), then at most one
+ * `slack_oauth_attempts` row, then the workspace's `slack_workspaces` row,
+ * then `slack_accounts` rows. The Slack lock is there because the first
+ * connection has no `slack_workspaces` row to lock: two admins finishing
+ * at once for two Slack workspaces would each find none, and the second
+ * would take the workspace over. The events skip the member row and the
+ * Slack lock, and keep the rest of that order.
+ *
+ * Every token that leaves our rows is answered to the server, which
+ * revokes it at Slack (`auth.revoke`, best effort, in the background):
+ * a disconnect's, a refused finish's ({@link endSlackConnectAttempt}),
+ * an expired attempt's (the sweep), and a member's who leaves or is
+ * removed ({@link takeSlackTokensOf}, in `members.ts`). Connecting the
+ * same Slack workspace again replaces the person's token in place and
+ * revokes nothing: Slack adds the new scopes to the grant the person
+ * already gave (https://docs.slack.dev/authentication/installing-with-oauth#appending_scopes),
+ * so the value replaced may well be the same grant, and revoking it could
+ * end the new one.
  */
 
 /** A token as the server encrypted it (`slackTokens.ts` in `apps/server`). */
@@ -76,6 +93,35 @@ export interface EncryptedSlackToken {
   readonly iv: Uint8Array;
   readonly keyVersion: number;
 }
+
+/**
+ * The space of the workspaces' Slack locks, apart from any other advisory
+ * lock: the first key of `pg_advisory_xact_lock(int, int)` (the upload
+ * limits use 7301).
+ */
+const slackLockSpace = 7302;
+
+/**
+ * Takes the workspace's Slack lock for the rest of the transaction `tx`: a
+ * Postgres advisory lock keyed by the workspace id (its `hashtext`; two
+ * workspaces whose ids share a hash only take turns). It locks no row, so
+ * it holds back only the workspace's other Slack writes. Taken after the
+ * actor's member row and before any Slack row (the lock order above).
+ */
+const lockSlackOf = (tx: Transaction, workspaceId: string) =>
+  tx
+    .execute(sql`select pg_advisory_xact_lock(${slackLockSpace}, hashtext(${workspaceId}))`)
+    .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+
+/** The columns of a stored token, as one value, or `undefined` when a row holds none. */
+const tokenOf = (row: {
+  readonly ciphertext: Uint8Array | null;
+  readonly iv: Uint8Array | null;
+  readonly keyVersion: number | null;
+}): EncryptedSlackToken | undefined =>
+  row.ciphertext === null || row.iv === null || row.keyVersion === null
+    ? undefined
+    : { ciphertext: row.ciphertext, iv: row.iv, keyVersion: row.keyVersion };
 
 /** A workspace's Slack connection as one member sees it. */
 export interface SlackConnectionDetails {
@@ -306,9 +352,12 @@ export const findSlackConnectFinish = (
  * connected to another Slack workspace, {@link SlackTeamInUse} when that
  * Slack workspace is connected to another Zeke workspace, and
  * {@link SlackAccountInUse} when that Slack account is connected for
- * another member here. Connecting the same Slack workspace again replaces
- * the member's token. Accounts of another Slack workspace left from an
- * earlier connection (revoked ones) are deleted.
+ * another member here. After any of the last four the attempt still holds
+ * its token: the server ends it with {@link endSlackConnectAttempt}.
+ * Connecting the same Slack workspace again replaces the member's token
+ * (see the header on why nothing is revoked). Accounts of another Slack
+ * workspace left from an earlier connection (revoked ones, which hold no
+ * token) are deleted.
  */
 export const finishSlackConnect = (
   member: WorkspaceMember,
@@ -329,6 +378,7 @@ export const finishSlackConnect = (
     yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         const actor = yield* lockActor(tx, member);
+        yield* lockSlackOf(tx, member.workspaceId);
         const [attempt] = yield* tx
           .select({
             id: slackOAuthAttempts.id,
@@ -455,23 +505,108 @@ export const finishSlackConnect = (
           );
         return yield* tx
           .update(slackOAuthAttempts)
-          .set({
-            finishedAt: sql`now()`,
-            tokenCiphertext: null,
-            tokenIv: null,
-            tokenKeyVersion: null,
-          })
+          .set({ finishedAt: sql`now()`, ...noToken })
           .where(eq(slackOAuthAttempts.id, attempt.id))
           .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
       }),
     );
   }).pipe(Effect.withSpan("finishSlackConnect"));
 
+/**
+ * Ends the member's attempt whose finish code hashes to `finishCodeHash`
+ * after its finish was refused: the code stops working and the attempt
+ * drops its token, which it answers for the server to revoke at Slack.
+ * `undefined` when no such attempt holds one. It locks only the attempt's
+ * row, after nothing, so it keeps the lock order.
+ */
+export const endSlackConnectAttempt = (
+  member: WorkspaceMember,
+  finishCodeHash: string,
+): Effect.Effect<EncryptedSlackToken | undefined, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const [attempt] = yield* tx
+          .select({
+            id: slackOAuthAttempts.id,
+            ciphertext: slackOAuthAttempts.tokenCiphertext,
+            iv: slackOAuthAttempts.tokenIv,
+            keyVersion: slackOAuthAttempts.tokenKeyVersion,
+          })
+          .from(slackOAuthAttempts)
+          .where(
+            and(
+              eq(slackOAuthAttempts.finishCodeHash, finishCodeHash),
+              isNull(slackOAuthAttempts.finishedAt),
+              eq(slackOAuthAttempts.workspaceId, member.workspaceId),
+              eq(slackOAuthAttempts.userId, member.userId),
+            ),
+          )
+          .for("update")
+          .pipe(Effect.mapError(toDatabaseError));
+        if (attempt === undefined) {
+          return undefined;
+        }
+        yield* tx
+          .update(slackOAuthAttempts)
+          .set({ finishedAt: sql`now()`, ...noToken })
+          .where(eq(slackOAuthAttempts.id, attempt.id))
+          .pipe(Effect.mapError(toDatabaseError));
+        return tokenOf(attempt);
+      }),
+    );
+  }).pipe(Effect.withSpan("endSlackConnectAttempt"));
+
+/** A row's token columns, emptied. */
+const noToken = { tokenCiphertext: null, tokenIv: null, tokenKeyVersion: null };
+
 /** A token taken out of our rows, for the server to revoke at Slack. */
 export interface RemovedSlackToken {
   readonly userId: string;
   readonly token: EncryptedSlackToken;
 }
+
+/**
+ * For a write that deletes `userId`'s member row (leaving, being removed),
+ * inside its transaction and after it locked that row: deletes the
+ * person's Slack account and their attempts that hold a token, which the
+ * row's foreign keys would delete with it, and answers their tokens for
+ * the server to revoke. Two statements, by the account's primary key and
+ * the attempts' member index; a person with no Slack account and no
+ * attempt in progress costs those two reads and nothing more.
+ */
+export const takeSlackTokensOf = (tx: Transaction, workspaceId: string, userId: string) =>
+  Effect.gen(function* () {
+    const account = yield* tx
+      .delete(slackAccounts)
+      .where(and(eq(slackAccounts.workspaceId, workspaceId), eq(slackAccounts.userId, userId)))
+      .returning({
+        ciphertext: slackAccounts.tokenCiphertext,
+        iv: slackAccounts.tokenIv,
+        keyVersion: slackAccounts.tokenKeyVersion,
+      })
+      .pipe(Effect.mapError(toDatabaseError));
+    const attempts = yield* tx
+      .delete(slackOAuthAttempts)
+      .where(
+        and(
+          eq(slackOAuthAttempts.workspaceId, workspaceId),
+          eq(slackOAuthAttempts.userId, userId),
+          isNotNull(slackOAuthAttempts.tokenCiphertext),
+        ),
+      )
+      .returning({
+        ciphertext: slackOAuthAttempts.tokenCiphertext,
+        iv: slackOAuthAttempts.tokenIv,
+        keyVersion: slackOAuthAttempts.tokenKeyVersion,
+      })
+      .pipe(Effect.mapError(toDatabaseError));
+    return [...account, ...attempts].flatMap((columns): ReadonlyArray<RemovedSlackToken> => {
+      const token = tokenOf(columns);
+      return token === undefined ? [] : [{ userId, token }];
+    });
+  });
 
 /**
  * Disconnects the member's workspace from Slack: an owner or admin only,
@@ -495,6 +630,7 @@ export const disconnectSlackWorkspace = (
         if (!canManageSlack(actor.role)) {
           return yield* new WorkspaceRoleNotAllowed();
         }
+        yield* lockSlackOf(tx, member.workspaceId);
         const ended = yield* tx
           .update(slackWorkspaces)
           .set({ status: "disconnected", disconnectedAt: sql`now()`, disconnectReason: "admin" })
@@ -519,11 +655,10 @@ export const disconnectSlackWorkspace = (
             keyVersion: slackAccounts.tokenKeyVersion,
           })
           .pipe(Effect.mapError(toDatabaseError));
-        return removed.flatMap(({ userId, ciphertext, iv, keyVersion }) =>
-          ciphertext === null || iv === null || keyVersion === null
-            ? []
-            : [{ userId, token: { ciphertext, iv, keyVersion } }],
-        );
+        return removed.flatMap(({ userId, ...columns }) => {
+          const token = tokenOf(columns);
+          return token === undefined ? [] : [{ userId, token }];
+        });
       }),
     );
   }).pipe(Effect.withSpan("disconnectSlackWorkspace"));
@@ -572,13 +707,7 @@ export const markSlackTokensRevoked = (input: {
   }).pipe(Effect.withSpan("markSlackTokensRevoked"));
 
 /** What a revoked account keeps: no token. */
-const revoked = {
-  status: "revoked" as const,
-  revokedAt: sql`now()`,
-  tokenCiphertext: null,
-  tokenIv: null,
-  tokenKeyVersion: null,
-};
+const revoked = { status: "revoked" as const, revokedAt: sql`now()`, ...noToken };
 
 /**
  * Slack uninstalled the app from Slack workspace `teamId`
@@ -625,35 +754,75 @@ export const markSlackAppUninstalled = (input: {
     );
   }).pipe(Effect.withSpan("markSlackAppUninstalled"));
 
-/** The most attempts one sweep deletes; the next hour takes the rest. */
+/** The most attempts holding no token one sweep deletes; the next hour takes the rest. */
 const attemptsPerSweep = 1000;
 
 /**
- * Deletes attempts whose one-time values have both expired, the pending
- * tokens of attempts never finished included, oldest first, at most
- * {@link attemptsPerSweep}. Answers how many.
+ * The most attempts still holding a token one sweep deletes: each is one
+ * `auth.revoke` call for the server, so a run stays well inside a
+ * Worker's limit of calls out. Few attempts ever hold one: only those
+ * whose person approved at Slack and never finished.
  */
-export const sweepSlackConnectAttempts = (): Effect.Effect<number, DatabaseError, Database> =>
+const pendingTokensPerSweep = 50;
+
+/** An expired attempt's token, for the server to revoke at Slack. */
+export interface ExpiredSlackToken {
+  readonly workspaceId: string;
+  readonly userId: string;
+  readonly token: EncryptedSlackToken;
+}
+
+/**
+ * Deletes attempts whose one-time values have both expired, oldest first:
+ * at most {@link attemptsPerSweep} holding no token, and at most
+ * {@link pendingTokensPerSweep} still holding one (approved at Slack and
+ * never finished), whose tokens it answers for the server to revoke.
+ * Answers how many it deleted, and those tokens.
+ */
+export const sweepSlackConnectAttempts = (): Effect.Effect<
+  { readonly deleted: number; readonly tokens: ReadonlyArray<ExpiredSlackToken> },
+  DatabaseError,
+  Database
+> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
-    const expired = drizzle
-      .select({ id: slackOAuthAttempts.id })
-      .from(slackOAuthAttempts)
-      .where(
-        and(
-          lt(slackOAuthAttempts.expiresAt, sql`now()`),
-          or(
-            isNull(slackOAuthAttempts.finishExpiresAt),
-            lt(slackOAuthAttempts.finishExpiresAt, sql`now()`),
+    const expired = (holdingToken: boolean, limit: number) =>
+      drizzle
+        .select({ id: slackOAuthAttempts.id })
+        .from(slackOAuthAttempts)
+        .where(
+          and(
+            lt(slackOAuthAttempts.expiresAt, sql`now()`),
+            or(
+              isNull(slackOAuthAttempts.finishExpiresAt),
+              lt(slackOAuthAttempts.finishExpiresAt, sql`now()`),
+            ),
+            holdingToken
+              ? isNotNull(slackOAuthAttempts.tokenCiphertext)
+              : isNull(slackOAuthAttempts.tokenCiphertext),
           ),
-        ),
-      )
-      .orderBy(asc(slackOAuthAttempts.expiresAt))
-      .limit(attemptsPerSweep);
-    const deleted = yield* drizzle
+        )
+        .orderBy(asc(slackOAuthAttempts.expiresAt))
+        .limit(limit);
+    const plain = yield* drizzle
       .delete(slackOAuthAttempts)
-      .where(inArray(slackOAuthAttempts.id, expired))
+      .where(inArray(slackOAuthAttempts.id, expired(false, attemptsPerSweep)))
       .returning({ id: slackOAuthAttempts.id })
       .pipe(Effect.mapError(toDatabaseError));
-    return deleted.length;
+    const holding = yield* drizzle
+      .delete(slackOAuthAttempts)
+      .where(inArray(slackOAuthAttempts.id, expired(true, pendingTokensPerSweep)))
+      .returning({
+        workspaceId: slackOAuthAttempts.workspaceId,
+        userId: slackOAuthAttempts.userId,
+        ciphertext: slackOAuthAttempts.tokenCiphertext,
+        iv: slackOAuthAttempts.tokenIv,
+        keyVersion: slackOAuthAttempts.tokenKeyVersion,
+      })
+      .pipe(Effect.mapError(toDatabaseError));
+    const tokens = holding.flatMap(({ workspaceId, userId, ...columns }) => {
+      const token = tokenOf(columns);
+      return token === undefined ? [] : [{ workspaceId, userId, token }];
+    });
+    return { deleted: plain.length + holding.length, tokens };
   }).pipe(Effect.withSpan("sweepSlackConnectAttempts"));

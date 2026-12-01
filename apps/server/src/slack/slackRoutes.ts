@@ -20,10 +20,9 @@ import {
   privateResponse,
   requireJsonContentType,
 } from "../jsonRoutes.ts";
-import { Rooms } from "../Rooms.ts";
 import { signedInMember } from "../signedInRequests.ts";
 import { Slack } from "../Slack.ts";
-import { tellSlackChanged } from "../tellRooms.ts";
+import { tellSlackChanged, tellSlackChangedAfter } from "../tellRooms.ts";
 import {
   slackCallbackPage,
   slackCallbackScriptPath,
@@ -91,8 +90,7 @@ const disconnect = (rawWorkspaceId: string) =>
     const member = yield* signedInMember(rawWorkspaceId);
     yield* requireJsonContentType;
     const slack = yield* Slack;
-    const { revokeTokens } = yield* slack.disconnect(member);
-    yield* (yield* Rooms).inBackground(revokeTokens);
+    yield* slack.disconnect(member);
     yield* tellSlackChanged(member.workspaceId);
     return yield* encodeConnection(yield* slack.connection(member), privateResponse);
   });
@@ -237,32 +235,14 @@ const slackEvents = Effect.gen(function* () {
     });
   }
   const teamId = envelope.value.team_id;
-  const rooms = yield* Rooms;
-  /** Tells each changed workspace's room, in the background, after the answer. */
-  const thenTell = (work: Effect.Effect<ReadonlyArray<string>, unknown>) =>
-    rooms.inBackground(
-      work.pipe(
-        Effect.flatMap((workspaceIds) =>
-          Effect.forEach(
-            workspaceIds,
-            (workspaceId) => rooms.tell(workspaceId, { kind: "SlackChanged" }),
-            {
-              discard: true,
-            },
-          ),
-        ),
-        // The service logged the failure; Slack's later calls heal it.
-        Effect.ignore,
-      ),
-    );
   if (envelope.value.event.type === "tokens_revoked") {
     const revoked = decodeTokensRevoked(json);
     if (Option.isSome(revoked)) {
       const event: TokensRevokedEvent = revoked.value.event;
-      yield* thenTell(slack.tokensRevoked(teamId, event.tokens.oauth ?? []));
+      yield* tellSlackChangedAfter(slack.tokensRevoked(teamId, event.tokens.oauth ?? []));
     }
   } else if (envelope.value.event.type === "app_uninstalled") {
-    yield* thenTell(
+    yield* tellSlackChangedAfter(
       slack
         .appUninstalled(teamId)
         .pipe(Effect.map((workspaceId) => (workspaceId === undefined ? [] : [workspaceId]))),

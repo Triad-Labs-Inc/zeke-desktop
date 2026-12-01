@@ -62,8 +62,35 @@ export const StartSlackConnectRequest = Schema.Struct({
 export type StartSlackConnectRequest = typeof StartSlackConnectRequest.Type;
 
 /** `POST workspaceSlackConnectPath`: the Slack address to open in the system browser. */
+/** Slack's authorize address: the only address a started connection may open. */
+export const slackAuthorizeAddress = "https://slack.com/oauth/v2/authorize";
+
+/**
+ * Whether `value` is Slack's authorize address with a query: `https`, the
+ * host `slack.com` with no port or credentials, the path
+ * {@link slackAuthorizeAddress} names, and no fragment. The desktop app
+ * opens nothing else in the browser, whatever a server answers.
+ */
+export const isSlackAuthorizeUrl = (value: string) => {
+  if (!URL.canParse(value)) {
+    return false;
+  }
+  const url = new URL(value);
+  return (
+    `${url.origin}${url.pathname}` === slackAuthorizeAddress &&
+    url.username === "" &&
+    url.password === "" &&
+    url.hash === "" &&
+    url.search !== ""
+  );
+};
+
 export const SlackConnectStarted = Schema.TaggedStruct("SlackConnectStarted", {
-  authorizeUrl: Schema.String,
+  authorizeUrl: Schema.String.check(
+    Schema.makeFilter((value: string) =>
+      isSlackAuthorizeUrl(value) ? undefined : "Not Slack's authorize address.",
+    ),
+  ),
 });
 
 export type SlackConnectStarted = typeof SlackConnectStarted.Type;

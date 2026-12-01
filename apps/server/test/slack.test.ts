@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { expireSlackConnectAttemptsForTests } from "@zeke/db/testing";
 import {
+  leaveWorkspacePath,
   localServerOrigin,
   SlackAlreadyConnected,
   SlackConnection,
@@ -13,6 +14,7 @@ import {
   SlackTeamTaken,
   Workspace,
   WorkspaceActionNotAllowed,
+  workspaceMemberPath,
   WorkspaceNotFound,
   workspaceSlackConnectPath,
   workspaceSlackDisconnectPath,
@@ -74,6 +76,8 @@ const redirectUri = `${localServerOrigin}${slackOAuthCallbackPath}`;
 
 interface SlackTeam extends Team {
   readonly slack: FakeSlack;
+  /** The server's Slack service, for the sweep. */
+  readonly service: Slack["Service"];
   readonly logLines: Array<string>;
   readonly fetchSlack: (path: string, init?: RequestInit) => Effect.Effect<Response>;
 }
@@ -95,6 +99,7 @@ const withSlackTeam = <A, E>(
         publicOrigin: localServerOrigin,
         setUp: setUp ?? undefined,
         fetch: slack.fetch,
+        inBackground: team.rooms.inBackground,
       });
       const handler = HttpEffect.toWebHandler(
         handleRequest.pipe(
@@ -118,7 +123,7 @@ const withSlackTeam = <A, E>(
       );
       const fetchSlack = (path: string, init?: RequestInit) =>
         Effect.promise(() => handler(new Request(new URL(path, localServerOrigin), init)));
-      return yield* use({ ...team, slack, logLines, fetchSlack });
+      return yield* use({ ...team, slack, service: slackService, logLines, fetchSlack });
     }),
   );
 
@@ -230,6 +235,29 @@ describe("the events address", () => {
             yield* signedEventRequest({ type: "event_callback", padding: "x".repeat(300 * 1024) }),
           );
           assert.strictEqual(large.status, 413);
+
+          // The same with no content-length, streamed: the cap stops the read.
+          const streamed = yield* signedEventRequest({
+            type: "event_callback",
+            padding: "x".repeat(300 * 1024),
+          });
+          const bytes = new TextEncoder().encode(streamed.body);
+          const headers = new Headers(streamed.headers);
+          headers.delete("content-length");
+          const unsized = yield* team.fetchSlack(slackEventsPath, {
+            method: "POST",
+            headers,
+            body: new ReadableStream({
+              start: (controller) => {
+                for (let at = 0; at < bytes.length; at += 16 * 1024) {
+                  controller.enqueue(bytes.slice(at, at + 16 * 1024));
+                }
+                controller.close();
+              },
+            }),
+            duplex: "half",
+          } as RequestInit);
+          assert.strictEqual(unsized.status, 413);
         }),
       ),
     timeout,
@@ -453,6 +481,26 @@ describe("connecting a workspace", () => {
   );
 
   it.live(
+    "refuses an install for a whole Enterprise organisation, and revokes its token",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          team.slack.answerAsEnterpriseInstall();
+          const state = yield* startConnect(team, team.ada);
+          const page = yield* callback(team, {
+            code: team.slack.approve(fakePeople.ada, redirectUri),
+            state,
+          });
+          assert.strictEqual(page.status, 400);
+          assert.include(yield* bodyText(page), "Slack was not connected");
+          assert.strictEqual(team.slack.issuedTokens().length, 1);
+          assert.deepStrictEqual(team.slack.liveTokens(), []);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
     "connects one Slack workspace to one Zeke workspace, and refuses a second team while connected",
     () =>
       withSlackTeam((team) =>
@@ -476,6 +524,15 @@ describe("connecting a workspace", () => {
             yield* finish(team, team.grace, otherTeam.finishCode),
             409,
             SlackAlreadyConnected,
+          );
+          // Each refused finish ended its attempt: its code is spent and
+          // its token revoked at Slack. Only Ada's token still works.
+          assert.strictEqual(team.slack.issuedTokens().length, 3);
+          assert.strictEqual(team.slack.liveTokens().length, 1);
+          yield* expectJson(
+            yield* finish(team, team.grace, otherTeam.finishCode),
+            404,
+            SlackConnectNotFound,
           );
         }),
       ),
@@ -551,6 +608,62 @@ describe("disconnecting, and Slack ending tokens", () => {
           assert.strictEqual(afterUninstall.workspace?.status, "disconnected");
           assert.strictEqual(afterUninstall.workspace?.disconnectedBy, "slack");
           assert.strictEqual(slackChangedFor(team).length, 3);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("tokens that leave our rows are revoked at Slack", () => {
+  it.live(
+    "when their person leaves or is removed, with an attempt not finished",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          // Grace connects; Ada approves at Slack and never finishes.
+          const graces = yield* connectUntilCode(team, team.grace);
+          yield* expectJson(
+            yield* finish(team, team.grace, graces.finishCode),
+            200,
+            SlackConnectFinished,
+          );
+          // Linus, made an admin, approves at Slack and never finishes.
+          const promoted = yield* team.fetchSlack(
+            workspaceMemberPath(team.workspaceId, team.linus.user.id),
+            jsonRequest("PATCH", team.ada.token, { role: "admin" }),
+          );
+          assert.strictEqual(promoted.status, 200);
+          yield* connectUntilCode(team, team.linus, fakePeople.linus);
+          assert.strictEqual(team.slack.liveTokens().length, 2);
+
+          const left = yield* team.fetchSlack(leaveWorkspacePath(team.workspaceId), {
+            method: "POST",
+            headers: jsonHeaders(team.grace.token),
+          });
+          assert.strictEqual(left.status, 200);
+          assert.strictEqual(team.slack.liveTokens().length, 1);
+
+          const removed = yield* team.fetchSlack(
+            workspaceMemberPath(team.workspaceId, team.linus.user.id),
+            { method: "DELETE", headers: jsonHeaders(team.ada.token) },
+          );
+          assert.strictEqual(removed.status, 200);
+          assert.deepStrictEqual(team.slack.liveTokens(), []);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "when the sweep takes an attempt approved at Slack and never finished",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          yield* connectUntilCode(team, team.ada);
+          assert.strictEqual(team.slack.liveTokens().length, 1);
+          yield* onDatabase(team.database, expireSlackConnectAttemptsForTests(team.workspaceId));
+          yield* team.service.sweep;
+          assert.deepStrictEqual(team.slack.liveTokens(), []);
         }),
       ),
     timeout,

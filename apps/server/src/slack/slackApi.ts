@@ -185,7 +185,11 @@ export const callSlack = <A>(
 
 const OAuthAccessAnswer = Schema.Struct({
   ok: Schema.Literal(true),
-  team: Schema.Struct({ id: Schema.String, name: Schema.optional(Schema.NullOr(Schema.String)) }),
+  // `null` for an install on a whole Enterprise organisation
+  // (`is_enterprise_install`), which the manifest does not allow.
+  team: Schema.NullOr(
+    Schema.Struct({ id: Schema.String, name: Schema.optional(Schema.NullOr(Schema.String)) }),
+  ),
   authed_user: Schema.Struct({
     id: Schema.String,
     scope: Schema.optional(Schema.String),
@@ -205,7 +209,12 @@ const RevokeAnswer = Schema.Struct({ ok: Schema.Literal(true) });
 
 /** What `oauth.v2.access` gave for a user-scope-only install. */
 export interface SlackUserGrant {
-  readonly teamId: string;
+  /**
+   * `null` for an install on a whole Enterprise organisation, which names
+   * no workspace (https://docs.slack.dev/authentication/installing-with-oauth):
+   * Zeke refuses it and revokes the token.
+   */
+  readonly teamId: string | null;
   /** Not every answer names the team; `auth.test` does. */
   readonly teamName: string | null;
   readonly slackUserId: string;
@@ -251,8 +260,8 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
       OAuthAccessAnswer,
     ).pipe(
       Effect.map((answer) => ({
-        teamId: answer.team.id,
-        teamName: answer.team.name ?? null,
+        teamId: answer.team?.id ?? null,
+        teamName: answer.team?.name ?? null,
         slackUserId: answer.authed_user.id,
         scopes: answer.authed_user.scope ?? "",
         token: Redacted.make(answer.authed_user.access_token),

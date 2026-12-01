@@ -576,3 +576,26 @@ export const tellSlackChanged = (workspaceId: string) =>
     const rooms = yield* Rooms;
     yield* rooms.inBackground(rooms.tell(workspaceId, { kind: "SlackChanged" }));
   });
+
+/**
+ * {@link tellSlackChanged} for each workspace `work` answers, after it, in
+ * the background: for a signed Slack event, whose write runs after the
+ * answer to Slack. A failure of `work` is the service's to log; Slack's
+ * later events, and the apps' next reload, heal what it missed.
+ */
+export const tellSlackChangedAfter = (work: Effect.Effect<ReadonlyArray<string>, unknown>) =>
+  Effect.gen(function* () {
+    const rooms = yield* Rooms;
+    yield* rooms.inBackground(
+      work.pipe(
+        Effect.flatMap((workspaceIds) =>
+          Effect.forEach(
+            workspaceIds,
+            (workspaceId) => rooms.tell(workspaceId, { kind: "SlackChanged" }),
+            { discard: true },
+          ),
+        ),
+        Effect.ignore,
+      ),
+    );
+  });

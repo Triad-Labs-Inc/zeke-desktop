@@ -179,6 +179,8 @@ export { markChannelRead } from "./readPositions.ts";
 export {
   disconnectSlackWorkspace,
   type EncryptedSlackToken,
+  endSlackConnectAttempt,
+  type ExpiredSlackToken,
   findSlackConnectFinish,
   findSlackConnection,
   finishSlackConnect,

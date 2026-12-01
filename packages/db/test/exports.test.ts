@@ -53,6 +53,7 @@ describe("@zeke/db exports", () => {
       "deleteMessage",
       "disconnectSlackWorkspace",
       "editMessage",
+      "endSlackConnectAttempt",
       "findChannelAccess",
       "findConversation",
       "findInviteByCodeHash",

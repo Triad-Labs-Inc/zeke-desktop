@@ -82,6 +82,7 @@ export const makeFakeSlack = () => {
   const rateLimited = new Map<string, number>();
   const failing = new Set<string>();
   let omitTeamName = false;
+  let enterpriseInstall = false;
   let issued = 0;
 
   const answer = async (method: string, request: Request): Promise<Response> => {
@@ -112,11 +113,19 @@ export const makeFakeSlack = () => {
             access_token: token,
             token_type: "user",
           },
-          team: omitTeamName
-            ? { id: pending.teamId }
-            : { id: pending.teamId, name: teamName(pending.teamId) },
-          enterprise: null,
-          is_enterprise_install: false,
+          ...(enterpriseInstall
+            ? {
+                team: null,
+                enterprise: { id: "E0000TEST1", name: "Example Organisation" },
+                is_enterprise_install: true,
+              }
+            : {
+                team: omitTeamName
+                  ? { id: pending.teamId }
+                  : { id: pending.teamId, name: teamName(pending.teamId) },
+                enterprise: null,
+                is_enterprise_install: false,
+              }),
         });
       }
       case "auth.test":
@@ -193,6 +202,13 @@ export const makeFakeSlack = () => {
     /** `oauth.v2.access` answers with no team name from now on, as Sign in with Slack's example. */
     omitTeamNameInAccess: () => {
       omitTeamName = true;
+    },
+    /**
+     * `oauth.v2.access` answers as for an install on a whole Enterprise
+     * organisation from now on: `team` is `null`.
+     */
+    answerAsEnterpriseInstall: () => {
+      enterpriseInstall = true;
     },
   };
 };

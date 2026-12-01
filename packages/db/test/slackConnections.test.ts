@@ -1,15 +1,17 @@
 import { assert, describe, it } from "@effect/vitest";
 import { eq, sql } from "drizzle-orm";
-import { Effect } from "effect";
+import { Effect, Exit } from "effect";
 import { Database, drizzleOf } from "../src/Database.ts";
 import {
   createWorkspace,
   disconnectSlackWorkspace,
+  endSlackConnectAttempt,
   findSlackConnectFinish,
   findSlackConnection,
   findWorkspaceMember,
   finishSlackConnect,
   holdSlackConnectResult,
+  leaveWorkspace,
   markSlackAppUninstalled,
   markSlackTokensRevoked,
   removeWorkspaceMember,
@@ -94,6 +96,63 @@ const ageAttempt = (attemptId: string) =>
       })
       .where(eq(slackOAuthAttempts.id, attemptId));
   });
+
+/** How often the race of two first connections is run. */
+const raceRounds = 20;
+
+/**
+ * Two admins of a new workspace finish connecting at once, for two Slack
+ * workspaces: exactly one wins, the other is refused, and no account is
+ * lost.
+ */
+const firstConnectionRace = Effect.gen(function* () {
+  const team = yield* makeTeam;
+  const admin = yield* team.add("Admin", "admin");
+  const firstTeam = newTeamId();
+  const secondTeam = newTeamId();
+  const owners = yield* holdResult(team.memberOf, team.owner, {
+    teamId: firstTeam,
+    slackUserId: "U0000ADA01",
+  });
+  const admins = yield* holdResult(team.memberOf, admin, {
+    teamId: secondTeam,
+    slackUserId: "U0000GRA01",
+    tokenByte: 8,
+  });
+  const ownerMember = yield* team.memberOf(team.owner);
+  const adminMember = yield* team.memberOf(admin);
+  const exits = yield* Effect.all(
+    [
+      Effect.exit(finishSlackConnect(ownerMember, owners.finishCodeHash)),
+      Effect.exit(finishSlackConnect(adminMember, admins.finishCodeHash)),
+    ],
+    { concurrency: "unbounded" },
+  );
+  const won = exits.filter(Exit.isSuccess);
+  assert.strictEqual(won.length, 1);
+  const lost = exits.find(Exit.isFailure);
+  assert.include(String(lost), "SlackWorkspaceOnOtherTeam");
+
+  // The winner's Slack workspace and account are both there; the
+  // loser's attempt still holds its token, for the server to end.
+  const winnerIsOwner = Exit.isSuccess(exits[0]);
+  const connection = yield* findSlackConnection(winnerIsOwner ? ownerMember : adminMember);
+  assert.strictEqual(connection.workspace?.status, "connected");
+  assert.strictEqual(connection.account?.status, "connected");
+  const accounts = yield* drizzleOf(yield* Database)
+    .select({ userId: slackAccounts.userId, team: slackAccounts.slackTeamId })
+    .from(slackAccounts)
+    .where(eq(slackAccounts.workspaceId, team.workspaceId));
+  assert.deepStrictEqual(accounts, [
+    winnerIsOwner ? { userId: team.owner, team: firstTeam } : { userId: admin, team: secondTeam },
+  ]);
+  const loser = winnerIsOwner ? admins : owners;
+  const ended = yield* endSlackConnectAttempt(
+    winnerIsOwner ? adminMember : ownerMember,
+    loser.finishCodeHash,
+  );
+  assert.deepStrictEqual([...(ended?.ciphertext ?? [])], winnerIsOwner ? [8, 8, 8] : [7, 7, 7]);
+});
 
 describe("connecting a workspace to Slack", () => {
   it.live(
@@ -270,6 +329,61 @@ describe("connecting a workspace to Slack", () => {
       ),
     timeout,
   );
+
+  it.live(
+    "two admins finishing the first connection at once, for two Slack workspaces: one wins, the other is refused",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          // Rounds, since a race shows only sometimes.
+          for (let round = 0; round < raceRounds; round += 1) {
+            yield* firstConnectionRace;
+          }
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a refused finish ends the attempt: its code stops working and its token is answered once",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const first = yield* makeTeam;
+          const second = yield* makeTeam;
+          const teamId = newTeamId();
+          const held = yield* holdResult(first.memberOf, first.owner, {
+            teamId,
+            slackUserId: "U0000ADA01",
+          });
+          yield* finishSlackConnect(yield* first.memberOf(first.owner), held.finishCodeHash);
+          const taken = yield* holdResult(second.memberOf, second.owner, {
+            teamId,
+            slackUserId: "U0000LIN01",
+            tokenByte: 5,
+          });
+          const owner = yield* second.memberOf(second.owner);
+          assert.instanceOf(
+            yield* finishSlackConnect(owner, taken.finishCodeHash).pipe(Effect.flip),
+            SlackTeamInUse,
+          );
+          // Only the attempt's own person ends it.
+          assert.isUndefined(
+            yield* endSlackConnectAttempt(yield* first.memberOf(first.owner), taken.finishCodeHash),
+          );
+          const ended = yield* endSlackConnectAttempt(owner, taken.finishCodeHash);
+          assert.deepStrictEqual([...(ended?.ciphertext ?? [])], [5, 5, 5]);
+          assert.isUndefined(yield* endSlackConnectAttempt(owner, taken.finishCodeHash));
+          assert.isUndefined(yield* findSlackConnectFinish(taken.finishCodeHash, second.owner));
+          const [row] = yield* drizzleOf(yield* Database)
+            .select({ token: slackOAuthAttempts.tokenCiphertext })
+            .from(slackOAuthAttempts)
+            .where(eq(slackOAuthAttempts.id, taken.attemptId));
+          assert.isNull(row?.token);
+        }),
+      ),
+    timeout,
+  );
 });
 
 describe("disconnecting and Slack's revocations", () => {
@@ -359,30 +473,59 @@ describe("disconnecting and Slack's revocations", () => {
   );
 
   it.live(
-    "leaving the workspace takes the person's account and attempts; the sweep takes expired attempts",
+    "leaving or being removed answers the person's tokens; the sweep answers expired attempts' tokens",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
           const team = yield* makeTeam;
           const admin = yield* team.add("Admin", "admin");
+          const otherAdmin = yield* team.add("Other admin", "admin");
+          const member = yield* team.add("Member", "member");
+          const teamId = newTeamId();
           const held = yield* holdResult(team.memberOf, admin, {
-            teamId: newTeamId(),
+            teamId,
             slackUserId: "U0000ADA01",
+            tokenByte: 3,
           });
           yield* finishSlackConnect(yield* team.memberOf(admin), held.finishCodeHash);
+          // An attempt of the other admin's, approved at Slack and not finished.
+          yield* holdResult(team.memberOf, otherAdmin, {
+            teamId,
+            slackUserId: "U0000GRA01",
+            tokenByte: 4,
+          });
+
           const pending = yield* holdResult(team.memberOf, team.owner, {
             teamId: newTeamId(),
             slackUserId: "U0000LIN01",
+            tokenByte: 6,
           });
           yield* ageAttempt(pending.attemptId);
-          assert.isAtLeast(yield* sweepSlackConnectAttempts(), 1);
+          const swept = yield* sweepSlackConnectAttempts();
+          assert.isAtLeast(swept.deleted, 1);
+          const pendingToken = swept.tokens.find(
+            (entry) => entry.workspaceId === team.workspaceId && entry.userId === team.owner,
+          );
+          assert.deepStrictEqual([...(pendingToken?.token.ciphertext ?? [])], [6, 6, 6]);
           const left = yield* drizzleOf(yield* Database)
             .select({ id: slackOAuthAttempts.id })
             .from(slackOAuthAttempts)
             .where(eq(slackOAuthAttempts.id, pending.attemptId));
           assert.deepStrictEqual(left, []);
 
-          yield* removeWorkspaceMember(yield* team.memberOf(team.owner), admin);
+          // Someone with no Slack account leaves with nothing to revoke.
+          assert.deepStrictEqual(yield* leaveWorkspace(yield* team.memberOf(member)), []);
+
+          const removed = yield* removeWorkspaceMember(yield* team.memberOf(team.owner), admin);
+          assert.deepStrictEqual(
+            removed.map((entry) => [entry.userId, [...entry.token.ciphertext]]),
+            [[admin, [3, 3, 3]]],
+          );
+          const leaving = yield* leaveWorkspace(yield* team.memberOf(otherAdmin));
+          assert.deepStrictEqual(
+            leaving.map((entry) => [entry.userId, [...entry.token.ciphertext]]),
+            [[otherAdmin, [4, 4, 4]]],
+          );
           const accounts = yield* drizzleOf(yield* Database)
             .select({ userId: slackAccounts.userId })
             .from(slackAccounts)

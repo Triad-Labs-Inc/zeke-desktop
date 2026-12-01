@@ -243,6 +243,19 @@ export const findWorkspaceMember = (input: {
  * insert takes a share lock on the channel row it already holds and on the
  * author's `users` row, which no write in this package locks.
  *
+ * The Slack connection's writes (`slackConnections.ts`) lock the actor's
+ * member row (step 2), then the workspace's Slack lock (`lockSlackOf`, a
+ * Postgres advisory lock keyed by the workspace), then their Slack rows,
+ * which no other write locks. Only those writes take the Slack lock, and
+ * each takes it after its one member row and never waits for another
+ * member row while holding it (its `slack_accounts` insert takes a share
+ * lock on the actor's own row, already held), so a write that locks member
+ * rows can never wait in a circle with it. It sits after step 2, not
+ * before, so a Slack write never holds it while waiting for a member row
+ * that a removal holds. Leaving and being removed delete the person's
+ * Slack rows after their member row (`takeSlackTokensOf`), as the foreign
+ * keys would.
+ *
  * Conversations (`conversations.ts`) keep the same order: starting one, or
  * adding people to one, locks the member rows of the whole set of people
  * (step 2) before anything else, and adding people then locks the one

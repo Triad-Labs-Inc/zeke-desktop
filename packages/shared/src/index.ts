@@ -534,7 +534,9 @@ export {
 } from "./Workspaces.ts";
 export {
   FinishSlackConnectRequest,
+  isSlackAuthorizeUrl,
   SlackAlreadyConnected,
+  slackAuthorizeAddress,
   SlackConnection,
   slackConnectionFields,
   SlackConnectFinished,

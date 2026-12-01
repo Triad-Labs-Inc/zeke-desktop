@@ -20,7 +20,8 @@ import {
 } from "@zeke/shared";
 import { Context, Effect } from "effect";
 import type { SignedInUser } from "./Auth.ts";
-import { deadInviteSentence, generateInviteCode, hashInviteCode } from "./inviteCodes.ts";
+import { deadInviteSentence } from "./inviteCodes.ts";
+import { generateOneTimeValue, hashOneTimeValue } from "./oneTimeValues.ts";
 import {
   databaseFailures,
   invalidGuestAccessEnd,
@@ -135,8 +136,8 @@ export class Invites extends Context.Service<
     return Invites.of({
       create: (member, input) =>
         Effect.gen(function* () {
-          const code = yield* generateInviteCode;
-          const codeHash = yield* hashInviteCode(code);
+          const code = yield* generateOneTimeValue;
+          const codeHash = yield* hashOneTimeValue(code);
           const invite = yield* run(createWorkspaceInvite(member, { ...input, codeHash }));
           return { invite, link: invitePageLink(publicOrigin, code) };
         }).pipe(
@@ -163,7 +164,7 @@ export class Invites extends Context.Service<
         ),
 
       preview: (code) =>
-        hashInviteCode(code).pipe(
+        hashOneTimeValue(code).pipe(
           Effect.flatMap((codeHash) => run(findInviteByCodeHash(codeHash))),
           Effect.catchTags({
             ...databaseFailures,
@@ -172,7 +173,7 @@ export class Invites extends Context.Service<
         ),
 
       accept: (user, code) =>
-        hashInviteCode(code).pipe(
+        hashOneTimeValue(code).pipe(
           Effect.flatMap((codeHash) => run(acceptInvite({ codeHash, userId: user.id }))),
           Effect.catchTags({
             ...databaseFailures,

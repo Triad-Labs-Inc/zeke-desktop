@@ -9,6 +9,7 @@ import { DatabaseHealth } from "./DatabaseHealth.ts";
 import { Downloads } from "./Downloads.ts";
 import { connectReleaseDownloads } from "./downloads/releasesBucket.ts";
 import { sweepFiles, sweepSchedule } from "./files/fileRemoval.ts";
+import { runSweepsApart } from "./hourlySweeps.ts";
 import { connectMessageFiles } from "./files/messageFilesBucket.ts";
 import { FileStore } from "./FileStore.ts";
 import { handleRequest } from "./handleRequest.ts";
@@ -57,7 +58,10 @@ const readSignInSecrets = Effect.gen(function* () {
  * The public origin (see `publicOrigin.ts`) is read here only, so a stage
  * without a database never binds it.
  */
-const makeDatabaseServices = ({ kind, connectionString }: ConnectedServerDatabase) =>
+const makeDatabaseServices = (
+  { kind, connectionString }: ConnectedServerDatabase,
+  rooms: Rooms["Service"],
+) =>
   Effect.gen(function* () {
     const database = yield* makeDatabase(connectionString);
     const secrets = yield* readSignInSecrets;
@@ -85,6 +89,7 @@ const makeDatabaseServices = ({ kind, connectionString }: ConnectedServerDatabas
         setUp: slackSetUp,
         // Called as a plain function, never as a method of another object.
         fetch: (input, init) => fetch(input, init),
+        inBackground: rooms.inBackground,
       }),
     };
   });
@@ -161,7 +166,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
     } =
       serverDatabase.kind === "none"
         ? servicesWithoutDatabase
-        : yield* makeDatabaseServices(serverDatabase);
+        : yield* makeDatabaseServices(serverDatabase, rooms);
 
     // Message files: their private bucket (`files/messageFilesBucket.ts`)
     // and the hourly sweep (`files/fileRemoval.ts`), for exactly a Worker
@@ -173,9 +178,10 @@ export default class Server extends Cloudflare.Worker<Server>()(
     if (serverDatabase.kind !== "none") {
       fileStore = yield* connectMessageFiles(serverDatabase.kind);
       const store = fileStore;
-      // The same hourly run sweeps expired Slack connection attempts.
+      // The same hourly run sweeps expired Slack connection attempts, on
+      // its own: a failure of one sweep never skips the other.
       yield* Cloudflare.Workers.cron(sweepSchedule, () =>
-        sweepFiles(store, messageFiles).pipe(Effect.asVoid, Effect.andThen(slack.sweep)),
+        runSweepsApart([sweepFiles(store, messageFiles), slack.sweep]),
       );
     }
 
