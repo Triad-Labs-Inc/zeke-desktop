@@ -52,7 +52,11 @@ start, with a message that names the problem and never the value.
 
 A fifth setting, `SLACK_READ_MARKS`, is optional and no secret: `off`
 stops asking for the scopes of read marks (see [Scopes](#scopes)). Unset,
-or `on`, asks for them.
+or `on`, asks for them. The server reads it as it reads `ZEKE_PUBLIC_URL`,
+from Alchemy's settings: a value in the shell that runs `alchemy dev` or
+a deploy counts as much as Infisical's, so a stray `SLACK_READ_MARKS` in
+that shell flips it. Any value other than `on` or `off` stops the server
+from starting, with a message that says so.
 
 ### Two developers and one Infisical `dev`
 
