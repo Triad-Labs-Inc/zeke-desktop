@@ -46,15 +46,20 @@ export const atLocalDatabase = <A, E>(effect: Effect.Effect<A, E, Database | Ins
 /**
  * Inserts a user straight into `users`, as the foreign keys need one. The
  * server's tests create users through Better Auth; this package has no
- * Better Auth. The surrounding {@link atDatabase} deletes the user.
+ * Better Auth. The surrounding {@link atDatabase} deletes the user. Its
+ * email is verified unless `emailVerified` says otherwise.
  */
-export const insertUser = (name: string) =>
+export const insertUser = (name: string, options: { readonly emailVerified?: boolean } = {}) =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     const id = `test-${crypto.randomUUID()}`;
-    yield* drizzle
-      .insert(users)
-      .values({ id, name, email: `${name.toLowerCase()}-${id}@test.invalid` });
+    yield* drizzle.insert(users).values({
+      id,
+      name,
+      email: `${name.toLowerCase()}-${id}@test.invalid`,
+      // Google's sign-in gives a verified email; a test may say otherwise.
+      emailVerified: options.emailVerified ?? true,
+    });
     (yield* InsertedUsers).push(id);
     return id;
   });

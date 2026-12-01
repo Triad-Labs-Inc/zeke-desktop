@@ -548,6 +548,7 @@ const person = (
   kind: "person",
   company: null,
   external: false,
+  pinned: false,
   match: null,
   ...fields,
 });
@@ -803,7 +804,12 @@ describe("Settings › Slack › People", () => {
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     expect(zeke.slackCalls).toContainEqual({
       name: "matchSlackPerson",
-      arguments: [adaAccount.id, engineId, "00000000-0000-4000-8000-0000000000a3", graceId],
+      arguments: [
+        adaAccount.id,
+        engineId,
+        "00000000-0000-4000-8000-0000000000a3",
+        { kind: "member", userId: graceId },
+      ],
     });
 
     await user.click(within(table).getByRole("button", { name: "Change the match of Priya R." }));
@@ -812,7 +818,12 @@ describe("Settings › Slack › People", () => {
     await user.click(within(change).getByRole("button", { name: "Save" }));
     expect(zeke.slackCalls).toContainEqual({
       name: "matchSlackPerson",
-      arguments: [adaAccount.id, engineId, "00000000-0000-4000-8000-0000000000a2", null],
+      arguments: [
+        adaAccount.id,
+        engineId,
+        "00000000-0000-4000-8000-0000000000a2",
+        { kind: "notInZeke" },
+      ],
     });
 
     await user.click(within(page).getByRole("button", { name: "Show more" }));

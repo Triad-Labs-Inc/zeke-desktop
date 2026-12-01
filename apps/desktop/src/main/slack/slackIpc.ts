@@ -1,5 +1,6 @@
 import {
   AccountId,
+  MatchSlackPersonRequest,
   maxPastedSlackCodeLength,
   slackPeopleQueryMaxLength,
   SlackPersonId,
@@ -37,7 +38,7 @@ const decodeMatch = Schema.decodeUnknownOption(
   Schema.Struct({
     ...onWorkspace.fields,
     personId: SlackPersonId,
-    userId: Schema.NullOr(AccountId),
+    choice: MatchSlackPersonRequest,
   }),
 );
 
@@ -109,7 +110,7 @@ export const makeSlackIpcHandlers = Effect.gen(function* () {
               request.value.accountId,
               request.value.workspaceId,
               request.value.personId,
-              request.value.userId,
+              request.value.choice,
             )
           : refused("a Slack match request"),
       );

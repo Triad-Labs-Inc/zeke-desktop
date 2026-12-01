@@ -192,6 +192,8 @@ export const claimSlackPeopleRead = (input: {
 export interface SlackReadToken {
   readonly userId: string;
   readonly slackUserId: string;
+  /** The scopes Slack granted the account, comma-separated, as Slack said them. */
+  readonly scopes: string;
   readonly token: {
     readonly ciphertext: Uint8Array;
     readonly iv: Uint8Array;
@@ -203,7 +205,8 @@ export interface SlackReadToken {
  * The connected accounts of the workspace's active members (a guest whose
  * end date passed keeps their row, and their token stays unused), whoever
  * connected the workspace first, then the oldest: the tokens a read may
- * call Slack with, in that order.
+ * call Slack with, in that order. A read asks again before each page, so
+ * a member who left or disconnected meanwhile is never called with.
  */
 export const listSlackReadTokens = (
   workspaceId: string,
@@ -214,6 +217,7 @@ export const listSlackReadTokens = (
       .select({
         userId: slackAccounts.userId,
         slackUserId: slackAccounts.slackUserId,
+        scopes: slackAccounts.scopes,
         ciphertext: slackAccounts.tokenCiphertext,
         iv: slackAccounts.tokenIv,
         keyVersion: slackAccounts.tokenKeyVersion,
@@ -242,10 +246,10 @@ export const listSlackReadTokens = (
         asc(slackAccounts.connectedAt),
       )
       .pipe(Effect.mapError(toDatabaseError));
-    return rows.flatMap(({ userId, slackUserId, ciphertext, iv, keyVersion }) =>
+    return rows.flatMap(({ userId, slackUserId, scopes, ciphertext, iv, keyVersion }) =>
       ciphertext === null || iv === null || keyVersion === null
         ? []
-        : [{ userId, slackUserId, token: { ciphertext, iv, keyVersion } }],
+        : [{ userId, slackUserId, scopes, token: { ciphertext, iv, keyVersion } }],
     );
   }).pipe(Effect.withSpan("listSlackReadTokens"));
 

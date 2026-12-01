@@ -24,6 +24,7 @@ import type {
   ReleaseNotesViewEncoded,
   SaveNotificationSettingsRequest,
   SendReplyRequest,
+  MatchSlackPersonRequest,
   SlackViewEncoded,
   ThemeChoice,
   UnreadViewEncoded,
@@ -566,12 +567,15 @@ export interface ZekeApi {
   ): Promise<SlackViewEncoded>;
   /** Loads the People tab's next page. */
   moreSlackPeople(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
-  /** Matches a Slack person to a member, or `null` for "Not in Zeke". Owners and admins. */
+  /**
+   * An owner's or admin's choice for a Slack person: a member, "Not in
+   * Zeke", or "Match automatically" (`MatchSlackPersonRequest`).
+   */
   matchSlackPerson(
     accountId: string,
     workspaceId: string,
     personId: string,
-    userId: string | null,
+    choice: MatchSlackPersonRequest,
   ): Promise<SlackViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onSlackChanged(listener: (view: SlackViewEncoded) => void): () => void;

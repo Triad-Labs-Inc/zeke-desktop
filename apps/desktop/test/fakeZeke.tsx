@@ -22,6 +22,7 @@ import type {
   ReleaseNotesViewEncoded,
   SaveNotificationSettingsRequest,
   SendReplyRequest,
+  MatchSlackPersonRequest,
   ChannelNotify,
   ThemeChoice,
   UnreadViewEncoded,
@@ -286,7 +287,14 @@ export const runningReleaseNotes: ReleaseNotesViewEncoded = {
 type ReleaseNotesCall = "refreshReleaseNotes" | "dismissUpdatedNotice";
 
 /** An argument a call was made with, as the window passed it. */
-type CallArgument = string | number | boolean | null | ReadonlyArray<string> | SendReplyRequest;
+type CallArgument =
+  | string
+  | number
+  | boolean
+  | null
+  | ReadonlyArray<string>
+  | SendReplyRequest
+  | MatchSlackPersonRequest;
 
 /** `args`, then `optional` only when the window passed it. */
 const withOptional = (
@@ -679,8 +687,8 @@ export function stubZeke(
       respondSlack("searchSlackPeople", accountId, workspaceId, query),
     moreSlackPeople: (accountId, workspaceId) =>
       respondSlack("moreSlackPeople", accountId, workspaceId),
-    matchSlackPerson: (accountId, workspaceId, personId, userId) =>
-      respondSlack("matchSlackPerson", accountId, workspaceId, personId, userId),
+    matchSlackPerson: (accountId, workspaceId, personId, choice) =>
+      respondSlack("matchSlackPerson", accountId, workspaceId, personId, choice),
     onSlackChanged: (listener) => {
       slackListeners.add(listener);
       return () => slackListeners.delete(listener);

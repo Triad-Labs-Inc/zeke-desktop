@@ -8,7 +8,8 @@ import { toPersonInput } from "../src/slack/slackUsers.ts";
 
 const teamId = "T0000TEST1";
 
-const read = (user: unknown) => Option.getOrUndefined(toPersonInput(user, teamId));
+const read = (user: unknown, emailsReadable = true) =>
+  Option.getOrUndefined(toPersonInput(user, teamId, emailsReadable));
 
 describe("reading a Slack user", () => {
   it("keeps a person's names, picture and lower-case email", () => {
@@ -35,6 +36,7 @@ describe("reading a Slack user", () => {
         // `http` is never kept; the 48-pixel picture is.
         imageUrl: "https://avatars.example.invalid/48.png",
         email: "ada@example.invalid",
+        emailTold: true,
         // `is_app_user` says she authorized the app, not that she is one.
         kind: "person",
         botId: null,
@@ -44,6 +46,24 @@ describe("reading a Slack user", () => {
         deleted: false,
       },
     );
+  });
+
+  it("keeps no email Slack marks unconfirmed, and says nothing of one it was not told", () => {
+    const profile = { real_name: "Ada Example", email: "ada@example.invalid" };
+    // https://docs.slack.dev/reference/objects/user-object: `is_email_confirmed`.
+    const unconfirmed = read({ id: "U0000ADA01", is_email_confirmed: false, profile });
+    assert.isNull(unconfirmed?.email);
+    assert.isTrue(unconfirmed?.emailTold);
+    const confirmed = read({ id: "U0000ADA01", is_email_confirmed: true, profile });
+    assert.strictEqual(confirmed?.email, "ada@example.invalid");
+    // A token without `users:read.email`, or an object without the field: not told.
+    const noScope = read({ id: "U0000ADA01", profile }, false);
+    assert.isNull(noScope?.email);
+    assert.isFalse(noScope?.emailTold);
+    const noField = read({ id: "U0000ADA01", profile: { real_name: "Ada Example" } });
+    assert.isFalse(noField?.emailTold);
+    // A field that says none is told.
+    assert.isTrue(read({ id: "U0000ADA01", profile: { email: null } })?.emailTold);
   });
 
   it("takes bots, workflow bots and Slackbot for apps, and keeps no email for them", () => {
@@ -88,13 +108,25 @@ describe("reading a Slack user", () => {
   });
 });
 
+/** base64url of `value` as JSON, as a cursor is written. */
+const encoded = (value: unknown) =>
+  btoa(JSON.stringify(value)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+
 describe("the People tab's cursor", () => {
   it.effect("reads back what it wrote, and refuses anything else", () =>
     Effect.gen(function* () {
       const next = { sortKey: "émile zoë 😀", id: "00000000-0000-4000-8000-000000000001" };
       assert.deepStrictEqual(yield* decodePeopleCursor(encodePeopleCursor(next)), next);
       assert.isNull(yield* decodePeopleCursor(null));
-      for (const bad of ["***", btoa("{}"), btoa('["a"]'), "x".repeat(2000)]) {
+      for (const bad of [
+        "***",
+        btoa("{}"),
+        btoa('["a"]'),
+        "x".repeat(2000),
+        // A NUL Postgres would refuse, and an id that is no row's.
+        encoded(["a\u0000b", next.id]),
+        encoded(["a", "not-a-uuid"]),
+      ]) {
         const failure = yield* decodePeopleCursor(bad).pipe(Effect.flip);
         assert.instanceOf(failure, InvalidWorkspaceRequest);
       }

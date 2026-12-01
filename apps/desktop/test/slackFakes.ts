@@ -42,8 +42,13 @@ export interface FakeSlackPerson {
   readonly kind: "person" | "app";
   readonly company: string | null;
   readonly external: boolean;
-  match: { userId: string; name: string; how: "email" | "admin" } | null;
+  match: { userId: string; name: string; how: "email" | "account" | "admin" } | null;
+  /** An admin said "Not in Zeke" for them; `false` when left out. */
+  pinned?: boolean;
 }
+
+/** A fake person as the server answers them. */
+const answerOf = (person: FakeSlackPerson) => ({ ...person, pinned: person.pinned ?? false });
 
 /** The fake People tab's page size, small so tests page. */
 export const fakePeoplePageSize = 3;
@@ -74,6 +79,8 @@ export const installSlackRoutes = (server: FakeServer) => {
     peoplePageSize: fakePeoplePageSize,
     /** Each People request's `limit`, `null` for none. */
     peopleLimits: [] as Array<string | null>,
+    /** Each match request's body, as sent. */
+    matchRequests: [] as Array<unknown>,
   };
   const peopleOf = (workspaceId: string) => people.get(workspaceId) ?? [];
 
@@ -184,7 +191,7 @@ export const installSlackRoutes = (server: FakeServer) => {
       const page = matching.slice(start, start + size);
       return json(200, {
         _tag: "SlackPeoplePage",
-        people: page,
+        people: page.map(answerOf),
         nextCursor: start + size < matching.length ? String(start + size) : null,
         matchedUserIds: peopleOf(workspaceId).flatMap((person) =>
           person.match === null ? [] : [person.match.userId],
@@ -206,13 +213,27 @@ export const installSlackRoutes = (server: FakeServer) => {
         return json(404, { _tag: "SlackPersonNotFound", message: "No." });
       }
       const parsed: unknown = JSON.parse(body ?? "{}");
+      const kind =
+        typeof parsed === "object" && parsed !== null && "kind" in parsed ? parsed.kind : undefined;
       const given =
         typeof parsed === "object" && parsed !== null && "userId" in parsed
           ? parsed.userId
           : undefined;
+      if (kind !== "member" && kind !== "notInZeke" && kind !== "automatic") {
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+      }
+      routes.matchRequests.push(parsed);
       const userId = typeof given === "string" ? given : null;
-      if (userId === null) {
+      if (kind === "notInZeke") {
         person.match = null;
+        person.pinned = true;
+      } else if (kind === "automatic") {
+        person.pinned = false;
+        if (person.match?.how === "admin") person.match = null;
+      } else if (userId === null) {
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+      } else if (person.match?.userId === userId) {
+        // Nothing changes: the server keeps how they were matched.
       } else {
         const member = server.workspaces
           .find((candidate) => candidate.id === workspaceId)
@@ -228,8 +249,9 @@ export const installSlackRoutes = (server: FakeServer) => {
           return json(409, { _tag: "SlackMatchTaken", message: "Taken." });
         }
         person.match = { userId, name: `Member ${userId}`, how: "admin" };
+        person.pinned = false;
       }
-      return json(200, { _tag: "SlackPersonMatched", person });
+      return json(200, { _tag: "SlackPersonMatched", person: answerOf(person) });
     }
     if (method !== "POST" || headers["content-type"] !== "application/json") {
       return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });

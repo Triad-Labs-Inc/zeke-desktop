@@ -43,6 +43,7 @@ import {
   SlackNotConnected,
   SlackNotSetUp,
   SlackOtherTeam,
+  type MatchSlackPersonRequest,
   type SlackPeoplePage,
   type SlackPerson,
   SlackPersonNotFound,
@@ -125,6 +126,8 @@ export type SlackCallbackOutcome =
       readonly desktopBuild: DesktopBuild;
       /** The Zeke workspace the code connects, so a person can tell it is not theirs. */
       readonly workspaceName: string;
+      /** What the code connects: the workspace, or the reader's own Slack account in it. */
+      readonly purpose: "workspace" | "own";
     }
   | { readonly kind: "expired" | "refused" | "unavailable" | "not-set-up" };
 
@@ -363,12 +366,16 @@ export class Slack extends Context.Service<
       InvalidWorkspaceRequest | WorkspaceActionNotAllowed | WorkspacesUnavailable
     >;
 
-    /** Matches a Slack person to a member, or undoes it: owners and admins. */
+    /**
+     * An owner's or admin's choice for a Slack person: a member, "Not in
+     * Zeke" or "Match automatically". Answers the person, and whether
+     * anything changed (a choice that changes nothing writes nothing).
+     */
     readonly matchPerson: (
       member: WorkspaceMember,
-      input: { readonly personId: string; readonly userId: string | null },
+      input: { readonly personId: string; readonly choice: MatchSlackPersonRequest },
     ) => Effect.Effect<
-      SlackPerson,
+      { readonly person: SlackPerson; readonly changed: boolean },
       | SlackPersonNotFound
       | SlackMatchTaken
       | MemberNotFound
@@ -845,6 +852,7 @@ export class Slack extends Context.Service<
           attemptId: attempt.attemptId,
           desktopBuild: attempt.desktopBuild,
           workspaceName: attempt.workspaceName,
+          purpose: attempt.purpose,
         } as const;
       }).pipe(
         Effect.catchTags({
@@ -1019,7 +1027,8 @@ export class Slack extends Context.Service<
 
       personChanged: (teamId, user) =>
         Effect.gen(function* () {
-          const person = toPersonInput(user, teamId);
+          // An event's object says the email by having the field.
+          const person = toPersonInput(user, teamId, true);
           if (Option.isNone(person)) {
             return [];
           }

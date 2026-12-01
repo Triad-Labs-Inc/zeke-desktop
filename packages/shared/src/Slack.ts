@@ -262,6 +262,8 @@ export const SlackPerson = Schema.Struct({
   match: Schema.NullOr(
     Schema.Struct({ userId: Schema.String, name: Schema.String, how: SlackMatchKind }),
   ),
+  /** An owner or admin said "Not in Zeke" for them: nothing matches them by itself. */
+  pinned: Schema.Boolean,
 });
 
 export type SlackPerson = typeof SlackPerson.Type;
@@ -277,8 +279,27 @@ export const SlackPeoplePage = Schema.TaggedStruct("SlackPeoplePage", {
 
 export type SlackPeoplePage = typeof SlackPeoplePage.Type;
 
-/** The JSON body of `PUT workspaceSlackPersonMatchPath`: the member, or `null` for "Not in Zeke". */
-export const MatchSlackPersonRequest = Schema.Struct({ userId: Schema.NullOr(Schema.String) });
+/** A member's user id in a request: never empty, never a NUL (Postgres refuses one). */
+const RequestUserId = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(255),
+  Schema.makeFilter((value: string) => (value.includes("\u0000") ? "No NUL." : undefined)),
+);
+
+/**
+ * The JSON body of `PUT workspaceSlackPersonMatchPath`, an owner's or
+ * admin's choice: a member (`member`), "Not in Zeke" (`notInZeke`, which
+ * nothing overrides by itself), or "Match automatically" (`automatic`,
+ * which takes their earlier choice away so the person's own Slack account
+ * or email matches them again). A choice that changes nothing is
+ * answered and writes nothing: choosing the member already matched keeps
+ * how they were matched.
+ */
+export const MatchSlackPersonRequest = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("member"), userId: RequestUserId }),
+  Schema.Struct({ kind: Schema.Literal("notInZeke") }),
+  Schema.Struct({ kind: Schema.Literal("automatic") }),
+]);
 
 export type MatchSlackPersonRequest = typeof MatchSlackPersonRequest.Type;
 

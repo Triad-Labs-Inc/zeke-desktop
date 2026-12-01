@@ -36,7 +36,7 @@ import {
   workspaces,
 } from "./schema.ts";
 import { lockSlackOf } from "./slackLock.ts";
-import { matchSlackAccountOf } from "./slackPeople.ts";
+import { endSlackMatchesOf, matchSlackAccountOf } from "./slackPeople.ts";
 import { markSlackPeopleReadDue } from "./slackPeopleReads.ts";
 import {
   lockActor,
@@ -971,8 +971,9 @@ export const endSlackConnectAttempt = (
  * For a write that deletes `userId`'s member row (leaving, being removed),
  * inside its transaction and after it locked that row: deletes all the
  * person's attempts and their Slack account, which the row's foreign keys
- * would delete with it, and moves their tokens to the revocation queue,
- * answering the queued rows' ids. Two deletes, by the attempts' member
+ * would delete with it, ends every match of a Slack person to them
+ * (`endSlackMatchesOf`, at most one row, after the account), and moves
+ * their tokens to the revocation queue, answering the queued rows' ids. Two deletes, by the attempts' member
  * index and the account's primary key, and one insert only when a token
  * was held. They keep the lock order of the header: the attempts first,
  * all of them locked in one statement in `id` order, then the account, so a disconnect, an event or
@@ -1006,6 +1007,8 @@ export const takeSlackTokensOf = (
       .where(and(eq(slackAccounts.workspaceId, workspaceId), eq(slackAccounts.userId, userId)))
       .returning(releasedColumns(slackAccounts))
       .pipe(Effect.mapError(toDatabaseError));
+    // Every match of theirs ends with their membership, an admin's too.
+    yield* endSlackMatchesOf(tx, workspaceId, userId);
     return yield* queueReleased(tx, [...account, ...attempts]);
   });
 

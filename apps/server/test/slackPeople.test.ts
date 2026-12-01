@@ -81,10 +81,19 @@ const allPeople = (team: SlackTeam, session: TestSession) =>
     return names;
   });
 
+/** An owner's or admin's choice: a member's id, or `null` for "Not in Zeke". */
 const match = (team: SlackTeam, session: TestSession, personId: string, userId: string | null) =>
+  matchWith(
+    team,
+    session,
+    personId,
+    userId === null ? { kind: "notInZeke" } : { kind: "member", userId },
+  );
+
+const matchWith = (team: SlackTeam, session: TestSession, personId: string, body: unknown) =>
   team.fetchSlack(
     workspaceSlackPersonMatchPath(team.workspaceId, personId),
-    jsonRequest("PUT", session.token, { userId }),
+    jsonRequest("PUT", session.token, body),
   );
 
 /** Slack's people of the test team: the team's members, an app, a partner, someone gone. */
@@ -463,6 +472,56 @@ describe("reading Slack's people", () => {
   );
 });
 
+describe("the accounts a read calls Slack with", () => {
+  it.live("are asked again before each page: one disconnected meanwhile is not used again", () =>
+    withSlackTeam(
+      (team) =>
+        Effect.gen(function* () {
+          fillDirectory(team);
+          yield* connectWorkspace(team, team.ada);
+          const linus = yield* connectUntilCode(
+            team,
+            team.linus,
+            team.slack.people.linus,
+            undefined,
+            { purpose: "own" },
+          );
+          yield* expectJson(
+            yield* finish(team, team.linus, linus.finishCode),
+            200,
+            SlackConnectFinished,
+          );
+          const pagesBefore = team.slack.listCallers.length;
+          // Ada disconnects her own account once the refresh's first page is answered.
+          team.slack.afterCall("users.list", pagesBefore + 1, () =>
+            Effect.runPromise(
+              team.fetchSlack(workspaceSlackAccountDisconnectPath(team.workspaceId), {
+                method: "POST",
+                headers: jsonHeaders(team.ada.token),
+              }),
+            ),
+          );
+          yield* expectJson(
+            yield* team.fetchSlack(workspaceSlackRefreshPath(team.workspaceId), {
+              method: "POST",
+              headers: jsonHeaders(team.grace.token),
+            }),
+            200,
+            SlackConnection,
+          );
+          const callers = team.slack.listCallers.slice(pagesBefore);
+          assert.isAbove(callers.length, 1);
+          assert.strictEqual(callers[0], team.slack.people.ada.id);
+          for (const caller of callers.slice(1)) {
+            assert.strictEqual(caller, team.slack.people.linus.id);
+          }
+        }),
+      undefined,
+      { pageSize: 3 },
+    ),
+  );
+});
+
 describe("matching by hand and the People tab's routes", () => {
   it.live(
     "lets owners and admins match and unmatch, which a refresh keeps, and refuses everyone else",
@@ -491,7 +550,7 @@ describe("matching by hand and the People tab's routes", () => {
             {
               method: "PUT",
               headers: bearer(team.grace.token),
-              body: JSON.stringify({ userId: null }),
+              body: JSON.stringify({ kind: "notInZeke" }),
             },
           );
           assert.strictEqual(noJson.status, 400);
@@ -626,6 +685,101 @@ describe("matching by hand and the People tab's routes", () => {
         }
       }),
     ),
+  );
+});
+
+describe("an admin's choice through the route", () => {
+  it.live(
+    "tells nobody of a choice that changes nothing, undoes one with Match automatically, and refuses a bad body",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          fillDirectory(team);
+          yield* connectWorkspace(team, team.ada);
+          const page = yield* expectJson(yield* peopleOf(team, team.grace), 200, SlackPeoplePage);
+          const linusId = page.people.find((person) => person.name === "linus")?.id ?? "";
+          const told = () => slackChangedFor(team).length;
+
+          // Linus is matched by email: choosing him again keeps "email" and tells nobody.
+          const before = told();
+          const same = yield* expectJson(
+            yield* match(team, team.grace, linusId, team.linus.user.id),
+            200,
+            SlackPersonMatched,
+          );
+          assert.strictEqual(same.person.match?.how, "email");
+          assert.isFalse(same.person.pinned);
+          assert.strictEqual(told(), before);
+
+          const pinned = yield* expectJson(
+            yield* match(team, team.grace, linusId, null),
+            200,
+            SlackPersonMatched,
+          );
+          assert.isTrue(pinned.person.pinned);
+          assert.strictEqual(told(), before + 1);
+          const automatic = yield* expectJson(
+            yield* matchWith(team, team.grace, linusId, { kind: "automatic" }),
+            200,
+            SlackPersonMatched,
+          );
+          assert.isFalse(automatic.person.pinned);
+          assert.strictEqual(automatic.person.match?.how, "email");
+          assert.strictEqual(told(), before + 2);
+
+          for (const body of [
+            { userId: null },
+            { kind: "member" },
+            { kind: "member", userId: "" },
+            { kind: "member", userId: "user\u0000id" },
+            { kind: "somebody" },
+          ]) {
+            yield* expectJson(
+              yield* matchWith(team, team.grace, linusId, body),
+              400,
+              InvalidWorkspaceRequest,
+            );
+          }
+          yield* expectJson(
+            yield* peopleOf(team, team.grace, "", btoa(JSON.stringify(["a\u0000", linusId]))),
+            400,
+            InvalidWorkspaceRequest,
+          );
+          yield* expectJson(
+            yield* peopleOf(team, team.grace, "", btoa(JSON.stringify(["a", "not-a-uuid"]))),
+            400,
+            InvalidWorkspaceRequest,
+          );
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("the callback page of one's own account", () => {
+  it.live(
+    "says it connects the reader's own Slack account, with the workspace's name escaped",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          yield* connectWorkspace(team, team.ada);
+          yield* team.fetchSlack(
+            `/api/workspaces/${team.workspaceId}`,
+            jsonRequest("PATCH", team.ada.token, { name: `<b>Acme</b> & "Co"` }),
+          );
+          const { html } = yield* connectUntilCode(
+            team,
+            team.linus,
+            team.slack.people.linus,
+            undefined,
+            { purpose: "own" },
+          );
+          assert.include(html, "This connects your own Slack account to your Zeke account");
+          assert.notInclude(html, "This connects the Zeke workspace");
+          assert.include(html, "&lt;b&gt;Acme&lt;/b&gt; &amp; &quot;Co&quot;");
+          assert.notInclude(html, "<b>Acme</b>");
+        }),
+      ),
   );
 });
 

@@ -23,6 +23,7 @@ import {
   SlackTokenRevoked,
   SlackUnavailable,
 } from "./slackApi.ts";
+import { grantsEmails } from "./slackOAuth.ts";
 import { toPersonInput } from "./slackUsers.ts";
 
 /**
@@ -36,7 +37,10 @@ import { toPersonInput } from "./slackUsers.ts";
  *   does), so a token that no longer decrypts or that Slack says is dead
  *   turns that account `revoked` and tells its room; the next account is
  *   tried. One that lacks `users:read` is skipped. With none left, the read
- *   waits for the next connect or Refresh.
+ *   waits for the next connect or Refresh. The accounts are read again
+ *   before every page, so one whose member left or that was disconnected
+ *   meanwhile is not used. A token without `users:read.email` reads no
+ *   emails, and its pages keep the stored ones (`emailTold`).
  * - `users.list` is Tier 2 ("20+ per minute",
  *   https://docs.slack.dev/apis/web-api/rate-limits), so pages are
  *   {@link PeopleReadSettings.pageGap} apart, 200 people each, as its page
@@ -155,12 +159,15 @@ export const makePeopleReader = (deps: {
     deadline: number,
   ): Effect.Effect<PeopleReadOutcome, DatabaseError | TimeoutError> =>
     Effect.gen(function* () {
-      const tokens = yield* run(listSlackReadTokens(lease.workspaceId));
       const asked = new Map<string, string | null>();
+      // The accounts this run gave up on (dead, refused, without the scope).
+      const skipped = new Set<string>();
       let cursor = lease.cursor;
-      let index = 0;
       while (true) {
-        const entry = tokens[index];
+        // Asked again before every page: a member who left, was removed or
+        // disconnected since the last page is never called with again.
+        const tokens = yield* run(listSlackReadTokens(lease.workspaceId));
+        const entry = tokens.find((token) => !skipped.has(token.userId));
         if (entry === undefined) {
           yield* Effect.logWarning("No connected Slack account could read the people.");
           yield* release(lease, false);
@@ -185,7 +192,7 @@ export const makePeopleReader = (deps: {
           }
           if (failure instanceof SlackTokenRevoked) {
             // `withToken` marked the account; the next one reads.
-            index += 1;
+            skipped.add(entry.userId);
             continue;
           }
           if (
@@ -201,7 +208,7 @@ export const makePeopleReader = (deps: {
             failure instanceof SlackRefused ||
             failure instanceof SlackNotInChannel
           ) {
-            index += 1;
+            skipped.add(entry.userId);
             continue;
           }
           if (failure instanceof SlackUnavailable) {
@@ -211,7 +218,7 @@ export const makePeopleReader = (deps: {
           return nothingDone;
         }
         const people = answer.success.members.flatMap((member) =>
-          Option.toArray(toPersonInput(member, lease.teamId)),
+          Option.toArray(toPersonInput(member, lease.teamId, grantsEmails(entry.scopes))),
         );
         const saved = yield* run(
           saveSlackPeoplePage({

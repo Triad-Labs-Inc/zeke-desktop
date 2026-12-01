@@ -188,9 +188,11 @@ const listPeople = (rawWorkspaceId: string) =>
 const matchPerson = (rawWorkspaceId: string, personId: string) =>
   Effect.gen(function* () {
     const member = yield* signedInMember(rawWorkspaceId);
-    const body = yield* decodeJsonBody(MatchSlackPersonRequest, invalidMatchRequest);
-    const person = yield* (yield* Slack).matchPerson(member, { personId, userId: body.userId });
-    yield* tellSlackChanged(member.workspaceId);
+    const choice = yield* decodeJsonBody(MatchSlackPersonRequest, invalidMatchRequest);
+    const { person, changed } = yield* (yield* Slack).matchPerson(member, { personId, choice });
+    if (changed) {
+      yield* tellSlackChanged(member.workspaceId);
+    }
     return yield* encodePersonMatched({ _tag: "SlackPersonMatched", person }, privateResponse);
   });
 

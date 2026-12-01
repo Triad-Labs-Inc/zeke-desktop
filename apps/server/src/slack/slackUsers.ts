@@ -12,9 +12,15 @@ import { Option, Schema } from "effect";
  *   `is_app_user` is no app: it says the person authorized the calling app.
  * - Another company: a `team_id` other than the connected Slack
  *   workspace's, `is_stranger`, or `is_external`.
- * - The email (`profile.email`, given with `users:read.email`) is kept, in
- *   lower case, only for a person of the connected workspace: no one else
- *   is ever matched.
+ * - The email (`profile.email`, given only to a token with
+ *   `users:read.email`, https://docs.slack.dev/reference/scopes/users.read.email)
+ *   is kept, in lower case, only for a person of the connected workspace:
+ *   no one else is ever matched. The user object's `is_email_confirmed` is
+ *   "Whether the user's email address has been confirmed"; one Slack marks
+ *   `false` is never kept, so it can never match (Slack says nothing for an
+ *   object without the field, which keeps its email). An object read with
+ *   a token that cannot see emails, or with no `email` in its profile, says
+ *   nothing about the email (`emailTold` false): the stored one stays.
  * - The picture: `image_72`, else `image_48`, only an `https` address.
  */
 
@@ -34,6 +40,7 @@ const SlackUser = Schema.Struct({
   is_workflow_bot: optionalFlag,
   is_stranger: optionalFlag,
   is_external: optionalFlag,
+  is_email_confirmed: optionalFlag,
   profile: Schema.optional(
     Schema.NullOr(
       Schema.Struct({
@@ -80,14 +87,34 @@ const matchingEmail = (email: string | null | undefined) => {
   return value !== null && value.includes("@") ? value : null;
 };
 
+/** The email Zeke may match on, and whether this object says it at all. */
+const emailOf = (
+  user: typeof SlackUser.Type,
+  emailsReadable: boolean,
+  neverMatched: boolean,
+): { readonly email: string | null; readonly emailTold: boolean } => {
+  if (neverMatched || user.is_email_confirmed === false) {
+    return { email: null, emailTold: true };
+  }
+  const email = user.profile?.email;
+  if (!emailsReadable || email === undefined) {
+    return { email: null, emailTold: false };
+  }
+  return { email: matchingEmail(email), emailTold: true };
+};
+
 /**
  * What Zeke keeps of the Slack user `value`, for a workspace connected to
  * the Slack team `connectedTeamId`, or `None` for something that is not a
- * Slack user. The company name is left for the read to fill in.
+ * Slack user. `emailsReadable`: whether whoever read it could see emails
+ * (the read's token has `users:read.email`; an event's object, `true`,
+ * since the field's presence says it). The company name is left for the
+ * read to fill in.
  */
 export const toPersonInput = (
   value: unknown,
   connectedTeamId: string,
+  emailsReadable: boolean,
 ): Option.Option<SlackPersonInput> =>
   Option.map(decodeUser(value), (user) => {
     const profile = user.profile ?? null;
@@ -105,7 +132,7 @@ export const toPersonInput = (
       name,
       displayName: present(profile?.display_name),
       imageUrl: httpsImage(profile?.image_72) ?? httpsImage(profile?.image_48),
-      email: isApp || isExternal ? null : matchingEmail(profile?.email),
+      ...emailOf(user, emailsReadable, isApp || isExternal),
       kind: isApp ? "app" : "person",
       botId: present(profile?.bot_id),
       appId: present(profile?.api_app_id),

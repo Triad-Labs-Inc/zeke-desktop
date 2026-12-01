@@ -224,6 +224,7 @@ export {
   SlackPeopleNotConnected,
   type SlackPeopleSummary,
   type SlackPersonInput,
+  type SlackPersonChoice,
   SlackPersonMissing,
   type SlackPersonRow,
 } from "./slackPeople.ts";

@@ -365,10 +365,14 @@ function MatchForm({
   const save = (event: FormEvent) => {
     event.preventDefault();
     if (choice === null) return;
-    const userId = choice === notInZeke ? null : choice;
     onClose();
     void slack.act(() =>
-      window.zeke.matchSlackPerson(view.accountId, view.workspaceId, person.id, userId),
+      window.zeke.matchSlackPerson(
+        view.accountId,
+        view.workspaceId,
+        person.id,
+        choice === notInZeke ? { kind: "notInZeke" } : { kind: "member", userId: choice },
+      ),
     );
   };
 

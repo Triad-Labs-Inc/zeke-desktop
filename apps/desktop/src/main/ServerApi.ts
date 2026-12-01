@@ -135,6 +135,7 @@ import {
   SlackPersonMatched,
   type SlackTeamTaken,
   type SlackTooManyAttempts,
+  MatchSlackPersonRequest,
   StartSlackConnectRequest,
   workspaceSlackAccountDisconnectPath,
   workspaceSlackConnectPath,
@@ -285,6 +286,7 @@ const decodeSlackConnection = Schema.decodeUnknownEffect(SlackConnection);
 const decodeSlackConnectStarted = Schema.decodeUnknownEffect(SlackConnectStarted);
 const decodeSlackConnectFinished = Schema.decodeUnknownEffect(SlackConnectFinished);
 const encodeStartSlackConnect = Schema.encodeEffect(StartSlackConnectRequest);
+const encodeMatchSlackPerson = Schema.encodeEffect(MatchSlackPersonRequest);
 const decodeSlackPeoplePage = Schema.decodeUnknownEffect(SlackPeoplePage);
 const decodeSlackPersonMatched = Schema.decodeUnknownEffect(SlackPersonMatched);
 
@@ -1014,14 +1016,14 @@ export class ServerApi extends Context.Service<
     ): Effect.Effect<SlackPeoplePage, SlackCallFailure>;
 
     /**
-     * Matches a Slack person to a member, or `null` for "Not in Zeke", at
-     * `PUT …/slack/people/<id>/match`. Owners and admins.
+     * An owner's or admin's choice for a Slack person (a member, "Not in
+     * Zeke", or "Match automatically"), at `PUT …/slack/people/<id>/match`.
      */
     matchSlackPerson(
       token: string,
       workspaceId: string,
       personId: string,
-      userId: string | null,
+      choice: MatchSlackPersonRequest,
     ): Effect.Effect<SlackPersonMatched, SlackCallFailure>;
 
     /** What an invite code is for, from `POST /api/invites/preview`. No token. */
@@ -1573,13 +1575,16 @@ const makeServerApi = ({
       );
     },
 
-    matchSlackPerson: (token, workspaceId, personId, userId) =>
-      sendReadingRefusals(
-        workspaceSlackPersonMatchPath(workspaceId, personId),
-        jsonRequest("PUT", JSON.stringify({ userId }), bearer(token)),
-        [noSuchWorkspace, noSuchMember, slackPersonNotFound, slackMatchTaken],
-        decodeSlackPersonMatched,
-      ),
+    matchSlackPerson: (token, workspaceId, personId, choice) =>
+      Effect.gen(function* () {
+        const body = yield* encodeBody(encodeMatchSlackPerson(choice));
+        return yield* sendReadingRefusals(
+          workspaceSlackPersonMatchPath(workspaceId, personId),
+          jsonRequest("PUT", body, bearer(token)),
+          [noSuchWorkspace, noSuchMember, slackPersonNotFound, slackMatchTaken],
+          decodeSlackPersonMatched,
+        );
+      }),
 
     listMembers: (token, workspaceId) =>
       sendReadingRefusals(

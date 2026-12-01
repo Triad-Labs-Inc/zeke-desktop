@@ -971,7 +971,7 @@ describe("The People tab", () => {
         yield* run(world, (slack) =>
           Effect.gen(function* () {
             yield* slack.searchPeople(ada.id, engine, "");
-            yield* slack.matchPerson(ada.id, engine, "p3", grace.id);
+            yield* slack.matchPerson(ada.id, engine, "p3", { kind: "member", userId: grace.id });
             const matched = (yield* slack.view).workspace?.people;
             assert.deepStrictEqual(
               matched?.people.find((person) => person.id === "p3")?.match?.how,
@@ -980,10 +980,10 @@ describe("The People tab", () => {
             assert.sameMembers([...(matched?.matchedUserIds ?? [])], [ada.id, grace.id]);
             assert.deepStrictEqual(matched?.matching, []);
 
-            yield* slack.matchPerson(ada.id, engine, "p1", grace.id);
+            yield* slack.matchPerson(ada.id, engine, "p1", { kind: "member", userId: grace.id });
             assert.strictEqual((yield* slack.view).notice, slackNotices.matchTaken);
 
-            yield* slack.matchPerson(ada.id, engine, "p1", null);
+            yield* slack.matchPerson(ada.id, engine, "p1", { kind: "notInZeke" });
             const unmatched = (yield* slack.view).workspace?.people;
             assert.isNull(unmatched?.people.find((person) => person.id === "p1")?.match);
             assert.deepStrictEqual(unmatched?.matchedUserIds, [grace.id]);
@@ -999,7 +999,10 @@ describe("The People tab", () => {
         yield* run(member.world, (slack) =>
           Effect.gen(function* () {
             yield* slack.searchPeople(grace.id, member.engine, "");
-            yield* slack.matchPerson(grace.id, member.engine, "p3", grace.id);
+            yield* slack.matchPerson(grace.id, member.engine, "p3", {
+              kind: "member",
+              userId: grace.id,
+            });
             assert.strictEqual((yield* slack.view).notice, slackNotices.notAllowedPeople);
             yield* slack.refreshFromSlack(grace.id, member.engine);
             assert.strictEqual((yield* slack.view).notice, slackNotices.notAllowedPeople);

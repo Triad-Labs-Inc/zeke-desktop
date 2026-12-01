@@ -186,6 +186,12 @@ export const makeFakeSlack = () => {
   let issued = 0;
   const heldUntilNext = new Set<string>();
   const releases: Array<() => void> = [];
+  /** The Slack user whose token made each `users.list` call, in order. */
+  const listCallers: Array<string | null> = [];
+  const afterCalls = new Map<
+    string,
+    { readonly call: number; readonly run: () => Promise<unknown> }
+  >();
 
   const answer = async (method: string, request: Request): Promise<Response> => {
     const form = new URLSearchParams(await request.text());
@@ -358,7 +364,17 @@ export const makeFakeSlack = () => {
     if (failing.delete(method)) {
       return new Response("upstream failure", { status: 500 });
     }
-    return answer(method, request);
+    if (method === "users.list") {
+      const token = bearerToken(request);
+      listCallers.push(token === undefined ? null : (tokens.get(token)?.userId ?? null));
+    }
+    const answered = await answer(method, request);
+    const after = afterCalls.get(method);
+    if (after !== undefined && calls.filter((call) => call === method).length === after.call) {
+      afterCalls.delete(method);
+      await after.run();
+    }
+    return answered;
   };
 
   return {
@@ -369,6 +385,14 @@ export const makeFakeSlack = () => {
     people,
     /** Every method called, in order: names only. */
     calls,
+    /** The Slack user whose token made each `users.list` call, in order. */
+    listCallers,
+    /**
+     * Runs `run` once the `call`-th call of `method` (counting from 1, all
+     * calls so far included) has its answer, before handing it back.
+     */
+    afterCall: (method: string, call: number, run: () => Promise<unknown>) =>
+      void afterCalls.set(method, { call, run }),
     /**
      * The person approves the app at Slack: answers the code Slack sends
      * the browser back with, for `redirectUri`, granting `scopes` (those of

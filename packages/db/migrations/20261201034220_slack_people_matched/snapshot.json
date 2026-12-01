@@ -1,0 +1,57 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "840a7e40-70a7-4320-8325-0a51aaa08945",
+  "prevIds": [
+    "a93f542c-b665-4b0c-b9c3-fce78813ed81"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_people",
+        "slack_people_matched_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_people_matched_idx",
+        "n|idx|public.slack_people_matched_idx",
+        "e|idx|public.slack_people_matched_idx",
+        "n|rel|public.slack_people_matched_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_people",
+        "n|sch|public",
+        "n|col|public.slack_people.workspace_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_people",
+        "name": "slack_people_matched_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"matched_user_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 import {
   type DesktopBuild,
   isSlackAuthorizeUrl,
+  type MatchSlackPersonRequest,
   MemberNotFound,
   NotSignedIn,
   SlackAlreadyConnected,
@@ -712,7 +713,7 @@ const makeSlack = ({ build }: SlackSettings) =>
       accountId: string,
       workspaceId: string,
       personId: string,
-      userId: string | null,
+      choice: MatchSlackPersonRequest,
     ) =>
       Effect.gen(function* () {
         yield* setNotice(null);
@@ -722,7 +723,7 @@ const makeSlack = ({ build }: SlackSettings) =>
         }
         yield* updateState((current) => withMatching(current, personId, true));
         const answer = yield* server
-          .matchSlackPerson(session.token, workspaceId, personId, userId)
+          .matchSlackPerson(session.token, workspaceId, personId, choice)
           .pipe(Effect.result);
         if (Result.isSuccess(answer)) {
           yield* updateState((current) =>
@@ -839,12 +840,12 @@ export class Slack extends Context.Service<
     searchPeople(accountId: string, workspaceId: string, query: string): Effect.Effect<void>;
     /** Loads the People tab's next page. */
     morePeople(accountId: string, workspaceId: string): Effect.Effect<void>;
-    /** Matches a Slack person to a member, or `null` for "Not in Zeke" (owners and admins). */
+    /** An owner's or admin's choice for a Slack person: a member, "Not in Zeke" or automatic. */
     matchPerson(
       accountId: string,
       workspaceId: string,
       personId: string,
-      userId: string | null,
+      choice: MatchSlackPersonRequest,
     ): Effect.Effect<void>;
   }
 >()("@zeke/desktop/Slack") {

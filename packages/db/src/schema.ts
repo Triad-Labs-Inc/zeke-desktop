@@ -1488,6 +1488,11 @@ export const slackPeople = pgTable(
     uniqueIndex("slack_people_matched_user_idx")
       .on(table.matchedUserId, table.workspaceId)
       .where(sql`${table.matchedUserId} is not null`),
+    // Every member matched to someone in a workspace (the People tab's
+    // `matchedUserIds`), without walking the workspace's people.
+    index("slack_people_matched_idx")
+      .on(table.workspaceId)
+      .where(sql`${table.matchedUserId} is not null`),
     // The People tab's pages and count, in order.
     index("slack_people_listed_idx")
       .on(table.workspaceId, table.sortKey, table.id)

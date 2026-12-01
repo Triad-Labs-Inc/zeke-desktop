@@ -10,7 +10,18 @@ import { Base64Url } from "effect/encoding";
  * server reads it back strictly.
  */
 
-const CursorJson = Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String]));
+/**
+ * The sort key holds no NUL (Postgres refuses one in text), and the id is
+ * a row's UUID: anything else is refused, never read as the first page.
+ */
+const CursorJson = Schema.fromJsonString(
+  Schema.Tuple([
+    Schema.String.check(
+      Schema.makeFilter((value: string) => (value.includes("\u0000") ? "No NUL." : undefined)),
+    ),
+    Schema.String.check(Schema.isUUID()),
+  ]),
+);
 const decodeCursorJson = Schema.decodeUnknownOption(CursorJson);
 
 const invalidCursor = new InvalidWorkspaceRequest({

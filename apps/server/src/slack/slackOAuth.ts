@@ -55,9 +55,20 @@ export const slackUserScopesToAsk = (askReadMarks: boolean): ReadonlyArray<strin
  * the same; read marks stay off for them.
  */
 export const grantsReadMarks = (grantedScopes: string) => {
-  const granted = new Set(grantedScopes.split(",").map((scope) => scope.trim()));
+  const granted = grantedSet(grantedScopes);
   return slackReadMarkScopes.every((scope) => granted.has(scope));
 };
+
+/**
+ * Whether the scopes a person granted let their token see people's emails
+ * (`users:read.email`): a read with a token that cannot says nothing about
+ * them, so it keeps the stored ones.
+ */
+export const grantsEmails = (grantedScopes: string) =>
+  grantedSet(grantedScopes).has("users:read.email");
+
+const grantedSet = (grantedScopes: string) =>
+  new Set(grantedScopes.split(",").map((scope) => scope.trim()));
 
 /**
  * The redirect address, from the server's public origin only, never from
