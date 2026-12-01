@@ -236,6 +236,20 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
     ...(deleted || message.filesNotCopied === undefined || message.filesNotCopied === 0
       ? {}
       : { filesNotCopied: message.filesNotCopied }),
+    // Missing for none, as the view says: a member's message, or a deleted one.
+    ...(deleted || message.author !== null || message.slackAuthor === undefined || message.slackAuthor === null
+      ? {}
+      : {
+          slackAuthor: {
+            slackPersonId: message.slackAuthor.slackPersonId,
+            name: message.slackAuthor.name,
+            kind: message.slackAuthor.kind,
+            company: message.slackAuthor.company,
+          },
+        }),
+    ...(deleted || message.openInSlack === undefined || message.openInSlack === null
+      ? {}
+      : { openInSlack: message.openInSlack }),
   });
 };
 

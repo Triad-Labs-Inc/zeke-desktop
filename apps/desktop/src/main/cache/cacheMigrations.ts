@@ -333,6 +333,21 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ) STRICT;
     `);
   },
+  (database) => {
+    // Messages from Slack. `slack_author`, on a message's row, holds the
+    // JSON of `Message.slackAuthor` (someone only in Slack, or an app;
+    // NULL for a member's message), and `open_in_slack` an app's message's
+    // Slack address (`Message.openInSlack`, NULL for none), both moving
+    // with `change` like the author.
+    //
+    // Runs and the send queue are kept, as steps 10 to 13 kept them: no
+    // released server sent a message from Slack before this layout, so
+    // NULL is right for every row of layout 13.
+    database.exec(`
+      ALTER TABLE messages ADD COLUMN slack_author TEXT;
+      ALTER TABLE messages ADD COLUMN open_in_slack TEXT;
+    `);
+  },
 ];
 
 /**

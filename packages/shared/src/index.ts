@@ -374,6 +374,7 @@ export {
   MessagesStatus,
   type MessagesViewEncoded,
   MessageView,
+  SlackAuthorView,
   type MessageViewEncoded,
   OlderMessagesStatus,
   OpenThreadView,

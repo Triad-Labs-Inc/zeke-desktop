@@ -65,10 +65,28 @@ export const stretchOf = (messages: ReadonlyArray<Message>): MessageStretch => {
 export const cachedMessages = (stretch: MessageStretch | undefined) => stretch?.messages ?? [];
 
 /**
+ * Takes the cache file at `filePath` back to layout 13, as an app before
+ * messages from Slack left it: no `slack_author` or `open_in_slack`.
+ */
+export const toLayout13 = (filePath: string) => {
+  const database = new DatabaseSync(filePath);
+  try {
+    database.exec(`
+      ALTER TABLE messages DROP COLUMN slack_author;
+      ALTER TABLE messages DROP COLUMN open_in_slack;
+      PRAGMA user_version = 13;
+    `);
+  } finally {
+    database.close();
+  }
+};
+
+/**
  * Takes the cache file at `filePath` back to layout 12, as an app before
  * the record of open uploads left it: no `open_uploads`.
  */
 export const toLayout12 = (filePath: string) => {
+  toLayout13(filePath);
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`

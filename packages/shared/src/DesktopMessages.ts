@@ -165,6 +165,16 @@ export const MessageFileView = Schema.Struct({
 
 export type MessageFileView = typeof MessageFileView.Type;
 
+/** A message's author who is only in Slack, as the window shows them (`Message.slackAuthor`). */
+export const SlackAuthorView = Schema.Struct({
+  slackPersonId: Schema.String,
+  name: Schema.String,
+  kind: Schema.Literals(["person", "app"]),
+  company: Schema.NullOr(Schema.String),
+});
+
+export type SlackAuthorView = typeof SlackAuthorView.Type;
+
 /** One message, as the window shows it. */
 export const MessageView = Schema.Struct({
   id: Schema.String,
@@ -257,6 +267,19 @@ export const MessageView = Schema.Struct({
    * message.
    */
   filesNotCopied: Schema.optionalKey(Schema.Int),
+  /**
+   * For a message from Slack by someone matched to no member (`author` is
+   * then `null`): their Slack name, person or app, and company, for the
+   * row's tag and their profile card. Missing otherwise. The window never
+   * gets their picture's address.
+   */
+  slackAuthor: Schema.optionalKey(SlackAuthorView),
+  /**
+   * For an app's message from Slack with buttons or menus, its Slack
+   * address, for "Open in Slack" (opened through `safeLinkUrl` in both
+   * processes, as any link). Missing otherwise.
+   */
+  openInSlack: Schema.optionalKey(Schema.String),
 });
 
 export type MessageView = typeof MessageView.Type;
