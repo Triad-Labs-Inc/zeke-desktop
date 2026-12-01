@@ -924,6 +924,7 @@ describe("what layout 9 leaves on the disk", () => {
         ALTER TABLE unsent_messages DROP COLUMN files;
         ALTER TABLE messages DROP COLUMN slack_author;
         ALTER TABLE messages DROP COLUMN open_in_slack;
+        ALTER TABLE messages DROP COLUMN from_slack;
         DROP TABLE open_uploads;
         PRAGMA user_version = 8;
       `);

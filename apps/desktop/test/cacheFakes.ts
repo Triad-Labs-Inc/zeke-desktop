@@ -66,7 +66,7 @@ export const cachedMessages = (stretch: MessageStretch | undefined) => stretch?.
 
 /**
  * Takes the cache file at `filePath` back to layout 13, as an app before
- * messages from Slack left it: no `slack_author` or `open_in_slack`.
+ * messages from Slack left it: no `slack_author`, `open_in_slack` or `from_slack`.
  */
 export const toLayout13 = (filePath: string) => {
   const database = new DatabaseSync(filePath);
@@ -74,6 +74,7 @@ export const toLayout13 = (filePath: string) => {
     database.exec(`
       ALTER TABLE messages DROP COLUMN slack_author;
       ALTER TABLE messages DROP COLUMN open_in_slack;
+      ALTER TABLE messages DROP COLUMN from_slack;
       PRAGMA user_version = 13;
     `);
   } finally {

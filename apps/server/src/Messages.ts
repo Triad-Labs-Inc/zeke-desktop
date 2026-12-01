@@ -36,6 +36,7 @@ import {
   MessageNotFound,
   reactionRefusals,
   ReplyNotAllowed,
+  slackMessageRefusal,
   TooManyReactions,
   tooManyMentionsMessage,
   WorkspaceActionNotAllowed,
@@ -100,6 +101,12 @@ const tooManyMentions = new InvalidWorkspaceRequest({ message: tooManyMentionsMe
  */
 const notYourMessage = new WorkspaceActionNotAllowed({ message: editRefusals.notAuthor });
 const notEditable = new WorkspaceActionNotAllowed({ message: editRefusals.notText });
+
+/**
+ * The answer to editing, deleting or reacting to a message that came from
+ * Slack, whoever asks: until Zeke sends changes to Slack, they happen there.
+ */
+const fromSlack = new WorkspaceActionNotAllowed({ message: slackMessageRefusal });
 
 /**
  * The answers to deleting a message one may not delete: someone else's
@@ -353,7 +360,13 @@ export class Messages extends Context.Service<
             ConversationPersonGone: () => Effect.fail(personGone),
             EditedMessageNotFound: () => Effect.fail(messageNotFound),
             MessageNotEditable: (refusal) =>
-              Effect.fail(refusal.reason === "not-author" ? notYourMessage : notEditable),
+              Effect.fail(
+                refusal.reason === "not-author"
+                  ? notYourMessage
+                  : refusal.reason === "from-slack"
+                    ? fromSlack
+                    : notEditable,
+              ),
             EditEmptiesMessage: () => Effect.fail(editEmptiesMessage),
             TooManyMentions: () => Effect.fail(tooManyMentions),
           }),
@@ -367,7 +380,13 @@ export class Messages extends Context.Service<
             NoChannelAccess: channelFailures.NoChannelAccess,
             DeletedMessageNotFound: () => Effect.fail(messageNotFound),
             MessageNotDeletable: (refusal) =>
-              Effect.fail(refusal.reason === "not-allowed" ? notYoursToDelete : notDeletable),
+              Effect.fail(
+                refusal.reason === "not-allowed"
+                  ? notYoursToDelete
+                  : refusal.reason === "from-slack"
+                    ? fromSlack
+                    : notDeletable,
+              ),
           }),
         ),
 
@@ -378,7 +397,8 @@ export class Messages extends Context.Service<
             WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelFirst),
             ConversationPersonGone: () => Effect.fail(personGone),
             ReactedMessageNotFound: () => Effect.fail(messageNotFound),
-            MessageNotReactable: () => Effect.fail(notReactable),
+            MessageNotReactable: (refusal) =>
+              Effect.fail(refusal.reason === "from-slack" ? fromSlack : notReactable),
             ReactionLimitReached: () => Effect.fail(tooManyReactions),
           }),
         ),

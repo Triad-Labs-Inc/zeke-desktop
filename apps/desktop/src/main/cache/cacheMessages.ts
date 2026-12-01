@@ -112,6 +112,9 @@ const slackAuthorColumnOf = (message: Message) =>
 /** An app's message's Slack address as its column holds it, `null` for none. */
 const openInSlackOf = (message: Message) => message.openInSlack ?? null;
 
+/** Whether a message came from Slack, as its column holds it. */
+const fromSlackOf = (message: Message) => (message.fromSlack === true ? 1 : 0);
+
 /** A message's reactions as their column holds them: NULL with none. */
 const reactionsColumnOf = (message: Message) =>
   message.reactions === undefined || message.reactions.length === 0
@@ -148,7 +151,7 @@ const messageColumns = `m.sequence, m.message_id, m.client_message_id, m.author_
   m.parent_excerpt, m.parent_excerpt_cut, m.also_in_channel, m.reply_count, m.last_reply_at, m.last_reply_sequence,
   m.recent_repliers, m.thread_following, m.thread_seen, m.mentions, m.mentions_reader,
   m.edited_at, m.change, m.deleted_at, m.files, m.reactions, m.files_not_copied,
-  m.slack_author, m.open_in_slack`;
+  m.slack_author, m.open_in_slack, m.from_slack`;
 
 const fromMessages = "FROM messages m LEFT JOIN authors a ON a.user_id = m.author_id";
 
@@ -188,15 +191,16 @@ export const messageRowStatements = {
        parent_message_id, parent_sequence, parent_excerpt, parent_excerpt_cut, also_in_channel,
        reply_count, last_reply_at, last_reply_sequence, recent_repliers, thread_following,
        thread_seen, mentions, mentions_reader, edited_at, change, deleted_at, files, reactions,
-       files_not_copied, slack_author, open_in_slack)
+       files_not_copied, slack_author, open_in_slack, from_slack)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?27, ?28,
-      ?29, ?30)
+      ?29, ?30, ?31)
     ON CONFLICT (run_id, sequence) DO UPDATE SET
       text = iif(excluded.change > change, excluded.text, text),
       edited_at = iif(excluded.change > change, excluded.edited_at, edited_at),
       author_id = iif(excluded.change > change, excluded.author_id, author_id),
       slack_author = iif(excluded.change > change, excluded.slack_author, slack_author),
       open_in_slack = iif(excluded.change > change, excluded.open_in_slack, open_in_slack),
+      from_slack = iif(excluded.change > change, excluded.from_slack, from_slack),
       deleted_at = iif(excluded.change > change, excluded.deleted_at, deleted_at),
       files = iif(excluded.change > change, excluded.files, files),
       files_not_copied = iif(excluded.change > change, excluded.files_not_copied, files_not_copied),
@@ -230,7 +234,7 @@ export const messageRowStatements = {
   applyChange: `UPDATE messages
     SET text = ?, edited_at = ?, mentions = ?, mentions_reader = ?, change = ?, deleted_at = ?,
       author_id = ?, files = ?, reactions = ?, files_not_copied = ?, slack_author = ?,
-      open_in_slack = ?
+      open_in_slack = ?, from_slack = ?
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND change < ?`,
   // A parent's summary from a copy that brings it whole, back as much as
   // forward (`summaryGoesWhole`, see the top of this file); only the
@@ -281,7 +285,7 @@ export const messageRowStatements = {
   // A row edited or deleted in a run about to be replaced, to keep the newer copy.
   editedIn: `SELECT text, edited_at, mentions, mentions_reader, change, deleted_at, author_id,
       files, parent_message_id, reply_count, last_reply_at, last_reply_sequence, recent_repliers,
-      reactions, files_not_copied, slack_author, open_in_slack
+      reactions, files_not_copied, slack_author, open_in_slack, from_slack
     FROM messages
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND change > 0`,
   saveAuthor: `INSERT INTO authors (user_id, name) VALUES (?, ?)
@@ -384,6 +388,7 @@ const messageOfRow = (channelId: string, row: Row) => ({
   ...(row["open_in_slack"] === null || row["open_in_slack"] === undefined
     ? {}
     : { openInSlack: row["open_in_slack"] }),
+  ...(row["from_slack"] === 1 ? { fromSlack: true } : {}),
 });
 
 /** Where the run knows the thread of the parent's `row` from, `undefined` for nowhere. */
@@ -532,6 +537,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       filesNotCopiedOf(message),
       slackAuthorColumnOf(message),
       openInSlackOf(message),
+      fromSlackOf(message),
     );
     if (message.author !== null) {
       statements.saveAuthor.run(message.author.userId, message.author.name);
@@ -562,6 +568,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       readonly filesNotCopied: number;
       readonly slackAuthor: string | null;
       readonly openInSlack: string | null;
+      readonly fromSlack: number;
     },
     heldText?: string,
   ) => {
@@ -578,6 +585,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       columns.filesNotCopied,
       columns.slackAuthor,
       columns.openInSlack,
+      columns.fromSlack,
       runId,
       sequence,
       messageId,
@@ -656,6 +664,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
           filesNotCopied: filesNotCopiedOf(message),
           slackAuthor: slackAuthorColumnOf(message),
           openInSlack: openInSlackOf(message),
+          fromSlack: fromSlackOf(message),
         },
         textOf(held["text"]),
       );
@@ -832,6 +841,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
             filesNotCopied: numberOf(edited["files_not_copied"]),
             slackAuthor: textOrNull(edited["slack_author"]),
             openInSlack: textOrNull(edited["open_in_slack"]),
+            fromSlack: numberOf(edited["from_slack"]),
           });
           if (summaryWhole) {
             statements.summaryOutright.run(

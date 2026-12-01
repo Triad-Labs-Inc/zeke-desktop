@@ -583,6 +583,11 @@ describe("deleteAsOf", () => {
     assert.isNull(deleteAsOf({ ...written, deleted: true }, true));
     assert.isNull(deleteAsOf({ ...written, event: { people: [] } }, true));
   });
+
+  it("is nobody's for a message from Slack, until Zeke sends deletes there", () => {
+    assert.isNull(deleteAsOf({ ...written, fromSlack: true }, true));
+    assert.isNull(deleteAsOf({ ...written, canEdit: true, fromSlack: true }, true));
+  });
 });
 
 describe("the channel actions on a conversation", () => {

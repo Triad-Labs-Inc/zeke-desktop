@@ -371,6 +371,7 @@ const toMessage = (message: ChannelMessage): Message => ({
   ...(message.filesNotCopied > 0 ? { filesNotCopied: message.filesNotCopied } : {}),
   ...(message.slackAuthor === null ? {} : { slackAuthor: message.slackAuthor }),
   ...(message.openInSlackUrl === null ? {} : { openInSlack: message.openInSlackUrl }),
+  ...(message.fromSlack ? { fromSlack: true } : {}),
 });
 
 const messagePageResponse = (page: ChannelMessagePage) =>

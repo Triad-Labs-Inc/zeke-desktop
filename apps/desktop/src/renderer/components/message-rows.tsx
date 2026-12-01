@@ -3,6 +3,7 @@ import {
   deleteAsOf,
   type MessageViewEncoded,
   type OlderMessagesStatus,
+  slackMessageRefusal,
 } from "@zeke/shared";
 import { savesEmptyText } from "@zeke/shared/messageText";
 import { ChevronRightIcon, MessageSquareIcon, TrashIcon } from "lucide-react";
@@ -228,6 +229,8 @@ export function MessageRows({
     const pendingDelete = deletes.get(message.id);
     const canEdit = offersEdit(message, deletes);
     const canDelete = deleteAsOf(message, deleting.moderates) !== null;
+    // Until Zeke sends changes to Slack, a message from Slack takes none here.
+    const fromSlack = message.fromSlack === true;
     return message.event === null ? (
       <MessageRow
         key={message.id}
@@ -259,6 +262,7 @@ export function MessageRows({
         onRetryEdit={editing.onRetry}
         onCancelEdit={editing.onCancel}
         canDelete={canDelete}
+        changesInSlack={fromSlack && (message.isOwn || deleting.moderates)}
         deleteStatus={pendingDelete?.status ?? null}
         deleteProblem={pendingDelete?.problem ?? null}
         onDelete={deleting.onDelete}
@@ -266,7 +270,7 @@ export function MessageRows({
         onCancelDelete={deleting.onCancel}
         reactionsKey={reactionsKeyOf(message.reactions)}
         reactionFailuresKey={reactionFailures.get(message.id) ?? null}
-        canReact={reacting.canReact}
+        canReact={reacting.canReact && !fromSlack}
         onAddReaction={reacting.onAddReaction}
         onReact={reacting.onReact}
         onRetryReaction={reacting.onRetry}
@@ -567,6 +571,7 @@ const MessageRow = memo(function MessageRow({
   onRetryEdit,
   onCancelEdit,
   canDelete,
+  changesInSlack,
   deleteStatus,
   deleteProblem,
   onDelete,
@@ -629,6 +634,12 @@ const MessageRow = memo(function MessageRow({
   onCancelEdit: (messageId: string) => Promise<unknown>;
   /** Whether the person may delete it: their own, or someone else's as an owner or admin. */
   canDelete: boolean;
+  /**
+   * Whether it came from Slack and the person would otherwise edit or
+   * delete it (the member matched to its author, or a moderator): the
+   * More menu says to do that in Slack.
+   */
+  changesInSlack: boolean;
   /** Where the person's delete of it stands, or `null` for none. */
   deleteStatus: "deleting" | "failed" | null;
   deleteProblem: ListDeleting["deletes"][number]["problem"];
@@ -892,6 +903,7 @@ const MessageRow = memo(function MessageRow({
             openThreadId={openThreadId}
             canEdit={canEdit}
             canDelete={canDelete}
+            changesInSlack={changesInSlack}
             text={text}
             pendingText={pendingText}
             mentionsKey={mentionsKey}
@@ -919,7 +931,9 @@ const MessageRow = memo(function MessageRow({
  * `openThreadId`, then More, whose menu has "Edit message" on the
  * person's own (`canEdit`; off, with the reason, while editing is
  * blocked, which it reads from the list's `RowsBlockedContext`), then
- * "Copy text", which copies the text the row shows:
+ * a disabled "Edit message" that says to edit or delete it in Slack on a
+ * message from Slack the person would otherwise change
+ * (`changesInSlack`), then "Copy text", which copies the text the row shows:
  * an edit not saved yet (`pendingText`) when there is one, then, on a
  * message the person may delete (`canDelete`), a separator and "Delete
  * message…" in the destructive colour, with its key's hint (Backspace, ⌫
@@ -935,6 +949,7 @@ function RowBar({
   openThreadId,
   canEdit,
   canDelete,
+  changesInSlack,
   text,
   pendingText,
   mentionsKey,
@@ -954,6 +969,7 @@ function RowBar({
   openThreadId: string | null;
   canEdit: boolean;
   canDelete: boolean;
+  changesInSlack: boolean;
   text: string;
   pendingText: string | null;
   mentionsKey: string | null;
@@ -1013,6 +1029,16 @@ function RowBar({
                 {editBlocked}
               </DropdownMenuShortcut>
             )}
+          </DropdownMenuItem>
+        ) : null}
+        {changesInSlack ? (
+          <DropdownMenuItem disabled>
+            Edit message
+            {/* Read with the item's name: a disabled item shows no tooltip. */}
+            <DropdownMenuShortcut aria-hidden={false}>
+              <span className="sr-only">, </span>
+              {slackMessageRefusal}
+            </DropdownMenuShortcut>
           </DropdownMenuItem>
         ) : null}
         <DropdownMenuItem onSelect={() => copyText(copiedText())}>Copy text</DropdownMenuItem>

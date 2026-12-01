@@ -81,13 +81,15 @@ export class EditEmptiesMessage extends Schema.TaggedError<
 
 /**
  * The person may not edit this message: someone else wrote it
- * (`not-author`, whatever the person's role), or it is a conversation's
- * history line, which nobody writes (`not-text`).
+ * (`not-author`, whatever the person's role), it is a conversation's
+ * history line, which nobody writes (`not-text`), or it came from a
+ * linked Slack channel (`from-slack`, even for the member matched to its
+ * Slack author: until Zeke sends edits to Slack, they happen there).
  */
 export class MessageNotEditable extends Schema.TaggedError<
   MessageNotEditable,
   { readonly brand: unique symbol }
->()("MessageNotEditable", { reason: Schema.Literals(["not-author", "not-text"]) }) {}
+>()("MessageNotEditable", { reason: Schema.Literals(["not-author", "not-text", "from-slack"]) }) {}
 
 /**
  * The id of the edit request that last changed the text of message
@@ -249,6 +251,9 @@ export const editMessage = (
         }
         if (row.kind !== "text") {
           return yield* new MessageNotEditable({ reason: "not-text" });
+        }
+        if (row.slackAuthorId !== null) {
+          return yield* new MessageNotEditable({ reason: "from-slack" });
         }
         const isAuthor = row.authorUserId === actor.userId;
         if (!isAuthor) {

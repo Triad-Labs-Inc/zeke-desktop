@@ -336,9 +336,10 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
   (database) => {
     // Messages from Slack. `slack_author`, on a message's row, holds the
     // JSON of `Message.slackAuthor` (someone only in Slack, or an app;
-    // NULL for a member's message), and `open_in_slack` an app's message's
-    // Slack address (`Message.openInSlack`, NULL for none), both moving
-    // with `change` like the author.
+    // NULL for a member's message), `open_in_slack` an app's message's
+    // Slack address (`Message.openInSlack`, NULL for none), and
+    // `from_slack` 1 for any message from Slack (`Message.fromSlack`), all
+    // moving with `change` like the author.
     //
     // Runs and the send queue are kept, as steps 10 to 13 kept them: no
     // released server sent a message from Slack before this layout, so
@@ -346,6 +347,7 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
     database.exec(`
       ALTER TABLE messages ADD COLUMN slack_author TEXT;
       ALTER TABLE messages ADD COLUMN open_in_slack TEXT;
+      ALTER TABLE messages ADD COLUMN from_slack INTEGER NOT NULL DEFAULT 0;
     `);
   },
 ];

@@ -709,6 +709,7 @@ describe("edits in the cache", () => {
       ALTER TABLE unsent_messages DROP COLUMN files;
       ALTER TABLE messages DROP COLUMN slack_author;
       ALTER TABLE messages DROP COLUMN open_in_slack;
+      ALTER TABLE messages DROP COLUMN from_slack;
       DROP TABLE open_uploads;
       PRAGMA user_version = 8;
     `);
@@ -1262,13 +1263,16 @@ describe("messages from Slack in the cache", () => {
       author: null,
       slackAuthor: dana,
       openInSlack: permalink,
+      fromSlack: true,
     };
     database.saveMessages(engine, generalId, pageAt([fromSlack, written(2)], 2, 0));
     const [read, member] = cachedMessages(database.newestMessages(engine, generalId, 50));
     assert.deepStrictEqual(read?.slackAuthor, dana);
     assert.strictEqual(read?.openInSlack, permalink);
+    assert.isTrue(read?.fromSlack);
     assert.isNull(read?.author);
     assert.isUndefined(member?.slackAuthor);
+    assert.isUndefined(member?.fromSlack);
     database.close();
     toLayout13(filePath);
     const reopened = openCacheDatabase(filePath);

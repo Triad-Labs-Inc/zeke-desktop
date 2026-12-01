@@ -79,7 +79,7 @@ export class ReactedMessageNotFound extends Schema.TaggedError<
 export class MessageNotReactable extends Schema.TaggedError<
   MessageNotReactable,
   { readonly brand: unique symbol }
->()("MessageNotReactable", {}) {}
+>()("MessageNotReactable", { reason: Schema.Literals(["not-text", "from-slack"]) }) {}
 
 /** A new emoji on a message that already carries `maxReactionsPerMessage` different ones. */
 export class ReactionLimitReached extends Schema.TaggedError<
@@ -136,11 +136,13 @@ const reactionFacts = (tx: Transaction, access: ChannelAccess, target: ReactionT
     .execute<{
       readonly id: string;
       readonly kind: string;
+      readonly from_slack: boolean;
       readonly mine: boolean;
       readonly emoji_used: boolean;
       readonly emoji_count: string | number | null;
     }>(
       sql`select message.id, message.kind,
+        message.slack_author_id is not null as from_slack,
         exists (
           select 1 from ${messageReactions} as reaction
           where reaction.message_id = message.id and reaction.emoji = ${target.emoji}
@@ -170,6 +172,7 @@ const reactionFacts = (tx: Transaction, access: ChannelAccess, target: ReactionT
           ? null
           : {
               kind: row.kind,
+              fromSlack: row.from_slack,
               mine: row.mine,
               emojiUsed: row.emoji_used,
               emojiCount: row.emoji_count === null ? null : Number(row.emoji_count),
@@ -287,7 +290,10 @@ export const setReaction = (
           return yield* new ReactedMessageNotFound();
         }
         if (facts.kind !== "text") {
-          return yield* new MessageNotReactable();
+          return yield* new MessageNotReactable({ reason: "not-text" });
+        }
+        if (facts.fromSlack) {
+          return yield* new MessageNotReactable({ reason: "from-slack" });
         }
         if (!canPostInChannel({ isInChannel: actor.isInChannel })) {
           return yield* new WorkspaceRoleNotAllowed();

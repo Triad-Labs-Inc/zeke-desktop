@@ -3,6 +3,8 @@ import {
   type ChannelMessage,
   claimSlackInboxRows,
   createWorkspace,
+  deleteMessage,
+  editMessage,
   findChannelAccess,
   findLinkedChannel,
   findWorkspaceMember,
@@ -979,6 +981,56 @@ describe("Slack's messages in a linked channel", () => {
           const [edited] = yield* mainList(team, linked);
           assert.strictEqual(edited?.text, "@Ada Lovelace can you look? Please");
           assert.isNotNull(edited?.editedAt ?? null);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a message from Slack is edited, deleted and reacted to only in Slack: Zeke refuses its matched author and a moderator alike",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          yield* deliverAndTake(
+            team,
+            message(team, { user: team.slack.people.ada.id, text: "From Slack", ts: live(1) }),
+          );
+          const saved = only(yield* mainList(team, linked));
+          assert.strictEqual(saved.author?.userId, team.ada.user.id);
+          assert.isTrue(saved.fromSlack);
+          const refusals = yield* onDatabase(
+            team.database,
+            Effect.gen(function* () {
+              const asAda = yield* accessOf(team, linked, team.ada);
+              const asGrace = yield* accessOf(team, linked, team.grace);
+              const asLinus = yield* accessOf(team, linked, team.linus);
+              return [
+                yield* editMessage(asAda, { messageId: saved.id, text: "Edited in Zeke" }).pipe(
+                  Effect.flip,
+                ),
+                yield* deleteMessage(asAda, { messageId: saved.id }).pipe(Effect.flip),
+                yield* deleteMessage(asGrace, { messageId: saved.id }).pipe(Effect.flip),
+                yield* setReaction(asLinus, {
+                  messageId: saved.id,
+                  emoji: emojiOfSlackName("eyes") ?? "",
+                  on: true,
+                }).pipe(Effect.flip),
+              ];
+            }),
+          );
+          assert.deepStrictEqual(
+            refusals.map((refusal) => [refusal._tag, "reason" in refusal ? refusal.reason : null]),
+            [
+              ["MessageNotEditable", "from-slack"],
+              ["MessageNotDeletable", "from-slack"],
+              ["MessageNotDeletable", "from-slack"],
+              ["MessageNotReactable", "from-slack"],
+            ],
+          );
+          const after = only(yield* mainList(team, linked));
+          assert.strictEqual(after.text, "From Slack");
+          assert.deepStrictEqual(after.reactions, []);
         }),
       ),
     timeout,

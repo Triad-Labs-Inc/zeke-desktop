@@ -236,7 +236,8 @@ export const MessageView = Schema.Struct({
   change: Schema.Int,
   /**
    * Whether the window offers Edit on it: the person looking wrote it, and
-   * it is a written message (not a history line). Only saved messages are
+   * it is a written message (not a history line) that did not come from
+   * Slack. Only saved messages are
    * here, so an unsent one never has it. The server still decides (it
    * refuses someone no longer in the channel); see `ChannelMessagesView.edits`.
    */
@@ -286,6 +287,12 @@ export const MessageView = Schema.Struct({
    * processes, as any link). Missing otherwise.
    */
   openInSlack: Schema.optionalKey(Schema.String),
+  /**
+   * `true` for a message from a linked Slack channel (`Message.fromSlack`),
+   * missing otherwise: the window offers no Edit, Delete or reacting on
+   * it, and says why (`slackMessageRefusal`). Its `canEdit` is `false`.
+   */
+  fromSlack: Schema.optionalKey(Schema.Boolean),
 });
 
 export type MessageView = typeof MessageView.Type;

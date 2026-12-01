@@ -168,7 +168,9 @@ export const summarySeenTo = (
  */
 export const toMessageView = (message: Message, accountId: string): MessageViewEncoded => {
   const deleted = message.deletedAt !== undefined && message.deletedAt !== null;
-  const own = message.author?.userId === accountId && message.event === null && !deleted;
+  const fromSlack = !deleted && message.fromSlack === true;
+  const own =
+    message.author?.userId === accountId && message.event === null && !deleted && !fromSlack;
   return encodeMessageView({
     id: message.id,
     sequence: message.sequence,
@@ -254,6 +256,7 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
     ...(deleted || message.openInSlack === undefined || message.openInSlack === null
       ? {}
       : { openInSlack: message.openInSlack }),
+    ...(fromSlack ? { fromSlack: true } : {}),
   });
 };
 

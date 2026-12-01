@@ -152,6 +152,8 @@ export interface ChannelMessage {
    * its Slack permalink; `null` otherwise.
    */
   readonly openInSlackUrl: string | null;
+  /** Whether it came from a linked Slack channel (it has a Slack author); `false` once deleted. */
+  readonly fromSlack: boolean;
   /** The Markdown exactly as it was sent. */
   readonly text: string;
   /** When it was saved, by Postgres' clock. */
@@ -671,6 +673,7 @@ export const toChannelMessages = (
             ? null
             : { slackPersonId: row.slackAuthorId, ...decodeSlackAuthor(row.slackAuthor) },
         openInSlackUrl: deleted ? null : row.openInSlackUrl,
+        fromSlack: !deleted && row.slackAuthorId !== null,
       };
     });
   });

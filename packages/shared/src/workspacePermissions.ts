@@ -350,10 +350,27 @@ export const canDeleteMessage = (input: {
  * it, and its confirmation names the author for `moderator`; the main
  * process checks a delete by it too; the server still decides.
  */
+/**
+ * The refusal of an edit, a delete or a reaction of a message that came
+ * from a linked Slack channel (it has a Slack author), whoever asks: until
+ * Zeke sends changes back to Slack, they happen in Slack. The server
+ * answers it, and the window shows it where those controls would be.
+ */
+export const slackMessageRefusal = "This message came from Slack. Edit or delete it in Slack.";
+
 export const deleteAsOf = (
-  message: { readonly canEdit: boolean; readonly deleted: boolean; readonly event: unknown },
+  message: {
+    readonly canEdit: boolean;
+    readonly deleted: boolean;
+    readonly event: unknown;
+    /** A message from a linked Slack channel: deleted in Slack until Zeke sends deletes there. */
+    readonly fromSlack?: boolean | undefined;
+  },
   moderates: boolean,
 ): "own" | "moderator" | null => {
+  if (message.fromSlack === true) {
+    return null;
+  }
   if (message.canEdit) {
     return "own";
   }

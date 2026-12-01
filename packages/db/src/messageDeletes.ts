@@ -92,13 +92,17 @@ export class DeletedMessageNotFound extends Schema.TaggedError<
 /**
  * The person may not delete this message: `canDeleteMessage` refuses
  * (`not-allowed`: someone else's message, for anyone but an owner or admin
- * in a channel), or it is a conversation's history line, which nobody
- * deletes (`not-text`).
+ * in a channel), it is a conversation's history line, which nobody
+ * deletes (`not-text`), or it came from a linked Slack channel
+ * (`from-slack`, for its author and the moderators alike: until Zeke sends
+ * deletes to Slack, they happen there).
  */
 export class MessageNotDeletable extends Schema.TaggedError<
   MessageNotDeletable,
   { readonly brand: unique symbol }
->()("MessageNotDeletable", { reason: Schema.Literals(["not-allowed", "not-text"]) }) {}
+>()("MessageNotDeletable", {
+  reason: Schema.Literals(["not-allowed", "not-text", "from-slack"]),
+}) {}
 
 /** What {@link deleteMessage} answers. */
 export interface DeletedMessage {
@@ -179,6 +183,7 @@ export const deleteMessage = (
             parentMessageId: messages.parentMessageId,
             alsoInChannel: messages.alsoInChannel,
             fileCount: messages.fileCount,
+            slackAuthorId: messages.slackAuthorId,
           })
           .from(messages)
           .where(
@@ -195,6 +200,9 @@ export const deleteMessage = (
         }
         if (row.kind !== "text") {
           return yield* new MessageNotDeletable({ reason: "not-text" });
+        }
+        if (row.slackAuthorId !== null) {
+          return yield* new MessageNotDeletable({ reason: "from-slack" });
         }
         const isAuthor = row.authorUserId === actor.userId;
         if (!canDeleteMessage({ isAuthor, role: actor.role, kind: channel.kind })) {

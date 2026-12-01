@@ -200,6 +200,11 @@ describe("edited messages", () => {
       event: { _tag: "PeopleAdded", people: [], sharedHistory: false },
     };
     expect(toMessageView(line, "ada").canEdit).toBe(false);
+    // Their own from Slack: changed in Slack until Zeke sends changes there.
+    const fromSlack = toMessageView({ ...own, fromSlack: true }, "ada");
+    expect(fromSlack.canEdit).toBe(false);
+    expect(fromSlack.fromSlack).toBe(true);
+    expect("fromSlack" in toMessageView(own, "ada")).toBe(false);
   });
 
   it("keep the copy with the larger change, whichever arrived later, its summary whole after a delete", () => {

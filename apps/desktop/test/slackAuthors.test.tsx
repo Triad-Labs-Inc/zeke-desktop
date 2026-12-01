@@ -7,6 +7,7 @@ import type {
   WorkspaceRole,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
+import { slackMessageRefusal } from "@zeke/shared/workspacePermissions";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import { layoutMessages } from "../src/renderer/lib/messageGroups.ts";
@@ -261,6 +262,68 @@ describe("messages from Slack", () => {
     const card = await screen.findByRole("dialog", { name: "Profile" });
     expect(card.textContent).toContain("An app in Slack.");
     expect(within(card).queryByRole("button", { name: "Invite to Zeke" })).toBeNull();
+  });
+});
+
+describe("changing a message from Slack", () => {
+  it("offers no Edit, Delete or reaction on it, even to its matched author and a moderator, and says to do it in Slack", async () => {
+    const user = userEvent.setup();
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: workspacesAs("owner"),
+      channels: channelsView,
+      messages: {
+        ...messagesView,
+        channel: {
+          ...messagesView.channel!,
+          moderates: true,
+          messages: [
+            fromSlack(1, 31, undefined, "Written in Slack", {
+              author: { userId: adaAccount.id, name: "Ada Lovelace" },
+              isOwn: true,
+              fromSlack: true,
+              reactions: [
+                {
+                  emoji: "👀",
+                  count: 1,
+                  reacted: false,
+                  people: [{ userId: "slack:s-dana", name: "Dana Okafor" }],
+                },
+              ],
+            }),
+          ],
+        },
+      },
+    });
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const row = within(list).getAllByRole("listitem")[0]!;
+    const pill = within(row).getByRole("button", { name: /1 reaction/ });
+    expect(pill.hasAttribute("disabled") || pill.getAttribute("aria-disabled") === "true").toBe(
+      true,
+    );
+    expect(within(row).queryByRole("button", { name: "Add reaction" })).toBeNull();
+    await user.hover(row);
+    const bar = within(row).getByRole("toolbar", { name: "Message actions" });
+    expect(within(bar).queryByRole("button", { name: /reaction/i })).toBeNull();
+    await user.click(within(bar).getByRole("button", { name: "More" }));
+    const menu = await screen.findByRole("menu");
+    const items = within(menu).getAllByRole("menuitem");
+    expect(items.map((item) => item.textContent)).toEqual([
+      `Edit message, ${slackMessageRefusal}`,
+      "Copy text",
+    ]);
+    expect(items[0]!.getAttribute("aria-disabled")).toBe("true");
+    await user.keyboard("{Escape}");
+    await user.hover(row);
+    await user.keyboard("e");
+    await user.keyboard("{Backspace}");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(
+      zeke.messageCalls.filter((call) =>
+        ["editMessage", "deleteMessage", "setReaction"].includes(call.name),
+      ),
+    ).toEqual([]);
   });
 });
 

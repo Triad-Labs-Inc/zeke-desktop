@@ -502,6 +502,7 @@ export {
   type PersonForConversation,
   type PersonInChannel,
   type PersonInWorkspace,
+  slackMessageRefusal,
 } from "./workspacePermissions.ts";
 export { type RefusalTag, refusalStatuses } from "./refusalStatuses.ts";
 export { localServerOrigin, productionServerOrigin, serverOriginProblem } from "./serverOrigins.ts";

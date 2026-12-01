@@ -14,6 +14,7 @@ import { FileId, MessageFile } from "./MessageFiles.ts";
 import { maxRecentRepliers } from "./threadSummaries.ts";
 import { ChannelNotify } from "./NotificationSettings.ts";
 import { unreadCountCap } from "./unreadCounts.ts";
+import { slackMessageRefusal } from "./workspacePermissions.ts";
 import { workspacePath } from "./Workspaces.ts";
 
 /**
@@ -621,6 +622,13 @@ export const Message = Schema.TaggedStruct("Message", {
    * missing means none. Opened only through `safeLinkUrl`, as any link.
    */
   openInSlack: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /**
+   * `true` for a message that came from a linked Slack channel, whoever
+   * wrote it (a matched member's too): until Zeke sends changes to Slack,
+   * nobody edits, deletes or reacts to it in Zeke (`slackMessageRefusal`).
+   * Missing otherwise, and for a deleted message.
+   */
+  fromSlack: Schema.optionalKey(Schema.Boolean),
 });
 
 export type Message = typeof Message.Type;
@@ -758,6 +766,7 @@ export type MessageEdited = typeof MessageEdited.Type;
 export const editRefusals = {
   notAuthor: "You can edit only messages you wrote.",
   notText: "This entry cannot be edited.",
+  fromSlack: slackMessageRefusal,
 } as const;
 
 /**
@@ -785,6 +794,7 @@ export type MessageDeleted = typeof MessageDeleted.Type;
 export const deleteRefusals = {
   notAllowed: "You can delete only messages you wrote.",
   notText: "This entry cannot be deleted.",
+  fromSlack: slackMessageRefusal,
 } as const;
 
 /**
@@ -810,6 +820,7 @@ export type MessageReactionChanged = typeof MessageReactionChanged.Type;
  */
 export const reactionRefusals = {
   notText: "This entry cannot take reactions.",
+  fromSlack: slackMessageRefusal,
 } as const;
 
 /**
