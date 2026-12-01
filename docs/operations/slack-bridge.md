@@ -134,7 +134,8 @@ the Slack app and giving the server its secrets is
   go through the live queue (below); every other event is answered and
   dropped.
 - **Messages from Slack.** A `message`, `reaction_added` or
-  `reaction_removed` event is stored in the database (`slack_inbox`) and
+  `reaction_removed` event of a linked channel is stored in the database
+  (`slack_inbox`; events of any other channel are never kept) and
   its row's id sent to the Cloudflare Queue `zeke-desktop-slack-live`,
   which the same Worker consumes one batch at a time, in Slack's order.
   A message in a linked channel after the link's newest message becomes
@@ -143,13 +144,21 @@ the Slack app and giving the server its secrets is
   once from Slack (`users.info`, `team.info` for another company's name,
   `bots.info` for an app). Nothing is ever written to Slack from this
   path. Files in a message are not carried yet: a message of files
-  alone is skipped, one with text keeps its text. A reply belongs to
+  alone is recorded as skipped (and replies to it are left for the copy
+  of files), one with text keeps its text. Edits and reactions apply in
+  Slack's order: Slack's retry of an older one changes nothing, and
+  where the order cannot be told Zeke reads the message from Slack
+  again. A reply belongs to
   live sync or to the history copy by its thread's first message, not by
   its own time. Until Zeke sends changes to Slack, a message from Slack
   is edited, deleted and reacted to only in Slack: Zeke refuses all
   three, even for its author, and says so. A message from a private
   Slack channel linked to a public Zeke channel turns that link off
-  ("now private") and is not copied.
+  ("now private") and is not copied; before copying a message it read
+  for a reaction into a public channel, Zeke asks Slack whether the
+  channel is private now (`conversations.info`). An archive or a delete
+  that lands while Zeke is still reading Slack for a message stops that
+  message.
 - **Connecting another Slack workspace.** Disconnecting and connecting
   a different Slack workspace keeps every message. The old workspace's
   people leave the People tab at once; the messages and reactions they
@@ -228,7 +237,10 @@ or "Not in Zeke", a person deleted in Slack): each pass changes at most
 pass itself while more waits. The hourly sweep sends a pass for every
 workspace whose people still wait (up to 100 a run), so a lost message
 only delays it. `select count(*) from slack_people where authors_due`
-shows how many people wait.
+shows how many people wait. A new name or picture of someone only in
+Slack goes the same way: their messages are stamped again so the apps
+read it (`select count(*) from slack_people where names_due is not
+null`).
 
 A Slack reaction on a message Zeke does not have yet reads that message
 from Slack first (`conversations.history`, then `conversations.replies`
@@ -240,7 +252,9 @@ Pictures of people only in Slack and of Slack apps are fetched by the
 server, when an app asks for one, only from Slack's picture hosts
 (`avatars.slack-edge.com`, `a.slack-edge.com`, `secure.gravatar.com`),
 at most 256 KiB, and only PNG, JPEG, GIF or WebP. A picture from
-anywhere else shows the person's initial.
+anywhere else shows the person's initial. Owners, admins and members
+get any Slack person's picture; a guest only that of someone who wrote
+or reacted in a channel the guest is in.
 
 What to look at:
 
@@ -256,10 +270,12 @@ slack_inbox where state = 'queued' order by next_try_at limit 20`. A
   never does. The history copy is layer 5 of the Slack bridge: until it
   is deployed, nothing brings such a parent, and every reply to a
   thread from before the link fails after a day.
-- **`failed` rows.** Each is a Slack event Zeke gave up on. The logs say
-  why in fixed sentences ("A Slack read was rate limited; the event
-  waits.", "A Slack event could not be handled; it is tried again
-  later.").
+- **`failed` rows.** Each is a Slack event Zeke gave up on, logged as
+  "A Slack event was given up; its row is marked failed.": after its
+  last try, or at once when the database refused its data (which would
+  happen again). The logs say why in fixed sentences ("A Slack read was
+  rate limited; the event waits.", "A Slack event could not be handled;
+  it is tried again later.").
 - **Messages from someone with no name.** Their author could not be read
   from Slack: nobody connected could read the channel ("Needs
   attention" in Settings › Slack › Channels), or `users:read` is missing.

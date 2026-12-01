@@ -3193,8 +3193,13 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
 `apps/server/src/slack/slackInbound.ts`. The traps:
 
 - The events address stores each signed `message`, `reaction_added` and
-  `reaction_removed` event of a connected team in `slack_inbox` (unique
-  `event_id`: a retry or a second delivery adds nothing), hands the row
+  `reaction_removed` event of a connected team in `slack_inbox` only for
+  a Slack channel with an active link (its `channel`, a reaction's
+  `item.channel`): Slack sends every channel its connected people see,
+  a private one's text included, and nothing of the others is kept.
+  The payload is made safe for `jsonb` first (`jsonbSafe`: no NUL, no
+  lone surrogate). Unique `event_id`: a retry or a second delivery adds
+  nothing. It hands the row
   id to the queue `zeke-desktop-slack-live` and answers 200; a failed
   store answers 503 so Slack sends it again. An archive comes as a
   `message` too and stays on the inline path (`channelEventOf` first).
@@ -3206,7 +3211,10 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   live messages keep their arrival order. A row tried again later is
   `message.retry({ delaySeconds })` (a retry wins over the batch's ack),
   at most 24 hours ahead (`queueRetryMaxSeconds`, Cloudflare's limit),
-  and the inbox counts attempts itself (`slackInboxMaxAttempts`). A row
+  and the inbox counts attempts itself (`slackInboxMaxAttempts`); a
+  statement Postgres refuses for its data (`isDeterministicDatabaseError`:
+  SQLSTATE classes 22 and 23) gives the row up at once, logged as a
+  fixed sentence, as is a row given up after its last attempt. A row
   the batch could not claim (a lease a crashed batch left, a row not due
   yet) keeps its message, retried once it can be claimed
   (`slackInboxRowsWaiting`), never acked and left to the sweep. The
@@ -3216,12 +3224,18 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   `sweepOnly` in tests. A done row keeps no payload. The tests hand the queued ids to
   `Slack.takeEvents` themselves (`takeQueued` in `slackTestTeam.ts`).
 - Every write takes a `LinkedChannel` (decision 1's exception) and
-  checks the link again after the channel's lock (`lockLinked`, which
-  also moves `last_seen_ts`). Lock order: steps 2, 8, 12, 14 and 15 of
-  the one list in the header of `slackConnections.ts` (the channel row,
-  the author's `slack_people` row for share, the link row,
-  `slack_messages`, the channel's messages and reactions); never a member
-  row and never the Slack lock. A Slack person saved for
+  checks again after the channel's lock (`lockLinked`, which also moves
+  `last_seen_ts`) that the link is active, that its Slack channel is not
+  archived, deleted or `gone`, and that neither channel's visibility
+  moved since the link was found (else `SlackLinkChanged`: the row is
+  tried again and the link found afresh). Lock order: steps 2, 8, 10,
+  12, 14 and 15 of the one list in the header of `slackConnections.ts`
+  (the channel row, the author's `slack_people` row for share, the
+  Slack channel's row for share, the link row, `slack_messages`, the
+  channel's messages and reactions); never a member row and never the
+  Slack lock. The Slack channel's row comes before the link's so the
+  map's foreign key takes nothing later and a `channel_id_changed`
+  never waits in a circle with the write. A Slack person saved for
   an event is a transaction of its own before it, holding no channel row.
 - `slack_messages` makes one Slack message one Zeke message: its key is
   written in the message's transaction. A row with no message records a
@@ -3239,8 +3253,23 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   match changing meanwhile either waits for the write or is read by it
   (a reaction's member the same way); `slack_author_id` always the Slack
   person; a reply by
-  someone only in Slack changes neither the recent repliers nor
-  `thread_reads` (`countReply`'s `authorIsMember`).
+  someone only in Slack follows nothing (`countReply`'s
+  `authorIsMember`), and is named among the recent repliers as
+  `slack:<slack person id>` (`replierKeyOf` in `threads.ts`, the form
+  reactions use), read with their Slack name; an app that does not know
+  the form shows a name with no member behind it.
+- Order: an edit applies only when its `edited.ts` is later than the
+  message's `slack_messages.version_ts`, a reaction only when its
+  `event_ts` is later than its row's `event_ts` (a reaction taken back
+  stays a `removed` row to remember it), so Slack's retry of an older
+  event never undoes a newer one. Where the order cannot be known (no
+  version, no `event_ts`, the same `event_ts` the other way) the server
+  reads Slack again and writes what Slack holds now.
+- A message of files alone is a `slack_messages` row with `skipped_at`
+  and no message: a reply to it settles at once (never retried), an
+  edit that gives it text saves it on that row, a delete marks it
+  deleted, and the copy of files finds the rest
+  (`slack_messages_skipped_idx`).
 - `ts` at or before the link's `boundary_ts` is history's: skipped
   live, and an edit or a reaction of such a message too. A reply is
   judged by its parent's `ts`, never its own (`isLiveMessage`; the
@@ -3262,12 +3291,16 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   a link's preview and the language detected too, and the conversion
   alone may read differently (a person named was matched since), which
   must never make an edit.
-- A `message.groups` delivery (`channel_type: "group"`: private in
-  Slack) for a link to a public Zeke channel is that channel made
-  private: `Slack.channelChanged`'s `madePrivate` turns the link off
-  (`now-private`) and nothing is copied. The Zeke channel's visibility
-  is the one `findLinkedChannel` answered (`LinkedChannel`), never read
-  again.
+- A private Slack channel never copies into a public Zeke channel. A
+  `message.groups` delivery (`channel_type: "group"`) for a link to a
+  public Zeke channel, or any event of a link whose Slack channel Zeke
+  holds as private (`LinkedChannel.slackChannelPrivate`), is that
+  channel made private: `Slack.channelChanged`'s `madePrivate` turns
+  the link off (`now-private`) and nothing is copied. A message read
+  from Slack for a reaction (which does not say whether its channel is
+  private) goes into a public Zeke channel only after
+  `conversations.info` says the channel is public; private turns the
+  link off, unreadable copies nothing.
 - Until Zeke sends changes to Slack (layer 6), a message from Slack (one
   with `slack_author_id`) is edited, deleted and reacted to only in
   Slack: `editMessage`, `deleteMessage` and `setReaction` refuse it with
@@ -3275,18 +3308,21 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   in one sentence (`slackMessageRefusal` in `workspacePermissions.ts`).
   `Message.fromSlack` tells the app, which offers none of the three
   there (the cache keeps it in `from_slack`, layout 14).
-- Someone only in Slack reacts in `slack_reactions`, beside
-  `message_reactions`; reads count both in `reactionsOf`, naming them
-  with `slack:<slack person id>` as the id. A matched member's reaction
-  is their own `message_reactions` row. A custom emoji is skipped.
+- Every reaction made in Slack is a `slack_reactions` row keyed by its
+  Slack person, whatever their match, so taking it back finds it;
+  `user_id` is the member it counts as (matched when written, rewritten
+  with the person's messages). `message_reactions` holds Zeke's own
+  presses only. Reads count both in `reactionsOf`, leaving out removed
+  rows, naming a matched one as the member and someone only in Slack
+  with `slack:<slack person id>` as the id. A custom emoji is skipped.
   `maxReactionsPerMessage` counts both tables, in `setReaction` too; a
   reaction from Slack past it is not kept (Slack allows more).
 - A person's match decides their messages' author. Every write of
   `slack_people.matched_user_id` sets `authors_due` when it changes it
   (`authorsDueIf` in `slackPeople.ts`; keep it in any new write), and
   `rewriteSlackAuthors` (`slackAuthors.ts`, whose header says what
-  follows and what stays) rewrites `author_user_id`, and moves a newly
-  matched person's `slack_reactions` to `message_reactions`, in batches
+  follows and what stays) rewrites `author_user_id` and their
+  `slack_reactions`' `user_id`, in batches
   of 500 under one channel lock at a time, each row stamped with its own
   `change`; one `MessagesChanged` with `countsChanged` per channel per
   pass. A pass is a live queue message (`{ authorsOf }`, at most
@@ -3295,7 +3331,12 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   finds what a lost message left. Each batch reads the person's member
   again under their share lock after the channel's
   (`lockMatchedMember`), and writes nothing when the match changed since
-  the pass read it.
+  the pass read it. A new name, display name or picture
+  (`upsertPeople`) gives the person a fresh `names_due` token and
+  `authors_due`, and the pass then stamps the messages of theirs with no
+  member author, by id (`names_stamped_through`), so apps read the new
+  name; their reactions and the repliers they appear among are not
+  stamped.
 - Connecting the workspace to another Slack workspace never writes a
   message in its transaction. The old people that a message or a
   reaction names are forgotten (`forgetSlackPeopleOf`: `forgotten_at`,
@@ -3308,7 +3349,9 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   workspace's channels stay, unseen, with their `slack_messages` rows
   and their links turned off (`forgetSlackChannelsOf`): deleting them
   would cascade through one map row per message.
-- Pictures: `GET …/slack/people/<id>/picture` (any active member)
+- Pictures: `GET …/slack/people/<id>/picture` (whoever may see the
+  People list, `canSeeSlackPeople`; a guest only for a Slack person who
+  wrote or reacted in a channel the guest is in, `findSlackPersonPicture`)
   fetches the person's stored address with `SlackApi.picture`: only
   Slack's documented picture hosts (`slackPictureHosts`), `https`,
   redirects followed by hand to those hosts only (two at most), at most
