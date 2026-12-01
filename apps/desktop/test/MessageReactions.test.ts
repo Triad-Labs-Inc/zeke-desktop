@@ -813,4 +813,37 @@ describe("Try again on what did not reach Slack", () => {
       }
     }),
   );
+
+  it.effect(
+    "shows what did not reach Slack from the server's read through to the view: a message's line, and a delete's",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, general, question, messageRoutes } = setup;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            tellChanged(setup, general.id, messageRoutes.markSlackNotSent(question, ada));
+            const marked = yield* waitForMessages(
+              (current) => rowOf(current, question)?.slackNotSent === true,
+            );
+            assert.isTrue(rowOf(marked, question)?.slackNotSent);
+            // Deleted, and its delete did not reach Slack: listed apart.
+            messageRoutes.remove(question);
+            tellChanged(setup, general.id, messageRoutes.markSlackNotSent(question, ada));
+            const listed = yield* waitForMessages(
+              (current) => (current.channel?.slackNotDeleted?.length ?? 0) > 0,
+            );
+            assert.deepStrictEqual(
+              listed.channel?.slackNotDeleted?.map((row) => row.messageId),
+              [question.id],
+            );
+            // Try again took: the line goes.
+            tellChanged(setup, general.id, messageRoutes.markSlackNotSent(question, null));
+            yield* waitForMessages((current) => current.channel?.slackNotDeleted === undefined);
+          }),
+        );
+      }),
+  );
 });

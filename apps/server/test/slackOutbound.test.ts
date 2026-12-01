@@ -20,7 +20,10 @@ import {
 import {
   ChannelList,
   channelMessagesPath,
+  MessageChanges,
+  MessagePage,
   MessageSent,
+  messagesChangedAfterPath,
   messagePath,
   messageReactionPath,
   messageSlackRetryPath,
@@ -566,6 +569,30 @@ describe("what members write in a channel synced with Slack", () => {
           assert.strictEqual(failed?.failure, "not-in-channel");
           const shown = written(yield* mainList(team, linked));
           assert.isTrue(shown[0]?.slackNotSent);
+          // Through the route, as the app reads it: Linus's page says so, Ada's not.
+          const pageAs = (session: TestSession) =>
+            Effect.gen(function* () {
+              return yield* expectJson(
+                yield* team.fetchSlack(channelMessagesPath(team.workspaceId, linked.channelId), {
+                  headers: bearer(session.token),
+                }),
+                200,
+                MessagePage,
+              );
+            });
+          const linusPage = yield* pageAs(team.linus);
+          assert.isTrue(linusPage.messages.find((entry) => entry.id === saved.id)?.slackNotSent);
+          const adaPage = yield* pageAs(team.ada);
+          assert.isUndefined(adaPage.messages.find((entry) => entry.id === saved.id)?.slackNotSent);
+          // The channel list says the channel is synced.
+          const listed = yield* expectJson(
+            yield* team.fetchSlack(workspaceChannelsPath(team.workspaceId), {
+              headers: bearer(team.linus.token),
+            }),
+            200,
+            ChannelList,
+          );
+          assert.isTrue(listed.channels.find((entry) => entry.isGeneral)?.slack?.synced);
           // Only Linus sees it as his own.
           assert.isFalse(written(yield* mainList(team, linked, team.ada))[0]?.slackNotSent);
           assert.isTrue(
@@ -869,6 +896,16 @@ describe("what members write in a channel synced with Slack", () => {
           const tombstone = changed.messages.find((entry) => entry.id === saved.id);
           assert.isNotNull(tombstone?.deletedAt ?? null);
           assert.isTrue(tombstone?.slackNotSent);
+          // Through the route, as the app's catch-up of changes reads it.
+          const routed = yield* expectJson(
+            yield* team.fetchSlack(
+              messagesChangedAfterPath(team.workspaceId, linked.channelId, { changedAfter: 0 }),
+              { headers: bearer(team.linus.token) },
+            ),
+            200,
+            MessageChanges,
+          );
+          assert.isTrue(routed.messages.find((entry) => entry.id === saved.id)?.slackNotSent);
           team.slack.refuseCalls("chat.delete", null);
           yield* expectJson(
             yield* team.fetchSlack(

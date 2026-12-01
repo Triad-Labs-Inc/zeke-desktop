@@ -156,6 +156,8 @@ export interface FakeMessage {
   openInSlack?: string;
   /** For a message the Slack history copy wrote (`copyIntoBand`). */
   copiedFromSlack?: true;
+  /** Whose write about it did not reach Slack (`Message.slackNotSent`, in their reads only). */
+  slackNotSentFor?: string | null;
 }
 
 /** A file of a message, as the server's reads answer it (`MessageFile`). */
@@ -358,6 +360,17 @@ export const installMessageRoutes = (
    * is so changes nothing. Returns whether it changed, or `too-many` for a
    * twenty-first different emoji.
    */
+  /**
+   * What `person` wrote about `message` did not reach Slack (`null`: it
+   * did, after Try again), as the server marks it: the message takes the
+   * channel's next change, a tombstone too.
+   */
+  const markSlackNotSent = (message: FakeMessage, person: TestUser | null) => {
+    message.slackNotSentFor = person?.id ?? null;
+    message.change = latestChangeOf(message.channelId) + 1;
+    return message.change;
+  };
+
   const react = (message: FakeMessage, person: TestUser, emoji: string, on: boolean) => {
     const index = message.reactions.findIndex(
       (reaction) => reaction.emoji === emoji && reaction.person.id === person.id,
@@ -532,6 +545,9 @@ export const installMessageRoutes = (
         : { _tag: "Person", userId: message.author.id, name: message.author.name, image: null },
     ...(message.slackAuthor === undefined ? {} : { slackAuthor: message.slackAuthor }),
     ...(message.openInSlack === undefined ? {} : { openInSlack: message.openInSlack }),
+    ...(readerId !== undefined && message.slackNotSentFor === readerId
+      ? { slackNotSent: true }
+      : {}),
     text: message.text,
     createdAt: message.createdAt,
     editedAt: message.editedAt,
@@ -1476,6 +1492,7 @@ export const installMessageRoutes = (
     setNotify,
     hereReachesNobody,
     slackRetry,
+    markSlackNotSent,
   };
 };
 
