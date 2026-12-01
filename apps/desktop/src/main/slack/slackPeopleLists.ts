@@ -335,7 +335,10 @@ export const withPersonMatched = (
   state: SlackState,
   accountId: string,
   workspaceId: string,
-  answer: { readonly person: SlackPerson; readonly matchedUserIds?: ReadonlyArray<string> },
+  answer: {
+    readonly person: SlackPerson;
+    readonly matchedUserIds?: ReadonlyArray<string> | undefined;
+  },
 ): SlackState => {
   const { people } = state;
   if (people === undefined || !isOnScreen(state, accountId, workspaceId)) {

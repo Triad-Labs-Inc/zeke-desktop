@@ -184,12 +184,11 @@ describe("Google accounts", () => {
       Effect.gen(function* () {
         const betterAuth = yield* makeTestBetterAuth();
         const local = `Ada.Example-${crypto.randomUUID()}`;
-        const created = yield* withAuthContext(betterAuth, (context) =>
-          context.internalAdapter.createUser({
-            name: "Ada",
-            email: `${local}@Test.INVALID`,
-            emailVerified: true,
-          }),
+        const { user: created } = yield* withAuthContext(betterAuth, (context) =>
+          context.internalAdapter.createOAuthUser(
+            { name: "Ada", email: `${local}@Test.INVALID`, emailVerified: true },
+            { providerId: "google", accountId: crypto.randomUUID() },
+          ),
         );
         assert.strictEqual(created.email, `${local.toLowerCase()}@test.invalid`);
         const updated = yield* withAuthContext(betterAuth, (context) =>
