@@ -1,4 +1,5 @@
-import { type MentionClaims, mentionClaimsOf } from "./mentionClaims.ts";
+import { type MentionClaims, mentionClaimsOf, plainMessageText } from "./mentionClaims.ts";
+import { blocksWithSpacing, type MessageBlock, type MessageInline } from "./messageMarkdown.ts";
 import { safeLinkUrl } from "./messageLinks.ts";
 import { channelToken, hereToken, maxMentionedPeople, personToken } from "./mentionTokens.ts";
 import { messageMaxLength } from "./messageText.ts";
@@ -439,3 +440,211 @@ export const convertSlackText = (
 /** Slack's message text as Zeke Markdown (see the top of this file). */
 export const slackTextToZeke = (text: string, context: SlackTextContext): string =>
   convertSlackText(text, context).text;
+
+/**
+ * The longest text Zeke posts to Slack, counted as JavaScript string
+ * length (UTF-16 code units, never fewer than Slack's characters):
+ * `chat.update` refuses a longer `text` (`msg_too_long`: "The `text` field
+ * cannot exceed 4,000 characters",
+ * https://docs.slack.dev/reference/methods/chat.update), and
+ * `chat.postMessage` may split a longer one into several messages
+ * (https://docs.slack.dev/reference/methods/chat.postMessage), which one
+ * Zeke message could never map to. A message written in a channel synced
+ * with Slack is refused past it (by its own text, before the conversion),
+ * and a conversion that comes out longer is not posted.
+ */
+export const slackTextMaxLength = 4000;
+
+/** Who a member named in a Zeke message is in Slack, for {@link zekeTextToSlack}. */
+export type ZekeMentioned =
+  /** The Slack person matched to the member: written as Slack's mention of them. */
+  | { readonly kind: "slack"; readonly slackUserId: string }
+  /** Someone with no Slack person: written as their plain name. */
+  | { readonly kind: "name"; readonly name: string };
+
+export interface ZekeTextContext {
+  /** The member a `<@userId>` names, or `undefined` when Zeke does not know them. */
+  readonly person: (userId: string) => ZekeMentioned | undefined;
+}
+
+/** A Slack user id, as Slack's mention token may hold it. */
+const slackUserIdShape = /^[UW][A-Z0-9]{2,31}$/;
+
+/** `text` with Slack's three entities, the only escaping mrkdwn has. */
+const escapeForSlack = (text: string) =>
+  text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+
+/** A URL as Slack's `<url|label>` holds it: escaped, and no `|` to end it early. */
+const slackLinkTarget = (url: string) => escapeForSlack(url).replaceAll("|", "%7C");
+
+/** Writes Zeke's tree as Slack mrkdwn, recording every `<…>` token it writes. */
+class ZekeConverter {
+  /** Every Slack token written, as its full text (`<@U…>`, `<!here>`, `<https://…>`). */
+  readonly tokens: Array<string> = [];
+
+  constructor(private readonly context: ZekeTextContext) {}
+
+  private token(text: string) {
+    this.tokens.push(text);
+    return text;
+  }
+
+  /** A person's mention: Slack's token for a matched person, else the name as plain text. */
+  private person(userId: string) {
+    const found = this.context.person(userId);
+    if (found?.kind === "slack" && slackUserIdShape.test(found.slackUserId)) {
+      return this.token(`<@${found.slackUserId}>`);
+    }
+    return `@${escapeForSlack(found?.kind === "name" ? found.name : "someone")}`;
+  }
+
+  /** A link's label: its pieces as plain text (Slack draws no formatting there). */
+  private label(pieces: ReadonlyArray<MessageInline>): string {
+    let written = "";
+    for (const piece of pieces) {
+      switch (piece.kind) {
+        case "text":
+          written += piece.text;
+          break;
+        case "code":
+          written += piece.code;
+          break;
+        case "mention": {
+          const mention = piece.mention;
+          if (mention.kind === "person") {
+            const found = this.context.person(mention.userId);
+            written += `@${found?.kind === "name" ? found.name : "someone"}`;
+          } else {
+            written += mention.kind === "channel" ? "@channel" : "@here";
+          }
+          break;
+        }
+        default:
+          written += this.label(piece.children);
+      }
+    }
+    return written;
+  }
+
+  inlines(pieces: ReadonlyArray<MessageInline>): string {
+    let written = "";
+    for (const piece of pieces) {
+      switch (piece.kind) {
+        case "text":
+          written += escapeForSlack(piece.text);
+          break;
+        case "code":
+          // Slack's code is one backtick each side, on one line: anything
+          // else stays plain text.
+          written +=
+            piece.code.includes("`") || piece.code.includes("\n")
+              ? escapeForSlack(piece.code)
+              : `\`${escapeForSlack(piece.code)}\``;
+          break;
+        case "bold":
+        case "italic":
+        case "strike": {
+          const inner = this.inlines(piece.children);
+          const marker = piece.kind === "bold" ? "*" : piece.kind === "italic" ? "_" : "~";
+          written += inner === "" ? "" : `${marker}${inner}${marker}`;
+          break;
+        }
+        case "link": {
+          const label = this.label(piece.children);
+          written +=
+            label === "" || label === piece.url
+              ? this.token(`<${slackLinkTarget(piece.url)}>`)
+              : this.token(`<${slackLinkTarget(piece.url)}|${escapeForSlack(label)}>`);
+          break;
+        }
+        case "mention": {
+          const mention = piece.mention;
+          written +=
+            mention.kind === "person"
+              ? this.person(mention.userId)
+              : this.token(mention.kind === "channel" ? "<!channel>" : "<!here>");
+          break;
+        }
+      }
+    }
+    return written;
+  }
+
+  block(block: MessageBlock): string {
+    switch (block.kind) {
+      case "code-block":
+        // A fence inside would end Slack's block early.
+        return `\`\`\`\n${escapeForSlack(block.code).replaceAll("```", "``​`")}\n\`\`\``;
+      case "list":
+        return block.items
+          .map((item, index) =>
+            block.ordered
+              ? `${block.start + index}. ${this.inlines(item)}`
+              : `• ${this.inlines(item)}`,
+          )
+          .join("\n");
+      case "quote":
+        return this.inlines(block.children)
+          .split("\n")
+          .map((line) => `> ${line}`)
+          .join("\n");
+      case "paragraph":
+        return this.inlines(block.children);
+    }
+  }
+}
+
+/** Every `<…>` sequence of a Slack text, as written. */
+const slackTokensIn = (text: string) => Array.from(text.matchAll(/<[^<>]*>/g), (match) => match[0]);
+
+/**
+ * A Zeke message's text (its Markdown, the header of `messageMarkdown.ts`)
+ * as Slack mrkdwn, for posting it as its author: what the window shows is
+ * what Slack shows, as far as mrkdwn can say it.
+ *
+ * - It reads the text with Zeke's own parser (`parseMessage`), so a mention
+ *   counts exactly where Zeke counts one: never in code, after a
+ *   backslash, or in a refused link.
+ * - Plain text, code and every name are escaped with Slack's three
+ *   entities (`&amp;`, `&lt;`, `&gt;`,
+ *   https://docs.slack.dev/messaging/formatting-message-text), so a typed
+ *   `<!channel>` or `<@U…>` reaches Slack as text, never a mention. The
+ *   only `<…>` tokens written are the converter's own: a mention Zeke
+ *   counts (`<@U…>` for a member matched to a Slack person, `<!channel>`,
+ *   `<!here>`; anyone else is their plain name) and a link Zeke takes
+ *   (`<url>`, `<url|label>`). The result is checked last: any other `<…>`
+ *   (which no known text makes: `test/slackText.test.ts` fuzzes it) gives
+ *   the whole text as escaped plain text instead.
+ * - `*bold*`, `_italic_`, `~strike~`, `` `code` ``, code blocks and `>`
+ *   quotes are Slack's own; a list is written with `•` or its numbers,
+ *   since mrkdwn has none. Emoji stay Unicode, which Slack takes.
+ * - mrkdwn has no escape for `*`, `_` or `~`: a marker Zeke shows as typed
+ *   (`\*not bold\*`) may format in Slack.
+ *
+ * The result may be longer than {@link slackTextMaxLength}: the caller
+ * checks. It is posted with `parse=none` and `link_names=false`, so Slack
+ * links nothing on its own.
+ */
+export const zekeTextToSlack = (text: string, context: ZekeTextContext): string => {
+  const converter = new ZekeConverter(context);
+  const written = blocksWithSpacing(text)
+    .map(({ block, afterBlankLine }) => (afterBlankLine ? "\n" : "") + converter.block(block))
+    .join("\n");
+  const allowed = new Set(converter.tokens);
+  const found = slackTokensIn(written);
+  if (found.length <= converter.tokens.length && found.every((token) => allowed.has(token))) {
+    return written;
+  }
+  // No known text gets here: everything escaped, so nothing is a token.
+  return escapeForSlack(plainMessageText(text, () => undefined));
+};
+
+/**
+ * The Slack users a Zeke text written by {@link zekeTextToSlack} would
+ * name, for a check: what Slack would read as a person's mention.
+ */
+export const slackMentionsIn = (slackText: string) => ({
+  userIds: slackUserIdsIn(slackText),
+  channel: /<!(channel|everyone)(\|[^>]*)?>/.test(slackText),
+  here: /<!here(\|[^>]*)?>/.test(slackText),
+});

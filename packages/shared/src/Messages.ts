@@ -631,11 +631,20 @@ export const Message = Schema.TaggedStruct("Message", {
   openInSlack: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /**
    * `true` for a message that came from a linked Slack channel, whoever
-   * wrote it (a matched member's too): until Zeke sends changes to Slack,
-   * nobody edits, deletes or reacts to it in Zeke (`slackMessageRefusal`).
-   * Missing otherwise, and for a deleted message.
+   * wrote it (a matched member's too): only its own Slack author edits or
+   * deletes it from Zeke (`slackMessageRefusal` for anyone else), and
+   * whoever may write in the channel reacts to it. Missing otherwise, and
+   * for a deleted message.
    */
   fromSlack: Schema.optionalKey(Schema.Boolean),
+  /**
+   * On the reader's own message, sent only as `true`: something they wrote
+   * here did not reach Slack (the message, an edit, a delete or a
+   * reaction, `slack_outbound`), and the window says "Not sent to Slack"
+   * with Try again. Missing means nothing failed, and from a server before
+   * it.
+   */
+  slackNotSent: Schema.optionalKey(Schema.Boolean),
   /**
    * A message the Slack history copy wrote, sent only as `true`: the
    * window draws "History from Slack" above the oldest one. Missing means

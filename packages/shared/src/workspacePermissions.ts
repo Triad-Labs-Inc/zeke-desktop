@@ -341,12 +341,36 @@ export const canDeleteMessage = (input: {
 }) => input.isAuthor || (input.kind === "channel" && runsWorkspace(input.role));
 
 /**
- * The refusal of an edit, a delete or a reaction of a message that came
- * from a linked Slack channel (it has a Slack author), whoever asks: until
- * Zeke sends changes back to Slack, they happen in Slack. The server
+ * The refusal of an edit or a delete of a message that came from a linked
+ * Slack channel (it has a Slack author) by anyone but its own Slack
+ * author: Slack lets a person's token change only that person's messages
+ * (https://docs.slack.dev/reference/methods/chat.update). The server
  * answers it, and the window shows it where those controls would be.
  */
 export const slackMessageRefusal = "This message came from Slack. Change it in Slack.";
+
+/**
+ * The refusal of a write (a message, an edit, a delete, a reaction) in a
+ * channel synced with Slack by someone whose own Slack account is not
+ * connected here: what they write is posted to Slack as them, with their
+ * own account, and Zeke Sync never posts as itself.
+ */
+export const slackAccountNeededRefusal =
+  "Connect your Slack account to write in this channel. What you write is posted to Slack as you.";
+
+/**
+ * The refusal of an owner's or admin's delete of someone else's message in
+ * a channel synced with Slack: Slack lets a person's token delete only
+ * what that person may delete in Slack
+ * (https://docs.slack.dev/reference/methods/chat.delete), and Zeke never
+ * deletes with someone else's token.
+ */
+export const slackModeratorRefusal =
+  "This channel is synced with Slack. Only the author can delete this message here; a Slack admin can delete it in Slack.";
+
+/** The refusal of a message or an edit longer than Slack takes, in a channel synced with Slack. */
+export const slackTextTooLongMessage =
+  "A message in a channel synced with Slack can be at most 4,000 characters.";
 
 /**
  * How the person looking may delete a message the window shows, or `null`
@@ -363,16 +387,19 @@ export const deleteAsOf = (
     readonly canEdit: boolean;
     readonly deleted: boolean;
     readonly event: unknown;
-    /** A message from a linked Slack channel: deleted in Slack until Zeke sends deletes there. */
+    /**
+     * A message from a linked Slack channel: only its own Slack author
+     * deletes it from Zeke (`canEdit` says it is theirs), never a moderator.
+     */
     readonly fromSlack?: boolean | undefined;
   },
   moderates: boolean,
 ): "own" | "moderator" | null => {
-  if (message.fromSlack === true) {
-    return null;
-  }
   if (message.canEdit) {
     return "own";
+  }
+  if (message.fromSlack === true) {
+    return null;
   }
   return moderates && !message.deleted && message.event === null ? "moderator" : null;
 };
