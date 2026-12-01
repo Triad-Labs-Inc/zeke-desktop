@@ -1,0 +1,1192 @@
+import { slackTextMaxLength } from "@zeke/shared/slackText";
+import { and, eq, inArray, sql } from "drizzle-orm";
+import { Effect, Schema } from "effect";
+import {
+  Database,
+  type DatabaseError,
+  drizzleOf,
+  inTransaction,
+  type Transaction,
+  toDatabaseError,
+} from "./Database.ts";
+import { type ChannelAccess, type ChannelScope, lockChannel } from "./channels.ts";
+import { latestChangeOf } from "./latestSequence.ts";
+import {
+  type ChannelVisibility,
+  channels,
+  messages,
+  slackAccounts,
+  slackOutbound,
+  type slackOutboundFailures,
+  slackPeople,
+} from "./schema.ts";
+import type { EncryptedSlackToken } from "./slackConnections.ts";
+import { findLinkedChannelOfLink, type LinkedChannel } from "./slackLinks.ts";
+import { uuidShape } from "./workspaces.ts";
+
+/** A Slack `ts`, as `slack_outbound_ts_check` takes it (`isSlackTs` in `slackMessages.ts`). */
+const isSlackTs = (ts: string) => /^\d{1,12}\.\d{1,9}$/.test(ts);
+
+/**
+ * What Zeke writes to Slack as a member (`slack_outbound`): the jobs a
+ * Zeke write in a channel synced with Slack leaves for the live queue's
+ * consumer (`slackOutbound.ts` in `apps/server`), which posts each with
+ * the author's own Slack token. Zeke Sync has no bot and never posts as
+ * itself; a message that came from Slack is never posted back, since only
+ * the writes of `messages.ts`, `messageEdits.ts`, `messageDeletes.ts` and
+ * `messageReactions.ts` make jobs, and the Slack writer (`slackMessages.ts`)
+ * makes none.
+ *
+ * - A channel is synced ({@link slackSyncOf}) while it has an active link
+ *   of a connected workspace whose Slack channel is not gone, deleted or
+ *   archived, and not private with a public Zeke channel: exactly when
+ *   `findLinkedChannel` would carry Slack's messages into it. There, every
+ *   write needs the writer's own connected Slack account
+ *   ({@link SlackAccountNeeded}), a message or an edit at most
+ *   `slackTextMaxLength` characters ({@link SlackTextTooLong}), and the
+ *   write's own transaction inserts its job.
+ * - A job is made only for what is in Slack, or on its way
+ *   ({@link isInSlack}): a post for a new message (a reply only when its
+ *   parent is), an edit, a delete or a reaction for a message the map holds
+ *   or whose post is not given up. A message of files alone makes no post
+ *   until Zeke copies files to Slack (layer 7).
+ * - A job names the message and the author's Slack user at the write; the
+ *   consumer reads the text and the reaction from Zeke when it runs, so the
+ *   newest is what Slack gets, and posts only with that Slack user's
+ *   token.
+ * - A message's jobs run in order ({@link claimSlackJobs} waits for every
+ *   earlier one still out), at most {@link slackJobMaxAttempts} times.
+ * - Echoes. Slack sends the events of the person's own posts back:
+ *   {@link listSlackPostsOut} finds the posts whose call may be out, for
+ *   the event of one to wait for the answer or be adopted
+ *   ({@link adoptSlackPost}) when the answer was lost;
+ *   {@link isSlackEditEcho} and {@link isSlackReactionEcho} know the
+ *   events of an edit or a reaction Zeke made, by the job's span of time,
+ *   so none is applied back.
+ *
+ * Exceptions to design decision 1, each acting only on our own rows: the
+ * consumer's steps ({@link claimSlackJobs} to {@link mapSlackPost}) act
+ * for nobody on the ids of our own job rows that our own queue message
+ * carried; the echo checks take the `LinkedChannel` of a signed Slack
+ * event, whose ids are lookup keys only. A Zeke write and Try again
+ * ({@link retrySlackJobs}) take the `ChannelAccess`.
+ *
+ * Lock order (the list in the header of `slackConnections.ts`): the jobs
+ * are step 15b, after the map and before the channel's messages. The
+ * consumer's writes lock the channel row first (2), then the map (15), the
+ * job (15b), then stamp the message (16). A Zeke write inserts its job
+ * last, after its message: a new row nobody waits for.
+ *
+ * Nothing here logs, or puts in an error, a text, a name or an id.
+ */
+
+/** The writer's own Slack account is not connected, in a channel synced with Slack. */
+export class SlackAccountNeeded extends Schema.TaggedError<
+  SlackAccountNeeded,
+  { readonly brand: unique symbol }
+>()("SlackAccountNeeded", {}) {}
+
+/** A message or an edit longer than `slackTextMaxLength`, in a channel synced with Slack. */
+export class SlackTextTooLong extends Schema.TaggedError<
+  SlackTextTooLong,
+  { readonly brand: unique symbol }
+>()("SlackTextTooLong", {}) {}
+
+/** How often a job is tried before it is `failed` (`unavailable`). */
+export const slackJobMaxAttempts = 8;
+
+/** How long a consumer holds the jobs it claimed: far longer than one call. */
+const leaseMinutes = 5;
+
+/** How long a job may stay due without moving before the sweep sends it again. */
+const stuckAfterMinutes = 10;
+
+/** How long a job done with is kept: the echo checks look back minutes, Slack's retries hours. */
+export const slackJobKeepDays = 3;
+
+/** A channel synced with Slack, as a Zeke write reads it under its channel's lock. */
+export interface SlackSync {
+  readonly linkId: string;
+  readonly slackChannelId: string;
+  /** The writer's own connected Slack user there, or `null` for none. */
+  readonly slackUserId: string | null;
+}
+
+/**
+ * Whether the channel `scope` names is synced with Slack now, and the
+ * writer's (`scope.userId`) own connected Slack user, inside a write's
+ * transaction after the channel's lock (a link or an unlink of an existing
+ * channel takes that lock too, so the answer holds for the write). One
+ * statement through the active links' unique index on the channel and the
+ * primary keys of the workspace's connection, its Slack channel and the
+ * writer's account. `undefined` for a channel not synced, which costs only
+ * the index probe that finds no link.
+ */
+export const slackSyncOf = (
+  tx: Transaction,
+  scope: ChannelScope,
+): Effect.Effect<SlackSync | undefined, DatabaseError> =>
+  tx
+    .execute<{
+      readonly link_id: string;
+      readonly slack_channel_id: string;
+      readonly slack_user_id: string | null;
+    }>(
+      sql`select link.id as link_id, link.slack_channel_id, account.slack_user_id
+        from slack_links as link
+        join slack_workspaces as connected
+          on connected.workspace_id = link.workspace_id and connected.status = 'connected'
+        join slack_channels as slack_channel
+          on slack_channel.workspace_id = link.workspace_id
+            and slack_channel.slack_channel_id = link.slack_channel_id
+            and not slack_channel.gone and not slack_channel.is_deleted
+            and not slack_channel.is_archived
+        join ${channels} as channel
+          on channel.id = link.channel_id and channel.workspace_id = link.workspace_id
+        left join slack_accounts as account
+          on account.workspace_id = link.workspace_id
+            and account.user_id = ${scope.userId}
+            and account.status = 'connected'
+            and account.slack_team_id = connected.slack_team_id
+            and account.token_ciphertext is not null
+        where link.channel_id = ${scope.channelId}::uuid
+          and link.workspace_id = ${scope.workspaceId}::uuid
+          and link.status = 'active'
+          and not (slack_channel.is_private and channel.visibility = 'public')`,
+      "objects",
+    )
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map(([row]) =>
+        row === undefined
+          ? undefined
+          : {
+              linkId: row.link_id,
+              slackChannelId: row.slack_channel_id,
+              slackUserId: row.slack_user_id,
+            },
+      ),
+    );
+
+/**
+ * The check every Zeke write in a synced channel passes: the writer's own
+ * Slack account connected ({@link SlackAccountNeeded}). Answers their
+ * Slack user.
+ */
+export const checkSlackAccount = (sync: SlackSync): Effect.Effect<string, SlackAccountNeeded> =>
+  sync.slackUserId === null
+    ? Effect.fail(new SlackAccountNeeded())
+    : Effect.succeed(sync.slackUserId);
+
+/**
+ * {@link checkSlackAccount}, and for a message or an edit, a text of at
+ * most `slackTextMaxLength` characters ({@link SlackTextTooLong}).
+ */
+export const checkSlackWrite = (
+  sync: SlackSync,
+  text: string,
+): Effect.Effect<string, SlackAccountNeeded | SlackTextTooLong> =>
+  checkSlackAccount(sync).pipe(
+    Effect.flatMap((slackUserId) =>
+      text.length > slackTextMaxLength
+        ? Effect.fail(new SlackTextTooLong())
+        : Effect.succeed(slackUserId),
+    ),
+  );
+
+/**
+ * Whether message `messageId` is in Slack or on its way there: the map
+ * holds it (written in Slack, or posted from Zeke), or a post of it is not
+ * given up. One statement through the map's unique index on the message
+ * and `slack_outbound_message_idx`.
+ */
+export const isInSlack = (tx: Transaction, scope: ChannelScope, messageId: string) =>
+  tx
+    .execute<{ readonly in_slack: boolean }>(
+      sql`select exists (
+          select 1 from slack_messages as mapped where mapped.message_id = ${messageId}::uuid
+        ) or exists (
+          select 1 from ${slackOutbound} as job
+          where job.message_id = ${messageId}::uuid
+            and job.channel_id = ${scope.channelId}::uuid
+            and job.kind = 'post'
+            and job.state in ('queued', 'posting', 'unknown', 'done')
+        ) as in_slack`,
+      "objects",
+    )
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map(([row]) => row?.in_slack === true),
+    );
+
+/**
+ * Whether the Slack person `slackAuthorId` (a message's Slack author) is
+ * the Slack user `slackUserId`: Slack lets a token change only its own
+ * person's messages. One lookup by the primary key.
+ */
+export const isSlackAuthor = (
+  tx: Transaction,
+  scope: ChannelScope,
+  slackAuthorId: string,
+  slackUserId: string,
+) =>
+  tx
+    .select({ slackUserId: slackPeople.slackUserId })
+    .from(slackPeople)
+    .where(and(eq(slackPeople.id, slackAuthorId), eq(slackPeople.workspaceId, scope.workspaceId)))
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map(([row]) => row !== undefined && row.slackUserId === slackUserId),
+    );
+
+/**
+ * Inserts the job of a Zeke write, inside its transaction after its
+ * message is written, and answers its id. `slackUserId` is the writer's
+ * own Slack user, which {@link checkSlackWrite} answered.
+ */
+export const queueSlackJob = (
+  tx: Transaction,
+  scope: ChannelScope,
+  sync: SlackSync,
+  input: {
+    readonly messageId: string;
+    readonly slackUserId: string;
+    readonly kind: "post" | "edit" | "delete" | "reaction";
+    readonly emoji?: string;
+  },
+) =>
+  tx
+    .insert(slackOutbound)
+    .values({
+      workspaceId: scope.workspaceId,
+      channelId: scope.channelId,
+      linkId: sync.linkId,
+      messageId: input.messageId,
+      userId: scope.userId,
+      slackUserId: input.slackUserId,
+      kind: input.kind,
+      emoji: input.kind === "reaction" ? (input.emoji ?? null) : null,
+    })
+    .returning({ id: slackOutbound.id })
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.flatMap(([row]) =>
+        row === undefined
+          ? Effect.die(new Error("Saving a job to Slack returned no row."))
+          : Effect.succeed(row.id),
+      ),
+    );
+
+/** One job, as the consumer reads it. */
+export interface SlackJob {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly channelId: string;
+  readonly linkId: string;
+  readonly messageId: string;
+  readonly userId: string;
+  readonly slackUserId: string;
+  readonly kind: "post" | "edit" | "delete" | "reaction";
+  readonly emoji: string | null;
+  /** The state it was claimed in: `posting` or `unknown` when an earlier call may have gone. */
+  readonly state: "queued" | "posting" | "unknown";
+  readonly attempts: number;
+  readonly postingAt: Date | null;
+  readonly sentText: string | null;
+  readonly threadTs: string | null;
+}
+
+/** A job still to do, held by no consumer: one more of them may run. */
+const isOpen = sql`${slackOutbound.state} in ('queued', 'posting', 'unknown')`;
+
+/** Whether an earlier job of the same message is still out: this one waits for it. */
+const waitsForEarlier = sql`exists (
+  select 1 from ${slackOutbound} as earlier
+  where earlier.message_id = ${slackOutbound.messageId}
+    and earlier.state in ('queued', 'posting', 'unknown')
+    and (earlier.created_at, earlier.id) < (${slackOutbound.createdAt}, ${slackOutbound.id})
+)`;
+
+/**
+ * Claims the jobs `ids` that are still to do, due, held by no other
+ * consumer and waiting for no earlier job of their message: each takes one
+ * more attempt and a lease. A `posting` job is claimed only once its lease
+ * ended (a consumer stopped during its call): the call may have gone, as
+ * for `unknown`. Answers them oldest first. One statement by the primary
+ * key.
+ */
+export const claimSlackJobs = (
+  ids: ReadonlyArray<string>,
+): Effect.Effect<ReadonlyArray<SlackJob>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const wanted = ids.filter((id) => uuidShape.test(id));
+    if (wanted.length === 0) {
+      return [];
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .update(slackOutbound)
+      .set({
+        attempts: sql`${slackOutbound.attempts} + 1`,
+        leaseUntil: sql`now() + make_interval(mins => ${leaseMinutes})`,
+      })
+      .where(
+        and(
+          inArray(slackOutbound.id, wanted),
+          isOpen,
+          sql`${slackOutbound.nextTryAt} <= now()`,
+          sql`(${slackOutbound.leaseUntil} is null or ${slackOutbound.leaseUntil} < now())`,
+          sql`not ${waitsForEarlier}`,
+        ),
+      )
+      .returning({
+        id: slackOutbound.id,
+        workspaceId: slackOutbound.workspaceId,
+        channelId: slackOutbound.channelId,
+        linkId: slackOutbound.linkId,
+        messageId: slackOutbound.messageId,
+        userId: slackOutbound.userId,
+        slackUserId: slackOutbound.slackUserId,
+        kind: slackOutbound.kind,
+        emoji: slackOutbound.emoji,
+        state: slackOutbound.state,
+        attempts: slackOutbound.attempts,
+        postingAt: slackOutbound.postingAt,
+        sentText: slackOutbound.sentText,
+        threadTs: slackOutbound.threadTs,
+        createdAt: slackOutbound.createdAt,
+      })
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows
+      .toSorted((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1))
+      .map(({ createdAt: _, state, ...row }) => ({
+        ...row,
+        state: state === "posting" || state === "unknown" ? state : ("queued" as const),
+      }));
+  }).pipe(Effect.withSpan("claimSlackJobs"));
+
+/**
+ * For the jobs of `ids` still to do that a claim did not take: how many
+ * seconds until one can be (its lease ends, it is due, or, waiting for an
+ * earlier job of its message, a few seconds), at least 1. One statement by
+ * the primary key.
+ */
+export const slackJobsWaiting = (
+  ids: ReadonlyArray<string>,
+): Effect.Effect<ReadonlyMap<string, number>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const wanted = ids.filter((id) => uuidShape.test(id));
+    if (wanted.length === 0) {
+      return new Map();
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .select({
+        id: slackOutbound.id,
+        seconds: sql<number>`greatest(1, case when ${waitsForEarlier} then 5 else
+          ceil(extract(epoch from (greatest(${slackOutbound.nextTryAt},
+            coalesce(${slackOutbound.leaseUntil}, ${slackOutbound.nextTryAt})) - now())))
+          end)::int`,
+      })
+      .from(slackOutbound)
+      .where(and(inArray(slackOutbound.id, wanted), isOpen))
+      .pipe(Effect.mapError(toDatabaseError));
+    return new Map(rows.map((row) => [row.id, row.seconds]));
+  }).pipe(Effect.withSpan("slackJobsWaiting"));
+
+/**
+ * The author's own stored Slack token for `job`: their account in the
+ * job's workspace, while connected and still the job's Slack user (never
+ * another Slack user's, even should the person have connected another
+ * account since). `undefined` otherwise. One lookup by the primary key.
+ */
+export const findSlackJobToken = (
+  job: SlackJob,
+): Effect.Effect<EncryptedSlackToken | undefined, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .select({
+        ciphertext: slackAccounts.tokenCiphertext,
+        iv: slackAccounts.tokenIv,
+        keyVersion: slackAccounts.tokenKeyVersion,
+      })
+      .from(slackAccounts)
+      .where(
+        and(
+          eq(slackAccounts.workspaceId, job.workspaceId),
+          eq(slackAccounts.userId, job.userId),
+          eq(slackAccounts.status, "connected"),
+          eq(slackAccounts.slackUserId, job.slackUserId),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return row === undefined ||
+      row.ciphertext === null ||
+      row.iv === null ||
+      row.keyVersion === null
+      ? undefined
+      : { ciphertext: row.ciphertext, iv: row.iv, keyVersion: row.keyVersion };
+  }).pipe(Effect.withSpan("findSlackJobToken"));
+
+/**
+ * The {@link LinkedChannel} a job writes to, by the rules of
+ * `findLinkedChannelOfLink`: none (`undefined`) once its link is turned
+ * off, its workspace disconnected, its Slack channel closed, or the link
+ * names another Zeke channel. The job then has nothing to do.
+ */
+export const findSlackJobLink = (
+  job: SlackJob,
+): Effect.Effect<LinkedChannel | undefined, DatabaseError, Database> =>
+  findLinkedChannelOfLink(job.linkId).pipe(
+    Effect.map((linked) =>
+      typeof linked === "string" ||
+      linked.channelId !== job.channelId ||
+      linked.workspaceId !== job.workspaceId
+        ? undefined
+        : linked,
+    ),
+    Effect.withSpan("findSlackJobLink"),
+  );
+
+/** What a job needs of Zeke when it runs, read together. */
+export interface SlackJobFacts {
+  /** `null` for a message that is no longer a text entry of its channel. */
+  readonly message: {
+    readonly text: string;
+    readonly deleted: boolean;
+    readonly parentMessageId: string | null;
+    readonly alsoInChannel: boolean;
+    /** The Zeke users its text mentions, as saved. */
+    readonly mentionedUserIds: ReadonlyArray<string>;
+  } | null;
+  /** The message's Slack `ts`, if the map holds it. */
+  readonly slackTs: string | null;
+  /** For a reply, its parent's Slack `ts`, if the map holds it. */
+  readonly parentTs: string | null;
+  /** For a reply, whether its parent's post is still out (the reply waits for it). */
+  readonly parentPostOut: boolean;
+  /** For a reaction job, whether the author has that reaction in Zeke now. */
+  readonly reacted: boolean;
+}
+
+/**
+ * The facts of `job` as Zeke holds them now: its message, the Slack `ts`es
+ * of it and of its parent, whether the parent's post is still out, and
+ * for a reaction whether the author has it now (their own press, or
+ * theirs made in Slack). One statement through primary keys and unique
+ * indexes.
+ */
+export const readSlackJobFacts = (
+  job: SlackJob,
+): Effect.Effect<SlackJobFacts, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .execute<{
+        readonly kind: string | null;
+        readonly text: string | null;
+        readonly deleted: boolean | null;
+        readonly parent_message_id: string | null;
+        readonly also_in_channel: boolean | null;
+        readonly mentions: unknown;
+        readonly slack_ts: string | null;
+        readonly parent_ts: string | null;
+        readonly parent_post_out: boolean;
+        readonly reacted: boolean;
+      }>(
+        sql`select message.kind, message.text, message.deleted_at is not null as deleted,
+            message.parent_message_id, message.also_in_channel, message.mentions,
+            (select mapped.slack_ts from slack_messages as mapped
+              where mapped.message_id = message.id) as slack_ts,
+            (select mapped.slack_ts from slack_messages as mapped
+              where mapped.message_id = message.parent_message_id) as parent_ts,
+            exists (select 1 from ${slackOutbound} as parent_job
+              where parent_job.message_id = message.parent_message_id
+                and parent_job.kind = 'post'
+                and parent_job.state in ('queued', 'posting', 'unknown')) as parent_post_out,
+            (${job.emoji ?? ""} <> '' and (exists (
+              select 1 from message_reactions as reaction
+              where reaction.message_id = message.id and reaction.emoji = ${job.emoji ?? ""}
+                and reaction.user_id = ${job.userId}
+            ) or exists (
+              select 1 from slack_reactions as reaction
+              where reaction.message_id = message.id and reaction.emoji = ${job.emoji ?? ""}
+                and reaction.user_id = ${job.userId} and not reaction.removed
+            ))) as reacted
+          from ${messages} as message
+          where message.id = ${job.messageId}::uuid
+            and message.channel_id = ${job.channelId}::uuid
+            and message.workspace_id = ${job.workspaceId}::uuid`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    if (row === undefined || row.kind !== "text") {
+      return { message: null, slackTs: null, parentTs: null, parentPostOut: false, reacted: false };
+    }
+    return {
+      message: {
+        text: row.text ?? "",
+        deleted: row.deleted === true,
+        parentMessageId: row.parent_message_id,
+        alsoInChannel: row.also_in_channel === true,
+        mentionedUserIds: mentionedUserIdsOf(row.mentions),
+      },
+      slackTs: row.slack_ts,
+      parentTs: row.parent_ts,
+      parentPostOut: row.parent_post_out,
+      reacted: row.reacted,
+    };
+  }).pipe(Effect.withSpan("readSlackJobFacts"));
+
+/** The user ids a stored `mentions` names, read loosely: nothing for anything else. */
+const mentionedUserIdsOf = (mentions: unknown): ReadonlyArray<string> => {
+  if (typeof mentions !== "object" || mentions === null || !("userIds" in mentions)) {
+    return [];
+  }
+  const userIds: unknown = mentions.userIds;
+  return Array.isArray(userIds)
+    ? userIds.filter((userId): userId is string => typeof userId === "string")
+    : [];
+};
+
+/** A member a Zeke text mentions, as Slack will name them. */
+export interface SlackMentionPerson {
+  readonly userId: string;
+  readonly name: string;
+  /** The Slack person matched to them in the workspace's Slack, or `null`. */
+  readonly slackUserId: string | null;
+}
+
+/**
+ * The members `userIds` with their names and the Slack person matched to
+ * each in the workspace's connected Slack (never another company's), for
+ * writing a Zeke text's mentions as Slack's. At most `maxMentionedPeople`
+ * ids reach here (a message names no more). One statement through the
+ * primary key of `users` and `slack_people_matched` lookups.
+ */
+export const findSlackMentionPeople = (
+  workspaceId: string,
+  userIds: ReadonlyArray<string>,
+): Effect.Effect<ReadonlyArray<SlackMentionPerson>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (userIds.length === 0 || !uuidShape.test(workspaceId)) {
+      return [];
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .execute<{
+        readonly id: string;
+        readonly name: string;
+        readonly slack_user_id: string | null;
+      }>(
+        sql`select person.id, person.name, (
+            select matched.slack_user_id from ${slackPeople} as matched
+            join slack_workspaces as connected
+              on connected.workspace_id = matched.workspace_id
+                and connected.status = 'connected'
+                and connected.slack_team_id = matched.slack_team_id
+            where matched.workspace_id = ${workspaceId}::uuid
+              and matched.matched_user_id = person.id
+              and matched.kind = 'person' and not matched.deleted and not matched.is_external
+            order by matched.updated_at desc
+            limit 1
+          ) as slack_user_id
+          from users as person
+          where person.id in (${sql.join(
+            userIds.map((userId) => sql`${userId}`),
+            sql`, `,
+          )})`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.map((row) => ({ userId: row.id, name: row.name, slackUserId: row.slack_user_id }));
+  }).pipe(Effect.withSpan("findSlackMentionPeople"));
+
+/**
+ * The job's call is about to go: `posting` from now, with what it sends
+ * (`sentText` for a post, the parent's `threadTs`, the target `slackTs`,
+ * what a reaction does). Only while this consumer's lease holds. One
+ * statement by the primary key.
+ */
+export const startSlackPosting = (
+  id: string,
+  input: {
+    readonly sentText: string | null;
+    readonly threadTs: string | null;
+    readonly slackTs: string | null;
+    readonly reactionOn: boolean | null;
+  },
+): Effect.Effect<boolean, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .update(slackOutbound)
+      .set({
+        state: "posting",
+        postingAt: sql`now()`,
+        sentText: input.sentText,
+        threadTs: input.threadTs !== null && isSlackTs(input.threadTs) ? input.threadTs : null,
+        slackTs: input.slackTs !== null && isSlackTs(input.slackTs) ? input.slackTs : null,
+        reactionOn: input.reactionOn,
+      })
+      .where(and(eq(slackOutbound.id, id), isOpen, sql`${slackOutbound.leaseUntil} > now()`))
+      .returning({ id: slackOutbound.id })
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.length > 0;
+  }).pipe(Effect.withSpan("startSlackPosting"));
+
+/** How a job's run ended. */
+export type SlackJobOutcome =
+  | { readonly kind: "done" }
+  /** Nothing to do: the link turned off, the message gone, its target never in Slack. */
+  | { readonly kind: "skipped" }
+  /** Try again in `delaySeconds`; `counted` false gives the attempt back (a wait, not a failure). */
+  | { readonly kind: "retry"; readonly delaySeconds: number; readonly counted: boolean }
+  /** The call went and no answer came back: try again in `delaySeconds`, as a call that may have gone. */
+  | { readonly kind: "unknown"; readonly delaySeconds: number }
+  | { readonly kind: "failed"; readonly reason: (typeof slackOutboundFailures)[number] };
+
+/** Where a settled job is, and the change its message took when it failed (for the room). */
+export interface SlackJobSettled {
+  readonly state: "queued" | "unknown" | "done" | "skipped" | "failed";
+  /** For a job that failed: its message's new change, so the author's app reads it again. */
+  readonly change: number | null;
+  /** For a job that failed: its channel's visibility, which the room's notice says. */
+  readonly visibility: ChannelVisibility | null;
+}
+
+/**
+ * Settles a job this consumer claimed. `done` and `skipped` empty its sent
+ * text; a retry is `failed` (`unavailable`) once it took its last attempt.
+ * A failure (or a retry that turns into one) stamps its message with the
+ * channel's next change, under the channel's lock, so the author's app
+ * reads "Not sent to Slack" through `?changedAfter=`.
+ */
+export const settleSlackJob = (
+  job: SlackJob,
+  outcome: SlackJobOutcome,
+): Effect.Effect<SlackJobSettled, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const mine = and(eq(slackOutbound.id, job.id), isOpen);
+    if (outcome.kind === "done" || outcome.kind === "skipped") {
+      yield* drizzle
+        .update(slackOutbound)
+        .set({ state: outcome.kind, doneAt: sql`now()`, leaseUntil: null, sentText: null })
+        .where(mine)
+        .pipe(Effect.mapError(toDatabaseError));
+      const settled: SlackJobSettled = { state: outcome.kind, change: null, visibility: null };
+      return settled;
+    }
+    if (outcome.kind === "retry" || outcome.kind === "unknown") {
+      const delay = Math.min(Math.max(Math.ceil(outcome.delaySeconds), 1), 24 * 60 * 60);
+      const giveBack = outcome.kind === "retry" && !outcome.counted;
+      if (giveBack || job.attempts < slackJobMaxAttempts) {
+        yield* drizzle
+          .update(slackOutbound)
+          .set({
+            // A retry decided before any call went, or after Slack refused
+            // one for now (a rate limit), is a plain wait; only a call with
+            // no answer leaves the job `unknown`.
+            state: outcome.kind === "unknown" ? "unknown" : "queued",
+            attempts: giveBack
+              ? sql`greatest(${slackOutbound.attempts} - 1, 0)`
+              : sql`${slackOutbound.attempts}`,
+            nextTryAt: sql`now() + make_interval(secs => ${delay})`,
+            leaseUntil: null,
+          })
+          .where(mine)
+          .pipe(Effect.mapError(toDatabaseError));
+        const settled: SlackJobSettled = {
+          state: outcome.kind === "unknown" ? "unknown" : "queued",
+          change: null,
+          visibility: null,
+        };
+        return settled;
+      }
+    }
+    const reason = outcome.kind === "failed" ? outcome.reason : "unavailable";
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const visibility = yield* lockChannelRow(tx, job.workspaceId, job.channelId);
+        const failed = yield* tx
+          .update(slackOutbound)
+          .set({
+            state: "failed",
+            failure: reason,
+            doneAt: sql`now()`,
+            leaseUntil: null,
+            sentText: null,
+          })
+          .where(mine)
+          .returning({ id: slackOutbound.id })
+          .pipe(Effect.mapError(toDatabaseError));
+        const settled: SlackJobSettled = {
+          state: "failed",
+          change: failed.length === 0 ? null : yield* stampMessage(tx, job),
+          visibility,
+        };
+        return settled;
+      }),
+    );
+  }).pipe(Effect.withSpan("settleSlackJob"));
+
+/**
+ * Locks a channel's row (step 2) for a consumer's write, which no member
+ * makes, and answers its visibility (`null` for none).
+ */
+const lockChannelRow = (tx: Transaction, workspaceId: string, channelId: string) =>
+  tx
+    .select({ visibility: channels.visibility })
+    .from(channels)
+    .where(and(eq(channels.id, channelId), eq(channels.workspaceId, workspaceId)))
+    .for("update")
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map(([row]) => row?.visibility ?? null),
+    );
+
+/**
+ * Gives the job's message the channel's next change, under the channel's
+ * lock, and answers it (`null` for a message no longer there): the change
+ * catch-up of every app reads it again, and the author's sees whether a
+ * job of theirs failed.
+ */
+const stampMessage = (
+  tx: Transaction,
+  place: { readonly workspaceId: string; readonly channelId: string; readonly messageId: string },
+) =>
+  tx
+    .update(messages)
+    .set({ change: sql`${latestChangeOf(place.workspaceId, place.channelId)} + 1` })
+    .where(
+      and(
+        eq(messages.workspaceId, place.workspaceId),
+        eq(messages.channelId, place.channelId),
+        eq(messages.id, place.messageId),
+      ),
+    )
+    .returning({ change: messages.change })
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map(([row]) => row?.change ?? null),
+    );
+
+/**
+ * A post's answer: maps Slack's `ts` to the job's message (`origin`
+ * `zeke`, its version its own `ts`) and settles the job `done`, in one
+ * transaction after the channel's lock. Answers `false` when the map
+ * already holds that `ts` for another message, or the message under
+ * another `ts` (an echo adopted it first, or Slack holds it twice): the
+ * job is done all the same, and nothing is mapped twice.
+ */
+export const mapSlackPost = (
+  job: SlackJob,
+  input: { readonly slackChannelId: string; readonly slackTs: string },
+): Effect.Effect<boolean, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!isSlackTs(input.slackTs)) {
+      return false;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        yield* lockChannelRow(tx, job.workspaceId, job.channelId);
+        const mapped = yield* insertMapRow(tx, {
+          workspaceId: job.workspaceId,
+          slackChannelId: input.slackChannelId,
+          slackTs: input.slackTs,
+          messageId: job.messageId,
+        });
+        yield* tx
+          .update(slackOutbound)
+          .set({
+            state: "done",
+            slackTs: input.slackTs,
+            doneAt: sql`now()`,
+            leaseUntil: null,
+            sentText: null,
+          })
+          .where(eq(slackOutbound.id, job.id))
+          .pipe(Effect.mapError(toDatabaseError));
+        return mapped;
+      }),
+    );
+  }).pipe(Effect.withSpan("mapSlackPost"));
+
+/**
+ * The map's row for a message posted from Zeke, unless the map holds the
+ * `ts` or the message already (both unique): answers whether it wrote one.
+ */
+const insertMapRow = (
+  tx: Transaction,
+  row: {
+    readonly workspaceId: string;
+    readonly slackChannelId: string;
+    readonly slackTs: string;
+    readonly messageId: string;
+  },
+) =>
+  tx
+    .execute<{ readonly slack_ts: string }>(
+      sql`insert into slack_messages
+          (workspace_id, slack_channel_id, slack_ts, message_id, origin, version_ts)
+        select ${row.workspaceId}::uuid, ${row.slackChannelId}, ${row.slackTs},
+          ${row.messageId}::uuid, 'zeke', ${row.slackTs}
+        where exists (
+          select 1 from slack_channels as slack_channel
+          where slack_channel.workspace_id = ${row.workspaceId}::uuid
+            and slack_channel.slack_channel_id = ${row.slackChannelId}
+        )
+        on conflict do nothing
+        returning slack_ts`,
+      "objects",
+    )
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map((rows) => rows.length > 0),
+    );
+
+/** A post whose call may be out, as an event from its Slack user is checked against. */
+export interface SlackPostOut {
+  readonly id: string;
+  readonly messageId: string;
+  readonly sentText: string;
+  readonly threadTs: string | null;
+  /** Seconds since its call started. */
+  readonly ageSeconds: number;
+}
+
+/**
+ * The posts of Slack user `slackUserId` in the linked channel whose call
+ * may be out (`posting`, `unknown`), oldest first, for the event of a new
+ * message from them that the map does not hold. One range of
+ * `slack_outbound_echo_idx`, usually empty.
+ */
+export const listSlackPostsOut = (
+  linked: LinkedChannel,
+  slackUserId: string,
+): Effect.Effect<ReadonlyArray<SlackPostOut>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .select({
+        id: slackOutbound.id,
+        messageId: slackOutbound.messageId,
+        sentText: slackOutbound.sentText,
+        threadTs: slackOutbound.threadTs,
+        ageSeconds: sql<number>`extract(epoch from (now() - ${slackOutbound.postingAt}))`.mapWith(
+          Number,
+        ),
+      })
+      .from(slackOutbound)
+      .where(
+        and(
+          eq(slackOutbound.linkId, linked.linkId),
+          eq(slackOutbound.slackUserId, slackUserId),
+          sql`${slackOutbound.state} in ('posting', 'unknown')`,
+          eq(slackOutbound.kind, "post"),
+          sql`${slackOutbound.postingAt} is not null`,
+        ),
+      )
+      .orderBy(slackOutbound.postingAt)
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.flatMap((row) =>
+      row.sentText === null ? [] : [{ ...row, sentText: row.sentText }],
+    );
+  }).pipe(Effect.withSpan("listSlackPostsOut"));
+
+/**
+ * Slack's event for a post whose answer is lost (or not back yet): maps
+ * the event's `ts` to the job's message and settles the job `done`, in one
+ * transaction after the channel's lock, while the job is still out and
+ * the map holds neither. Answers whether it did.
+ */
+export const adoptSlackPost = (
+  linked: LinkedChannel,
+  input: { readonly jobId: string; readonly slackTs: string },
+): Effect.Effect<boolean, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!isSlackTs(input.slackTs) || !uuidShape.test(input.jobId)) {
+      return false;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        yield* lockChannelRow(tx, linked.workspaceId, linked.channelId);
+        const [job] = yield* tx
+          .select({ messageId: slackOutbound.messageId })
+          .from(slackOutbound)
+          .where(
+            and(
+              eq(slackOutbound.id, input.jobId),
+              eq(slackOutbound.linkId, linked.linkId),
+              sql`${slackOutbound.state} in ('posting', 'unknown')`,
+            ),
+          )
+          .for("update")
+          .pipe(Effect.mapError(toDatabaseError));
+        if (job === undefined) {
+          return false;
+        }
+        const mapped = yield* insertMapRow(tx, {
+          workspaceId: linked.workspaceId,
+          slackChannelId: linked.slackChannelId,
+          slackTs: input.slackTs,
+          messageId: job.messageId,
+        });
+        if (!mapped) {
+          return false;
+        }
+        yield* tx
+          .update(slackOutbound)
+          .set({
+            state: "done",
+            slackTs: input.slackTs,
+            doneAt: sql`now()`,
+            leaseUntil: null,
+            sentText: null,
+          })
+          .where(eq(slackOutbound.id, input.jobId))
+          .pipe(Effect.mapError(toDatabaseError));
+        return true;
+      }),
+    );
+  }).pipe(Effect.withSpan("adoptSlackPost"));
+
+/**
+ * How far around a job's call Slack's event for it may be stamped: Slack's
+ * `ts` is Slack's clock, the job's times are Postgres', and the two may
+ * differ by a few seconds.
+ */
+const echoSlackSeconds = 15;
+
+/** A Slack `ts` as seconds, for comparing with Postgres' clock. */
+const tsSeconds = (ts: string) => sql`${ts}::numeric`;
+
+/** The window of a job's call, as a condition on a Slack `ts` in seconds. */
+const withinCall = (ts: string) => sql`${tsSeconds(ts)}
+  between extract(epoch from job.posting_at) - ${echoSlackSeconds}
+    and extract(epoch from coalesce(job.done_at, now())) + ${echoSlackSeconds}`;
+
+/**
+ * Whether Slack's `message_changed` of message `slackTs`, by Slack user
+ * `slackUserId` at Slack version `editedTs`, is the echo of an edit Zeke
+ * made (an edit job of theirs whose call was out around that time): then
+ * it moves the map's version forward to `editedTs`, in one transaction
+ * after the channel's lock, so a later retry of the same event changes
+ * nothing either, and answers `true`. One lookup by the map's key, then a
+ * range of `slack_outbound_message_idx`.
+ */
+export const isSlackEditEcho = (
+  linked: LinkedChannel,
+  input: { readonly slackTs: string; readonly slackUserId: string; readonly editedTs: string },
+): Effect.Effect<boolean, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!isSlackTs(input.slackTs) || !isSlackTs(input.editedTs)) {
+      return false;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        yield* lockChannelRow(tx, linked.workspaceId, linked.channelId);
+        const rows = yield* tx
+          .execute<{ readonly slack_ts: string }>(
+            sql`update slack_messages as mapped
+              set version_ts = case when mapped.version_ts is null
+                  or mapped.version_ts::numeric < ${tsSeconds(input.editedTs)}
+                then ${input.editedTs} else mapped.version_ts end
+              where mapped.workspace_id = ${linked.workspaceId}::uuid
+                and mapped.slack_channel_id = ${linked.slackChannelId}
+                and mapped.slack_ts = ${input.slackTs}
+                and mapped.message_id is not null
+                and exists (
+                  select 1 from ${slackOutbound} as job
+                  where job.message_id = mapped.message_id
+                    and job.kind = 'edit'
+                    and job.slack_user_id = ${input.slackUserId}
+                    and job.posting_at is not null
+                    and ${withinCall(input.editedTs)}
+                )
+              returning mapped.slack_ts`,
+            "objects",
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        return rows.length > 0;
+      }),
+    );
+  }).pipe(Effect.withSpan("isSlackEditEcho"));
+
+/**
+ * Whether Slack's `reaction_added` (`on`) or `reaction_removed` of message
+ * `slackTs` by Slack user `slackUserId` at `eventTs` is the echo of a
+ * reaction Zeke set (a reaction job of theirs with that emoji and that
+ * direction whose call was out around then). An event Zeke cannot place
+ * in time (no `eventTs`) is never an echo. One lookup by the map's key,
+ * then a range of `slack_outbound_message_idx`.
+ */
+export const isSlackReactionEcho = (
+  linked: LinkedChannel,
+  input: {
+    readonly slackTs: string;
+    readonly slackUserId: string;
+    readonly emoji: string;
+    readonly on: boolean;
+    readonly eventTs: string | null;
+  },
+): Effect.Effect<boolean, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!isSlackTs(input.slackTs) || input.eventTs === null || !isSlackTs(input.eventTs)) {
+      return false;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .execute<{ readonly echo: boolean }>(
+        sql`select exists (
+            select 1 from slack_messages as mapped
+            join ${slackOutbound} as job on job.message_id = mapped.message_id
+            where mapped.workspace_id = ${linked.workspaceId}::uuid
+              and mapped.slack_channel_id = ${linked.slackChannelId}
+              and mapped.slack_ts = ${input.slackTs}
+              and job.kind = 'reaction'
+              and job.emoji = ${input.emoji}
+              and job.reaction_on = ${input.on}
+              and job.slack_user_id = ${input.slackUserId}
+              and job.posting_at is not null
+              and ${withinCall(input.eventTs)}
+          ) as echo`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return row?.echo === true;
+  }).pipe(Effect.withSpan("isSlackReactionEcho"));
+
+/** What {@link retrySlackJobs} did. */
+export interface SlackJobsRetried {
+  readonly ids: ReadonlyArray<string>;
+  /** The message's new change, or `null` when nothing was failed. */
+  readonly change: number | null;
+}
+
+/**
+ * Try again, for the person's own jobs of message `messageId` that failed:
+ * each is queued again from its first attempt, as their Slack user now,
+ * and the message takes the channel's next change, so their app reads the
+ * line gone. In one transaction after `lockChannel`, only in a channel
+ * still synced with Slack and with the person's own account connected
+ * ({@link SlackAccountNeeded} otherwise). Nothing failed: nothing changes.
+ */
+export const retrySlackJobs = (access: ChannelAccess, input: { readonly messageId: string }) =>
+  Effect.gen(function* () {
+    const none: SlackJobsRetried = { ids: [], change: null };
+    if (!uuidShape.test(input.messageId)) {
+      return none;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        yield* lockChannel(tx, access, []);
+        const sync = yield* slackSyncOf(tx, access);
+        if (sync === undefined) {
+          return none;
+        }
+        const slackUserId = yield* checkSlackAccount(sync);
+        const retried = yield* tx
+          .update(slackOutbound)
+          .set({
+            state: "queued",
+            failure: null,
+            attempts: 0,
+            nextTryAt: sql`now()`,
+            doneAt: null,
+            leaseUntil: null,
+            postingAt: null,
+            slackUserId,
+            linkId: sync.linkId,
+          })
+          .where(
+            and(
+              eq(slackOutbound.messageId, input.messageId),
+              eq(slackOutbound.channelId, access.channelId),
+              eq(slackOutbound.userId, access.userId),
+              eq(slackOutbound.state, "failed"),
+            ),
+          )
+          .returning({ id: slackOutbound.id })
+          .pipe(Effect.mapError(toDatabaseError));
+        if (retried.length === 0) {
+          return none;
+        }
+        const change = yield* stampMessage(tx, { ...access, messageId: input.messageId });
+        const done: SlackJobsRetried = { ids: retried.map((row) => row.id), change };
+        return done;
+      }),
+    );
+  }).pipe(Effect.withSpan("retrySlackJobs"));
+
+/**
+ * At most `limit` jobs still to do that have been due for a while with no
+ * consumer on them, oldest first: their queue message was lost. Through
+ * `slack_outbound_due_idx`. `onlyWorkspaceIds` keeps it to those
+ * workspaces (tests share one Postgres).
+ */
+export const listStuckSlackJobs = (input: {
+  readonly limit: number;
+  readonly onlyWorkspaceIds?: ReadonlyArray<string>;
+}): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const only = input.onlyWorkspaceIds?.filter((id) => uuidShape.test(id));
+    const rows = yield* drizzle
+      .select({ id: slackOutbound.id })
+      .from(slackOutbound)
+      .where(
+        and(
+          isOpen,
+          sql`${slackOutbound.nextTryAt} < now() - make_interval(mins => ${stuckAfterMinutes})`,
+          sql`(${slackOutbound.leaseUntil} is null or ${slackOutbound.leaseUntil} < now())`,
+          only === undefined ? undefined : inArray(slackOutbound.workspaceId, only),
+        ),
+      )
+      .orderBy(slackOutbound.nextTryAt)
+      .limit(input.limit)
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.map((row) => row.id);
+  }).pipe(Effect.withSpan("listStuckSlackJobs"));
+
+/**
+ * Deletes at most `limit` jobs done with or skipped more than
+ * {@link slackJobKeepDays} days ago, through `slack_outbound_done_idx`. A
+ * failed job stays while its message does: it is the author's "Not sent
+ * to Slack". Answers how many went.
+ */
+export const pruneSlackJobs = (input: {
+  readonly limit: number;
+  readonly onlyWorkspaceIds?: ReadonlyArray<string>;
+}): Effect.Effect<number, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const only = input.onlyWorkspaceIds?.filter((id) => uuidShape.test(id));
+    const rows = yield* drizzle
+      .execute<{ readonly id: string }>(
+        sql`delete from ${slackOutbound} where id in (
+          select id from ${slackOutbound}
+          where state in ('done', 'skipped')
+            and done_at < now() - make_interval(days => ${slackJobKeepDays})
+            ${
+              only === undefined || only.length === 0
+                ? sql``
+                : sql`and workspace_id in (${sql.join(
+                    only.map((id) => sql`${id}::uuid`),
+                    sql`, `,
+                  )})`
+            }
+          order by done_at
+          limit ${input.limit}
+        ) returning id`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.length;
+  }).pipe(Effect.withSpan("pruneSlackJobs"));

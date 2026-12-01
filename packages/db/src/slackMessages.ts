@@ -1073,8 +1073,14 @@ export const setSlackReaction = (
             readonly removed: boolean | null;
             readonly event_ts: string | null;
             readonly emoji_count: string | number | null;
+            readonly member_reacted: boolean;
           }>(
             sql`select message.kind, own.removed, own.event_ts,
+              exists (
+                select 1 from ${messageReactions} as pressed
+                where pressed.message_id = message.id and pressed.emoji = ${input.emoji}
+                  and pressed.user_id = ${matchedUserId}
+              ) as member_reacted,
               case when ${input.on} and not exists (
                 select 1 from ${messageReactions} as reaction
                 where reaction.message_id = message.id and reaction.emoji = ${input.emoji}
@@ -1105,7 +1111,9 @@ export const setSlackReaction = (
         if (facts === undefined || facts.kind !== "text") {
           return { kind: "gone" } as const;
         }
-        const present = facts.removed === false;
+        // The member the Slack person counts as may have pressed it in Zeke
+        // (sent to Slack as theirs): that is the same reaction, never a second.
+        const present = facts.removed === false || facts.member_reacted;
         const lastEventTs = facts.event_ts;
         if (!input.readFromSlack && input.eventTs !== null && lastEventTs !== null) {
           if (input.eventTs === lastEventTs && input.on !== present) {
@@ -1119,9 +1127,10 @@ export const setSlackReaction = (
         if (input.on === present) {
           // Nothing shows differently; the event is remembered all the same.
           // The insert's values only ever land for a reaction Zeke has no
-          // row of, and then this is a take-back (`on` false, since `on`
-          // true would be `present`): a removed row, counting as nobody, is
-          // what remembers it. An existing row only moves its `event_ts`.
+          // Slack row of: a take-back of nothing, or an add of what the
+          // member pressed in Zeke (their own press sent to Slack); a
+          // removed row, counting as nobody, is what remembers it. An
+          // existing row only moves its `event_ts`.
           yield* tx
             .execute(
               sql`insert into ${slackReactions}
@@ -1138,25 +1147,43 @@ export const setSlackReaction = (
         if (input.on && Number(facts.emoji_count ?? 0) >= maxReactionsPerMessage) {
           return { kind: "full" } as const;
         }
-        const row = input.on
-          ? sql`insert into ${slackReactions}
-              (workspace_id, channel_id, message_id, emoji, slack_person_id, user_id,
-                removed, event_ts, created_at)
-            values (${linked.workspaceId}::uuid, ${linked.channelId}::uuid, ${messageId}::uuid,
-              ${input.emoji}, ${slackPersonId}::uuid, ${matchedUserId}, false, ${eventTs},
-              clock_timestamp())
-            on conflict (message_id, emoji, slack_person_id)
-            do update set user_id = excluded.user_id, removed = false,
-              event_ts = excluded.event_ts, created_at = excluded.created_at
-            returning 1`
-          : sql`update ${slackReactions}
-            set removed = true, event_ts = ${eventTs}
-            where message_id = ${messageId}::uuid and emoji = ${input.emoji}
-              and slack_person_id = ${slackPersonId}::uuid
-            returning 1`;
+        // The common table expressions that write, ending with `written`
+        // (Postgres takes data-modifying ones at the top level only).
+        const written = input.on
+          ? sql`written as (
+              insert into ${slackReactions}
+                (workspace_id, channel_id, message_id, emoji, slack_person_id, user_id,
+                  removed, event_ts, created_at)
+              values (${linked.workspaceId}::uuid, ${linked.channelId}::uuid, ${messageId}::uuid,
+                ${input.emoji}, ${slackPersonId}::uuid, ${matchedUserId}, false, ${eventTs},
+                clock_timestamp())
+              on conflict (message_id, emoji, slack_person_id)
+              do update set user_id = excluded.user_id, removed = false,
+                event_ts = excluded.event_ts, created_at = excluded.created_at
+              returning 1
+            )`
+          : // Taken back in Slack: their Slack row, and their press in Zeke
+            // if that is what showed, with the event remembered either way.
+            sql`taken_in_zeke as (
+                delete from ${messageReactions}
+                where message_id = ${messageId}::uuid and emoji = ${input.emoji}
+                  and user_id = ${matchedUserId}
+                returning 1
+              ), taken as (
+                insert into ${slackReactions}
+                  (workspace_id, channel_id, message_id, emoji, slack_person_id, user_id,
+                    removed, event_ts)
+                values (${linked.workspaceId}::uuid, ${linked.channelId}::uuid,
+                  ${messageId}::uuid, ${input.emoji}, ${slackPersonId}::uuid, null, true, ${eventTs})
+                on conflict (message_id, emoji, slack_person_id)
+                do update set removed = true, event_ts = excluded.event_ts
+                returning 1
+              ), written as (
+                select 1 from taken_in_zeke union all select 1 from taken
+              )`;
         const [stamped] = yield* tx
           .execute<{ readonly change: string | number }>(
-            sql`with written as (${row})
+            sql`with ${written}
               update ${messages}
               set change = ${latestChangeOf(linked.workspaceId, linked.channelId)} + 1
               where ${messages.workspaceId} = ${linked.workspaceId}::uuid

@@ -42,6 +42,15 @@ import {
   uuidShape,
   WorkspaceRoleNotAllowed,
 } from "./workspaces.ts";
+import {
+  checkSlackWrite,
+  isInSlack,
+  isSlackAuthor,
+  queueSlackJob,
+  type SlackAccountNeeded,
+  slackSyncOf,
+  type SlackTextTooLong,
+} from "./slackOutbound.ts";
 
 /**
  * Editing a message: its author replaces its text. Nothing keeps the
@@ -83,8 +92,9 @@ export class EditEmptiesMessage extends Schema.TaggedError<
  * The person may not edit this message: someone else wrote it
  * (`not-author`, whatever the person's role), it is a conversation's
  * history line, which nobody writes (`not-text`), or it came from a
- * linked Slack channel (`from-slack`, even for the member matched to its
- * Slack author: until Zeke sends edits to Slack, they happen there).
+ * linked Slack channel and the person's own connected Slack account is
+ * not its Slack author (`from-slack`, also once the channel is no longer
+ * synced: Slack lets a token change only its own person's messages).
  */
 export class MessageNotEditable extends Schema.TaggedError<
   MessageNotEditable,
@@ -143,6 +153,11 @@ export interface EditedMessage {
    * leaves nothing to read back (the counts heal at the app's next check).
    */
   readonly mentionsRemoved: boolean;
+  /**
+   * In a channel synced with Slack, the job that edits it there as its
+   * author (`slackOutbound.ts`); missing when nothing goes to Slack.
+   */
+  readonly slackJobId?: string;
 }
 
 /**
@@ -174,7 +189,13 @@ export interface EditedMessage {
  *    locked: the author's own message while they are no longer in the
  *    channel (someone who only views a public channel, or who left it)
  *    fails with {@link WorkspaceRoleNotAllowed}, as a send does;
- * 6. in a one-to-one whose other person left the workspace, as for a new
+ * 6. in a channel synced with Slack (`slackOutbound.ts`), the editor's
+ *    own connected Slack account ({@link SlackAccountNeeded}) and at most
+ *    `slackTextMaxLength` characters ({@link SlackTextTooLong}); a message
+ *    from Slack only when that account is its Slack author, and never once
+ *    the channel is not synced ({@link MessageNotEditable}, `from-slack`).
+ *    The edit then inserts its job to Slack, for a message in Slack;
+ * 7. in a one-to-one whose other person left the workspace, as for a new
  *    message, {@link ConversationPersonGone}.
  *
  * A same text tells the room again (`tellsRoom`) only when it is the edit
@@ -228,6 +249,8 @@ export const editMessage = (
   | EditEmptiesMessage
   | WorkspaceRoleNotAllowed
   | ConversationPersonGone
+  | SlackAccountNeeded
+  | SlackTextTooLong
   | DatabaseError,
   Database
 > =>
@@ -251,9 +274,6 @@ export const editMessage = (
         }
         if (row.kind !== "text") {
           return yield* new MessageNotEditable({ reason: "not-text" });
-        }
-        if (row.slackAuthorId !== null) {
-          return yield* new MessageNotEditable({ reason: "from-slack" });
         }
         const isAuthor = row.authorUserId === actor.userId;
         if (!isAuthor) {
@@ -287,10 +307,21 @@ export const editMessage = (
         if (!canEditMessage({ isAuthor, isInChannel: actor.isInChannel })) {
           return yield* new WorkspaceRoleNotAllowed();
         }
+        const sync = channel.kind === "channel" ? yield* slackSyncOf(tx, access) : undefined;
+        const slackUserId = sync === undefined ? null : yield* checkSlackWrite(sync, input.text);
+        // A message from Slack changes only in Slack, as its own Slack
+        // author: Zeke edits it there with their token, or not at all.
+        if (
+          row.slackAuthorId !== null &&
+          (slackUserId === null ||
+            !(yield* isSlackAuthor(tx, access, row.slackAuthorId, slackUserId)))
+        ) {
+          return yield* new MessageNotEditable({ reason: "from-slack" });
+        }
         if (channel.peopleKey !== null) {
           yield* checkConversationPerson(tx, access, peopleOfKey(channel.peopleKey));
         }
-        return yield* rewriteMessage(tx, access, {
+        const edited = yield* rewriteMessage(tx, access, {
           row,
           kind: channel.kind,
           claims,
@@ -299,6 +330,19 @@ export const editMessage = (
           authorUserId: actor.userId,
           onlineUserIds: input.onlineUserIds ?? [],
         });
+        const editsInSlack =
+          sync !== undefined &&
+          slackUserId !== null &&
+          (row.slackAuthorId !== null || (yield* isInSlack(tx, access, row.id)));
+        if (!editsInSlack) {
+          return edited;
+        }
+        const slackJobId = yield* queueSlackJob(tx, access, sync, {
+          messageId: row.id,
+          slackUserId,
+          kind: "edit",
+        });
+        return { ...edited, slackJobId };
       }),
     );
   }).pipe(Effect.withSpan("editMessage"));

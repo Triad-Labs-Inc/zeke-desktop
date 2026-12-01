@@ -173,6 +173,7 @@ describe("sendMessage", () => {
               fromSlack: false,
               slackHistory: false,
               copiedFromSlack: false,
+              slackNotSent: false,
             },
           );
           assert.instanceOf(first.message.createdAt, Date);

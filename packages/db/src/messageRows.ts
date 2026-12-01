@@ -28,6 +28,7 @@ import {
   messages,
   type PeopleAddedEvent,
   slackMessages,
+  slackOutbound,
   slackPeople,
   slackReactions,
   type StoredMentions,
@@ -160,6 +161,11 @@ export interface ChannelMessage {
   readonly slackHistory: boolean;
   /** Whether the Slack history copy wrote it, in its band or above it. */
   readonly copiedFromSlack: boolean;
+  /**
+   * Whether something the reader wrote here (the message, an edit, a
+   * delete, a reaction) failed to reach Slack (`slack_outbound`).
+   */
+  readonly slackNotSent: boolean;
   /** The Markdown exactly as it was sent. */
   readonly text: string;
   /** When it was saved, by Postgres' clock. */
@@ -431,6 +437,7 @@ export interface MessageRow {
   readonly openInSlackUrl: string | null;
   readonly slackHistory: boolean;
   readonly copiedFromSlack: boolean;
+  readonly slackNotSent: boolean;
 }
 
 /**
@@ -719,6 +726,7 @@ export const toChannelMessages = (
         fromSlack: !deleted && row.slackAuthorId !== null,
         slackHistory: row.slackHistory,
         copiedFromSlack: row.copiedFromSlack,
+        slackNotSent: !deleted && row.slackNotSent,
       };
     });
   });
@@ -837,6 +845,13 @@ export const selectMessages = (
         select mapped.open_in_slack_url from ${slackMessages} as mapped
         where mapped.message_id = ${page.id}
       ) end`,
+      // One range of `slack_outbound_message_idx` per row, which finds
+      // nothing for a message no job to Slack ever named.
+      slackNotSent: sql<boolean>`exists (
+        select 1 from ${slackOutbound} as job
+        where job.message_id = ${page.id} and job.user_id = ${access.userId}
+          and job.state = 'failed'
+      )`,
       parentSequence: parents.sequence,
       parentExcerpt: sql<string | null>`left(${parents.text}, ${excerptLength})`,
       parentExcerptCut: sql<boolean | null>`char_length(${parents.text}) > ${excerptLength}`,

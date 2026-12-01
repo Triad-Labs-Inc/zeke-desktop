@@ -21,6 +21,13 @@ import {
   uuidShape,
   WorkspaceRoleNotAllowed,
 } from "./workspaces.ts";
+import {
+  checkSlackAccount,
+  isInSlack,
+  queueSlackJob,
+  type SlackAccountNeeded,
+  slackSyncOf,
+} from "./slackOutbound.ts";
 
 /**
  * Reactions on messages: one `message_reactions` row per message, emoji and
@@ -79,7 +86,7 @@ export class ReactedMessageNotFound extends Schema.TaggedError<
 export class MessageNotReactable extends Schema.TaggedError<
   MessageNotReactable,
   { readonly brand: unique symbol }
->()("MessageNotReactable", { reason: Schema.Literals(["not-text", "from-slack"]) }) {}
+>()("MessageNotReactable", { reason: Schema.Literals(["not-text"]) }) {}
 
 /** A new emoji on a message that already carries `maxReactionsPerMessage` different ones. */
 export class ReactionLimitReached extends Schema.TaggedError<
@@ -103,6 +110,11 @@ export interface ReactionSet {
    * with this number.
    */
   readonly change: number | null;
+  /**
+   * In a channel synced with Slack, the job that sets the reaction there
+   * as the person (`slackOutbound.ts`); missing when nothing goes to Slack.
+   */
+  readonly slackJobId?: string;
 }
 
 /** The message and the person a reaction names. */
@@ -148,6 +160,10 @@ const reactionFacts = (tx: Transaction, access: ChannelAccess, target: ReactionT
           select 1 from ${messageReactions} as reaction
           where reaction.message_id = message.id and reaction.emoji = ${target.emoji}
             and reaction.user_id = ${target.userId}
+        ) or exists (
+          select 1 from ${slackReactions} as reaction
+          where reaction.message_id = message.id and reaction.emoji = ${target.emoji}
+            and reaction.user_id = ${target.userId} and not reaction.removed
         ) as mine,
         ${emojiUsed} as emoji_used,
         case when ${target.on} and not ${emojiUsed} then (
@@ -192,19 +208,35 @@ const reactionFacts = (tx: Transaction, access: ChannelAccess, target: ReactionT
  * one that went first, and a pill could jump.
  */
 const writeReaction = (tx: Transaction, access: ChannelAccess, target: ReactionTarget) => {
+  // The common table expressions that write, ending with `written`, one
+  // row per row changed (Postgres takes data-modifying ones at the top
+  // level only).
   const written = target.on
-    ? sql`insert into ${messageReactions}
+    ? sql`written as (
+        insert into ${messageReactions}
           (workspace_id, channel_id, message_id, emoji, user_id, created_at)
         values (${access.workspaceId}::uuid, ${access.channelId}::uuid,
           ${target.messageId}::uuid, ${target.emoji}, ${target.userId}, clock_timestamp())
-        returning 1`
-    : sql`delete from ${messageReactions}
-        where message_id = ${target.messageId}::uuid and emoji = ${target.emoji}
-          and user_id = ${target.userId}
-        returning 1`;
+        returning 1
+      )`
+    : // Theirs may be a press in Zeke or one made in Slack, counting as them:
+      // taking it back takes back either (a Slack row stays, removed).
+      sql`taken_back as (
+          delete from ${messageReactions}
+          where message_id = ${target.messageId}::uuid and emoji = ${target.emoji}
+            and user_id = ${target.userId}
+          returning 1
+        ), taken_back_in_slack as (
+          update ${slackReactions} set removed = true
+          where message_id = ${target.messageId}::uuid and emoji = ${target.emoji}
+            and user_id = ${target.userId} and not removed
+          returning 1
+        ), written as (
+          select 1 from taken_back union all select 1 from taken_back_in_slack
+        )`;
   return tx
     .execute<{ readonly change: string | number }>(
-      sql`with written as (${written})
+      sql`with ${written}
         update ${messages}
         set change = ${latestChangeOf(access.workspaceId, access.channelId)} + 1
         where ${messages.workspaceId} = ${access.workspaceId}::uuid
@@ -244,11 +276,19 @@ const writeReaction = (tx: Transaction, access: ChannelAccess, target: ReactionT
  *    one-to-one whose other person left the workspace with
  *    {@link ConversationPersonGone}, as a send does (one more statement,
  *    in a one-to-one only);
+ * 3b. in a channel synced with Slack (`slackOutbound.ts`), the person's
+ *    own connected Slack account ({@link SlackAccountNeeded}); a message
+ *    from Slack takes their reaction as any other;
  * 4. adding a reaction the person has, or taking back one they do not,
  *    changes nothing (`changed: false`);
  * 5. a new emoji on a message with `maxReactionsPerMessage` different ones
  *    fails with {@link ReactionLimitReached}: exact, since every reaction
  *    reads and writes under the same channel lock.
+ *
+ * "The person has it" counts their reaction made in Slack too (a
+ * `slack_reactions` row counting as them): taking it back marks that row
+ * removed, so one person never shows twice. In a synced channel a change
+ * then inserts its job to Slack, for a message in Slack.
  *
  * Otherwise one statement writes the row and stamps the message
  * ({@link writeReaction}). So the channel's lock is held for the three
@@ -271,6 +311,7 @@ export const setReaction = (
   | WorkspaceRoleNotAllowed
   | ConversationPersonGone
   | ReactionLimitReached
+  | SlackAccountNeeded
   | DatabaseError,
   Database
 > =>
@@ -279,7 +320,7 @@ export const setReaction = (
       return yield* Effect.die(new Error("A reaction takes one emoji in its canonical form."));
     }
     const drizzle = drizzleOf(yield* Database);
-    const change = yield* inTransaction(drizzle, (tx) =>
+    const written = yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         const { actor, channel } = yield* lockChannel(tx, access, []);
         if (!uuidShape.test(input.messageId)) {
@@ -293,15 +334,14 @@ export const setReaction = (
         if (facts.kind !== "text") {
           return yield* new MessageNotReactable({ reason: "not-text" });
         }
-        if (facts.fromSlack) {
-          return yield* new MessageNotReactable({ reason: "from-slack" });
-        }
         if (!canPostInChannel({ isInChannel: actor.isInChannel })) {
           return yield* new WorkspaceRoleNotAllowed();
         }
         if (channel.peopleKey !== null) {
           yield* checkConversationPerson(tx, access, peopleOfKey(channel.peopleKey));
         }
+        const sync = channel.kind === "channel" ? yield* slackSyncOf(tx, access) : undefined;
+        const slackUserId = sync === undefined ? null : yield* checkSlackAccount(sync);
         const changed = input.on ? !facts.mine : facts.mine;
         if (!changed) {
           return null;
@@ -309,7 +349,20 @@ export const setReaction = (
         if (input.on && !facts.emojiUsed && (facts.emojiCount ?? 0) >= maxReactionsPerMessage) {
           return yield* new ReactionLimitReached();
         }
-        return yield* writeReaction(tx, access, target);
+        const written = yield* writeReaction(tx, access, target);
+        const reactsInSlack =
+          sync !== undefined &&
+          slackUserId !== null &&
+          (facts.fromSlack || (yield* isInSlack(tx, access, input.messageId)));
+        const slackJobId = reactsInSlack
+          ? yield* queueSlackJob(tx, access, sync, {
+              messageId: input.messageId,
+              slackUserId,
+              kind: "reaction",
+              emoji: input.emoji,
+            })
+          : undefined;
+        return { change: written, slackJobId };
       }),
     );
     const [saved] = yield* selectMessages(drizzle, access, eq(messages.id, input.messageId)).pipe(
@@ -320,9 +373,11 @@ export const setReaction = (
       // row, which no operation does yet.
       return yield* new ReactedMessageNotFound();
     }
-    return {
+    const set: ReactionSet = {
       message: yield* toChannelMessage(drizzle, access, saved),
-      changed: change !== null,
-      change,
+      changed: written !== null,
+      change: written?.change ?? null,
+      ...(written?.slackJobId === undefined ? {} : { slackJobId: written.slackJobId }),
     };
+    return set;
   }).pipe(Effect.withSpan("setReaction"));
