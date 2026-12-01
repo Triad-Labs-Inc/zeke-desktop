@@ -2445,8 +2445,12 @@ export const slackLiveReadsWaiting = pgTable(
  * - `slack_user_id` is the author's own Slack user when they wrote: the
  *   job posts only with that Slack user's token, never another's.
  * - `sent_text` is the Slack text of a post while its call may be out
- *   (`posting`, `unknown`), so the event Slack sends for it is known for
- *   ours (`slack_outbound_echo_idx`); it is emptied once the job settles.
+ *   (`posting`, `unknown`, and `failed` after one may have gone), so the
+ *   event Slack sends for it is known for ours (`slack_outbound_echo_idx`);
+ *   it is emptied once the job is done or skipped.
+ * - `slack_ts` of a post still out is how far the read for it has got
+ *   (`saveLostPostProgress`), so a read cut short by Slack's limit goes on
+ *   where it stopped; once posted, the post's answer.
  * - `posting_at` is when the call started, and with `done_at` it bounds
  *   when Slack's events for it can arrive: an edit's or a reaction's event
  *   in that span from the same Slack user is our own, never applied back.
@@ -2499,7 +2503,7 @@ export const slackOutbound = pgTable(
     // The posts whose call may be out, for the events Slack sends back.
     index("slack_outbound_echo_idx")
       .on(table.linkId, table.slackUserId)
-      .where(sql`${table.state} in ('posting', 'unknown') and ${table.kind} = 'post'`),
+      .where(sql`${table.kind} = 'post' and ${table.sentText} is not null`),
     // The sweep's jobs still to do, oldest due first.
     index("slack_outbound_due_idx")
       .on(table.nextTryAt)

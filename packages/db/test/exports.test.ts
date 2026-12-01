@@ -201,6 +201,7 @@ describe("@zeke/db exports", () => {
       "retrySlackJobs",
       "revokeWorkspaceInvite",
       "rewriteSlackAuthors",
+      "saveLostPostProgress",
       "saveNotificationSettings",
       "saveSlackApp",
       "saveSlackChannelsListPage",

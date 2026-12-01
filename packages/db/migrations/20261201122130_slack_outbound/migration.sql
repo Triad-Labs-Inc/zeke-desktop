@@ -34,7 +34,7 @@ CREATE TABLE "slack_outbound" (
 );
 --> statement-breakpoint
 CREATE INDEX "slack_outbound_message_idx" ON "slack_outbound" ("message_id","created_at");--> statement-breakpoint
-CREATE INDEX "slack_outbound_echo_idx" ON "slack_outbound" ("link_id","slack_user_id") WHERE "state" in ('posting', 'unknown') and "kind" = 'post';--> statement-breakpoint
+CREATE INDEX "slack_outbound_echo_idx" ON "slack_outbound" ("link_id","slack_user_id") WHERE "kind" = 'post' and "sent_text" is not null;--> statement-breakpoint
 CREATE INDEX "slack_outbound_due_idx" ON "slack_outbound" ("next_try_at") WHERE "state" in ('queued', 'posting', 'unknown');--> statement-breakpoint
 CREATE INDEX "slack_outbound_done_idx" ON "slack_outbound" ("done_at") WHERE "state" in ('done', 'skipped');--> statement-breakpoint
 ALTER TABLE "slack_outbound" ADD CONSTRAINT "slack_outbound_link_id_slack_links_id_fkey" FOREIGN KEY ("link_id") REFERENCES "slack_links"("id") ON DELETE CASCADE;--> statement-breakpoint

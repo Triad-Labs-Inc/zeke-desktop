@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "ccb43652-c5ce-4cd9-a9ed-99be994f3053",
+  "id": "129a22c0-5bfa-4ef4-9943-07e96f60d4e0",
   "prevIds": [
     "81fe2a3f-e85f-42d4-b80d-7240a39a1ccc"
   ],
@@ -597,7 +597,7 @@
           }
         ],
         "isUnique": false,
-        "where": "\"state\" in ('posting', 'unknown') and \"kind\" = 'post'",
+        "where": "\"kind\" = 'post' and \"sent_text\" is not null",
         "with": "",
         "method": "btree",
         "concurrently": false,

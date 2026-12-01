@@ -297,6 +297,8 @@ export interface SlackJob {
   readonly threadTs: string | null;
   /** The author pressed Try again since its last call (`author_retried`). */
   readonly authorRetried: boolean;
+  /** For a post still out: how far the read for it got (`saveLostPostProgress`), or `null`. */
+  readonly slackTs: string | null;
 }
 
 /** A job still to do, held by no consumer: one more of them may run. */
@@ -358,6 +360,7 @@ export const claimSlackJobs = (
         sentText: slackOutbound.sentText,
         threadTs: slackOutbound.threadTs,
         authorRetried: slackOutbound.authorRetried,
+        slackTs: slackOutbound.slackTs,
         createdAt: slackOutbound.createdAt,
       })
       .pipe(Effect.mapError(toDatabaseError));
@@ -379,6 +382,7 @@ export const claimSlackJobs = (
         sentText: row.sentText,
         threadTs: row.threadTs,
         authorRetried: row.authorRetried,
+        slackTs: row.slackTs,
       }));
   }).pipe(Effect.withSpan("claimSlackJobs"));
 
@@ -649,9 +653,6 @@ export const startSlackPosting = (
         threadTs: input.threadTs !== null && isSlackTs(input.threadTs) ? input.threadTs : null,
         slackTs: input.slackTs !== null && isSlackTs(input.slackTs) ? input.slackTs : null,
         reactionOn: input.reactionOn,
-        // A call of the author's asking: should its answer be lost, the next
-        // try goes back to looking only.
-        authorRetried: false,
       })
       .where(and(eq(slackOutbound.id, id), isOpen, sql`${slackOutbound.leaseUntil} > now()`))
       .returning({ id: slackOutbound.id })
@@ -734,6 +735,14 @@ export const settleSlackJob = (
             attempts: giveBack
               ? sql`greatest(${slackOutbound.attempts} - 1, 0)`
               : sql`${slackOutbound.attempts}`,
+            // The author's Try again holds until a call of the post went:
+            // a 429 or a pause, which no call passed, keeps it.
+            authorRetried:
+              outcome.kind === "unknown"
+                ? false
+                : nothingWent
+                  ? sql`${slackOutbound.authorRetried}`
+                  : sql`${slackOutbound.authorRetried} and ${slackOutbound.state} <> 'posting'`,
             nextTryAt: sql`now() + make_interval(secs => ${delay})`,
             leaseUntil: null,
           })
@@ -914,6 +923,33 @@ const insertMapRow = (
       Effect.map((rows) => rows.length > 0),
     );
 
+/**
+ * How far the read for a post still out got: its `slack_ts` until the post
+ * is found or posted again, so a read Slack cut short (a page limit, a
+ * 429) goes on from there the next time. Only while the job is out.
+ */
+export const saveLostPostProgress = (
+  jobId: string,
+  slackTs: string,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!uuidShape.test(jobId) || !isSlackTs(slackTs)) {
+      return;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackOutbound)
+      .set({ slackTs })
+      .where(
+        and(
+          eq(slackOutbound.id, jobId),
+          eq(slackOutbound.kind, "post"),
+          sql`${slackOutbound.state} in ('posting', 'unknown')`,
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  }).pipe(Effect.withSpan("saveLostPostProgress"));
+
 /** A post whose call may be out, as an event from its Slack user is checked against. */
 export interface SlackPostOut {
   readonly id: string;
@@ -922,6 +958,8 @@ export interface SlackPostOut {
   readonly threadTs: string | null;
   /** Seconds since its call started. */
   readonly ageSeconds: number;
+  /** `failed`: given up while a call may have gone; its event is adopted, never waited for. */
+  readonly state: "posting" | "unknown" | "failed";
 }
 
 /**
@@ -945,21 +983,26 @@ export const listSlackPostsOut = (
         ageSeconds: sql<number>`extract(epoch from (now() - ${slackOutbound.postingAt}))`.mapWith(
           Number,
         ),
+        state: slackOutbound.state,
       })
       .from(slackOutbound)
       .where(
         and(
           eq(slackOutbound.linkId, linked.linkId),
           eq(slackOutbound.slackUserId, slackUserId),
-          sql`${slackOutbound.state} in ('posting', 'unknown')`,
           eq(slackOutbound.kind, "post"),
+          sql`${slackOutbound.sentText} is not null`,
+          sql`${slackOutbound.state} in ('posting', 'unknown', 'failed')`,
           sql`${slackOutbound.postingAt} is not null`,
         ),
       )
       .orderBy(slackOutbound.postingAt)
       .pipe(Effect.mapError(toDatabaseError));
     return rows.flatMap((row) =>
-      row.sentText === null ? [] : [{ ...row, sentText: row.sentText }],
+      row.sentText === null ||
+      (row.state !== "posting" && row.state !== "unknown" && row.state !== "failed")
+        ? []
+        : [{ ...row, sentText: row.sentText, state: row.state }],
     );
   }).pipe(Effect.withSpan("listSlackPostsOut"));
 
@@ -972,10 +1015,15 @@ export const listSlackPostsOut = (
 export const adoptSlackPost = (
   linked: LinkedChannel,
   input: { readonly jobId: string; readonly slackTs: string },
-): Effect.Effect<boolean, DatabaseError, Database> =>
+): Effect.Effect<
+  { readonly adopted: boolean; readonly change: number | null },
+  DatabaseError,
+  Database
+> =>
   Effect.gen(function* () {
+    const none = { adopted: false, change: null };
     if (!isSlackTs(input.slackTs) || !uuidShape.test(input.jobId)) {
-      return false;
+      return none;
     }
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
@@ -983,20 +1031,20 @@ export const adoptSlackPost = (
         yield* lockChannelRow(tx, linked.workspaceId, linked.channelId);
         const [job] = yield* (
           tx
-            .select({ messageId: slackOutbound.messageId })
+            .select({ messageId: slackOutbound.messageId, state: slackOutbound.state })
             .from(slackOutbound)
             .where(
               and(
                 eq(slackOutbound.id, input.jobId),
                 eq(slackOutbound.linkId, linked.linkId),
-                sql`${slackOutbound.state} in ('posting', 'unknown')`,
+                sql`${slackOutbound.state} in ('posting', 'unknown', 'failed')`,
               ),
             )
             // Read, not locked: the lock order takes the map before the job.
             .pipe(Effect.mapError(toDatabaseError))
         );
         if (job === undefined) {
-          return false;
+          return none;
         }
         const mapped = yield* insertMapRow(tx, {
           workspaceId: linked.workspaceId,
@@ -1006,12 +1054,13 @@ export const adoptSlackPost = (
           messageId: job.messageId,
         });
         if (!mapped) {
-          return false;
+          return none;
         }
         yield* tx
           .update(slackOutbound)
           .set({
             state: "done",
+            failure: null,
             slackTs: input.slackTs,
             doneAt: sql`now()`,
             leaseUntil: null,
@@ -1019,7 +1068,17 @@ export const adoptSlackPost = (
           })
           .where(eq(slackOutbound.id, input.jobId))
           .pipe(Effect.mapError(toDatabaseError));
-        return true;
+        // A job its author saw as "Not sent to Slack": its message takes the
+        // channel's next change, so their app reads the line gone.
+        const change =
+          job.state === "failed"
+            ? yield* stampMessage(tx, {
+                workspaceId: linked.workspaceId,
+                channelId: linked.channelId,
+                messageId: job.messageId,
+              })
+            : null;
+        return { adopted: true, change };
       }),
     );
   }).pipe(Effect.withSpan("adoptSlackPost"));

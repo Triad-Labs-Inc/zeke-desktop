@@ -395,6 +395,7 @@ export {
   pruneSlackJobs,
   readSlackJobFacts,
   retrySlackJobs,
+  saveLostPostProgress,
   settleSlackJob,
   SlackAccountNeeded,
   type SlackJob,
