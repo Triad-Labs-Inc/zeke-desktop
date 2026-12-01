@@ -1,4 +1,4 @@
-import type { Message, MessagePage, ThreadPage } from "@zeke/shared";
+import { isDroppedMessage, type Message, type MessagePage, type ThreadPage } from "@zeke/shared";
 
 /**
  * The one rule for keeping a channel's messages as a run: a span of
@@ -423,3 +423,55 @@ export const repliesInSpan = (
         message.sequence <= span.last,
     )
     .toSorted((left, right) => left.sequence - right.sequence);
+
+/**
+ * Late inserts: a message can be written into a channel below its latest
+ * sequence after the app read that part. The Slack history copy does it
+ * (`historyBand.ts` in `@zeke/db`): a link reserves a band of sequences
+ * below everything live, and copied messages fill it in later, newest
+ * first, each stamped with a change of its own, so the catch-up of
+ * changes (`?changedAfter=`) brings them. A run claims every main-list
+ * message in its span, so a changed message the app does not hold whose
+ * sequence lies inside the run can only be such a late insert: it is
+ * added, in the state and in the cache alike, or the run would claim a
+ * message it does not hold. So is a plain reply inside the span its
+ * thread is known for (`[knownFrom, run.last]`). A main-list message below
+ * the run tells only that older messages exist (the run's `hasOlder`):
+ * the older pages bring it. Anything else (a plain reply of a thread the
+ * app knows nothing of, a message past the run, a deleted one) is left
+ * out, as before; a deleted copy inside the span is the cache's
+ * tombstone, a rule of its own (`applyChange` in `cacheMessages.ts`).
+ *
+ * {@link lateMessagePlace} decides it, the same in the state
+ * (`withChangedMessagesIn` in `changeCatchUp.ts`) and the cache
+ * (`applyChange`).
+ */
+
+/** What a changed message the app does not hold does to its run: see the paragraph above. */
+export type LateMessagePlace = "add" | "older" | "ignore";
+
+/**
+ * Where `message`, changed and not held, goes against `run`, with its
+ * thread known from `threadKnownFrom` (`undefined` when the app knows
+ * nothing of it, or for a main-list message).
+ */
+export const lateMessagePlace = (
+  run: SequenceSpan | undefined,
+  message: Message,
+  threadKnownFrom: number | undefined,
+): LateMessagePlace => {
+  if (run === undefined || isDroppedMessage(message)) {
+    return "ignore";
+  }
+  const inMainList = isMainListMessage(message);
+  if (message.sequence < run.first) {
+    return inMainList ? "older" : "ignore";
+  }
+  if (message.sequence > run.last) {
+    return "ignore";
+  }
+  if (inMainList) {
+    return "add";
+  }
+  return threadKnownFrom !== undefined && message.sequence >= threadKnownFrom ? "add" : "ignore";
+};

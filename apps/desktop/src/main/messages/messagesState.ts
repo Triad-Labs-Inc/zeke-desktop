@@ -63,6 +63,12 @@ export interface ChannelMessages {
   /** The number of the catch-up of changes still out, if any (`changeCatchUp.ts`). */
   readonly changeLoad: number | undefined;
   /**
+   * How many late inserts the catch-up of changes added to the run since
+   * it started (`lateMessagePlace` in `messageRuns.ts`); past
+   * `maxLateMessagesAdded`, the newest page replaces the run instead.
+   */
+  readonly lateAdded: number;
+  /**
    * The messages of this channel found deleted and dropped while it is on
    * screen (`isDroppedMessage`), by sequence: their id. A deleted message
    * never comes back, so a page read before the delete brings none of them

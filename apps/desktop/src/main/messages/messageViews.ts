@@ -253,6 +253,7 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
       ? {}
       : { openInSlack: message.openInSlack }),
     ...(fromSlack ? { fromSlack: true } : {}),
+    ...(message.slackHistory === true ? { slackHistory: true } : {}),
   });
 };
 

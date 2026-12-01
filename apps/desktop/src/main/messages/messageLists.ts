@@ -285,6 +285,7 @@ export const followChannel = (
           catchUp: undefined,
           changesKnown: undefined,
           changeLoad: undefined,
+          lateAdded: 0,
           dropped: new Map(),
           reveal: undefined,
         },
@@ -692,6 +693,7 @@ export const addMessages = (
             hasOlder: run.first > 1,
             olderLoad: undefined,
             olderStatus: "idle",
+            lateAdded: 0,
           }
         : { ...channel, messages, run, changesKnown, dropped },
   };

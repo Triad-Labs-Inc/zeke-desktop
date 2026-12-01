@@ -16,8 +16,11 @@ import {
   endsCachedPass,
   maxCachedChannelsPerPass,
   maxChangeCatchUpPages,
+  maxLateMessagesAdded,
+  startChangeCatchUp,
   withChangedMessagesIn,
 } from "../src/main/messages/changeCatchUp.ts";
+import { newThread } from "../src/main/messages/openThread.ts";
 import {
   forgetChannel,
   forgetWorkspace,
@@ -864,6 +867,63 @@ describe("a thread's summary", () => {
     // A feed page read before the delete brings reply 5 and its count.
     const stale = addMessages(deleted, general, feed([replyCounting(5, 1, 3)]));
     expect(stale.channel?.messages[0]?.thread?.replyCount).toBe(2);
+  });
+});
+
+describe("a late insert (the Slack history copy)", () => {
+  /** Message `sequence`, written by the history copy and read with change `change`. */
+  const copied = (sequence: number, change: number): Message => ({
+    ...message(sequence),
+    change,
+    slackHistory: true,
+  });
+
+  it("is added inside the run, says older messages exist below it, and keeps its mark", () => {
+    const loaded = loadedWith(page([message(10), message(100)], 100, false));
+    expect(loaded.channel?.hasOlder).toBe(false);
+    const changed = withChangedMessagesIn(
+      loaded,
+      general,
+      [copied(60, 1), copied(40, 2), copied(5, 3)],
+      { from: 0, reached: 3 },
+    );
+    expect(sequencesOf(changed)).toEqual([10, 40, 60, 100]);
+    expect(changed.channel?.messages[1]?.slackHistory).toBe(true);
+    expect(changed.channel?.hasOlder).toBe(true);
+    expect(changed.channel?.lateAdded).toBe(2);
+    // An older page then brings the one below.
+    const [older, asking] = startOlderLoad(changed);
+    expect(older?.before).toBe(10);
+    const paged = stateOf(
+      finishOlderLoad(asking, older ?? { load: 0, before: 10 }, {
+        kind: "loaded",
+        page: page([copied(5, 3)], 100, false),
+      }),
+    );
+    expect(sequencesOf(paged)).toEqual([5, 10, 40, 60, 100]);
+  });
+
+  it("is added to the open thread when the thread is known there", () => {
+    const loaded = loadedWith(page([parentWith(10, 1, 11), message(20)], 20, false));
+    const opened = { ...loaded, thread: { ...newThread(uuid(10), loaded.channel?.messages ?? [], "loaded"), knownFrom: 11 } };
+    const reply = { ...replyAt(15, 10, false), change: 1, slackHistory: true };
+    const other = { ...replyAt(16, 12, false), change: 2 };
+    const changed = withChangedMessagesIn(opened, general, [reply, other], { from: 0, reached: 2 });
+    expect(changed.thread?.replies.map((entry) => entry.sequence)).toEqual([15]);
+    // A plain reply never enters the main list.
+    expect(sequencesOf(changed)).toEqual([10, 20]);
+  });
+
+  it("past a page of them, the newest page replaces the run", () => {
+    const loaded = loadedWith(page([message(1), message(500)], 500, false));
+    const many = Array.from({ length: maxLateMessagesAdded }, (_, index) => copied(2 + index, index + 1));
+    const changed = withChangedMessagesIn(loaded, general, many, {
+      from: 0,
+      reached: maxLateMessagesAdded,
+    });
+    expect(changed.channel?.lateAdded).toBe(maxLateMessagesAdded);
+    const [step] = startChangeCatchUp(changed);
+    expect(step?.kind).toBe("newest");
   });
 });
 

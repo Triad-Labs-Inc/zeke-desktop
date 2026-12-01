@@ -888,12 +888,23 @@ const makeMessages = Effect.gen(function* () {
       yield* catchUp;
     });
 
-  const messagesChanged = (key: ChannelKey, change: number, reactionOnly = false) =>
+  const messagesChanged = (
+    key: ChannelKey,
+    change: number,
+    reactionOnly = false,
+    copied = false,
+  ) =>
     Effect.gen(function* () {
       // Not told to the window: the number is not in the view.
       const current = yield* Ref.updateAndGet(state, (latest) =>
         raiseLatestChange(latest, key, change),
       );
+      if (isOnScreen(current, key) && copied && current.channel?.run === undefined) {
+        // Messages the Slack history copy wrote into a channel shown with
+        // none: its newest page brings them (no run takes late inserts).
+        yield* checkForNewer;
+        return;
+      }
       if (isOnScreen(current, key) && reactionOnly) {
         // A reaction alone: one read a moment later for every reaction
         // heard meanwhile, at a random time so apps do not read together
@@ -2943,9 +2954,16 @@ export class Messages extends Context.Service<
      * (`changeCatchUp.ts`), and this waits for it, unless the notice said
      * `reactionOnly`: then the read starts a moment later
      * (`reactionReadDelayMillis`) and this does not wait. A number already
-     * reached does nothing.
+     * reached does nothing. With `copied` (messages the Slack history copy
+     * wrote) for a channel on screen with no run yet, its newest page is
+     * loaded instead, as nothing could take them as late inserts.
      */
-    messagesChanged(key: ChannelKey, change: number, reactionOnly?: boolean): Effect.Effect<void>;
+    messagesChanged(
+      key: ChannelKey,
+      change: number,
+      reactionOnly?: boolean,
+      copied?: boolean,
+    ): Effect.Effect<void>;
     /**
      * A live connection to `workspaceId` with `session` opened, or passed a
      * check: once the server answers, the account's waiting messages go;
