@@ -512,7 +512,6 @@ export class Slack extends Context.Service<
       personId: string,
     ) => Effect.Effect<SlackPicture, SlackPersonNotFound | WorkspacesUnavailable>;
 
-
     /**
      * An owner's or admin's choice for a Slack person: a member, "Not in
      * Zeke" or "Match automatically". Answers the person, whether
