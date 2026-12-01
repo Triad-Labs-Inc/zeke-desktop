@@ -1146,9 +1146,36 @@ export const installMessageRoutes = (
     return json(200, { _tag: "MessageEdited", message: messageJson(message, user.id) });
   };
 
+  /**
+   * `POST …/messages/<id>/slack-retry`: recorded in `server.requests`, and
+   * answered with how many writes go to Slack again (`slackRetry.queued`),
+   * or, with `slackRetry.refusal`, 403 `WorkspaceActionNotAllowed` with
+   * that sentence, as the real server answers someone whose own Slack
+   * account is not connected.
+   */
+  const slackRetry: { queued: number; refusal: string | null } = { queued: 1, refusal: null };
+
   const answering = server.answer;
   server.answer = async (input, init) => {
     const url = requestUrl(input);
+    if (
+      /^\/api\/workspaces\/[^/]+\/channels\/[^/]+\/messages\/[^/]+\/slack-retry$/.test(url.pathname)
+    ) {
+      const headers = Object.fromEntries(new Headers(init?.headers).entries());
+      server.requests.push({
+        method: init?.method ?? "GET",
+        path: url.pathname,
+        headers,
+        body: undefined,
+      });
+      const bearer = headers["authorization"]?.replace(/^Bearer /, "");
+      if (bearer === undefined || server.sessions.get(bearer) === undefined) {
+        return json(401, { _tag: "NotSignedIn", message: "Sign in." });
+      }
+      return slackRetry.refusal === null
+        ? json(200, { _tag: "SlackSyncRetried", queued: slackRetry.queued })
+        : json(403, { _tag: "WorkspaceActionNotAllowed", message: slackRetry.refusal });
+    }
     const threadRead =
       /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/messages\/([^/]+)\/thread-read$/.exec(
         url.pathname,
@@ -1448,6 +1475,7 @@ export const installMessageRoutes = (
     notifyOf,
     setNotify,
     hereReachesNobody,
+    slackRetry,
   };
 };
 

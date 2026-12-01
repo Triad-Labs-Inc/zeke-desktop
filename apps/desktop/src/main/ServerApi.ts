@@ -62,6 +62,8 @@ import {
   MessageDeleted,
   MessageReactionChanged,
   messageReactionPath,
+  messageSlackRetryPath,
+  SlackSyncRetried,
   type ReactingTooFast,
   type TooManyReactions,
   MessageEdited,
@@ -282,6 +284,7 @@ const decodeMessageSent = Schema.decodeUnknownEffect(MessageSent);
 const decodeMessageEdited = Schema.decodeUnknownEffect(MessageEdited);
 const decodeMessageDeleted = Schema.decodeUnknownEffect(MessageDeleted);
 const decodeMessageReactionChanged = Schema.decodeUnknownEffect(MessageReactionChanged);
+const decodeSlackSyncRetried = Schema.decodeUnknownEffect(SlackSyncRetried);
 const encodeEditMessage = Schema.encodeEffect(EditMessageRequest);
 const decodeMessageChanges = Schema.decodeUnknownEffect(MessageChanges);
 const encodeSendMessage = Schema.encodeEffect(SendMessageRequest);
@@ -719,6 +722,21 @@ export class ServerApi extends Context.Service<
       emoji: string,
       on: boolean,
     ): Effect.Effect<MessageReactionChanged, SetReactionFailure>;
+
+    /**
+     * Try again for what the token's person wrote about message
+     * `messageId` that did not reach Slack, at `POST
+     * …/messages/<messageId>/slack-retry`: answers how many writes go to
+     * Slack again. A 403 `WorkspaceActionNotAllowed` says why not (their
+     * Slack account is not connected); the message itself comes back
+     * through the change catch-up.
+     */
+    retrySlackSync(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+    ): Effect.Effect<SlackSyncRetried, ChannelsCallFailure>;
 
     /**
      * The messages of a channel changed after change `changedAfter`, from
@@ -1966,6 +1984,14 @@ const makeServerApi = ({
         bodylessJsonRequest("DELETE", bearer(token)),
         [noSuchWorkspace, noSuchChannel, noSuchMessage],
         decodeMessageDeleted,
+      ),
+
+    retrySlackSync: (token, workspaceId, channelId, messageId) =>
+      sendReadingRefusals(
+        messageSlackRetryPath(workspaceId, channelId, messageId),
+        bodylessJsonRequest("POST", bearer(token)),
+        [noSuchWorkspace, noSuchChannel],
+        decodeSlackSyncRetried,
       ),
 
     setReaction: (token, workspaceId, channelId, messageId, emoji, on) =>

@@ -12,6 +12,7 @@ import {
   type MessagesViewEncoded,
   NotSignedIn,
   type SendReplyRequest,
+  WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
 import { safeLinkUrl } from "@zeke/shared/messageLinks";
@@ -36,6 +37,7 @@ import {
   sessionNotices,
 } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
+import { refusalSentence } from "../serverRefusals.ts";
 import {
   beforePageStretch,
   feedPageStretch,
@@ -254,6 +256,7 @@ export class MessagesListener extends Context.Service<
 export const notices = {
   ...sessionNotices,
   linkNotOpened: "Zeke could not open that link.",
+  slackRetryNotSent: "Zeke could not send it to Slack again. Try again in a moment.",
   editedMessageGone: "That message is no longer there, so your edit was not saved.",
 } as const;
 
@@ -499,9 +502,12 @@ const makeMessages = Effect.gen(function* () {
         ? (listed.channels.find((channel) => channel.id === target.channelId) ??
           (listed.viewedChannel?.id === target.channelId ? listed.viewedChannel : undefined))
         : undefined;
+    // In a channel synced with Slack nobody deletes another's message from
+    // Zeke (`slackModeratorRefusal`): Slack lets a token delete only its own.
     const moderates =
       role !== undefined &&
       onList !== undefined &&
+      (onList.slack ?? null) === null &&
       canDeleteMessage({
         isAuthor: false,
         role,
@@ -2738,6 +2744,48 @@ const makeMessages = Effect.gen(function* () {
     });
 
   /**
+   * "Try again" on a message the person wrote that did not reach Slack
+   * (`slackNotSent`): asks the server to send their writes about it again,
+   * with the account's `signed-in` token. The message's line goes once the
+   * room's notice brings its change; a failure says so in the notice, with
+   * the server's own sentence when it gave one (their Slack account is not
+   * connected).
+   */
+  const retrySlackSync = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+  ) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const session = (yield* accounts.signedInSessions).find(
+        (candidate) => candidate.accountId === accountId,
+      );
+      if (session === undefined) {
+        yield* setNotice(notices.slackRetryNotSent);
+        return;
+      }
+      const answer = yield* server
+        .retrySlackSync(session.token, workspaceId, channelId, messageId)
+        .pipe(Effect.result);
+      if (Result.isSuccess(answer)) {
+        return;
+      }
+      yield* Effect.logWarning(
+        `Sending a message to Slack again failed: ${describeFailure(answer.failure)}`,
+      );
+      if (answer.failure instanceof NotSignedIn) {
+        yield* checkAccountsLater;
+      }
+      yield* setNotice(
+        answer.failure instanceof WorkspaceActionNotAllowed
+          ? (refusalSentence(answer.failure) ?? notices.slackRetryNotSent)
+          : notices.slackRetryNotSent,
+      );
+    });
+
+  /**
    * Follows the accounts. What is noted about an account that is gone or
    * signed out (each channel's latest sequence) is forgotten, so it does
    * not grow with every account that ever signed in this run. Every listed
@@ -2942,6 +2990,7 @@ const makeMessages = Effect.gen(function* () {
     dismissReactionFailure,
     openLink,
     openInSlack,
+    retrySlackSync,
   });
 });
 
@@ -3278,6 +3327,16 @@ export class Messages extends Context.Service<
      * the channel on screen, as the state holds it, only if it is Slack's.
      */
     openInSlack(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+    ): Effect.Effect<void>;
+    /**
+     * "Try again" on message `messageId`, which the person wrote and which
+     * did not reach Slack: the server sends it again as them.
+     */
+    retrySlackSync(
       accountId: string,
       workspaceId: string,
       channelId: string,

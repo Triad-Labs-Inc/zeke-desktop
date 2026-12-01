@@ -376,6 +376,21 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ALTER TABLE messages ADD COLUMN copied_from_slack INTEGER NOT NULL DEFAULT 0;
     `);
   },
+  (database) => {
+    // What the person wrote that did not reach Slack: `slack_not_sent` is
+    // 1 on a message's row when the server says so (`Message.slackNotSent`),
+    // 0 otherwise, moving with `change` like the text (a failure and a Try
+    // again each stamp the message), so "Not sent to Slack" shows offline
+    // too.
+    //
+    // Runs and the send queue are kept, as steps 10 to 15 kept them: no
+    // released server posted to Slack before this layout, so 0 is right
+    // for every row of layout 15. Like layout 14, it assumes the Slack
+    // bridge's eight layers ship together, in 0.1.5.
+    database.exec(`
+      ALTER TABLE messages ADD COLUMN slack_not_sent INTEGER NOT NULL DEFAULT 0;
+    `);
+  },
 ];
 
 /**

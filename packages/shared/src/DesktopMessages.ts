@@ -291,10 +291,18 @@ export const MessageView = Schema.Struct({
   openInSlack: Schema.optionalKey(Schema.String),
   /**
    * `true` for a message from a linked Slack channel (`Message.fromSlack`),
-   * missing otherwise: the window offers no Edit, Delete or reacting on
-   * it, and says why (`slackMessageRefusal`). Its `canEdit` is `false`.
+   * missing otherwise. Its own Slack author's `canEdit` is `true` (Zeke
+   * edits and deletes it in Slack as them); nobody else edits or deletes
+   * it from Zeke, moderators included, and the window says why
+   * (`slackMessageRefusal`).
    */
   fromSlack: Schema.optionalKey(Schema.Boolean),
+  /**
+   * `true` when something the person wrote about this message did not
+   * reach Slack (`Message.slackNotSent`): the row says "Not sent to Slack"
+   * with Try again (`retrySlackSync`). Missing otherwise.
+   */
+  slackNotSent: Schema.optionalKey(Schema.Literal(true)),
   /** A message the Slack history copy wrote into its band; missing otherwise. */
   slackHistory: Schema.optionalKey(Schema.Literal(true)),
   /** Any message the Slack history copy wrote (never "NEW"); missing otherwise. */

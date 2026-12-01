@@ -342,6 +342,17 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
           request.messageId,
         ),
     ),
+    [IpcChannel.retrySlackSync]: withRequest(
+      decodeMessageRef,
+      "a message to send to Slack again",
+      (request) =>
+        messages.retrySlackSync(
+          request.accountId,
+          request.workspaceId,
+          request.channelId,
+          request.messageId,
+        ),
+    ),
   };
   return handlers;
 });

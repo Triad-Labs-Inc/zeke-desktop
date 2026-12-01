@@ -1,5 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-import { channelMessagesPath, messageReactionPath, type MessagesViewEncoded } from "@zeke/shared";
+import {
+  channelMessagesPath,
+  messageReactionPath,
+  type MessagesViewEncoded,
+  slackAccountNeededRefusal,
+} from "@zeke/shared";
 import { Effect, Logger, Random } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach } from "vitest";
@@ -778,5 +783,35 @@ describe("Reacting to a message", () => {
           }),
         );
       }),
+  );
+});
+
+describe("Try again on what did not reach Slack", () => {
+  it.effect("asks the server with the account's token, and says why when it refuses", () =>
+    Effect.gen(function* () {
+      const ada_ = adaWorld();
+      const { world, liveWorld, engine, general, question, messageRoutes } = ada_;
+      const retryPath = `${channelMessagesPath(engine, general.id)}/${question.id}/slack-retry`;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const messages = yield* Messages;
+          yield* messages.retrySlackSync(ada.id, engine, general.id, question.id);
+          yield* settle;
+          const asked = world.server.requests.filter((request) => request.path === retryPath);
+          assert.strictEqual(asked.length, 1);
+          assert.strictEqual(asked[0]?.method, "POST");
+          assert.isNull((yield* messages.view).notice);
+          messageRoutes.slackRetry.refusal = slackAccountNeededRefusal;
+          yield* messages.retrySlackSync(ada.id, engine, general.id, question.id);
+          yield* settle;
+          assert.strictEqual((yield* messages.view).notice, slackAccountNeededRefusal);
+        }),
+      );
+      for (const line of logged) {
+        assert.notInclude(line, question.id);
+      }
+    }),
   );
 });

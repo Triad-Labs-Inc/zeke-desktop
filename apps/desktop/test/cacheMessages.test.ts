@@ -19,6 +19,7 @@ import {
   toLayout10,
   toLayout13,
   toLayout14,
+  toLayout15,
 } from "./cacheFakes.ts";
 
 /**
@@ -708,6 +709,7 @@ describe("edits in the cache", () => {
       ALTER TABLE messages DROP COLUMN files;
       ALTER TABLE messages DROP COLUMN files_not_copied;
       ALTER TABLE unsent_messages DROP COLUMN files;
+      ALTER TABLE messages DROP COLUMN slack_not_sent;
       ALTER TABLE messages DROP COLUMN slack_history;
       ALTER TABLE messages DROP COLUMN copied_from_slack;
       ALTER TABLE messages DROP COLUMN slack_author;
@@ -1396,6 +1398,45 @@ describe("late inserts in the cache (the Slack history copy)", () => {
         [1, undefined],
         [2, undefined],
       ],
+    );
+    reopened.close();
+  });
+});
+
+describe("what did not reach Slack, in the cache", () => {
+  it("keeps the line with the message, moving with its change, and a file of layout 15 keeps its runs", () => {
+    const { filePath, database } = openFile();
+    database.saveMessages(
+      engine,
+      generalId,
+      pageAt([{ ...written(1), change: 1, slackNotSent: true }, written(2)], 2, 1),
+    );
+    const shown = () =>
+      cachedMessages(database.newestMessages(engine, generalId, 50)).map((message) => [
+        message.sequence,
+        message.slackNotSent ?? false,
+      ]);
+    assert.deepStrictEqual(shown(), [
+      [1, true],
+      [2, false],
+    ]);
+    // Try again took it back to the queue: the message's next change says so.
+    database.saveChanges(engine, generalId, [{ ...written(1), change: 2 }], {
+      from: 1,
+      reached: 2,
+    });
+    assert.deepStrictEqual(shown(), [
+      [1, false],
+      [2, false],
+    ]);
+    database.close();
+    toLayout15(filePath);
+    const reopened = openCacheDatabase(filePath);
+    assert.deepStrictEqual(
+      cachedMessages(reopened.newestMessages(engine, generalId, 50)).map(
+        (message) => message.sequence,
+      ),
+      [1, 2],
     );
     reopened.close();
   });
