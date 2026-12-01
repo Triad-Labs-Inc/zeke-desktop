@@ -649,8 +649,9 @@ export const Message = Schema.TaggedStruct("Message", {
    * On the reader's own message, sent only as `true`: something they wrote
    * here did not reach Slack (the message, an edit, a delete or a
    * reaction, `slack_outbound`), and the window says "Not sent to Slack"
-   * with Try again. Missing means nothing failed, and from a server before
-   * it.
+   * with Try again. A deleted message keeps it too, so a delete Slack did
+   * not take shows in the author's "Not deleted in Slack". Missing means
+   * nothing failed, and from a server before it.
    */
   slackNotSent: Schema.optionalKey(Schema.Boolean),
   /**
@@ -870,6 +871,26 @@ export const reactionRefusals = {
   notText: "This entry cannot take reactions.",
   fromSlack: slackMessageRefusal,
 } as const;
+
+/**
+ * A write in a channel synced with Slack by someone whose own Slack account
+ * is not connected there (`slackAccountNeededRefusal`). The server answers
+ * 403. Its own tag, so the desktop app neither takes it for "join this
+ * channel" nor reloads the channels.
+ */
+export class SlackAccountNeeded extends Schema.TaggedError<
+  SlackAccountNeeded,
+  { readonly brand: unique symbol }
+>()("SlackAccountNeeded", { message: Schema.String }) {}
+
+/**
+ * A message or an edit longer than `slackTextMaxLength` in a channel synced
+ * with Slack (`slackTextTooLongMessage`). The server answers 400.
+ */
+export class SlackTextTooLong extends Schema.TaggedError<
+  SlackTextTooLong,
+  { readonly brand: unique symbol }
+>()("SlackTextTooLong", { message: Schema.String }) {}
 
 /**
  * A new emoji on a message that already carries

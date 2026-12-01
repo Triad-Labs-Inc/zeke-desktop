@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "ac86a341-83fc-4686-b4f4-55371684a0a3",
+  "id": "ccb43652-c5ce-4cd9-a9ed-99be994f3053",
   "prevIds": [
     "81fe2a3f-e85f-42d4-b80d-7240a39a1ccc"
   ],
@@ -345,6 +345,22 @@
         "notNull": false,
         "dimensions": 0,
         "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_outbound",
+        "name": "author_retried",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
         "generated": null,
         "identity": null,
         "entityType": "columns"

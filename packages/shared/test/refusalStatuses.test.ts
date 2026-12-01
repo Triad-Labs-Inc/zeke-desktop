@@ -12,6 +12,8 @@ import {
   MessageNotFound,
   ReactingTooFast,
   ReplyNotAllowed,
+  SlackAccountNeeded,
+  SlackTextTooLong,
   TooManyReactions,
 } from "../src/Messages.ts";
 import { refusalStatuses } from "../src/refusalStatuses.ts";
@@ -70,6 +72,8 @@ describe("refusalStatuses", () => {
       new SlackLinkTaken({ message: "" }),
       new SlackLinkNotPrivate({ message: "" }),
       new SlackLinkNotFound({ message: "" }),
+      new SlackAccountNeeded({ message: "" }),
+      new SlackTextTooLong({ message: "" }),
     ].map(({ _tag: tag }) => tag);
     assert.deepStrictEqual(Object.keys(refusalStatuses).toSorted(), tags.toSorted());
   });

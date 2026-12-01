@@ -131,6 +131,12 @@ export const Channel = Schema.TaggedStruct("Channel", {
         channelName: Schema.String,
         /** How its Slack history copy stands; missing (or `null`) for none, and from a server before it. */
         history: Schema.optionalKey(Schema.NullOr(SlackHistory)),
+        /**
+         * Whether writes there go to Slack now: its workspace connected and
+         * its Slack channel open (not archived, deleted or gone). Missing
+         * (from a server before it) reads as synced.
+         */
+        synced: Schema.optionalKey(Schema.Boolean),
       }),
     ),
   ),

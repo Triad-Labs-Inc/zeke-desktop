@@ -1,4 +1,5 @@
 import { slackTextMaxLength } from "@zeke/shared/slackText";
+import { canPostInChannel } from "@zeke/shared/workspacePermissions";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import {
@@ -294,6 +295,8 @@ export interface SlackJob {
   readonly postingAt: Date | null;
   readonly sentText: string | null;
   readonly threadTs: string | null;
+  /** The author pressed Try again since its last call (`author_retried`). */
+  readonly authorRetried: boolean;
 }
 
 /** A job still to do, held by no consumer: one more of them may run. */
@@ -354,6 +357,7 @@ export const claimSlackJobs = (
         postingAt: slackOutbound.postingAt,
         sentText: slackOutbound.sentText,
         threadTs: slackOutbound.threadTs,
+        authorRetried: slackOutbound.authorRetried,
         createdAt: slackOutbound.createdAt,
       })
       .pipe(Effect.mapError(toDatabaseError));
@@ -374,6 +378,7 @@ export const claimSlackJobs = (
         postingAt: row.postingAt,
         sentText: row.sentText,
         threadTs: row.threadTs,
+        authorRetried: row.authorRetried,
       }));
   }).pipe(Effect.withSpan("claimSlackJobs"));
 
@@ -454,7 +459,10 @@ export const findSlackJobLink = (
     Effect.map((linked) =>
       typeof linked === "string" ||
       linked.channelId !== job.channelId ||
-      linked.workspaceId !== job.workspaceId
+      linked.workspaceId !== job.workspaceId ||
+      // As `slackSyncOf`: a private Slack channel's link to a public Zeke
+      // channel is not synced (the server turns it off).
+      (linked.slackChannelPrivate && linked.channelVisibility === "public")
         ? undefined
         : linked,
     ),
@@ -641,6 +649,9 @@ export const startSlackPosting = (
         threadTs: input.threadTs !== null && isSlackTs(input.threadTs) ? input.threadTs : null,
         slackTs: input.slackTs !== null && isSlackTs(input.slackTs) ? input.slackTs : null,
         reactionOn: input.reactionOn,
+        // A call of the author's asking: should its answer be lost, the next
+        // try goes back to looking only.
+        authorRetried: false,
       })
       .where(and(eq(slackOutbound.id, id), isOpen, sql`${slackOutbound.leaseUntil} > now()`))
       .returning({ id: slackOutbound.id })
@@ -653,8 +664,20 @@ export type SlackJobOutcome =
   | { readonly kind: "done" }
   /** Nothing to do: the link turned off, the message gone, its target never in Slack. */
   | { readonly kind: "skipped" }
-  /** Try again in `delaySeconds`; `counted` false gives the attempt back (a wait, not a failure). */
-  | { readonly kind: "retry"; readonly delaySeconds: number; readonly counted: boolean }
+  /**
+   * Try again in `delaySeconds`; `counted` false gives the attempt back (a
+   * wait, not a failure). `nothingWent` says no call of this run reached
+   * Slack (Slack's pause, a 429, a wait decided before the call): only then
+   * does a post this run marked `posting` go back to `queued`; otherwise a
+   * post whose call may have gone stays `unknown`, never queued, so it is
+   * never posted again by itself.
+   */
+  | {
+      readonly kind: "retry";
+      readonly delaySeconds: number;
+      readonly counted: boolean;
+      readonly nothingWent?: boolean;
+    }
   /** The call went and no answer came back: try again in `delaySeconds`, as a call that may have gone. */
   | { readonly kind: "unknown"; readonly delaySeconds: number }
   | { readonly kind: "failed"; readonly reason: (typeof slackOutboundFailures)[number] };
@@ -695,13 +718,19 @@ export const settleSlackJob = (
       const delay = Math.min(Math.max(Math.ceil(outcome.delaySeconds), 1), 24 * 60 * 60);
       const giveBack = outcome.kind === "retry" && !outcome.counted;
       if (giveBack || job.attempts < slackJobMaxAttempts) {
-        yield* drizzle
+        // A post whose call may have gone, this run or an earlier one, is
+        // `unknown`; only a post no call of which went is `queued` again.
+        const nothingWent = outcome.kind === "retry" && outcome.nothingWent === true;
+        const surelyMaybe =
+          job.kind === "post" && (outcome.kind === "unknown" || job.state !== "queued");
+        const [row] = yield* drizzle
           .update(slackOutbound)
           .set({
-            // A retry decided before any call went, or after Slack refused
-            // one for now (a rate limit), is a plain wait; only a call with
-            // no answer leaves the job `unknown`.
-            state: outcome.kind === "unknown" ? "unknown" : "queued",
+            state: surelyMaybe
+              ? "unknown"
+              : job.kind === "post" && !nothingWent
+                ? sql`case when ${slackOutbound.state} = 'posting' then 'unknown' else 'queued' end`
+                : "queued",
             attempts: giveBack
               ? sql`greatest(${slackOutbound.attempts} - 1, 0)`
               : sql`${slackOutbound.attempts}`,
@@ -709,9 +738,10 @@ export const settleSlackJob = (
             leaseUntil: null,
           })
           .where(mine)
+          .returning({ state: slackOutbound.state })
           .pipe(Effect.mapError(toDatabaseError));
         const settled: SlackJobSettled = {
-          state: outcome.kind === "unknown" ? "unknown" : "queued",
+          state: row?.state === "unknown" ? "unknown" : "queued",
           change: null,
           visibility: null,
         };
@@ -729,7 +759,10 @@ export const settleSlackJob = (
             failure: reason,
             doneAt: sql`now()`,
             leaseUntil: null,
-            sentText: null,
+            // Kept while a call of the post may have gone: Try again looks
+            // for it in Slack first (`retrySlackJobs`).
+            sentText: sql`case when ${slackOutbound.kind} = 'post'
+              and ${slackOutbound.postingAt} is not null then ${slackOutbound.sentText} end`,
           })
           .where(mine)
           .returning({ id: slackOutbound.id })
@@ -1124,22 +1157,30 @@ export const retrySlackJobs = (access: ChannelAccess, input: { readonly messageI
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        yield* lockChannel(tx, access, []);
+        const { actor } = yield* lockChannel(tx, access, []);
         const sync = yield* slackSyncOf(tx, access);
         if (sync === undefined) {
           return none;
         }
         const slackUserId = yield* checkSlackAccount(sync);
+        // Someone who may no longer post here takes back only their deletes,
+        // as a delete needs no right to post.
+        const mayPost = canPostInChannel({ isInChannel: actor.isInChannel });
         const retried = yield* tx
           .update(slackOutbound)
           .set({
-            state: "queued",
+            // A post one of whose calls may have gone looks in Slack first
+            // (its `posting_at` and `sent_text` kept), then posts, since its
+            // author asked.
+            state: sql`case when ${slackOutbound.kind} = 'post'
+              and ${slackOutbound.postingAt} is not null
+              and ${slackOutbound.sentText} is not null then 'unknown' else 'queued' end`,
             failure: null,
             attempts: 0,
             nextTryAt: sql`now()`,
             doneAt: null,
             leaseUntil: null,
-            postingAt: null,
+            authorRetried: true,
             slackUserId,
             linkId: sync.linkId,
           })
@@ -1149,6 +1190,7 @@ export const retrySlackJobs = (access: ChannelAccess, input: { readonly messageI
               eq(slackOutbound.channelId, access.channelId),
               eq(slackOutbound.userId, access.userId),
               eq(slackOutbound.state, "failed"),
+              mayPost ? undefined : eq(slackOutbound.kind, "delete"),
             ),
           )
           .returning({ id: slackOutbound.id })
@@ -1180,6 +1222,10 @@ export const listStuckSlackJobs = (input: {
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     const only = input.onlyWorkspaceIds?.filter((id) => uuidShape.test(id));
+    // Named but none valid: none, as `pruneSlackJobs` does.
+    if (only !== undefined && only.length === 0) {
+      return [];
+    }
     const rows = yield* drizzle
       .select({ id: slackOutbound.id })
       .from(slackOutbound)
@@ -1210,6 +1256,9 @@ export const pruneSlackJobs = (input: {
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     const only = input.onlyWorkspaceIds?.filter((id) => uuidShape.test(id));
+    if (only !== undefined && only.length === 0) {
+      return 0;
+    }
     const rows = yield* drizzle
       .execute<{ readonly id: string }>(
         sql`delete from ${slackOutbound} where id in (
@@ -1217,7 +1266,7 @@ export const pruneSlackJobs = (input: {
           where state in ('done', 'skipped')
             and done_at < now() - make_interval(days => ${slackJobKeepDays})
             ${
-              only === undefined || only.length === 0
+              only === undefined
                 ? sql``
                 : sql`and workspace_id in (${sql.join(
                     only.map((id) => sql`${id}::uuid`),

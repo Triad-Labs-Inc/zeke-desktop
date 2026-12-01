@@ -726,7 +726,9 @@ export const toChannelMessages = (
         fromSlack: !deleted && row.slackAuthorId !== null,
         slackHistory: row.slackHistory,
         copiedFromSlack: row.copiedFromSlack,
-        slackNotSent: !deleted && row.slackNotSent,
+        // Kept on a tombstone too: a delete that did not reach Slack is the
+        // author's to see, with Try again.
+        slackNotSent: row.slackNotSent,
       };
     });
   });

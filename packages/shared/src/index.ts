@@ -102,6 +102,8 @@ export {
   ReactingTooFast,
   reactionToggleLimit,
   reactionToggleWindowSeconds,
+  SlackAccountNeeded,
+  SlackTextTooLong,
   TooManyReactions,
   MessageReply,
   MessageText,

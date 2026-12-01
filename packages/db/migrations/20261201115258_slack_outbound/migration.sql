@@ -9,6 +9,7 @@ CREATE TABLE "slack_outbound" (
 	"kind" text NOT NULL,
 	"emoji" text,
 	"reaction_on" boolean,
+	"author_retried" boolean DEFAULT false NOT NULL,
 	"state" text DEFAULT 'queued' NOT NULL,
 	"failure" text,
 	"attempts" integer DEFAULT 0 NOT NULL,

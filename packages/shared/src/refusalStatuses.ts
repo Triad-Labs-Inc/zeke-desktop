@@ -37,6 +37,8 @@ export const refusalStatuses = {
   SlackLinkTaken: 409,
   SlackLinkNotPrivate: 409,
   SlackLinkNotFound: 404,
+  SlackAccountNeeded: 403,
+  SlackTextTooLong: 400,
 } as const;
 
 /** The tag of a refusal the server answers with (see {@link refusalStatuses}). */

@@ -2453,6 +2453,9 @@ export const slackLiveReadsWaiting = pgTable(
  * - `thread_ts` is the parent's Slack `ts` a reply was posted under, and
  *   `slack_ts` the Slack message it acted on (a post's answer).
  * - `reaction_on` is what a reaction job did: added (true) or took back.
+ * - `author_retried`: the author pressed Try again since the job's last
+ *   call. A post whose call may have gone never posts again by itself; it
+ *   looks in Slack first, then posts only once its author asked.
  */
 export const slackOutbound = pgTable(
   "slack_outbound",
@@ -2471,6 +2474,7 @@ export const slackOutbound = pgTable(
     kind: text("kind", { enum: slackOutboundKinds }).notNull(),
     emoji: text("emoji"),
     reactionOn: boolean("reaction_on"),
+    authorRetried: boolean("author_retried").default(false).notNull(),
     state: text("state", { enum: slackOutboundStates }).default("queued").notNull(),
     failure: text("failure", { enum: slackOutboundFailures }),
     attempts: integer("attempts").default(0).notNull(),

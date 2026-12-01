@@ -194,6 +194,12 @@ export interface ChannelOfMember {
     readonly channelName: string;
     /** How its history copy stands (`historyBand.ts`), or `null` for none. */
     readonly history: SlackHistoryStatus | null;
+    /**
+     * Whether writes there go to Slack now (`slackSyncOf` in
+     * `slackOutbound.ts`): its workspace connected and its Slack channel
+     * open, and not private with a public Zeke channel.
+     */
+    readonly synced: boolean;
   } | null;
 }
 
@@ -274,6 +280,15 @@ export const channelListQuery = (
         isCreator: sql<boolean>`coalesce(${channels.createdBy} = ${userId}, false)`,
         memberCount: sql<number>`coalesce(${memberCounts.memberCount}, 0)`,
         slackChannelName: slackChannels.name,
+        // As `slackSyncOf`: only for a linked channel, a few key lookups.
+        slackSynced: sql<boolean>`case when ${slackLinks.id} is null then false else (
+          not ${slackChannels.gone} and not ${slackChannels.isDeleted}
+          and not ${slackChannels.isArchived}
+          and not (${slackChannels.isPrivate} and ${channels.visibility} = 'public')
+          and exists (select 1 from slack_workspaces as connected
+            where connected.workspace_id = ${channels.workspaceId}
+              and connected.status = 'connected')
+        ) end`,
         // Only for a linked channel: one row from the end of its copies' index.
         slackHistory: sql<unknown>`case when ${slackLinks.id} is null then null else ${latestHistoryOf(slackLinks.id)} end`,
       })
@@ -329,12 +344,16 @@ const selectChannels = (
   channelListQuery(db, workspaceId, userId, filter).pipe(
     Effect.mapError(toDatabaseError),
     Effect.map((rows) =>
-      rows.map(({ slackChannelName, slackHistory, ...row }): ChannelOfMember => ({
+      rows.map(({ slackChannelName, slackHistory, slackSynced, ...row }): ChannelOfMember => ({
         ...row,
         slack:
           slackChannelName === null
             ? null
-            : { channelName: slackChannelName, history: historyStatusOf(slackHistory) },
+            : {
+                channelName: slackChannelName,
+                history: historyStatusOf(slackHistory),
+                synced: slackSynced,
+              },
       })),
     ),
   );

@@ -353,10 +353,12 @@ export const slackMessageRefusal = "This message came from Slack. Change it in S
  * The refusal of a write (a message, an edit, a delete, a reaction) in a
  * channel synced with Slack by someone whose own Slack account is not
  * connected here: what they write is posted to Slack as them, with their
- * own account, and Zeke Sync never posts as itself.
+ * own account, and Zeke Sync never posts as itself. The server sends it
+ * with `SlackAccountNeeded`, and the window shows the same words on the
+ * locked message box (K3) and as the reason Edit, Delete and reacting are
+ * off.
  */
-export const slackAccountNeededRefusal =
-  "Connect your Slack account to write in this channel. What you write is posted to Slack as you.";
+export const slackAccountNeededRefusal = "Connect your Slack to write in this channel";
 
 /**
  * The refusal of an owner's or admin's delete of someone else's message in
