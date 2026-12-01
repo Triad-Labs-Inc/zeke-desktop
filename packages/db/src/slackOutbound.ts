@@ -778,8 +778,9 @@ const stampMessage = (
  * `zeke`, its version its own `ts`) and settles the job `done`, in one
  * transaction after the channel's lock. Answers `false` when the map
  * already holds that `ts` for another message, or the message under
- * another `ts` (an echo adopted it first, or Slack holds it twice): the
- * job is done all the same, and nothing is mapped twice.
+ * another `ts` (Slack holds it twice): the job is done all the same, and
+ * nothing is mapped twice. The same `ts` for the same message (Slack's
+ * event of it adopted first) is `true`.
  */
 export const mapSlackPost = (
   job: SlackJob,
@@ -793,12 +794,27 @@ export const mapSlackPost = (
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         yield* lockChannelRow(tx, job.workspaceId, job.channelId);
-        const mapped = yield* insertMapRow(tx, {
+        const inserted = yield* insertMapRow(tx, {
           workspaceId: job.workspaceId,
           slackChannelId: input.slackChannelId,
           slackTs: input.slackTs,
           messageId: job.messageId,
         });
+        // Slack's event for it may have been adopted first, with this `ts`.
+        const mapped =
+          inserted ||
+          (yield* tx
+            .execute<{ readonly message_id: string | null }>(
+              sql`select message_id from slack_messages
+                where workspace_id = ${job.workspaceId}::uuid
+                  and slack_channel_id = ${input.slackChannelId}
+                  and slack_ts = ${input.slackTs}`,
+              "objects",
+            )
+            .pipe(
+              Effect.mapError(toDatabaseError),
+              Effect.map(([row]) => row?.message_id === job.messageId),
+            ));
         yield* tx
           .update(slackOutbound)
           .set({
