@@ -1,0 +1,579 @@
+import { assert, describe, it } from "@effect/vitest";
+import {
+  type ChannelMessage,
+  findChannelAccess,
+  findWorkspaceMember,
+  listMessagesBefore,
+  listThreadReplies,
+} from "@zeke/db";
+import { makeSlackEventsDueForTests, slackInboxRowsForTests } from "@zeke/db/testing";
+import {
+  ChannelList,
+  SlackChannelLinked,
+  SlackChannelsPage,
+  slackEventsPath,
+  workspaceChannelsPath,
+  workspaceSlackChannelsPath,
+  workspaceSlackLinksPath,
+} from "@zeke/shared";
+import { Effect } from "effect";
+import { hasInteractiveParts, isTsAfter, slackClientMessageId, uuidV5 } from "../src/slack/slackInbound.ts";
+import { type FakeSlackMessage, signedEventRequest, slackEvents } from "./fakeSlack.ts";
+import {
+  connectUntilCode,
+  connectWorkspace,
+  finish,
+  type SlackTeam,
+  withSlackTeam,
+} from "./slackTestTeam.ts";
+import type { TestSession } from "./testBetterAuth.ts";
+import { bearer, expectJson, jsonRequest, onDatabase, timeout } from "./testRoutes.ts";
+
+/**
+ * The Slack bridge's fourth layer against the local Postgres and the local
+ * stand-in for Slack: Slack's messages, edits, deletes and reactions in a
+ * linked channel, through the inbox and the live queue's consumer (the
+ * tests hand the queued ids to it themselves), and the awkward orders the
+ * live queue can see. People, channels and texts are invented.
+ */
+
+const general = "C0000GEN01";
+/** The newest Slack message when the channel is linked: history's, not live sync's. */
+const boundary = "1700000000.000100";
+const dana = "U0000DAN01";
+const partner = "U0000PAR01";
+
+/** A message `ts` after the boundary, numbered. */
+const live = (n: number) => `17000001${String(n).padStart(2, "0")}.000100`;
+
+interface Linked {
+  readonly channelId: string;
+}
+
+/**
+ * Ada (owner) and Linus (member) connect their own Slack; Dana is only in
+ * Slack; the Slack channel general is linked to Zeke's general.
+ */
+const linkGeneral = (team: SlackTeam) =>
+  Effect.gen(function* () {
+    const teamId = team.slack.teams.test.id;
+    const { ada, linus } = team.slack.people;
+    team.slack.addUser({ id: ada.id, teamId, realName: "Ada Lovelace" });
+    team.slack.addUser({ id: linus.id, teamId, realName: "Linus Example" });
+    team.slack.addUser({ id: dana, teamId, realName: "Dana Okafor" });
+    team.slack.addChannel({
+      id: general,
+      teamId,
+      name: "general",
+      members: [ada.id, linus.id, dana],
+      messages: [boundary],
+    });
+    yield* connectWorkspace(team, team.ada);
+    const own = yield* connectUntilCode(team, team.linus, linus, undefined, { purpose: "own" });
+    yield* finish(team, team.linus, own.finishCode);
+    const page = yield* expectJson(
+      yield* team.fetchSlack(workspaceSlackChannelsPath(team.workspaceId), {
+        headers: bearer(team.ada.token),
+      }),
+      200,
+      SlackChannelsPage,
+    );
+    const row = page.channels.find((channel) => channel.name === "general");
+    const zeke = yield* expectJson(
+      yield* team.fetchSlack(workspaceChannelsPath(team.workspaceId), {
+        headers: bearer(team.ada.token),
+      }),
+      200,
+      ChannelList,
+    );
+    const zekeGeneral = zeke.channels.find((channel) => channel.isGeneral);
+    const linked = yield* expectJson(
+      yield* team.fetchSlack(
+        workspaceSlackLinksPath(team.workspaceId),
+        jsonRequest("POST", team.ada.token, {
+          slackChannelId: row?.id ?? "",
+          target: { kind: "existing", channelId: zekeGeneral?.id ?? "" },
+        }),
+      ),
+      200,
+      SlackChannelLinked,
+    );
+    team.recordedRooms.told.splice(0);
+    return { channelId: linked.channelId } satisfies Linked;
+  });
+
+/** Sends Slack's signed event to the events address: answers its status. */
+const deliver = (team: SlackTeam, body: unknown, headers: Record<string, string> = {}) =>
+  Effect.gen(function* () {
+    const request = yield* signedEventRequest(body);
+    const response = yield* team.fetchSlack(slackEventsPath, {
+      ...request,
+      headers: { ...request.headers, ...headers },
+    });
+    return response.status;
+  });
+
+/** Delivers the events, then hands what was queued to the consumer as one batch. */
+const deliverAndTake = (team: SlackTeam, ...bodies: ReadonlyArray<unknown>) =>
+  Effect.gen(function* () {
+    for (const body of bodies) {
+      assert.strictEqual(yield* deliver(team, body), 200);
+    }
+    return yield* team.takeQueued();
+  });
+
+const message = (team: SlackTeam, fields: FakeSlackMessage) =>
+  slackEvents.message(team.slack.teams.test.id, general, { type: "message", ...fields });
+
+const accessOf = (team: SlackTeam, linked: Linked, session: TestSession) =>
+  Effect.gen(function* () {
+    const member = yield* findWorkspaceMember({
+      workspaceId: team.workspaceId,
+      userId: session.user.id,
+    });
+    return yield* findChannelAccess(member, linked.channelId);
+  });
+
+/** The channel's newest main-list messages as `session` reads them. */
+const mainList = (team: SlackTeam, linked: Linked, session: TestSession = team.ada) =>
+  onDatabase(
+    team.database,
+    Effect.gen(function* () {
+      const access = yield* accessOf(team, linked, session);
+      return (yield* listMessagesBefore(access, { before: undefined, limit: 50 })).messages;
+    }),
+  );
+
+const repliesOf = (team: SlackTeam, linked: Linked, parentMessageId: string) =>
+  onDatabase(
+    team.database,
+    Effect.gen(function* () {
+      const access = yield* accessOf(team, linked, team.ada);
+      return (yield* listThreadReplies(access, { parentMessageId, before: undefined, limit: 50 }))
+        .replies;
+    }),
+  );
+
+const only = (messages: ReadonlyArray<ChannelMessage>) => {
+  assert.strictEqual(messages.length, 1);
+  const [first] = messages;
+  assert.isDefined(first);
+  return first;
+};
+
+describe("Slack's messages in a linked channel", () => {
+  it.live(
+    "someone only in Slack writes: one message with their Slack name, told to the room, whatever Slack sends twice",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const event = message(team, { user: dana, text: "Renewal dates for next quarter?", ts: live(1) });
+          yield* deliverAndTake(team, event);
+          // Slack's retry of the same event, and a second delivery.
+          assert.strictEqual(yield* deliver(team, event, { "x-slack-retry-num": "1" }), 200);
+          yield* team.takeQueued();
+          yield* deliverAndTake(team, event);
+
+          const saved = only(yield* mainList(team, linked));
+          assert.strictEqual(saved.text, "Renewal dates for next quarter?");
+          assert.isNull(saved.author);
+          assert.deepStrictEqual(saved.slackAuthor, {
+            slackPersonId: saved.slackAuthor?.slackPersonId ?? "",
+            name: "Dana Okafor",
+            kind: "person",
+            company: null,
+            hasPicture: true,
+          });
+          assert.strictEqual(
+            saved.clientMessageId,
+            yield* slackClientMessageId(general, live(1)),
+          );
+          const told = team.recordedRooms.told.map((entry) => entry.command);
+          const notices = told.filter((command) => command.kind === "ChannelMessage");
+          assert.strictEqual(notices.length, 1);
+          assert.deepStrictEqual(
+            notices[0]?.kind === "ChannelMessage" ? notices[0].sent : undefined,
+            { authorUserId: null, inMainList: true, mentions: null },
+          );
+          const rows = yield* onDatabase(team.database, slackInboxRowsForTests(team.workspaceId));
+          assert.isTrue(rows.every((row) => row.state === "done"));
+          assert.isTrue(rows.every((row) => JSON.stringify(row.payload) === "{}"));
+          assert.strictEqual(rows.length, 1);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a matched member writes as themselves, and a mention of them counts for them",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          yield* deliverAndTake(
+            team,
+            message(team, { user: team.slack.people.ada.id, text: "Morning *all*", ts: live(1) }),
+            message(team, {
+              user: dana,
+              text: "<@U0000ADA01> can you look? &lt;!here&gt; is not a ping",
+              ts: live(2),
+            }),
+          );
+          const [first, second] = yield* mainList(team, linked);
+          assert.strictEqual(first?.author?.userId, team.ada.user.id);
+          assert.isNull(first?.slackAuthor ?? null);
+          assert.strictEqual(first?.text, "Morning *all*");
+          assert.strictEqual(second?.text, `<@${team.ada.user.id}> can you look? \\<!here> is not a ping`);
+          assert.deepStrictEqual(second?.mentions?.people.map((person) => person.userId), [
+            team.ada.user.id,
+          ]);
+          assert.isFalse(second?.mentions?.here ?? true);
+          const forAda = yield* mainList(team, linked, team.ada);
+          assert.isTrue(forAda[1]?.mentionsReader);
+          const notices = team.recordedRooms.told
+            .map((entry) => entry.command)
+            .filter((command) => command.kind === "ChannelMessage");
+          assert.deepStrictEqual(
+            notices.map((command) => (command.kind === "ChannelMessage" ? command.sent : null)),
+            [
+              { authorUserId: team.ada.user.id, inMainList: true, mentions: null },
+              {
+                authorUserId: null,
+                inMainList: true,
+                mentions: { userIds: [team.ada.user.id], channel: false, here: false },
+              },
+            ],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "skips history's messages and unlinked channels, and keeps arrival order",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          yield* deliverAndTake(
+            team,
+            message(team, { user: dana, text: "second", ts: live(2) }),
+            message(team, { user: dana, text: "old", ts: "1690000000.000100" }),
+            message(team, { user: dana, text: "third", ts: live(3) }),
+            slackEvents.message(team.slack.teams.test.id, "C0000NOL01", {
+              type: "message",
+              user: dana,
+              text: "elsewhere",
+              ts: live(4),
+            }),
+          );
+          const texts = (yield* mainList(team, linked)).map((entry) => entry.text);
+          assert.deepStrictEqual(texts, ["second", "third"]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a reply before its parent: a live parent is read from Slack first; history's parent is waited for",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          team.slack.addMessage(general, {
+            type: "message",
+            user: dana,
+            text: "Parent here",
+            ts: live(1),
+          });
+          const results = yield* deliverAndTake(
+            team,
+            message(team, { user: dana, text: "A reply", ts: live(2), thread_ts: live(1) }),
+          );
+          assert.deepStrictEqual(
+            results.map((result) => result.retryInSeconds),
+            [null],
+          );
+          const parent = only(yield* mainList(team, linked));
+          assert.strictEqual(parent.text, "Parent here");
+          assert.strictEqual(parent.thread?.replyCount, 1);
+          const replies = yield* repliesOf(team, linked, parent.id);
+          assert.deepStrictEqual(
+            replies.map((reply) => reply.text),
+            ["A reply"],
+          );
+
+          // A thread_broadcast to a parent from before the link: it waits.
+          const waiting = yield* deliverAndTake(
+            team,
+            message(team, {
+              subtype: "thread_broadcast",
+              user: dana,
+              text: "Also in the channel",
+              ts: live(3),
+              thread_ts: boundary,
+            }),
+          );
+          assert.isNumber(waiting[0]?.retryInSeconds);
+          const rows = yield* onDatabase(team.database, slackInboxRowsForTests(team.workspaceId));
+          assert.strictEqual(rows.at(-1)?.state, "queued");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "edits, unchanged edits, deletes, and an edit or a delete of a message not copied yet",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const teamId = team.slack.teams.test.id;
+          yield* deliverAndTake(team, message(team, { user: dana, text: "Frist", ts: live(1) }));
+          team.recordedRooms.told.splice(0);
+          yield* deliverAndTake(
+            team,
+            slackEvents.messageChanged(teamId, general, { user: dana, text: "First", ts: live(1) }, live(5)),
+            // Slack's language detection: the same text again.
+            slackEvents.messageChanged(teamId, general, { user: dana, text: "First", ts: live(1) }, live(6)),
+            // An edit of a live message Zeke never saw: saved as it is now.
+            slackEvents.messageChanged(teamId, general, { user: dana, text: "Unseen", ts: live(2) }, live(7)),
+            // An edit of a history message: the history copy brings it.
+            slackEvents.messageChanged(teamId, general, { user: dana, text: "Old", ts: boundary }, live(8)),
+          );
+          const texts = (yield* mainList(team, linked)).map((entry) => [entry.text, entry.editedAt !== null]);
+          assert.deepStrictEqual(texts, [
+            ["First", true],
+            ["Unseen", false],
+          ]);
+          assert.strictEqual(
+            team.recordedRooms.told.filter((entry) => entry.command.kind === "MessagesChanged").length,
+            1,
+          );
+
+          // Deleted, and deleted before it arrives: a late copy is skipped.
+          yield* deliverAndTake(
+            team,
+            slackEvents.messageDeleted(teamId, general, live(1), live(9)),
+            slackEvents.messageDeleted(teamId, general, live(3), live(10)),
+            message(team, { user: dana, text: "Too late", ts: live(3) }),
+          );
+          assert.deepStrictEqual(
+            (yield* mainList(team, linked)).map((entry) => entry.text),
+            ["Unseen"],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "someone of another company, with their company's name, and an app's message with buttons",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          team.slack.addUser({
+            id: partner,
+            teamId: team.slack.teams.partner.id,
+            realName: "Pat Partner",
+          });
+          team.slack.addBot({ id: "B0000NOR01", appId: "A0000NOR01", name: "Northwind Alerts" });
+          yield* deliverAndTake(
+            team,
+            message(team, { user: partner, text: "Hello from the partner", ts: live(1) }),
+            message(team, {
+              subtype: "bot_message",
+              bot_id: "B0000NOR01",
+              text: "Deploy finished: api 4.12.0 is live.",
+              ts: live(2),
+              blocks: [
+                { type: "section", text: { type: "mrkdwn", text: "Deploy finished" } },
+                {
+                  type: "actions",
+                  elements: [{ type: "button", text: { type: "plain_text", text: "Roll back" } }],
+                },
+              ],
+            }),
+          );
+          const [fromPartner, fromApp] = yield* mainList(team, linked);
+          assert.strictEqual(fromPartner?.slackAuthor?.name, "Pat Partner");
+          assert.strictEqual(fromPartner?.slackAuthor?.company, "Example Partner");
+          assert.strictEqual(fromPartner?.slackAuthor?.kind, "person");
+          assert.strictEqual(fromApp?.slackAuthor?.kind, "app");
+          assert.strictEqual(fromApp?.slackAuthor?.name, "Northwind Alerts");
+          assert.isTrue(fromApp?.slackAuthor?.hasPicture);
+          assert.strictEqual(
+            fromApp?.openInSlackUrl,
+            `https://example-team.slack.com/archives/${general}/p${live(2).replace(".", "")}`,
+          );
+          assert.isNull(fromPartner?.openInSlackUrl ?? null);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "reactions: someone only in Slack's, a member's, and a custom emoji's",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const teamId = team.slack.teams.test.id;
+          yield* deliverAndTake(team, message(team, { user: team.slack.people.ada.id, text: "Ship it", ts: live(1) }));
+          team.recordedRooms.told.splice(0);
+          const react = (user: string, reaction: string, type: "reaction_added" | "reaction_removed" = "reaction_added") =>
+            slackEvents.reaction(teamId, { type, user, reaction, channel: general, ts: live(1) });
+          yield* deliverAndTake(
+            team,
+            react(dana, "eyes"),
+            react(team.slack.people.linus.id, "eyes"),
+            react(dana, "eyes"),
+            react(dana, "party-parrot"),
+            react(dana, "thumbsup::skin-tone-3"),
+            react(dana, "thumbsup::skin-tone-3", "reaction_removed"),
+          );
+          const saved = only(yield* mainList(team, linked, team.linus));
+          assert.deepStrictEqual(
+            saved.reactions.map((reaction) => ({
+              emoji: reaction.emoji,
+              count: reaction.count,
+              reacted: reaction.reacted,
+              names: reaction.people.map((person) => person.name),
+            })),
+            [{ emoji: "👀", count: 2, reacted: true, names: ["Dana Okafor"] }],
+          );
+          assert.match(saved.reactions[0]?.people[0]?.userId ?? "", /^slack:/);
+          const changes = team.recordedRooms.told.filter(
+            (entry) => entry.command.kind === "MessagesChanged",
+          );
+          // Dana's eyes, Linus's eyes, the tone added and taken back.
+          assert.strictEqual(changes.length, 4);
+          // Linus is a member: Ada, the author, is told of his reaction alone.
+          const reacted = changes.flatMap((entry) =>
+            entry.command.kind === "MessagesChanged" && entry.command.reacted !== null
+              ? [entry.command.reacted?.reactorUserId]
+              : [],
+          );
+          assert.deepStrictEqual(reacted, [team.linus.user.id]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "Slack's rate limit makes the event wait, for every consumer, and it goes once the pause ends",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          team.slack.addUser({ id: "U0000NEW01", teamId: team.slack.teams.test.id, realName: "Newcomer Example" });
+          team.slack.rateLimitNext("users.info", 42);
+          const first = yield* deliverAndTake(
+            team,
+            message(team, { user: "U0000NEW01", text: "Hi all", ts: live(1) }),
+          );
+          assert.strictEqual(first[0]?.retryInSeconds, 42);
+          assert.deepStrictEqual(yield* mainList(team, linked), []);
+          // A second event that needs the same method waits for the same pause.
+          const second = yield* deliverAndTake(
+            team,
+            message(team, { user: "U0000NEW02", text: "Hi too", ts: live(2) }),
+          );
+          assert.isAtLeast(second[0]?.retryInSeconds ?? 0, 40);
+          const due = yield* onDatabase(team.database, makeSlackEventsDueForTests(team.workspaceId));
+          yield* team.slackService.takeEvents(due);
+          assert.deepStrictEqual(
+            (yield* mainList(team, linked)).map((entry) => entry.text),
+            ["Hi all"],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a token revoked while reading marks that account and reads with the next one",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          team.slack.addUser({ id: "U0000NEW01", teamId: team.slack.teams.test.id, realName: "Newcomer Example" });
+          team.slack.revokePerson(team.slack.people.ada.id);
+          yield* deliverAndTake(team, message(team, { user: "U0000NEW01", text: "Hi all", ts: live(1) }));
+          assert.strictEqual(only(yield* mainList(team, linked)).slackAuthor?.name, "Newcomer Example");
+          assert.isTrue(
+            team.recordedRooms.told.some((entry) => entry.command.kind === "SlackChanged"),
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "logs no text, name or id",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          yield* linkGeneral(team);
+          team.slack.addUser({ id: "U0000NEW01", teamId: team.slack.teams.test.id, realName: "Newcomer Example" });
+          team.slack.rateLimitNext("users.info", 5);
+          yield* deliverAndTake(
+            team,
+            message(team, { user: "U0000NEW01", text: "A secret plan", ts: live(1) }),
+            message(team, { user: dana, text: "Another secret", ts: live(2) }),
+          );
+          const logs = team.logLines.join("\n");
+          for (const secret of [
+            "A secret plan",
+            "Another secret",
+            "Newcomer Example",
+            "Dana Okafor",
+            "U0000NEW01",
+            dana,
+            general,
+            team.workspaceId,
+            live(1),
+          ]) {
+            assert.notInclude(logs, secret);
+          }
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("the consumer's parts", () => {
+  it("compares Slack timestamps as numbers", () => {
+    assert.isTrue(isTsAfter("1700000001.000001", "1700000000.999999"));
+    assert.isFalse(isTsAfter("1700000000.000010", "1700000000.00001"));
+    assert.isTrue(isTsAfter("1700000000.00002", "1700000000.000010"));
+    assert.isFalse(isTsAfter("1700000000.000100", "1700000000.000100"));
+    assert.isTrue(isTsAfter("10000000000.0", "9999999999.9"));
+  });
+
+  it.effect("makes RFC 9562's version 5 ids", () =>
+    Effect.gen(function* () {
+      // RFC 9562 appendix A.4: the DNS namespace and "www.example.com".
+      assert.strictEqual(
+        yield* uuidV5("6ba7b810-9dad-11d1-80b4-00c04fd430c8", "www.example.com"),
+        "2ed6657d-e927-568b-95e1-2665a8aea6a2",
+      );
+    }),
+  );
+
+  it("knows an app's buttons and menus", () => {
+    assert.isTrue(
+      hasInteractiveParts({ ts: "1.1", blocks: [{ type: "actions", elements: [] }] }),
+    );
+    assert.isTrue(
+      hasInteractiveParts({
+        ts: "1.1",
+        blocks: [{ type: "section", accessory: { type: "static_select" } }],
+      }),
+    );
+    assert.isTrue(hasInteractiveParts({ ts: "1.1", attachments: [{ actions: [{ type: "button" }] }] }));
+    assert.isFalse(hasInteractiveParts({ ts: "1.1", blocks: [{ type: "section" }] }));
+  });
+});

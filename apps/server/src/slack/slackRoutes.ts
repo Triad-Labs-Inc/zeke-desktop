@@ -749,7 +749,8 @@ const slackEvents = Effect.gen(function* () {
   }
   const teamId = envelope.value.team_id;
   const eventType = envelope.value.event.type;
-  if (queuedEventTypes.has(eventType)) {
+  // An archive or unarchive comes as a `message` of its subtype: a channel event, worked here.
+  if (queuedEventTypes.has(eventType) && Option.isNone(channelEventOf(json))) {
     const { event_id: eventId, event_time: eventTime } = envelope.value;
     if (eventId === undefined || eventTime === undefined || !Number.isSafeInteger(eventTime)) {
       return received;
