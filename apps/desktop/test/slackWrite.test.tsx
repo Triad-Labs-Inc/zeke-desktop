@@ -7,7 +7,11 @@ import type {
   SlackViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
-import { slackMessageRefusal } from "@zeke/shared/workspacePermissions";
+import {
+  slackAccountNeededRefusal,
+  slackMessageRefusal,
+  slackModeratorRefusal,
+} from "@zeke/shared/workspacePermissions";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import { slackLockedReason } from "../src/renderer/components/slack-connect-bar.tsx";
@@ -123,7 +127,10 @@ const own = (text: string, slackNotSent: boolean): ChannelMessages["messages"][n
 });
 
 /** The workspace's Slack connection, with the person's own account `account`. */
-const slack = (account: "connected" | null): SlackViewEncoded => ({
+const slack = (
+  account: "connected" | "revoked" | null,
+  notice: string | null = null,
+): SlackViewEncoded => ({
   _tag: "SlackView",
   workspace: {
     accountId: adaAccount.id,
@@ -141,7 +148,11 @@ const slack = (account: "connected" | null): SlackViewEncoded => ({
       account:
         account === null
           ? null
-          : { status: "connected", revokedReason: null, connectedAt: "2026-11-20T10:00:00.000Z" },
+          : {
+              status: account,
+              revokedReason: account === "revoked" ? "slack" : null,
+              connectedAt: "2026-11-20T10:00:00.000Z",
+            },
     },
     connecting: "idle",
     canRetryFinish: false,
@@ -154,7 +165,7 @@ const slack = (account: "connected" | null): SlackViewEncoded => ({
     people: null,
     channels: null,
   },
-  notice: null,
+  notice,
 });
 
 describe("the message box of a channel synced with Slack", () => {
@@ -299,10 +310,319 @@ describe("deletes Slack did not take", () => {
     });
     render(<App />);
     const list = await screen.findByRole("region", { name: "Not deleted in Slack" });
-    expect(list.textContent).toContain("A message you deleted");
+    expect(list.textContent).toContain("Not deleted in Slack (sent");
     await user.click(within(list).getByRole("button", { name: "Try again" }));
     expect(zeke.messageCalls.filter((call) => call.name === "retrySlackSync")).toEqual([
       { name: "retrySlackSync", arguments: [adaAccount.id, engineId, "c-general", "m-gone"] },
+    ]);
+  });
+});
+
+describe("the locked box, more", () => {
+  it("asks to connect again when the person's own Slack stopped working, and shows a failed connection", async () => {
+    stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels,
+      messages: messages([own("Hello", false)]),
+      slack: slack("revoked", "Zeke could not start a connection to Slack. Try again."),
+    });
+    render(<App />);
+    expect(await screen.findByText("Your Slack connection stopped working")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Connect Slack again" })).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "Message #general" })).toBeNull();
+    const bar = screen
+      .getByText("Your Slack connection stopped working")
+      .closest<HTMLElement>("[data-slack-locked]")!;
+    expect(within(bar).getByRole("status").textContent).toBe(
+      "Zeke could not start a connection to Slack. Try again.",
+    );
+  });
+
+  it("asks for the connection again on focus with Settings closed, and unlocks when it is connected", async () => {
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels,
+      messages: messages([]),
+      slack: slack(null),
+    });
+    render(<App />);
+    await screen.findByText(slackLockedReason);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(zeke.slackCalls.map((call) => call.name)).toContain("reloadSlack");
+    // The person connected in the browser: the answer unlocks the box.
+    act(() => zeke.pushSlack(slack("connected")));
+    expect(await screen.findByRole("textbox", { name: "Message #general" })).toBeTruthy();
+  });
+
+  it("keeps what was typed when the link is turned off meanwhile, and drops Slack's cap", async () => {
+    const user = userEvent.setup();
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels,
+      messages: messages([]),
+      slack: slack("connected"),
+    });
+    render(<App />);
+    const box = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+      name: "Message #general",
+    });
+    await user.click(box);
+    await user.paste("a".repeat(4001));
+    expect(screen.getByRole("alert").textContent).toBe("This message is 1 character too long.");
+    act(() => zeke.pushChannels(notSyncedChannels));
+    const still = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message #general" });
+    expect(still.value).toBe("a".repeat(4001));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("Slack's limit in the box", () => {
+  it("counts the text as Slack will hold it: an emoji as two, an ampersand as five", async () => {
+    const user = userEvent.setup();
+    stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels,
+      messages: messages([]),
+      slack: slack("connected"),
+    });
+    render(<App />);
+    const box = await screen.findByRole("textbox", { name: "Message #general" });
+    await user.click(box);
+    await user.paste(`${"😀".repeat(2000)}a`);
+    expect(screen.getByRole("alert").textContent).toBe("This message is 1 character too long.");
+    await user.clear(box);
+    await user.paste("&".repeat(801));
+    expect(screen.getByRole("alert").textContent).toBe("This message is 5 characters too long.");
+  });
+
+  it("caps an edit too", async () => {
+    const user = userEvent.setup();
+    stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels,
+      messages: messages([own("Short", false)]),
+      slack: slack("connected"),
+    });
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const row = within(list).getAllByRole("listitem")[0]!;
+    await user.hover(row);
+    await user.keyboard("e");
+    const edit = await within(row).findByRole("textbox", { name: "Edit message" });
+    await user.clear(edit);
+    await user.paste("<".repeat(1001));
+    expect(within(row).getByRole("alert").textContent).toBe(
+      "This message is 4 characters too long.",
+    );
+  });
+});
+
+/** The messages view of #general with `shown` and the channel fields `extra`. */
+const withSlack = (
+  shown: ChannelMessages["messages"],
+  extra: Partial<ChannelMessages> = {},
+): MessagesViewEncoded => {
+  const view = messages(shown);
+  return { ...view, channel: { ...view.channel!, ...extra } };
+};
+
+/** Ada's message `id` that did not reach Slack, for `reason`. */
+const reasoned = (id: string, text: string, reason: string) => ({
+  ...own(text, true),
+  id,
+  slackNotSentReason: reason,
+});
+
+/** Grace's message `id`, from Slack or not. */
+const others = (id: string, text: string, fromSlack: boolean) => ({
+  ...own(text, false),
+  id,
+  author: { userId: "u-grace", name: "Grace Hopper" },
+  isOwn: false,
+  canEdit: false,
+  ...(fromSlack ? { fromSlack: true as const } : {}),
+});
+
+describe("what did not reach Slack, more", () => {
+  it("says why, offers Try again only where it helps, shows it pending, then Sent to Slack", async () => {
+    const user = userEvent.setup();
+    const both = [
+      reasoned("m-1", "Busy one", "unavailable"),
+      reasoned("m-2", "Long one", "too-long"),
+    ];
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels,
+      messages: withSlack(both),
+      // The main process answers the press with the view that holds it out.
+      answerMessages: { retrySlackSync: withSlack(both, { slackRetrying: ["m-1"] }) },
+      slack: slack("connected"),
+    });
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const busy = within(list)
+      .getAllByRole("listitem")
+      .find((item) => item.textContent?.includes("Busy one"))!;
+    const long = within(list)
+      .getAllByRole("listitem")
+      .find((item) => item.textContent?.includes("Long one"))!;
+    expect(busy.textContent).toContain("Not sent to Slack. Slack is busy, try again later.");
+    expect(long.textContent).toContain("Not sent to Slack. It's too long for Slack.");
+    expect(within(long).queryByRole("button", { name: "Try again" })).toBeNull();
+    const tryAgain = within(busy).getByRole("button", { name: "Try again" });
+    await user.click(tryAgain);
+    await user.click(within(busy).getByRole("button", { name: /Try/ }));
+    // The main process is asked once; the press is out, and the button waits.
+    const pending = within(busy).getByRole("button", { name: "Trying again…" });
+    expect(
+      pending.getAttribute("aria-disabled") ?? pending.getAttribute("disabled"),
+    ).not.toBeNull();
+    expect(zeke.messageCalls.filter((call) => call.name === "retrySlackSync").length).toBe(1);
+    // The press left the focus on the button, which stays focusable while it waits.
+    expect(document.activeElement).toBe(pending);
+    act(() =>
+      zeke.pushMessages(
+        withSlack(
+          [{ ...own("Busy one", false), change: 2 }, reasoned("m-2", "Long one", "too-long")],
+          {
+            slackSent: ["m-1"],
+          },
+        ),
+      ),
+    );
+    const sent = within(busy).getByRole("status");
+    expect(sent.textContent).toBe("Sent to Slack.");
+    expect(document.activeElement).toBe(sent);
+  });
+
+  it("offers Try again in the thread panel too", async () => {
+    const user = userEvent.setup();
+    const parent = { ...own("Thread start", false), id: "m-parent" };
+    const reply = {
+      ...own("A reply", true),
+      id: "m-reply",
+      sequence: 2,
+      reply: {
+        parentMessageId: "m-parent",
+        parentSequence: 1,
+        parentExcerpt: "Thread start",
+        parentExcerptCut: false,
+        alsoInChannel: false,
+      },
+      slackNotSentReason: "not-in-channel",
+    };
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels,
+      messages: withSlack([parent], {
+        thread: {
+          parentMessageId: parent.id,
+          parent,
+          replies: [reply],
+          status: "loaded",
+          hasOlder: false,
+          olderStatus: "idle",
+          unsent: [],
+        },
+      }),
+      slack: slack("connected"),
+    });
+    render(<App />);
+    const panel = await screen.findByRole("complementary", { name: "Thread" });
+    expect(panel.textContent).toContain("You're not in this channel in Slack.");
+    await user.click(within(panel).getByRole("button", { name: "Try again" }));
+    expect(zeke.messageCalls.filter((call) => call.name === "retrySlackSync")).toEqual([
+      { name: "retrySlackSync", arguments: [adaAccount.id, engineId, "c-general", "m-reply"] },
+    ]);
+  });
+
+  it("says Connect your Slack in the failed line of an edit, a delete and a reaction refused for the account", async () => {
+    stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels,
+      messages: withSlack([own("Changed", false)], {
+        edits: [
+          { messageId: "m-1", text: "Changed again", status: "failed", problem: "slack-account" },
+        ],
+        reactionFailures: [{ messageId: "m-1", emoji: "👍", on: true, problem: "slack-account" }],
+      }),
+      slack: slack("connected"),
+    });
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    expect(list.textContent).toContain(`Not saved. ${slackAccountNeededRefusal}.`);
+    expect(list.textContent).toContain(`Reaction not added. ${slackAccountNeededRefusal}.`);
+    cleanup();
+    stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels,
+      messages: withSlack([own("Gone soon", false)], {
+        deletes: [{ messageId: "m-1", status: "failed", problem: "slack-account" }],
+      }),
+      slack: slack("connected"),
+    });
+    render(<App />);
+    const again = await screen.findByRole("region", { name: "Messages in #general" });
+    expect(again.textContent).toContain(`Not deleted. ${slackAccountNeededRefusal}.`);
+  });
+
+  it("shows a moderator Delete off with why: another member's message is theirs to delete, Slack's is Slack's", async () => {
+    const user = userEvent.setup();
+    stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: {
+        ...workspaces,
+        accounts: [
+          {
+            accountId: adaAccount.id,
+            status: "loaded",
+            workspaces: [{ id: engineId, name: "Analytical Engine", role: "admin" }],
+          },
+        ],
+      },
+      channels,
+      messages: withSlack(
+        [others("m-zeke", "From Zeke", false), others("m-slack", "From Slack", true)],
+        {
+          slackModerated: true,
+        },
+      ),
+      slack: slack("connected"),
+    });
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const menuOf = async (text: string) => {
+      const row = within(list)
+        .getAllByRole("listitem")
+        .find((item) => item.textContent?.includes(text))!;
+      await user.hover(row);
+      const bar = within(row).getByRole("toolbar", { name: "Message actions" });
+      await user.click(within(bar).getByRole("button", { name: "More" }));
+      const menu = await screen.findByRole("menu");
+      const items = within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent);
+      await user.keyboard("{Escape}");
+      return items;
+    };
+    expect(await menuOf("From Zeke")).toEqual([
+      "Copy text",
+      `Delete message…, ${slackModeratorRefusal}`,
+    ]);
+    expect(await menuOf("From Slack")).toEqual([
+      "Copy text",
+      `Delete message…, ${slackMessageRefusal}`,
     ]);
   });
 });

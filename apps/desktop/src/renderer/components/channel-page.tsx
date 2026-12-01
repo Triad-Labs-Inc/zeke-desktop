@@ -358,6 +358,7 @@ export function ChannelPage({
               </div>
               <SlackNotDeletedList
                 rows={shownMessages?.slackNotDeleted ?? []}
+                retrying={shownMessages?.slackRetrying ?? []}
                 onRetry={slackActions.retrySlackSync}
               />
               {postingBar ?? (

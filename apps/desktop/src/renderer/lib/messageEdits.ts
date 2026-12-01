@@ -1,3 +1,4 @@
+import { slackAccountNeededRefusal } from "@zeke/shared/workspacePermissions";
 import type {
   ChannelMessagesViewEncoded,
   EditAvailability,
@@ -41,6 +42,7 @@ const problemSentences: Readonly<Record<MessageEditProblem, string>> = {
   "not-allowed": "You can no longer edit this message.",
   "person-left": "This person is no longer in the workspace.",
   invalid: "The new text is too long or only spaces.",
+  "slack-account": `${slackAccountNeededRefusal}.`,
   "not-done": "Zeke could not save it.",
 };
 

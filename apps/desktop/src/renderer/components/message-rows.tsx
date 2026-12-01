@@ -4,6 +4,7 @@ import {
   type MessageViewEncoded,
   type OlderMessagesStatus,
   slackMessageRefusal,
+  slackModeratorRefusal,
 } from "@zeke/shared";
 import { savesEmptyText } from "@zeke/shared/messageText";
 import { ChevronRightIcon, MessageSquareIcon, TrashIcon } from "lucide-react";
@@ -82,7 +83,7 @@ import {
   slackAuthorKeyOf,
   slackAuthorOfKey,
 } from "./slack-profile.tsx";
-import { SlackNotSentLine } from "./slack-not-sent.tsx";
+import { SlackNotSentLine, slackLineKeyOf, slackLineOfKey } from "./slack-not-sent.tsx";
 import { AvatarGroup } from "./ui/avatar.tsx";
 import { Button } from "./ui/button.tsx";
 import {
@@ -179,6 +180,8 @@ export function MessageRows({
   onOpenLink,
   onOpenInSlack,
   onRetrySlack,
+  slackRetrying = noIds,
+  slackSent = noIds,
   onOpenThread,
 }: {
   messages: ReadonlyArray<MessageViewEncoded>;
@@ -200,8 +203,14 @@ export function MessageRows({
   onOpenInSlack: (messageId: string) => void;
   /** Try again on "Not sent to Slack" under one of the person's messages. */
   onRetrySlack: (messageId: string) => Promise<unknown>;
+  /** The messages whose Try again is out (`ChannelMessagesView.slackRetrying`). */
+  slackRetrying?: ReadonlyArray<string> | undefined;
+  /** The messages whose Try again went through (`ChannelMessagesView.slackSent`). */
+  slackSent?: ReadonlyArray<string> | undefined;
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
 }) {
+  const retryingSet = useMemo(() => new Set(slackRetrying), [slackRetrying]);
+  const sentSet = useMemo(() => new Set(slackSent), [slackSent]);
   const reactionFailures = useMemo(
     () => reactionFailuresByMessage(reacting.failures),
     [reacting.failures],
@@ -250,7 +259,16 @@ export function MessageRows({
     // and a moderator (`deleteAsOf` is off for it).
     const fromSlack = message.fromSlack === true;
     const editInSlack = fromSlack && message.isOwn && !message.canEdit;
-    const deleteInSlack = fromSlack && !canDelete && (message.isOwn || deleting.moderates);
+    // Delete off with its reason: a message from Slack is changed in Slack;
+    // in a channel synced with Slack, someone else's message from Zeke is
+    // its author's to delete (`slackModeratorRefusal`).
+    const deleteRefusal = canDelete
+      ? null
+      : fromSlack && (message.isOwn || deleting.moderates || deleting.slackModerated)
+        ? slackMessageRefusal
+        : deleting.slackModerated && !message.isOwn && message.event === null
+          ? slackModeratorRefusal
+          : null;
     return message.event === null ? (
       <MessageRow
         key={message.id}
@@ -283,7 +301,7 @@ export function MessageRows({
         onCancelEdit={editing.onCancel}
         canDelete={canDelete}
         editInSlack={editInSlack}
-        deleteInSlack={deleteInSlack}
+        deleteRefusal={deleteRefusal}
         deleteStatus={pendingDelete?.status ?? null}
         deleteProblem={pendingDelete?.problem ?? null}
         onDelete={deleting.onDelete}
@@ -298,7 +316,7 @@ export function MessageRows({
         onDismissReaction={reacting.onDismiss}
         onOpenLink={onOpenLink}
         onOpenInSlack={onOpenInSlack}
-        slackNotSent={message.slackNotSent === true}
+        slackLineKey={slackLineKeyOf(message, retryingSet, sentSet)}
         onRetrySlack={onRetrySlack}
         onOpenThread={onOpenThread}
         {...threadOf(message)}
@@ -582,7 +600,7 @@ const MessageRow = memo(function MessageRow({
   startsNew,
   onOpenLink,
   onOpenInSlack,
-  slackNotSent,
+  slackLineKey,
   onRetrySlack,
   onOpenThread,
   openThreadId,
@@ -608,7 +626,7 @@ const MessageRow = memo(function MessageRow({
   onCancelEdit,
   canDelete,
   editInSlack,
-  deleteInSlack,
+  deleteRefusal,
   deleteStatus,
   deleteProblem,
   onDelete,
@@ -650,8 +668,12 @@ const MessageRow = memo(function MessageRow({
   startsNew: boolean;
   onOpenLink: (url: string) => void;
   onOpenInSlack: (messageId: string) => void;
-  /** Something the person wrote about it did not reach Slack (`MessageView.slackNotSent`). */
-  slackNotSent: boolean;
+  /**
+   * Where something the person wrote about it stands with Slack
+   * (`slackLineKeyOf`: not sent and why, a Try again out, or sent), or
+   * `null` for no line.
+   */
+  slackLineKey: string | null;
   onRetrySlack: (messageId: string) => Promise<unknown>;
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
   /** When its text was last edited, `null` when never. */
@@ -682,11 +704,12 @@ const MessageRow = memo(function MessageRow({
    */
   editInSlack: boolean;
   /**
-   * Whether it came from Slack and the person would otherwise delete it
-   * (the member matched to its author, or a moderator): the More menu
-   * shows Delete off, and says to do it in Slack.
+   * Why the More menu shows Delete off on it, or `null` for none: it came
+   * from Slack and the person would otherwise delete it (the member
+   * matched to its author, or a moderator), or, in a channel synced with
+   * Slack, it is someone else's and the person would moderate.
    */
-  deleteInSlack: boolean;
+  deleteRefusal: string | null;
   /** Where the person's delete of it stands, or `null` for none. */
   deleteStatus: "deleting" | "failed" | null;
   deleteProblem: ListDeleting["deletes"][number]["problem"];
@@ -744,7 +767,7 @@ const MessageRow = memo(function MessageRow({
     filesHeight +
     (filesNotCopied > 0 ? filesNotCarriedOverHeight : 0) +
     (opensInSlack ? openInSlackHeight : 0) +
-    (slackNotSent && !deleting ? slackNotSentHeight : 0) +
+    (slackLineKey !== null && !deleting ? slackNotSentHeight : 0) +
     (hasThreadLine ? threadLineHeight : 0) +
     (showsReactions ? reactionsHeight : 0);
   return (
@@ -874,8 +897,12 @@ const MessageRow = memo(function MessageRow({
           {opensInSlack ? (
             <OpenInSlack messageId={messageId} onOpenInSlack={onOpenInSlack} />
           ) : null}
-          {slackNotSent && !deleting ? (
-            <SlackNotSentLine messageId={messageId} onRetry={onRetrySlack} />
+          {slackLineKey !== null && !deleting ? (
+            <SlackNotSentLine
+              messageId={messageId}
+              state={slackLineOfKey(slackLineKey)}
+              onRetry={onRetrySlack}
+            />
           ) : null}
           {editFailedShown ? (
             <FailedChangeLine
@@ -958,7 +985,7 @@ const MessageRow = memo(function MessageRow({
             canEdit={canEdit}
             canDelete={canDelete}
             editInSlack={editInSlack}
-            deleteInSlack={deleteInSlack}
+            deleteRefusal={deleteRefusal}
             text={text}
             pendingText={pendingText}
             mentionsKey={mentionsKey}
@@ -992,7 +1019,7 @@ const MessageRow = memo(function MessageRow({
  * destructive colour, with its key's hint (Backspace, ⌫ on a Mac); off
  * with the reason while deleting is blocked, as Edit is. It opens the
  * list's confirmation. On a message from Slack, each of Edit and Delete
- * the person would otherwise have (`editInSlack`, `deleteInSlack`) is
+ * the person would otherwise have (`editInSlack`, `deleteRefusal`) is
  * there, off, saying to do it in Slack: its matched author sees both, a
  * moderator only Delete, as on any message. Mounted on one row at a time
  * (`lib/messageBar.ts`), so a button added here costs one row, not the
@@ -1006,7 +1033,7 @@ function RowBar({
   canEdit,
   canDelete,
   editInSlack,
-  deleteInSlack,
+  deleteRefusal,
   text,
   pendingText,
   mentionsKey,
@@ -1027,7 +1054,7 @@ function RowBar({
   canEdit: boolean;
   canDelete: boolean;
   editInSlack: boolean;
-  deleteInSlack: boolean;
+  deleteRefusal: string | null;
   text: string;
   pendingText: string | null;
   mentionsKey: string | null;
@@ -1122,12 +1149,12 @@ function RowBar({
               )}
             </DropdownMenuItem>
           </>
-        ) : deleteInSlack ? (
+        ) : deleteRefusal !== null ? (
           <>
             <DropdownMenuSeparator className="mx-0 my-0" />
             <DropdownMenuItem variant="destructive" disabled>
               Delete message…
-              <SlackRefusalShortcut />
+              <SlackRefusalShortcut refusal={deleteRefusal} />
             </DropdownMenuItem>
           </>
         ) : null}
@@ -1136,12 +1163,12 @@ function RowBar({
   );
 }
 
-/** Why an item is off on a message from Slack, read with the item's name: a disabled item shows no tooltip. */
-function SlackRefusalShortcut() {
+/** Why an item is off in a channel synced with Slack, read with the item's name: a disabled item shows no tooltip. */
+function SlackRefusalShortcut({ refusal = slackMessageRefusal }: { refusal?: string }) {
   return (
     <DropdownMenuShortcut aria-hidden={false}>
       <span className="sr-only">, </span>
-      {slackMessageRefusal}
+      {refusal}
     </DropdownMenuShortcut>
   );
 }
@@ -1165,6 +1192,9 @@ const openInSlackHeight = 20;
 
 /** The height of "Not sent to Slack" with its Try again, for the row's estimate. */
 const slackNotSentHeight = 28;
+
+/** No ids: the default of a list's Slack lines, one array for every render. */
+const noIds: ReadonlyArray<string> = [];
 
 /**
  * The height of {@link ReactionPills} in one line: 6 pixels above it and

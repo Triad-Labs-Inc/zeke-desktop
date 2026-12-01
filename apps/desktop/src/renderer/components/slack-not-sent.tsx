@@ -1,51 +1,132 @@
-import { useId, useState } from "react";
+import { slackNotSentSentence, slackRetryHelps } from "@zeke/shared/slackNotSent";
+import { useEffect, useId, useRef, useState } from "react";
 import { shortWhen } from "../lib/messageGroups.ts";
-import { Button } from "./ui/button.tsx";
+import { PlainButton } from "./ui/button.tsx";
 
 /**
- * Under a message the person wrote (or changed, or reacted to) in a
- * channel synced with Slack, when that did not reach Slack
- * (`MessageView.slackNotSent`): a quiet line, with Try again, which asks
- * the server to send it again as them. The line goes when the message's
- * change comes back.
+ * Where one of the person's writes stands with Slack, as a line: what did
+ * not reach Slack, why, and Try again when it can help.
+ *
+ * - `not-sent`: `lead` ("Not sent to Slack.", "Not deleted in Slack.") and
+ *   the reason's sentence, with Try again unless only a change in Slack
+ *   would help (`slackRetryHelps`).
+ * - `retrying`: the same, Try again off and pending, until a read of the
+ *   message says how it went (the main process takes no second press).
+ * - `done`: `doneText` ("Sent to Slack.", "Deleted in Slack."), a quiet
+ *   status that is announced; the focus, if it was on Try again, moves to
+ *   it, so it is not lost when the button goes.
  */
-export function SlackNotSentLine({
+export type SlackLineState =
+  | { readonly kind: "not-sent" | "retrying"; readonly reason: string | null }
+  | { readonly kind: "done" };
+
+export function SlackSyncLine({
   messageId,
+  state,
+  lead,
+  doneText,
   onRetry,
 }: {
   messageId: string;
+  state: SlackLineState;
+  lead: string;
+  doneText: string;
   onRetry: (messageId: string) => Promise<unknown>;
 }) {
   const reasonId = useId();
+  const doneRef = useRef<HTMLParagraphElement>(null);
+  // Whether Try again held the focus when the line last changed.
+  const [focusWasOnRetry, setFocusWasOnRetry] = useState(false);
+  useEffect(() => {
+    if (state.kind === "done" && focusWasOnRetry) {
+      doneRef.current?.focus();
+    }
+  }, [state.kind, focusWasOnRetry]);
+  if (state.kind === "done") {
+    return (
+      <p
+        ref={doneRef}
+        role="status"
+        tabIndex={-1}
+        className="pt-0.5 text-xs/[18px] text-muted-foreground outline-none"
+      >
+        {doneText}
+      </p>
+    );
+  }
+  const retrying = state.kind === "retrying";
   return (
     <div className="flex flex-wrap items-center gap-2 pt-0.5">
-      <p id={reasonId} className="text-xs/[18px] text-muted-foreground">
-        Not sent to Slack.
+      <p id={reasonId} role="status" className="text-xs/[18px] text-muted-foreground">
+        <span className="font-medium text-foreground">{lead}</span>{" "}
+        {slackNotSentSentence(state.reason)}
       </p>
-      <Button
-        variant="outline"
-        className="px-2 py-0.5"
-        aria-describedby={reasonId}
-        pendingAnnouncement="Sending to Slack"
-        onClick={() => onRetry(messageId)}
-      >
-        Try again
-      </Button>
+      {slackRetryHelps(state.reason) ? (
+        // A plain button: off while the press is out, it keeps the focus
+        // (`aria-disabled`), so the focus is never dropped on the page.
+        <PlainButton
+          variant="outline"
+          className="px-2 py-0.5"
+          aria-describedby={reasonId}
+          disabled={retrying}
+          onFocus={() => setFocusWasOnRetry(true)}
+          onBlur={() => setFocusWasOnRetry(false)}
+          onClick={() => void onRetry(messageId)}
+        >
+          {retrying ? "Trying again…" : "Try again"}
+        </PlainButton>
+      ) : null}
     </div>
   );
 }
 
 /**
+ * Under a message the person wrote (or changed, or reacted to) in a
+ * channel synced with Slack, when that did not reach Slack
+ * (`MessageView.slackNotSent`, with its reason).
+ */
+export function SlackNotSentLine({
+  messageId,
+  state,
+  onRetry,
+}: {
+  messageId: string;
+  state: SlackLineState;
+  onRetry: (messageId: string) => Promise<unknown>;
+}) {
+  return (
+    <SlackSyncLine
+      messageId={messageId}
+      state={state}
+      lead="Not sent to Slack."
+      doneText="Sent to Slack."
+      onRetry={onRetry}
+    />
+  );
+}
+
+/** A row of "Not deleted in Slack" (`ChannelMessagesView.slackNotDeleted`). */
+export interface SlackNotDeletedRow {
+  readonly messageId: string;
+  readonly sentAt: string;
+  readonly reason?: string | undefined;
+  readonly done?: true | undefined;
+}
+
+/**
  * The person's messages deleted in Zeke whose delete did not reach Slack
  * (`ChannelMessagesView.slackNotDeleted`): a deleted message shows nowhere
- * else, so they are listed above the message box, "Not deleted in Slack",
- * each with Try again, which asks the server to delete it in Slack again.
+ * else, so they are listed above the message box, each with the same line
+ * as a message's, led by "Not deleted in Slack." and when it was sent.
  */
 export function SlackNotDeletedList({
   rows,
+  retrying,
   onRetry,
 }: {
-  rows: ReadonlyArray<{ readonly messageId: string; readonly sentAt: string }>;
+  rows: ReadonlyArray<SlackNotDeletedRow>;
+  /** The messages whose Try again is out (`ChannelMessagesView.slackRetrying`). */
+  retrying: ReadonlyArray<string>;
   onRetry: (messageId: string) => Promise<unknown>;
 }) {
   // When the list came on screen, for "sent yesterday at 14:05".
@@ -58,7 +139,20 @@ export function SlackNotDeletedList({
       <ul className="flex flex-col gap-1">
         {rows.map((row) => (
           <li key={row.messageId}>
-            <SlackNotDeletedLine row={row} now={now} onRetry={onRetry} />
+            <SlackSyncLine
+              messageId={row.messageId}
+              state={
+                row.done === true
+                  ? { kind: "done" }
+                  : {
+                      kind: retrying.includes(row.messageId) ? "retrying" : "not-sent",
+                      reason: row.reason ?? null,
+                    }
+              }
+              lead={`Not deleted in Slack (sent ${shortWhen(row.sentAt, now)}).`}
+              doneText={`Deleted in Slack (sent ${shortWhen(row.sentAt, now)}).`}
+              onRetry={onRetry}
+            />
           </li>
         ))}
       </ul>
@@ -66,30 +160,32 @@ export function SlackNotDeletedList({
   );
 }
 
-function SlackNotDeletedLine({
-  row,
-  now,
-  onRetry,
-}: {
-  row: { readonly messageId: string; readonly sentAt: string };
-  now: Date;
-  onRetry: (messageId: string) => Promise<unknown>;
-}) {
-  const reasonId = useId();
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <p id={reasonId} className="text-xs/[18px] text-muted-foreground">
-        A message you deleted (sent {shortWhen(row.sentAt, now)}) is still in Slack.
-      </p>
-      <Button
-        variant="outline"
-        className="px-2 py-0.5"
-        aria-describedby={reasonId}
-        pendingAnnouncement="Deleting in Slack"
-        onClick={() => onRetry(row.messageId)}
-      >
-        Try again
-      </Button>
-    </div>
-  );
-}
+/**
+ * A row's Slack line as one plain string, so rows stay memoised on plain
+ * values (`slackLineKeyOf`), and back.
+ */
+export const slackLineKeyOf = (
+  message: {
+    readonly id: string;
+    readonly slackNotSent?: true;
+    readonly slackNotSentReason?: string;
+  },
+  retrying: ReadonlySet<string>,
+  sent: ReadonlySet<string>,
+): string | null => {
+  if (message.slackNotSent === true) {
+    return `${retrying.has(message.id) ? "retrying" : "not-sent"}:${message.slackNotSentReason ?? ""}`;
+  }
+  return sent.has(message.id) ? "done" : null;
+};
+
+export const slackLineOfKey = (key: string): SlackLineState => {
+  if (key === "done") {
+    return { kind: "done" };
+  }
+  const [kind = "not-sent", reason = ""] = key.split(/:(.*)/s);
+  return {
+    kind: kind === "retrying" ? "retrying" : "not-sent",
+    reason: reason === "" ? null : reason,
+  };
+};
