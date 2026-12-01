@@ -45,10 +45,13 @@ import type { ChannelAccess } from "./channels.ts";
  * Reactions (`message_reactions`) are not copied either: a copied message
  * starts with none.
  *
- * Each copy keeps its original's `position` (`messagePositions.ts`), so the
- * copied history keeps its order by time as it keeps its sequences; the
- * new conversation is `positions_ready` exactly when the original is
- * (`addConversationPeople`), and its history line comes after them.
+ * Each copy keeps its original's `position` (`messagePositions.ts`) when
+ * the original is `positions_ready` (`copyPositions`, read under its
+ * lock), so the copied history keeps its order by time as it keeps its
+ * sequences, and its history line comes after them. From an original not
+ * ready yet, which may be half backfilled (some rows placed, some not),
+ * no position is copied: the new conversation is not ready either, and
+ * the backfill places all of its rows from the start.
  *
  * A second statement copies what each person had seen of the copied
  * threads (`thread_reads`), onto the copied parents: everyone who had a
@@ -58,11 +61,23 @@ import type { ChannelAccess } from "./channels.ts";
  * rows by `thread_reads`' primary key. A row of a parent with no reply (a
  * thread only opened) says nothing worth copying.
  */
-export const copyHistory = (tx: Transaction, access: ChannelAccess, channelId: string) =>
-  Effect.andThen(copyEntries(tx, access, channelId), copyThreadReads(tx, access, channelId));
+export const copyHistory = (
+  tx: Transaction,
+  access: ChannelAccess,
+  channelId: string,
+  options: { readonly copyPositions: boolean },
+) =>
+  Effect.andThen(
+    copyEntries(tx, access, channelId, options),
+    copyThreadReads(tx, access, channelId),
+  );
 
 /** Exported for the test that reads its plan: one pass over the original, with no join. */
-export const copyEntriesStatement = (access: ChannelAccess, channelId: string) =>
+export const copyEntriesStatement = (
+  access: ChannelAccess,
+  channelId: string,
+  options: { readonly copyPositions: boolean },
+) =>
   sql`insert into messages (
         id, workspace_id, channel_id, sequence, author_user_id, client_message_id, text,
         created_at, kind, event, parent_message_id, also_in_channel, reply_count,
@@ -81,14 +96,19 @@ export const copyEntriesStatement = (access: ChannelAccess, channelId: string) =
           when original.deleted_at is not null then 0
           else least(original.files_not_copied + original.file_count, ${sql.raw(String(maxFilesPerMessage))})
         end,
-        original.position
+        ${options.copyPositions ? sql`original.position` : sql`null::bigint`}
       from messages as original
       where original.workspace_id = ${access.workspaceId}::uuid
         and original.channel_id = ${access.channelId}::uuid`;
 
-const copyEntries = (tx: Transaction, access: ChannelAccess, channelId: string) =>
+const copyEntries = (
+  tx: Transaction,
+  access: ChannelAccess,
+  channelId: string,
+  options: { readonly copyPositions: boolean },
+) =>
   tx
-    .execute(copyEntriesStatement(access, channelId))
+    .execute(copyEntriesStatement(access, channelId, options))
     .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
 
 const copyThreadReads = (tx: Transaction, access: ChannelAccess, channelId: string) =>

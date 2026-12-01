@@ -898,18 +898,20 @@ export const addConversationPeople = (
         if (history === "shared" && originalLatest > conversationHistoryCopyLimit) {
           return yield* new ConversationHistoryTooLong();
         }
+        // A copied history keeps its rows' positions only from an original
+        // that is ready; from one that is not, the copy waits for the
+        // backfill with it.
+        const conversationReady = history === "shared" ? channel.positionsReady : true;
         const channelId = yield* createConversation(
           tx,
           access.workspaceId,
           actor.userId,
           peopleIds,
           history === "shared" ? originalLatest : 0,
-          // A copied history keeps its rows' positions, which the
-          // original may not have yet.
-          history === "shared" ? channel.positionsReady : true,
+          conversationReady,
         );
         if (history === "shared") {
-          yield* copyHistory(tx, access, channelId);
+          yield* copyHistory(tx, access, channelId, { copyPositions: channel.positionsReady });
         }
         const event: PeopleAddedEvent = {
           addedUserIds: namedUserIds,
@@ -919,7 +921,6 @@ export const addConversationPeople = (
           original: originalLatest + 1,
           conversation: (history === "shared" ? originalLatest : 0) + 1,
         };
-        const conversationReady = history === "shared" ? channel.positionsReady : true;
         // Each line reads its own channel's largest position in the insert.
         const originalPosition = channel.positionsReady ? yield* livePositionNow(access) : null;
         const conversationPosition = conversationReady

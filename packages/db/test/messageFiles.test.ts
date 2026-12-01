@@ -1088,7 +1088,7 @@ describe("copying a conversation's history", () => {
           // A channel Postgres has no statistics for, which it guesses
           // small: the case that turns a join into a loop.
           const result = yield* drizzle.execute(
-            sql`explain (format json) ${copyEntriesStatement(access, crypto.randomUUID())}`,
+            sql`explain (format json) ${copyEntriesStatement(access, crypto.randomUUID(), { copyPositions: true })}`,
           );
           const plan = JSON.stringify(result.rows);
           assert.notInclude(plan, "Nested Loop");
