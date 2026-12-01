@@ -66,13 +66,14 @@ export const cachedMessages = (stretch: MessageStretch | undefined) => stretch?.
 
 /**
  * Takes the cache file at `filePath` back to layout 14, as an app before
- * the Slack history copy left it: no `slack_history`.
+ * the Slack history copy left it: no `slack_history` nor `copied_from_slack`.
  */
 export const toLayout14 = (filePath: string) => {
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`
       ALTER TABLE messages DROP COLUMN slack_history;
+      ALTER TABLE messages DROP COLUMN copied_from_slack;
       PRAGMA user_version = 14;
     `);
   } finally {

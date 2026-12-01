@@ -225,6 +225,21 @@ describe("the NEW line", () => {
     expect(rows.map((row) => row.startsGroup)).toEqual([true, true, true, true, false]);
   });
 
+  it("never goes on a message the Slack history copy wrote: history is never unread", () => {
+    const first = message("2026-11-25T17:00:00.000Z", grace);
+    const banded = { ...message("2026-11-25T17:01:00.000Z", grace), slackHistory: true as const };
+    const above = {
+      ...message("2026-11-25T17:02:00.000Z", grace),
+      copiedFromSlack: true as const,
+    };
+    const unread = message("2026-11-25T17:03:00.000Z", grace);
+    const rows = layoutMessages([first, banded, above, unread], {
+      now,
+      newAfterSequence: first.sequence,
+    });
+    expect(rows.map((row) => row.startsNew)).toEqual([false, false, false, true]);
+  });
+
   it("starts a group even inside one, and is drawn nowhere without a position", () => {
     const first = message("2026-11-25T17:00:00.000Z", grace);
     const second = message("2026-11-25T17:01:00.000Z", grace);

@@ -89,8 +89,9 @@ const authorKeyOf = (message: MessageViewEncoded) =>
  * With `newAfterSequence`, the first written message with a larger
  * sequence that the person did not write starts the "NEW" line, and a
  * group, so the first unread message shows its author. The person's own
- * messages, history lines and deleted messages never count as unread, so
- * they never carry it: a deleted message is not new.
+ * messages, history lines, deleted messages and messages the Slack history
+ * copy wrote never count as unread, so they never carry it: a deleted
+ * message is not new, and history is never unread.
  *
  * A message the Slack history copy wrote (`slackHistory`) right after one
  * it did not write carries "History from Slack" above it, and starts a
@@ -131,7 +132,10 @@ export function layoutMessages(
       message.sequence > newAfterSequence &&
       !message.isOwn &&
       message.event === null &&
-      !message.deleted;
+      !message.deleted &&
+      // History is never unread: no message the Slack history copy wrote.
+      message.slackHistory !== true &&
+      message.copiedFromSlack !== true;
     if (startsNew) {
       newLineDrawn = true;
     }

@@ -534,6 +534,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
               notice.change,
               notice.reactionOnly === true,
               notice.copied === true,
+              notice.copied === true ? (notice.deletedSequence ?? null) : null,
             ),
           ],
           { concurrency: "unbounded", discard: true },

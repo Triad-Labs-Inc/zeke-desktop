@@ -3,6 +3,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import { userEvent } from "@testing-library/user-event";
 import type {
   ChannelsViewEncoded,
+  SlackHistory,
   SlackViewEncoded,
   WorkspaceRole,
   WorkspacesViewEncoded,
@@ -222,6 +223,12 @@ const rowNamed = (table: HTMLElement, name: string) => {
   return row;
 };
 
+/** The tab's rows with link "l1" carrying `history`. */
+const rowsWithHistory = (history: SlackHistory) =>
+  slackRows.map((row) =>
+    row.link?.id === "l1" ? { ...row, link: { ...row.link, history } } : row,
+  );
+
 describe("Settings › Slack › Channels", () => {
   it("is the first tab, asks for the first page, and shows each link and its status", async () => {
     const zeke = stubZeke({
@@ -318,6 +325,54 @@ describe("Settings › Slack › Channels", () => {
       }),
     );
     expect(rowNamed(table, "general").textContent).toBe("#general#generalCopying history · 80%");
+  });
+
+  it("says a copy is paused and why, a stopped one's reason, and takes the channel list's no copy over the tab's stale one", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("admin"),
+      channels: channelsView(),
+      slack: slackView(),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openSlack(user);
+    const base = loadedTab();
+    const push = (history: SlackHistory) =>
+      act(() =>
+        zeke.pushSlack(
+          slackView(base === null ? null : { ...base, channels: rowsWithHistory(history) }),
+        ),
+      );
+    push({ state: "copying", percent: 10, since: null, waiting: "no-reader" });
+    const table = await within(page).findByRole("table");
+    expect(rowNamed(table, "general").textContent).toContain(
+      "Paused: nobody connected can read this channel in Slack. It continues once someone can.",
+    );
+    push({ state: "failed", percent: 0, since: null, failure: "now-private" });
+    expect(rowNamed(table, "general").textContent).toContain(
+      "History stopped copying: this channel became private in Slack.",
+    );
+    // The channel list says there is no copy: the tab's older one goes.
+    push({ state: "copying", percent: 10, since: null });
+    const listed = channelsView();
+    act(() =>
+      zeke.pushChannels({
+        ...listed,
+        workspace:
+          listed.workspace === null
+            ? null
+            : {
+                ...listed.workspace,
+                channels: listed.workspace.channels.map((entry) =>
+                  entry.id === general.id
+                    ? { ...entry, slack: { channelName: "general", history: null } }
+                    : entry,
+                ),
+              },
+      }),
+    );
+    expect(rowNamed(table, "general").textContent).toBe("#general#generalLinked");
   });
 
   it("links to a new channel, or to an existing one the server offers, saying who will read it", async () => {

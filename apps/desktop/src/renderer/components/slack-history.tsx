@@ -49,11 +49,25 @@ export const stoppedHistoryLine = (failure: SlackHistory["failure"]): string => 
     case "unlinked":
       return "History stopped copying when the channel was unlinked. Link it again to go on.";
     case "slack-channel-closed":
-      return "History stopped copying: the Slack channel was archived or deleted.";
+      return "History stopped copying: the channel was deleted in Slack.";
     case "no-room":
-      return "History could not be copied: this channel was linked too many times.";
+      return "History could not be copied: this channel has been linked and unlinked too many times. Link the Slack channel to a new channel to copy its history.";
+    case "bad-data":
+      return "History stopped copying: Slack sent something Zeke could not store. Link the Slack channel to a new channel to try again.";
     default:
-      return "History could not be copied.";
+      return "History could not be copied. Turn the link off and on again to try once more.";
+  }
+};
+
+/** Why a copy still running is paused, in words, from its `waiting`: it goes on by itself. */
+export const waitingHistoryLine = (waiting: NonNullable<SlackHistory["waiting"]>): string => {
+  switch (waiting) {
+    case "rate-limited":
+      return "Paused, waiting for Slack. It continues by itself.";
+    case "no-reader":
+      return "Paused: nobody connected can read this channel in Slack. It continues once someone can.";
+    default:
+      return "Paused: the channel is archived in Slack. It continues if it is unarchived.";
   }
 };
 
@@ -91,7 +105,7 @@ export function SlackHistoryLine({ sentAt }: { sentAt: string }) {
                 Synced with Slack # {linked.channelName}
               </p>
               <p className="text-[13px]/[18px] text-muted-foreground">
-                New messages arrive live. Older history fills in in the background.
+                New messages arrive live. Older history is copied in the background.
               </p>
             </div>
           )}
@@ -106,6 +120,11 @@ export function SlackHistoryLine({ sentAt }: { sentAt: string }) {
               <p className="text-xs/4 text-muted-foreground">
                 {copyingHistoryLabel(history.percent)}
               </p>
+              {history.waiting === undefined ? null : (
+                <p className="text-xs/4 text-muted-foreground">
+                  {waitingHistoryLine(history.waiting)}
+                </p>
+              )}
             </div>
           )}
         </PopoverContent>

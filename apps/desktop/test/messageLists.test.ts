@@ -245,6 +245,15 @@ describe("opening from the cache", () => {
     expect(near).toMatchObject({ kind: "after", after: 10 });
     expect(sequencesOf(opened)).toEqual(range(1, 10).map((entry) => entry.sequence));
   });
+
+  it("takes a channel whose sequences jumped by a history band for far ahead: the newest page, never a walk through it", () => {
+    // A link reserves 2^44 sequences (`historyBand` in @zeke/db): the next
+    // message's sequence is that far past what an app held, which apps
+    // since 0.1.4 already answer with the newest page.
+    const known = raiseLatestKnown(noMessages, general, 10 + 2 ** 44 + 1);
+    const [step] = followChannel(known, general, cached(range(1, 10)));
+    expect(step?.kind).toBe("newest");
+  });
 });
 
 describe("latest sequences", () => {

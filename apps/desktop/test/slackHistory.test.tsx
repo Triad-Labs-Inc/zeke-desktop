@@ -192,7 +192,7 @@ describe("where the copied Slack history starts", () => {
     const panel = await screen.findByRole("dialog", { name: /History from Slack/ });
     expect(panel.textContent).toContain("Synced with Slack # general");
     expect(panel.textContent).toContain(
-      "New messages arrive live. Older history fills in in the background.",
+      "New messages arrive live. Older history is copied in the background.",
     );
     expect(panel.textContent).toContain("Copying history · 62%");
     expect(
@@ -254,8 +254,12 @@ describe("where the copied Slack history starts", () => {
   it.each([
     ["now-private", "History stopped copying: this channel became private in Slack."],
     ["unlinked", "History stopped copying when the channel was unlinked. Link it again to go on."],
-    ["slack-channel-closed", "History stopped copying: the Slack channel was archived or deleted."],
-    ["no-room", "History could not be copied: this channel was linked too many times."],
+    ["slack-channel-closed", "History stopped copying: the channel was deleted in Slack."],
+    [
+      "no-room",
+      "History could not be copied: this channel has been linked and unlinked too many times.",
+    ],
+    ["bad-data", "History stopped copying: Slack sent something Zeke could not store."],
   ] as const)("says why a copy stopped (%s), never History copied", async (failure, sentence) => {
     const user = userEvent.setup();
     const list = await show({ state: "failed", percent: 0, since: null, failure });
@@ -263,6 +267,47 @@ describe("where the copied Slack history starts", () => {
     const panel = await screen.findByRole("dialog", { name: /History from Slack/ });
     expect(panel.textContent).toContain(sentence);
     expect(panel.textContent).not.toContain("History copied");
+  });
+
+  it("says a copy that waits for Slack is paused and goes on by itself", async () => {
+    const user = userEvent.setup();
+    const list = await show({
+      state: "copying",
+      percent: 40,
+      since: "2026-06-05T09:00:00.000Z",
+      waiting: "rate-limited",
+    });
+    await user.click(within(list).getByRole("button", { name: "History from Slack, from 5 June" }));
+    const panel = await screen.findByRole("dialog", { name: /History from Slack/ });
+    expect(panel.textContent).toContain("Copying history · 40%");
+    expect(panel.textContent).toContain("Paused, waiting for Slack. It continues by itself.");
+  });
+
+  it("keeps the line while copying when no link remains, and says nothing of the copy", async () => {
+    const user = userEvent.setup();
+    stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels: (() => {
+        const view = channelsWith({ state: "copying", percent: 30, since: null });
+        return view.workspace === null
+          ? view
+          : {
+              ...view,
+              workspace: {
+                ...view.workspace,
+                channels: view.workspace.channels.map((channel) => ({ ...channel, slack: null })),
+              },
+            };
+      })(),
+      messages: messagesView(messages, false),
+    });
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    await user.click(within(list).getByRole("button", { name: "History from Slack, from 5 June" }));
+    const panel = await screen.findByRole("dialog", { name: /History from Slack/ });
+    expect(panel.textContent).toContain("Copied from Slack");
+    expect(within(panel).queryByRole("progressbar")).toBeNull();
   });
 
   it("says nothing of the copy once the channel is no longer linked", async () => {

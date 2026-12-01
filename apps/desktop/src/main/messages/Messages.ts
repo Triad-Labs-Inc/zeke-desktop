@@ -888,8 +888,36 @@ const makeMessages = Effect.gen(function* () {
       yield* catchUp;
     });
 
-  const messagesChanged = (key: ChannelKey, change: number, reactionOnly = false, copied = false) =>
+  const messagesChanged = (
+    key: ChannelKey,
+    change: number,
+    reactionOnly = false,
+    copied = false,
+    copiedLowest: number | null = null,
+  ) =>
     Effect.gen(function* () {
+      const before = yield* Ref.get(state);
+      const shown = before.channel;
+      if (
+        copied &&
+        copiedLowest !== null &&
+        isOnScreen(before, key) &&
+        shown?.run !== undefined &&
+        copiedLowest < shown.run.first
+      ) {
+        // The Slack history copy wrote below the run: the rows come with
+        // older pages, so the list only learns there is more above, and
+        // reads no changes for them (a long copy must not end in a newest
+        // page that moves a reader who scrolled up).
+        if (!shown.hasOlder) {
+          yield* updateState((latest) =>
+            latest.channel === undefined || !isOnScreen(latest, key)
+              ? latest
+              : { ...latest, channel: { ...latest.channel, hasOlder: true } },
+          );
+        }
+        return;
+      }
       // Not told to the window: the number is not in the view.
       const current = yield* Ref.updateAndGet(state, (latest) =>
         raiseLatestChange(latest, key, change),
@@ -2951,13 +2979,17 @@ export class Messages extends Context.Service<
      * (`reactionReadDelayMillis`) and this does not wait. A number already
      * reached does nothing. With `copied` (messages the Slack history copy
      * wrote) for a channel on screen with no run yet, its newest page is
-     * loaded instead, as nothing could take them as late inserts.
+     * loaded instead, as nothing could take them as late inserts; and with
+     * `copiedLowest` (the lowest sequence it wrote) below the run on
+     * screen, the list only learns that older messages are there
+     * (`hasOlder`), with no read.
      */
     messagesChanged(
       key: ChannelKey,
       change: number,
       reactionOnly?: boolean,
       copied?: boolean,
+      copiedLowest?: number | null,
     ): Effect.Effect<void>;
     /**
      * A live connection to `workspaceId` with `session` opened, or passed a

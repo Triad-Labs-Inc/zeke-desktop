@@ -639,3 +639,65 @@ describe("Changes from elsewhere", () => {
     }),
   );
 });
+
+/** Ada's world with a long "general", so the run on screen starts well above 1. */
+const longWorld = () => {
+  const setup = adaWorld();
+  for (let index = 0; index < 80; index += 1) {
+    setup.messageRoutes.post(setup.general, grace, `Message ${index}`);
+  }
+  return setup;
+};
+
+const tellCopied = (setup: AdaWorld, change: number, lowest: number) => {
+  for (const socket of setup.room.openSockets(setup.engine)) {
+    socket.notify({
+      _tag: "MessagesChanged",
+      channelId: setup.general.id,
+      change,
+      countsChanged: true,
+      deletedSequence: lowest,
+      copied: true,
+    });
+  }
+};
+
+describe("Messages the Slack history copy wrote", () => {
+  it.effect("below the run on screen: only says older messages are there, with no read", () =>
+    Effect.gen(function* () {
+      const setup = longWorld();
+      const { world, liveWorld } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const before = yield* (yield* Messages).view;
+          const first = before.channel?.messages[0]?.sequence ?? 0;
+          assert.isAbove(first, 2);
+          tellCopied(setup, 500, 1);
+          yield* settleALot;
+          assert.deepStrictEqual(changeReads(world), []);
+          assert.isTrue((yield* (yield* Messages).view).channel?.hasOlder);
+        }),
+      );
+    }),
+  );
+
+  it.effect("inside the run on screen: reads the changes, to take the rows as late inserts", () =>
+    Effect.gen(function* () {
+      const setup = longWorld();
+      const { world, liveWorld } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const before = yield* (yield* Messages).view;
+          const last = before.channel?.messages.at(-1)?.sequence ?? 0;
+          tellCopied(setup, 500, last);
+          yield* settleALot;
+          assert.isAbove(changeReads(world).length, 0);
+        }),
+      );
+    }),
+  );
+});

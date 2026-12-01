@@ -6,7 +6,7 @@ import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { SlackWorkspace } from "../lib/useSlack.ts";
 import { ChannelMark } from "./channels.tsx";
 import { FailureLine } from "./slack-failure-line.tsx";
-import { copyingHistoryLabel } from "./slack-history.tsx";
+import { copyingHistoryLabel, stoppedHistoryLine, waitingHistoryLine } from "./slack-history.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { StatusDot } from "./ui/status-dot.tsx";
@@ -38,7 +38,9 @@ const historyOfRow = (
 ): SlackHistory | null => {
   const channelId = row.link?.channel?.id;
   const tabs = row.link?.history ?? null;
-  return channelId === undefined ? tabs : (copies.get(channelId) ?? tabs);
+  // The channel list's answer wins whenever it has one, a `null` (no copy)
+  // included, over the tab's older one.
+  return channelId !== undefined && copies.has(channelId) ? (copies.get(channelId) ?? null) : tabs;
 };
 
 export function ChannelsBody({
@@ -326,8 +328,9 @@ function OrphanedFailure({ failure }: { failure: LinkFailure }) {
 
 /**
  * "Not linked" (with why, for an owner or admin, when Zeke turned the link
- * off), "Linked", "Copying history · 62%" while its history is copied,
- * or "Needs attention" with why and what to do.
+ * off), "Linked", "Copying history · 62%" while its history is copied
+ * (with why it is paused, when it is), "Linked" with why its history
+ * stopped copying, or "Needs attention" with why and what to do.
  */
 function LinkStatus({
   link,
@@ -366,10 +369,30 @@ function LinkStatus({
   }
   if (history?.state === "copying") {
     return (
-      <span className="flex items-center gap-[7px] text-[13px]/[18px]">
-        <StatusDot variant="working" />
-        {copyingHistoryLabel(history.percent)}
-      </span>
+      <div className="flex flex-col">
+        <span className="flex items-center gap-[7px] text-[13px]/[18px]">
+          <StatusDot variant="working" />
+          {copyingHistoryLabel(history.percent)}
+        </span>
+        {history.waiting === undefined ? null : (
+          <span className="pl-3.5 text-xs/4 text-muted-foreground">
+            {waitingHistoryLine(history.waiting)}
+          </span>
+        )}
+      </div>
+    );
+  }
+  if (history?.state === "failed") {
+    return (
+      <div className="flex flex-col">
+        <span className="flex items-center gap-[7px] text-[13px]/[18px]">
+          <StatusDot variant="connected" />
+          Linked
+        </span>
+        <span className="pl-3.5 text-xs/4 text-muted-foreground">
+          {stoppedHistoryLine(history.failure)}
+        </span>
+      </div>
     );
   }
   return (

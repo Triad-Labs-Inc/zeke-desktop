@@ -43,8 +43,15 @@ export function SlackChannels({
   canManage: boolean;
   query: string;
 }) {
+  // Only channels whose list entry says how their copy stands (`null`
+  // for none); an entry that leaves it out (a server before it) says
+  // nothing, and the tab's own answer stands.
   const copies = new Map(
-    (zekeChannels?.channels ?? []).map((channel) => [channel.id, channel.slack?.history ?? null]),
+    (zekeChannels?.channels ?? []).flatMap((channel) =>
+      channel.slack !== undefined && channel.slack !== null && channel.slack.history !== undefined
+        ? [[channel.id, channel.slack.history] as const]
+        : [],
+    ),
   );
   const tab = view.channels;
   const { accountId, workspaceId } = view;

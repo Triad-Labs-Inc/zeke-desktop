@@ -152,7 +152,7 @@ const messageColumns = `m.sequence, m.message_id, m.client_message_id, m.author_
   m.parent_excerpt, m.parent_excerpt_cut, m.also_in_channel, m.reply_count, m.last_reply_at, m.last_reply_sequence,
   m.recent_repliers, m.thread_following, m.thread_seen, m.mentions, m.mentions_reader,
   m.edited_at, m.change, m.deleted_at, m.files, m.reactions, m.files_not_copied,
-  m.slack_author, m.open_in_slack, m.from_slack, m.slack_history`;
+  m.slack_author, m.open_in_slack, m.from_slack, m.slack_history, m.copied_from_slack`;
 
 const fromMessages = "FROM messages m LEFT JOIN authors a ON a.user_id = m.author_id";
 
@@ -192,11 +192,13 @@ export const messageRowStatements = {
        parent_message_id, parent_sequence, parent_excerpt, parent_excerpt_cut, also_in_channel,
        reply_count, last_reply_at, last_reply_sequence, recent_repliers, thread_following,
        thread_seen, mentions, mentions_reader, edited_at, change, deleted_at, files, reactions,
-       files_not_copied, slack_author, open_in_slack, from_slack, slack_history)
+       files_not_copied, slack_author, open_in_slack, from_slack, slack_history,
+       copied_from_slack)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?27, ?28,
-      ?29, ?30, ?31, ?32)
+      ?29, ?30, ?31, ?32, ?33)
     ON CONFLICT (run_id, sequence) DO UPDATE SET
       slack_history = max(slack_history, excluded.slack_history),
+      copied_from_slack = max(copied_from_slack, excluded.copied_from_slack),
       text = iif(excluded.change > change, excluded.text, text),
       edited_at = iif(excluded.change > change, excluded.edited_at, edited_at),
       author_id = iif(excluded.change > change, excluded.author_id, author_id),
@@ -393,6 +395,7 @@ const messageOfRow = (channelId: string, row: Row) => ({
   ...(row["from_slack"] === 1 ? { fromSlack: true } : {}),
   // Left out when not, as the server leaves it out.
   ...(row["slack_history"] === 1 ? { slackHistory: true } : {}),
+  ...(row["copied_from_slack"] === 1 ? { copiedFromSlack: true } : {}),
 });
 
 /** Where the run knows the thread of the parent's `row` from, `undefined` for nowhere. */
@@ -543,6 +546,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       openInSlackOf(message),
       fromSlackOf(message),
       message.slackHistory === true ? 1 : 0,
+      message.copiedFromSlack === true ? 1 : 0,
     );
     if (message.author !== null) {
       statements.saveAuthor.run(message.author.userId, message.author.name);
