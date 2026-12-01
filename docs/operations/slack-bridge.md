@@ -81,13 +81,15 @@ the Slack app and giving the server its secrets is
   owner or admin connects a disconnected workspace again from its card).
   Reading the people goes through the same check, with each connected
   member's token in turn.
-- **Channels.** Right after the workspace connects, after anyone
-  connects their own account, on Refresh from Slack and once a day, the
-  server reads the Slack workspace's channels: `conversations.list` with
-  one connected token (a page of 200 every 3 seconds), then
-  `users.conversations` with each connected person's own token, for
-  their private channels and which channels they are in. Like the
-  people's read it saves its place and goes on in the hourly sweep.
+- **Channels.** Right after the workspace connects, on Refresh from
+  Slack and once a day, the server reads the Slack workspace's channels:
+  `conversations.list` with one connected token (a page of 200 every 3
+  seconds), then `users.conversations` with each connected person's own
+  token, for their private channels and which channels they are in. Like
+  the people's read it saves its place and goes on in the hourly sweep.
+  Someone connecting their own account reads only their own channels
+  (`users.conversations`), after any read under way: rolling Zeke out to
+  a team never starts the whole read over and over.
 - **Linking.** An owner or admin turns a channel's switch on in
   Settings › Slack › Channels and picks a new or an existing Zeke
   channel. A private Slack channel shows, and can be linked, only for
@@ -97,7 +99,9 @@ the Slack app and giving the server its secrets is
   saved, the server reads the Slack channel's newest message
   (`conversations.history`) with the token of someone connected who can
   read it; if Slack cannot be reached or asks to wait, the link shows
-  "Needs attention" and the hourly sweep reads it again. Turning the
+  "Needs attention" and the hourly sweep reads it again. Slack's wait
+  holds for the whole workspace: no other link's read calls Slack until
+  it is over. Turning the
   switch off keeps the Zeke channel and its messages. Disconnecting the
   workspace (by an admin, or by Slack: an uninstall, its last token found
   dead, or its last connected account's tokens revoked) turns every link
@@ -107,8 +111,10 @@ the Slack app and giving the server its secrets is
   "This channel became private in Slack, so it stopped syncing." to owners
   and admins in it, and linking it to a private Zeke channel syncs it
   again. A channel converted to private with no connected member in it
-  stays linked under its old name until someone connected joins, and
-  nothing is copied meanwhile. A channel made public again in Slack
+  sends Zeke no convert message: it stops syncing at its next private
+  channel's event (a rename, an archive, a delete), or when someone
+  connected joins it (their own channels are read then); meanwhile it
+  receives nothing, since the read no longer sees it. A channel made public again in Slack
   (`channel_convert_to_public`) shows as public after the read that
   message starts.
 - **Events.** Slack posts to `/api/slack/events`. The server checks

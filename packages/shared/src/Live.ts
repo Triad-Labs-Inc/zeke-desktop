@@ -471,7 +471,9 @@ export type LiveChannelNotifyChanged = typeof LiveChannelNotifyChanged.Type;
  * link changed too (a link made or turned off, a linked Slack channel
  * renamed or given a new id): only then does the app load its channels
  * again. Missing (an older room or Worker), it is not known, and the app
- * loads them; an older app ignores the field.
+ * loads them: with an older Worker every `SlackChanged` makes every app
+ * load `GET channels` until the Worker is deployed (before this field no
+ * `SlackChanged` reloaded the channel list). An older app ignores it.
  */
 export const LiveSlackChanged = Schema.TaggedStruct("SlackChanged", {
   linksChanged: Schema.optionalKey(Schema.Boolean),

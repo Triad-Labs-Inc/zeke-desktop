@@ -491,8 +491,8 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    rows. The message layer (layer 4) writes a Slack message into a Zeke
    channel only through a `LinkedChannel`, which only `findLinkedChannel`
    (`packages/db/src/slackLinks.ts`) builds, from an active `slack_links`
-   row of a workspace connected to the event's team; the event's ids are
-   lookup keys only.
+   row of a workspace connected to the event's team whose Slack channel is
+   not deleted, archived or `gone`; the event's ids are lookup keys only.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -2867,8 +2867,10 @@ the steps are the header of
   changes the channel list's Slack mark (a link, an unlink, every unlink
   of a disconnect, an uninstall or a last dead token, a now-private
   unlink, a linked channel renamed or given a new id); the apps reload
-  `GET channels` only then. A notice without it (an older room or
-  Worker) reloads as before.
+  `GET channels` only then. A notice without it (from a Worker before
+  the field) is not known, so every app reloads `GET channels` on every
+  `SlackChanged` until the Worker is deployed; before this layer a
+  `SlackChanged` never reloaded the channel list.
 - A member's own account (`purpose` `own`) is anyone's, guests
   included, once the workspace is connected: a guest reads linked
   channels within their limits and may write in them as themselves.
@@ -2965,17 +2967,31 @@ the steps are the header of
   then `users.conversations` with each connected person's own token
   (Tier 3: their private channels and which channels they are in, one
   page per person, never a call per channel). The read is resumable like
-  the people's, runs after a connect (the workspace's or someone's own
-  account), on Refresh, when an event names a channel Zeke does not know,
-  and daily in the sweep. Each read stamps its `read_id` on what it sees;
-  its end marks the rest `gone`, unless a person was skipped.
+  the people's, runs after the workspace connects, on Refresh, when an
+  event names a channel Zeke does not know, and daily in the sweep. Each
+  read stamps its `read_id` on what it sees; its end marks the rest
+  `gone`, unless a person was skipped. Someone's own connect, or a join
+  to a linked or `gone` channel, makes only that person's channels due
+  (`slack_channel_person_reads`), read once no whole read is due, so
+  connections one after another never restart a read under way.
+- An event wins over a page fetched before it: a page whose read started
+  before a leave never puts the person back (`slack_channel_departures`,
+  pruned a day after), nor does a join Slack dispatched (`event_time`) at
+  or before the leave (the joiner's own channels are read instead); a
+  page never undoes an archive, unarchive or delete an event marked
+  after its read started (`archive_marked_at`, `deleted_marked_at`), nor
+  makes public a row made private since (`marked_private_at`).
+  Membership rows carry `seen_at`, not a read id. A link to a new channel
+  reads who to add again under the Slack lock.
 - A private Slack channel is for the people in it in Slack, admins
   included: the tab, its count and the link dialog list one only for
   someone whose own connected Slack account is in it (a
   `slack_channel_members` row of their Slack user), or who is in the
   Zeke channel it is linked to (`listedChannels` in `slackChannels.ts`).
   Only someone in it in Slack links it: the write checks, under the Slack
-  lock, and refuses with 403 `SlackLinkNotInChannel`. Never widen this for
+  lock, and answers anyone else the one 404 `SlackChannelNotFound` a
+  channel that does not exist gets (`SlackLinkTaken` for one seen through
+  its private Zeke channel, which is linked). Never widen this for
   owners: a private channel's name and messages are not theirs by role.
   Being in the linked Zeke channel counts only when that channel is
   private: anyone may join a public one.
@@ -2990,8 +3006,11 @@ the steps are the header of
   clears the reason. The message also starts the read again (a page
   fetched before the change would save the channel public) and stamps
   `marked_private_at`, after which no page of a read that started before
-  it makes the row public. `channel_convert_to_public` only starts a
-  fresh read: only Slack's own answer makes a row public.
+  it makes the row public. Any `group_*` event (and the `group_archive`
+  and `group_unarchive` subtypes) about a row held as public takes the
+  same path: a channel made private with nobody connected in it sends no
+  convert message. `channel_convert_to_public` only starts a fresh read:
+  only Slack's own answer makes a row public.
 - "Needs attention" is worked out when the tab is read, never stored:
   deleted, archived, `gone`, its boundary not read (`not-read`), or
   nobody connected in it (membership rows join the connected
@@ -3016,11 +3035,36 @@ the steps are the header of
   again later), never dropped; a message with `ts <= boundary_ts` is
   history's, one after it live's. A link write holds `slack_workspaces`
   shared, so an uninstall waits for it and then unlinks it (the lock
-  order above).
-- A read of the channels that someone's own connect makes due afresh
-  takes the lease from a run under way (`markSlackChannelsReadDue` clears
-  it): that run's next save finds another `read_id`, saves nothing and
-  gives the lease back, so the next run starts at once.
+  order above). A `Retry-After` on a boundary read pauses every boundary
+  read of the workspace (`boundary_paused_until` on
+  `slack_channel_reads`, `pauseSlackLinkBoundaryReads`): the link's read
+  marks the link "not-read" without calling Slack, and the sweep skips the
+  workspace until it is over.
+- The contract for layers 4 and 5 (the message and history layers):
+  - A reply's own `ts` is never compared with the boundary; its parent's
+    is. `conversations.history` answers top-level messages only, so a
+    reply posted after the newest top-level message but before the link
+    is neither history nor live by its own `ts`. The history copy takes
+    every reply of every thread it copies, whatever the reply's time; a
+    live reply whose parent is not in Zeke yet is held or its parent
+    fetched, never dropped.
+  - `findLinkedChannel` answers none for a link whose Slack channel is
+    deleted, archived or `gone`: such a link receives no message. It says
+    the Zeke channel's visibility (`channelVisibility`): a message Slack
+    delivers as a private channel's (`message.groups`) for a link whose
+    Zeke channel is public must turn the link off
+    (`applySlackChannelEvent` with `madePrivate`), never be copied.
+- A whole read made due afresh (the workspace connecting again, a
+  channel made private or public) takes the lease from a run under way
+  (`restartChannelsRead` clears it): that run's next save finds another
+  `read_id`, saves nothing and gives the lease back, so the next run
+  starts at once.
+- A channel id that changes onto an id that has a link (Slack Connect)
+  keeps the older active link and turns the other off with
+  `same-slack-channel`: one Slack channel never has two active links.
+- The tab's count (`countSlackChannels`) is three indexed counts, the
+  public channels read from `slack_channels_listed_public_idx` alone,
+  never a check per row (a plan test holds it).
 - Unlinking keeps the channel and its messages and the row (so linking
   the same two again keeps `last_seen_ts`). Disconnecting the workspace,
   by an admin or by Slack (an uninstall, its last token found dead in
@@ -3028,7 +3072,10 @@ the steps are the header of
   in `markSlackTokensRevoked`), unlinks every channel in the same
   transaction (`unlinkAllSlackLinks`). An unlink answers the channel's id
   only to someone who can see it (`SlackChannelUnlinked`, `null` for a
-  private channel they are not in). Connecting it to another Slack workspace than
+  private channel they are not in). A link and an unlink answer the
+  tab's row as it is then (`channel`, `null` when no longer theirs to
+  see), and `GET slack/link-choices` answers where a Slack channel may be
+  linked (`listSlackLinkChoices`). Connecting it to another Slack workspace than
   before deletes the old one's channels with their links
   (`forgetSlackChannelsOf`), as it does the people.
 - `GET channels` reads each channel's active link and its Slack name in
@@ -3106,8 +3153,14 @@ the steps are the header of
   shows where it was taken (the workspace's row, the own row, under the
   person's or the channel's row), with Try again (`refreshFailure`,
   `disconnectAccountFailure`, `matchFailures`, `linkFailures` in the
-  view); the page's notice is for the rest.
-- The People tab (`slack-people.tsx`; the main process's side is
+  view); the page's notice is for the rest. A link's failure offers Try
+  again only when the server could not be reached (`canRetry`); a
+  refusal that cannot succeed says why and the row loads again, and an
+  unlink refused because the link is already off counts as done.
+- The People and Channels tabs are one paged tab each, built on one
+  state and runner (`slackPagedLists.ts`, `slackPagedActions.ts`, told
+  which tab by a `TabKind`; the window's effects are `useSlackTabLoads`).
+  The People tab (`slack-people.tsx`; the main process's side is
   `slackPeopleLists.ts` and `slackPeopleActions.ts`) is held only while
   the window shows it: the window reports it (`reportSlackPeopleShown`,
   on mount and unmount; a search says so too), and hidden, its people
@@ -3120,28 +3173,36 @@ the steps are the header of
   asks whenever no people are held, and sends a search after a pause in
   typing, never per key. An ask can start nothing (its workspace not on
   screen yet, its account not confirmed), and the window would not ask
-  again: the main process keeps it (`peopleWanted`) until the tab hides
+  again: the main process keeps it (the tab's `wanted`) until the tab hides
   and starts it after a change of the target once it can
-  (`startWantedPeopleLoad`); a failure is held with Try again, never
+  (`startWantedTabLoad`); a failure is held with Try again, never
   asked again by itself. The Channels tab (`slack-channels.tsx`, its
   rows `slack-channel-rows.tsx`, its dialogs `slack-link-dialog.tsx`;
   the main process's side `slackChannelsLists.ts` and
   `slackChannelsActions.ts`) goes first and follows the same rules
   (`reportSlackChannelsShown`, `slackChannelsReloadMaxSize`, its ask kept
-  in `channelsWanted` and started by `startWantedChannelsLoad`). The active
+  in the tab's `wanted` and started by `startWantedTabLoad`). The active
   tab's search box sits in the tabs row (`components/ui/search-input.tsx`,
   one per tab, `slack-connection-tabs.tsx`), the tables are
   `components/ui/table.tsx`, and the tabs are keyed by the workspace, so
   another workspace starts them afresh.
 - A row's switch moves only with the server's answer: on opens the link
   dialog, off the "Stop syncing" confirmation, and the row shows as being
-  saved (`linking`) meanwhile; the tab and the connection load again
-  after every answer. The dialog's existing channels are the person's own
-  channels from `Channels`, private ones only for a private Slack
-  channel, never one already linked; the server decides.
+  saved (`linking`, said "Saving…" with the switch) until the row the
+  server answered is in place (from the answer, or once the reload is in
+  for a server whose answer lacks it), so the switch is never pressable
+  in its old place. The call answers when the server did; the tab and
+  the connection load again after. The dialog's existing channels are
+  the server's answer (`slackLinkChoices`), never the sidebar's cached
+  list, which has no Slack link after a start-up from the cache. Both
+  dialogs keep the row they opened on and follow it as the tab reloads:
+  a row made private starts the link form again; a row gone, linked by
+  someone else, or whose link someone else turned off closes the dialog
+  with a sentence in the tab's polite region.
 - A linked channel's `ChannelView.slack` carries its Slack name for the
-  mark (`ChannelLabel`: at the row's end in the sidebar, after the name
-  with a tooltip in the header). The local cache does not keep it, so a
+  mark (`ChannelLabel`: at the row's end in the sidebar; in the header
+  `SlackSyncedMark`, after the heading and outside it, so the heading's
+  name stays the channel's). The local cache does not keep it, so a
   channel read from the cache shows no mark until the server answers.
 - A Slack person's picture is initials tinted by `avatarTint` of the
   person's Zeke id, square for an app: the window fetches no picture.

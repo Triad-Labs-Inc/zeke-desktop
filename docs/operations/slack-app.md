@@ -163,6 +163,14 @@ id (the link then needs turning on again). Slack documents
 `group_archive`, `group_unarchive` and `channel_unarchive` for its old
 RTM API only; Zeke reads them from the `message` events of those
 subtypes, which `message.channels` and `message.groups` deliver.
+`group_deleted` ([group_deleted](https://docs.slack.dev/reference/events/group_deleted))
+is a user event of `groups:read`; if Slack refuses it in the settings
+file all the same, delete its line. What is lost: a deleted private
+channel is then noticed only at the next read of the channels (at most a
+day later, or at Refresh), which marks it gone, so its link says Zeke
+can't read it rather than that it was deleted. Every `group_*` event also
+tells Zeke that a channel it holds as public became private, so without
+`group_deleted` one more such sign is gone; the read still finds it.
 
 ## Known risks
 
