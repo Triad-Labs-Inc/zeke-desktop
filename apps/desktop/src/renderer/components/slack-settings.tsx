@@ -146,9 +146,17 @@ export function SlackSettings({
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              action={() => {
+              action={async () => {
                 focusCardOnMountRef.current = true;
-                return slack.act(() => window.zeke.disconnectSlack(accountId, workspaceId));
+                const done = await slack.act(() =>
+                  window.zeke.disconnectSlack(accountId, workspaceId),
+                );
+                // Not disconnected: no card replaces the rows now, so a card
+                // later (Slack ending the connection) must not take the focus.
+                if (!done) {
+                  focusCardOnMountRef.current = false;
+                }
+                return done;
               }}
             >
               Disconnect

@@ -61,7 +61,6 @@ export const StartSlackConnectRequest = Schema.Struct({
 
 export type StartSlackConnectRequest = typeof StartSlackConnectRequest.Type;
 
-/** `POST workspaceSlackConnectPath`: the Slack address to open in the system browser. */
 /** Slack's authorize address: the only address a started connection may open. */
 export const slackAuthorizeAddress = "https://slack.com/oauth/v2/authorize";
 
@@ -85,6 +84,7 @@ export const isSlackAuthorizeUrl = (value: string) => {
   );
 };
 
+/** `POST workspaceSlackConnectPath`: the Slack address to open in the system browser. */
 export const SlackConnectStarted = Schema.TaggedStruct("SlackConnectStarted", {
   authorizeUrl: Schema.String.check(
     Schema.makeFilter((value: string) =>

@@ -219,6 +219,15 @@ const makeSlack = ({ build }: SlackSettings) =>
 
     const connect = (accountId: string, workspaceId: string) =>
       Effect.gen(function* () {
+        /** Whether the connection in progress is still this start's. */
+        const isThisStart = (current: SlackState) =>
+          current.started?.accountId === accountId && current.started.workspaceId === workspaceId;
+        /**
+         * Ends this start's connection, and only it: a connection started
+         * for another workspace meanwhile keeps going.
+         */
+        const endThisStart = (current: SlackState): SlackState =>
+          isThisStart(current) ? { ...current, started: undefined } : current;
         yield* setNotice(null);
         const session = yield* sessionFor(accountId, workspaceId);
         if (session === undefined) {
@@ -237,8 +246,7 @@ const makeSlack = ({ build }: SlackSettings) =>
             `Starting a Slack connection failed: ${describeFailure(answer.failure)}`,
           );
           yield* updateState((current) => ({
-            ...current,
-            started: undefined,
+            ...endThisStart(current),
             notice: noticeFor(answer.failure),
           }));
           yield* afterRefusal(session, workspaceId, answer.failure);
@@ -246,25 +254,28 @@ const makeSlack = ({ build }: SlackSettings) =>
         }
         // A late answer, for a workspace no longer on screen, opens nothing.
         if (!isOnScreen(yield* Ref.get(state), accountId, workspaceId)) {
-          yield* updateState((current) => ({ ...current, started: undefined }));
+          yield* updateState(endThisStart);
           return;
         }
         // The Schema already holds it to Slack's address; asked again here,
         // since this is the one place an address reaches the browser.
         if (!isSlackAuthorizeUrl(answer.success.authorizeUrl)) {
           yield* updateState((current) => ({
-            ...current,
-            started: undefined,
+            ...endThisStart(current),
             notice: slackNotices.notDone,
           }));
           return;
         }
         const opened = yield* browser.open(answer.success.authorizeUrl).pipe(Effect.result);
-        yield* updateState((current) =>
-          Result.isSuccess(opened)
+        yield* updateState((current) => {
+          if (!isThisStart(current)) {
+            // Another connection started while the browser opened.
+            return current;
+          }
+          return Result.isSuccess(opened)
             ? { ...current, started: { accountId, workspaceId, stage: "waiting" } }
-            : { ...current, started: undefined, notice: slackNotices.browserNotOpened },
-        );
+            : { ...current, started: undefined, notice: slackNotices.browserNotOpened };
+        });
       });
 
     /**

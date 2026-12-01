@@ -243,6 +243,32 @@ describe("Settings › Slack", () => {
     expect(screen.queryByRole("alertdialog")).toBeNull();
   });
 
+  it("a failed Disconnect leaves the focus alone when a card comes later", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("owner"),
+      slack: connected(),
+      answerSlack: { disconnectSlack: { ...connected(), notice: "Slack could not be reached." } },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openSlack(user);
+    await user.click(within(page).getByRole("button", { name: "More Slack actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Disconnect Slack…" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Disconnect Slack?" });
+    await user.click(within(dialog).getByRole("button", { name: "Disconnect" }));
+    await waitFor(() => expect(page.textContent).toContain("Slack could not be reached."));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    within(page).getByRole("button", { name: "More Slack actions" }).focus();
+
+    // Slack ends the connection later: the card comes, the focus stays put.
+    act(() => zeke.pushSlack(slackView()));
+    await within(page).findByRole("button", { name: "Connect Slack" });
+    expect(document.activeElement).not.toBe(
+      within(page).getByRole("button", { name: "Connect Slack" }),
+    );
+  });
+
   it("gives the focus back to the ⋯ button when Disconnect is cancelled", async () => {
     stubZeke({ view: oneAccount, workspaces: workspacesAs("owner"), slack: connected() });
     const user = userEvent.setup();

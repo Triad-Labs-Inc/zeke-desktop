@@ -278,6 +278,36 @@ describe("The Slack connection of the selected workspace", () => {
     }),
   );
 
+  for (const how of ["answer", "fail"] as const) {
+    it.effect(
+      `a start that ${how === "answer" ? "answers" : "fails"} late leaves a connection started for another workspace meanwhile`,
+      () =>
+        Effect.gen(function* () {
+          const { world, engine } = adaWorld();
+          const other = world.server.addWorkspace("Difference Engine", [[ada, "owner"]]);
+          yield* run(world, (slack) =>
+            Effect.gen(function* () {
+              const start = holdRequests(world, `/api/workspaces/${engine}/slack/connect`);
+              const connecting = yield* Effect.forkChild(slack.connect(ada.id, engine));
+              yield* waitForSlack(() => start.held() === 1);
+              yield* (yield* Workspaces).select(ada.id, other);
+              yield* waitForSlack(
+                (view) =>
+                  view.workspace?.workspaceId === other && view.workspace.status === "loaded",
+              );
+              yield* slack.connect(ada.id, other);
+              yield* waitForSlack((view) => view.workspace?.connecting === "waiting");
+              start.release(how);
+              yield* Fiber.join(connecting);
+              const after = yield* waitForSlack((view) => view.workspace?.workspaceId === other);
+              assert.strictEqual(after.workspace?.connecting, "waiting");
+              assert.strictEqual(world.browser.opened.length, 1);
+            }),
+          );
+        }),
+    );
+  }
+
   it.effect("the window's calls are decoded; a bad one changes nothing", () =>
     Effect.gen(function* () {
       const { world, engine } = adaWorld();
