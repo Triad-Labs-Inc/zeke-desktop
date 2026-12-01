@@ -1084,6 +1084,18 @@ export class Slack extends Context.Service<
       slackApi,
       withReaderToken: withReadToken,
       rooms: options.rooms,
+      // Defined below; called only once a batch runs.
+      channelMadePrivate: (teamId, slackChannelId) =>
+        Effect.suspend(() => channelChanged(teamId, { kind: "madePrivate", slackChannelId }, null)).pipe(
+          Effect.flatMap((changes) =>
+            Effect.forEach(
+              changes,
+              ({ workspaceId, linksChanged }) =>
+                options.rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }),
+              { discard: true },
+            ),
+          ),
+        ),
     });
 
     const channelsReader = makeChannelsReader({
@@ -1098,6 +1110,30 @@ export class Slack extends Context.Service<
       setUp === undefined
         ? Effect.succeed<ChannelsReadOutcome>(noRead)
         : channelsReader.read(workspaceId, backgroundReadBudget);
+
+    /** One of Slack's channel events (the service's `channelChanged`). */
+    const channelChanged = (
+      teamId: string,
+      event: SlackChannelEvent,
+      eventTime: number | null,
+    ): Effect.Effect<ReadonlyArray<SlackChange>, WorkspacesUnavailable> =>
+      Effect.gen(function* () {
+        const outcome = yield* run(applySlackChannelEvent({ teamId, event, eventTime }));
+        if (outcome === undefined) {
+          return [];
+        }
+        const { workspaceId } = outcome;
+        if (outcome.readDue) {
+          const read = yield* readChannelsSoon(workspaceId);
+          const linksChanged = read.linksChanged || outcome.linksChanged;
+          return read.ended || outcome.changed || linksChanged
+            ? [{ workspaceId, linksChanged }]
+            : [];
+        }
+        return outcome.changed || outcome.linksChanged
+          ? [{ workspaceId, linksChanged: outcome.linksChanged }]
+          : [];
+      }).pipe(Effect.catchTags(databaseFailures));
 
     /**
      * The `ts` of the Slack channel's newest message (`null` for an empty
@@ -1571,24 +1607,7 @@ export class Slack extends Context.Service<
           }),
         ),
 
-      channelChanged: (teamId, event, eventTime) =>
-        Effect.gen(function* () {
-          const outcome = yield* run(applySlackChannelEvent({ teamId, event, eventTime }));
-          if (outcome === undefined) {
-            return [];
-          }
-          const { workspaceId } = outcome;
-          if (outcome.readDue) {
-            const read = yield* readChannelsSoon(workspaceId);
-            const linksChanged = read.linksChanged || outcome.linksChanged;
-            return read.ended || outcome.changed || linksChanged
-              ? [{ workspaceId, linksChanged }]
-              : [];
-          }
-          return outcome.changed || outcome.linksChanged
-            ? [{ workspaceId, linksChanged: outcome.linksChanged }]
-            : [];
-        }).pipe(Effect.catchTags(databaseFailures)),
+      channelChanged,
 
       personChanged: (teamId, user) =>
         Effect.gen(function* () {

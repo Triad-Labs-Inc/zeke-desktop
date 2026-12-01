@@ -5,12 +5,13 @@ import {
   createWorkspace,
   deleteMessage,
   editMessage,
+  findSlackAuthor,
   findChannelAccess,
   findLinkedChannel,
   findWorkspaceMember,
   listMessagesBefore,
   listThreadReplies,
-  ReactionLimitReached,
+  sendSlackMessage,
   setReaction,
   setSlackReaction,
 } from "@zeke/db";
@@ -1112,7 +1113,7 @@ describe("Slack's messages in a linked channel", () => {
   );
 
   it.live(
-    "the limit of different emoji counts Slack's reactions and Zeke's alike, and one from Slack past it is not kept",
+    "the limit of different emoji keeps one from Slack past it out, and a member's reaction on a message from Slack is refused",
     () =>
       withSlackTeam((team) =>
         Effect.gen(function* () {
@@ -1166,26 +1167,19 @@ describe("Slack's messages in a linked channel", () => {
           assert.isFalse(
             saved.reactions.some((reaction) => reaction.emoji === emojiOfSlackName("cactus")),
           );
+          // Until Zeke sends reactions to Slack, a member's reaction on a
+          // message from Slack is refused outright; the limit then counts
+          // Slack's rows too (`reactionFacts` in `messageReactions.ts`).
           const access = yield* onDatabase(team.database, accessOf(team, linked, team.linus));
           const refused = yield* onDatabase(
             team.database,
             setReaction(access, {
               messageId: saved.id,
-              emoji: emojiOfSlackName("cactus") ?? "",
+              emoji: emojiOfSlackName("eyes") ?? "",
               on: true,
             }).pipe(Effect.flip),
           );
-          assert.instanceOf(refused, ReactionLimitReached);
-          // An emoji the message carries, from Slack only, is always allowed.
-          const taken = yield* onDatabase(
-            team.database,
-            setReaction(access, {
-              messageId: saved.id,
-              emoji: emojiOfSlackName("eyes") ?? "",
-              on: true,
-            }),
-          );
-          assert.isNotNull(taken.change);
+          assert.strictEqual(refused._tag, "MessageNotReactable");
         }),
       ),
     timeout,
@@ -1576,6 +1570,121 @@ describe("Slack pictures", () => {
             team.slack.picturesAsked.some((address) => address.includes("example.invalid")),
           );
           assert.notInclude(team.logLines.join("\n"), "slack-edge");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a private channel's message for a link to a public Zeke channel turns the link off and copies nothing",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const teamId = team.slack.teams.test.id;
+          team.slack.changeChannel(general, { isPrivate: true });
+          yield* deliverAndTake(
+            team,
+            message(team, {
+              channel_type: "group",
+              user: dana,
+              text: "Only for the people in here",
+              ts: live(1),
+            }),
+          );
+          assert.deepStrictEqual(yield* mainList(team, linked), []);
+          assert.isUndefined(
+            yield* onDatabase(
+              team.database,
+              findLinkedChannel({ teamId, slackChannelId: general }),
+            ),
+          );
+          const told = team.recordedRooms.told.map((entry) => entry.command);
+          assert.isFalse(told.some((command) => command.kind === "ChannelMessage"));
+          assert.isTrue(
+            told.some((command) => command.kind === "SlackChanged" && command.linksChanged),
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a reply is judged by its parent's time, never its own: an older thread's reply waits for the history copy, then joins it",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          // The parent is from before the boundary (the channel's newest
+          // message when linked); its reply was written after it.
+          const parentTs = "1699999000.000100";
+          const replied = yield* deliverAndTake(
+            team,
+            message(team, { user: dana, text: "A late reply", ts: live(1), thread_ts: parentTs }),
+          );
+          assert.isAtLeast(replied[0]?.retryInSeconds ?? 0, 60);
+          assert.deepStrictEqual(yield* mainList(team, linked), []);
+          const held = yield* onDatabase(team.database, slackInboxRowsForTests(team.workspaceId));
+          assert.deepStrictEqual(
+            held.map((row) => [row.state, row.attempts]),
+            [["queued", 0]],
+          );
+          // The history copy brings the parent (layer 5; written here as it will).
+          yield* onDatabase(
+            team.database,
+            Effect.gen(function* () {
+              const linkedChannel = yield* findLinkedChannel({
+                teamId: team.slack.teams.test.id,
+                slackChannelId: general,
+              });
+              const author =
+                linkedChannel === undefined
+                  ? undefined
+                  : yield* findSlackAuthor(linkedChannel, { slackUserId: dana });
+              assert.isDefined(linkedChannel);
+              assert.isDefined(author);
+              if (linkedChannel === undefined || author === undefined) {
+                return;
+              }
+              const sent = yield* sendSlackMessage(linkedChannel, {
+                slackTs: parentTs,
+                clientMessageId: yield* slackClientMessageId(general, parentTs),
+                text: "An older question",
+                author,
+                threadTs: null,
+                alsoInChannel: false,
+                openInSlackUrl: null,
+                onlineUserIds: [],
+              });
+              assert.strictEqual(sent.kind, "sent");
+            }),
+          );
+          const due = yield* onDatabase(
+            team.database,
+            makeSlackEventsDueForTests(team.workspaceId),
+          );
+          yield* team.slackService.takeEvents(due);
+          const parent = only(yield* mainList(team, linked));
+          assert.strictEqual(parent.text, "An older question");
+          assert.deepStrictEqual(
+            (yield* repliesOf(team, linked, parent.id)).map((reply) => reply.text),
+            ["A late reply"],
+          );
+          // A reply at or before the boundary, in a thread Zeke has: saved
+          // (live sync's order), never skipped for its own time.
+          yield* deliverAndTake(
+            team,
+            message(team, {
+              user: dana,
+              text: "An early reply",
+              ts: "1699999500.000100",
+              thread_ts: parentTs,
+            }),
+          );
+          assert.deepStrictEqual(
+            (yield* repliesOf(team, linked, parent.id)).map((reply) => reply.text),
+            ["A late reply", "An early reply"],
+          );
         }),
       ),
     timeout,

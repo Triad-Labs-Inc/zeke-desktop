@@ -109,6 +109,7 @@ describe("@zeke/db exports", () => {
       "leaveChannel",
       "leaveWorkspace",
       "linkSlackChannel",
+      "linkedChannelVisibility",
       "listChannelMembers",
       "listChannelSequences",
       "listChannelsOf",

@@ -329,6 +329,7 @@ export {
   editSlackMessage,
   findSlackAuthor,
   findSlackMessages,
+  linkedChannelVisibility,
   findSlackPeopleNamed,
   findSlackPersonPicture,
   isSlackTs,
