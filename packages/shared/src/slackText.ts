@@ -246,7 +246,7 @@ class Converter {
    * message (a backtick, when code starts there), so a backslash at the
    * very end is doubled when it would escape it.
    */
-  text(text: string, next: string | undefined = undefined): string {
+  text(text: string, next?: string): string {
     let out = "";
     let index = 0;
     while (index < text.length) {

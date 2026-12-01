@@ -292,6 +292,25 @@ const onlyProgress = (received: number) => ({
   waiting: [],
 });
 
+/** The loaded messages, every third from someone only in Slack (Dana), the rest from members. */
+const withSlack = (): MessageEncoded[] =>
+  manyMessages(loaded).map((message, index) =>
+    index % 3 === 0
+      ? {
+          ...message,
+          author: null,
+          canEdit: false,
+          fromSlack: true,
+          slackAuthor: {
+            slackPersonId: "s-dana",
+            name: "Dana Okafor",
+            kind: "person",
+            company: null,
+          },
+        }
+      : message,
+  );
+
 describe("Adding a message to the list", () => {
   it("renders only the new row when a push adds one message", async () => {
     const zeke = renderList(manyMessages(loaded));
@@ -463,24 +482,6 @@ describe("Adding a message to the list", () => {
   });
 
   it("renders no row for an equal view of messages from Slack, or when a profile card opens and closes", async () => {
-    // Every third message from someone only in Slack (Dana), the rest from members.
-    const withSlack = (): MessageEncoded[] =>
-      manyMessages(loaded).map((message, index) =>
-        index % 3 === 0
-          ? {
-              ...message,
-              author: null,
-              canEdit: false,
-              fromSlack: true,
-              slackAuthor: {
-                slackPersonId: "s-dana",
-                name: "Dana Okafor",
-                kind: "person",
-                company: null,
-              },
-            }
-          : message,
-      );
     const zeke = renderList(withSlack());
     const list = await screen.findByRole("region", { name: "Messages in #general" });
     const renders = vi.mocked(formatTime);

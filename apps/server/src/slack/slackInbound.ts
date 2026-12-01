@@ -26,7 +26,7 @@ import {
 } from "@zeke/db";
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
 import { emojiOfSlackName, slackTextToZeke, slackUserIdsIn } from "@zeke/shared/slackText";
-import { Effect, Option, type Redacted, Result, Schema } from "effect";
+import { Effect, Option, Predicate, type Redacted, Result, Schema } from "effect";
 import type { TimeoutError } from "effect/Cause";
 import { Rooms } from "../Rooms.ts";
 import {
@@ -410,7 +410,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           return Option.some(answer.success);
         }
         const failure = answer.failure;
-        if (failure._tag === "SlackRateLimited") {
+        if (Predicate.isTagged(failure, "SlackRateLimited")) {
           yield* query(
             pauseSlackMethod(linked.workspaceId, method, failure.retryAfterSeconds),
             attempts,
@@ -418,7 +418,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           yield* Effect.logWarning("A Slack read was rate limited; the event waits.");
           return yield* new RetryLater({ seconds: failure.retryAfterSeconds });
         }
-        if (failure._tag === "SlackUnavailable") {
+        if (Predicate.isTagged(failure, "SlackUnavailable")) {
           return yield* new RetryLater({ seconds: backoffSeconds(attempts) });
         }
         // A dead or unreadable token was marked by `withReaderToken`; any

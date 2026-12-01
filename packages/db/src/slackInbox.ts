@@ -196,7 +196,7 @@ export const slackInboxRowsWaiting = (
       .from(slackInbox)
       .where(and(inArray(slackInbox.id, wanted), eq(slackInbox.state, "queued")))
       .pipe(Effect.mapError(toDatabaseError));
-    return new Map(rows.map((row) => [row.id, Number(row.seconds)]));
+    return new Map(rows.map((row) => [row.id, row.seconds]));
   }).pipe(Effect.withSpan("slackInboxRowsWaiting"));
 
 /** How a row's work ended. */

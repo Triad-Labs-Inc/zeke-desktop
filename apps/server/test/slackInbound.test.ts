@@ -11,6 +11,9 @@ import {
   findWorkspaceMember,
   listMessagesBefore,
   listThreadReplies,
+  MessageNotDeletable,
+  MessageNotEditable,
+  MessageNotReactable,
   sendSlackMessage,
   setReaction,
   setSlackReaction,
@@ -1023,14 +1026,14 @@ describe("Slack's messages in a linked channel", () => {
               ];
             }),
           );
+          const [edit, ownDelete, moderatorDelete, reaction] = refusals;
+          assert.instanceOf(edit, MessageNotEditable);
+          assert.instanceOf(ownDelete, MessageNotDeletable);
+          assert.instanceOf(moderatorDelete, MessageNotDeletable);
+          assert.instanceOf(reaction, MessageNotReactable);
           assert.deepStrictEqual(
-            refusals.map((refusal) => [refusal._tag, "reason" in refusal ? refusal.reason : null]),
-            [
-              ["MessageNotEditable", "from-slack"],
-              ["MessageNotDeletable", "from-slack"],
-              ["MessageNotDeletable", "from-slack"],
-              ["MessageNotReactable", "from-slack"],
-            ],
+            refusals.map((refusal) => ("reason" in refusal ? refusal.reason : null)),
+            ["from-slack", "from-slack", "from-slack", "from-slack"],
           );
           const after = only(yield* mainList(team, linked));
           assert.strictEqual(after.text, "From Slack");
@@ -1266,7 +1269,7 @@ describe("Slack's messages in a linked channel", () => {
               on: true,
             }).pipe(Effect.flip),
           );
-          assert.strictEqual(refused._tag, "MessageNotReactable");
+          assert.instanceOf(refused, MessageNotReactable);
         }),
       ),
     timeout,

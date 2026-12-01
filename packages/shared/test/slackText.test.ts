@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import { mentionClaimsOf } from "../src/mentionClaims.ts";
 import { countedMentions } from "../src/messageMarkdown.ts";
 import { maxMentionedPeople } from "../src/mentionTokens.ts";
@@ -117,6 +117,12 @@ describe("slackTextToZeke", () => {
   });
 });
 
+/** A small random generator with a seed, so a failure can be replayed. */
+const random = (seed: number) => () => {
+  seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+  return seed / 2_147_483_648;
+};
+
 describe("slackTextToZeke against crafted text", () => {
   const nothing = { userIds: [], channel: false, here: false };
 
@@ -162,12 +168,6 @@ describe("slackTextToZeke against crafted text", () => {
       here: true,
     });
   });
-
-  /** A small random generator with a seed, so a failure can be replayed. */
-  const random = (seed: number) => () => {
-    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
-    return seed / 2_147_483_648;
-  };
 
   const pieces = [
     "<https://x.example/a>",
@@ -226,16 +226,16 @@ describe("slackTextToZeke against crafted text", () => {
       const result = convertSlackText(text, { person: (slackUserId) => people[slackUserId] });
       const claims = mentionClaimsOf(result.text);
       const context = JSON.stringify(text);
-      expect(result.reading, context).toBe("code");
-      expect(
+      assert.strictEqual(result.reading, "code", context);
+      assert.isTrue(
         claims.userIds.every((userId) => userId === "user-ada" && text.includes("<@U0000ADA01>")),
         context,
-      ).toBe(true);
-      expect(
+      );
+      assert.isTrue(
         !claims.channel || text.includes("<!channel>") || text.includes("<!everyone>"),
         context,
-      ).toBe(true);
-      expect(!claims.here || text.includes("<!here>"), context).toBe(true);
+      );
+      assert.isTrue(!claims.here || text.includes("<!here>"), context);
     }
   });
 });
