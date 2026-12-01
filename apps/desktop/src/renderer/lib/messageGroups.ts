@@ -33,6 +33,12 @@ export interface MessageLayout {
    */
   readonly startsNew: boolean;
   /**
+   * Whether "History from Slack" sits above it: the oldest message the
+   * Slack history copy wrote, once nothing older is left to load above it
+   * (see {@link layoutMessages}).
+   */
+  readonly startsSlackHistory: boolean;
+  /**
    * When it was sent, as the start of a group writes it beside the name:
    * the time ("19:18"), or with {@link DayStyle} `in-times` the day too
    * ("Today at 19:18").
@@ -85,12 +91,19 @@ const authorKeyOf = (message: MessageViewEncoded) =>
  * group, so the first unread message shows its author. The person's own
  * messages, history lines and deleted messages never count as unread, so
  * they never carry it: a deleted message is not new.
+ *
+ * A message the Slack history copy wrote (`slackHistory`) right after one
+ * it did not write carries "History from Slack" above it, and starts a
+ * group: the oldest copied message. So does the first message, unless
+ * `olderToLoad` says older ones may still come above it (the copy may
+ * have written more there): the line waits for them.
  */
 export function layoutMessages(
   messages: ReadonlyArray<MessageViewEncoded>,
   now: Date = new Date(),
   days: DayStyle = "lines",
   newAfterSequence: number | null = null,
+  olderToLoad = false,
 ): MessageLayout[] {
   const layout: MessageLayout[] = [];
   let previous: { message: MessageViewEncoded; time: number; day: number } | undefined;
@@ -110,8 +123,12 @@ export function layoutMessages(
     if (startsNew) {
       newLineDrawn = true;
     }
+    const startsSlackHistory =
+      message.slackHistory === true &&
+      (previous === undefined ? !olderToLoad : previous.message.slackHistory !== true);
     const startsGroup =
       startsNew ||
+      startsSlackHistory ||
       newDay ||
       previous === undefined ||
       message.event !== null ||
@@ -128,6 +145,7 @@ export function layoutMessages(
       startsGroup,
       dayLabel: newDay && days === "lines" ? dayLabel(sentAt, now) : null,
       startsNew,
+      startsSlackHistory,
       when: days === "lines" ? formatTime(message.sentAt) : dayAndTime(message.sentAt, now),
     });
     previous = { message, time, day };

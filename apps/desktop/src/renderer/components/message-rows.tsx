@@ -22,6 +22,7 @@ import {
   deletedAccountName,
   formatTime,
   layoutMessages,
+  type MessageLayout,
 } from "../lib/messageGroups.ts";
 import { useMentionPeople } from "../lib/mentionPeople.ts";
 import {
@@ -66,6 +67,7 @@ import {
   ReactionPills,
 } from "./message-reactions.tsx";
 import { MessageText } from "./message-text.tsx";
+import { SlackHistoryLine } from "./slack-history.tsx";
 import { FileTileList } from "./file-tile.tsx";
 import { filesKeyOf, filesNotCarriedOverHeight, filesOfKey } from "../lib/messageFiles.ts";
 import { FilesNotCarriedOver, MessageFiles } from "./message-files.tsx";
@@ -166,6 +168,7 @@ export function MessageRows({
   messages,
   days = "lines",
   newAfterSequence = null,
+  olderToLoad = false,
   viewerId,
   threadOf,
   editing,
@@ -180,6 +183,8 @@ export function MessageRows({
   days?: DayStyle;
   /** The read position the "NEW" line follows, or `null` for none. */
   newAfterSequence?: number | null;
+  /** Whether older messages may still load above (the main list's `hasOlder`). */
+  olderToLoad?: boolean;
   viewerId: string;
   threadOf: (message: MessageViewEncoded) => RowThread;
   editing: ListEditing;
@@ -199,8 +204,8 @@ export function MessageRows({
   // "Today" and "Yesterday" are worked out from the clock whenever the
   // messages change, which every load and push does.
   const layout = useMemo(
-    () => layoutMessages(messages, undefined, days, newAfterSequence),
-    [messages, days, newAfterSequence],
+    () => layoutMessages(messages, undefined, days, newAfterSequence, olderToLoad),
+    [messages, days, newAfterSequence, olderToLoad],
   );
   // Why Edit, Delete and reacting are off, read by the one bar mounted
   // (`RowBar`), so a connection that drops or returns renders no row and
@@ -214,7 +219,7 @@ export function MessageRows({
     }),
     [editing.blocked, deleting.blocked, reacting.canReact, reacting.blocked],
   );
-  const rows = layout.map(({ message, startsGroup, dayLabel, startsNew, when }) => {
+  const rowOf = ({ message, startsGroup, dayLabel, startsNew, when }: MessageLayout) => {
     if (message.deleted) {
       return (
         <DeletedRow
@@ -300,7 +305,16 @@ export function MessageRows({
         dayLabel={dayLabel}
       />
     );
-  });
+  };
+  // "History from Slack" is a list item of its own, so no row reads the copy.
+  const rows = layout.flatMap((entry) =>
+    entry.startsSlackHistory
+      ? [
+          <SlackHistoryLine key={`history ${entry.message.id}`} sentAt={entry.message.sentAt} />,
+          rowOf(entry),
+        ]
+      : [rowOf(entry)],
+  );
   return <RowsBlockedContext value={blocked}>{rows}</RowsBlockedContext>;
 }
 

@@ -1,4 +1,4 @@
-import type { SlackLinkRequest } from "@zeke/shared";
+import type { SlackHistory, SlackLinkRequest } from "@zeke/shared";
 import { spacedChannelName } from "@zeke/shared/channelNames";
 import { slackLinkAttentionLines, slackUnlinkReasonLines } from "@zeke/shared/slackChannelLimits";
 import { useId, useLayoutEffect, useRef } from "react";
@@ -6,6 +6,7 @@ import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { SlackWorkspace } from "../lib/useSlack.ts";
 import { ChannelMark } from "./channels.tsx";
 import { FailureLine } from "./slack-failure-line.tsx";
+import { copyingHistoryLabel } from "./slack-history.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { StatusDot } from "./ui/status-dot.tsx";
@@ -31,6 +32,7 @@ export function ChannelsBody({
   tab,
   query,
   canManage,
+  copies,
   onSwitch,
   onSendAgain,
   onTryAgain,
@@ -39,6 +41,8 @@ export function ChannelsBody({
   tab: ChannelsTab | null;
   query: string;
   canManage: boolean;
+  /** Each Zeke channel's history copy, as the channel list says it. */
+  copies: ReadonlyMap<string, SlackHistory | null>;
   onSwitch: (row: SlackChannelRow, on: boolean, element: HTMLElement | null) => void;
   onSendAgain: (slackChannelId: string, request: SlackLinkRequest) => void;
   onTryAgain: () => void;
@@ -139,6 +143,11 @@ export function ChannelsBody({
               key={row.id}
               row={row}
               canManage={canManage}
+              history={
+                row.link?.channel?.id === undefined
+                  ? (row.link?.history ?? null)
+                  : (copies.get(row.link.channel.id) ?? row.link.history ?? null)
+              }
               managedId={canManage ? undefined : managedId}
               saving={tab.linking.includes(row.id)}
               outdated={tab.outdated.includes(row.id)}
@@ -178,6 +187,7 @@ export function ChannelsBody({
 function ChannelRows({
   row,
   canManage,
+  history,
   managedId,
   saving,
   outdated,
@@ -187,6 +197,8 @@ function ChannelRows({
 }: {
   row: SlackChannelRow;
   canManage: boolean;
+  /** Its link's history copy, the freshest known. */
+  history: SlackHistory | null;
   /** The line that says admins manage the links, for a member's switch. */
   managedId: string | undefined;
   saving: boolean;
@@ -245,7 +257,11 @@ function ChannelRows({
           )}
         </TableCell>
         <TableCell>
-          <LinkStatus link={link} unlinkedReason={canManage ? row.unlinkedReason : null} />
+          <LinkStatus
+            link={link}
+            history={history}
+            unlinkedReason={canManage ? row.unlinkedReason : null}
+          />
         </TableCell>
         <TableCell className="text-right">
           {saving ? (
@@ -301,13 +317,16 @@ function OrphanedFailure({ failure }: { failure: LinkFailure }) {
 
 /**
  * "Not linked" (with why, for an owner or admin, when Zeke turned the link
- * off), "Linked", or "Needs attention" with why and what to do.
+ * off), "Linked", "Copying history · 62%" while its history is copied,
+ * or "Needs attention" with why and what to do.
  */
 function LinkStatus({
   link,
+  history,
   unlinkedReason,
 }: {
   link: SlackChannelRow["link"];
+  history: SlackHistory | null;
   unlinkedReason: SlackChannelRow["unlinkedReason"];
 }) {
   if (link === null) {
@@ -334,6 +353,14 @@ function LinkStatus({
           {slackLinkAttentionLines[link.attention]}
         </span>
       </div>
+    );
+  }
+  if (history?.state === "copying") {
+    return (
+      <span className="flex items-center gap-[7px] text-[13px]/[18px]">
+        <StatusDot variant="working" />
+        {copyingHistoryLabel(history.percent)}
+      </span>
     );
   }
   return (

@@ -278,6 +278,47 @@ describe("Settings › Slack › Channels", () => {
     expect(page.textContent).not.toContain("Linked channels are managed by admins.");
   });
 
+  it("says a link's history is being copied, with the channel list's newer progress", async () => {
+    const copying = { state: "copying", percent: 62, since: null } as const;
+    const tabRows = slackRows.map((row) =>
+      row.link?.id === "l1" ? { ...row, link: { ...row.link, history: copying } } : row,
+    );
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("admin"),
+      channels: channelsView(),
+      slack: slackView(),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openSlack(user);
+    act(() => zeke.pushSlack(slackView({ ...loadedTab(), channels: tabRows })));
+    const table = await within(page).findByRole("table");
+    expect(rowNamed(table, "general").textContent).toBe("#general#generalCopying history · 62%");
+    // The channel list hears the copy go on (the rooms tell it): its number wins.
+    const moved = channelsView();
+    act(() =>
+      zeke.pushChannels({
+        ...moved,
+        workspace:
+          moved.workspace === null
+            ? null
+            : {
+                ...moved.workspace,
+                channels: moved.workspace.channels.map((entry) =>
+                  entry.id === general.id
+                    ? {
+                        ...entry,
+                        slack: { channelName: "general", history: { ...copying, percent: 80 } },
+                      }
+                    : entry,
+                ),
+              },
+      }),
+    );
+    expect(rowNamed(table, "general").textContent).toBe("#general#generalCopying history · 80%");
+  });
+
   it("links to a new channel, or to an existing one the server offers, saying who will read it", async () => {
     const zeke = stubZeke({
       view: oneAccount,

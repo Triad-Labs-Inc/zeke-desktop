@@ -1,0 +1,101 @@
+import type { SlackHistory } from "@zeke/shared";
+import { createContext, use } from "react";
+import { windowLocale } from "../lib/days.ts";
+import { SlackMark } from "./slack-mark.tsx";
+import { Button } from "./ui/button.tsx";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
+import { Progress } from "./ui/progress.tsx";
+
+/**
+ * Where a linked channel's copied Slack history starts: a line above the
+ * oldest message the history copy wrote (`Message.slackHistory`), with a
+ * pill that opens the copy's panel ("Synced with Slack # general", and
+ * "Copying history · 62%" with its bar, or "History copied"). The main
+ * list puts it above that message only once nothing older is left to load
+ * there (`layoutMessages`), as its own list item, so no message row reads
+ * the copy's progress: the line reads it from {@link SlackHistoryContext},
+ * which the list fills from the channel's view (`ChannelView.slack`).
+ */
+
+/** The channel's Slack name and its history copy, for the line; `null` for a channel not linked. */
+export const SlackHistoryContext = createContext<{
+  readonly channelName: string;
+  readonly history: SlackHistory | null;
+} | null>(null);
+
+const lineDayFormat = new Intl.DateTimeFormat(windowLocale, { day: "numeric", month: "long" });
+const lineDayWithYearFormat = new Intl.DateTimeFormat(windowLocale, {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+});
+
+/** "5 June", or "5 June 2025" for another year than `now`'s. */
+export const historyLineDay = (sentAt: string, now: Date = new Date()) => {
+  const date = new Date(sentAt);
+  return date.getFullYear() === now.getFullYear()
+    ? lineDayFormat.format(date)
+    : lineDayWithYearFormat.format(date);
+};
+
+/** "Copying history · 62%", the words of a copy still running. */
+export const copyingHistoryLabel = (percent: number) => `Copying history · ${percent}%`;
+
+/** The line above the oldest copied message: `sentAt` is when that message was sent. */
+export function SlackHistoryLine({ sentAt }: { sentAt: string }) {
+  const linked = use(SlackHistoryContext);
+  const history = linked?.history ?? null;
+  const day = historyLineDay(sentAt);
+  return (
+    <li className="flex items-center gap-3 pt-5 pb-1" data-slack-history-line="">
+      <span aria-hidden="true" className="h-px flex-1 bg-border" />
+      <Popover>
+        <PopoverTrigger
+          render={
+            <Button
+              variant="outline"
+              className="h-[26px] gap-[7px] rounded-full px-[11px] text-xs/4 font-medium text-muted-foreground"
+            />
+          }
+        >
+          <SlackMark className="size-[11px] text-slack-mark" />
+          History from Slack, from {day}
+        </PopoverTrigger>
+        <PopoverContent
+          aria-label="History from Slack"
+          side="bottom"
+          className="flex w-[340px] flex-col gap-2.5 rounded-[10px] px-4 py-3.5"
+        >
+          {linked === null ? (
+            // The channel is no longer linked: what was copied stays.
+            <p className="text-[13px]/[18px] font-semibold">Copied from Slack</p>
+          ) : (
+            <div className="flex flex-col gap-0.5">
+              <p className="text-[13px]/[18px] font-semibold">
+                Synced with Slack # {linked.channelName}
+              </p>
+              <p className="text-[13px]/[18px] text-muted-foreground">
+                New messages arrive live. Older history fills in in the background.
+              </p>
+            </div>
+          )}
+          {history === null || history.state === "done" ? (
+            <p className="text-xs/4 text-muted-foreground">History copied</p>
+          ) : history.state === "failed" ? (
+            <p className="text-xs/4 text-muted-foreground">
+              History could not be copied: this channel was linked too many times.
+            </p>
+          ) : (
+            <div className="flex flex-col gap-1.5">
+              <Progress tone="clay" value={history.percent} aria-label="History copied so far" />
+              <p className="text-xs/4 text-muted-foreground">
+                {copyingHistoryLabel(history.percent)}
+              </p>
+            </div>
+          )}
+        </PopoverContent>
+      </Popover>
+      <span aria-hidden="true" className="h-px flex-1 bg-border" />
+    </li>
+  );
+}

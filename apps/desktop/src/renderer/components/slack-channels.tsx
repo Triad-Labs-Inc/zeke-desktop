@@ -24,6 +24,10 @@ import { LinkDialog, StopSyncingDialog } from "./slack-link-dialog.tsx";
  * A dialog follows its row as the tab reloads: when the row goes, or
  * someone else links it (or turns its link off) while the dialog is open,
  * the dialog closes and the tab says why (`dialogNotice`).
+ *
+ * A linked row says "Copying history · 62%" while its history is copied:
+ * the channel list's copy of that, which the rooms update while it runs,
+ * wins over the tab's own, as old as its last load.
  */
 export function SlackChannels({
   view,
@@ -36,6 +40,9 @@ export function SlackChannels({
   canManage: boolean;
   query: string;
 }) {
+  const copies = new Map(
+    (zekeChannels?.channels ?? []).map((channel) => [channel.id, channel.slack?.history ?? null]),
+  );
   const tab = view.channels;
   const { accountId, workspaceId } = view;
   const [linking, setLinking] = useState<SlackChannelRow | undefined>(undefined);
@@ -71,6 +78,7 @@ export function SlackChannels({
         tab={tab}
         query={query}
         canManage={canManage}
+        copies={copies}
         onSwitch={(row, on, element) => {
           lastSwitch.current = element;
           setDialogNotice(null);
