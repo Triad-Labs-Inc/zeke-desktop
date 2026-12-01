@@ -295,10 +295,37 @@ export const heldOpenInSlackIn = (
 };
 
 /**
+ * The Slack authors with a picture among `messages`, by Slack person id,
+ * worked out once per list: the state replaces a list whenever it
+ * changes, so a list already seen answers from {@link picturedAuthorsByList}.
+ */
+const picturedAuthorsByList = new WeakMap<ReadonlyArray<MessageViewEncoded>, ReadonlySet<string>>();
+
+const hasSlackPicture = (message: MessageViewEncoded) =>
+  !message.deleted && message.slackAuthor?.hasPicture === true;
+
+const picturedAuthorsOf = (messages: ReadonlyArray<MessageViewEncoded>): ReadonlySet<string> => {
+  const known = picturedAuthorsByList.get(messages);
+  if (known !== undefined) {
+    return known;
+  }
+  const authors = new Set<string>();
+  for (const message of messages) {
+    if (hasSlackPicture(message) && message.slackAuthor !== undefined) {
+      authors.add(message.slackAuthor.slackPersonId);
+    }
+  }
+  picturedAuthorsByList.set(messages, authors);
+  return authors;
+};
+
+/**
  * Whether a message the window shows, in the main list or the open thread
  * of the channel on screen through `accountId` in `workspaceId`, has the
  * Slack author `slackPersonId` with a picture: the main process serves a
  * Slack picture (`slackPictures/`) only for an author the window shows.
+ * Each `<img>` asks on every draw, so it is a lookup in an index of each
+ * list ({@link picturedAuthorsOf}), not a walk of the messages.
  */
 export const heldSlackAuthorIn = (
   state: MessagesState,
@@ -314,15 +341,14 @@ export const heldSlackAuthorIn = (
   ) {
     return false;
   }
-  const shows = (message: MessageViewEncoded) =>
-    !message.deleted &&
-    message.slackAuthor?.slackPersonId === slackPersonId &&
-    message.slackAuthor.hasPicture === true;
   const thread = state.thread;
   return (
-    channel.messages.some(shows) ||
+    picturedAuthorsOf(channel.messages).has(slackPersonId) ||
     (thread !== undefined &&
-      ((thread.parent !== undefined && shows(thread.parent)) || thread.replies.some(shows)))
+      ((thread.parent !== undefined &&
+        hasSlackPicture(thread.parent) &&
+        thread.parent.slackAuthor?.slackPersonId === slackPersonId) ||
+        picturedAuthorsOf(thread.replies).has(slackPersonId)))
   );
 };
 

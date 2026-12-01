@@ -34,7 +34,8 @@ import {
 import { makeMessageFilesIpcHandlers } from "../src/main/messageFiles/messageFilesIpc.ts";
 import { Messages } from "../src/main/messages/Messages.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
-import { SlackPictures } from "../src/main/slackPictures/SlackPictures.ts";
+import { noneLifetimeMillis, SlackPictures } from "../src/main/slackPictures/SlackPictures.ts";
+import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import { IpcChannel } from "../src/ipc.ts";
 import {
   ada,
@@ -228,7 +229,7 @@ const run = <A, E>(
   setup: AdaWorld,
   use: (
     files: MessageFiles["Service"],
-  ) => Effect.Effect<A, E, MessageFiles | SlackPictures | Messages | Accounts | Cache>,
+  ) => Effect.Effect<A, E, MessageFiles | SlackPictures | Messages | Accounts | Cache | Workspaces>,
 ) =>
   Effect.gen(function* () {
     yield* waitForView((view) => view.accounts.every((account) => account.status === "signed-in"));
@@ -1594,7 +1595,7 @@ describe("Slack pictures through the app's scheme", () => {
             const statuses: Array<number> = [];
             for (const slackPersonId of [people.gone, people.long, people.svg, people.huge]) {
               statuses.push((yield* askScheme(addressOf(setup, slackPersonId))).status);
-              // Remembered for the run: never asked again.
+              // Remembered as none: not asked again meanwhile.
               statuses.push((yield* askScheme(addressOf(setup, slackPersonId))).status);
             }
             statuses.push((yield* askScheme(addressOf(setup, people.elsewhere))).status);
@@ -1615,5 +1616,54 @@ describe("Slack pictures through the app's scheme", () => {
           assert.notInclude(logs, id);
         }
       }),
+  );
+
+  it.effect("asks again for a picture remembered as none once that has expired", () =>
+    Effect.gen(function* () {
+      const { setup, asked } = slackWorld();
+      const statuses = yield* run(setup, () =>
+        Effect.gen(function* () {
+          const first = (yield* askScheme(addressOf(setup, people.gone))).status;
+          const meanwhile = (yield* askScheme(addressOf(setup, people.gone))).status;
+          yield* TestClock.adjust(noneLifetimeMillis);
+          const after = (yield* askScheme(addressOf(setup, people.gone))).status;
+          return [first, meanwhile, after];
+        }),
+      );
+      assert.deepStrictEqual(statuses, [404, 404, 404]);
+      assert.deepStrictEqual(asked, [people.gone, people.gone]);
+    }),
+  );
+
+  it.effect("forgets what it kept when another workspace is selected", () =>
+    Effect.gen(function* () {
+      const { setup, asked } = slackWorld();
+      const other = setup.world.server.addWorkspace("Compilers", [
+        [ada, "owner"],
+        [grace, "member"],
+      ]);
+      const statuses = yield* run(setup, () =>
+        Effect.gen(function* () {
+          const workspaces = yield* Workspaces;
+          const first = (yield* askScheme(addressOf(setup, people.shown))).status;
+          // From memory: not asked again.
+          const again = (yield* askScheme(addressOf(setup, people.shown))).status;
+          yield* workspaces.select(ada.id, other);
+          yield* waitForWorkspaces((view) => view.selected?.workspaceId === other);
+          yield* workspaces.select(ada.id, setup.engine);
+          yield* waitForWorkspaces((view) => view.selected?.workspaceId === setup.engine);
+          yield* waitForMessages(
+            (view) =>
+              view.channel?.workspaceId === setup.engine &&
+              view.channel.status === "loaded" &&
+              view.channel.messages.length >= 2,
+          );
+          const back = (yield* askScheme(addressOf(setup, people.shown))).status;
+          return [first, again, back];
+        }),
+      );
+      assert.deepStrictEqual(statuses, [200, 200, 200]);
+      assert.deepStrictEqual(asked, [people.shown, people.shown]);
+    }),
   );
 });

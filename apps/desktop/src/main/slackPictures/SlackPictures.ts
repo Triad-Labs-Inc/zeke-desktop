@@ -1,10 +1,11 @@
 import { slackPictureMaxBytes, slackPictureMaxSide, type SlackPicturePlace } from "@zeke/shared";
 import { imageSizeOf } from "@zeke/shared/imageSizes";
 import { detectFileKind, type FileKind } from "@zeke/shared/messageFileRules";
-import { Context, Deferred, Effect, Layer, Ref } from "effect";
+import { Clock, Context, Deferred, Effect, Layer } from "effect";
 import { Accounts } from "../accounts/Accounts.ts";
 import { Messages } from "../messages/Messages.ts";
 import { type FileBody, ServerApi } from "../ServerApi.ts";
+import { Workspaces } from "../workspaces/Workspaces.ts";
 
 /**
  * The Slack pictures of people only in Slack and of Slack apps, served to
@@ -22,17 +23,30 @@ import { type FileBody, ServerApi } from "../ServerApi.ts";
  *   bytes (and the `content-type` agreeing), and its own header saying at
  *   most `slackPictureMaxSide` pixels a side (`imageSizeOf`), checked
  *   before the window decodes anything.
- * - Kept in memory only, for the run: at most {@link cacheMaxBytes} of
- *   pictures, the least recently used out, and a picture the server has
- *   not (or one refused) remembered as none, so it is never asked again
- *   this run; a failure of the connection is not remembered. One request
+ * - Kept in memory only: at most {@link cacheMaxBytes} of pictures, the
+ *   least recently used out, and a picture the server has not (or one
+ *   refused) remembered as none for {@link noneLifetimeMillis}, so rows
+ *   drawn again do not ask again meanwhile, and a picture added in Slack
+ *   or a refusal lifted since shows after it; a failure of the connection
+ *   is not remembered. Only the workspace on screen keeps any: what is
+ *   kept goes when another is selected or it is left, and with the
+ *   account when it signs out (or is no longer confirmed). One request
  *   per picture at a time, however many rows ask.
+ * - The scheme answers every `<img>` with `no-store`, so a row drawn
+ *   again asks again: a hit costs one lookup in the author index
+ *   (`Messages.heldSlackAuthor`) and one in this memory, never a copy.
  *
  * Never log an id or bytes.
  */
 
 /** The most bytes of pictures kept in memory: 8 MiB, a few thousand of Slack's 72-pixel pictures. */
 export const cacheMaxBytes = 8 * 1024 * 1024;
+
+/** The most pictures kept, nones included. */
+const cacheMaxEntries = 10_000;
+
+/** How long a picture the server has not, or refused, is remembered as none: 10 minutes. */
+export const noneLifetimeMillis = 10 * 60 * 1000;
 
 /** What the scheme answers for one picture. */
 export type SlackPictureAnswer =
@@ -42,11 +56,20 @@ export type SlackPictureAnswer =
 
 type Kept = { readonly kind: FileKind; readonly bytes: Uint8Array } | "none";
 
+/** What memory holds for a picture: a none with when it stops counting. */
+type Entry =
+  | { readonly kind: FileKind; readonly bytes: Uint8Array }
+  | { readonly none: true; readonly until: number };
+
 const notFound: SlackPictureAnswer = { status: "not-found" };
 const unavailable: SlackPictureAnswer = { status: "unavailable" };
 
 const keyOf = (place: SlackPicturePlace) =>
   `${place.accountId}/${place.workspaceId}/${place.slackPersonId}`;
+
+/** The account and workspace part of a {@link keyOf} key, ending with its slash. */
+const workspacePrefixOf = (accountId: string, workspaceId: string) =>
+  `${accountId}/${workspaceId}/`;
 
 /** Reads the whole body, at most `slackPictureMaxBytes`, or `undefined` past it or short of its length. */
 const readBody = (body: FileBody) =>
@@ -115,31 +138,104 @@ export class SlackPictures extends Context.Service<
       const accounts = yield* Accounts;
       const messages = yield* Messages;
       const server = yield* ServerApi;
+      const workspaces = yield* Workspaces;
       // Insertion order is use order: a read moves its entry to the end.
-      const kept = yield* Ref.make(new Map<string, Kept>());
+      // Changed only in synchronous steps, so no fiber sees it half done.
+      const kept = new Map<string, Entry>();
+      let keptBytes = 0;
       const reading = new Map<string, Deferred.Deferred<SlackPictureAnswer>>();
 
       const answerOf = (entry: Kept): SlackPictureAnswer =>
         entry === "none" ? notFound : { status: "ok", kind: entry.kind, bytes: entry.bytes };
 
-      const keep = (key: string, entry: Kept) =>
-        Ref.update(kept, (current) => {
-          const next = new Map(current);
-          next.delete(key);
-          next.set(key, entry);
-          let total = 0;
-          for (const value of next.values()) {
-            total += value === "none" ? 0 : value.bytes.length;
+      const sizeOf = (entry: Entry) => ("bytes" in entry ? entry.bytes.length : 0);
+
+      const forget = (key: string) => {
+        const entry = kept.get(key);
+        if (entry !== undefined) {
+          kept.delete(key);
+          keptBytes -= sizeOf(entry);
+        }
+      };
+
+      /** Forgets every picture `keeps` says no to. */
+      const forgetUnless = (keeps: (key: string) => boolean) => {
+        for (const key of [...kept.keys()]) {
+          if (!keeps(key)) {
+            forget(key);
           }
-          for (const [oldKey, value] of next) {
-            if (total <= cacheMaxBytes && next.size <= 10_000) {
+        }
+      };
+
+      const keep = (key: string, entry: Kept) =>
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis;
+          forget(key);
+          const stored: Entry = entry === "none" ? { none: true, until: now + noneLifetimeMillis } : entry;
+          kept.set(key, stored);
+          keptBytes += sizeOf(stored);
+          for (const oldKey of kept.keys()) {
+            if (keptBytes <= cacheMaxBytes && kept.size <= cacheMaxEntries) {
               break;
             }
-            next.delete(oldKey);
-            total -= value === "none" ? 0 : value.bytes.length;
+            forget(oldKey);
           }
-          return next;
         });
+
+      /** What memory holds for `key`, moved to the end as just used; a none past its time is forgotten. */
+      const keptFor = (key: string) =>
+        Effect.gen(function* () {
+          const entry = kept.get(key);
+          if (entry === undefined) {
+            return undefined;
+          }
+          if ("none" in entry) {
+            if ((yield* Clock.currentTimeMillis) >= entry.until) {
+              forget(key);
+              return undefined;
+            }
+            kept.delete(key);
+            kept.set(key, entry);
+            return "none" as const;
+          }
+          kept.delete(key);
+          kept.set(key, entry);
+          return entry;
+        });
+
+      /** Whether `place`'s account is signed in and its workspace on screen. */
+      const stillWanted = (place: SlackPicturePlace) =>
+        Effect.gen(function* () {
+          const { selected } = yield* workspaces.view;
+          const sessions = yield* accounts.signedInSessions;
+          return (
+            selected !== null &&
+            selected.accountId === place.accountId &&
+            selected.workspaceId === place.workspaceId &&
+            sessions.some((session) => session.accountId === place.accountId)
+          );
+        });
+
+      // Only the workspace on screen keeps pictures: another selected, or
+      // this one left, and what it kept goes. Run inside every change, so
+      // nothing here waits.
+      yield* workspaces.follow(
+        Effect.gen(function* () {
+          const { selected } = yield* workspaces.view;
+          const prefix =
+            selected === null ? null : workspacePrefixOf(selected.accountId, selected.workspaceId);
+          forgetUnless((key) => prefix !== null && key.startsWith(prefix));
+        }),
+      );
+      // An account signed out, removed or no longer confirmed keeps none.
+      yield* accounts.follow(
+        Effect.gen(function* () {
+          const signedIn = (yield* accounts.signedInSessions).map(
+            (session) => `${session.accountId}/`,
+          );
+          forgetUnless((key) => signedIn.some((prefix) => key.startsWith(prefix)));
+        }),
+      );
 
       const fetchPicture = (place: SlackPicturePlace, token: string) =>
         server.readSlackPicture(token, place.workspaceId, place.slackPersonId).pipe(
@@ -179,9 +275,8 @@ export class SlackPictures extends Context.Service<
             return unavailable;
           }
           const key = keyOf(place);
-          const entry = (yield* Ref.get(kept)).get(key);
+          const entry = yield* keptFor(key);
           if (entry !== undefined) {
-            yield* keep(key, entry);
             return answerOf(entry);
           }
           const waiting = reading.get(key);
@@ -193,7 +288,9 @@ export class SlackPictures extends Context.Service<
           return yield* Effect.gen(function* () {
             const read = yield* fetchPicture(place, session.token);
             const answer = read === undefined ? unavailable : answerOf(read);
-            if (read !== undefined) {
+            // Kept only while it is still wanted: the account signed in
+            // and the workspace on screen, as when it was asked.
+            if (read !== undefined && (yield* stillWanted(place))) {
               yield* keep(key, read);
             }
             yield* Deferred.succeed(done, answer);

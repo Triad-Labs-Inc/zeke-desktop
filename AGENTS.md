@@ -3531,7 +3531,10 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   (`Messages.heldSlackAuthor`), with the account's token, at most
   `slackPictureMaxBytes`, its kind agreeing with its bytes and its
   header at most `slackPictureMaxSide` a side before the window decodes
-  it, kept in memory for the run (`cacheMaxBytes`), a refusal remembered.
+  it, kept in memory (`cacheMaxBytes`) for the workspace on screen and a
+  signed-in account only, a refusal remembered for `noneLifetimeMillis`;
+  `heldSlackAuthor` is an index per list (`picturedAuthorsOf`), since
+  every `<img>` asks again (`no-store`).
   The view carries only `hasPicture`; the initial shows meanwhile.
 
 ### Guests
