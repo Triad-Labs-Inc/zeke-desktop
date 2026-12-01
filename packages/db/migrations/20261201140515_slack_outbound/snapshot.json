@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "c64b709b-95ce-4150-9fb1-528a39b7afa5",
+  "id": "e2c52978-40c8-4026-81d4-d2c0fd9c3d32",
   "prevIds": [
     "a628db5e-d36a-45f8-a00b-1c0c6c203cec"
   ],
@@ -403,6 +403,22 @@
         "notNull": true,
         "dimensions": 0,
         "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_outbound",
+        "name": "retried_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
         "generated": null,
         "identity": null,
         "entityType": "columns"

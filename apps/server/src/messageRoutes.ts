@@ -393,6 +393,7 @@ const toMessage = (message: ChannelMessage): Message => ({
   ...(message.slackNotSentReason === null
     ? {}
     : { slackNotSentReason: message.slackNotSentReason }),
+  ...(message.slackPending ? { slackPending: true } : {}),
 });
 
 const messagePageResponse = (page: ChannelMessagePage) =>

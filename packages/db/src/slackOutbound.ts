@@ -306,6 +306,8 @@ export interface SlackJob {
   readonly threadTs: string | null;
   /** The author pressed Try again since its last call (`author_retried`). */
   readonly authorRetried: boolean;
+  /** The author pressed Try again on it at some time (`retried_at`): its end stamps the message. */
+  readonly retried: boolean;
   /** For a post still out: how far the read for it got (`saveLostPostProgress`), or `null`. */
   readonly slackTs: string | null;
   readonly createdAt: Date;
@@ -383,6 +385,7 @@ export const claimSlackJobs = (
         sentText: slackOutbound.sentText,
         threadTs: slackOutbound.threadTs,
         authorRetried: slackOutbound.authorRetried,
+        retriedAt: slackOutbound.retriedAt,
         slackTs: slackOutbound.slackTs,
         createdAt: slackOutbound.createdAt,
       })
@@ -405,6 +408,7 @@ export const claimSlackJobs = (
         sentText: row.sentText,
         threadTs: row.threadTs,
         authorRetried: row.authorRetried,
+        retried: row.retriedAt !== null,
         slackTs: row.slackTs,
         createdAt: row.createdAt,
       }));
@@ -438,6 +442,36 @@ export const slackJobsWaiting = (
       .pipe(Effect.mapError(toDatabaseError));
     return new Map(rows.map((row) => [row.id, row.seconds]));
   }).pipe(Effect.withSpan("slackJobsWaiting"));
+
+/**
+ * The next post of `job`'s author in its link still to do, other than
+ * `job`, oldest first: the one that waited for it (`waitsForEarlier`), for
+ * the consumer to send the queue once `job`, a post, has ended, so it goes
+ * at once rather than at its queue message's next try. `undefined` for
+ * none. One range of `slack_outbound_author_posts_idx`.
+ */
+export const nextWaitingSlackPost = (
+  job: SlackJob,
+): Effect.Effect<string | undefined, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .select({ id: slackOutbound.id })
+      .from(slackOutbound)
+      .where(
+        and(
+          eq(slackOutbound.linkId, job.linkId),
+          eq(slackOutbound.userId, job.userId),
+          eq(slackOutbound.kind, "post"),
+          isOpen,
+          sql`${slackOutbound.id} <> ${job.id}`,
+        ),
+      )
+      .orderBy(slackOutbound.createdAt, slackOutbound.id)
+      .limit(1)
+      .pipe(Effect.mapError(toDatabaseError));
+    return row?.id;
+  }).pipe(Effect.withSpan("nextWaitingSlackPost"));
 
 /**
  * The author's own stored Slack token for `job`: their account in the
@@ -741,18 +775,24 @@ export type SlackJobOutcome =
       readonly slackAnswered?: boolean;
     };
 
-/** Where a settled job is, and the change its message took when it failed (for the room). */
+/** Where a settled job is, and the change its message took, if any (for the room). */
 export interface SlackJobSettled {
   readonly state: "queued" | "unknown" | "done" | "skipped" | "failed";
-  /** For a job that failed: its message's new change, so the author's app reads it again. */
+  /**
+   * For a job that failed, or one its author tried again that ended: its
+   * message's new change, so the author's app reads it again.
+   */
   readonly change: number | null;
-  /** For a job that failed: its channel's visibility, which the room's notice says. */
+  /** With `change`: its channel's visibility, which the room's notice says. */
   readonly visibility: ChannelVisibility | null;
 }
 
 /**
  * Settles a job this consumer claimed. `done` and `skipped` empty its sent
- * text; a retry is `failed` (`unavailable`) once it took its last attempt.
+ * text, and for a job its author tried again (`retried_at`) stamp its
+ * message too, under the channel's lock, so the author's app reads it no
+ * longer on its way (`slackPending`) and says it went; a retry is `failed`
+ * (`unavailable`) once it took its last attempt.
  * A failure (or a retry that turns into one) stamps its message with the
  * channel's next change, under the channel's lock, so the author's app
  * reads "Not sent to Slack" through `?changedAfter=`.
@@ -765,13 +805,34 @@ export const settleSlackJob = (
     const drizzle = drizzleOf(yield* Database);
     const mine = claimedAs(job);
     if (outcome.kind === "done" || outcome.kind === "skipped") {
-      yield* drizzle
+      const end = drizzle
         .update(slackOutbound)
         .set({ state: outcome.kind, doneAt: sql`now()`, leaseUntil: null, sentText: null })
         .where(mine)
         .pipe(Effect.mapError(toDatabaseError));
-      const settled: SlackJobSettled = { state: outcome.kind, change: null, visibility: null };
-      return settled;
+      if (!job.retried) {
+        yield* end;
+        const settled: SlackJobSettled = { state: outcome.kind, change: null, visibility: null };
+        return settled;
+      }
+      // A post mapped by its answer is done already (`mapSlackPost`), so the
+      // stamp does not wait on this update: only on the job being retried.
+      return yield* inTransaction(drizzle, (tx) =>
+        Effect.gen(function* () {
+          const visibility = yield* lockChannelRow(tx, job.workspaceId, job.channelId);
+          yield* tx
+            .update(slackOutbound)
+            .set({ state: outcome.kind, doneAt: sql`now()`, leaseUntil: null, sentText: null })
+            .where(mine)
+            .pipe(Effect.mapError(toDatabaseError));
+          const settled: SlackJobSettled = {
+            state: outcome.kind,
+            change: yield* stampMessage(tx, job),
+            visibility,
+          };
+          return settled;
+        }),
+      );
     }
     if (outcome.kind === "retry" || outcome.kind === "unknown") {
       const delay = Math.min(Math.max(Math.ceil(outcome.delaySeconds), 1), 24 * 60 * 60);
@@ -1146,7 +1207,11 @@ export const adoptSlackPost = (
         yield* lockChannelRow(tx, linked.workspaceId, linked.channelId);
         const [job] = yield* (
           tx
-            .select({ messageId: slackOutbound.messageId, state: slackOutbound.state })
+            .select({
+              messageId: slackOutbound.messageId,
+              state: slackOutbound.state,
+              retriedAt: slackOutbound.retriedAt,
+            })
             .from(slackOutbound)
             .where(
               and(
@@ -1185,10 +1250,11 @@ export const adoptSlackPost = (
           })
           .where(eq(slackOutbound.id, input.jobId))
           .pipe(Effect.mapError(toDatabaseError));
-        // A job its author saw as "Not sent to Slack": its message takes the
-        // channel's next change, so their app reads the line gone.
+        // A job its author saw as "Not sent to Slack", or tried again: its
+        // message takes the channel's next change, so their app reads the
+        // line gone.
         const change =
-          job.state === "failed"
+          job.state === "failed" || job.retriedAt !== null
             ? yield* stampMessage(tx, {
                 workspaceId: linked.workspaceId,
                 channelId: linked.channelId,
@@ -1379,6 +1445,7 @@ export const retrySlackJobs = (access: ChannelAccess, input: { readonly messageI
             doneAt: null,
             leaseUntil: null,
             authorRetried: true,
+            retriedAt: sql`now()`,
             slackUserId,
             linkId: sync.linkId,
             // A post's read starts afresh over its whole window.

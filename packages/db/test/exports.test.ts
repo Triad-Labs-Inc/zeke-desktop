@@ -177,6 +177,7 @@ describe("@zeke/db exports", () => {
       "matchSlackPerson",
       "namedMaxPeople",
       "nextSlackChannelsPersonRead",
+      "nextWaitingSlackPost",
       "noteSlackLiveReadWaiting",
       "pauseSlackChannelsRead",
       "pauseSlackLinkBoundaryReads",

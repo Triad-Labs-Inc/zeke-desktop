@@ -1373,7 +1373,7 @@ describe("writing to Slack: the review's fixes", () => {
   );
 
   it.live(
-    "an author's messages reach Slack in their order: a post waits while their earlier one is out, and goes once it is given up",
+    "an author's messages reach Slack in their order: a post waits while their earlier one is out, and is sent the queue once it is given up",
     () =>
       withSlackTeam((team) =>
         Effect.gen(function* () {
@@ -1389,10 +1389,17 @@ describe("writing to Slack: the review's fixes", () => {
           yield* sent(team, linked, team.ada, "Ada's own");
           yield* team.takeOutbound();
           assert.strictEqual(writesOf(team, "chat.postMessage").length, 1);
-          // Five minutes on the first is given up; the second goes.
+          // The queue gives up on the waiting post's message (its tries ran out).
+          team.outbound.splice(0);
+          // Five minutes on the first is given up, and its end sends the
+          // queue the author's next post at once.
           yield* onDatabase(team.database, ageSlackJobsForTests(team.workspaceId, 300));
-          yield* dueAgain(team);
-          yield* dueAgain(team);
+          yield* onDatabase(team.database, makeSlackJobsDueForTests(team.workspaceId));
+          const byMessage = new Map((yield* jobs(team)).map((job) => [job.messageId, job.id]));
+          team.outbound.push(byMessage.get(first.id) ?? "");
+          yield* team.takeOutbound();
+          assert.deepStrictEqual(team.outbound, [byMessage.get(second.id)]);
+          yield* team.takeOutbound();
           assert.isNull(yield* slackTsOf(team, first.id));
           assert.isNotNull(yield* slackTsOf(team, second.id));
         }),
@@ -1599,6 +1606,42 @@ describe("writing to Slack: the review's fixes", () => {
           yield* team.takeOutbound();
           assert.strictEqual((yield* jobs(team))[1]?.failure, "account");
           assert.strictEqual(writesOf(team, "chat.postMessage").length, 0);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "after Try again the author reads the write still on its way, and its end stamps the message so they read it went",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          team.slack.refuseCalls("chat.postMessage", "not_in_channel");
+          const saved = yield* sent(team, linked, team.linus, "Once I am in");
+          yield* team.takeOutbound();
+          const failed = written(yield* mainList(team, linked))[0];
+          assert.isTrue(failed?.slackNotSent);
+          assert.isFalse(failed?.slackPending);
+          team.slack.refuseCalls("chat.postMessage", null);
+          yield* retryAs(team, linked, saved.id);
+          // Queued again: not failed any more, but not sent either.
+          const onItsWay = written(yield* mainList(team, linked))[0];
+          assert.isFalse(onItsWay?.slackNotSent);
+          assert.isTrue(onItsWay?.slackPending);
+          team.recordedRooms.told.splice(0);
+          yield* team.takeOutbound();
+          const went = written(yield* mainList(team, linked))[0];
+          assert.isFalse(went?.slackPending);
+          assert.isFalse(went?.slackNotSent);
+          assert.isAbove(went?.change ?? 0, onItsWay?.change ?? 0);
+          // The room told the apps to read it.
+          assert.isAbove(team.recordedRooms.told.length, 0);
+          // A write never tried again stamps nothing when it goes.
+          yield* sent(team, linked, team.linus, "Plain");
+          const before = written(yield* mainList(team, linked)).at(-1)?.change ?? 0;
+          yield* team.takeOutbound();
+          assert.strictEqual(written(yield* mainList(team, linked)).at(-1)?.change ?? 0, before);
         }),
       ),
     timeout,

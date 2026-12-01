@@ -662,6 +662,13 @@ export const Message = Schema.TaggedStruct("Message", {
    */
   slackNotSentReason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
   /**
+   * On the reader's own message, sent only as `true`: something they tried
+   * again (Try again) is still on its way to Slack. Its end stamps the
+   * message again, so the window says "Sent to Slack." only once a read
+   * carries neither this nor `slackNotSent`. Missing means none.
+   */
+  slackPending: Schema.optionalKey(Schema.Boolean),
+  /**
    * A message the Slack history copy wrote, sent only as `true`: the
    * window draws "History from Slack" above the oldest one. Missing means
    * not.

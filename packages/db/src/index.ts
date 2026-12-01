@@ -395,6 +395,7 @@ export {
   pruneSlackJobs,
   readSlackJobFacts,
   retrySlackJobs,
+  nextWaitingSlackPost,
   saveLostPostProgress,
   slackMessageOfTs,
   settleSlackJob,

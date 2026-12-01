@@ -1165,7 +1165,13 @@ export class Slack extends Context.Service<
         );
       });
 
-    const outbound = makeSlackOutbound({ run, slackApi, rooms, withJobToken });
+    const outbound = makeSlackOutbound({
+      run,
+      slackApi,
+      rooms,
+      withJobToken,
+      enqueue: (jobIds) => options.work.enqueueOutbound(jobIds),
+    });
 
     const inbox = makeSlackInbox({
       run,

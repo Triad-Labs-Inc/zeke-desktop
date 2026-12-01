@@ -168,6 +168,11 @@ export interface ChannelMessage {
   readonly slackNotSent: boolean;
   /** Why, for the newest such failure (`slackNotSent.ts` in `@zeke/shared`); `null` for none. */
   readonly slackNotSentReason: string | null;
+  /**
+   * Whether something the reader tried again here (Try again) is still on
+   * its way to Slack: a job of theirs with `retried_at` still to do.
+   */
+  readonly slackPending: boolean;
   /** The Markdown exactly as it was sent. */
   readonly text: string;
   /** When it was saved, by Postgres' clock. */
@@ -440,6 +445,7 @@ export interface MessageRow {
   readonly slackHistory: boolean;
   readonly copiedFromSlack: boolean;
   readonly slackNotSentReason: string | null;
+  readonly slackPending: boolean;
 }
 
 /**
@@ -732,6 +738,7 @@ export const toChannelMessages = (
         // author's to see, with Try again.
         slackNotSent: row.slackNotSentReason !== null,
         slackNotSentReason: row.slackNotSentReason,
+        slackPending: row.slackPending,
       };
     });
   });
@@ -859,6 +866,14 @@ export const selectMessages = (
           and job.state = 'failed'
         order by job.created_at desc
         limit 1
+      )`,
+      // The same range again, which finds nothing for a message no job
+      // to Slack ever named.
+      slackPending: sql<boolean>`exists (
+        select 1 from ${slackOutbound} as job
+        where job.message_id = ${page.id} and job.user_id = ${access.userId}
+          and job.retried_at is not null
+          and job.state in ('queued', 'posting', 'unknown')
       )`,
       parentSequence: parents.sequence,
       parentExcerpt: sql<string | null>`left(${parents.text}, ${excerptLength})`,

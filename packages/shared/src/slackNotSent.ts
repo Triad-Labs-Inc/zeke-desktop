@@ -46,40 +46,25 @@ export type SlackNotSentReason = (typeof slackNotSentReasons)[number];
 const isReason = (reason: string): reason is SlackNotSentReason =>
   (slackNotSentReasons as ReadonlyArray<string>).includes(reason);
 
-/** The window's sentence for a reason; an unknown one (a newer server) gets the general one. */
-export const slackNotSentSentence = (reason: string | null): string => {
-  if (reason === null || !isReason(reason)) {
-    return "Slack refused it.";
-  }
-  switch (reason) {
-    case "account":
-      return "Connect your Slack again.";
-    case "not-in-channel":
-      return "You're not in this channel in Slack.";
-    case "channel-closed":
-      return "The channel is archived in Slack.";
-    case "too-long":
-      return "It's too long for Slack.";
-    case "not-allowed":
-      return "Slack doesn't allow this change.";
-    case "restricted":
-      return "Your Slack workspace's settings don't allow it.";
-    case "refused":
-      return "Slack refused it.";
-    case "unavailable":
-      return "Slack is busy, try again later.";
-    case "link-off":
-      return "This channel no longer syncs with Slack.";
-    case "no-thread":
-      return "Its thread isn't in Slack.";
-    case "files-only":
-      return "Files aren't sent to Slack yet.";
-    case "other-account":
-      return "It may already be in Slack from the Slack account you used before.";
-    default:
-      return "Slack refused it.";
-  }
+/** Each reason's sentence in the window. */
+const sentences: Readonly<Record<SlackNotSentReason, string>> = {
+  account: "Connect your Slack again.",
+  "not-in-channel": "You're not in this channel in Slack.",
+  "channel-closed": "The channel is archived in Slack.",
+  "too-long": "It's too long for Slack.",
+  "not-allowed": "Slack doesn't allow this change.",
+  restricted: "Your Slack workspace's settings don't allow it.",
+  refused: "Slack refused it.",
+  unavailable: "Slack is busy, try again later.",
+  "link-off": "This channel no longer syncs with Slack.",
+  "no-thread": "Its thread isn't in Slack.",
+  "files-only": "Files aren't sent to Slack yet.",
+  "other-account": "It may already be in Slack from the Slack account you used before.",
 };
+
+/** The window's sentence for a reason; an unknown one (a newer server) gets the general one. */
+export const slackNotSentSentence = (reason: string | null): string =>
+  reason !== null && isReason(reason) ? sentences[reason] : sentences.refused;
 
 /**
  * Whether Try again can help: not for what only a change in Slack, or a

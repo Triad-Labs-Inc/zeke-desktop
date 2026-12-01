@@ -20,6 +20,7 @@ import {
   type SlackJobFacts,
   type SlackJobOutcome,
   slackJobsWaiting,
+  nextWaitingSlackPost,
   slackPauseLeft,
   startSlackPosting,
 } from "@zeke/db";
@@ -101,6 +102,8 @@ export interface SlackOutboundDeps {
   readonly run: <A, E>(query: Effect.Effect<A, E, Database>) => Effect.Effect<A, E | TimeoutError>;
   readonly slackApi: SlackApi;
   readonly rooms: Rooms["Service"];
+  /** Sends the live queue these jobs (`SlackWork.enqueueOutbound`). */
+  readonly enqueue: (jobIds: ReadonlyArray<string>) => Effect.Effect<void>;
   /**
    * Runs `call` with the job's author's own stored token (`Slack`'s
    * `withStoredToken` over `findSlackJobToken`): `None` when they have no
@@ -734,17 +737,33 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
         }
         if (settled?.state === "failed") {
           yield* Effect.logWarning("A write to Slack was given up; its author is told.");
-          if (settled.change !== null && settled.visibility !== null) {
-            yield* tellOf(
-              tellSlackSyncChanged(
-                {
-                  workspaceId: job.workspaceId,
-                  channelId: job.channelId,
-                  visibility: settled.visibility,
-                },
-                settled.change,
-              ),
-            );
+        }
+        // A failure, or the end of a write its author tried again, stamped
+        // the message: the room tells the apps to read it.
+        if (settled !== null && settled.change !== null && settled.visibility !== null) {
+          yield* tellOf(
+            tellSlackSyncChanged(
+              {
+                workspaceId: job.workspaceId,
+                channelId: job.channelId,
+                visibility: settled.visibility,
+              },
+              settled.change,
+            ),
+          );
+        }
+        // A post that ended frees the author's next post in the link, which
+        // waited for it: it goes now, not at its queue message's next try.
+        if (
+          job.kind === "post" &&
+          settled !== null &&
+          (settled.state === "done" || settled.state === "skipped" || settled.state === "failed")
+        ) {
+          const next = yield* deps
+            .run(nextWaitingSlackPost(job))
+            .pipe(Effect.catch(() => Effect.succeed(undefined)));
+          if (next !== undefined) {
+            yield* deps.enqueue([next]);
           }
         }
         due.set(
