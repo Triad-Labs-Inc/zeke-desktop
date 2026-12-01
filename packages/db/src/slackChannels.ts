@@ -1,6 +1,6 @@
 import type { SlackUnlinkReason } from "@zeke/shared/slackChannelLimits";
 import { canSeeSlackPeople } from "@zeke/shared/workspacePermissions";
-import { and, asc, eq, inArray, or, type SQL, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, ne, or, type SQL, sql } from "drizzle-orm";
 import { alias, type PgSelect, type PgUpdateSetSource } from "drizzle-orm/pg-core";
 import { Effect, Schema } from "effect";
 import {
@@ -15,7 +15,9 @@ import {
   channelMembers,
   channels,
   slackAccounts,
+  slackChannelDepartures,
   slackChannelMembers,
+  slackChannelPersonReads,
   slackChannelNameMaxLength,
   slackChannelReads,
   slackChannels,
@@ -184,16 +186,20 @@ const nothingUpserted: UpsertedChannels = { written: [], linkedRenamed: false, l
 /**
  * Inserts or updates the channels of one page (one row per Slack id),
  * stamping them with the read. A page without a member count keeps the
- * count a page with one read. Two statements: the page's linked rows as
- * they were, through the active links' index, then the upsert.
+ * count a page with one read. `readStartedAt` is when the page's read
+ * started (Postgres' text of it, read under the lock): what an event said
+ * since then wins over the page ({@link pageKeepsEvent}). Two statements:
+ * the page's linked rows as they were, through the active links' index,
+ * then the upsert.
  */
 export const upsertChannels = (
   tx: Transaction,
   workspaceId: string,
   teamId: string,
-  readId: string,
+  read: { readonly readId: string; readonly readStartedAt: string },
   input: ReadonlyArray<SlackChannelInput>,
 ): Effect.Effect<UpsertedChannels, DatabaseError> => {
+  const { readId, readStartedAt } = read;
   const rows = new Map<string, NonNullable<ReturnType<typeof toChannelRow>>>();
   for (const channel of input) {
     const row = toChannelRow(workspaceId, teamId, readId, channel);
@@ -223,7 +229,7 @@ export const upsertChannels = (
         ),
       )
       .pipe(Effect.mapError(toDatabaseError));
-    const written = yield* writeChannelRows(tx, [...rows.values()]);
+    const written = yield* writeChannelRows(tx, [...rows.values()], readStartedAt);
     return {
       written,
       linkedRenamed: linked.some((row) => rows.get(row.slackChannelId)?.name !== row.name),
@@ -235,20 +241,19 @@ export const upsertChannels = (
 };
 
 /**
- * Whether a row stays private whatever the page says: Slack's event said
- * it became private after the page's read started (or the read is not
- * the workspace's any more), so the page may have been fetched before the
- * change. The read's row is the workspace's one row, by primary key.
+ * Whether what an event said of a row (when `markedAt`) wins over a page:
+ * the event came at or after the page's read started, so the page may
+ * have been fetched before the change. A private channel stays private, a
+ * deleted one deleted, an archive or unarchive stands, until a read that
+ * started after the event says otherwise.
  */
-const markedPrivateSinceRead = sql`coalesce(${slackChannels.markedPrivateAt} > coalesce(
-  (select ${slackChannelReads.startedAt} from ${slackChannelReads}
-    where ${slackChannelReads.workspaceId} = excluded.workspace_id
-      and ${slackChannelReads.readId} = excluded.read_id),
-  '-infinity'::timestamptz), false)`;
+const pageKeepsEvent = (markedAt: typeof slackChannels.markedPrivateAt, readStartedAt: string) =>
+  sql`coalesce(${markedAt} >= ${readStartedAt}::timestamptz, false)`;
 
 const writeChannelRows = (
   tx: Transaction,
   rows: ReadonlyArray<NonNullable<ReturnType<typeof toChannelRow>>>,
+  readStartedAt: string,
 ) =>
   tx
     .insert(slackChannels)
@@ -258,10 +263,11 @@ const writeChannelRows = (
       set: {
         slackTeamId: sql`excluded.slack_team_id`,
         name: sql`excluded.name`,
-        isPrivate: sql`excluded.is_private or ${markedPrivateSinceRead}`,
+        isPrivate: sql`excluded.is_private or ${pageKeepsEvent(slackChannels.markedPrivateAt, readStartedAt)}`,
         isShared: sql`excluded.is_shared`,
-        isArchived: sql`excluded.is_archived`,
-        isDeleted: false,
+        isArchived: sql`case when ${pageKeepsEvent(slackChannels.archiveMarkedAt, readStartedAt)}
+          then ${slackChannels.isArchived} else excluded.is_archived end`,
+        isDeleted: sql`${slackChannels.isDeleted} and ${pageKeepsEvent(slackChannels.deletedMarkedAt, readStartedAt)}`,
         memberCount: sql`coalesce(excluded.member_count, ${slackChannels.memberCount})`,
         readId: sql`excluded.read_id`,
         gone: false,
@@ -363,14 +369,36 @@ export const forgetSlackChannelsOf = (tx: Transaction, workspaceId: string) =>
           pausedUntil: null,
         },
       });
+    yield* tx
+      .delete(slackChannelPersonReads)
+      .where(eq(slackChannelPersonReads.workspaceId, workspaceId));
     yield* tx.delete(slackChannels).where(eq(slackChannels.workspaceId, workspaceId));
+    yield* tx
+      .delete(slackChannelDepartures)
+      .where(eq(slackChannelDepartures.workspaceId, workspaceId));
   }).pipe(Effect.mapError(toDatabaseError));
 
-/** A channel event from Slack, as the server read it. Ids are lookup keys only. */
+/**
+ * A channel event from Slack, as the server read it. Ids are lookup keys
+ * only. `inPrivate` says Slack sent it as a private channel's event (a
+ * `group_*` event, or the `group_archive` and `group_unarchive` message
+ * subtypes): for a row stored as public, that alone says it became
+ * private ({@link applySlackChannelEvent}).
+ */
 export type SlackChannelEvent =
-  | { readonly kind: "renamed"; readonly slackChannelId: string; readonly name: string }
-  | { readonly kind: "archived"; readonly slackChannelId: string; readonly archived: boolean }
-  | { readonly kind: "deleted"; readonly slackChannelId: string }
+  | {
+      readonly kind: "renamed";
+      readonly slackChannelId: string;
+      readonly name: string;
+      readonly inPrivate?: boolean;
+    }
+  | {
+      readonly kind: "archived";
+      readonly slackChannelId: string;
+      readonly archived: boolean;
+      readonly inPrivate?: boolean;
+    }
+  | { readonly kind: "deleted"; readonly slackChannelId: string; readonly inPrivate?: boolean }
   | { readonly kind: "shared"; readonly slackChannelId: string; readonly shared: boolean }
   | { readonly kind: "madePrivate" | "madePublic"; readonly slackChannelId: string }
   | { readonly kind: "idChanged"; readonly oldChannelId: string; readonly newChannelId: string }
@@ -378,6 +406,7 @@ export type SlackChannelEvent =
       readonly kind: "memberJoined" | "memberLeft";
       readonly slackChannelId: string;
       readonly slackUserId: string;
+      readonly inPrivate?: boolean;
     };
 
 /** What an event changed, for the server to tell and read. */
@@ -387,7 +416,8 @@ export interface SlackChannelEventOutcome {
   readonly changed: boolean;
   /**
    * Whether a read is due: the event named a channel Zeke does not know,
-   * or changed whether a channel is private.
+   * changed whether a channel is private, or someone joined a channel
+   * Zeke must look at again (their own channels are read).
    */
   readonly readDue: boolean;
   /**
@@ -400,15 +430,29 @@ export interface SlackChannelEventOutcome {
 const channelOf = (workspaceId: string, slackChannelId: string) =>
   and(eq(slackChannels.workspaceId, workspaceId), eq(slackChannels.slackChannelId, slackChannelId));
 
+/** Slack's `event_time` (seconds) as a timestamp, or `null` when it did not say. */
+const eventTimeOf = (seconds: number | null) =>
+  seconds === null || !Number.isSafeInteger(seconds) || seconds <= 0
+    ? null
+    : sql`to_timestamp(${seconds})`;
+
 /**
  * One channel event for the Zeke workspace connected to Slack workspace
  * `teamId` (the event's team only finds the connected row), in one
- * transaction under the Slack lock. Each kind is one or two statements by
- * the channel's unique key:
+ * transaction under the Slack lock. `eventTime` is the envelope's
+ * `event_time`, when Slack dispatched it (seconds;
+ * https://docs.slack.dev/apis/events-api/). Each kind is a few statements
+ * by the channel's unique key:
  *
+ * - Any event Slack sent as a private channel's (`inPrivate`) for a row
+ *   stored as public is first `madePrivate`: a channel made private with
+ *   nobody connected in it sends no convert message, and its next event
+ *   is the first Zeke hears of it.
  * - `renamed`, `archived`, `deleted`, `shared`: that row's field. An
- *   unknown channel makes a read due (a channel created since, or a
- *   private one someone connected was just added to).
+ *   archive, unarchive or delete notes when (`archive_marked_at`,
+ *   `deleted_marked_at`), so a page whose read started before cannot undo
+ *   it. An unknown channel makes a read due (a channel created since, or
+ *   a private one someone connected was just added to).
  * - `madePrivate`: the row turns private, and its active link to a public
  *   Zeke channel is turned off ({@link unlinkNowPrivateLinks}). The read
  *   starts again first ({@link restartChannelsRead}): a page fetched
@@ -420,19 +464,26 @@ const channelOf = (workspaceId: string, slackChannelId: string) =>
  * - `idChanged` (Slack Connect gives a private channel a new id when its
  *   share starts): the row takes the new id, and its members and links
  *   follow through their foreign keys. If a read already stored the new
- *   id and nothing links to it, that row goes first.
- * - `memberJoined` and `memberLeft`: that person's membership, only for
- *   someone connected now; a join to a channel Zeke does not know makes a
- *   read due.
+ *   id, see {@link mergeChannelIds}.
+ * - `memberJoined` and `memberLeft`, only for someone connected now: a
+ *   leave deletes their membership and notes the departure
+ *   (`slack_channel_departures`); a join adds it, unless Slack dispatched
+ *   it at or before their last leave of that channel (a join delivered
+ *   late, after the leave), when their own channels are read instead. A
+ *   join to a channel Zeke does not know makes a read due; to a linked
+ *   channel, or one the last read did not see (`gone`), it reads the
+ *   joiner's own channels, which say whether it is private now.
  *
  * `undefined` when no workspace is connected to that team.
  */
 export const applySlackChannelEvent = (input: {
   readonly teamId: string;
   readonly event: SlackChannelEvent;
+  readonly eventTime?: number | null;
 }): Effect.Effect<SlackChannelEventOutcome | undefined, DatabaseError, Database> =>
   Effect.gen(function* () {
     const { event } = input;
+    const eventTime = eventTimeOf(input.eventTime ?? null);
     const ids =
       event.kind === "idChanged"
         ? [event.oldChannelId, event.newChannelId]
@@ -460,12 +511,6 @@ export const applySlackChannelEvent = (input: {
         }
         const { workspaceId } = connected;
         yield* lockSlackOf(tx, workspaceId);
-        const outcome = (changed: boolean, readDue = false, linksChanged = false) => ({
-          workspaceId,
-          changed,
-          readDue,
-          linksChanged,
-        });
         /** Whether the Slack channel has an active link: one read of the active links' index. */
         const isLinked = (slackChannelId: string) =>
           tx
@@ -492,156 +537,353 @@ export const applySlackChannelEvent = (input: {
               Effect.mapError(toDatabaseError),
               Effect.map((rows) => rows.length > 0),
             );
+        /**
+         * The private channel's path, before the event's own rows: a fresh
+         * read, the row private. Its public link goes after them, last
+         * (the lock order puts `slack_links` last).
+         */
+        const makePrivate = (slackChannelId: string) =>
+          Effect.gen(function* () {
+            // The read's row before the channel's (the lock order).
+            yield* restartChannelsRead(tx, workspaceId);
+            return yield* setField(slackChannelId, {
+              isPrivate: true,
+              markedPrivateAt: sql`now()`,
+            });
+          });
+        // A private channel's event about a row Zeke holds as public.
+        let madePrivate = false;
+        if ("inPrivate" in event && event.inPrivate) {
+          const [row] = yield* tx
+            .select({ isPrivate: slackChannels.isPrivate })
+            .from(slackChannels)
+            .where(channelOf(workspaceId, event.slackChannelId))
+            .pipe(Effect.mapError(toDatabaseError));
+          if (row !== undefined && !row.isPrivate) {
+            madePrivate = yield* makePrivate(event.slackChannelId);
+          }
+        }
+        const outcome = (changed: boolean, readDue = false, linksChanged = false) => ({
+          workspaceId,
+          changed: changed || madePrivate,
+          readDue: readDue || madePrivate,
+          linksChanged,
+        });
         const known = (changed: boolean) =>
           changed
             ? Effect.succeed(outcome(true))
             : markDue(tx, workspaceId).pipe(Effect.as(outcome(false, true)));
-        switch (event.kind) {
-          case "renamed": {
-            const name = cleanText(event.name, slackChannelNameMaxLength);
-            if (name === "") {
-              return outcome(false);
+        const applied = yield* Effect.gen(function* () {
+          switch (event.kind) {
+            case "renamed": {
+              const name = cleanText(event.name, slackChannelNameMaxLength);
+              if (name === "") {
+                return outcome(false);
+              }
+              const renamed = yield* setField(event.slackChannelId, { name });
+              if (!renamed) {
+                return yield* known(false);
+              }
+              return outcome(true, false, yield* isLinked(event.slackChannelId));
             }
-            const renamed = yield* setField(event.slackChannelId, { name });
-            if (!renamed) {
-              return yield* known(false);
-            }
-            return outcome(true, false, yield* isLinked(event.slackChannelId));
-          }
-          case "madePrivate": {
-            // The read's row before the channel's (the lock order).
-            yield* restartChannelsRead(tx, workspaceId);
-            const marked = yield* setField(event.slackChannelId, {
-              isPrivate: true,
-              markedPrivateAt: sql`now()`,
-            });
-            if (!marked) {
+            case "madePrivate":
+              madePrivate = yield* makePrivate(event.slackChannelId);
               return outcome(false, true);
-            }
-            const unlinked = yield* unlinkNowPrivateLinks(tx, workspaceId, [event.slackChannelId]);
-            return outcome(true, true, unlinked.length > 0);
-          }
-          case "madePublic":
-            yield* restartChannelsRead(tx, workspaceId);
-            return outcome(false, true);
-          case "archived":
-            return yield* known(
-              yield* setField(event.slackChannelId, { isArchived: event.archived }),
-            );
-          case "deleted":
-            return outcome(yield* setField(event.slackChannelId, { isDeleted: true }));
-          case "shared":
-            return yield* known(yield* setField(event.slackChannelId, { isShared: event.shared }));
-          case "idChanged": {
-            const [old] = yield* tx
-              .select({ id: slackChannels.id })
-              .from(slackChannels)
-              .where(channelOf(workspaceId, event.oldChannelId))
-              .pipe(Effect.mapError(toDatabaseError));
-            if (old === undefined) {
-              // Unknown here: the read finds it under its new id. Marked
-              // before any channel row is locked (the lock order).
-              yield* markDue(tx, workspaceId);
+            case "madePublic":
+              yield* restartChannelsRead(tx, workspaceId);
               return outcome(false, true);
-            }
-            const [taken] = yield* tx
-              .select({ id: slackChannels.id })
-              .from(slackChannels)
-              .where(channelOf(workspaceId, event.newChannelId))
-              .pipe(Effect.mapError(toDatabaseError));
-            if (taken !== undefined) {
-              const [linked] = yield* tx
-                .select({ id: slackLinks.id })
-                .from(slackLinks)
+            case "archived":
+              return yield* known(
+                yield* setField(event.slackChannelId, {
+                  isArchived: event.archived,
+                  archiveMarkedAt: sql`now()`,
+                }),
+              );
+            case "deleted":
+              return outcome(
+                yield* setField(event.slackChannelId, {
+                  isDeleted: true,
+                  deletedMarkedAt: sql`now()`,
+                }),
+              );
+            case "shared":
+              return yield* known(
+                yield* setField(event.slackChannelId, { isShared: event.shared }),
+              );
+            case "idChanged":
+              return yield* mergeChannelIds(tx, workspaceId, event, outcome, () =>
+                markDue(tx, workspaceId),
+              );
+            default: {
+              const [account] = yield* tx
+                .select({ slackUserId: slackAccounts.slackUserId })
+                .from(slackAccounts)
                 .where(
                   and(
-                    eq(slackLinks.workspaceId, workspaceId),
-                    eq(slackLinks.slackChannelId, event.newChannelId),
+                    eq(slackAccounts.workspaceId, workspaceId),
+                    eq(slackAccounts.slackUserId, event.slackUserId),
+                    eq(slackAccounts.status, "connected"),
+                    eq(slackAccounts.slackTeamId, input.teamId),
                   ),
                 )
-                .limit(1)
                 .pipe(Effect.mapError(toDatabaseError));
-              if (linked !== undefined) {
-                // Both ids have links: the next read sorts out which one
-                // Slack still knows. Marked before any channel row is
-                // locked (the lock order).
+              if (account === undefined) {
+                return outcome(false);
+              }
+              if (event.kind === "memberLeft") {
+                // Noted first: no page or late join older than this puts them back.
+                yield* tx
+                  .insert(slackChannelDepartures)
+                  .values({
+                    workspaceId,
+                    slackChannelId: event.slackChannelId,
+                    slackUserId: event.slackUserId,
+                    leftAt: sql`now()`,
+                    leftEventTime: eventTime,
+                  })
+                  .onConflictDoUpdate({
+                    target: [
+                      slackChannelDepartures.workspaceId,
+                      slackChannelDepartures.slackChannelId,
+                      slackChannelDepartures.slackUserId,
+                    ],
+                    set: {
+                      leftAt: sql`now()`,
+                      leftEventTime: sql`greatest(${slackChannelDepartures.leftEventTime}, excluded.left_event_time)`,
+                    },
+                  })
+                  .pipe(Effect.mapError(toDatabaseError));
+                const left = yield* tx
+                  .delete(slackChannelMembers)
+                  .where(
+                    and(
+                      eq(slackChannelMembers.workspaceId, workspaceId),
+                      eq(slackChannelMembers.slackChannelId, event.slackChannelId),
+                      eq(slackChannelMembers.slackUserId, event.slackUserId),
+                    ),
+                  )
+                  .returning({ slackUserId: slackChannelMembers.slackUserId })
+                  .pipe(Effect.mapError(toDatabaseError));
+                return outcome(left.length > 0);
+              }
+              const [channel] = yield* tx
+                .select({
+                  id: slackChannels.id,
+                  gone: slackChannels.gone,
+                  linked: sql<boolean>`exists (select 1 from ${slackLinks}
+                  where ${slackLinks.workspaceId} = ${slackChannels.workspaceId}
+                    and ${slackLinks.slackChannelId} = ${slackChannels.slackChannelId}
+                    and ${slackLinks.status} = 'active')`,
+                })
+                .from(slackChannels)
+                .where(channelOf(workspaceId, event.slackChannelId))
+                .pipe(Effect.mapError(toDatabaseError));
+              if (channel === undefined) {
                 yield* markDue(tx, workspaceId);
                 return outcome(false, true);
               }
-              yield* tx
-                .delete(slackChannels)
-                .where(channelOf(workspaceId, event.newChannelId))
-                .pipe(Effect.mapError(toDatabaseError));
-            }
-            // Under the Slack lock the row read above is still there.
-            const moved = yield* setField(event.oldChannelId, {
-              slackChannelId: event.newChannelId,
-              isShared: true,
-            });
-            return outcome(moved, false, moved);
-          }
-          default: {
-            const [account] = yield* tx
-              .select({ slackUserId: slackAccounts.slackUserId })
-              .from(slackAccounts)
-              .where(
-                and(
-                  eq(slackAccounts.workspaceId, workspaceId),
-                  eq(slackAccounts.slackUserId, event.slackUserId),
-                  eq(slackAccounts.status, "connected"),
-                  eq(slackAccounts.slackTeamId, input.teamId),
-                ),
-              )
-              .pipe(Effect.mapError(toDatabaseError));
-            if (account === undefined) {
-              return outcome(false);
-            }
-            if (event.kind === "memberLeft") {
-              const left = yield* tx
-                .delete(slackChannelMembers)
+              const [later] = yield* tx
+                .select({ slackUserId: slackChannelDepartures.slackUserId })
+                .from(slackChannelDepartures)
                 .where(
                   and(
-                    eq(slackChannelMembers.workspaceId, workspaceId),
-                    eq(slackChannelMembers.slackChannelId, event.slackChannelId),
-                    eq(slackChannelMembers.slackUserId, event.slackUserId),
+                    eq(slackChannelDepartures.workspaceId, workspaceId),
+                    eq(slackChannelDepartures.slackChannelId, event.slackChannelId),
+                    eq(slackChannelDepartures.slackUserId, event.slackUserId),
+                    // A join Slack did not date counts as older; a tie too.
+                    eventTime === null
+                      ? undefined
+                      : sql`coalesce(${slackChannelDepartures.leftEventTime}, ${slackChannelDepartures.leftAt}) >= ${eventTime}`,
                   ),
                 )
+                .pipe(Effect.mapError(toDatabaseError));
+              if (later !== undefined) {
+                // Dispatched before their last leave: Slack's own list says.
+                yield* markPersonReadDue(tx, workspaceId, event.slackUserId);
+                return outcome(false, true);
+              }
+              // It may have turned private unseen: their own channels say.
+              // Before the membership row (the lock order).
+              const lookAgain = channel.linked || channel.gone;
+              if (lookAgain) {
+                yield* markPersonReadDue(tx, workspaceId, event.slackUserId);
+              }
+              const joined = yield* tx
+                .insert(slackChannelMembers)
+                .values({
+                  workspaceId,
+                  slackChannelId: event.slackChannelId,
+                  slackUserId: event.slackUserId,
+                  seenAt: sql`now()`,
+                })
+                .onConflictDoNothing()
                 .returning({ slackUserId: slackChannelMembers.slackUserId })
                 .pipe(Effect.mapError(toDatabaseError));
-              return outcome(left.length > 0);
+              return outcome(joined.length > 0, lookAgain);
             }
-            const [channel] = yield* tx
-              .select({ id: slackChannels.id })
-              .from(slackChannels)
-              .where(channelOf(workspaceId, event.slackChannelId))
-              .pipe(Effect.mapError(toDatabaseError));
-            if (channel === undefined) {
-              yield* markDue(tx, workspaceId);
-              return outcome(false, true);
-            }
-            const [read] = yield* tx
-              .select({ readId: slackChannelReads.readId })
-              .from(slackChannelReads)
-              .where(eq(slackChannelReads.workspaceId, workspaceId))
-              .pipe(Effect.mapError(toDatabaseError));
-            const joined = yield* tx
-              .insert(slackChannelMembers)
-              .values({
-                workspaceId,
-                slackChannelId: event.slackChannelId,
-                slackUserId: event.slackUserId,
-                // Stamped with the read under way, so its end keeps it.
-                readId: read?.readId ?? null,
-              })
-              .onConflictDoNothing()
-              .returning({ slackUserId: slackChannelMembers.slackUserId })
-              .pipe(Effect.mapError(toDatabaseError));
-            return outcome(joined.length > 0);
           }
+        });
+        if (!madePrivate || !("slackChannelId" in event)) {
+          return applied;
         }
+        const unlinked = yield* unlinkNowPrivateLinks(tx, workspaceId, [event.slackChannelId]);
+        return { ...applied, linksChanged: applied.linksChanged || unlinked.length > 0 };
       }),
     );
   }).pipe(Effect.withSpan("applySlackChannelEvent"));
+
+/**
+ * `idChanged`, inside the event's transaction: the row of the old id takes
+ * the new one, with its members, links and departures. When a read
+ * already stored the new id:
+ *
+ * - with no link at all, that row goes first (its members with it) and
+ *   the old one moves, as above;
+ * - otherwise both rows are one Slack channel now: the older active link
+ *   stays (by `linked_at`, then id), the other is turned off with
+ *   `same-slack-channel`, and the row of the new id stays. A link that
+ *   stays on the old row moves to it (an unlinked row of the same pair in
+ *   its way goes), the old row's members join it, and the old row is
+ *   `gone` (its other unlinked links keep it).
+ *
+ * One Slack channel never has two active links.
+ */
+const mergeChannelIds = <A>(
+  tx: Transaction,
+  workspaceId: string,
+  event: { readonly oldChannelId: string; readonly newChannelId: string },
+  outcome: (changed: boolean, readDue?: boolean, linksChanged?: boolean) => A,
+  markReadDue: () => Effect.Effect<void, DatabaseError>,
+) =>
+  Effect.gen(function* () {
+    const { oldChannelId, newChannelId } = event;
+    const rows = yield* tx
+      .select({ id: slackChannels.id, slackChannelId: slackChannels.slackChannelId })
+      .from(slackChannels)
+      .where(
+        and(
+          eq(slackChannels.workspaceId, workspaceId),
+          inArray(slackChannels.slackChannelId, [oldChannelId, newChannelId]),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    const old = rows.find((row) => row.slackChannelId === oldChannelId);
+    const taken = rows.find((row) => row.slackChannelId === newChannelId);
+    if (old === undefined) {
+      // Unknown here: the read finds it under its new id.
+      yield* markReadDue();
+      return outcome(false, true);
+    }
+    const moveDepartures = tx
+      .update(slackChannelDepartures)
+      .set({ slackChannelId: newChannelId })
+      .where(
+        and(
+          eq(slackChannelDepartures.workspaceId, workspaceId),
+          eq(slackChannelDepartures.slackChannelId, oldChannelId),
+          sql`not exists (select 1 from ${slackChannelDepartures} as "newer"
+            where "newer"."workspace_id" = ${slackChannelDepartures.workspaceId}
+              and "newer"."slack_channel_id" = ${newChannelId}
+              and "newer"."slack_user_id" = ${slackChannelDepartures.slackUserId})`,
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    const links = yield* tx
+      .select({
+        id: slackLinks.id,
+        channelId: slackLinks.channelId,
+        slackChannelId: slackLinks.slackChannelId,
+        status: slackLinks.status,
+      })
+      .from(slackLinks)
+      .where(
+        and(
+          eq(slackLinks.workspaceId, workspaceId),
+          inArray(slackLinks.slackChannelId, [oldChannelId, newChannelId]),
+        ),
+      )
+      .orderBy(asc(slackLinks.linkedAt), asc(slackLinks.id))
+      .pipe(Effect.mapError(toDatabaseError));
+    if (taken === undefined || !links.some((link) => link.slackChannelId === newChannelId)) {
+      if (taken !== undefined) {
+        yield* tx
+          .delete(slackChannels)
+          .where(channelOf(workspaceId, newChannelId))
+          .pipe(Effect.mapError(toDatabaseError));
+      }
+      yield* moveDepartures;
+      const [moved] = yield* tx
+        .update(slackChannels)
+        .set({ slackChannelId: newChannelId, isShared: true, updatedAt: sql`now()` })
+        .where(channelOf(workspaceId, oldChannelId))
+        .returning({ id: slackChannels.id })
+        .pipe(Effect.mapError(toDatabaseError));
+      return outcome(moved !== undefined, false, moved !== undefined);
+    }
+    // Both ids are one channel now, and the new one has links.
+    // The old row's members join the new one, before the links (the lock order).
+    yield* tx
+      .insert(slackChannelMembers)
+      .select(
+        tx
+          .select({
+            workspaceId: slackChannelMembers.workspaceId,
+            slackChannelId: sql<string>`${newChannelId}::text`.as("slack_channel_id"),
+            slackUserId: slackChannelMembers.slackUserId,
+            seenAt: slackChannelMembers.seenAt,
+          })
+          .from(slackChannelMembers)
+          .where(
+            and(
+              eq(slackChannelMembers.workspaceId, workspaceId),
+              eq(slackChannelMembers.slackChannelId, oldChannelId),
+            ),
+          ),
+      )
+      .onConflictDoNothing()
+      .pipe(Effect.mapError(toDatabaseError));
+    yield* moveDepartures;
+    const active = links.filter((link) => link.status === "active");
+    const keeper = active[0];
+    const losers = active.slice(1).map((link) => link.id);
+    if (losers.length > 0) {
+      yield* tx
+        .update(slackLinks)
+        .set({ status: "unlinked", unlinkedAt: sql`now()`, unlinkedReason: "same-slack-channel" })
+        .where(inArray(slackLinks.id, losers))
+        .pipe(Effect.mapError(toDatabaseError));
+    }
+    if (keeper !== undefined && keeper.slackChannelId === oldChannelId) {
+      // The pair's own unlinked row on the new id is in the way of the move.
+      yield* tx
+        .delete(slackLinks)
+        .where(
+          and(
+            eq(slackLinks.workspaceId, workspaceId),
+            eq(slackLinks.channelId, keeper.channelId),
+            eq(slackLinks.slackChannelId, newChannelId),
+            ne(slackLinks.status, "active"),
+          ),
+        )
+        .pipe(Effect.mapError(toDatabaseError));
+      yield* tx
+        .update(slackLinks)
+        .set({ slackChannelId: newChannelId })
+        .where(eq(slackLinks.id, keeper.id))
+        .pipe(Effect.mapError(toDatabaseError));
+    }
+    yield* tx
+      .update(slackChannels)
+      .set({ gone: true, updatedAt: sql`now()` })
+      .where(channelOf(workspaceId, oldChannelId))
+      .pipe(Effect.mapError(toDatabaseError));
+    yield* tx
+      .update(slackChannels)
+      .set({ isShared: true, updatedAt: sql`now()` })
+      .where(channelOf(workspaceId, newChannelId))
+      .pipe(Effect.mapError(toDatabaseError));
+    return outcome(true, false, true);
+  });
 
 /** Makes a read due, keeping a read under way where it is. */
 const markDue = (tx: Transaction, workspaceId: string) =>
@@ -652,6 +894,23 @@ const markDue = (tx: Transaction, workspaceId: string) =>
       target: slackChannelReads.workspaceId,
       set: freshRead,
       setWhere: sql`not ${slackChannelReads.due}`,
+    })
+    .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+
+/**
+ * Makes a read of one connected person's own channels due
+ * (`slack_channel_person_reads`), from their first page, without reading
+ * the whole workspace again: their own account connected, or they joined
+ * a channel Zeke must look at again. One upsert by primary key; a read of
+ * them under way starts again, so its pages, fetched before, never count.
+ */
+export const markPersonReadDue = (tx: Transaction, workspaceId: string, slackUserId: string) =>
+  tx
+    .insert(slackChannelPersonReads)
+    .values({ workspaceId, slackUserId, cursor: null, startedAt: sql`now()` })
+    .onConflictDoUpdate({
+      target: [slackChannelPersonReads.workspaceId, slackChannelPersonReads.slackUserId],
+      set: { cursor: null, startedAt: sql`now()` },
     })
     .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
 
@@ -879,8 +1138,18 @@ export const listSlackChannels = (
   }).pipe(Effect.withSpan("listSlackChannels"));
 
 /**
- * How many channels the Channels tab lists for `member`, or `null` for a
- * guest, who does not see it. One count over the workspace's rows.
+ * How many channels the Channels tab lists for `member` (the rows
+ * {@link listedChannels} lists), or `null` for a guest, who does not see
+ * it. One statement of three counts, none walking the workspace's rows one
+ * by one with a check each:
+ *
+ * - the public channels not deleted, archived or gone, read from
+ *   `slack_channels_listed_public_idx` alone;
+ * - the public channels that are, but linked, through the active links;
+ * - the private channels the person sees: those their own connected
+ *   account is in (their `slack_channel_members` rows, through
+ *   `slack_channel_members_person_idx`) and those linked to a private Zeke
+ *   channel they are in (the active links), each once.
  */
 export const countSlackChannels = (
   member: WorkspaceMember,
@@ -890,13 +1159,54 @@ export const countSlackChannels = (
       return null;
     }
     const drizzle = drizzleOf(yield* Database);
-    const [counted] = yield* listedChannels(
-      drizzle
-        .select({ value: sql<number>`count(*)::int` })
-        .from(slackChannels)
-        .$dynamic(),
-      member,
-      undefined,
-    ).pipe(Effect.mapError(toDatabaseError));
-    return counted?.value ?? 0;
+    const result = yield* drizzle
+      .execute<{ value: number }>(countSlackChannelsStatement(member))
+      .pipe(Effect.mapError(toDatabaseError));
+    return result.rows[0]?.value ?? 0;
   }).pipe(Effect.withSpan("countSlackChannels"));
+
+/** The statement {@link countSlackChannels} runs, for the tests of its plan. */
+export const countSlackChannelsStatement = (member: WorkspaceMember) => sql`
+  with team as (
+    select ${slackWorkspaces.slackTeamId} as team_id from ${slackWorkspaces}
+    where ${slackWorkspaces.workspaceId} = ${member.workspaceId}
+      and ${slackWorkspaces.status} = 'connected'
+  ),
+  linked as (
+    select l.slack_channel_id, l.channel_id from ${slackLinks} l
+    where l.workspace_id = ${member.workspaceId} and l.status = 'active'
+  )
+  select (
+    (select count(*) from ${slackChannels} c, team
+      where c.workspace_id = ${member.workspaceId} and c.slack_team_id = team.team_id
+        and not c.is_private and not c.gone and not c.is_deleted and not c.is_archived)
+    + (select count(*) from linked
+      join ${slackChannels} c on c.workspace_id = ${member.workspaceId}
+        and c.slack_channel_id = linked.slack_channel_id
+      join team on c.slack_team_id = team.team_id
+      where not c.is_private and (c.gone or c.is_deleted or c.is_archived))
+    + (select count(*) from (
+        select c.id from ${slackAccounts} a
+        join team on a.slack_team_id = team.team_id
+        join ${slackChannelMembers} m on m.workspace_id = a.workspace_id
+          and m.slack_user_id = a.slack_user_id
+        join ${slackChannels} c on c.workspace_id = m.workspace_id
+          and c.slack_channel_id = m.slack_channel_id and c.slack_team_id = team.team_id
+        -- An active link per Slack channel at most.
+        left join linked own_link on own_link.slack_channel_id = c.slack_channel_id
+        where a.workspace_id = ${member.workspaceId} and a.user_id = ${member.userId}
+          and a.status = 'connected' and c.is_private
+          and ((not c.gone and not c.is_deleted and not c.is_archived)
+            or own_link.slack_channel_id is not null)
+        union
+        select c.id from linked
+        join ${channels} z on z.id = linked.channel_id
+          and z.workspace_id = ${member.workspaceId} and z.visibility = 'private'
+        join ${channelMembers} cm on cm.channel_id = z.id
+          and cm.workspace_id = z.workspace_id and cm.user_id = ${member.userId}
+        join ${slackChannels} c on c.workspace_id = ${member.workspaceId}
+          and c.slack_channel_id = linked.slack_channel_id
+        join team on c.slack_team_id = team.team_id
+        where c.is_private
+      ) as private_seen)
+  )::int as value`;

@@ -1588,9 +1588,12 @@ export const slackPeopleReads = pgTable(
  * - `read_id` and `gone`: the read that last saw it, and whether the last
  *   complete read did not (deleted, or private and nobody who connected is
  *   in it any more). A row is never deleted: a link may name it.
- * - `marked_private_at`: when Slack's event last said it became private.
- *   A read that started before then never makes it public again: its
- *   pages may have been fetched before the change.
+ * - `marked_private_at`, `deleted_marked_at` and `archive_marked_at`:
+ *   when Slack's event last said it became private, was deleted, or was
+ *   archived or unarchived. A page read that started before then keeps
+ *   what the event said: it may have been fetched before the change, and
+ *   a stale page must never make a private channel public or a deleted
+ *   one live again.
  *
  * Which connected people are in each channel is `slack_channel_members`.
  */
@@ -1612,6 +1615,8 @@ export const slackChannels = pgTable(
     readId: uuid("read_id"),
     gone: boolean("gone").notNull().default(false),
     markedPrivateAt: timestamp("marked_private_at", { withTimezone: true }),
+    deletedMarkedAt: timestamp("deleted_marked_at", { withTimezone: true }),
+    archiveMarkedAt: timestamp("archive_marked_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -1621,13 +1626,19 @@ export const slackChannels = pgTable(
       table.workspaceId,
       table.slackChannelId,
     ),
-    // The Channels tab's pages and count, in order.
+    // The Channels tab's pages, in order.
     index("slack_channels_listed_idx").on(
       table.workspaceId,
       table.slackTeamId,
       table.name,
       table.id,
     ),
+    // The Channels tab's count of public channels, read from the index alone.
+    index("slack_channels_listed_public_idx")
+      .on(table.workspaceId, table.slackTeamId)
+      .where(
+        sql`not ${table.isPrivate} and not ${table.gone} and not ${table.isDeleted} and not ${table.isArchived}`,
+      ),
     check(
       "slack_channels_lengths_check",
       sql`char_length(${table.name}) between 1 and ${sql.raw(String(slackChannelNameMaxLength))} and char_length(${table.slackChannelId}) <= 64`,
@@ -1641,8 +1652,10 @@ export const slackChannels = pgTable(
  * `member_joined_channel`, `member_left_channel`, `channel_left` and
  * `group_left`). A row of someone who disconnected since stays until the
  * next read and counts for nothing: every use joins the connected
- * `slack_accounts` rows. `read_id` is the read that last saw it: once a
- * read has gone through someone's channels, their rows it did not see go.
+ * `slack_accounts` rows. `seen_at` is when a page or a join last saw it:
+ * once a read has gone through someone's channels, their rows not seen
+ * since that read started go. Who left which channel, and when, is
+ * `slack_channel_departures`.
  */
 export const slackChannelMembers = pgTable(
   "slack_channel_members",
@@ -1650,7 +1663,7 @@ export const slackChannelMembers = pgTable(
     workspaceId: uuid("workspace_id").notNull(),
     slackChannelId: text("slack_channel_id").notNull(),
     slackUserId: text("slack_user_id").notNull(),
-    readId: uuid("read_id"),
+    seenAt: timestamp("seen_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.workspaceId, table.slackChannelId, table.slackUserId] }),
@@ -1665,6 +1678,54 @@ export const slackChannelMembers = pgTable(
     // One person's rows, at the end of a read of their channels.
     index("slack_channel_members_person_idx").on(table.workspaceId, table.slackUserId),
   ],
+);
+
+/**
+ * When a connected person last left a Slack channel, as Slack's
+ * `member_left_channel`, `channel_left` or `group_left` said
+ * (`slackChannels.ts` says the rules). A page of their channels whose read
+ * started before `left_at` never puts them back in it, nor does a join
+ * whose event Slack dispatched before `left_event_time`: either may be
+ * older than the leave, and a private channel is only for the people in
+ * it. No foreign key to `slack_channels`: a leave of a channel Zeke does
+ * not know yet counts too. The end of a read deletes those a day old.
+ */
+export const slackChannelDepartures = pgTable(
+  "slack_channel_departures",
+  {
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    slackChannelId: text("slack_channel_id").notNull(),
+    slackUserId: text("slack_user_id").notNull(),
+    leftAt: timestamp("left_at", { withTimezone: true }).defaultNow().notNull(),
+    /** When Slack dispatched the leave's event (its `event_time`), or `null` when it did not say. */
+    leftEventTime: timestamp("left_event_time", { withTimezone: true }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.slackChannelId, table.slackUserId] }),
+  ],
+);
+
+/**
+ * The connected people whose own channels are due to be read from Slack
+ * (`users.conversations`) without reading the whole workspace again: one
+ * row per person while it is due (`slackChannelReads.ts` says the steps).
+ * Their own account connected, or they joined a channel Zeke must look at
+ * again. `cursor` is their next page; `started_at` when this read of them
+ * started, which the page guards and the end of their pages compare with.
+ */
+export const slackChannelPersonReads = pgTable(
+  "slack_channel_person_reads",
+  {
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    slackUserId: text("slack_user_id").notNull(),
+    cursor: text("cursor"),
+    startedAt: timestamp("started_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.workspaceId, table.slackUserId] })],
 );
 
 /**
@@ -1698,6 +1759,12 @@ export const slackChannelReads = pgTable(
     leaseId: uuid("lease_id"),
     leaseUntil: timestamp("lease_until", { withTimezone: true }),
     pausedUntil: timestamp("paused_until", { withTimezone: true }),
+    /**
+     * Slack's `Retry-After` for reading linked channels' newest message
+     * (`conversations.history`): no boundary read of the workspace before
+     * then, the link's nor the sweep's.
+     */
+    boundaryPausedUntil: timestamp("boundary_paused_until", { withTimezone: true }),
   },
   (table) => [
     // The sweep's reads still due.

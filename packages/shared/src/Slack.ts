@@ -553,12 +553,3 @@ export class SlackLinkNotFound extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("SlackLinkNotFound", { message: Schema.String }) {}
 
-/**
- * A private Slack channel is linked only by someone whose own connected
- * Slack account is in it in Slack, owners and admins alike: its name and
- * messages are only for the people in it.
- */
-export class SlackLinkNotInChannel extends Schema.TaggedError<
-  SlackLinkNotInChannel,
-  { readonly brand: unique symbol }
->()("SlackLinkNotInChannel", { message: Schema.String }) {}

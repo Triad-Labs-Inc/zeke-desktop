@@ -548,7 +548,6 @@ export {
   slackChannelsReloadMaxSize,
   slackChannelsQueryMaxLength,
   SlackChannelUnlinked,
-  SlackLinkNotInChannel,
   SlackLinkAttention,
   SlackLinkNotFound,
   SlackLinkNotPrivate,

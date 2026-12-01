@@ -679,6 +679,14 @@ export const signedEventRequest = (
   });
 
 /** Event bodies in the shapes of Slack's documented examples, with invented ids. */
+let lastEventTime = 1_700_000_000;
+
+/** A dispatch time (`event_time`, seconds) later than every one before. */
+const nextEventTime = () => {
+  lastEventTime += 1;
+  return lastEventTime;
+};
+
 export const slackEvents = {
   urlVerification: (challenge: string) => ({
     token: "Jhj5dZrVaK7ZwHHjRyZWjbDl",
@@ -739,7 +747,8 @@ export const slackEvents = {
       { team_id: teamId, user_id: userId, is_bot: false, is_enterprise_install: false },
     ],
     event_id: `Ev${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
-    event_time: 1_700_000_000,
+    // Each later event dispatched a second later, as Slack's would be.
+    event_time: nextEventTime(),
   }),
   reactionAdded: (teamId: string) => ({
     token: "XXYYZZ",

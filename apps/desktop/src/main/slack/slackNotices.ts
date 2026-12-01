@@ -5,7 +5,6 @@ import {
   NotSignedIn,
   SlackAlreadyConnected,
   SlackChannelNotFound,
-  SlackLinkNotInChannel,
   SlackConnectNotFound,
   SlackLinkNotFound,
   SlackLinkNotPrivate,
@@ -44,9 +43,7 @@ export const slackNotices = {
   tooManyAttempts:
     "Several Slack connections are waiting to finish. Finish one, or start again in ten minutes.",
   notAllowedLinks: "Only owners and admins can link channels.",
-  slackChannelGone: "That Slack channel can't be linked now. Refresh from Slack and try again.",
-  slackLinkNotInChannel:
-    "Only someone in this private channel in Slack can link it. Connect your own Slack account if you are.",
+  slackChannelGone: "That Slack channel isn't available to link.",
   linkTaken: "That channel is linked already. Turn that link off first.",
   linkNotPrivate: "A private Slack channel can only be linked to a private channel.",
   linkGone: "That channel is no longer linked.",
@@ -75,7 +72,6 @@ export const noticeFor = (
   if (failure instanceof SlackMatchTaken) return slackNotices.matchTaken;
   if (failure instanceof MemberNotFound) return slackNotices.memberGone;
   if (failure instanceof SlackChannelNotFound) return slackNotices.slackChannelGone;
-  if (failure instanceof SlackLinkNotInChannel) return slackNotices.slackLinkNotInChannel;
   if (failure instanceof SlackLinkTaken) return slackNotices.linkTaken;
   if (failure instanceof SlackLinkNotPrivate) return slackNotices.linkNotPrivate;
   if (failure instanceof SlackLinkNotFound) return slackNotices.linkGone;

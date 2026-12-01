@@ -2,12 +2,15 @@ import {
   claimSlackChannelsRead,
   type Database,
   type DatabaseError,
+  dropSlackChannelsPersonRead,
   endSlackChannelsRead,
   listSlackReadTokens,
+  nextSlackChannelsPersonRead,
   pauseSlackChannelsRead,
   releaseSlackChannelsRead,
   saveSlackChannelsListPage,
   saveSlackChannelsMemberPage,
+  saveSlackChannelsPersonPage,
   skipSlackChannelsMember,
   type SlackChannelInput,
   type SlackChannelsLease,
@@ -49,6 +52,11 @@ import {
  *   room; it counts as done in the `members` phase (its rows go at the
  *   end, since it is not connected any more). A person who lacks a scope
  *   is skipped, and the read then marks nothing gone.
+ * - People whose own channels alone are due (their own account connected,
+ *   or they joined a channel Zeke must look at again) are read once no
+ *   whole read is due, `users.conversations` with each one's token, in
+ *   the same run when a whole read ends with time to spare. A connection
+ *   never restarts a whole read under way.
  * - Slack's `Retry-After` is waited out within the budget, or saved as
  *   the read's pause for the hourly sweep. A cursor Slack no longer takes
  *   (`invalid_cursor`) starts the phase's pages again.
@@ -198,6 +206,87 @@ export const makeChannelsReader = (deps: {
     run(releaseSlackChannelsRead({ lease, stillDue })).pipe(Effect.ignore);
 
   /**
+   * Under a lease with no whole read due: each person whose own channels
+   * are due, page by page, until none is left (`ended`) or the budget runs
+   * out. A person whose channels cannot be read (a dead token, a scope not
+   * granted) is no longer due.
+   */
+  const readPeople = (
+    lease: SlackChannelsLease,
+    tokens: ReadonlyArray<SlackReadToken>,
+    steps: {
+      readonly waitOrPause: (seconds: number) => Effect.Effect<boolean, DatabaseError | TimeoutError>;
+      readonly timeForMore: (
+        gap: Duration.Duration,
+      ) => Effect.Effect<boolean, DatabaseError | TimeoutError>;
+      readonly pages: { linksChanged: boolean };
+    },
+  ): Effect.Effect<{ readonly ended: boolean }, DatabaseError | TimeoutError> =>
+    Effect.gen(function* () {
+      const slackUserIds = tokens.map((entry) => entry.slackUserId);
+      while (true) {
+        const person = yield* run(nextSlackChannelsPersonRead({ lease, slackUserIds }));
+        if (person === undefined) {
+          yield* release(lease, true);
+          return { ended: true };
+        }
+        const entry = tokens.find((candidate) => candidate.slackUserId === person.slackUserId);
+        if (entry === undefined) {
+          // Never: the next person always has a token.
+          yield* release(lease, true);
+          return nothingDone;
+        }
+        let cursor = person.cursor;
+        while (true) {
+          const answer = yield* deps
+            .withToken(lease.workspaceId, entry, (token) =>
+              slackApi.listOwnChannels(token, { cursor, limit: settings.pageSize }),
+            )
+            .pipe(Effect.result);
+          if (Result.isFailure(answer)) {
+            const step = stepOf(answer.failure, cursor);
+            if (step.kind === "wait") {
+              if (yield* steps.waitOrPause(step.seconds)) continue;
+              return nothingDone;
+            }
+            if (step.kind === "restart") {
+              cursor = null;
+              continue;
+            }
+            if (step.kind === "stop") {
+              yield* Effect.logWarning("Reading Slack's channels failed: Slack was unavailable.");
+              yield* release(lease, true);
+              return nothingDone;
+            }
+            // A dead token (marked by `withToken`) or a scope not granted.
+            yield* run(dropSlackChannelsPersonRead({ lease, person }));
+            break;
+          }
+          const saved = yield* run(
+            saveSlackChannelsPersonPage({
+              lease,
+              person,
+              channels: channelsOf(answer.success),
+              nextCursor: answer.success.nextCursor,
+            }),
+          );
+          steps.pages.linksChanged ||= saved.linksChanged;
+          if (!saved.saved) {
+            yield* release(lease, true);
+            return nothingDone;
+          }
+          if (!(yield* steps.timeForMore(settings.membersGap))) {
+            return nothingDone;
+          }
+          if (answer.success.nextCursor === null) {
+            break;
+          }
+          cursor = answer.success.nextCursor;
+        }
+      }
+    });
+
+  /**
    * Reads under the lease. Whether a saved page changed a link is noted
    * in `pages` as it is saved, so a run that stops later, or is cut short
    * by the budget, still says so.
@@ -243,6 +332,10 @@ export const makeChannelsReader = (deps: {
           yield* Effect.sleep(gap);
           return true;
         });
+
+      if (!lease.due) {
+        return yield* readPeople(lease, tokens, { waitOrPause, timeForMore, pages });
+      }
 
       while (true) {
         if (phase === "list") {
@@ -395,32 +488,47 @@ export const makeChannelsReader = (deps: {
       Effect.gen(function* () {
         const budgetMillis = Duration.toMillis(budget);
         const deadline = (yield* Clock.currentTimeMillis) + budgetMillis;
-        // The lease outlives the budget a little, so a run that stops on
-        // time never loses it; a run that dies frees it when it expires.
-        const lease = yield* run(
-          claimSlackChannelsRead({ workspaceId, seconds: Math.ceil(budgetMillis / 1000) + 30 }),
-        );
-        if (lease === undefined) {
-          return nothingDone;
-        }
         const pages = { linksChanged: false };
-        const outcome = yield* readLeased(lease, deadline, pages).pipe(
-          Effect.timeoutOrElse({
-            duration: budget,
-            orElse: () =>
+        let ended = false;
+        // A whole read that ends with time to spare goes on with the people
+        // whose own channels are due, under a lease of their own.
+        for (let turn = 0; turn < 2; turn += 1) {
+          const left = deadline - (yield* Clock.currentTimeMillis);
+          if (left <= 0) {
+            break;
+          }
+          // The lease outlives the budget a little, so a run that stops on
+          // time never loses it; a run that dies frees it when it expires.
+          const lease = yield* run(
+            claimSlackChannelsRead({ workspaceId, seconds: Math.ceil(left / 1000) + 30 }),
+          );
+          if (lease === undefined) {
+            break;
+          }
+          const outcome = yield* readLeased(lease, deadline, pages).pipe(
+            Effect.timeoutOrElse({
+              duration: Duration.millis(left),
+              orElse: () =>
+                release(lease, true).pipe(
+                  Effect.andThen(Effect.logInfo("Reading Slack's channels goes on later.")),
+                  Effect.as(nothingDone),
+                ),
+            }),
+            Effect.catch(() =>
               release(lease, true).pipe(
-                Effect.andThen(Effect.logInfo("Reading Slack's channels goes on later.")),
+                Effect.andThen(
+                  Effect.logWarning("Reading Slack's channels failed: a query failed."),
+                ),
                 Effect.as(nothingDone),
               ),
-          }),
-          Effect.catch(() =>
-            release(lease, true).pipe(
-              Effect.andThen(Effect.logWarning("Reading Slack's channels failed: a query failed.")),
-              Effect.as(nothingDone),
             ),
-          ),
-        );
-        return { ended: outcome.ended, linksChanged: pages.linksChanged };
+          );
+          ended ||= outcome.ended;
+          if (!outcome.ended || !lease.due) {
+            break;
+          }
+        }
+        return { ended, linksChanged: pages.linksChanged };
       }).pipe(
         Effect.catch(() =>
           Effect.logWarning("Reading Slack's channels failed: a query failed.").pipe(

@@ -17,7 +17,6 @@ import {
   SlackConnection,
   slackEventsPath,
   SlackLinkNotFound,
-  SlackLinkNotInChannel,
   SlackLinkNotPrivate,
   SlackLinkTaken,
   WorkspaceActionNotAllowed,
@@ -353,6 +352,64 @@ describe("reading Slack's channels", () => {
   );
 });
 
+describe("someone connecting their own account", () => {
+  it.live(
+    "reads their own channels alone, and never restarts a read under way",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const count = (method: string) =>
+            team.slack.calls.filter((call) => call === method).length;
+          addChannels(team);
+          // The workspace's read stops at Ada's own channels, for Slack's limit.
+          team.slack.rateLimitCall("users.conversations", 1, 60);
+          yield* connectWorkspace(team, team.ada);
+          assert.strictEqual(count("conversations.list"), 1);
+          // Linus connects while that read is under way.
+          const linus = yield* connectUntilCode(
+            team,
+            team.linus,
+            team.slack.people.linus,
+            undefined,
+            { purpose: "own" },
+          );
+          yield* expectJson(
+            yield* finish(team, team.linus, linus.finishCode),
+            200,
+            SlackConnectFinished,
+          );
+          yield* onDatabase(team.database, endSlackChannelsReadPauseForTests(team.workspaceId));
+          yield* refresh(team);
+          // The read went on from where it was: the list was not read again.
+          assert.strictEqual(count("conversations.list"), 1);
+          assert.include(
+            (yield* tab(team, team.linus)).map((row) => row.name),
+            "secret",
+          );
+          // Once no read is under way, another own connection reads only that
+          // person's channels.
+          const listed = count("conversations.list");
+          const own = count("users.conversations");
+          const again = yield* connectUntilCode(
+            team,
+            team.linus,
+            team.slack.people.linus,
+            undefined,
+            { purpose: "own" },
+          );
+          yield* expectJson(
+            yield* finish(team, team.linus, again.finishCode),
+            200,
+            SlackConnectFinished,
+          );
+          assert.strictEqual(count("conversations.list"), listed);
+          assert.strictEqual(count("users.conversations"), own + 1);
+        }),
+      ),
+    timeout,
+  );
+});
+
 describe("a read whose save is refused", () => {
   it.live(
     "gives its lease back at once: the workspace was disconnected while it ran",
@@ -547,7 +604,7 @@ describe("linking", () => {
   );
 
   it.live(
-    "refuses a private Slack channel to an owner not in it in Slack, before calling Slack",
+    "answers a private Slack channel an owner is not in as one that does not exist, before calling Slack",
     () =>
       withSlackTeam((team) =>
         Effect.gen(function* () {
@@ -555,15 +612,18 @@ describe("linking", () => {
           // Linus's own "secret": Ada, the owner, is not in it in Slack.
           const secret = named(yield* tab(team, team.linus), "secret");
           const calls = team.slack.calls.length;
+          // The not-found answer, word for word: no refusal says it is there.
           const refused = yield* expectJson(
             yield* link(team, team.ada, secret.id, { kind: "new" }),
-            403,
-            SlackLinkNotInChannel,
+            404,
+            SlackChannelNotFound,
           );
-          assert.match(
-            refused.message,
-            /Only someone in this private channel in Slack can link it/,
+          const unknown = yield* expectJson(
+            yield* link(team, team.ada, crypto.randomUUID(), { kind: "new" }),
+            404,
+            SlackChannelNotFound,
           );
+          assert.deepStrictEqual(refused, unknown);
           assert.strictEqual(team.slack.calls.length, calls);
           assert.isUndefined(
             (yield* channelList(team, team.ada)).channels.find(
@@ -584,8 +644,8 @@ describe("linking", () => {
           assert.isUndefined((yield* tab(team, team.ada)).find((row) => row.name === "hiring"));
           yield* expectJson(
             yield* link(team, team.ada, hiring.id, { kind: "new" }),
-            403,
-            SlackLinkNotInChannel,
+            404,
+            SlackChannelNotFound,
           );
         }),
       ),
@@ -662,7 +722,28 @@ describe("linking", () => {
               findLinkedChannel({ teamId, slackChannelId: ids.hiring }),
             ))?.boundaryTs,
           );
-          // The hourly sweep reads it again.
+          // Slack's wait holds for the whole workspace: a link made meanwhile
+          // and the sweep call nothing until it is over.
+          const historyCalls = () =>
+            team.slack.calls.filter((method) => method === "conversations.history").length;
+          const before = historyCalls();
+          yield* expectJson(
+            yield* link(team, team.ada, named(rows, "northwind").id, { kind: "new" }),
+            200,
+            SlackChannelLinked,
+          );
+          assert.strictEqual(
+            named(yield* tab(team, team.ada), "northwind").link?.attention,
+            "not-read",
+          );
+          yield* team.slackService.sweep;
+          assert.strictEqual(historyCalls(), before);
+          assert.strictEqual(
+            named(yield* tab(team, team.ada), "hiring").link?.attention,
+            "not-read",
+          );
+          // Once it is over, the hourly sweep reads it again.
+          yield* onDatabase(team.database, endSlackChannelsReadPauseForTests(team.workspaceId));
           const swept = yield* team.slackService.sweep;
           assert.deepInclude(swept, { workspaceId: team.workspaceId, linksChanged: false });
           assert.isNull(named(yield* tab(team, team.ada), "hiring").link?.attention);
@@ -1055,6 +1136,36 @@ describe("Slack's channel events", () => {
       });
       assert.isTrue(
         Option.isNone(channelEventOf(envelope({ type: "reaction_added", reaction: "thumbsup" }))),
+      );
+      // A private channel's events say so; a public channel's never do.
+      const read = (event: Record<string, unknown>) =>
+        Option.getOrUndefined(channelEventOf(envelope(event)));
+      assert.deepStrictEqual(
+        read({ type: "group_rename", channel: { id: "C0000DES01", name: "design-team" } }),
+        { kind: "renamed", slackChannelId: "C0000DES01", name: "design-team", inPrivate: true },
+      );
+      assert.deepStrictEqual(
+        read({ type: "channel_rename", channel: { id: "C0000DES01", name: "design-team" } }),
+        { kind: "renamed", slackChannelId: "C0000DES01", name: "design-team", inPrivate: false },
+      );
+      assert.deepStrictEqual(read({ type: "group_deleted", channel: "C0000DES01" }), {
+        kind: "deleted",
+        slackChannelId: "C0000DES01",
+        inPrivate: true,
+      });
+      assert.deepStrictEqual(read({ type: "group_left", channel: "C0000DES01" }), {
+        kind: "memberLeft",
+        slackChannelId: "C0000DES01",
+        slackUserId: "U0000ADA01",
+        inPrivate: true,
+      });
+      assert.deepStrictEqual(
+        read({ type: "message", subtype: "group_archive", channel: "C0000DES01" }),
+        { kind: "archived", slackChannelId: "C0000DES01", archived: true, inPrivate: true },
+      );
+      assert.deepStrictEqual(
+        read({ type: "message", subtype: "channel_unarchive", channel: "C0000DES01" }),
+        { kind: "archived", slackChannelId: "C0000DES01", archived: false, inPrivate: false },
       );
       const converted = channelEventOf(
         envelope({

@@ -423,6 +423,12 @@ const EventCallback = Schema.Struct({
   type: Schema.Literal("event_callback"),
   team_id: Schema.String,
   event: Schema.Struct({ type: Schema.String }),
+  /**
+   * When Slack dispatched the event, in seconds
+   * (https://docs.slack.dev/apis/events-api/): a retry keeps it, so it
+   * orders a join delivered late against a leave.
+   */
+  event_time: Schema.optional(Schema.Number),
 });
 
 const UrlVerification = Schema.Struct({
@@ -473,6 +479,13 @@ const PersonEvent = Schema.Struct({
  * which the same subscriptions deliver, as does one made public again
  * (`channel_convert_to_public`,
  * https://docs.slack.dev/reference/events/message/channel_convert_to_public).
+ *
+ * Every `group_*` event, and the `group_archive` and `group_unarchive`
+ * subtypes, is a private channel's (`inPrivate`): for a channel Zeke
+ * holds as public it says that it became private, which a channel made
+ * private with nobody connected in it tells no other way.
+ * `member_joined_channel`'s `channel_type` is not read: its page says the
+ * letter follows the id's prefix, not whether the channel is private now.
  */
 const ChannelIdEvent = Schema.Struct({
   type: Schema.Literals([
@@ -562,8 +575,10 @@ export const channelEventOf = (json: unknown): Option.Option<SlackChannelEvent> 
           kind: "archived",
           slackChannelId: event.channel,
           archived: event.subtype.endsWith("_archive"),
+          inPrivate: event.subtype.startsWith("group_"),
         });
       }
+      const inPrivate = event.type.startsWith("group_");
       switch (event.type) {
         case "channel_rename":
         case "group_rename":
@@ -571,6 +586,7 @@ export const channelEventOf = (json: unknown): Option.Option<SlackChannelEvent> 
             kind: "renamed",
             slackChannelId: event.channel.id,
             name: event.channel.name,
+            inPrivate,
           });
         case "member_joined_channel":
         case "member_left_channel":
@@ -593,10 +609,11 @@ export const channelEventOf = (json: unknown): Option.Option<SlackChannelEvent> 
             kind: "archived",
             slackChannelId: event.channel,
             archived: event.type.endsWith("_archive"),
+            inPrivate,
           });
         case "channel_deleted":
         case "group_deleted":
-          return Option.some({ kind: "deleted", slackChannelId: event.channel });
+          return Option.some({ kind: "deleted", slackChannelId: event.channel, inPrivate });
         case "channel_shared":
         case "channel_unshared":
           return Option.some({
@@ -612,6 +629,7 @@ export const channelEventOf = (json: unknown): Option.Option<SlackChannelEvent> 
                 kind: "memberLeft",
                 slackChannelId: event.channel,
                 slackUserId: userId,
+                inPrivate,
               });
         }
       }
@@ -731,7 +749,9 @@ const slackEvents = Effect.gen(function* () {
   } else {
     const channelEvent = channelEventOf(json);
     if (Option.isSome(channelEvent)) {
-      yield* tellSlackChangedAfter(slack.channelChanged(teamId, channelEvent.value));
+      yield* tellSlackChangedAfter(
+        slack.channelChanged(teamId, channelEvent.value, envelope.value.event_time ?? null),
+      );
     }
   }
   return received;

@@ -24,6 +24,7 @@ import {
   type ChannelVisibility,
   slackAccounts,
   slackChannelMembers,
+  slackChannelReads,
   slackChannels,
   slackLinks,
   slackWorkspaces,
@@ -54,9 +55,12 @@ import {
  *   most. Linking the same two again makes their row active again, so it
  *   keeps `last_seen_ts`, for the history layer to copy what was missed.
  * - A private Slack channel is linked only by someone whose own connected
- *   Slack account is in it in Slack, owners and admins alike
- *   ({@link SlackLinkNotInChannel}): its name and messages are only for
- *   the people in it (`slackChannels.ts` lists it for them alone).
+ *   Slack account is in it in Slack, owners and admins alike: its name
+ *   and messages are only for the people in it (`slackChannels.ts` lists
+ *   it for them alone). For anyone else it is {@link SlackChannelMissing},
+ *   the answer for a channel that does not exist, so a refusal never says
+ *   that a private channel is there; one who sees it only because it is
+ *   linked to a private Zeke channel they are in gets {@link SlackLinkTaken}.
  * - Unlinking keeps the Zeke channel and its messages: it becomes a
  *   normal channel. Disconnecting the workspace, by an admin or by Slack,
  *   unlinks every channel (`unlinkAllSlackLinks`). A Slack channel made
@@ -77,6 +81,17 @@ import {
  *   messages between the two would be lost. The message layer holds the
  *   live events of a link with no boundary, and a message with
  *   `ts <= boundary` is history's, one after it live's.
+ * - Thread replies and the boundary (the contract for the message and
+ *   history layers): `conversations.history` answers top-level messages
+ *   only, so a reply posted after the newest top-level message but before
+ *   the link would be neither history nor live by its own `ts`. A reply's
+ *   own `ts` is never compared with the boundary; its parent's is. The
+ *   history copy takes every reply of every thread it copies, whatever
+ *   the reply's time; a live reply whose parent is not in Zeke yet is held
+ *   (or its parent fetched), never dropped.
+ * - Reading the boundary honours Slack's `Retry-After` for the whole
+ *   workspace ({@link pauseSlackLinkBoundaryReads}): no boundary read of
+ *   it, the link's or the sweep's, until it is over.
  *
  * Lock order: the one list in the header of `slackConnections.ts`. A
  * link takes member rows, then (to an existing channel) its channel row
@@ -119,12 +134,6 @@ export class SlackLinkNotPrivate extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("SlackLinkNotPrivate", {}) {}
 
-/** A private Slack channel the person linking is not in, in Slack, through their own account. */
-export class SlackLinkNotInChannel extends Schema.TaggedError<
-  SlackLinkNotInChannel,
-  { readonly brand: unique symbol }
->()("SlackLinkNotInChannel", {}) {}
-
 /** No such active link in this workspace. */
 export class SlackLinkMissing extends Schema.TaggedError<
   SlackLinkMissing,
@@ -152,6 +161,13 @@ class LinkedChannel {
    */
   readonly boundaryTs: string | null;
   readonly lastSeenTs: string | null;
+  /**
+   * The Zeke channel's visibility now. A message Slack delivers as a
+   * private channel's (`message.groups`) for a link whose Zeke channel is
+   * public must turn the link off (`applySlackChannelEvent` with
+   * `madePrivate`), never be copied: anyone may join a public channel.
+   */
+  readonly channelVisibility: ChannelVisibility;
 
   constructor(fields: {
     readonly workspaceId: string;
@@ -161,6 +177,7 @@ class LinkedChannel {
     readonly slackChannelId: string;
     readonly boundaryTs: string | null;
     readonly lastSeenTs: string | null;
+    readonly channelVisibility: ChannelVisibility;
   }) {
     this.workspaceId = fields.workspaceId;
     this.channelId = fields.channelId;
@@ -169,6 +186,7 @@ class LinkedChannel {
     this.slackChannelId = fields.slackChannelId;
     this.boundaryTs = fields.boundaryTs;
     this.lastSeenTs = fields.lastSeenTs;
+    this.channelVisibility = fields.channelVisibility;
     Object.freeze(this);
   }
 }
@@ -207,9 +225,11 @@ const candidateNames = (base: string) => [
  * as it is now (of the connected team, not deleted, archived or gone),
  * with the `slack_workspaces` row held shared, so an uninstall that
  * disconnects the workspace waits for this write and then unlinks it. A
- * private one only for someone whose own connected account is in it
- * ({@link SlackLinkNotInChannel}); that read takes no lock, and the
- * Slack lock keeps an event from changing the membership meanwhile.
+ * private one only for someone whose own connected account is in it;
+ * for anyone else it is {@link SlackChannelMissing}, as if it did not
+ * exist, or {@link SlackLinkTaken} for one they see because it is linked
+ * to a private Zeke channel they are in. Those reads take no lock, and
+ * the Slack lock keeps an event from changing the membership meanwhile.
  */
 const lockedSlackChannel = (
   tx: Transaction,
@@ -273,7 +293,35 @@ const lockedSlackChannel = (
         )
         .pipe(Effect.mapError(toDatabaseError));
       if (own === undefined) {
-        return yield* new SlackLinkNotInChannel();
+        // Seen only through a link to a private Zeke channel they are in?
+        const [linked] = yield* tx
+          .select({ id: slackLinks.id })
+          .from(slackLinks)
+          .innerJoin(
+            channels,
+            and(
+              eq(channels.id, slackLinks.channelId),
+              eq(channels.workspaceId, slackLinks.workspaceId),
+              eq(channels.visibility, "private"),
+            ),
+          )
+          .innerJoin(
+            channelMembers,
+            and(
+              eq(channelMembers.channelId, channels.id),
+              eq(channelMembers.workspaceId, channels.workspaceId),
+              eq(channelMembers.userId, actorUserId),
+            ),
+          )
+          .where(
+            and(
+              eq(slackLinks.workspaceId, workspaceId),
+              eq(slackLinks.slackChannelId, channel.slackChannelId),
+              eq(slackLinks.status, "active"),
+            ),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        return yield* linked === undefined ? new SlackChannelMissing() : new SlackLinkTaken();
       }
     }
     return channel;
@@ -368,7 +416,10 @@ const activateLink = (
 /**
  * The members of the workspace to put in a new channel for the Slack
  * channel: everyone active, but guests, whose connected Slack account is
- * in it in Slack. Read before the write locks their member rows.
+ * in it in Slack. Read twice: before the write locks their member rows
+ * (which come before the Slack lock in the lock order), and again under
+ * the Slack lock, so someone who left the Slack channel in between is
+ * never added.
  */
 const connectedMembersIn = (tx: Transaction, workspaceId: string, slackChannelRowId: string) =>
   tx
@@ -409,7 +460,7 @@ const connectedMembersIn = (tx: Transaction, workspaceId: string, slackChannelRo
  * Links the workspace's Slack channel `slackChannelRowId` (the Channels
  * tab's row) to a Zeke channel, in one transaction: an owner or admin
  * only, and for a private Slack channel only one whose own connected
- * Slack account is in it. The link commits with no boundary; the server
+ * Slack account is in it (`lockedSlackChannel`). The link commits with no boundary; the server
  * reads it next ({@link saveSlackLinkBoundary}).
  *
  * - `new`: a channel named after the Slack one (the first free name of
@@ -421,9 +472,9 @@ const connectedMembersIn = (tx: Transaction, workspaceId: string, slackChannelRo
  *   otherwise, a conversation included), private if the Slack channel is
  *   ({@link SlackLinkNotPrivate}).
  *
- * {@link SlackChannelMissing} for a Slack channel not linkable now (or
- * the workspace not connected), {@link SlackLinkNotInChannel} for a
- * private one the person is not in, {@link SlackLinkTaken} when either side
+ * {@link SlackChannelMissing} for a Slack channel not linkable now, the
+ * workspace not connected, or a private one the person is not in,
+ * {@link SlackLinkTaken} when either side
  * is in another active link, {@link ChannelNameInUse} when every name was
  * taken, or a channel of that name appeared meanwhile.
  */
@@ -439,7 +490,6 @@ export const linkSlackChannel = (
   | WorkspaceRoleNotAllowed
   | NoChannelAccess
   | SlackChannelMissing
-  | SlackLinkNotInChannel
   | SlackLinkTaken
   | SlackLinkNotPrivate
   | ChannelNameInUse
@@ -521,6 +571,10 @@ const linkNew = (member: WorkspaceMember, slackChannelRowId: string) =>
           slackChannelRowId,
           actor.userId,
         );
+        // Read again under the Slack lock: only who is still in it now.
+        const stillIn = new Set(
+          yield* connectedMembersIn(tx, member.workspaceId, slackChannelRowId),
+        );
         const visibility: ChannelVisibility = slackChannel.isPrivate ? "private" : "public";
         const candidates = candidateNames(channelNameFromSlack(slackChannel.name));
         const taken = yield* tx
@@ -550,7 +604,11 @@ const linkNew = (member: WorkspaceMember, slackChannelRowId: string) =>
           return yield* Effect.die(new Error("Creating a channel returned no row."));
         }
         const addedUserIds = locked
-          .filter((row) => row.isActive && (row.userId === actor.userId || row.role !== "guest"))
+          .filter(
+            (row) =>
+              row.isActive &&
+              (row.userId === actor.userId || (row.role !== "guest" && stillIn.has(row.userId))),
+          )
           .map((row) => row.userId);
         // The read positions start at 0, the new channel's latest sequence.
         yield* tx
@@ -684,7 +742,17 @@ export interface SlackLinkToRead {
   readonly teamId: string;
   /** The connected people's Slack ids that are in the channel, read first. */
   readonly memberSlackUserIds: ReadonlyArray<string>;
+  /**
+   * Whether Slack's `Retry-After` for the workspace's boundary reads is
+   * not over yet ({@link pauseSlackLinkBoundaryReads}): no call now.
+   */
+  readonly paused: boolean;
 }
+
+/** Slack asked the workspace's boundary reads to wait: `slack_channel_reads.boundary_paused_until`. */
+const boundaryPaused = sql<boolean>`exists (select 1 from ${slackChannelReads}
+  where ${slackChannelReads.workspaceId} = ${slackLinks.workspaceId}
+    and ${slackChannelReads.boundaryPausedUntil} > now())`;
 
 /** The active links of connected workspaces whose boundary is not read yet. */
 const unreadBoundary = and(
@@ -740,6 +808,7 @@ const withChannelMembers = (rows: ReadonlyArray<Omit<SlackLinkToRead, "memberSla
   });
 
 const linkToReadColumns = {
+  paused: boundaryPaused,
   workspaceId: slackLinks.workspaceId,
   linkId: slackLinks.id,
   activation: slackLinks.activation,
@@ -787,8 +856,9 @@ export const findSlackLinkToRead = (input: {
 /**
  * For the hourly sweep: the active links of connected workspaces whose
  * boundary is not read yet (a read that failed, or a server that stopped
- * between the commit and the read), oldest first through
- * `slack_links_boundary_due_idx`, at most `limit`. `onlyWorkspaceIds`
+ * between the commit and the read), and whose workspace Slack has not
+ * asked to wait, oldest first through `slack_links_boundary_due_idx`, at
+ * most `limit`. `onlyWorkspaceIds`
  * keeps the answer to those workspaces: tests share one Postgres.
  */
 export const listSlackLinksToRead = (input: {
@@ -810,6 +880,7 @@ export const listSlackLinksToRead = (input: {
       .where(
         and(
           unreadBoundary,
+          sql`not ${boundaryPaused}`,
           input.onlyWorkspaceIds === undefined
             ? undefined
             : inArray(
@@ -823,6 +894,40 @@ export const listSlackLinksToRead = (input: {
       .pipe(Effect.mapError(toDatabaseError));
     return yield* withChannelMembers(rows);
   }).pipe(Effect.withSpan("listSlackLinksToRead"));
+
+/**
+ * Slack's rate limit on reading a linked channel's newest message
+ * (`conversations.history`, whose limit is per workspace and method):
+ * no boundary read of the workspace for `seconds` (Slack's `Retry-After`),
+ * the link's nor the sweep's. One upsert on the workspace's
+ * `slack_channel_reads` row, which only moves the pause later.
+ */
+export const pauseSlackLinkBoundaryReads = (input: {
+  readonly workspaceId: string;
+  readonly seconds: number;
+}): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!uuidShape.test(input.workspaceId)) {
+      return;
+    }
+    const seconds = Math.max(1, Math.min(Math.ceil(input.seconds), 3600));
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .insert(slackChannelReads)
+      .values({
+        workspaceId: input.workspaceId,
+        due: false,
+        phase: "list",
+        boundaryPausedUntil: sql`now() + make_interval(secs => ${seconds})`,
+      })
+      .onConflictDoUpdate({
+        target: slackChannelReads.workspaceId,
+        set: {
+          boundaryPausedUntil: sql`greatest(${slackChannelReads.boundaryPausedUntil}, excluded.boundary_paused_until)`,
+        },
+      })
+      .pipe(Effect.mapError(toDatabaseError));
+  }).pipe(Effect.withSpan("pauseSlackLinkBoundaryReads"));
 
 /** The boundary of a channel that had no message when it was linked: every message is live. */
 export const emptyChannelBoundary = "0.000000";
@@ -907,10 +1012,13 @@ export const markSlackLinkBoundaryFailed = (input: {
 
 /**
  * The {@link LinkedChannel} of Slack channel `slackChannelId` for the Zeke
- * workspace connected to Slack team `teamId`, if its link is active. Both
- * ids come from a signed Slack event and are only lookup keys: one
- * statement through the connected team's unique index and the active
- * links' one. `undefined` for anything else.
+ * workspace connected to Slack team `teamId`, if its link is active and
+ * its Slack channel is not deleted, archived or `gone` (the last read did
+ * not see it: Zeke cannot tell what it is now, so it receives nothing).
+ * Both ids come from a signed Slack event and are only lookup keys: one
+ * statement through the connected team's unique index, the active links'
+ * one, and the Slack and Zeke channels' keys. `undefined` for anything
+ * else.
  */
 export const findLinkedChannel = (input: {
   readonly teamId: string;
@@ -928,6 +1036,7 @@ export const findLinkedChannel = (input: {
         linkId: slackLinks.id,
         boundaryTs: slackLinks.boundaryTs,
         lastSeenTs: slackLinks.lastSeenTs,
+        channelVisibility: channels.visibility,
       })
       .from(slackLinks)
       .innerJoin(
@@ -937,6 +1046,20 @@ export const findLinkedChannel = (input: {
           eq(slackWorkspaces.slackTeamId, input.teamId),
           eq(slackWorkspaces.status, "connected"),
         ),
+      )
+      .innerJoin(
+        slackChannels,
+        and(
+          eq(slackChannels.workspaceId, slackLinks.workspaceId),
+          eq(slackChannels.slackChannelId, slackLinks.slackChannelId),
+          eq(slackChannels.gone, false),
+          eq(slackChannels.isDeleted, false),
+          eq(slackChannels.isArchived, false),
+        ),
+      )
+      .innerJoin(
+        channels,
+        and(eq(channels.id, slackLinks.channelId), eq(channels.workspaceId, slackLinks.workspaceId)),
       )
       .where(
         and(eq(slackLinks.slackChannelId, input.slackChannelId), eq(slackLinks.status, "active")),

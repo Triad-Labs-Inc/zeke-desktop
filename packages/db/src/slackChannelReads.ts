@@ -11,7 +11,9 @@ import {
 } from "./Database.ts";
 import {
   slackAccounts,
+  slackChannelDepartures,
   slackChannelMembers,
+  slackChannelPersonReads,
   slackChannelReads,
   slackChannels,
   slackWorkspaces,
@@ -19,6 +21,7 @@ import {
 import {
   freshRead,
   isSlackIdShape,
+  markPersonReadDue,
   restartChannelsRead,
   type SlackChannelInput,
   SlackChannelsNotConnected,
@@ -41,11 +44,10 @@ import {
  * hold, the events between reads and the Channels tab are
  * `slackChannels.ts`.
  *
- * A read is `due` once the workspace connects or someone connects their
- * own account ({@link markSlackChannelsReadDue}), on Refresh
- * ({@link requestSlackChannelsRefresh}), once a day for every connected
- * workspace ({@link listDueSlackChannelsReads}), and when an event names a
- * channel Zeke does not know. It has two phases:
+ * A read is `due` once the workspace connects ({@link markSlackChannelsReadDue}),
+ * on Refresh ({@link requestSlackChannelsRefresh}), once a day for every
+ * connected workspace ({@link listDueSlackChannelsReads}), and when an
+ * event names a channel Zeke does not know. It has two phases:
  *
  * 1. `list`: `conversations.list` with one token, every public channel not
  *    archived (and that person's private ones), with Slack's member count
@@ -54,6 +56,23 @@ import {
  *    by Slack user id: every channel they are in, private and archived
  *    ones included. That is both who of them is in which channel and the
  *    private channels nobody else can see ({@link saveSlackChannelsMemberPage}).
+ *
+ * Someone connecting their own account, or joining a channel Zeke must
+ * look at again, makes only their own channels due
+ * (`slack_channel_person_reads`, {@link markSlackChannelsPersonReadDue}):
+ * `users.conversations` with their token, which shows their private
+ * channels and whether each is private now, without reading the list
+ * again. A run reads those once no whole read is due
+ * ({@link nextSlackChannelsPersonRead}, {@link saveSlackChannelsPersonPage}),
+ * so connections arriving one after another during a roll-out never
+ * restart a whole read that is under way.
+ *
+ * What an event said since a page's read started wins over the page
+ * (`upsertChannels` in `slackChannels.ts`), and so does a leave: a page
+ * never puts a person back in a channel they left after its read started
+ * (`slack_channel_departures`). Membership rows carry when a page or a
+ * join last saw them (`seen_at`); once a person's pages are read, their
+ * rows not seen since that read started go.
  *
  * One run at a time holds the lease ({@link claimSlackChannelsRead}) and
  * saves each page with its place in one transaction, so a run cut short
@@ -91,13 +110,19 @@ const rereadAfterHours = 24;
 
 /**
  * A read of the workspace's channels is due, from the first page: inside
- * the transaction that connects the workspace, or someone's own account
- * (`finishSlackConnect`), whose channels then need reading. A run holding
+ * the transaction that connects the workspace (`finishSlackConnect`). A run holding
  * the lease loses it here: its next save finds another `read_id` and
  * saves nothing (and gives the lease back), so the next run starts at
  * once instead of waiting for that lease to run out.
  */
 export const markSlackChannelsReadDue = restartChannelsRead;
+
+/**
+ * A read of one person's own channels is due, from their first page:
+ * inside the transaction that connects their own account
+ * (`finishSlackConnect`). A whole read under way goes on where it is.
+ */
+export const markSlackChannelsPersonReadDue = markPersonReadDue;
 
 /**
  * Refresh from Slack: an owner or admin (`canManageSlack`) makes a read of
@@ -157,6 +182,11 @@ export interface SlackChannelsLease {
   /** The connected Slack workspace, read with the lease. */
   readonly teamId: string;
   readonly readId: string;
+  /**
+   * Whether a whole read is due (`phase` and `cursor` say where it is);
+   * otherwise the run reads the people whose own channels are due.
+   */
+  readonly due: boolean;
   readonly phase: "list" | "members";
   /** The next page of the phase, or `null` for its first. */
   readonly cursor: string | null;
@@ -168,10 +198,16 @@ export interface SlackChannelsLease {
   readonly memberSlackUserId: string | null;
 }
 
+/** A whole read, or a person's own channels, is due: the read's row and one primary-key range. */
+const readOrPersonDue = sql`(${slackChannelReads.due} or exists (
+  select 1 from ${slackChannelPersonReads}
+  where ${slackChannelPersonReads.workspaceId} = ${slackChannelReads.workspaceId}))`;
+
 /**
- * Takes the lease of the workspace's read for `seconds`, if a read is due,
- * no other run holds it, Slack's pause is over and the workspace is still
- * connected. One statement. `undefined` otherwise.
+ * Takes the lease of the workspace's read for `seconds`, if a read (or a
+ * person's own channels) is due, no other run holds it, Slack's pause is
+ * over and the workspace is still connected. One statement. `undefined`
+ * otherwise.
  */
 export const claimSlackChannelsRead = (input: {
   readonly workspaceId: string;
@@ -192,7 +228,7 @@ export const claimSlackChannelsRead = (input: {
       .where(
         and(
           eq(slackChannelReads.workspaceId, input.workspaceId),
-          eq(slackChannelReads.due, true),
+          readOrPersonDue,
           or(isNull(slackChannelReads.leaseUntil), lt(slackChannelReads.leaseUntil, sql`now()`)),
           or(isNull(slackChannelReads.pausedUntil), lte(slackChannelReads.pausedUntil, sql`now()`)),
           eq(slackWorkspaces.workspaceId, slackChannelReads.workspaceId),
@@ -202,6 +238,7 @@ export const claimSlackChannelsRead = (input: {
       .returning({
         leaseId: slackChannelReads.leaseId,
         readId: slackChannelReads.readId,
+        due: slackChannelReads.due,
         phase: slackChannelReads.phase,
         cursor: slackChannelReads.cursor,
         memberSlackUserId: slackChannelReads.memberSlackUserId,
@@ -216,6 +253,7 @@ export const claimSlackChannelsRead = (input: {
       leaseId: row.leaseId,
       teamId: row.teamId,
       readId: row.readId,
+      due: row.due,
       phase: row.phase,
       cursor: row.cursor,
       memberSlackUserId: row.memberSlackUserId,
@@ -225,13 +263,15 @@ export const claimSlackChannelsRead = (input: {
 /**
  * Inside a step's transaction: takes the Slack lock and checks that the
  * run still holds its lease and the workspace is still connected to the
- * lease's team, locking the read's row. `false` when it no longer may save.
+ * lease's team, locking the read's row. Answers when the read started
+ * (Postgres' text of it, so no precision is lost), or `undefined` when it
+ * no longer may save.
  */
 const holdsLease = (tx: Transaction, lease: SlackChannelsLease) =>
   Effect.gen(function* () {
     yield* lockSlackOf(tx, lease.workspaceId);
     const [held] = yield* tx
-      .select({ workspaceId: slackChannelReads.workspaceId })
+      .select({ startedAt: sql<string>`${slackChannelReads.startedAt}::text` })
       .from(slackChannelReads)
       .innerJoin(slackWorkspaces, eq(slackWorkspaces.workspaceId, slackChannelReads.workspaceId))
       .where(
@@ -239,14 +279,13 @@ const holdsLease = (tx: Transaction, lease: SlackChannelsLease) =>
           eq(slackChannelReads.workspaceId, lease.workspaceId),
           eq(slackChannelReads.leaseId, lease.leaseId),
           eq(slackChannelReads.readId, lease.readId),
-          eq(slackChannelReads.due, true),
           eq(slackWorkspaces.status, "connected"),
           eq(slackWorkspaces.slackTeamId, lease.teamId),
         ),
       )
       .for("update", { of: slackChannelReads })
       .pipe(Effect.mapError(toDatabaseError));
-    return held !== undefined;
+    return held?.startedAt;
   });
 
 /** What saving a page did. */
@@ -294,14 +333,15 @@ export const saveSlackChannelsListPage = (input: {
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        if (!(yield* holdsLease(tx, lease))) {
+        const readStartedAt = yield* holdsLease(tx, lease);
+        if (readStartedAt === undefined) {
           return notSaved;
         }
         const upserted = yield* upsertChannels(
           tx,
           lease.workspaceId,
           lease.teamId,
-          lease.readId,
+          { readId: lease.readId, readStartedAt },
           input.channels,
         );
         yield* tx
@@ -319,11 +359,91 @@ export const saveSlackChannelsListPage = (input: {
   }).pipe(Effect.withSpan("saveSlackChannelsListPage"));
 
 /**
+ * Inside a page's save: the channels, and `slackUserId`'s membership of
+ * each, but those they left at or after `readStartedAt`
+ * (`slack_channel_departures`: the page may be older than the leave).
+ * Their last page (`last`) deletes their rows not seen since the read
+ * started. Answers what {@link upsertChannels} did.
+ */
+const savePersonChannels = (
+  tx: Transaction,
+  lease: SlackChannelsLease,
+  input: {
+    readonly slackUserId: string;
+    readonly readStartedAt: string;
+    readonly channels: ReadonlyArray<SlackChannelInput>;
+    readonly last: boolean;
+  },
+) =>
+  Effect.gen(function* () {
+    const { slackUserId, readStartedAt } = input;
+    const upserted = yield* upsertChannels(
+      tx,
+      lease.workspaceId,
+      lease.teamId,
+      { readId: lease.readId, readStartedAt },
+      input.channels,
+    );
+    const left =
+      upserted.written.length === 0
+        ? []
+        : yield* tx
+            .select({ slackChannelId: slackChannelDepartures.slackChannelId })
+            .from(slackChannelDepartures)
+            .where(
+              and(
+                eq(slackChannelDepartures.workspaceId, lease.workspaceId),
+                inArray(slackChannelDepartures.slackChannelId, [...upserted.written]),
+                eq(slackChannelDepartures.slackUserId, slackUserId),
+                sql`${slackChannelDepartures.leftAt} >= ${readStartedAt}::timestamptz`,
+              ),
+            )
+            .pipe(Effect.mapError(toDatabaseError));
+    const leftIds = new Set(left.map((row) => row.slackChannelId));
+    const stillIn = upserted.written.filter((slackChannelId) => !leftIds.has(slackChannelId));
+    if (stillIn.length > 0) {
+      yield* tx
+        .insert(slackChannelMembers)
+        .values(
+          stillIn.map((slackChannelId) => ({
+            workspaceId: lease.workspaceId,
+            slackChannelId,
+            slackUserId,
+            seenAt: sql`now()`,
+          })),
+        )
+        .onConflictDoUpdate({
+          target: [
+            slackChannelMembers.workspaceId,
+            slackChannelMembers.slackChannelId,
+            slackChannelMembers.slackUserId,
+          ],
+          set: { seenAt: sql`now()` },
+        })
+        .pipe(Effect.mapError(toDatabaseError));
+    }
+    if (input.last) {
+      yield* tx
+        .delete(slackChannelMembers)
+        .where(
+          and(
+            eq(slackChannelMembers.workspaceId, lease.workspaceId),
+            eq(slackChannelMembers.slackUserId, slackUserId),
+            sql`${slackChannelMembers.seenAt} < ${readStartedAt}::timestamptz`,
+          ),
+        )
+        .pipe(Effect.mapError(toDatabaseError));
+    }
+    return upserted;
+  });
+
+/**
  * Saves one page of `slackUserId`'s channels in the `members` phase, in
  * one transaction, while the run holds its lease: the channels, that
- * person's membership of each, and the next page's cursor. Their last
- * page (`nextCursor` `null`) deletes their membership rows the read did
- * not see, and marks them done.
+ * person's membership of each (never of one they left since the read
+ * started), and the next page's cursor. Their last page (`nextCursor`
+ * `null`) deletes their membership rows not seen since the read started,
+ * and marks them done.
  */
 export const saveSlackChannelsMemberPage = (input: {
   readonly lease: SlackChannelsLease;
@@ -339,50 +459,16 @@ export const saveSlackChannelsMemberPage = (input: {
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        if (!(yield* holdsLease(tx, lease))) {
+        const readStartedAt = yield* holdsLease(tx, lease);
+        if (readStartedAt === undefined) {
           return notSaved;
         }
-        const upserted = yield* upsertChannels(
-          tx,
-          lease.workspaceId,
-          lease.teamId,
-          lease.readId,
-          input.channels,
-        );
-        const { written } = upserted;
-        if (written.length > 0) {
-          yield* tx
-            .insert(slackChannelMembers)
-            .values(
-              written.map((slackChannelId) => ({
-                workspaceId: lease.workspaceId,
-                slackChannelId,
-                slackUserId,
-                readId: lease.readId,
-              })),
-            )
-            .onConflictDoUpdate({
-              target: [
-                slackChannelMembers.workspaceId,
-                slackChannelMembers.slackChannelId,
-                slackChannelMembers.slackUserId,
-              ],
-              set: { readId: sql`excluded.read_id` },
-            })
-            .pipe(Effect.mapError(toDatabaseError));
-        }
-        if (input.nextCursor === null) {
-          yield* tx
-            .delete(slackChannelMembers)
-            .where(
-              and(
-                eq(slackChannelMembers.workspaceId, lease.workspaceId),
-                eq(slackChannelMembers.slackUserId, slackUserId),
-                sql`${slackChannelMembers.readId} is distinct from ${lease.readId}::uuid`,
-              ),
-            )
-            .pipe(Effect.mapError(toDatabaseError));
-        }
+        const upserted = yield* savePersonChannels(tx, lease, {
+          slackUserId,
+          readStartedAt,
+          channels: input.channels,
+          last: input.nextCursor === null,
+        });
         yield* tx
           .update(slackChannelReads)
           .set({ memberSlackUserId: slackUserId, cursor: input.nextCursor })
@@ -392,6 +478,137 @@ export const saveSlackChannelsMemberPage = (input: {
       }),
     );
   }).pipe(Effect.withSpan("saveSlackChannelsMemberPage"));
+
+/** A person whose own channels are due, and where their read stands. */
+export interface SlackChannelsPersonRead {
+  readonly slackUserId: string;
+  /** Their next page, or `null` for the first. */
+  readonly cursor: string | null;
+  /** When this read of them started (Postgres' text): a newer one replaces it. */
+  readonly startedAt: string;
+}
+
+/**
+ * The next person whose own channels are due, by Slack user id, among
+ * `slackUserIds` (the people with a token now), or `undefined` when none
+ * is. The people due who have no token now are dropped: nothing can read
+ * them. One primary-key range, and one delete when some have no token.
+ */
+export const nextSlackChannelsPersonRead = (input: {
+  readonly lease: SlackChannelsLease;
+  readonly slackUserIds: ReadonlyArray<string>;
+}): Effect.Effect<SlackChannelsPersonRead | undefined, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .select({
+        slackUserId: slackChannelPersonReads.slackUserId,
+        cursor: slackChannelPersonReads.cursor,
+        startedAt: sql<string>`${slackChannelPersonReads.startedAt}::text`,
+      })
+      .from(slackChannelPersonReads)
+      .where(eq(slackChannelPersonReads.workspaceId, input.lease.workspaceId))
+      .orderBy(asc(slackChannelPersonReads.slackUserId))
+      .pipe(Effect.mapError(toDatabaseError));
+    const withToken = new Set(input.slackUserIds);
+    const unreadable = rows.filter((row) => !withToken.has(row.slackUserId));
+    if (unreadable.length > 0) {
+      yield* drizzle
+        .delete(slackChannelPersonReads)
+        .where(
+          and(
+            eq(slackChannelPersonReads.workspaceId, input.lease.workspaceId),
+            inArray(
+              slackChannelPersonReads.slackUserId,
+              unreadable.map((row) => row.slackUserId),
+            ),
+          ),
+        )
+        .pipe(Effect.mapError(toDatabaseError));
+    }
+    return rows.find((row) => withToken.has(row.slackUserId));
+  }).pipe(Effect.withSpan("nextSlackChannelsPersonRead"));
+
+/**
+ * Saves one page of a person's own channels read on their own
+ * ({@link nextSlackChannelsPersonRead}), in one transaction, while the run
+ * holds its lease and that read of them is still the one due (a newer one
+ * started since saves nothing here): the channels, their membership of
+ * each, and their next page's cursor. Their last page (`nextCursor`
+ * `null`) deletes their membership rows not seen since their read started,
+ * and they are no longer due. Pages are judged by when their read
+ * started, as a whole read's are.
+ */
+export const saveSlackChannelsPersonPage = (input: {
+  readonly lease: SlackChannelsLease;
+  readonly person: SlackChannelsPersonRead;
+  readonly channels: ReadonlyArray<SlackChannelInput>;
+  readonly nextCursor: string | null;
+}): Effect.Effect<SlackChannelsPageSaved, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const { lease, person } = input;
+    if (!isSlackIdShape(person.slackUserId)) {
+      return notSaved;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        if ((yield* holdsLease(tx, lease)) === undefined) {
+          return notSaved;
+        }
+        const ofPerson = and(
+          eq(slackChannelPersonReads.workspaceId, lease.workspaceId),
+          eq(slackChannelPersonReads.slackUserId, person.slackUserId),
+          sql`${slackChannelPersonReads.startedAt}::text = ${person.startedAt}`,
+        );
+        const [current] = yield* tx
+          .select({ slackUserId: slackChannelPersonReads.slackUserId })
+          .from(slackChannelPersonReads)
+          .where(ofPerson)
+          .for("update")
+          .pipe(Effect.mapError(toDatabaseError));
+        if (current === undefined) {
+          // A newer read of them replaced this one: its pages count, not these.
+          return { saved: true, linksChanged: false };
+        }
+        const upserted = yield* savePersonChannels(tx, lease, {
+          slackUserId: person.slackUserId,
+          readStartedAt: person.startedAt,
+          channels: input.channels,
+          last: input.nextCursor === null,
+        });
+        yield* (
+          input.nextCursor === null
+            ? tx.delete(slackChannelPersonReads).where(ofPerson)
+            : tx.update(slackChannelPersonReads).set({ cursor: input.nextCursor }).where(ofPerson)
+        ).pipe(Effect.mapError(toDatabaseError));
+        return yield* savedPage(tx, lease.workspaceId, upserted);
+      }),
+    );
+  }).pipe(Effect.withSpan("saveSlackChannelsPersonPage"));
+
+/**
+ * A person's own channels could not be read (a scope they did not grant,
+ * a dead token): they are no longer due. One statement on their row,
+ * only while that read of them is still the one due.
+ */
+export const dropSlackChannelsPersonRead = (input: {
+  readonly lease: SlackChannelsLease;
+  readonly person: SlackChannelsPersonRead;
+}): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .delete(slackChannelPersonReads)
+      .where(
+        and(
+          eq(slackChannelPersonReads.workspaceId, input.lease.workspaceId),
+          eq(slackChannelPersonReads.slackUserId, input.person.slackUserId),
+          sql`${slackChannelPersonReads.startedAt}::text = ${input.person.startedAt}`,
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  }).pipe(Effect.withSpan("dropSlackChannelsPersonRead"));
 
 /**
  * `slackUserId`'s channels could not be read (a scope they did not grant,
@@ -431,7 +648,7 @@ export const endSlackChannelsRead = (input: {
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        if (!(yield* holdsLease(tx, lease))) {
+        if ((yield* holdsLease(tx, lease)) === undefined) {
           return false;
         }
         const [read] = yield* tx
@@ -464,6 +681,16 @@ export const endSlackChannelsRead = (input: {
                 where ${slackAccounts.workspaceId} = ${slackChannelMembers.workspaceId}
                   and ${slackAccounts.slackUserId} = ${slackChannelMembers.slackUserId}
                   and ${slackAccounts.status} = 'connected')`,
+            ),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        // A leave a day old is older than any page or late join still to come.
+        yield* tx
+          .delete(slackChannelDepartures)
+          .where(
+            and(
+              eq(slackChannelDepartures.workspaceId, lease.workspaceId),
+              sql`${slackChannelDepartures.leftAt} < now() - interval '1 day'`,
             ),
           )
           .pipe(Effect.mapError(toDatabaseError));
@@ -578,7 +805,7 @@ export const listDueSlackChannelsReads = (input: {
       .innerJoin(slackWorkspaces, eq(slackWorkspaces.workspaceId, slackChannelReads.workspaceId))
       .where(
         and(
-          eq(slackChannelReads.due, true),
+          readOrPersonDue,
           or(isNull(slackChannelReads.leaseUntil), lt(slackChannelReads.leaseUntil, sql`now()`)),
           or(isNull(slackChannelReads.pausedUntil), lte(slackChannelReads.pausedUntil, sql`now()`)),
           eq(slackWorkspaces.status, "connected"),

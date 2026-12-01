@@ -259,16 +259,20 @@ export {
 } from "./slackChannels.ts";
 export {
   claimSlackChannelsRead,
+  dropSlackChannelsPersonRead,
   endSlackChannelsRead,
   listDueSlackChannelsReads,
+  nextSlackChannelsPersonRead,
   pauseSlackChannelsRead,
   releaseSlackChannelsRead,
   requestSlackChannelsRefresh,
   saveSlackChannelsListPage,
   saveSlackChannelsMemberPage,
+  saveSlackChannelsPersonPage,
   skipSlackChannelsMember,
   type SlackChannelsLease,
   type SlackChannelsPageSaved,
+  type SlackChannelsPersonRead,
 } from "./slackChannelReads.ts";
 export {
   emptyChannelBoundary,
@@ -278,8 +282,8 @@ export {
   linkSlackChannel,
   listSlackLinksToRead,
   markSlackLinkBoundaryFailed,
+  pauseSlackLinkBoundaryReads,
   saveSlackLinkBoundary,
-  SlackLinkNotInChannel,
   type SlackLinkToRead,
   SlackChannelMissing,
   type SlackLinkMade,

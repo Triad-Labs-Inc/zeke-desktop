@@ -36,7 +36,10 @@ import {
   workspaces,
 } from "./schema.ts";
 import { lockSlackOf } from "./slackLock.ts";
-import { markSlackChannelsReadDue } from "./slackChannelReads.ts";
+import {
+  markSlackChannelsPersonReadDue,
+  markSlackChannelsReadDue,
+} from "./slackChannelReads.ts";
 import { forgetSlackChannelsOf } from "./slackChannels.ts";
 import { unlinkAllSlackLinks } from "./slackLinks.ts";
 import { endSlackMatchesOf, matchSlackAccountOf } from "./slackPeople.ts";
@@ -128,9 +131,10 @@ import {
  * 6. `slack_accounts` rows;
  * 7. the workspace's `slack_people_reads` row;
  * 8. `slack_people` rows;
- * 9. the workspace's `slack_channel_reads` row;
+ * 9. the workspace's `slack_channel_reads` row, then its
+ *    `slack_channel_person_reads` rows;
  * 10. `slack_channels` rows;
- * 11. `slack_channel_members` rows;
+ * 11. `slack_channel_departures` rows, then `slack_channel_members` rows;
  * 12. `slack_links` rows;
  * 13. the revocation queue's rows.
  *
@@ -963,9 +967,13 @@ export const finishSlackConnect = (
           // (the foreign keys cascade, steps 11 and 12): a link to the old
           // workspace's channel never syncs.
           yield* forgetSlackChannelsOf(tx, member.workspaceId);
-        } else {
+        } else if (ownOnly) {
           // Which channels this account is in (and its private ones) are
-          // read from Slack again (`slackChannelReads.ts`, step 9).
+          // read from Slack, theirs alone: a whole read under way goes on
+          // (`slackChannelReads.ts`, step 9).
+          yield* markSlackChannelsPersonReadDue(tx, member.workspaceId, attempt.slackUserId);
+        } else {
+          // The workspace's channels are read from Slack again (step 9).
           yield* markSlackChannelsReadDue(tx, member.workspaceId);
         }
         const replaced =

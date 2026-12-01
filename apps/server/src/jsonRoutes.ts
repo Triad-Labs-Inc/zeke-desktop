@@ -15,7 +15,6 @@ import {
   SignInUnavailable,
   SlackAlreadyConnected,
   SlackChannelNotFound,
-  SlackLinkNotInChannel,
   SlackConnectNotFound,
   SlackLinkNotFound,
   SlackLinkNotPrivate,
@@ -187,7 +186,6 @@ const routeFailures = [
   routeFailure(SlackLinkTaken, refusalStatuses.SlackLinkTaken),
   routeFailure(SlackLinkNotPrivate, refusalStatuses.SlackLinkNotPrivate),
   routeFailure(SlackLinkNotFound, refusalStatuses.SlackLinkNotFound),
-  routeFailure(SlackLinkNotInChannel, refusalStatuses.SlackLinkNotInChannel),
 ];
 
 type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;
