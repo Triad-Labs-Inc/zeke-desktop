@@ -28,6 +28,7 @@
     "./serverOrigins": "./src/serverOrigins.ts",
     "./slackChannelLimits": "./src/slackChannelLimits.ts",
     "./slackPeopleLimits": "./src/slackPeopleLimits.ts",
+    "./slackText": "./src/slackText.ts",
     "./threadSummaries": "./src/threadSummaries.ts",
     "./unreadCounts": "./src/unreadCounts.ts",
     "./unsentMessages": "./src/unsentMessages.ts",
@@ -43,6 +44,7 @@
   },
   "devDependencies": {
     "@effect/vitest": "^4.1.5",
+    "emojibase-data": "18.0.0",
     "vitest": "^5.1.2"
   }
 }
