@@ -1694,7 +1694,8 @@ explained in the file named:
   the focus goes to the list's text box or the list,
   never the page, where a Backspace would ask to delete. A failed line
   is announced (`role="alert"`) only when it appears on a row already
-  drawn (`useAnnouncedLine`), so opening a channel announces none.
+  drawn (`useAnnouncedLine` in `lib/useAnnouncedLine.ts`), so opening a
+  channel announces none.
 - In the window, each list has one delete confirmation
   (`DeleteMessageDialog`, opened through its ref by `useListDeleting`):
   a row only asks for it, so opening it renders the dialog and no row.
@@ -2871,12 +2872,16 @@ the steps are the header of
   another company who leave the shared channels stay listed.
 - A wrong match is an impersonation: it will put a Slack person's words
   under a member's name. Email matching (`email`) needs a person of the
-  connected Slack workspace whose email Slack does not mark unconfirmed
-  (`is_email_confirmed` false keeps none, `slackUsers.ts`) and an active
-  member whose sign-in email is verified (`users.email_verified`), in
-  any case. A missing email means "not told", never "none": a read with
-  a token without `users:read.email`, or a user object with no
-  `profile.email`, keeps the stored email and its match (`emailTold`).
+  connected Slack workspace whose email Slack marks confirmed
+  (`is_email_confirmed` `true`, `slackUsers.ts`) and an active member
+  whose sign-in email is verified (`users.email_verified`), in any case.
+  A user object tells the email (`emailTold`) only with that flag `true`,
+  a present, non-empty `profile.email` and a token with
+  `users:read.email`; `false` tells "no usable email" (it goes, and its
+  match ends in the same write). Anything else (no flag, a `null` or
+  empty email, no scope) is "not told", never "none": the stored email
+  and its match stay. A told email that changed ends its email match in
+  the write that stores it (`upsertPeople`).
   An admin's match (`admin`) and "Not in Zeke" (`admin_unmatched`, shown
   "Set by an admin") win over it, and apps, people of another company
   and people Slack says are deleted are never matched (a deleted person
@@ -2888,8 +2893,11 @@ the steps are the header of
   next rematch from the `slack_accounts` row. Connecting another Slack
   user's account ends the old account match, matched anew or not;
   disconnecting keeps it (decided: the person stays who they were).
-  Every match, an admin's too, ends at once when the member leaves or is
-  removed (`endSlackMatchesOf`, in `takeSlackTokensOf`), and at the next
+  Every match, an admin's too, ends when the member leaves or is
+  removed (`endSlackMatchesOf`, in `takeSlackTokensOf`): at once, or at
+  the next rematch for a race (it skips the Slack lock, so a rematch
+  beside it can keep the match a moment; readers ask for an active
+  member), and at the next
   rematch once they are no longer active (a guest's end date). Matches
   are worked out again lazily: after a read, after an event for that
   person, and before the People tab's first page without a search, once
@@ -2902,7 +2910,10 @@ the steps are the header of
   `automatic`, which takes their earlier choice away and works the
   person's match out again) that changes nothing writes and tells
   nothing: choosing the member already matched keeps how ("Matched by
-  email" never turns "Matched by an admin" by a Save).
+  email" never turns "Matched by an admin" by a Save). A member no
+  longer active is refused first, even the one already matched. A
+  member the choice takes the person away from is matched again by
+  their own account or email in the same write (`rematchMember`).
 - For the later layers: an email match will attribute that Slack
   person's messages to the member, so it trusts the email as Slack stores
   it, including one an identity provider set through SCIM; an owner or
@@ -3508,7 +3519,10 @@ run against real Slack: `users.list` paging and its rate limit, emails
 with `users:read.email`, `team.info` for another company's team with a
 user token (not documented; a refusal leaves the name empty), the
 `team=` hint for a second person's install, and `user_change` and
-`team_join` as user events, and `is_email_confirmed` in a real answer.
+`team_join` as user events, and `is_email_confirmed` in a real answer:
+if real `users.list` objects or events leave the flag out, email
+matching never forms (account and admin matches still work), and the
+rule in `slackUsers.ts` must be revisited.
 The own-account row, the People tab, its tabs, the table
 (`components/ui/table.tsx`), the search field
 (`components/ui/search-input.tsx`), the match dialog and the "Have a

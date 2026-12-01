@@ -20,6 +20,7 @@ describe("reading a Slack user", () => {
         name: "ada",
         real_name: "Ada Example",
         is_app_user: true,
+        is_email_confirmed: true,
         profile: {
           real_name: "Ada Example",
           display_name: "  ada  ",
@@ -48,22 +49,40 @@ describe("reading a Slack user", () => {
     );
   });
 
-  it("keeps no email Slack marks unconfirmed, and says nothing of one it was not told", () => {
+  it("tells an email only when Slack marks it confirmed, and none when Slack marks it unconfirmed", () => {
     const profile = { real_name: "Ada Example", email: "ada@example.invalid" };
     // https://docs.slack.dev/reference/objects/user-object: `is_email_confirmed`.
+    const confirmed = read({ id: "U0000ADA01", is_email_confirmed: true, profile });
+    assert.strictEqual(confirmed?.email, "ada@example.invalid");
+    assert.isTrue(confirmed?.emailTold);
+    // Marked unconfirmed: told as "no usable email", so the stored one goes.
     const unconfirmed = read({ id: "U0000ADA01", is_email_confirmed: false, profile });
     assert.isNull(unconfirmed?.email);
     assert.isTrue(unconfirmed?.emailTold);
-    const confirmed = read({ id: "U0000ADA01", is_email_confirmed: true, profile });
-    assert.strictEqual(confirmed?.email, "ada@example.invalid");
-    // A token without `users:read.email`, or an object without the field: not told.
-    const noScope = read({ id: "U0000ADA01", profile }, false);
+    // No flag at all (anyone can put any address on their profile): not told.
+    for (const flag of [{}, { is_email_confirmed: null }]) {
+      const unknown = read({ id: "U0000ADA01", ...flag, profile });
+      assert.isNull(unknown?.email);
+      assert.isFalse(unknown?.emailTold);
+    }
+  });
+
+  it("says nothing of an email it could not see or that holds none", () => {
+    const profile = { real_name: "Ada Example", email: "ada@example.invalid" };
+    // A token without `users:read.email`.
+    const noScope = read({ id: "U0000ADA01", is_email_confirmed: true, profile }, false);
     assert.isNull(noScope?.email);
     assert.isFalse(noScope?.emailTold);
-    const noField = read({ id: "U0000ADA01", profile: { real_name: "Ada Example" } });
-    assert.isFalse(noField?.emailTold);
-    // A field that says none is told.
-    assert.isTrue(read({ id: "U0000ADA01", profile: { email: null } })?.emailTold);
+    // No field, `null`, empty or blank, even with the flag `true`: the stored one stays.
+    for (const email of [undefined, null, "", "   "]) {
+      const none = read({
+        id: "U0000ADA01",
+        is_email_confirmed: true,
+        profile: email === undefined ? { real_name: "Ada Example" } : { email },
+      });
+      assert.isNull(none?.email, String(email));
+      assert.isFalse(none?.emailTold, String(email));
+    }
   });
 
   it("takes bots, workflow bots and Slackbot for apps, and keeps no email for them", () => {

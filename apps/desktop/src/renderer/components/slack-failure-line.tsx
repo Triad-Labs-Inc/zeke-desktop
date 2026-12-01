@@ -3,20 +3,25 @@ import { Button } from "./ui/button.tsx";
 
 /**
  * Why an action of Settings › Slack failed, where it was taken (a row, the
- * workspace's menu, a person of the People tab), with Try again.
+ * workspace's menu, a person of the People tab), with Try again. Announced
+ * (`role="alert"`) only with `announce`, which the place that draws it
+ * takes from `useAnnouncedLine` (`lib/useAnnouncedLine.ts`): a failure that
+ * appears while the page is shown, never one already there when it opens.
  */
 export function FailureLine({
   text,
+  announce,
   onTryAgain,
   className,
 }: {
   text: string;
+  announce: boolean;
   onTryAgain: () => void;
   className?: string;
 }) {
   return (
     <div className={cn("flex flex-wrap items-center gap-x-3 gap-y-1", className)}>
-      <p role="alert" className="text-[13px]/[18px] text-destructive">
+      <p role={announce ? "alert" : undefined} className="text-[13px]/[18px] text-destructive">
         {text}
       </p>
       <Button variant="row-action" size="inline" onClick={onTryAgain}>

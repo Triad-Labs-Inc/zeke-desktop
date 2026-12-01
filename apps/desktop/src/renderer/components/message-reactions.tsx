@@ -30,10 +30,11 @@ import {
 import { useComposerChoicesContext } from "../lib/useComposerChoices.ts";
 import type { MessageActions } from "../lib/useMessages.ts";
 import { useRowsBlocked } from "../lib/rowsBlocked.ts";
+import { useAnnouncedLines } from "../lib/useAnnouncedLine.ts";
 import { cn } from "../lib/utils.ts";
 import { EmojiPickerPanel, emojiPopoverClass } from "./composer-emoji.tsx";
 import { barButtonClass } from "./message-actions.tsx";
-import { FailedChangeLine, useAnnouncedLines } from "./message-edit.tsx";
+import { FailedChangeLine } from "./message-edit.tsx";
 import { Button, buttonVariants } from "./ui/button.tsx";
 import { createPopoverController, Popover, PopoverContent } from "./ui/popover.tsx";
 import { PlainToggle, Toggle } from "./ui/toggle.tsx";

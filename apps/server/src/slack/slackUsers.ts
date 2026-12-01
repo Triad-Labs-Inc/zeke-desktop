@@ -16,11 +16,14 @@ import { Option, Schema } from "effect";
  *   `users:read.email`, https://docs.slack.dev/reference/scopes/users.read.email)
  *   is kept, in lower case, only for a person of the connected workspace:
  *   no one else is ever matched. The user object's `is_email_confirmed` is
- *   "Whether the user's email address has been confirmed"; one Slack marks
- *   `false` is never kept, so it can never match (Slack says nothing for an
- *   object without the field, which keeps its email). An object read with
- *   a token that cannot see emails, or with no `email` in its profile, says
- *   nothing about the email (`emailTold` false): the stored one stays.
+ *   "Whether the user's email address has been confirmed". An object tells
+ *   the email (`emailTold`) only when that flag is `true`, the email is a
+ *   present, non-empty address, and whoever read it may see emails; one
+ *   Slack marks `false` tells "no usable email" (the stored one goes, and
+ *   its match ends). Anything else (no flag, a `null` or empty email, a
+ *   token that cannot see emails) says nothing: the stored email and its
+ *   match stay. So an object without the flag can never form an email
+ *   match: anyone can set an unconfirmed address on their Slack profile.
  * - The picture: `image_72`, else `image_48`, only an `https` address.
  */
 
@@ -87,7 +90,7 @@ const matchingEmail = (email: string | null | undefined) => {
   return value !== null && value.includes("@") ? value : null;
 };
 
-/** The email Zeke may match on, and whether this object says it at all. */
+/** The email Zeke may match on, and whether this object says it at all (see the header). */
 const emailOf = (
   user: typeof SlackUser.Type,
   emailsReadable: boolean,
@@ -96,11 +99,9 @@ const emailOf = (
   if (neverMatched || user.is_email_confirmed === false) {
     return { email: null, emailTold: true };
   }
-  const email = user.profile?.email;
-  if (!emailsReadable || email === undefined) {
-    return { email: null, emailTold: false };
-  }
-  return { email: matchingEmail(email), emailTold: true };
+  const email =
+    emailsReadable && user.is_email_confirmed === true ? matchingEmail(user.profile?.email) : null;
+  return email === null ? { email: null, emailTold: false } : { email, emailTold: true };
 };
 
 /**

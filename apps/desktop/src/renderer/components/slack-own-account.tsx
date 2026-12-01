@@ -1,6 +1,7 @@
 import { ChevronRightIcon } from "lucide-react";
 import { type RefObject, useRef, useState } from "react";
 import { connectionKeyOf, useFocusWhenConnected } from "../lib/slackFocus.ts";
+import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { CodeForm, WaitingForBrowser } from "./slack-connect-card.tsx";
@@ -48,6 +49,7 @@ export function OwnAccountRow({
   const actionButton = useRef<HTMLButtonElement>(null);
   const account = view.connection?.account ?? null;
   const people = view.connection?.people ?? null;
+  const announceDisconnectFailure = useAnnouncedLine(view.disconnectAccountFailure !== null);
   useFocusWhenConnected({
     connectedNow: view.connecting === "idle" && account?.status === "connected",
     connectionKey: connectionKeyOf(view, "own"),
@@ -119,6 +121,7 @@ export function OwnAccountRow({
         <FailureLine
           className="pb-4"
           text={view.disconnectAccountFailure}
+          announce={announceDisconnectFailure}
           onTryAgain={() =>
             void slack.act(() => window.zeke.disconnectOwnSlack(view.accountId, view.workspaceId))
           }

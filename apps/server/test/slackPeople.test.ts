@@ -472,6 +472,80 @@ describe("reading Slack's people", () => {
   );
 });
 
+describe("emails Slack does not mark confirmed", () => {
+  it.live("a users.list page without the flag matches no one by email, and keeps what it had", () =>
+    withSlackTeam((team) =>
+      Effect.gen(function* () {
+        const grace: FakeSlackUser = {
+          id: "U0000GRC01",
+          teamId: team.slack.teams.test.id,
+          realName: "Grace Example",
+          email: team.grace.user.email,
+          emailConfirmed: null,
+        };
+        team.slack.addUser(grace);
+        yield* connectWorkspace(team, team.ada);
+        const refresh = () =>
+          team.fetchSlack(workspaceSlackRefreshPath(team.workspaceId), {
+            method: "POST",
+            headers: jsonHeaders(team.grace.token),
+          });
+        const graceFound = () =>
+          getConnection(team, team.grace).pipe(
+            Effect.map((connection) => connection.people?.ownPersonFound),
+          );
+        assert.isFalse(yield* graceFound());
+
+        // Confirmed: the email matches.
+        team.slack.addUser({ ...grace, emailConfirmed: true });
+        yield* expectJson(yield* refresh(), 200, SlackConnection);
+        assert.isTrue(yield* graceFound());
+
+        // Without the flag again, even with another address: nothing told, the match stays.
+        team.slack.addUser({ ...grace, email: "grace@elsewhere.invalid" });
+        yield* expectJson(yield* refresh(), 200, SlackConnection);
+        assert.isTrue(yield* graceFound());
+
+        // Marked unconfirmed: the email goes and so does its match.
+        team.slack.addUser({ ...grace, emailConfirmed: false });
+        yield* expectJson(yield* refresh(), 200, SlackConnection);
+        assert.isFalse(yield* graceFound());
+      }),
+    ),
+  );
+
+  it.live("an event without the flag matches no one by email, and keeps what it had", () =>
+    withSlackTeam((team) =>
+      Effect.gen(function* () {
+        yield* connectWorkspace(team, team.ada);
+        const grace: FakeSlackUser = {
+          id: "U0000GRC01",
+          teamId: team.slack.teams.test.id,
+          realName: "Grace Example",
+          email: team.grace.user.email,
+          emailConfirmed: null,
+        };
+        const send = (user: FakeSlackUser) =>
+          Effect.gen(function* () {
+            const answer = yield* team.fetchSlack(
+              slackEventsPath,
+              yield* signedEventRequest(slackEvents.userChange(team.slack.teams.test.id, user)),
+            );
+            assert.strictEqual(answer.status, 200);
+            return (yield* getConnection(team, team.grace)).people?.ownPersonFound;
+          });
+        // An event's object says its email (the events path reads it as seen), but not confirmed.
+        assert.isFalse(yield* send(grace));
+        assert.isTrue(yield* send({ ...grace, emailConfirmed: true }));
+        assert.isTrue(yield* send({ ...grace, email: "grace@elsewhere.invalid" }));
+        const { email: _email, ...noEmail } = grace;
+        assert.isTrue(yield* send({ ...noEmail, emailConfirmed: true }));
+        assert.isFalse(yield* send({ ...grace, emailConfirmed: false }));
+      }),
+    ),
+  );
+});
+
 describe("the accounts a read calls Slack with", () => {
   it.live("are asked again before each page: one disconnected meanwhile is not used again", () =>
     withSlackTeam(

@@ -57,7 +57,8 @@ import {
  *   changes neither the stored email nor its match. Apps and people of
  *   another company are never matched.
  * - Every match, an admin's too, ends once its member is no longer active,
- *   and at once when they leave or are removed ({@link endSlackMatchesOf}).
+ *   and when they leave or are removed ({@link endSlackMatchesOf}): at
+ *   once, or at the next rematch for a race with one.
  *   A later reader must still ask for an active member, never take
  *   `matched_user_id` alone: a guest's end date passes with no write.
  * - A person Slack says is deleted (deactivated) is matched to nobody:
@@ -243,7 +244,9 @@ type Written = ReadonlyArray<{ readonly slackUserId: string | null; readonly isN
  * something it keeps differs. A person who can no longer be matched (now
  * an app, of another company, or deleted) loses their match, and an app
  * or another company's person their email. A row whose read did not say
- * the email (`emailTold` false) keeps the stored one. Answers the
+ * the email (`emailTold` false) keeps the stored one and its match; one
+ * whose read told another email, or none, ends its email match in the same
+ * statement. Answers the
  * Slack ids of the rows written, and whether each was new. One statement
  * per kind of row (told, not told).
  */
@@ -261,8 +264,11 @@ export const upsertPeople = (tx: Transaction, rows: ReadonlyArray<PersonRow>) =>
     return written;
   });
 
-const upsertRows = (tx: Transaction, rows: ReadonlyArray<PersonRow>, emailTold: boolean) =>
-  tx
+const upsertRows = (tx: Transaction, rows: ReadonlyArray<PersonRow>, emailTold: boolean) => {
+  const emailMatchKept = emailTold
+    ? sql`and not (${slackPeople.match} = 'email' and excluded.email is distinct from ${slackPeople.email})`
+    : sql``;
+  return tx
     .insert(slackPeople)
     .values(rows.map(({ emailTold: _told, ...values }) => values))
     .onConflictDoUpdate({
@@ -285,8 +291,10 @@ const upsertRows = (tx: Transaction, rows: ReadonlyArray<PersonRow>, emailTold: 
         // A company name read once stays when a later read has none.
         companyName: sql`coalesce(excluded.company_name, ${slackPeople.companyName})`,
         deleted: sql`excluded.deleted`,
-        matchedUserId: sql`case when excluded.kind = 'person' and not excluded.is_external and not excluded.deleted then ${slackPeople.matchedUserId} end`,
-        match: sql`case when excluded.kind = 'person' and not excluded.is_external and not excluded.deleted then ${slackPeople.match} else 'none' end`,
+        // A told email other than the stored one (or none now) ends an email
+        // match at once, not at the next rematch.
+        matchedUserId: sql`case when excluded.kind = 'person' and not excluded.is_external and not excluded.deleted ${emailMatchKept} then ${slackPeople.matchedUserId} end`,
+        match: sql`case when excluded.kind = 'person' and not excluded.is_external and not excluded.deleted ${emailMatchKept} then ${slackPeople.match} else 'none' end`,
         updatedAt: sql`now()`,
       },
       // A row changes only when something it keeps differs (the email only
@@ -301,6 +309,7 @@ const upsertRows = (tx: Transaction, rows: ReadonlyArray<PersonRow>, emailTold: 
       isNew: sql<boolean>`(xmax = 0)`,
     })
     .pipe(Effect.mapError(toDatabaseError));
+};
 
 /** One row per Slack id: the last one read wins. */
 export const distinctRows = (workspaceId: string, people: ReadonlyArray<SlackPersonInput>) => {
@@ -432,9 +441,13 @@ export const matchSlackAccountOf = (tx: Transaction, workspaceId: string, userId
 /**
  * For a write that deletes `userId`'s member row (leaving, being removed),
  * inside its transaction, after `takeSlackTokensOf`: ends every match of
- * theirs, an admin's included. One update through the people's
- * matched-member index; it skips the Slack lock, as that write does, and
- * locks at most that one person's row, after the member and account rows.
+ * theirs, an admin's included, at once, or at the next rematch for a race.
+ * One update through the people's matched-member index; it skips the
+ * Slack lock, as that write does, and locks at most that one person's row,
+ * after the member and account rows. So a rematch running beside it (which
+ * read the member before the delete committed) can still leave a match to
+ * the departed member, until the next rematch ends it: harmless, since
+ * every reader asks for an active member.
  */
 export const endSlackMatchesOf = (tx: Transaction, workspaceId: string, userId: string) =>
   tx
@@ -504,6 +517,35 @@ export const rematch = (tx: Transaction, workspaceId: string, slackUserId?: stri
       workspaceId,
       slackUserId === undefined ? {} : { slackUserId },
     );
+    const byEmail = yield* matchEmails(
+      tx,
+      workspaceId,
+      slackUserId === undefined ? {} : { slackUserId },
+    );
+    return ended.length > 0 || byAccount || byEmail;
+  });
+
+/**
+ * Matches each active member not matched yet, whose sign-in email is
+ * verified, to the person of the connected Slack workspace with that
+ * email, unless an admin said "Not in Zeke" for that person: for one
+ * person (`slackUserId`), one member (`userId`) or the whole workspace,
+ * under the workspace's Slack lock. One statement that walks the
+ * workspace's members and its people's email index. Answers whether it
+ * matched anyone.
+ */
+const matchEmails = (
+  tx: Transaction,
+  workspaceId: string,
+  scope: { readonly userId?: string; readonly slackUserId?: string },
+) =>
+  Effect.gen(function* () {
+    const onePerson =
+      scope.slackUserId === undefined
+        ? sql``
+        : sql`and person.slack_user_id = ${scope.slackUserId}`;
+    const oneMember =
+      scope.userId === undefined ? sql`` : sql`and ${workspaceMembers.userId} = ${scope.userId}`;
     const matched = yield* tx
       .execute<{ readonly id: string }>(
         sql`with candidates as (
@@ -522,6 +564,7 @@ export const rematch = (tx: Transaction, workspaceId: string, slackUserId?: stri
               and not person.is_external
               and not person.deleted
               ${onePerson}
+              ${oneMember}
               and not exists (
                 select 1 from ${slackPeople} as taken
                 where taken.matched_user_id = ${workspaceMembers.userId}
@@ -537,7 +580,20 @@ export const rematch = (tx: Transaction, workspaceId: string, slackUserId?: stri
         "objects",
       )
       .pipe(Effect.mapError(toDatabaseError));
-    return ended.length > 0 || byAccount || matched.length > 0;
+    return matched.length > 0;
+  });
+
+/**
+ * For a member who just lost a match (an admin's choice moved or ended
+ * it), under the workspace's Slack lock: matches them again by their own
+ * Slack account or their email, as {@link rematch} would. Answers whether
+ * it matched them.
+ */
+const rematchMember = (tx: Transaction, workspaceId: string, userId: string) =>
+  Effect.gen(function* () {
+    const byAccount = yield* matchAccounts(tx, workspaceId, { userId });
+    const byEmail = yield* matchEmails(tx, workspaceId, { userId });
+    return byAccount || byEmail;
   });
 
 /**
@@ -598,11 +654,31 @@ export const saveSlackPersonFromEvent = (input: {
         if (still === undefined) {
           return undefined;
         }
+        // The match before and after: the write itself can end one (another
+        // email told, a person now deleted), and then the rematch has nothing
+        // left to change.
+        const storedMatch = tx
+          .select({ matchedUserId: slackPeople.matchedUserId, match: slackPeople.match })
+          .from(slackPeople)
+          .where(
+            and(
+              eq(slackPeople.workspaceId, connected.workspaceId),
+              eq(slackPeople.slackUserId, row.slackUserId),
+            ),
+          )
+          .pipe(
+            Effect.map(([stored]) => stored),
+            Effect.mapError(toDatabaseError),
+          );
+        const before = yield* storedMatch;
         const written = yield* upsertPeople(tx, [row]);
         if (written.length === 0) {
           return { workspaceId: connected.workspaceId, shownChanged: false };
         }
-        const matchChanged = yield* rematch(tx, connected.workspaceId, row.slackUserId);
+        yield* rematch(tx, connected.workspaceId, row.slackUserId);
+        const after = yield* storedMatch;
+        const matchChanged =
+          before?.matchedUserId !== after?.matchedUserId || before?.match !== after?.match;
         return {
           workspaceId: connected.workspaceId,
           shownChanged: matchChanged || written.some((entry) => entry.isNew),
@@ -843,12 +919,15 @@ export type SlackPersonChoice =
  * choice that changes nothing writes nothing: choosing the member the
  * person is matched to already (by email or their account too) keeps how,
  * "Not in Zeke" for one already set so stays, and "Match automatically"
- * for one no admin set stays as it is.
+ * for one no admin set stays as it is. A member the choice takes the
+ * person away from is matched again by their own account or email, as a
+ * rematch would.
  *
  * {@link SlackPersonMissing} for a person not of this workspace, an app,
  * someone of another company, a person Slack says is deleted, or an id of
  * another shape;
- * {@link SlackMatchMemberMissing} when the member is not an active member;
+ * {@link SlackMatchMemberMissing} when the member is not an active member,
+ * even one the person is matched to already;
  * {@link SlackMemberMatched} when that member is matched to another
  * person.
  */
@@ -936,11 +1015,26 @@ const applyChoice = (
         .set({ ...values, updatedAt: sql`now()` })
         .where(eq(slackPeople.id, person.id))
         .pipe(Effect.mapError(toDatabaseError));
+    // The member this person was matched to, if the choice takes them away:
+    // they may match someone else now, by their account or their email.
+    const rematchFormerMember = () =>
+      Effect.gen(function* () {
+        const [now] = yield* tx
+          .select({ matchedUserId: slackPeople.matchedUserId })
+          .from(slackPeople)
+          .where(eq(slackPeople.id, person.id))
+          .pipe(Effect.mapError(toDatabaseError));
+        const former = person.matchedUserId;
+        if (former !== null && now?.matchedUserId !== former) {
+          yield* rematchMember(tx, workspaceId, former);
+        }
+      });
     if (choice.kind === "notInZeke") {
       if (person.adminUnmatched && person.matchedUserId === null) {
         return false;
       }
       yield* setPerson({ matchedUserId: null, match: "none", adminUnmatched: true });
+      yield* rematchFormerMember();
       return true;
     }
     if (choice.kind === "automatic") {
@@ -951,12 +1045,12 @@ const applyChoice = (
       if (person.slackUserId !== null) {
         yield* rematch(tx, workspaceId, person.slackUserId);
       }
+      yield* rematchFormerMember();
       return true;
     }
     const { userId } = choice;
-    if (person.matchedUserId === userId && person.match !== "none") {
-      return false;
-    }
+    // An inactive member is refused even when the person is matched to them
+    // already (a guest whose end date passed with no write).
     const [target] = yield* tx
       .select({ userId: workspaceMembers.userId })
       .from(workspaceMembers)
@@ -970,6 +1064,9 @@ const applyChoice = (
       .pipe(Effect.mapError(toDatabaseError));
     if (target === undefined) {
       return yield* new SlackMatchMemberMissing();
+    }
+    if (person.matchedUserId === userId && person.match !== "none") {
+      return false;
     }
     const [other] = yield* tx
       .select({ id: slackPeople.id })
@@ -991,5 +1088,6 @@ const applyChoice = (
         () => Effect.fail(new SlackMemberMatched()),
       ),
     );
+    yield* rematchFormerMember();
     return true;
   });

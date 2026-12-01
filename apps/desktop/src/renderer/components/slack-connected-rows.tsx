@@ -2,6 +2,7 @@ import { EllipsisIcon } from "lucide-react";
 import { type RefObject, useRef } from "react";
 import { windowLocale } from "../lib/days.ts";
 import { connectionKeyOf, useFocusWhenConnected } from "../lib/slackFocus.ts";
+import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { FailureLine } from "./slack-failure-line.tsx";
 import { SlackMark } from "./slack-mark.tsx";
@@ -62,6 +63,7 @@ export function ConnectedRows({
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const workspace = view.connection?.workspace;
+  const announceRefreshFailure = useAnnouncedLine(view.refreshFailure !== null);
   useFocusWhenConnected({
     connectedNow: view.connecting === "idle",
     connectionKey: connectionKeyOf(view, "workspace"),
@@ -127,7 +129,12 @@ export function ConnectedRows({
           ) : null}
         </div>
         {view.refreshFailure === null ? null : (
-          <FailureLine className="pl-[50px]" text={view.refreshFailure} onTryAgain={refresh} />
+          <FailureLine
+            className="pl-[50px]"
+            text={view.refreshFailure}
+            announce={announceRefreshFailure}
+            onTryAgain={refresh}
+          />
         )}
       </div>
       <OwnAccountRow

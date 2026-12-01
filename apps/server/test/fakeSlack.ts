@@ -109,6 +109,12 @@ export interface FakeSlackUser {
   readonly realName: string;
   readonly displayName?: string;
   readonly email?: string;
+  /**
+   * The user object's `is_email_confirmed`
+   * (https://docs.slack.dev/reference/objects/user-object): `true` unless
+   * given; `null` leaves the field out.
+   */
+  readonly emailConfirmed?: boolean | null;
   readonly isBot?: boolean;
   readonly botId?: string;
   readonly appId?: string;
@@ -153,6 +159,7 @@ export const slackUserObject = (user: FakeSlackUser, withEmail = true) => ({
   is_restricted: false,
   is_ultra_restricted: false,
   is_bot: user.isBot ?? false,
+  ...(user.emailConfirmed === null ? {} : { is_email_confirmed: user.emailConfirmed ?? true }),
   updated: 1_700_000_000,
   is_app_user: false,
   has_2fa: false,

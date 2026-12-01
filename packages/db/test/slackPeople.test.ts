@@ -1088,6 +1088,40 @@ describe("what an email match needs", () => {
       }),
     ),
   );
+  it.live("ends an email match in the write that stores another email, before the read ends", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam;
+        const member = yield* team.add("Member", "member");
+        const teamId = newTeamId();
+        yield* connect(team, team.owner, {
+          purpose: "workspace",
+          teamId,
+          slackUserId: "U0000OWN01",
+        });
+        const email = yield* emailOf(member);
+        yield* readPages(team.workspaceId, [
+          [person("U0000MEM01", { name: "Member Example", email })],
+        ]);
+        assert.strictEqual((yield* storedMatch(team.workspaceId, "U0000MEM01")).how, "email");
+
+        // The first of two pages tells another email: no rematch has run yet.
+        yield* requestSlackPeopleRefresh(yield* team.memberOf(team.owner));
+        const lease = yield* claimSlackPeopleRead({ workspaceId: team.workspaceId, seconds: 60 });
+        if (lease === undefined) throw new Error("The read is due.");
+        const saved = yield* saveSlackPeoplePage({
+          lease,
+          people: [person("U0000MEM01", { name: "Member Example", email: "else@example.invalid" })],
+          nextCursor: "cursor-1",
+        });
+        assert.deepStrictEqual(saved, { saved: true, ended: false });
+        const ended = yield* storedMatch(team.workspaceId, "U0000MEM01");
+        assert.isNull(ended.userId);
+        assert.strictEqual(ended.how, "none");
+        assert.strictEqual(ended.email, "else@example.invalid");
+      }),
+    ),
+  );
 });
 
 describe("how a match ends", () => {
@@ -1218,6 +1252,102 @@ describe("an admin's choice", () => {
           assert.strictEqual(automatic.person.match?.userId, member);
         }),
       ),
+  );
+
+  it.live("matches the member an admin's match is taken from by their account or email", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam;
+        const byEmail = yield* team.add("By Email", "member");
+        const byAccount = yield* team.add("By Account", "member");
+        const teamId = newTeamId();
+        yield* connect(team, team.owner, {
+          purpose: "workspace",
+          teamId,
+          slackUserId: "U0000OWN01",
+        });
+        // Connected before Zeke read their person: no account match yet.
+        yield* connect(team, byAccount, { purpose: "own", teamId, slackUserId: "U0000ACC01" });
+        yield* readPages(team.workspaceId, [
+          [
+            person("U0000XEM01", { name: "Wrong One" }),
+            person("U0000XAC01", { name: "Wrong Two" }),
+          ],
+        ]);
+        const ids = new Map((yield* listAll(team, team.owner)).map((row) => [row.name, row.id]));
+        const ownerOf = yield* team.memberOf(team.owner);
+        yield* matchSlackPerson(ownerOf, {
+          personId: ids.get("Wrong One") ?? "",
+          choice: { kind: "member", userId: byEmail },
+        });
+        yield* matchSlackPerson(ownerOf, {
+          personId: ids.get("Wrong Two") ?? "",
+          choice: { kind: "member", userId: byAccount },
+        });
+        // Their real people arrive; an admin's hand keeps both members away.
+        yield* requestSlackPeopleRefresh(ownerOf);
+        yield* readPages(team.workspaceId, [
+          [
+            person("U0000XEM01", { name: "Wrong One" }),
+            person("U0000XAC01", { name: "Wrong Two" }),
+            person("U0000EML01", { name: "Real Email", email: yield* emailOf(byEmail) }),
+            person("U0000ACC01", { name: "Real Account" }),
+          ],
+        ]);
+        assert.isNull((yield* storedMatch(team.workspaceId, "U0000EML01")).userId);
+        assert.isNull((yield* storedMatch(team.workspaceId, "U0000ACC01")).userId);
+
+        // Match automatically on the wrong people: each member finds their own at once.
+        yield* matchSlackPerson(ownerOf, {
+          personId: ids.get("Wrong One") ?? "",
+          choice: { kind: "automatic" },
+        });
+        yield* matchSlackPerson(ownerOf, {
+          personId: ids.get("Wrong Two") ?? "",
+          choice: { kind: "automatic" },
+        });
+        assert.deepInclude(yield* storedMatch(team.workspaceId, "U0000EML01"), {
+          userId: byEmail,
+          how: "email",
+        });
+        assert.deepInclude(yield* storedMatch(team.workspaceId, "U0000ACC01"), {
+          userId: byAccount,
+          how: "account",
+        });
+        assert.isNull((yield* storedMatch(team.workspaceId, "U0000XEM01")).userId);
+        assert.isNull((yield* storedMatch(team.workspaceId, "U0000XAC01")).userId);
+      }),
+    ),
+  );
+
+  it.live("refuses a member no longer active, even the one already matched", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam;
+        const guest = yield* team.add("Guest", "guest");
+        const teamId = newTeamId();
+        yield* connect(team, team.owner, {
+          purpose: "workspace",
+          teamId,
+          slackUserId: "U0000OWN01",
+        });
+        yield* readPages(team.workspaceId, [
+          [person("U0000GST01", { name: "Guest Example", email: yield* emailOf(guest) })],
+        ]);
+        assert.strictEqual((yield* storedMatch(team.workspaceId, "U0000GST01")).userId, guest);
+        const [row] = yield* listAll(team, team.owner);
+        // The end date passes with no write, so the stored match is still there.
+        yield* drizzleOf(yield* Database)
+          .update(workspaceMembers)
+          .set({ accessEndsAt: sql`now() - interval '1 day'` })
+          .where(eq(workspaceMembers.userId, guest));
+        const refused = yield* matchSlackPerson(yield* team.memberOf(team.owner), {
+          personId: row?.id ?? "",
+          choice: { kind: "member", userId: guest },
+        }).pipe(Effect.flip);
+        assert.instanceOf(refused, SlackMatchMemberMissing);
+      }),
+    ),
   );
 });
 

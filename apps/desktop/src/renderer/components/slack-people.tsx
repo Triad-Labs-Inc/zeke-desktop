@@ -1,5 +1,6 @@
 import type { MatchSlackPersonRequest } from "@zeke/shared";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { MembersController } from "../lib/useMembers.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
@@ -145,6 +146,7 @@ function PeopleBody({
   const focusFrom = useRef<number | null>(null);
   const rowCount = people?.people.length ?? 0;
   const loadingMore = people?.loadingMore ?? false;
+  const announceUnreachable = useAnnouncedLine(people?.status === "unreachable");
   useLayoutEffect(() => {
     const from = focusFrom.current;
     if (from === null) {
@@ -174,6 +176,7 @@ function PeopleBody({
             ? "Only owners, admins and members can see the people from Slack."
             : "Zeke could not load the people from Slack."
         }
+        announce={announceUnreachable}
         onTryAgain={onTryAgain}
       />
     );
@@ -197,6 +200,7 @@ function PeopleBody({
               ? "Only owners, admins and members can see the people from Slack."
               : "Zeke could not reach the server, so this may be out of date."
           }
+          announce={announceUnreachable}
           onTryAgain={onTryAgain}
         />
       ) : null}
@@ -274,6 +278,7 @@ function PersonRows({
 }) {
   const matchable = person.kind === "person" && !person.external;
   const app = person.kind === "app";
+  const announceFailure = useAnnouncedLine(failure !== undefined);
   return (
     <>
       <TableRow data-person="" tabIndex={-1} className="h-[50px]">
@@ -340,6 +345,7 @@ function PersonRows({
           <TableCell colSpan={canMatch ? 3 : 2} className="pb-2">
             <FailureLine
               text={failure.notice}
+              announce={announceFailure}
               onTryAgain={() => onMatchAgain(person.id, failure.choice)}
             />
           </TableCell>

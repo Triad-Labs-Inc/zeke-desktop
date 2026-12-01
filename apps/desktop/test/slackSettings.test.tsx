@@ -1160,7 +1160,11 @@ describe("Settings › Slack: failures where the action was taken", () => {
     const base = withPeople({ account: "connected" });
     const workspace = base.workspace;
     if (workspace === null) throw new Error("Slack is connected in this test.");
-    render(
+    const { rerender } = render(adminPage(base));
+    const main = screen.getByRole("main", { name: "Slack" });
+    expect(within(main).queryAllByRole("alert")).toEqual([]);
+    // Failures that appear while the page is shown are announced.
+    rerender(
       adminPage({
         ...base,
         workspace: {
@@ -1170,7 +1174,6 @@ describe("Settings › Slack: failures where the action was taken", () => {
         },
       }),
     );
-    const main = screen.getByRole("main", { name: "Slack" });
     const alerts = within(main).getAllByRole("alert");
     expect(alerts.map((alert) => alert.textContent)).toEqual([
       "Zeke could not reach the server. Check your connection, then try again.",
@@ -1192,6 +1195,46 @@ describe("Settings › Slack: failures where the action was taken", () => {
       name: "disconnectOwnSlack",
       arguments: [adaAccount.id, engineId],
     });
+  });
+
+  it("does not announce failures already there when the page opens, only one that comes back", async () => {
+    stubZeke({ view: oneAccount, workspaces: workspacesAs("admin") });
+    const base = withPeople({ account: "connected" });
+    const workspace = base.workspace;
+    if (workspace === null) throw new Error("Slack is connected in this test.");
+    const dana = "00000000-0000-4000-8000-0000000000a3";
+    const matchFailure = {
+      personId: dana,
+      notice: "That member is matched to another person from Slack. Undo that match first.",
+      choice: { kind: "member" as const, userId: graceId },
+    };
+    const failed = (matchFailures: Array<typeof matchFailure>, refreshFailure: string | null) => ({
+      ...base,
+      workspace: {
+        ...workspace,
+        refreshFailure,
+        disconnectAccountFailure: "Zeke could not do that. Try again.",
+        people: { ...loadedPeople(examplePeople), matchFailures },
+      },
+    });
+    const refreshFailure =
+      "Zeke could not reach the server. Check your connection, then try again.";
+    const { rerender } = render(adminPage(failed([matchFailure], refreshFailure)));
+    const main = screen.getByRole("main", { name: "Slack" });
+    await screen.findByRole("table");
+    expect(main.textContent).toContain(refreshFailure);
+    expect(main.textContent).toContain("Zeke could not do that. Try again.");
+    expect(main.textContent).toContain(matchFailure.notice);
+    expect(within(main).queryAllByRole("alert")).toEqual([]);
+
+    // Once a line goes, the next failure there is announced; the others stay quiet.
+    rerender(adminPage(failed([], null)));
+    rerender(adminPage(failed([matchFailure], refreshFailure)));
+    expect(
+      within(main)
+        .getAllByRole("alert")
+        .map((alert) => alert.textContent),
+    ).toEqual([refreshFailure, matchFailure.notice]);
   });
 
   it("says a People load was refused for the role, not that the server is unreachable", async () => {
