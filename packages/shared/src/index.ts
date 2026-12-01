@@ -557,6 +557,7 @@ export {
   SlackPeoplePage,
   slackPeopleCursorMaxLength,
   slackPeoplePageSize,
+  slackPeopleReloadMaxSize,
   slackPeopleQueryMaxLength,
   SlackPerson,
   SlackPersonMatched,

@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { SlackView, WorkspacesView } from "@zeke/shared";
+import { slackPeoplePageSize } from "@zeke/shared/slackPeopleLimits";
 import { Effect, Fiber } from "effect";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Slack, slackNotices } from "../src/main/slack/Slack.ts";
@@ -921,6 +922,36 @@ describe("The People tab", () => {
           const offline = (yield* slack.view).workspace?.people;
           assert.strictEqual(offline?.status, "unreachable");
           assert.strictEqual(offline?.people.length, 2);
+        }),
+      );
+    }),
+  );
+
+  it.effect("a reload asks for every row shown, so the pages of Show more stay", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([grace]);
+      routes.peoplePageSize = slackPeoplePageSize;
+      const many = Array.from({ length: 120 }, (_, index) =>
+        slackPerson(
+          `p${String(index).padStart(3, "0")}`,
+          `Person ${String(index).padStart(3, "0")}`,
+        ),
+      );
+      routes.people.set(engine, many);
+      yield* run(world, (slack) =>
+        Effect.gen(function* () {
+          yield* slack.searchPeople(grace.id, engine, "");
+          yield* slack.morePeople(grace.id, engine);
+          assert.strictEqual((yield* slack.view).workspace?.people?.people.length, 100);
+
+          yield* slack.refreshQuietly;
+          assert.strictEqual(routes.peopleLimits.at(-1), "100");
+          const after = (yield* slack.view).workspace?.people;
+          assert.strictEqual(after?.people.length, 100);
+          assert.isTrue(after?.hasMore);
+          // A first page alone asks for no more than a page.
+          yield* slack.searchPeople(grace.id, engine, "Person 0");
+          assert.isNull(routes.peopleLimits.at(-1));
         }),
       );
     }),

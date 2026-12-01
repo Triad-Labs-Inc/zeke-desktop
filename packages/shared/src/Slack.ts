@@ -4,6 +4,7 @@ export {
   slackPeopleCursorMaxLength,
   slackPeoplePageSize,
   slackPeopleQueryMaxLength,
+  slackPeopleReloadMaxSize,
 } from "./slackPeopleLimits.ts";
 import { WorkspaceId, workspacePath } from "./Workspaces.ts";
 

@@ -662,6 +662,7 @@ const makeSlack = ({ build }: SlackSettings) =>
           .listSlackPeople(load.token, load.workspaceId, {
             query: load.query,
             cursor: load.cursor,
+            ...(load.limit === undefined ? {} : { limit: load.limit }),
           })
           .pipe(Effect.result);
         if (Result.isSuccess(answer)) {

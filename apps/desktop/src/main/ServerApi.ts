@@ -1005,7 +1005,12 @@ export class ServerApi extends Context.Service<
     listSlackPeople(
       token: string,
       workspaceId: string,
-      page: { readonly query: string; readonly cursor: string | null },
+      page: {
+        readonly query: string;
+        readonly cursor: string | null;
+        /** How many people the page holds, when more than a page (a reload of the rows shown). */
+        readonly limit?: number;
+      },
     ): Effect.Effect<SlackPeoplePage, SlackCallFailure>;
 
     /**
@@ -1556,6 +1561,9 @@ const makeServerApi = ({
       const search = new URLSearchParams({ query: page.query });
       if (page.cursor !== null) {
         search.set("cursor", page.cursor);
+      }
+      if (page.limit !== undefined) {
+        search.set("limit", String(page.limit));
       }
       return sendReadingRefusals(
         `${workspaceSlackPeoplePath(workspaceId)}?${search.toString()}`,

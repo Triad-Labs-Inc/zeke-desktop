@@ -10,7 +10,9 @@ import {
   slackEventsPath,
   slackOAuthCallbackPath,
   SlackPeoplePage,
+  slackPeoplePageSize,
   slackPeopleQueryMaxLength,
+  slackPeopleReloadMaxSize,
   SlackPersonMatched,
   StartSlackConnectRequest,
 } from "@zeke/shared";
@@ -45,7 +47,8 @@ import { slackEventsMaxBodySize } from "./slackSignature.ts";
  *   anyone's once connected); `POST slack/disconnect`, an owner's or
  *   admin's, and `POST slack/account/disconnect`, anyone's own account,
  *   both answering the connection after it; `GET slack/people?query&cursor`,
- *   a `SlackPeoplePage` for everyone but guests; `PUT
+ *   a `SlackPeoplePage` for everyone but guests (`limit`, up to
+ *   `slackPeopleReloadMaxSize`, for a reload of the rows shown); `PUT
  *   slack/people/<personId>/match` with `MatchSlackPersonRequest` and
  *   `POST slack/refresh`, an owner's or admin's. Sign-in, then
  *   membership, then the body, then the role (in `@zeke/db`), as every
@@ -84,6 +87,18 @@ const invalidMatchRequest = new InvalidWorkspaceRequest({
 const invalidPeopleQuery = new InvalidWorkspaceRequest({
   message: `Search with at most ${slackPeopleQueryMaxLength} characters.`,
 });
+
+const invalidPeopleLimit = new InvalidWorkspaceRequest({
+  message: `Ask for 1 to ${slackPeopleReloadMaxSize} people.`,
+});
+
+/** A `limit` of the people's page: digits only, 1 to the reload's most. */
+const peopleLimitOf = (raw: string | null) => {
+  if (raw === null) return slackPeoplePageSize;
+  if (!/^[0-9]{1,4}$/.test(raw)) return undefined;
+  const limit = Number(raw);
+  return limit >= 1 && limit <= slackPeopleReloadMaxSize ? limit : undefined;
+};
 
 const invalidFinishRequest = new InvalidWorkspaceRequest({
   message: 'Send JSON like { "code": "…" } with the code Slack\'s page showed.',
@@ -147,7 +162,7 @@ const refreshPeople = (rawWorkspaceId: string) =>
     return yield* encodeConnection(yield* slack.connection(member), privateResponse);
   });
 
-/** `GET /api/workspaces/<id>/slack/people?query&cursor`. */
+/** `GET /api/workspaces/<id>/slack/people?query&cursor&limit`. */
 const listPeople = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
     const member = yield* signedInMember(rawWorkspaceId);
@@ -157,7 +172,15 @@ const listPeople = (rawWorkspaceId: string) =>
     if (query.length > slackPeopleQueryMaxLength) {
       return yield* invalidPeopleQuery;
     }
-    const page = yield* (yield* Slack).people(member, { query, cursor: search.get("cursor") });
+    const limit = peopleLimitOf(search.get("limit"));
+    if (limit === undefined) {
+      return yield* invalidPeopleLimit;
+    }
+    const page = yield* (yield* Slack).people(member, {
+      query,
+      cursor: search.get("cursor"),
+      limit,
+    });
     return yield* encodePeoplePage(page, privateResponse);
   });
 

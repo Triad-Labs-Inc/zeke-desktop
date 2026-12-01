@@ -63,7 +63,18 @@ export const installSlackRoutes = (server: FakeServer) => {
   const accounts = new Map<string, "connected" | "revoked">();
   const attempts: Array<FakeAttempt> = [];
   const people = new Map<string, Array<FakeSlackPerson>>();
-  const routes = { available: true, connections, accounts, attempts, people, refreshes: 0 };
+  const routes = {
+    available: true,
+    connections,
+    accounts,
+    attempts,
+    people,
+    refreshes: 0,
+    /** The people a page holds when the request names no `limit`. */
+    peoplePageSize: fakePeoplePageSize,
+    /** Each People request's `limit`, `null` for none. */
+    peopleLimits: [] as Array<string | null>,
+  };
   const peopleOf = (workspaceId: string) => people.get(workspaceId) ?? [];
 
   const connectionOf = (workspaceId: string, userId: string) => {
@@ -168,12 +179,13 @@ export const installSlackRoutes = (server: FakeServer) => {
       const matching = peopleOf(workspaceId).filter((person) =>
         person.name.toLowerCase().includes(query),
       );
-      const page = matching.slice(start, start + fakePeoplePageSize);
+      routes.peopleLimits.push(url.searchParams.get("limit"));
+      const size = Number(url.searchParams.get("limit") ?? routes.peoplePageSize);
+      const page = matching.slice(start, start + size);
       return json(200, {
         _tag: "SlackPeoplePage",
         people: page,
-        nextCursor:
-          start + fakePeoplePageSize < matching.length ? String(start + fakePeoplePageSize) : null,
+        nextCursor: start + size < matching.length ? String(start + size) : null,
         matchedUserIds: peopleOf(workspaceId).flatMap((person) =>
           person.match === null ? [] : [person.match.userId],
         ),

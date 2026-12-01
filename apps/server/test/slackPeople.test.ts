@@ -49,9 +49,16 @@ const getConnection = (team: SlackTeam, session: TestSession) =>
     .fetchSlack(workspaceSlackPath(team.workspaceId), { headers: bearer(session.token) })
     .pipe(Effect.flatMap((response) => expectJson(response, 200, SlackConnection)));
 
-const peopleOf = (team: SlackTeam, session: TestSession, query = "", cursor?: string) => {
+const peopleOf = (
+  team: SlackTeam,
+  session: TestSession,
+  query = "",
+  cursor?: string,
+  limit?: string,
+) => {
   const search = new URLSearchParams({ query });
   if (cursor !== undefined) search.set("cursor", cursor);
+  if (limit !== undefined) search.set("limit", limit);
   return team.fetchSlack(`${workspaceSlackPeoplePath(team.workspaceId)}?${search.toString()}`, {
     headers: bearer(session.token),
   });
@@ -601,6 +608,22 @@ describe("matching by hand and the People tab's routes", () => {
           400,
           InvalidWorkspaceRequest,
         );
+
+        // A reload of the rows shown asks for more than a page at once.
+        const reload = yield* expectJson(
+          yield* peopleOf(team, team.linus, "", undefined, "55"),
+          200,
+          SlackPeoplePage,
+        );
+        assert.strictEqual(reload.people.length, 55);
+        assert.isNotNull(reload.nextCursor);
+        for (const limit of ["0", "501", "-1", "1e2", "ten"]) {
+          yield* expectJson(
+            yield* peopleOf(team, team.linus, "", undefined, limit),
+            400,
+            InvalidWorkspaceRequest,
+          );
+        }
       }),
     ),
   );

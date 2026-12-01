@@ -7,6 +7,7 @@ import type {
   SlackStatus,
   SlackWorkspaceView,
 } from "@zeke/shared";
+import { slackPeoplePageSize, slackPeopleReloadMaxSize } from "@zeke/shared/slackPeopleLimits";
 import type { SlackFinishCode } from "./slackCode.ts";
 
 /**
@@ -516,13 +517,17 @@ export interface StartedPeopleLoad {
   readonly number: number;
   readonly query: string;
   readonly cursor: string | null;
+  /** More than a page: a reload of the rows shown. */
+  readonly limit: number | undefined;
 }
 
 /**
  * Starts a load of the People tab, if the target has a token:
  *
  * - `search`: the first page of `query`. A new search shows nothing until
- *   its answer; the same one again (a reload) keeps what is shown.
+ *   its answer; the same one again (a reload) keeps what is shown, and
+ *   asks for as many rows as are shown (at most
+ *   `slackPeopleReloadMaxSize`), so the pages loaded with Show more stay.
  * - `more`: the next page of the search shown, if there is one and no
  *   load is out.
  */
@@ -534,14 +539,16 @@ export const startPeopleLoad = (
   if (target === undefined || target.token === undefined) {
     return [undefined, state];
   }
+  const token = target.token;
   const number = state.lastPeopleLoad + 1;
-  const started = (query: string, cursor: string | null) => ({
+  const started = (query: string, cursor: string | null, limit?: number) => ({
     accountId: target.accountId,
     workspaceId: target.workspaceId,
-    token: target.token ?? "",
+    token,
     number,
     query,
     cursor,
+    limit,
   });
   if (request.kind === "more") {
     if (people === undefined || people.nextCursor === null || people.load !== undefined) {
@@ -557,8 +564,13 @@ export const startPeopleLoad = (
     ];
   }
   const same = people !== undefined && people.query === request.query;
+  const shown = same ? people.rows.length : 0;
   return [
-    started(request.query, null),
+    started(
+      request.query,
+      null,
+      shown > slackPeoplePageSize ? Math.min(shown, slackPeopleReloadMaxSize) : undefined,
+    ),
     {
       ...state,
       lastPeopleLoad: number,

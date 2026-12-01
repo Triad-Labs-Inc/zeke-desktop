@@ -44,7 +44,6 @@ import {
   SlackNotSetUp,
   SlackOtherTeam,
   type SlackPeoplePage,
-  slackPeoplePageSize,
   type SlackPerson,
   SlackPersonNotFound,
   SlackTeamTaken,
@@ -358,7 +357,7 @@ export class Slack extends Context.Service<
     /** One page of the people read from Slack: everyone but guests. */
     readonly people: (
       member: WorkspaceMember,
-      input: { readonly query: string; readonly cursor: string | null },
+      input: { readonly query: string; readonly cursor: string | null; readonly limit: number },
     ) => Effect.Effect<
       SlackPeoplePage,
       InvalidWorkspaceRequest | WorkspaceActionNotAllowed | WorkspacesUnavailable
@@ -972,7 +971,7 @@ export class Slack extends Context.Service<
         Effect.gen(function* () {
           const after = yield* decodePeopleCursor(input.cursor);
           const page = yield* run(
-            listSlackPeople(member, { query: input.query, after, limit: slackPeoplePageSize }),
+            listSlackPeople(member, { query: input.query, after, limit: input.limit }),
           ).pipe(
             Effect.catchTags({
               ...databaseFailures,
