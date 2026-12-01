@@ -462,6 +462,45 @@ describe("Adding a message to the list", () => {
     expect(renders).not.toHaveBeenCalled();
   });
 
+  it("renders no row for an equal view of messages from Slack, or when a profile card opens and closes", async () => {
+    // Every third message from someone only in Slack (Dana), the rest from members.
+    const withSlack = (): MessageEncoded[] =>
+      manyMessages(loaded).map((message, index) =>
+        index % 3 === 0
+          ? {
+              ...message,
+              author: null,
+              canEdit: false,
+              fromSlack: true,
+              slackAuthor: {
+                slackPersonId: "s-dana",
+                name: "Dana Okafor",
+                kind: "person",
+                company: null,
+              },
+            }
+          : message,
+      );
+    const zeke = renderList(withSlack());
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const renders = vi.mocked(formatTime);
+    renders.mockClear();
+    // An equal view, as fresh objects: every row compares equal.
+    act(() => zeke.pushMessages(messagesView(withSlack())));
+    expect(renders).not.toHaveBeenCalled();
+    const row = within(list).getAllByRole("listitem")[0]!;
+    const user = userEvent.setup();
+    // The bar comes to the row first, which renders it.
+    await user.hover(row);
+    renders.mockClear();
+    await user.click(within(row).getByRole("button", { name: "Dana Okafor" }));
+    expect(await screen.findByRole("dialog", { name: "Dana Okafor" })).toBeTruthy();
+    expect(renders).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Dana Okafor" })).toBeNull();
+    expect(renders).not.toHaveBeenCalled();
+  });
+
   it("renders no row when the emoji picker opens", async () => {
     // The picker measures its rows; jsdom lays nothing out.
     vi.stubGlobal(

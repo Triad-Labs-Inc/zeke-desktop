@@ -1,6 +1,6 @@
 import type { SlackAuthorView } from "@zeke/shared";
 import { slackPictureUrl } from "@zeke/shared/slackPictures";
-import { createContext, type ReactNode, use, useMemo, useState } from "react";
+import { createContext, type ReactNode, use, useId, useMemo, useState } from "react";
 import { avatarTint } from "../lib/avatarTint.ts";
 import { initialOf } from "../lib/initials.ts";
 import { cn } from "../lib/utils.ts";
@@ -52,12 +52,17 @@ export const slackAuthorOfKey = (key: string | null): SlackAuthorView | null => 
   return isSlackAuthor(value) ? value : null;
 };
 
-/** The tint of someone only in Slack: from their Slack person's id, never a member's. */
-const tintOf = (author: SlackAuthorView) => avatarTint(`slack:${author.slackPersonId}`);
+/**
+ * The tint behind their initial: from their Slack person's id, as the
+ * People tab tints them, and the neutral one for an app, as there.
+ */
+const tintOf = (author: SlackAuthorView) =>
+  avatarTint(author.kind === "app" ? null : author.slackPersonId);
 
 /**
- * What opens the list's profile card, or nothing for "Invite to Zeke":
- * the app shell sets it for someone who may invite, else `null`.
+ * What the profile card's "Invite to Zeke" does (shows the Members page,
+ * where invite links are made): the app shell sets it for someone who may
+ * make an invite, else `null`, and the card then has no such button.
  */
 export const SlackInviteContext = createContext<(() => void) | null>(null);
 
@@ -70,7 +75,7 @@ const SlackProfileContext = createContext<((payload: ProfilePayload) => void) | 
 
 /**
  * The small tag after the name: "Slack" with Slack's mark, or "Slack app".
- * The badge's tag, squarer and two pixels lower to sit in a message's
+ * The badge's tag, squarer and 18 pixels high, centred on a message's
  * header line.
  */
 export function SlackTag({ kind }: { kind: SlackAuthorView["kind"] }) {
@@ -107,9 +112,7 @@ function SlackAvatar({ author, size }: { author: SlackAuthorView; size?: "defaul
       className={cn(size === "profile" && "size-11 text-[17px]")}
     >
       {picture === null ? null : <AvatarImage src={picture} alt="" />}
-      <AvatarFallback className={cn(square ? "bg-muted" : tintOf(author))}>
-        {initialOf(author.name)}
-      </AvatarFallback>
+      <AvatarFallback className={tintOf(author)}>{initialOf(author.name)}</AvatarFallback>
     </Avatar>
   );
 }
@@ -124,7 +127,8 @@ export function SlackAuthorAvatar({ author }: { author: SlackAuthorView }) {
       // Named by the name beside it; this is the same card.
       tabIndex={-1}
       aria-hidden="true"
-      className="h-8 shrink-0 rounded-full"
+      // Its focus ring follows the picture: round, or square for an app.
+      className={cn("h-8 shrink-0", author.kind === "app" ? "rounded-lg" : "rounded-full")}
       onClick={(event) => open?.({ author, opener: event.currentTarget })}
     >
       <SlackAvatar author={author} />
@@ -147,7 +151,7 @@ export function SlackAuthorName({ author }: { author: SlackAuthorView }) {
         {author.name}
       </PlainButton>
       {author.company === null ? null : (
-        <span className="shrink-0 truncate text-sm text-muted-foreground">· {author.company}</span>
+        <span className="shrink-0 text-sm text-muted-foreground">· {author.company}</span>
       )}
       <SlackTag kind={author.kind} />
     </>
@@ -157,12 +161,17 @@ export function SlackAuthorName({ author }: { author: SlackAuthorView }) {
 /** The first word of a name, for the card's sentence. */
 const firstNameOf = (name: string) => name.trim().split(/\s+/)[0] ?? name;
 
-/** A profile card's content: who they are, and "Invite to Zeke" for someone who may invite. */
+/**
+ * A profile card's content: who they are, and "Invite to Zeke" for someone
+ * who may invite. `nameId` is its name's id, which names the card.
+ */
 export function SlackProfileCard({
   author,
+  nameId,
   onInvite,
 }: {
   author: SlackAuthorView;
+  nameId: string;
   onInvite: (() => void) | null;
 }) {
   const isPerson = author.kind === "person";
@@ -171,7 +180,9 @@ export function SlackProfileCard({
       <div className="flex items-center gap-3">
         <SlackAvatar author={author} size="profile" />
         <div className="flex min-w-0 flex-col">
-          <p className="truncate font-display text-base/[22px] font-bold">{author.name}</p>
+          <p id={nameId} className="truncate font-display text-base/[22px] font-bold">
+            {author.name}
+          </p>
           <p className="flex items-center gap-[5px] text-[13px]/[18px] text-muted-foreground">
             {isPerson ? <SlackMark className="size-2.5 text-slack-mark" /> : null}
             <span className="truncate">
@@ -206,12 +217,14 @@ export function SlackProfiles({ children }: { children: ReactNode }) {
     [controller],
   );
   const invite = use(SlackInviteContext);
+  const nameId = useId();
   return (
     <>
       <SlackProfileContext value={open}>{children}</SlackProfileContext>
       <Popover controller={controller}>
         <PopoverContent<ProfilePayload>
-          aria-label="Profile"
+          // Named by the person's name on it.
+          aria-labelledby={nameId}
           side="bottom"
           align="start"
           finalFocus={() => {
@@ -224,6 +237,7 @@ export function SlackProfiles({ children }: { children: ReactNode }) {
             state.open && state.payload !== undefined ? (
               <SlackProfileCard
                 author={state.payload.author}
+                nameId={nameId}
                 onInvite={
                   invite === null
                     ? null

@@ -10,6 +10,7 @@ import type {
 import { slackMessageRefusal } from "@zeke/shared/workspacePermissions";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
+import { avatarTint } from "../src/renderer/lib/avatarTint.ts";
 import { layoutMessages } from "../src/renderer/lib/messageGroups.ts";
 import {
   adaAccount,
@@ -196,6 +197,7 @@ describe("messages from Slack", () => {
     const { zeke, items } = await show("member");
     const app = items[3]!;
     expect(app.textContent).toContain("Slack app");
+    expect(within(app).getByText("N").className).toContain(avatarTint(null));
     expect(app.querySelector(".rounded-lg")).not.toBeNull();
     fireEvent.click(within(app).getByRole("button", { name: "Open in Slack" }));
     await waitFor(() =>
@@ -232,6 +234,8 @@ describe("messages from Slack", () => {
       `zeke-file://slack-picture/${adaAccount.id}/${engineId}/s-dana`,
     );
     expect(without!.querySelector("img")).toBeNull();
+    // Tinted from the Slack person's id, as the People tab tints them.
+    expect(within(without!).getByText("P").className).toContain(avatarTint("s-pat"));
     expect(sources.every((source) => source?.startsWith("zeke-file://") ?? true)).toBe(true);
   });
 
@@ -239,7 +243,8 @@ describe("messages from Slack", () => {
     const user = userEvent.setup();
     const { items } = await show("member");
     await user.click(within(items[0]!).getByRole("button", { name: "Dana Okafor" }));
-    const card = await screen.findByRole("dialog", { name: "Profile" });
+    // The card is named by the person's name on it.
+    const card = await screen.findByRole("dialog", { name: "Dana Okafor" });
     expect(card.textContent).toContain("Only in Slack");
     expect(card.textContent).toContain(
       "Dana writes from Slack and sees your replies there. No direct messages from Zeke yet.",
@@ -249,7 +254,7 @@ describe("messages from Slack", () => {
 
     const asOwner = await show("owner");
     await user.click(within(asOwner.items[0]!).getByRole("button", { name: "Dana Okafor" }));
-    const ownerCard = await screen.findByRole("dialog", { name: "Profile" });
+    const ownerCard = await screen.findByRole("dialog", { name: "Dana Okafor" });
     await user.click(within(ownerCard).getByRole("button", { name: "Invite to Zeke" }));
     // The Members page, where invite links are made.
     await screen.findByRole("heading", { name: "Members" });
@@ -259,7 +264,7 @@ describe("messages from Slack", () => {
     const user = userEvent.setup();
     const { items } = await show("owner");
     await user.click(within(items[3]!).getByRole("button", { name: "Northwind Alerts" }));
-    const card = await screen.findByRole("dialog", { name: "Profile" });
+    const card = await screen.findByRole("dialog", { name: "Northwind Alerts" });
     expect(card.textContent).toContain("An app in Slack.");
     expect(within(card).queryByRole("button", { name: "Invite to Zeke" })).toBeNull();
   });

@@ -3388,7 +3388,9 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   name stays the channel's). The local cache does not keep it, so a
   channel read from the cache shows no mark until the server answers.
 - A Slack person's picture is initials tinted by `avatarTint` of the
-  person's Zeke id, square for an app: the window fetches no picture.
+  Slack person's id (`slackPersonId`, the People tab's `id`), on the
+  neutral colour and square for an app, in the People tab and in
+  messages alike.
 - A message from someone only in Slack carries `slackAuthor` in its view
   (kept by the cache, layout 14): the row shows their name, the "Slack"
   tag (an app: "Slack app" and a square picture), their company, and no

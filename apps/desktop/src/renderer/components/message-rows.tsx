@@ -68,9 +68,6 @@ import {
 import { MessageText } from "./message-text.tsx";
 import { FileTileList } from "./file-tile.tsx";
 import { filesKeyOf, filesNotCarriedOverHeight, filesOfKey } from "../lib/messageFiles.ts";
-
-/** The height of "Open in Slack" under an app's message, for the row's estimate. */
-const openInSlackHeight = 20;
 import { FilesNotCarriedOver, MessageFiles } from "./message-files.tsx";
 import { useFilesHeight } from "../lib/filesWidth.ts";
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
@@ -1086,6 +1083,9 @@ const copyText = (text: string) => {
       console.error("Could not copy a message's text");
     });
 };
+
+/** The height of "Open in Slack" under an app's message, for the row's estimate. */
+const openInSlackHeight = 20;
 
 /**
  * The height of {@link ReactionPills} in one line: 6 pixels above it and
