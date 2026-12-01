@@ -889,16 +889,16 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
         return current;
       }),
 
+    /** The span of channel `channelId`'s saved run, `undefined` with none (one primary-key read). */
+    runSpanOf: (workspaceId: string, channelId: string): SequenceSpan | undefined =>
+      runOf(workspaceId, channelId)?.span,
+
     /**
      * How far the changes are known (`changes_known`) of each channel of
      * `workspaceId` whose run holds messages, by channel id: one small
      * statement over the workspace's channel rows, for the catch-up of
      * changes of the channels not on screen (`changeCatchUp.ts`).
      */
-    /** The span of channel `channelId`'s saved run, `undefined` with none (one primary-key read). */
-    runSpanOf: (workspaceId: string, channelId: string): SequenceSpan | undefined =>
-      runOf(workspaceId, channelId)?.span,
-
     changesKnownOfRuns: (workspaceId: string): ReadonlyMap<string, number> =>
       new Map(
         statements.changesKnownOfRuns
