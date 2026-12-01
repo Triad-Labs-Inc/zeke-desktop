@@ -1280,8 +1280,8 @@ export const slackAccounts = pgTable(
       .on(table.workspaceId, table.slackUserId)
       .where(sql`${table.status} = 'connected'`),
     // Whether a Slack user's token is still in use in any workspace, before
-    // a token of theirs is revoked (`noOtherConnectedAccount` in
-    // `slackConnections.ts`).
+    // a queued token of theirs is revoked (the claim's check in
+    // `claimSlackTokensToRevoke`, `slackConnections.ts`).
     index("slack_accounts_connected_team_user_idx")
       .on(table.slackTeamId, table.slackUserId)
       .where(sql`${table.status} = 'connected'`),

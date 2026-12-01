@@ -2840,7 +2840,7 @@ the steps are the header of
   the finish checks the team again (`SlackOtherTeam`). One Slack account
   belongs to one member of a workspace (the partial unique index on
   `slack_accounts`). Disconnecting it revokes its token by the rule
-  above (`noOtherConnectedAccount`).
+  above (the revocation queue and its claim).
 - Slack's people (`slack_people`; `slackPeople.ts` says the rules) are
   read with `users.list` (Tier 2: a page of 200 every 3 seconds,
   `peopleRead.ts`) with a connected account's token, after a workspace
