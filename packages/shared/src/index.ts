@@ -93,6 +93,7 @@ export {
   messageReactionPath,
   ReactionEmoji,
   ShownEmoji,
+  SlackAuthor,
   reactionRefusals,
   ReactingTooFast,
   reactionToggleLimit,

@@ -4,7 +4,7 @@ import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { and, type AnyColumn, eq, inArray, ne, notInArray, type SQL, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { type DatabaseError, type Transaction, toDatabaseError } from "./Database.ts";
-import type { ChannelAccess } from "./channels.ts";
+import type { ChannelScope } from "./channels.ts";
 import {
   channelMembers,
   type ChannelKind,
@@ -78,7 +78,7 @@ export interface MentionRowsWritten {
  */
 export const resolveMentions = (
   tx: Transaction,
-  access: ChannelAccess,
+  access: ChannelScope,
   claims: MentionClaims,
   kind: ChannelKind,
 ): Effect.Effect<StoredMentions | null, DatabaseError> =>
@@ -115,7 +115,8 @@ export const resolveMentions = (
 interface MentionedMessage {
   readonly messageId: string;
   readonly sequence: number;
-  readonly authorUserId: string;
+  /** `null` for a message from Slack by someone matched to no member. */
+  readonly authorUserId: string | null;
 }
 
 /**
@@ -128,7 +129,7 @@ interface MentionedMessage {
  */
 const insertMentionRows = (
   tx: Transaction,
-  access: ChannelAccess,
+  access: ChannelScope,
   message: MentionedMessage,
   change: number | null,
   who: SQL | undefined,
@@ -150,7 +151,9 @@ const insertMentionRows = (
           and(
             eq(channelMembers.workspaceId, access.workspaceId),
             eq(channelMembers.channelId, access.channelId),
-            ne(channelMembers.userId, message.authorUserId),
+            message.authorUserId === null
+              ? undefined
+              : ne(channelMembers.userId, message.authorUserId),
             who,
           ),
         ),
@@ -175,7 +178,7 @@ const insertMentionRows = (
  */
 export const writeMentionRows = (
   tx: Transaction,
-  access: ChannelAccess,
+  access: ChannelScope,
   input: MentionedMessage & {
     readonly mentions: StoredMentions;
     readonly isPlainReply: boolean;
@@ -277,7 +280,7 @@ const mentionsNone: StoredMentions = { userIds: [], channel: false, here: false 
  */
 export const rewriteMentionRows = (
   tx: Transaction,
-  access: ChannelAccess,
+  access: ChannelScope,
   input: MentionedMessage & {
     /** The edit's change number, which every row it adds keeps. */
     readonly change: number;
@@ -368,7 +371,7 @@ export const rewriteMentionRows = (
  */
 export const mentionRowsOfChange = (
   tx: Transaction,
-  access: ChannelAccess,
+  access: ChannelScope,
   input: {
     readonly messageId: string;
     readonly change: number;

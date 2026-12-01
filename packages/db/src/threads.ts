@@ -9,7 +9,7 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
-import type { ChannelAccess, NoChannelAccess } from "./channels.ts";
+import type { ChannelAccess, ChannelScope, NoChannelAccess } from "./channels.ts";
 import {
   type ChannelMessage,
   checkCanRead,
@@ -75,7 +75,7 @@ const canHaveThread = (row: { readonly kind: MessageKind; readonly parentMessage
  */
 const findShownMessageRow = (
   db: EffectPgDatabase | Transaction,
-  access: ChannelAccess,
+  access: ChannelScope,
   messageId: string,
 ) =>
   uuidShape.test(messageId)
@@ -93,7 +93,7 @@ const findShownMessageRow = (
  * reply or a history line. A deleted parent whose thread lives on takes
  * replies. Answers its id.
  */
-export const findReplyParent = (tx: Transaction, access: ChannelAccess, parentMessageId: string) =>
+export const findReplyParent = (tx: Transaction, access: ChannelScope, parentMessageId: string) =>
   Effect.gen(function* () {
     const row = yield* findShownMessageRow(tx, access, parentMessageId);
     if (row === undefined) {
@@ -115,6 +115,9 @@ export const findReplyParent = (tx: Transaction, access: ChannelAccess, parentMe
  *   different people, newest first);
  * - the author's `thread_reads` row set to the reply's sequence, or moved
  *   forward to it, so their own reply is never new to them;
+ * - a reply from Slack whose author is matched to no member
+ *   (`author_user_id` null) changes neither: only members are repliers
+ *   and followers;
  * - with `namedUserIds` (the people the reply mentions by name, as the
  *   send resolved them, at most `maxMentionedPeople`), a row at 0 for
  *   each of them who is in the channel and has none yet, so they follow
@@ -133,9 +136,11 @@ export const findReplyParent = (tx: Transaction, access: ChannelAccess, parentMe
  */
 export const countReply = (
   tx: Transaction,
-  access: ChannelAccess,
+  access: ChannelScope,
   replyId: string,
   namedUserIds: ReadonlyArray<string>,
+  /** `false` for a reply from Slack by someone matched to no member: it has no author to follow. */
+  authorIsMember = true,
 ) =>
   tx
     .execute<{ readonly parent_message_id: string }>(
@@ -144,10 +149,12 @@ export const countReply = (
         set reply_count = parent.reply_count + 1,
           last_reply_at = reply.created_at,
           last_reply_sequence = reply.sequence,
-          recent_replier_ids = (array_prepend(
-            reply.author_user_id,
-            array_remove(parent.recent_replier_ids, reply.author_user_id)
-          ))[1:${sql.raw(String(maxRecentRepliers))}]
+          recent_replier_ids = case when reply.author_user_id is null
+            then parent.recent_replier_ids
+            else (array_prepend(
+              reply.author_user_id,
+              array_remove(parent.recent_replier_ids, reply.author_user_id)
+            ))[1:${sql.raw(String(maxRecentRepliers))}] end
         from ${messages} as reply
         where reply.id = ${replyId}::uuid
           and parent.workspace_id = ${access.workspaceId}::uuid
@@ -160,6 +167,7 @@ export const countReply = (
       insert into ${threadReads}
         (workspace_id, channel_id, parent_message_id, user_id, last_seen_sequence)
       select workspace_id, channel_id, id, author_user_id, sequence from counted
+      where author_user_id is not null
       on conflict (parent_message_id, user_id) do update
         set last_seen_sequence = greatest(${threadReads.lastSeenSequence}, excluded.last_seen_sequence)
       returning parent_message_id`,
@@ -168,9 +176,9 @@ export const countReply = (
     .pipe(
       Effect.mapError(toDatabaseError),
       Effect.flatMap((counted) =>
-        // The send found the parent in this channel, under the same lock,
-        // and the reply's author is the sender, never null.
-        counted.length === 1
+        // The send found the parent in this channel, under the same lock.
+        // A reply of someone only in Slack has no member to follow it.
+        counted.length === (authorIsMember ? 1 : 0)
           ? Effect.void
           : Effect.die(new Error("A reply's parent was not counted.")),
       ),
@@ -193,7 +201,7 @@ const namedFollowers = (namedUserIds: ReadonlyArray<string>) => sql`, named as (
           namedUserIds.map((userId) => sql`${userId}`),
           sql`, `,
         )})
-          and member.user_id <> counted.author_user_id
+          and member.user_id is distinct from counted.author_user_id
         on conflict (parent_message_id, user_id) do nothing
       )`;
 
@@ -213,10 +221,11 @@ const namedFollowers = (namedUserIds: ReadonlyArray<string>) => sql`, named as (
  */
 export const followNamedInThread = (
   tx: Transaction,
-  access: ChannelAccess,
+  access: ChannelScope,
   input: {
     readonly parentMessageId: string;
-    readonly authorUserId: string;
+    /** `null` for someone only in Slack. */
+    readonly authorUserId: string | null;
     readonly namedUserIds: ReadonlyArray<string>;
   },
 ) =>
@@ -235,7 +244,7 @@ export const followNamedInThread = (
               input.namedUserIds.map((userId) => sql`${userId}`),
               sql`, `,
             )})
-            and member.user_id <> ${input.authorUserId}
+            and member.user_id is distinct from ${input.authorUserId}::text
           on conflict (parent_message_id, user_id) do nothing`,
         )
         .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);

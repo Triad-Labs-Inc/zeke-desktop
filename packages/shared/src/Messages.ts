@@ -282,6 +282,31 @@ export const MessageAuthor = Schema.TaggedStruct("Person", {
 
 export type MessageAuthor = typeof MessageAuthor.Type;
 
+/**
+ * The author of a message from a linked Slack channel who is matched to no
+ * member: someone only in Slack (`kind` `person`), or a Slack app or bot
+ * (`app`). `company` is the other company's name for someone of another
+ * company in a shared channel, else `null`; `hasPicture` says whether
+ * Zeke has their Slack picture, which only the desktop app's main process
+ * fetches (the address never reaches the window).
+ *
+ * It sits beside `author`, which is `null` for such a message, rather than
+ * as a second member of {@link MessageAuthor}'s union: an installed app
+ * from before it decodes `author` strictly and would refuse every page
+ * holding a new tag, while it ignores a key it does not know and shows
+ * an author it cannot name as an unknown person. A message from Slack by a
+ * matched person has `author` (the member) and no `slackAuthor`.
+ */
+export const SlackAuthor = Schema.Struct({
+  slackPersonId: Schema.String,
+  name: Schema.String,
+  kind: Schema.Literals(["person", "app"]),
+  company: Schema.NullOr(Schema.String),
+  hasPicture: Schema.Boolean,
+});
+
+export type SlackAuthor = typeof SlackAuthor.Type;
+
 /** A person a history line names, with the name their account has now. */
 export const MessageEventPerson = Schema.Struct({
   userId: Schema.String,
@@ -584,6 +609,18 @@ export const Message = Schema.TaggedStruct("Message", {
       Schema.isLessThanOrEqualTo(maxFilesPerMessage),
     ),
   ),
+  /**
+   * For a message from Slack by someone matched to no member, who wrote it
+   * ({@link SlackAuthor}); `author` is then `null`. Sent only then: missing
+   * means none.
+   */
+  slackAuthor: Schema.optionalKey(Schema.NullOr(SlackAuthor)),
+  /**
+   * For a message from Slack whose buttons or menus do not work in Zeke
+   * (an app's), its Slack permalink, for "Open in Slack". Sent only then:
+   * missing means none. Opened only through `safeLinkUrl`, as any link.
+   */
+  openInSlack: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
 export type Message = typeof Message.Type;

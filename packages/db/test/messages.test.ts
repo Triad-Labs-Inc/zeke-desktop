@@ -168,6 +168,8 @@ describe("sendMessage", () => {
               reactions: [],
               files: [],
               filesNotCopied: 0,
+              slackAuthor: null,
+              openInSlackUrl: null,
             },
           );
           assert.instanceOf(first.message.createdAt, Date);

@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
-import { namesOf } from "../scripts/generate-slack-emoji.ts";
-import { slackEmojiNames } from "../src/slackEmojiNames.ts";
+import { slackEmojiNames } from "@zeke/shared/slackEmojiNames";
+import { namesOf } from "../scripts/slackEmojiNames.ts";
 
 const require = createRequire(import.meta.url);
 

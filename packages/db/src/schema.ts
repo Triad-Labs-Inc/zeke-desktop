@@ -98,6 +98,15 @@ export const slackChannelReadPhases = ["list", "members"] as const;
 export const slackChannelNameMaxLength = 100;
 
 /**
+ * Where a Slack event stands in `slack_inbox`: `queued` until it is done
+ * with, `done` once it is, `failed` once it was tried too often.
+ */
+export const slackInboxStates = ["queued", "done", "failed"] as const;
+
+/** Where a message of a linked channel was first written (`slack_messages.origin`). */
+export const slackMessageOrigins = ["slack", "zeke"] as const;
+
+/**
  * One row per service. `checkDatabase` (behind `GET /health`) only reads
  * this table, so a successful read proves the database answers and its
  * migrations are applied; the package's integration test proves a write.
@@ -773,6 +782,9 @@ export const messages = pgTable(
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     fileCount: integer("file_count").default(0).notNull(),
     filesNotCopied: smallint("files_not_copied").default(0).notNull(),
+    slackAuthorId: uuid("slack_author_id").references((): AnyPgColumn => slackPeople.id, {
+      onDelete: "set null",
+    }),
   },
   (table) => [
     // Like `channel_members`: the channel and the row always belong to the
@@ -827,6 +839,12 @@ export const messages = pgTable(
     index("messages_deleted_with_files_idx")
       .on(table.deletedAt)
       .where(sql`${table.deletedAt} is not null and ${table.fileCount} > 0`),
+    // The messages that came from Slack, by their Slack author: the
+    // foreign key's lookup, and a person's messages when their match
+    // changes. Only rows from Slack are in it.
+    index("messages_slack_author_idx")
+      .on(table.slackAuthorId)
+      .where(sql`${table.slackAuthorId} is not null`),
     check("messages_sequence_check", sql`${table.sequence} >= 1`),
     check("messages_change_check", sql`${table.change} >= 1`),
     // The same list as `messageKinds` above.
@@ -1898,5 +1916,167 @@ export const slackLinks = pgTable(
       "slack_links_unlinked_check",
       sql`(${table.status} = 'unlinked') = (${table.unlinkedAt} is not null)`,
     ),
+  ],
+);
+
+/**
+ * The Slack events Zeke still has work for, one row per event
+ * (`slackInbox.ts` in this package says the steps). The events address
+ * stores each signed `message`, `reaction_added` and `reaction_removed`
+ * event of a connected Slack workspace here, answers Slack, and hands the
+ * row's id to the live queue; the queue's consumer does the work.
+ *
+ * - `event_id` is Slack's, "globally unique across all workspaces": a
+ *   retry or a second delivery of an event finds its row and adds nothing.
+ * - `payload` is the event's envelope as Slack sent it. It can hold
+ *   message text, so it is never logged, and it goes with the row: done
+ *   rows are deleted three days later by the hourly sweep.
+ * - `next_try_at` and `attempts`: when the row may be tried next, and how
+ *   often it was; `lease_until` is the one consumer working on it now.
+ */
+export const slackInbox = pgTable(
+  "slack_inbox",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    eventId: text("event_id").notNull(),
+    eventType: text("event_type").notNull(),
+    eventTime: bigint("event_time", { mode: "number" }).notNull(),
+    payload: jsonb("payload").notNull(),
+    state: text("state", { enum: slackInboxStates }).default("queued").notNull(),
+    attempts: integer("attempts").default(0).notNull(),
+    nextTryAt: timestamp("next_try_at", { withTimezone: true }).defaultNow().notNull(),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    receivedAt: timestamp("received_at", { withTimezone: true }).defaultNow().notNull(),
+    doneAt: timestamp("done_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("slack_inbox_event_id_idx").on(table.eventId),
+    // The sweep's rows still to do, oldest due first.
+    index("slack_inbox_due_idx")
+      .on(table.nextTryAt)
+      .where(sql`${table.state} = 'queued'`),
+    // The sweep's rows done with, to delete after three days.
+    index("slack_inbox_done_idx")
+      .on(table.doneAt)
+      .where(sql`${table.state} <> 'queued'`),
+    index("slack_inbox_workspace_id_idx").on(table.workspaceId),
+    check("slack_inbox_state_check", sql`${table.state} in ${valueList(slackInboxStates)}`),
+    check("slack_inbox_attempts_check", sql`${table.attempts} >= 0`),
+    check(
+      "slack_inbox_done_check",
+      sql`(${table.state} = 'queued') = (${table.doneAt} is null)`,
+    ),
+  ],
+);
+
+/**
+ * Slack's `Retry-After` for one Web API method in one workspace: Slack
+ * counts its limits "per API method per workspace/team per app", whatever
+ * the token (https://docs.slack.dev/apis/web-api/rate-limits), so every
+ * consumer reads the pause here before it calls that method.
+ */
+export const slackPauses = pgTable(
+  "slack_pauses",
+  {
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    method: text("method").notNull(),
+    pausedUntil: timestamp("paused_until", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.method] }),
+    check("slack_pauses_method_check", sql`${table.method} ~ '^[a-z]+\\.[A-Za-z.]+$'`),
+  ],
+);
+
+/**
+ * The one map from a Slack message to a Zeke message, which makes one
+ * message one row (`slackMessages.ts` says the rules): a row per Slack
+ * channel and `ts` ("the unique (per-channel) timestamp",
+ * https://docs.slack.dev/reference/events/message).
+ *
+ * - `message_id` is the Zeke message, written in the same transaction as
+ *   it; the primary key makes a second delivery a no-op.
+ * - A row with no `message_id` and a `deleted_at` is a Slack message
+ *   deleted before Zeke saw it: a late copy of it is skipped.
+ * - `open_in_slack_url` is the message's Slack permalink, kept only for a
+ *   message whose buttons or menus do not work in Zeke.
+ * - The foreign key to `slack_channels` follows a Slack channel id that
+ *   changes (Slack Connect), as `slack_links`' does.
+ */
+export const slackMessages = pgTable(
+  "slack_messages",
+  {
+    workspaceId: uuid("workspace_id").notNull(),
+    slackChannelId: text("slack_channel_id").notNull(),
+    slackTs: text("slack_ts").notNull(),
+    messageId: uuid("message_id").references(() => messages.id, { onDelete: "cascade" }),
+    origin: text("origin", { enum: slackMessageOrigins }).notNull(),
+    openInSlackUrl: text("open_in_slack_url"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.slackChannelId, table.slackTs] }),
+    foreignKey({
+      name: "slack_messages_slack_channel_fkey",
+      columns: [table.workspaceId, table.slackChannelId],
+      foreignColumns: [slackChannels.workspaceId, slackChannels.slackChannelId],
+    })
+      .onDelete("cascade")
+      .onUpdate("cascade"),
+    // A Zeke message is one Slack message at most; the reads' join finds
+    // a message's row by it.
+    uniqueIndex("slack_messages_message_id_idx")
+      .on(table.messageId)
+      .where(sql`${table.messageId} is not null`),
+    check(
+      "slack_messages_origin_check",
+      sql`${table.origin} in ${valueList(slackMessageOrigins)}`,
+    ),
+    check(
+      "slack_messages_shape_check",
+      sql`${table.messageId} is not null or ${table.deletedAt} is not null`,
+    ),
+    check("slack_messages_ts_check", sql`${table.slackTs} ~ '^[0-9]{1,12}\\.[0-9]{1,9}$'`),
+    check(
+      "slack_messages_url_check",
+      sql`char_length(coalesce(${table.openInSlackUrl}, '')) <= 2000`,
+    ),
+  ],
+);
+
+/**
+ * The reactions of people who are only in Slack (no member matched),
+ * beside `message_reactions`, whose rows are members': one per message,
+ * emoji and Slack person. A matched person's reaction is a member's row
+ * in `message_reactions`. Reads count both (`reactionsOf`).
+ */
+export const slackReactions = pgTable(
+  "slack_reactions",
+  {
+    workspaceId: uuid("workspace_id").notNull(),
+    channelId: uuid("channel_id").notNull(),
+    messageId: uuid("message_id").notNull(),
+    emoji: text("emoji").notNull(),
+    slackPersonId: uuid("slack_person_id")
+      .notNull()
+      .references(() => slackPeople.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    // As `message_reactions`' key: a page reads each message's as one range.
+    primaryKey({ columns: [table.messageId, table.emoji, table.slackPersonId] }),
+    foreignKey({
+      name: "slack_reactions_message_fkey",
+      columns: [table.messageId, table.channelId],
+      foreignColumns: [messages.id, messages.channelId],
+    }).onDelete("cascade"),
+    index("slack_reactions_slack_person_id_idx").on(table.slackPersonId),
+    check("slack_reactions_emoji_check", sql`octet_length(${table.emoji}) between 1 and 128`),
   ],
 );
