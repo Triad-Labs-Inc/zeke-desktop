@@ -254,7 +254,9 @@ export const findWorkspaceMember = (input: {
  * lock on the actor's own row, already held), so a write that locks member
  * rows can never wait in a circle with it. It sits after step 2, not
  * before, so a Slack write never holds it while waiting for a member row
- * that a removal holds. Leaving and being removed delete the person's
+ * that a removal holds. A Slack write that also takes a channel row (a
+ * link, `slackLinks.ts`) takes it before the Slack lock, after its member
+ * rows, and no channel write takes the Slack lock. Leaving and being removed delete the person's
  * Slack rows after their member row (`takeSlackTokensOf`), as the foreign
  * keys would. A disconnect, Slack's events and the sweep lock those same
  * rows without the person's member row, so `takeSlackTokensOf` takes them

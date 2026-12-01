@@ -241,51 +241,53 @@ export const channelListQuery = (
         ),
       ),
   );
-  return db
-    .select({
-      id: channels.id,
-      // Only conversations have no name, and they are filtered out below.
-      name: sql<string>`${channels.name}`,
-      visibility: channels.visibility,
-      isGeneral: channels.isGeneral,
-      isInChannel: sql<boolean>`${channelMembers.userId} is not null`,
-      isCreator: sql<boolean>`coalesce(${channels.createdBy} = ${userId}, false)`,
-      memberCount: sql<number>`coalesce(${memberCounts.memberCount}, 0)`,
-      slackChannelName: slackChannels.name,
-    })
-    .from(channels)
-    .leftJoin(
-      channelMembers,
-      and(
-        eq(channelMembers.channelId, channels.id),
-        eq(channelMembers.workspaceId, channels.workspaceId),
-        eq(channelMembers.userId, userId),
-      ),
-    )
-    .leftJoin(memberCounts, eq(memberCounts.channelId, channels.id))
-    // A channel's active link, through its partial unique index, and the
-    // Slack channel's name through `slack_channels`' unique key: at most one
-    // row each per channel.
-    .leftJoin(
-      slackLinks,
-      and(eq(slackLinks.channelId, channels.id), eq(slackLinks.status, "active")),
-    )
-    .leftJoin(
-      slackChannels,
-      and(
-        eq(slackChannels.workspaceId, slackLinks.workspaceId),
-        eq(slackChannels.slackChannelId, slackLinks.slackChannelId),
-      ),
-    )
-    .where(
-      and(
-        eq(channels.workspaceId, workspaceId),
-        eq(channels.kind, "channel"),
-        personIsActive,
-        filter,
-      ),
-    )
-    .orderBy(desc(channels.isGeneral), asc(channels.name));
+  return (
+    db
+      .select({
+        id: channels.id,
+        // Only conversations have no name, and they are filtered out below.
+        name: sql<string>`${channels.name}`,
+        visibility: channels.visibility,
+        isGeneral: channels.isGeneral,
+        isInChannel: sql<boolean>`${channelMembers.userId} is not null`,
+        isCreator: sql<boolean>`coalesce(${channels.createdBy} = ${userId}, false)`,
+        memberCount: sql<number>`coalesce(${memberCounts.memberCount}, 0)`,
+        slackChannelName: slackChannels.name,
+      })
+      .from(channels)
+      .leftJoin(
+        channelMembers,
+        and(
+          eq(channelMembers.channelId, channels.id),
+          eq(channelMembers.workspaceId, channels.workspaceId),
+          eq(channelMembers.userId, userId),
+        ),
+      )
+      .leftJoin(memberCounts, eq(memberCounts.channelId, channels.id))
+      // A channel's active link, through its partial unique index, and the
+      // Slack channel's name through `slack_channels`' unique key: at most one
+      // row each per channel.
+      .leftJoin(
+        slackLinks,
+        and(eq(slackLinks.channelId, channels.id), eq(slackLinks.status, "active")),
+      )
+      .leftJoin(
+        slackChannels,
+        and(
+          eq(slackChannels.workspaceId, slackLinks.workspaceId),
+          eq(slackChannels.slackChannelId, slackLinks.slackChannelId),
+        ),
+      )
+      .where(
+        and(
+          eq(channels.workspaceId, workspaceId),
+          eq(channels.kind, "channel"),
+          personIsActive,
+          filter,
+        ),
+      )
+      .orderBy(desc(channels.isGeneral), asc(channels.name))
+  );
 };
 
 /**
@@ -299,16 +301,14 @@ const selectChannels = (
   filter: SQL | undefined,
 ) =>
   channelListQuery(db, workspaceId, userId, filter).pipe(
-      Effect.mapError(toDatabaseError),
-      Effect.map((rows) =>
-        rows.map(
-          ({ slackChannelName, ...row }): ChannelOfMember => ({
-            ...row,
-            slack: slackChannelName === null ? null : { channelName: slackChannelName },
-          }),
-        ),
-      ),
-    );
+    Effect.mapError(toDatabaseError),
+    Effect.map((rows) =>
+      rows.map(({ slackChannelName, ...row }): ChannelOfMember => ({
+        ...row,
+        slack: slackChannelName === null ? null : { channelName: slackChannelName },
+      })),
+    ),
+  );
 
 /** One channel as the acting person sees it, read inside the write that just changed it. */
 const readChannel = (tx: Transaction, workspaceId: string, userId: string, channelId: string) =>
