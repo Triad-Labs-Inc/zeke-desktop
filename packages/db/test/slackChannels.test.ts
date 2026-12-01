@@ -2241,8 +2241,9 @@ describe("the Channels tab's count", () => {
           yield* analyzePlanDatabase;
           const plan = yield* inTransaction(drizzle, (tx) =>
             Effect.gen(function* () {
+              // Sequential scans off only: the planner still prefers the
+              // index to a bitmap scan.
               yield* tx.execute(sql`set local enable_seqscan = off`);
-              yield* tx.execute(sql`set local enable_bitmapscan = off`);
               const result = yield* tx.execute(
                 sql`explain (format json) ${countSlackChannelsStatement(owner)}`,
               );
