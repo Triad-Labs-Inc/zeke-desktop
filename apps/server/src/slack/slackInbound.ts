@@ -36,12 +36,7 @@ import {
   tellReactionChanged,
   tellSlackChanged,
 } from "../tellRooms.ts";
-import {
-  type SlackApi,
-  type SlackCallFailure,
-  SlackRateLimited,
-  SlackUnavailable,
-} from "./slackApi.ts";
+import { type SlackApi, type SlackCallFailure } from "./slackApi.ts";
 import { grantsEmails } from "./slackOAuth.ts";
 import { toPersonInput } from "./slackUsers.ts";
 
@@ -323,6 +318,28 @@ const attachmentText = (attachment: unknown) => {
   return "";
 };
 
+/**
+ * `url` when it is a Slack address (`https:`, on `slack.com` or one of
+ * its subdomains, as `chat.getPermalink` answers,
+ * https://docs.slack.dev/reference/methods/chat.getPermalink), else
+ * `null`: "Open in Slack" opens Slack and nothing else, whatever a
+ * Slack answer held.
+ */
+export const slackPermalinkOf = (url: string): string | null => {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    return parsed.protocol === "https:" &&
+      parsed.username === "" &&
+      parsed.password === "" &&
+      (host === "slack.com" || host.endsWith(".slack.com"))
+      ? parsed.href
+      : null;
+  } catch {
+    return null;
+  }
+};
+
 /** A message's Slack text: its `text`, else its first attachment's fallback. */
 const slackTextOf = (message: SlackMessage) => {
   const text = message.text ?? "";
@@ -393,7 +410,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           return Option.some(answer.success);
         }
         const failure = answer.failure;
-        if (failure instanceof SlackRateLimited) {
+        if (failure._tag === "SlackRateLimited") {
           yield* query(
             pauseSlackMethod(linked.workspaceId, method, failure.retryAfterSeconds),
             attempts,
@@ -401,7 +418,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           yield* Effect.logWarning("A Slack read was rate limited; the event waits.");
           return yield* new RetryLater({ seconds: failure.retryAfterSeconds });
         }
-        if (failure instanceof SlackUnavailable) {
+        if (failure._tag === "SlackUnavailable") {
           return yield* new RetryLater({ seconds: backoffSeconds(attempts) });
         }
         // A dead or unreadable token was marked by `withReaderToken`; any
@@ -438,9 +455,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
             attempts,
           );
         }
-        if (who.user === null) {
-          return undefined;
-        }
+        // An app Slack would not describe: its bot's own user, if any, below.
       }
       if (who.user === null) {
         return undefined;
@@ -590,10 +605,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           author,
           threadTs,
           alsoInChannel: message.subtype === "thread_broadcast",
-          openInSlackUrl:
-            openInSlackUrl !== null && openInSlackUrl.startsWith("https://")
-              ? openInSlackUrl
-              : null,
+          openInSlackUrl: openInSlackUrl === null ? null : slackPermalinkOf(openInSlackUrl),
           onlineUserIds: yield* onlineFor(linked, text),
         }),
         attempts,

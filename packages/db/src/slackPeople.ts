@@ -28,6 +28,7 @@ import {
   type WorkspaceMember,
   WorkspaceRoleNotAllowed,
 } from "./workspaces.ts";
+import { cleanSlackText } from "./slackNames.ts";
 
 /**
  * The people of a connected Slack workspace (`slack_people`) and which
@@ -198,12 +199,9 @@ export const rematchGapSeconds = 60;
  * Text Postgres can store, at most `max` characters long, counted in code
  * points as Postgres' `char_length` counts them (so a pair is never cut).
  */
-const cleanText = (text: string, max: number) =>
-  Array.from(text.replaceAll("\u0000", "").trim()).slice(0, max).join("");
-
 const cleanOptional = (text: string | null, max: number) => {
   if (text === null) return null;
-  const cleaned = cleanText(text, max);
+  const cleaned = cleanSlackText(text, max);
   return cleaned === "" ? null : cleaned;
 };
 
@@ -222,12 +220,12 @@ const shownName = (person: { readonly name: string; readonly displayName: string
  * matched. `undefined` for a person with no Slack id.
  */
 const toRow = (workspaceId: string, person: SlackPersonInput) => {
-  const slackUserId = cleanText(person.slackUserId, idMaxLength);
+  const slackUserId = cleanSlackText(person.slackUserId, idMaxLength);
   if (slackUserId === "") {
     return undefined;
   }
   const matchable = person.kind === "person" && !person.isExternal;
-  const name = cleanText(person.name, slackPersonNameMaxLength) || slackUserId;
+  const name = cleanSlackText(person.name, slackPersonNameMaxLength) || slackUserId;
   const displayName = cleanOptional(person.displayName, slackPersonNameMaxLength);
   const email = matchable ? cleanOptional(person.email, emailMaxLength) : null;
   return {

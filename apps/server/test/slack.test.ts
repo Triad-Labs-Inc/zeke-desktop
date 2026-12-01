@@ -755,9 +755,6 @@ describe("a dead token", () => {
             publicOrigin: localServerOrigin,
             setUp: { ...fakeSlackSetUp, tokenKeyBytes: new Uint8Array(32).fill(0x2b) },
             fetch: team.slack.fetch,
-            inBackground: team.rooms.inBackground,
-            tellChanged: (workspaceId, linksChanged) =>
-              team.rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }),
             rooms: team.rooms,
             work: { enqueue: () => Effect.void, enqueueAuthors: () => Effect.void },
           });

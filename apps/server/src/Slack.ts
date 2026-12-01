@@ -26,18 +26,14 @@ import {
   listSlackPeople,
   listSlackLinksToRead,
   listSlackReadTokens,
-  listSlackAuthorsDue,
-  listStuckSlackInboxRows,
   markSlackAccountDead,
   markSlackLinkBoundaryFailed,
   pauseSlackLinkBoundaryReads,
   markSlackAppUninstalled,
   markSlackTokensRevoked,
   matchSlackPerson,
-  pruneSlackInbox,
   queueSlackTokenRevoke,
   requestSlackChannelsRefresh,
-  rewriteSlackAuthors,
   requestSlackPeopleRefresh,
   saveSlackLinkBoundary,
   saveSlackPersonFromEvent,
@@ -51,7 +47,6 @@ import {
   slackRevokeGiveUpDays,
   spendSlackConnectState,
   startSlackConnectAttempt,
-  storeSlackEvent,
   sweepSlackConnectAttempts,
   unlinkSlackChannel,
   type WorkspaceMember,
@@ -138,7 +133,7 @@ import {
 } from "./Workspaces.ts";
 import { toPersonInput } from "./slack/slackUsers.ts";
 import { Rooms } from "./Rooms.ts";
-import { tellAuthorsChanged } from "./tellRooms.ts";
+import { makeSlackInbox } from "./slack/slackInbox.ts";
 import { type InboxResult, makeSlackInbound } from "./slack/slackInbound.ts";
 import type { SlackWork } from "./slack/slackWork.ts";
 
@@ -302,18 +297,6 @@ export const revokeRetrySeconds = (tries: number) =>
 
 /** The longest `state` or `code` the callback reads from the address; Slack's are far shorter. */
 const callbackValueMaxLength = 1024;
-
-/** The most waiting events one hourly sweep sends the queue again. */
-const inboxSweepRows = 500;
-
-/** The most events done with one hourly sweep deletes. */
-const inboxPruneRows = 5000;
-
-/** The most workspaces whose rewrite of authors one hourly sweep sends again. */
-const authorsSweepWorkspaces = 100;
-
-/** The most messages and reactions one pass of the authors' rewrite changes. */
-const authorsPassRows = 2000;
 
 /** The name shown when Slack named no workspace in either answer. */
 const unnamedTeam = "Your Slack workspace";
@@ -707,8 +690,8 @@ export class Slack extends Context.Service<
 
     /**
      * The hourly sweep of the inbox: sends the queue the rows that have not
-     * moved for a while, at most {@link inboxSweepRows}, and deletes the
-     * rows done with three days ago, at most {@link inboxPruneRows}. Logs a
+     * moved for a while, and deletes the rows done with three days ago,
+     * each bounded (`slack/slackInbox.ts`). Logs a
      * failure; never fails.
      */
     readonly sweepInbox: Effect.Effect<void>;
@@ -758,10 +741,10 @@ export class Slack extends Context.Service<
   /**
    * For a server with a database. `setUp` is `undefined` when the Slack
    * app's secrets are not set: the connection still reads (as not
-   * available), and nobody can connect. `fetch` reaches Slack.
-   * `inBackground` runs work after the current request (`Rooms.inBackground`),
-   * and `tellChanged` tells a workspace's room `SlackChanged` (for a change
-   * no route made: a token found dead), saying whether links changed. `peopleRead` paces reads of
+   * available), and nobody can connect. `fetch` reaches Slack. `rooms`
+   * runs work after the current request (`Rooms.inBackground`) and tells
+   * a workspace's room `SlackChanged` for a change no route made (a token
+   * found dead), and the consumer's writes. `peopleRead` paces reads of
    * Slack's people (tests make it instant).
    */
   static readonly fromDatabase = (
@@ -770,9 +753,7 @@ export class Slack extends Context.Service<
       readonly publicOrigin: string;
       readonly setUp: SlackSetUp | undefined;
       readonly fetch: typeof globalThis.fetch;
-      readonly inBackground: (work: Effect.Effect<void>) => Effect.Effect<void>;
-      readonly tellChanged: (workspaceId: string, linksChanged: boolean) => Effect.Effect<void>;
-      /** The rooms, which the consumer tells of what it wrote. */
+      /** The rooms: work after the request, and what to tell of changes. */
       readonly rooms: Rooms["Service"];
       /** Where stored events go: the live queue (`slack/slackWork.ts`). */
       readonly work: SlackWork;
@@ -790,7 +771,11 @@ export class Slack extends Context.Service<
     },
   ) => {
     const run = runOn(database);
-    const { setUp, inBackground, tellChanged } = options;
+    const { setUp, rooms } = options;
+    const inBackground = rooms.inBackground;
+    /** Tells the workspace's room `SlackChanged`, after the request. */
+    const tellChanged = (workspaceId: string, linksChanged: boolean) =>
+      inBackground(rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }));
     const slackApi = makeSlackApi(options.fetch);
     const redirectUri = slackRedirectUri(options.publicOrigin);
     let tokenKey: Promise<TokenKey> | undefined;
@@ -1083,7 +1068,7 @@ export class Slack extends Context.Service<
       run,
       slackApi,
       withReaderToken: withReadToken,
-      rooms: options.rooms,
+      rooms,
       // Defined below; called only once a batch runs.
       channelMadePrivate: (teamId, slackChannelId) =>
         Effect.suspend(() => channelChanged(teamId, { kind: "madePrivate", slackChannelId }, null)).pipe(
@@ -1091,11 +1076,20 @@ export class Slack extends Context.Service<
             Effect.forEach(
               changes,
               ({ workspaceId, linksChanged }) =>
-                options.rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }),
+                rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }),
               { discard: true },
             ),
           ),
         ),
+    });
+
+    const inbox = makeSlackInbox({
+      run,
+      work: options.work,
+      rooms,
+      take: inbound.take,
+      authorsPassRows: options.authorsPassRows,
+      sweepOnly: options.sweepOnly,
     });
 
     const channelsReader = makeChannelsReader({
@@ -1660,72 +1654,7 @@ export class Slack extends Context.Service<
       appUninstalled: (teamId) =>
         run(markSlackAppUninstalled({ teamId })).pipe(Effect.catchTags(databaseFailures)),
 
-      receiveEvent: (input) =>
-        run(storeSlackEvent(input)).pipe(
-          Effect.tap((rowId) =>
-            rowId === undefined ? Effect.void : options.work.enqueue([rowId]),
-          ),
-          Effect.as(true),
-          Effect.catchTags({
-            DatabaseError: () =>
-              Effect.logWarning("A Slack event could not be stored.").pipe(Effect.as(false)),
-            TimeoutError: () =>
-              Effect.logWarning("A Slack event could not be stored in time.").pipe(
-                Effect.as(false),
-              ),
-          }),
-        ),
-
-      takeEvents: inbound.take,
-
-      sweepInbox: Effect.gen(function* () {
-        const only = options.sweepOnly === undefined ? {} : { onlyWorkspaceIds: options.sweepOnly };
-        const stuck = yield* run(listStuckSlackInboxRows({ limit: inboxSweepRows, ...only }));
-        if (stuck.length > 0) {
-          yield* options.work.enqueue(stuck);
-          yield* Effect.logInfo(`The Slack sweep sent ${stuck.length} waiting events again.`);
-        }
-        const pruned = yield* run(pruneSlackInbox({ limit: inboxPruneRows, ...only }));
-        if (pruned > 0) {
-          yield* Effect.logInfo(`The Slack sweep removed ${pruned} events done with.`);
-        }
-        // Any rewrite of authors a lost queue message left waiting.
-        const authorsDue = yield* run(
-          listSlackAuthorsDue({ limit: authorsSweepWorkspaces, ...only }),
-        );
-        yield* options.work.enqueueAuthors(authorsDue);
-      }).pipe(Effect.catchTags(databaseFailures), Effect.ignore),
-
-      rewriteAuthors: (workspaceId) =>
-        Effect.gen(function* () {
-          const pass = yield* run(
-            rewriteSlackAuthors(workspaceId, {
-              maxRows: options.authorsPassRows ?? authorsPassRows,
-            }),
-          );
-          yield* Effect.forEach(
-            pass.channels,
-            (place) =>
-              tellAuthorsChanged(place, place.change).pipe(
-                Effect.provideService(Rooms, options.rooms),
-              ),
-            { discard: true },
-          );
-          if (pass.more) {
-            yield* authorsSoon(workspaceId);
-          }
-        }).pipe(
-          Effect.catchTags({
-            DatabaseError: (error) =>
-              Effect.logWarning(
-                `A rewrite of Slack authors stopped: ${error.reason} failed; the sweep sends it again.`,
-              ),
-            TimeoutError: () =>
-              Effect.logWarning(
-                "A rewrite of Slack authors stopped: timed out; the sweep sends it again.",
-              ),
-          }),
-        ),
+      ...inbox,
 
       sweep: Effect.gen(function* () {
         yield* run(

@@ -26,6 +26,7 @@ import {
 } from "./schema.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import { uuidShape, type WorkspaceMember, WorkspaceRoleNotAllowed } from "./workspaces.ts";
+import { cleanSlackText } from "./slackNames.ts";
 
 /**
  * The channels of a connected Slack workspace (`slack_channels`), which
@@ -139,10 +140,6 @@ const slackIdPattern = /^[A-Za-z0-9_-]{1,64}$/;
 /** Whether `id` can be a Slack id: anything else matches nothing and is never sent. */
 export const isSlackIdShape = (id: string) => slackIdPattern.test(id);
 
-/** Text Postgres can store, at most `max` code points, as Postgres counts them. */
-const cleanText = (text: string, max: number) =>
-  Array.from(text.replaceAll("\u0000", "").trim()).slice(0, max).join("");
-
 /** What a channel's row holds, from what the server read; `undefined` for one that cannot be kept. */
 const toChannelRow = (
   workspaceId: string,
@@ -153,7 +150,7 @@ const toChannelRow = (
   if (!isSlackIdShape(channel.slackChannelId)) {
     return undefined;
   }
-  const name = cleanText(channel.name, slackChannelNameMaxLength) || channel.slackChannelId;
+  const name = cleanSlackText(channel.name, slackChannelNameMaxLength) || channel.slackChannelId;
   return {
     workspaceId,
     slackTeamId: teamId,
@@ -743,7 +740,7 @@ export const applySlackChannelEvent = (input: {
 
         switch (event.kind) {
           case "renamed": {
-            const name = cleanText(event.name, slackChannelNameMaxLength);
+            const name = cleanSlackText(event.name, slackChannelNameMaxLength);
             if (name === "") break;
             if (row === undefined) {
               wantRead("due");

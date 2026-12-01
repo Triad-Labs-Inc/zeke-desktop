@@ -51,6 +51,7 @@ import { Deferred, Effect, Fiber } from "effect";
 import {
   hasInteractiveParts,
   isTsAfter,
+  slackPermalinkOf,
   slackClientMessageId,
   uuidV5,
 } from "../src/slack/slackInbound.ts";
@@ -1802,6 +1803,21 @@ describe("the consumer's parts", () => {
       );
     }),
   );
+
+  it("keeps an Open in Slack address only on Slack's own hosts, over https", () => {
+    const permalink = `https://example-team.slack.com/archives/${general}/p1700000100000100`;
+    assert.strictEqual(slackPermalinkOf(permalink), permalink);
+    assert.strictEqual(
+      slackPermalinkOf("https://slack.com/app_redirect"),
+      "https://slack.com/app_redirect",
+    );
+    assert.isNull(slackPermalinkOf("http://example-team.slack.com/archives/C1/p1"));
+    assert.isNull(slackPermalinkOf("https://slack.com.evil.example/archives"));
+    assert.isNull(slackPermalinkOf("https://evilslack.com/archives"));
+    assert.isNull(slackPermalinkOf("https://user@example-team.slack.com/archives"));
+    assert.isNull(slackPermalinkOf("javascript:alert(1)"));
+    assert.isNull(slackPermalinkOf("not a url"));
+  });
 
   it("knows an app's buttons and menus", () => {
     assert.isTrue(hasInteractiveParts({ ts: "1.1", blocks: [{ type: "actions", elements: [] }] }));

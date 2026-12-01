@@ -92,9 +92,6 @@ const makeDatabaseServices = (
         setUp: slackSetUp,
         // Called as a plain function, never as a method of another object.
         fetch: (input, init) => fetch(input, init),
-        inBackground: rooms.inBackground,
-        tellChanged: (workspaceId, linksChanged) =>
-          rooms.inBackground(rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged })),
         rooms,
         work: slackWork,
       }),

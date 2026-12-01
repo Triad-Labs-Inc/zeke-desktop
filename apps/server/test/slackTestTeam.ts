@@ -87,9 +87,6 @@ export const withSlackTeam = <A, E>(
           publicOrigin: localServerOrigin,
           setUp: withSetUp,
           fetch: slack.fetch,
-          inBackground: team.rooms.inBackground,
-          tellChanged: (workspaceId, linksChanged) =>
-            team.rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }),
           rooms: team.rooms,
           work: {
             enqueue: (rowIds) => Effect.sync(() => void queued.push(...rowIds)),

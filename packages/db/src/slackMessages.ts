@@ -47,6 +47,7 @@ import { lockSlackOf } from "./slackLock.ts";
 import type { SlackReadToken } from "./slackPeopleReads.ts";
 import { findReplyParent } from "./threads.ts";
 import { activeMember, uuidShape, type WorkspaceMember } from "./workspaces.ts";
+import { cleanSlackText } from "./slackNames.ts";
 
 /**
  * Messages that come from a linked Slack channel (`slack_messages`, and
@@ -114,11 +115,20 @@ const slackTsPattern = /^\d{1,12}\.\d{1,9}$/;
 
 export const isSlackTs = (ts: string) => slackTsPattern.test(ts);
 
-/** The scope the message helpers read with: the channel's ids, read as nobody. */
+/**
+ * The reader a Slack write reads its messages as: nobody. A Slack event
+ * acts for no member, and the message helpers read a few facts for their
+ * reader (whether a message mentions them, their reactions, their thread
+ * position): no user id is empty, so every one of those reads answers
+ * "not them", which is what a write that tells the room needs.
+ */
+const nobody = "";
+
+/** The scope the message helpers read with: the channel's ids, read as {@link nobody}. */
 const scopeOf = (linked: LinkedChannel): ChannelScope => ({
   workspaceId: linked.workspaceId,
   channelId: linked.channelId,
-  userId: "",
+  userId: nobody,
 });
 
 /**
@@ -169,9 +179,6 @@ export interface SlackAppInput {
   readonly imageUrl: string | null;
 }
 
-const cleanText = (text: string, max: number) =>
-  Array.from(text.replaceAll("\u0000", "").trim()).slice(0, max).join("");
-
 /**
  * Saves the Slack app a bot's message came from, as an app of the linked
  * channel's workspace (never matched to a member), unless Zeke has a row
@@ -209,7 +216,7 @@ export const saveSlackApp = (
         if (found !== undefined) {
           return { slackPersonId: found.slackPersonId, matchedUserId: null };
         }
-        const name = cleanText(app.name, slackPersonNameMaxLength) || "Slack app";
+        const name = cleanSlackText(app.name, slackPersonNameMaxLength) || "Slack app";
         const imageUrl =
           app.imageUrl !== null &&
           app.imageUrl.startsWith("https://") &&
