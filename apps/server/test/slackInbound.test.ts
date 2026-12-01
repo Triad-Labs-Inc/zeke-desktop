@@ -3,6 +3,7 @@ import {
   type ChannelMessage,
   createWorkspace,
   findChannelAccess,
+  findLinkedChannel,
   findWorkspaceMember,
   listMessagesBefore,
   listThreadReplies,
@@ -11,8 +12,11 @@ import {
 } from "@zeke/db";
 import {
   addOldSlackInboxRowForTests,
+  ageSlackInboxRowsForTests,
+  endGuestAccessForTests,
   hasSlackPausesForTests,
   makeSlackEventsDueForTests,
+  slackAuthorsDueForTests,
   slackInboxRowsForTests,
 } from "@zeke/db/testing";
 import {
@@ -28,6 +32,7 @@ import {
   SlackPersonNotFound,
   WorkspaceNotFound,
   workspaceChannelsPath,
+  workspaceMemberPath,
   workspaceSlackChannelsPath,
   workspaceSlackLinksPath,
 } from "@zeke/shared";
@@ -74,9 +79,11 @@ interface Linked {
 
 /**
  * Ada (owner) and Linus (member) connect their own Slack; Dana is only in
- * Slack; the Slack channel general is linked to Zeke's general.
+ * Slack; the Slack channel general is linked to Zeke's general. With
+ * `boundaryReadFails`, Slack rate limits the boundary's read, so the link
+ * stands with no boundary until the hourly sweep reads it.
  */
-const linkGeneral = (team: SlackTeam) =>
+const linkGeneral = (team: SlackTeam, options: { readonly boundaryReadFails?: boolean } = {}) =>
   Effect.gen(function* () {
     const teamId = team.slack.teams.test.id;
     const { ada, linus } = team.slack.people;
@@ -109,6 +116,9 @@ const linkGeneral = (team: SlackTeam) =>
       ChannelList,
     );
     const zekeGeneral = zeke.channels.find((channel) => channel.isGeneral);
+    if (options.boundaryReadFails === true) {
+      team.slack.rateLimitNext("conversations.history", 30);
+    }
     const linked = yield* expectJson(
       yield* team.fetchSlack(
         workspaceSlackLinksPath(team.workspaceId),
@@ -193,7 +203,11 @@ const slackPersonId = (team: SlackTeam, name: string) =>
 const matchPerson = (team: SlackTeam, personId: string, userId: string | null) =>
   team.fetchSlack(
     workspaceSlackPersonMatchPath(team.workspaceId, personId),
-    jsonRequest("PUT", team.ada.token, { userId }),
+    jsonRequest(
+      "PUT",
+      team.ada.token,
+      userId === null ? { kind: "notInZeke" } : { kind: "member", userId },
+    ),
   );
 
 const only = (messages: ReadonlyArray<ChannelMessage>) => {
@@ -958,6 +972,233 @@ describe("Slack's messages in a linked channel", () => {
           assert.strictEqual(otherRows.length, 2);
           assert.isTrue(otherRows.some((row) => row.id === otherStuck));
           assert.isTrue(yield* onDatabase(team.database, hasSlackPausesForTests(other.id)));
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "attribution needs a member active now: a guest whose end date passed with no write writes, and reacts, as someone only in Slack",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const teamId = team.slack.teams.test.id;
+          const danaId = yield* slackPersonId(team, "Dana Okafor");
+          yield* expectJson(
+            yield* matchPerson(team, danaId, team.mary.user.id),
+            200,
+            SlackPersonMatched,
+          );
+          yield* deliverAndTake(
+            team,
+            message(team, { user: dana, text: "while a guest", ts: live(1) }),
+          );
+          assert.strictEqual(only(yield* mainList(team, linked)).author?.userId, team.mary.user.id);
+
+          // Time passes: nothing is written, the match stays, but Mary is not active.
+          yield* onDatabase(
+            team.database,
+            endGuestAccessForTests({ workspaceId: team.workspaceId, userId: team.mary.user.id }),
+          );
+          yield* deliverAndTake(
+            team,
+            message(team, { user: dana, text: "after the end date", ts: live(2) }),
+            slackEvents.reaction(teamId, {
+              type: "reaction_added",
+              user: dana,
+              reaction: "eyes",
+              channel: general,
+              ts: live(2),
+            }),
+          );
+          const [before, after] = yield* mainList(team, linked);
+          // The earlier message keeps its author: no match changed.
+          assert.strictEqual(before?.author?.userId, team.mary.user.id);
+          assert.strictEqual(after?.text, "after the end date");
+          assert.isNull(after?.author ?? null);
+          assert.strictEqual(after?.slackAuthor?.name, "Dana Okafor");
+          assert.deepStrictEqual(
+            after?.reactions.map((reaction) => [reaction.emoji, reaction.count, reaction.reacted]),
+            [["👀", 1, false]],
+          );
+          const notices = team.recordedRooms.told
+            .map((entry) => entry.command)
+            .flatMap((command) => (command.kind === "ChannelMessage" ? [command.sent] : []));
+          assert.strictEqual(notices.at(-1)?.authorUserId ?? null, null);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "removing a matched member ends the match and flags the person, and the rewrite shows their messages only in Slack",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const danaId = yield* slackPersonId(team, "Dana Okafor");
+          yield* expectJson(
+            yield* matchPerson(team, danaId, team.grace.user.id),
+            200,
+            SlackPersonMatched,
+          );
+          yield* team.takeAuthors();
+          yield* deliverAndTake(team, message(team, { user: dana, text: "hello", ts: live(1) }));
+          assert.strictEqual(
+            only(yield* mainList(team, linked)).author?.userId,
+            team.grace.user.id,
+          );
+
+          const removed = yield* team.fetchSlack(
+            workspaceMemberPath(team.workspaceId, team.grace.user.id),
+            {
+              method: "DELETE",
+              headers: { ...bearer(team.ada.token), "content-type": "application/json" },
+            },
+          );
+          assert.strictEqual(removed.status, 200);
+          assert.deepStrictEqual(
+            yield* onDatabase(team.database, slackAuthorsDueForTests(team.workspaceId)),
+            [danaId],
+          );
+          // The hourly sweep sends the rewrite (the removal itself does not).
+          team.queuedAuthors.splice(0);
+          yield* team.slackService.sweepInbox;
+          assert.deepStrictEqual(team.queuedAuthors, [team.workspaceId]);
+          yield* team.takeAuthors();
+          const rewritten = only(yield* mainList(team, linked));
+          assert.isNull(rewritten.author);
+          assert.strictEqual(rewritten.slackAuthor?.name, "Dana Okafor");
+          assert.deepStrictEqual(
+            yield* onDatabase(team.database, slackAuthorsDueForTests(team.workspaceId)),
+            [],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "events of a link whose boundary is not read yet are held without counting, and once it is read go to history or live sync; one held a day fails",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team, { boundaryReadFails: true });
+          const teamId = team.slack.teams.test.id;
+          const linkedNow = () =>
+            onDatabase(team.database, findLinkedChannel({ teamId, slackChannelId: general }));
+          assert.isNull((yield* linkedNow())?.boundaryTs);
+          const held = yield* deliverAndTake(
+            team,
+            message(team, { user: dana, text: "posted while the link was read", ts: live(1) }),
+            message(team, { user: dana, text: "history's", ts: "1690000000.000100" }),
+            slackEvents.reaction(teamId, {
+              type: "reaction_added",
+              user: dana,
+              reaction: "eyes",
+              channel: general,
+              ts: live(1),
+            }),
+          );
+          assert.deepStrictEqual(
+            held.map((result) => result.retryInSeconds),
+            [60, 60, 60],
+          );
+          // Tried again while still unread: held again, still not counted.
+          yield* team.slackService.takeEvents(
+            yield* onDatabase(team.database, makeSlackEventsDueForTests(team.workspaceId)),
+          );
+          const waiting = yield* onDatabase(
+            team.database,
+            slackInboxRowsForTests(team.workspaceId),
+          );
+          assert.deepStrictEqual(
+            waiting.map((row) => [row.state, row.attempts]),
+            [
+              ["queued", 0],
+              ["queued", 0],
+              ["queued", 0],
+            ],
+          );
+          assert.deepStrictEqual(yield* mainList(team, linked), []);
+
+          // An event held for a day is given up.
+          const [tooOld] = yield* deliverAndTake(
+            team,
+            message(team, { user: dana, text: "held too long", ts: live(2) }),
+          );
+          yield* onDatabase(team.database, ageSlackInboxRowsForTests([tooOld?.rowId ?? ""], 25));
+          yield* team.slackService.takeEvents(
+            yield* onDatabase(team.database, makeSlackEventsDueForTests(team.workspaceId)),
+          );
+          const failed = (yield* onDatabase(
+            team.database,
+            slackInboxRowsForTests(team.workspaceId),
+          )).find((row) => row.id === tooOld?.rowId);
+          assert.deepStrictEqual([failed?.state, failed?.payload], ["failed", {}]);
+
+          // The hourly sweep reads the boundary; the held events go.
+          yield* team.slackService.sweep;
+          assert.strictEqual((yield* linkedNow())?.boundaryTs, boundary);
+          yield* team.slackService.takeEvents(
+            yield* onDatabase(team.database, makeSlackEventsDueForTests(team.workspaceId)),
+          );
+          const saved = only(yield* mainList(team, linked));
+          assert.strictEqual(saved.text, "posted while the link was read");
+          assert.deepStrictEqual(
+            saved.reactions.map((reaction) => [reaction.emoji, reaction.count]),
+            [["👀", 1]],
+          );
+          const rows = yield* onDatabase(team.database, slackInboxRowsForTests(team.workspaceId));
+          assert.deepStrictEqual(rows.map((row) => row.state).toSorted(), [
+            "done",
+            "done",
+            "done",
+            "failed",
+          ]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a channel made private in Slack is a channel event: never stored for the live queue, never a message",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const teamId = team.slack.teams.test.id;
+          team.slack.changeChannel(general, { isPrivate: true });
+          assert.strictEqual(
+            yield* deliver(
+              team,
+              message(team, {
+                subtype: "channel_convert_to_private",
+                user: team.slack.people.linus.id,
+                text: "made this channel *private*.",
+                ts: live(1),
+              }),
+            ),
+            200,
+          );
+          assert.deepStrictEqual(team.queued, []);
+          assert.deepStrictEqual(
+            yield* onDatabase(team.database, slackInboxRowsForTests(team.workspaceId)),
+            [],
+          );
+          assert.deepStrictEqual(yield* mainList(team, linked), []);
+          assert.isUndefined(
+            yield* onDatabase(
+              team.database,
+              findLinkedChannel({ teamId, slackChannelId: general }),
+            ),
+          );
+          const told = team.recordedRooms.told.map((entry) => entry.command);
+          assert.isFalse(told.some((command) => command.kind === "ChannelMessage"));
+          assert.isTrue(
+            told.some((command) => command.kind === "SlackChanged" && command.linksChanged),
+          );
         }),
       ),
     timeout,

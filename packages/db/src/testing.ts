@@ -30,6 +30,7 @@ import {
   slackInbox,
   slackOAuthAttempts,
   slackPauses,
+  slackPeople,
   slackPeopleReads,
   slackTokensToRevoke,
   type WorkspaceRole,
@@ -544,4 +545,62 @@ export const hasSlackPausesForTests = (workspaceId: string) =>
       .where(eq(slackPauses.workspaceId, workspaceId))
       .pipe(Effect.mapError(toDatabaseError));
     return rows.length > 0;
+  });
+
+/**
+ * Moves a guest's end date a minute into the past, with nothing else
+ * written, as time passing does. For tests only: shipped code never needs
+ * to, since `activeMember` reads the end date by Postgres' clock.
+ */
+export const endGuestAccessForTests = (input: {
+  readonly workspaceId: string;
+  readonly userId: string;
+}): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(workspaceMembers)
+      .set({ accessEndsAt: sql`now() - interval '1 minute'` })
+      .where(
+        and(
+          eq(workspaceMembers.workspaceId, input.workspaceId),
+          eq(workspaceMembers.userId, input.userId),
+          eq(workspaceMembers.role, "guest"),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** The ids of a workspace's Slack people whose messages wait for the authors' rewrite. For tests only. */
+export const slackAuthorsDueForTests = (
+  workspaceId: string,
+): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .select({ id: slackPeople.id })
+      .from(slackPeople)
+      .where(and(eq(slackPeople.workspaceId, workspaceId), eq(slackPeople.authorsDue, true)))
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.map((row) => row.id);
+  });
+
+/**
+ * Moves the stored Slack events `ids` back `hours` in time, as if Slack had
+ * sent them that long ago. For tests only.
+ */
+export const ageSlackInboxRowsForTests = (
+  ids: ReadonlyArray<string>,
+  hours: number,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (ids.length === 0) {
+      return;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackInbox)
+      .set({ receivedAt: sql`${slackInbox.receivedAt} - make_interval(hours => ${hours})` })
+      .where(inArray(slackInbox.id, [...ids]))
+      .pipe(Effect.mapError(toDatabaseError));
   });
