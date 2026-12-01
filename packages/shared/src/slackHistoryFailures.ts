@@ -25,5 +25,3 @@ export const slackHistoryFailures = [
   "unlinked",
   "slack-channel-closed",
 ] as const;
-
-export type SlackHistoryFailureReason = (typeof slackHistoryFailures)[number];
