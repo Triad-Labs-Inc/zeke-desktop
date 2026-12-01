@@ -6,6 +6,8 @@ import {
   type MessageFileView,
   MessageView,
   type MessageViewEncoded,
+  type SlackAuthor,
+  type SlackAuthorView,
   ThreadSummaryView,
   type ThreadSummary,
 } from "@zeke/shared";
@@ -245,13 +247,7 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
     message.slackAuthor === null
       ? {}
       : {
-          slackAuthor: {
-            slackPersonId: message.slackAuthor.slackPersonId,
-            name: message.slackAuthor.name,
-            kind: message.slackAuthor.kind,
-            company: message.slackAuthor.company,
-            hasPicture: message.slackAuthor.hasPicture,
-          },
+          slackAuthor: slackAuthorViewOf(message.slackAuthor),
         }),
     ...(deleted || message.openInSlack === undefined || message.openInSlack === null
       ? {}
@@ -259,6 +255,24 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
     ...(fromSlack ? { fromSlack: true } : {}),
   });
 };
+
+/**
+ * The name a Slack author shows by: their Slack name, or, when Slack gave
+ * none (or only spaces), "Slack user" for a person and "Slack app" for an
+ * app, so the row, the profile card, the initial and a notification's
+ * title never read empty.
+ */
+export const slackAuthorNameOf = (author: Pick<SlackAuthor, "name" | "kind">): string =>
+  author.name.trim() !== "" ? author.name : author.kind === "app" ? "Slack app" : "Slack user";
+
+/** A message's Slack author as the window gets it (`SlackAuthorView`), named by {@link slackAuthorNameOf}. */
+export const slackAuthorViewOf = (author: SlackAuthor): SlackAuthorView => ({
+  slackPersonId: author.slackPersonId,
+  name: slackAuthorNameOf(author),
+  kind: author.kind,
+  company: author.company,
+  hasPicture: author.hasPicture,
+});
 
 /** A file of a message, saved or queued, as the window gets it: its plain values, never bytes. */
 export const fileViewOf = (file: MessageFile): MessageFileView => ({

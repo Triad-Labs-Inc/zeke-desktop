@@ -357,3 +357,20 @@ describe("deleted messages", () => {
     expect(next[0]?.reply?.parentExcerpt).toBe("");
   });
 });
+
+describe("a Slack author's name", () => {
+  const fromSlack = (name: string, kind: "person" | "app"): Message => ({
+    ...message(1),
+    author: null,
+    slackAuthor: { slackPersonId: "s-dana", name, kind, company: null, hasPicture: false },
+  });
+
+  it("is their Slack name, or a label when Slack gave none, so the row and its initial never read empty", () => {
+    expect(toMessageView(fromSlack("Dana Okafor", "person"), "ada").slackAuthor?.name).toBe(
+      "Dana Okafor",
+    );
+    expect(toMessageView(fromSlack("", "person"), "ada").slackAuthor?.name).toBe("Slack user");
+    expect(toMessageView(fromSlack("   ", "person"), "ada").slackAuthor?.name).toBe("Slack user");
+    expect(toMessageView(fromSlack("", "app"), "ada").slackAuthor?.name).toBe("Slack app");
+  });
+});
