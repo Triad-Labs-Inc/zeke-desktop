@@ -8,17 +8,16 @@
     "typecheck": {
       "dependsOn": ["^typecheck"]
     },
-    "test": {
-      "dependsOn": ["^test"]
-    },
+    // No `^test`: tests import their dependencies' source, not their test
+    // results, and waiting made the database and server tests a chain that
+    // ran minutes past the desktop tests on CI.
+    "test": {},
     // These packages test against the real local Postgres. A cache hit would
     // replay a pass without asking the database, so their tests always run.
     "@zeke/db#test": {
-      "dependsOn": ["^test"],
       "cache": false
     },
     "@zeke/server#test": {
-      "dependsOn": ["^test"],
       "cache": false
     },
     "//#typecheck:stack": {
