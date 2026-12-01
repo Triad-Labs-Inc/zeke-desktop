@@ -33,7 +33,8 @@ the Slack app and giving the server its secrets is
   that account's person ("Connected their Slack"); otherwise a person
   with the same email as a member is matched to them. An owner or admin
   can change either by hand, and their choice stays when the member
-  connects again.
+  connects again. Connecting the workspace to a different Slack
+  workspace than before deletes the old one's people and matches.
 - **People leaving.** A member who leaves the workspace or is removed
   takes their Slack token with them.
 - **Revoking.** Every token that leaves Zeke (a disconnect, one's own
