@@ -26,6 +26,7 @@ import {
   channels,
   messageFiles,
   messages,
+  slackChannelReads,
   slackOAuthAttempts,
   slackPeopleReads,
   slackTokensToRevoke,
@@ -409,5 +410,22 @@ export const allowSlackRematchForTests = (
       .update(slackPeopleReads)
       .set({ rematchedAt: null })
       .where(eq(slackPeopleReads.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Ends the pause Slack's `Retry-After` put on a workspace's read of its
+ * channels, and any lease on it, so the next run takes the read at once.
+ * For tests only: a pause ends on its own when its time is up.
+ */
+export const endSlackChannelsReadPauseForTests = (
+  workspaceId: string,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackChannelReads)
+      .set({ pausedUntil: null, leaseId: null, leaseUntil: null })
+      .where(eq(slackChannelReads.workspaceId, workspaceId))
       .pipe(Effect.mapError(toDatabaseError));
   });

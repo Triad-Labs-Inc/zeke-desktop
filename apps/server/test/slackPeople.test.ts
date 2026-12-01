@@ -218,8 +218,9 @@ describe("one's own Slack account", () => {
             SlackConnectFinished,
           );
           assert.strictEqual(finished.connection.account?.status, "connected");
-          // An own account reads no people: one notice, for the finish.
-          assert.strictEqual(slackChangedFor(team).length, told + 1);
+          // An own account reads no people, only its channels: a notice for
+          // the finish, and one for the channels' read.
+          assert.strictEqual(slackChangedFor(team).length, told + 2);
 
           const mary = yield* connectUntilCode(
             team,

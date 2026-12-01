@@ -14,7 +14,12 @@ import {
   ReplyNotAllowed,
   SignInUnavailable,
   SlackAlreadyConnected,
+  SlackChannelNotFound,
+  SlackChannelUnreadable,
   SlackConnectNotFound,
+  SlackLinkNotFound,
+  SlackLinkNotPrivate,
+  SlackLinkTaken,
   SlackMatchTaken,
   SlackNotConnected,
   SlackNotSetUp,
@@ -178,6 +183,11 @@ const routeFailures = [
   routeFailure(SlackOtherTeam, refusalStatuses.SlackOtherTeam),
   routeFailure(SlackPersonNotFound, refusalStatuses.SlackPersonNotFound),
   routeFailure(SlackMatchTaken, refusalStatuses.SlackMatchTaken),
+  routeFailure(SlackChannelNotFound, refusalStatuses.SlackChannelNotFound),
+  routeFailure(SlackLinkTaken, refusalStatuses.SlackLinkTaken),
+  routeFailure(SlackLinkNotPrivate, refusalStatuses.SlackLinkNotPrivate),
+  routeFailure(SlackLinkNotFound, refusalStatuses.SlackLinkNotFound),
+  routeFailure(SlackChannelUnreadable, refusalStatuses.SlackChannelUnreadable),
 ];
 
 type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;

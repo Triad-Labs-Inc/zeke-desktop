@@ -1,8 +1,14 @@
 import type { TokensRevokedEvent } from "@slack/types";
+import type { SlackChannelEvent } from "@zeke/db";
 import {
   FinishSlackConnectRequest,
   InvalidWorkspaceRequest,
+  LinkSlackChannelRequest,
   MatchSlackPersonRequest,
+  SlackChannelLinked,
+  SlackChannelsPage,
+  slackChannelsQueryMaxLength,
+  SlackChannelUnlinked,
   SlackConnection,
   SlackConnectFinished,
   slackConnectFinishPath,
@@ -29,7 +35,7 @@ import {
 } from "../jsonRoutes.ts";
 import { signedInMember } from "../signedInRequests.ts";
 import { Slack } from "../Slack.ts";
-import { tellSlackChanged, tellSlackChangedAfter } from "../tellRooms.ts";
+import { tellNotesChanged, tellSlackChanged, tellSlackChangedAfter } from "../tellRooms.ts";
 import {
   slackCallbackPage,
   slackCallbackScriptPath,
@@ -50,7 +56,10 @@ import { slackEventsMaxBodySize } from "./slackSignature.ts";
  *   a `SlackPeoplePage` for everyone but guests (`limit`, up to
  *   `slackPeopleReloadMaxSize`, for a reload of the rows shown); `PUT
  *   slack/people/<personId>/match` with `MatchSlackPersonRequest` and
- *   `POST slack/refresh`, an owner's or admin's. Sign-in, then
+ *   `POST slack/refresh`, an owner's or admin's; `GET
+ *   slack/channels?query&cursor`, a `SlackChannelsPage` for everyone but
+ *   guests; `POST slack/links` with `LinkSlackChannelRequest` and `DELETE
+ *   slack/links/<linkId>`, an owner's or admin's. Sign-in, then
  *   membership, then the body, then the role (in `@zeke/db`), as every
  *   workspace route.
  * - `POST /api/slack/connect/finish` with `FinishSlackConnectRequest` and
@@ -61,9 +70,9 @@ import { slackEventsMaxBodySize } from "./slackSignature.ts";
  *   ({@link slackEventsMaxBodySize}), its signature and timestamp checked
  *   before anything parses it, then `url_verification` is answered, and of
  *   the `event_callback`s only `tokens_revoked`, `app_uninstalled`,
- *   `user_change` and `team_join` do anything, in the background after the
- *   answer. Every other event is answered 200 and not stored. It never
- *   asks `Auth`.
+ *   `user_change`, `team_join` and the channel events ({@link channelEventOf})
+ *   do anything, in the background after the answer. Every other event is
+ *   answered 200 and not stored. It never asks `Auth`.
  *
  * Every change tells the workspace's room `SlackChanged`. Nothing here
  * ever logs or answers a token, a code, a name or an id.
@@ -74,6 +83,18 @@ const encodeStarted = HttpServerResponse.schemaJson(SlackConnectStarted);
 const encodeFinished = HttpServerResponse.schemaJson(SlackConnectFinished);
 const encodePeoplePage = HttpServerResponse.schemaJson(SlackPeoplePage);
 const encodePersonMatched = HttpServerResponse.schemaJson(SlackPersonMatched);
+const encodeChannelsPage = HttpServerResponse.schemaJson(SlackChannelsPage);
+const encodeChannelLinked = HttpServerResponse.schemaJson(SlackChannelLinked);
+const encodeChannelUnlinked = HttpServerResponse.schemaJson(SlackChannelUnlinked);
+
+const invalidChannelsQuery = new InvalidWorkspaceRequest({
+  message: `Search with at most ${slackChannelsQueryMaxLength} characters.`,
+});
+
+const invalidLinkRequest = new InvalidWorkspaceRequest({
+  message:
+    'Send JSON like { "slackChannelId": "…", "target": { "kind": "new" } } or { "kind": "existing", "channelId": "…" }.',
+});
 
 const invalidStartRequest = new InvalidWorkspaceRequest({
   message:
@@ -142,14 +163,34 @@ const disconnectOwn = (rawWorkspaceId: string) =>
     return yield* encodeConnection(yield* slack.connection(member), privateResponse);
   });
 
-/** Runs a read of Slack's people after the answer, and tells the room if it changed anything. */
-const readPeopleInBackground = (
+/**
+ * Runs a read of Slack's people or channels after the answer, and tells
+ * the room if it changed anything.
+ */
+const readInBackground = (
   workspaceId: string,
-  readPeople: Effect.Effect<{ readonly ended: boolean }>,
+  read: Effect.Effect<{ readonly ended: boolean }>,
 ) =>
   tellSlackChangedAfter(
-    readPeople.pipe(Effect.map((outcome) => (outcome.ended ? [workspaceId] : []))),
+    read.pipe(Effect.map((outcome) => (outcome.ended ? [workspaceId] : []))),
   );
+
+/**
+ * The people's read, then the channels', one after the other in the
+ * background: they share the connected tokens, and a read of each is
+ * paced for its own method.
+ */
+const readBothInBackground = (
+  workspaceId: string,
+  reads: {
+    readonly readPeople: Effect.Effect<{ readonly ended: boolean }>;
+    readonly readChannels: Effect.Effect<{ readonly ended: boolean }>;
+  },
+) =>
+  Effect.gen(function* () {
+    yield* readInBackground(workspaceId, reads.readPeople);
+    yield* readInBackground(workspaceId, reads.readChannels);
+  });
 
 /** `POST /api/workspaces/<id>/slack/refresh`. */
 const refreshPeople = (rawWorkspaceId: string) =>
@@ -157,8 +198,7 @@ const refreshPeople = (rawWorkspaceId: string) =>
     const member = yield* signedInMember(rawWorkspaceId);
     yield* requireJsonContentType;
     const slack = yield* Slack;
-    const { readPeople } = yield* slack.refreshPeople(member);
-    yield* readPeopleInBackground(member.workspaceId, readPeople);
+    yield* readBothInBackground(member.workspaceId, yield* slack.refreshPeople(member));
     return yield* encodeConnection(yield* slack.connection(member), privateResponse);
   });
 
@@ -202,6 +242,59 @@ const matchPerson = (rawWorkspaceId: string, personId: string) =>
     );
   });
 
+/** `GET /api/workspaces/<id>/slack/channels?query&cursor`. */
+const listChannels = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const search = new URL(request.originalUrl).searchParams;
+    const query = search.get("query") ?? "";
+    if (query.length > slackChannelsQueryMaxLength) {
+      return yield* invalidChannelsQuery;
+    }
+    const page = yield* (yield* Slack).channels(member, { query, cursor: search.get("cursor") });
+    return yield* encodeChannelsPage(page, privateResponse);
+  });
+
+/**
+ * `POST /api/workspaces/<id>/slack/links`. Everyone in the workspace
+ * hears `SlackChanged` (the tab, and the channels' Slack mark); the
+ * people put in a new channel get their routing notes and reload their
+ * channels.
+ */
+const linkChannel = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    const body = yield* decodeJsonBody(LinkSlackChannelRequest, invalidLinkRequest);
+    const made = yield* (yield* Slack).link(member, body);
+    if (made.created) {
+      yield* tellNotesChanged(member, made.addedUserIds, { membersChanged: false });
+    }
+    yield* tellSlackChanged(member.workspaceId);
+    return yield* encodeChannelLinked(
+      {
+        _tag: "SlackChannelLinked",
+        linkId: made.linkId,
+        channelId: made.channelId,
+        created: made.created,
+      },
+      privateResponse,
+    );
+  });
+
+/** `DELETE /api/workspaces/<id>/slack/links/<linkId>`. */
+const unlinkChannel = (rawWorkspaceId: string, linkId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    yield* requireJsonContentType;
+    const ended = yield* (yield* Slack).unlink(member, linkId);
+    yield* tellSlackChanged(member.workspaceId);
+    return yield* encodeChannelUnlinked(
+      { _tag: "SlackChannelUnlinked", channelId: ended.channelId },
+      privateResponse,
+    );
+  });
+
 /**
  * The route for a path under `/api/workspaces/<id>/slack`, `segments`
  * being the segments after `slack`.
@@ -217,6 +310,22 @@ export const routeWorkspaceSlack = (
   }
   if (item === undefined) {
     return method === "GET" ? answerFailures(getConnection(rawWorkspaceId)) : undefined;
+  }
+  if (item === "channels") {
+    return second === undefined && third === undefined && method === "GET"
+      ? answerFailures(listChannels(rawWorkspaceId))
+      : undefined;
+  }
+  if (item === "links") {
+    if (third !== undefined) {
+      return undefined;
+    }
+    if (second === undefined) {
+      return method === "POST" ? answerFailures(linkChannel(rawWorkspaceId)) : undefined;
+    }
+    return method === "DELETE"
+      ? answerFailures(unlinkChannel(rawWorkspaceId, decodeSegment(second)))
+      : undefined;
   }
   if (item === "people") {
     if (second === undefined) {
@@ -255,7 +364,7 @@ const finishConnect = Effect.gen(function* () {
   const body = yield* decodeJsonBody(FinishSlackConnectRequest, invalidFinishRequest);
   const finished = yield* (yield* Slack).finish(user, body.code);
   yield* tellSlackChanged(finished.workspaceId);
-  yield* readPeopleInBackground(finished.workspaceId, finished.readPeople);
+  yield* readBothInBackground(finished.workspaceId, finished);
   return yield* encodeFinished(
     {
       _tag: "SlackConnectFinished",
@@ -313,6 +422,145 @@ const PersonEvent = Schema.Struct({
   type: Schema.Literals(["user_change", "team_join"]),
   user: Schema.Struct({ id: Schema.String }),
 });
+
+/**
+ * The channel events Zeke reads, each with only what is read of it, from
+ * the examples of https://docs.slack.dev/reference/events/<name>:
+ * `channel_rename` and `group_rename` carry the channel as an object;
+ * `channel_archive`, `channel_deleted`, `group_deleted`, `channel_shared`,
+ * `channel_unshared` (with `is_ext_shared`), `member_joined_channel` and
+ * `member_left_channel` (with `user`), `channel_left` and `group_left`
+ * carry its id. `channel_id_changed` names the old and new ids. Slack
+ * documents `group_archive`, `group_unarchive` and `channel_unarchive` for
+ * the RTM API only, so the archive of a private channel and every
+ * unarchive come as `message` events of those subtypes, which the
+ * subscribed `message.channels` and `message.groups` deliver; the events
+ * themselves are read too, should Slack send them.
+ */
+const ChannelIdEvent = Schema.Struct({
+  type: Schema.Literals([
+    "channel_archive",
+    "group_archive",
+    "channel_unarchive",
+    "group_unarchive",
+    "channel_deleted",
+    "group_deleted",
+    "channel_shared",
+    "channel_unshared",
+    "channel_left",
+    "group_left",
+  ]),
+  channel: Schema.String,
+  is_ext_shared: Schema.optional(Schema.Boolean),
+});
+
+const RenameEvent = Schema.Struct({
+  type: Schema.Literals(["channel_rename", "group_rename"]),
+  channel: Schema.Struct({ id: Schema.String, name: Schema.String }),
+});
+
+const MemberEvent = Schema.Struct({
+  type: Schema.Literals(["member_joined_channel", "member_left_channel"]),
+  channel: Schema.String,
+  user: Schema.String,
+});
+
+const IdChangedEvent = Schema.Struct({
+  type: Schema.Literal("channel_id_changed"),
+  old_channel_id: Schema.String,
+  new_channel_id: Schema.String,
+});
+
+const ArchiveMessage = Schema.Struct({
+  type: Schema.Literal("message"),
+  subtype: Schema.Literals([
+    "channel_archive",
+    "group_archive",
+    "channel_unarchive",
+    "group_unarchive",
+  ]),
+  channel: Schema.String,
+});
+
+const decodeChannelEvent = Schema.decodeUnknownOption(
+  Schema.Struct({
+    event: Schema.Union([ChannelIdEvent, RenameEvent, MemberEvent, IdChangedEvent, ArchiveMessage]),
+    authorizations: Schema.optional(
+      Schema.Array(Schema.Struct({ user_id: Schema.optional(Schema.String) })),
+    ),
+  }),
+);
+
+/**
+ * A signed event's channel change, or `None` for any other event. Who
+ * left in `channel_left` and `group_left` is the person whose
+ * authorization the event came through: Slack sends those to that person
+ * alone.
+ */
+export const channelEventOf = (json: unknown): Option.Option<SlackChannelEvent> =>
+  decodeChannelEvent(json).pipe(
+    Option.flatMap(({ event, authorizations }): Option.Option<SlackChannelEvent> => {
+      if (event.type === "message") {
+        return Option.some({
+          kind: "archived",
+          slackChannelId: event.channel,
+          archived: event.subtype.endsWith("_archive"),
+        });
+      }
+      switch (event.type) {
+        case "channel_rename":
+        case "group_rename":
+          return Option.some({
+            kind: "renamed",
+            slackChannelId: event.channel.id,
+            name: event.channel.name,
+          });
+        case "member_joined_channel":
+        case "member_left_channel":
+          return Option.some({
+            kind: event.type === "member_joined_channel" ? "memberJoined" : "memberLeft",
+            slackChannelId: event.channel,
+            slackUserId: event.user,
+          });
+        case "channel_id_changed":
+          return Option.some({
+            kind: "idChanged",
+            oldChannelId: event.old_channel_id,
+            newChannelId: event.new_channel_id,
+          });
+        case "channel_archive":
+        case "group_archive":
+        case "channel_unarchive":
+        case "group_unarchive":
+          return Option.some({
+            kind: "archived",
+            slackChannelId: event.channel,
+            archived: event.type.endsWith("_archive"),
+          });
+        case "channel_deleted":
+        case "group_deleted":
+          return Option.some({ kind: "deleted", slackChannelId: event.channel });
+        case "channel_shared":
+        case "channel_unshared":
+          return Option.some({
+            kind: "shared",
+            slackChannelId: event.channel,
+            shared: event.type === "channel_shared" || event.is_ext_shared === true,
+          });
+        case "channel_left":
+        case "group_left": {
+          const userId = authorizations?.[0]?.user_id;
+          return userId === undefined
+            ? Option.none()
+            : Option.some({
+                kind: "memberLeft",
+                slackChannelId: event.channel,
+                slackUserId: userId,
+              });
+        }
+      }
+    }),
+  );
 
 const decodeEnvelope = Schema.decodeUnknownOption(Schema.Union([UrlVerification, EventCallback]));
 const decodeTokensRevoked = Schema.decodeUnknownOption(Schema.Struct({ event: TokensRevoked }));
@@ -411,6 +659,11 @@ const slackEvents = Effect.gen(function* () {
     const changed = decodePersonEvent(json);
     if (Option.isSome(changed)) {
       yield* tellSlackChangedAfter(slack.personChanged(teamId, rawUserOf(json)));
+    }
+  } else {
+    const channelEvent = channelEventOf(json);
+    if (Option.isSome(channelEvent)) {
+      yield* tellSlackChangedAfter(slack.channelChanged(teamId, channelEvent.value));
     }
   }
   return received;

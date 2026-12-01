@@ -185,6 +185,7 @@ describe("connecting a workspace", () => {
             _tag: "SlackConnection",
             available: true,
             people: null,
+            channels: null,
             workspace: null,
             account: null,
           });
@@ -207,10 +208,10 @@ describe("connecting a workspace", () => {
           assert.strictEqual(finished.connection.workspace?.teamName, team.slack.teams.test.name);
           assert.strictEqual(finished.connection.workspace?.connectedByName, "Grace");
           assert.strictEqual(finished.connection.account?.status, "connected");
-          // The finish, then the first read of Slack's people after it.
+          // The finish, then the first reads of Slack's people and channels after it.
           assert.deepStrictEqual(
             slackChangedFor(team).map((entry) => entry.workspaceId),
-            [team.workspaceId, team.workspaceId],
+            [team.workspaceId, team.workspaceId, team.workspaceId],
           );
 
           // The code and the state work once.
@@ -439,8 +440,8 @@ describe("disconnecting, and Slack ending tokens", () => {
           assert.strictEqual(after.workspace?.status, "disconnected");
           assert.strictEqual(after.workspace?.disconnectedBy, "admin");
           assert.deepStrictEqual(team.slack.liveTokens(), []);
-          // The finish, the people read after it, and the disconnect.
-          assert.strictEqual(slackChangedFor(team).length, 3);
+          // The finish, the people and channels reads after it, and the disconnect.
+          assert.strictEqual(slackChangedFor(team).length, 4);
         }),
       ),
     timeout,
@@ -480,8 +481,8 @@ describe("disconnecting, and Slack ending tokens", () => {
           const afterUninstall = yield* read();
           assert.strictEqual(afterUninstall.workspace?.status, "disconnected");
           assert.strictEqual(afterUninstall.workspace?.disconnectedBy, "slack");
-          // The finish, the people read after it, and the two events.
-          assert.strictEqual(slackChangedFor(team).length, 4);
+          // The finish, the people and channels reads after it, and the two events.
+          assert.strictEqual(slackChangedFor(team).length, 5);
         }),
       ),
     timeout,

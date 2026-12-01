@@ -72,6 +72,8 @@ settings:
       - member_left_channel
       - channel_shared
       - channel_unshared
+      - channel_id_changed
+      - group_deleted
       - file_shared
       - file_change
       - file_deleted

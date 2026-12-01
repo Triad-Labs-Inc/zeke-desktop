@@ -220,6 +220,25 @@ const UsersListAnswer = Schema.Struct({
   ),
 });
 
+/**
+ * `conversations.list` and `users.conversations`: each channel is decoded
+ * on its own later (`slackChannelsRead.ts`), so one Slack changed the
+ * shape of skips that channel only.
+ */
+const ConversationsAnswer = Schema.Struct({
+  ok: Schema.Literal(true),
+  channels: Schema.Array(Schema.Unknown),
+  response_metadata: Schema.optional(
+    Schema.Struct({ next_cursor: Schema.optional(Schema.String) }),
+  ),
+});
+
+/** `conversations.history` with `limit=1`: only the newest message's `ts` is read. */
+const HistoryAnswer = Schema.Struct({
+  ok: Schema.Literal(true),
+  messages: Schema.Array(Schema.Struct({ ts: Schema.String })),
+});
+
 const TeamInfoAnswer = Schema.Struct({
   ok: Schema.Literal(true),
   team: Schema.Struct({ id: Schema.String, name: Schema.optional(Schema.String) }),
@@ -287,7 +306,57 @@ export interface SlackApi {
     token: Redacted.Redacted,
     teamId: string,
   ) => Effect.Effect<string | null, SlackCallFailure>;
+  /**
+   * `conversations.list` with `types=public_channel,private_channel` and
+   * `exclude_archived=true`: one page of the public channels, and the
+   * private ones the token's person is in, with `num_members`. Tier 2,
+   * `channels:read` and `groups:read`
+   * (https://docs.slack.dev/reference/methods/conversations.list).
+   */
+  readonly listChannels: (
+    token: Redacted.Redacted,
+    page: { readonly cursor: string | null; readonly limit: number },
+  ) => Effect.Effect<SlackChannelsAnswer, SlackCallFailure>;
+  /**
+   * `users.conversations` with `types=public_channel,private_channel`:
+   * one page of every channel the token's person is in, archived ones
+   * included; Slack leaves out `num_members` and `is_member` here. Tier 3,
+   * `channels:read` and `groups:read`
+   * (https://docs.slack.dev/reference/methods/users.conversations).
+   */
+  readonly listOwnChannels: (
+    token: Redacted.Redacted,
+    page: { readonly cursor: string | null; readonly limit: number },
+  ) => Effect.Effect<SlackChannelsAnswer, SlackCallFailure>;
+  /**
+   * `conversations.history` with `limit=1`: the `ts` of the channel's
+   * newest message, or `null` for an empty channel. Tier 3,
+   * `channels:history` and `groups:history`; a user token reads every
+   * public channel and the private ones its person is in
+   * (https://docs.slack.dev/reference/methods/conversations.history).
+   */
+  readonly newestMessageTs: (
+    token: Redacted.Redacted,
+    slackChannelId: string,
+  ) => Effect.Effect<string | null, SlackCallFailure>;
 }
+
+/** One page of channels, and the next page's cursor (`null` after the last). */
+export interface SlackChannelsAnswer {
+  readonly channels: ReadonlyArray<unknown>;
+  readonly nextCursor: string | null;
+}
+
+const channelsPage = (answer: typeof ConversationsAnswer.Type): SlackChannelsAnswer => {
+  const next = answer.response_metadata?.next_cursor ?? "";
+  return { channels: answer.channels, nextCursor: next === "" ? null : next };
+};
+
+/** The page arguments of a cursored method. */
+const pageForm = (page: { readonly cursor: string | null; readonly limit: number }) =>
+  page.cursor === null
+    ? { limit: String(page.limit) }
+    : { limit: String(page.limit), cursor: page.cursor };
 
 /** Slack's Web API over `fetch`: `globalThis.fetch` in the Worker, the stand-in in tests. */
 export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
@@ -318,15 +387,7 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
   revoke: (token) =>
     callSlack(fetch, "auth.revoke", { kind: "token", token }, {}, RevokeAnswer).pipe(Effect.asVoid),
   listUsers: (token, page) =>
-    callSlack(
-      fetch,
-      "users.list",
-      { kind: "token", token },
-      page.cursor === null
-        ? { limit: String(page.limit) }
-        : { limit: String(page.limit), cursor: page.cursor },
-      UsersListAnswer,
-    ).pipe(
+    callSlack(fetch, "users.list", { kind: "token", token }, pageForm(page), UsersListAnswer).pipe(
       Effect.map((answer) => {
         const next = answer.response_metadata?.next_cursor ?? "";
         return { members: answer.members, nextCursor: next === "" ? null : next };
@@ -336,4 +397,28 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
     callSlack(fetch, "team.info", { kind: "token", token }, { team: teamId }, TeamInfoAnswer).pipe(
       Effect.map((answer) => answer.team.name ?? null),
     ),
+  listChannels: (token, page) =>
+    callSlack(
+      fetch,
+      "conversations.list",
+      { kind: "token", token },
+      { types: "public_channel,private_channel", exclude_archived: "true", ...pageForm(page) },
+      ConversationsAnswer,
+    ).pipe(Effect.map(channelsPage)),
+  listOwnChannels: (token, page) =>
+    callSlack(
+      fetch,
+      "users.conversations",
+      { kind: "token", token },
+      { types: "public_channel,private_channel", exclude_archived: "false", ...pageForm(page) },
+      ConversationsAnswer,
+    ).pipe(Effect.map(channelsPage)),
+  newestMessageTs: (token, slackChannelId) =>
+    callSlack(
+      fetch,
+      "conversations.history",
+      { kind: "token", token },
+      { channel: slackChannelId, limit: "1" },
+      HistoryAnswer,
+    ).pipe(Effect.map((answer) => answer.messages[0]?.ts ?? null)),
 });

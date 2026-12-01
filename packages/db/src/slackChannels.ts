@@ -1,5 +1,5 @@
 import { canManageSlack, canSeeSlackPeople } from "@zeke/shared/workspacePermissions";
-import { and, asc, eq, isNull, lt, lte, or, type SQL, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt, lte, or, type SQL, sql } from "drizzle-orm";
 import type { PgSelect } from "drizzle-orm/pg-core";
 import { Effect, Schema } from "effect";
 import {
@@ -654,10 +654,13 @@ export const releaseSlackChannelsRead = (input: {
  * For the hourly sweep: first makes a read due, from the first page, for
  * connected workspaces whose last read finished more than a day ago (or
  * never ran), then answers the workspaces whose read is due and free to
- * take now, at most `limit` of each.
+ * take now, at most `limit` of each. `onlyWorkspaceIds` keeps the answer
+ * to those workspaces: tests share one Postgres, and one test's sweep must
+ * not read another's channels with its own stand-in for Slack.
  */
 export const listDueSlackChannelsReads = (input: {
   readonly limit: number;
+  readonly onlyWorkspaceIds?: ReadonlyArray<string>;
 }): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
@@ -689,6 +692,12 @@ export const listDueSlackChannelsReads = (input: {
           or(isNull(slackChannelReads.leaseUntil), lt(slackChannelReads.leaseUntil, sql`now()`)),
           or(isNull(slackChannelReads.pausedUntil), lte(slackChannelReads.pausedUntil, sql`now()`)),
           eq(slackWorkspaces.status, "connected"),
+          input.onlyWorkspaceIds === undefined
+            ? undefined
+            : inArray(
+                slackChannelReads.workspaceId,
+                input.onlyWorkspaceIds.filter((id) => uuidShape.test(id)),
+              ),
         ),
       )
       .orderBy(asc(slackChannelReads.startedAt))
