@@ -273,24 +273,24 @@ describe("the unread count", () => {
           yield* drizzle.execute(sql`analyze messages`);
           const member = yield* team.memberOf(team.member);
           // As in `threads.test.ts`: index scans only, so the plan shows which
-          // index serves the count.
-          const plan = yield* inTransaction(drizzle, (tx) =>
+          // index serves the count, whatever statistics the database has
+          // (CI's differ from a developer's). Both plans run under them.
+          const plans = yield* inTransaction(drizzle, (tx) =>
             Effect.gen(function* () {
               yield* tx.execute(sql`set local enable_seqscan = off`);
               yield* tx.execute(sql`set local enable_bitmapscan = off`);
               const result = yield* tx.execute(
                 sql`explain (format json) ${channelSequencesQuery(tx, member).getSQL()}`,
               );
-              return JSON.stringify(result.rows);
+              // The count reads only the rows it can count: none of the copied ones.
+              const analyzed = yield* tx.execute(
+                sql`explain (analyze, format json) ${channelSequencesQuery(tx, member).getSQL()}`,
+              );
+              return { plan: JSON.stringify(result.rows), analyzed };
             }).pipe(Effect.mapError(toDatabaseError)),
           );
-          assert.include(plan, `"Index Name":"messages_unread_idx"`);
-          // The count reads only the rows it can count: none of the copied ones.
-          const analyzed = yield* inTransaction(drizzle, (tx) =>
-            tx.execute(
-              sql`explain (analyze, format json) ${channelSequencesQuery(tx, member).getSQL()}`,
-            ),
-          ).pipe(Effect.mapError(toDatabaseError));
+          assert.include(plans.plan, `"Index Name":"messages_unread_idx"`);
+          const analyzed = plans.analyzed;
           const unreadScan = findPlanNode(analyzed.rows, "messages_unread_idx");
           assert.isDefined(unreadScan);
           const walked =
