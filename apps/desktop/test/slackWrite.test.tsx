@@ -347,10 +347,15 @@ describe("the locked box, more", () => {
     });
     render(<App />);
     await screen.findByText(slackLockedReason);
-    act(() => {
-      window.dispatchEvent(new Event("focus"));
+    // The focus listener is added in an effect after the box renders, so on
+    // a loaded machine the first focus can come before it: focus again until
+    // the reload is asked (this test counts nothing; the next one does).
+    await waitFor(() => {
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(zeke.slackCalls.map((call) => call.name)).toContain("reloadSlack");
     });
-    expect(zeke.slackCalls.map((call) => call.name)).toContain("reloadSlack");
     // The person connected in the browser: the answer unlocks the box.
     act(() => zeke.pushSlack(slack("connected")));
     expect(await screen.findByRole("textbox", { name: "Message #general" })).toBeTruthy();
@@ -383,10 +388,20 @@ describe("the locked box, more", () => {
     render(<App />);
     await screen.findByRole("complementary", { name: "Thread" });
     expect(screen.getAllByText(slackLockedReason)).toHaveLength(2);
+    const reloads = () => zeke.slackCalls.filter((call) => call.name === "reloadSlack").length;
+    // The listener is added in an effect after the boxes render: focus until
+    // it answers, then count what one more focus asks.
+    await waitFor(() => {
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(reloads()).toBeGreaterThan(0);
+    });
+    const before = reloads();
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });
-    expect(zeke.slackCalls.filter((call) => call.name === "reloadSlack")).toHaveLength(1);
+    expect(reloads()).toBe(before + 1);
   });
 
   it("keeps what was typed when the link is turned off meanwhile, and drops Slack's cap", async () => {
