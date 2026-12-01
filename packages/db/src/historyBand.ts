@@ -150,17 +150,35 @@ export const copyOldestTs = (boundaryTs: string, nowMillis: number): string | un
 
 /**
  * Where a copy's replies stop (`slack_history_copies.replies_until`): the
- * link's activation, by Postgres' clock at the link's write, as a Slack
- * `ts`, five seconds late. A thread's reply posted before the link sent
- * an event Zeke did not keep (only linked channels' events are stored),
- * so the copy must take it; one posted after has a live event, which
- * must write it (with its mentions and follows). The two clocks (Slack's
- * `ts`, Postgres' `now()`) are both kept by NTP; the five seconds lean
- * the other way on purpose: a reply posted in the seconds after the link
- * is copied, so it reaches nobody as a mention, rather than lost for
- * want of an event.
+ * moment the link's write is about to commit, by Postgres' clock
+ * (`clock_timestamp()`, taken in the link's last statement, never the
+ * transaction's start, which can be long before: the link waits for the
+ * actor's row, the Slack lock and the channel's row), as a Slack `ts`,
+ * five seconds late. Events are stored only for a committed link, so a
+ * thread's reply posted before that sent an event Zeke did not keep and
+ * the copy must take it; one posted after has a stored live event, which
+ * must write it (with its mentions and follows). The five seconds cover
+ * the commit itself and the skew between Slack's clock and Postgres'
+ * (both kept by NTP), leaning on purpose toward copying: a reply posted
+ * in the seconds after the link reaches nobody as a mention, rather than
+ * being lost for want of an event.
  */
-export const historyRepliesUntil = sql`trunc(extract(epoch from now() + interval '5 seconds'), 6)::text`;
+export const historyRepliesUntil = sql`trunc(extract(epoch from clock_timestamp() + interval '5 seconds'), 6)::text`;
+
+/**
+ * Inside the link's transaction, as its last statement: the copies it
+ * made or resumed (`copyIds`) take their `replies_until` now, the moment
+ * closest to the commit ({@link historyRepliesUntil}). One statement by
+ * the copies' primary keys (step 13 of the lock order).
+ */
+export const stampRepliesUntil = (tx: Transaction, copyIds: ReadonlyArray<string>) =>
+  copyIds.length === 0
+    ? Effect.void
+    : tx
+        .update(slackHistoryCopies)
+        .set({ repliesUntil: historyRepliesUntil })
+        .where(inArray(slackHistoryCopies.id, [...copyIds]))
+        .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
 
 /**
  * Inside a link's transaction, after the channel row's lock: reserves the

@@ -289,7 +289,7 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
             message.ts === thread.ts ||
             (thread.after !== null && !isSlackTsAfter(message.ts, thread.after)) ||
             // Posted after the link: its live event writes it (see the top).
-            (copy.repliesUntil !== null && isSlackTsAfter(message.ts, copy.repliesUntil)) ||
+            isSlackTsAfter(message.ts, copy.repliesUntil) ||
             !isCopiedKind(message) ||
             message.subtype === "tombstone"
           ) {
@@ -693,10 +693,10 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
         return { kind: "ended" } as const;
       }
       yield* sendWoken(saved.woken);
-      if (saved.liveSequence !== null) {
+      if (saved.aboveBandSequence !== null) {
         // Replies above the band: apps read them as new messages, which
         // count for nobody and notify nobody (no facts in the notice).
-        yield* tellHistoryRepliesWritten(saved.place, saved.liveSequence).pipe(
+        yield* tellHistoryRepliesWritten(saved.place, saved.aboveBandSequence).pipe(
           Effect.provideService(Rooms, deps.rooms),
         );
       }

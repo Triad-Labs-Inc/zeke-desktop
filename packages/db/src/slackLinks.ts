@@ -34,6 +34,7 @@ import {
 import {
   reserveSlackHistory,
   resumeSlackHistoryCopies,
+  stampRepliesUntil,
   stopSlackHistoryCopies,
 } from "./historyBand.ts";
 import { findSlackChannelRow, isSlackIdShape } from "./slackChannels.ts";
@@ -392,6 +393,9 @@ const activateLink = (
       ...resumed.resumedIds,
       ...(historyCopyId === null ? [] : [historyCopyId]),
     ];
+    // The link's last statement (every caller commits right after): where
+    // the copies' replies stop is read as close to the commit as can be.
+    yield* stampRepliesUntil(tx, historyCopyIds);
     return { linkId, historyCopyIds };
   });
 

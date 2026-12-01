@@ -3483,13 +3483,14 @@ channel, newest first, through the history queue. Running it is
 - A copied message is a message from Slack as live writes it, with
   `slack_history` set and its `created_at` the `ts`'s own time; its
   mentions show but count for nobody (no `message_mentions` row, no
-  `thread_reads` row, no `ChannelMessage` notice). Each written row, and
-  each parent whose summary a step moves, takes a change of its own, and
-  the step tells `MessagesChanged` with `copied` and `countsChanged`
+  `thread_reads` row, no `ChannelMessage` notice; a reply above the band
+  is the exception, below). Each written row, and each parent whose
+  summary a step moves, takes a change of its own, and the step tells
+  `MessagesChanged` with `copied` and `countsChanged`
   (`tellHistoryCopied`), with `ChannelsChanged` for the channel list's
   progress, at most once a minute per copy (`told_at`) and when it is
-  done; a desktop app takes the rows as late inserts (see "Messages in
-  the desktop app").
+  done or stops; a desktop app takes the rows as late inserts (see
+  "Messages in the desktop app").
 - A step saves over the `version` it read, in one transaction with the
   copy's new place (`walk_ts`, `walk_done`, `threads`), so a message
   delivered twice saves nothing twice and a copy stopped anywhere goes
@@ -3500,8 +3501,8 @@ channel, newest first, through the history queue. Running it is
   So a reply belongs to the copy by its parent's `ts`: the copy reads
   every reply of every thread it copies, to the thread's newest, from
   the step after its parent's, up to the link's time (`replies_until`:
-  the link's activation by Postgres' clock, five seconds late,
-  `historyRepliesUntil`; later replies have live events, held for the
+  the link's commit by Postgres' clock, `clock_timestamp()` in the link's
+  last statement, five seconds late, `historyRepliesUntil`; later replies have live events, held for the
   thread and written by the live path after the copied ones). One at or
   before the boundary goes into the band; one after it, above the band:
   a copied message (no mention row, no `thread_reads`, dated by Slack,

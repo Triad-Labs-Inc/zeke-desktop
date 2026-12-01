@@ -18,7 +18,7 @@ CREATE TABLE "slack_history_copies" (
 	"moved_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"told_at" timestamp with time zone,
 	"untold_lowest" bigint,
-	"replies_until" text,
+	"replies_until" text NOT NULL,
 	"done_at" timestamp with time zone,
 	CONSTRAINT "slack_history_copies_state_check" CHECK ("state" in ('queued', 'copying', 'done', 'failed')),
 	CONSTRAINT "slack_history_copies_failure_check" CHECK (("state" = 'failed') = ("failure" is not null)),

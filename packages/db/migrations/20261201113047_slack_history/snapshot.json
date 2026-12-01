@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "adbce642-860f-49cf-a678-84a611a9597d",
+  "id": "81fe2a3f-e85f-42d4-b80d-7240a39a1ccc",
   "prevIds": [
     "dd3d89f4-582f-4f93-ba37-4b751e7e35fa"
   ],
@@ -568,7 +568,7 @@
         "name": "replies_until",
         "type": "text",
         "typeSchema": null,
-        "notNull": false,
+        "notNull": true,
         "dimensions": 0,
         "default": null,
         "generated": null,

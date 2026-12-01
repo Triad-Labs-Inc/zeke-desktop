@@ -194,12 +194,8 @@ export interface SlackHistoryCopy {
   readonly walkTs: string | null;
   /** Whether the main list is read down to where the copy stops. */
   readonly walkDone: boolean;
-  /**
-   * The newest reply `ts` the copy takes (the link's activation, see
-   * `historyRepliesUntil`), or `null` for every reply (a copy made before
-   * it was kept).
-   */
-  readonly repliesUntil: string | null;
+  /** The newest reply `ts` the copy takes: the link's commit, see `historyRepliesUntil`. */
+  readonly repliesUntil: string;
   readonly threads: ReadonlyArray<SlackHistoryThread>;
   readonly version: number;
 }
@@ -1061,7 +1057,7 @@ export type SlackHistoryStepOutcome =
        * boundary (above the band), for the rooms' `ChannelMessage`; else
        * `null`.
        */
-      readonly liveSequence: number | null;
+      readonly aboveBandSequence: number | null;
       /** How many messages it wrote. */
       readonly copied: number;
       /**
@@ -1246,7 +1242,7 @@ export const saveSlackHistoryStep = (
         const outcome: SlackHistoryStepOutcome = {
           kind: "saved",
           place: placeOf(linked, channel.visibility),
-          liveSequence: written.liveSequence,
+          aboveBandSequence: written.aboveBandSequence,
           copied: written.copied,
           change,
           lowestMainSequence: tell ? untold : null,
@@ -1313,7 +1309,7 @@ const writeCopied = (
       copied: 0,
       change: null,
       lowestMainSequence: null,
-      liveSequence: null,
+      aboveBandSequence: null,
       writtenTses: [] as ReadonlyArray<string>,
     };
     if (wanted.length === 0) {
@@ -1334,7 +1330,7 @@ const writeCopied = (
       mappedRows.filter((row) => row.messageId === null && !row.skipped).map((row) => row.slackTs),
     );
     const fresh: Array<{ readonly message: SlackHistoryMessage; readonly sequence: number }> = [];
-    let liveSequence: number | null = null;
+    let aboveBandSequence: number | null = null;
     const waiting = wanted.filter(
       ({ message }) =>
         !mapped.has(message.ts) ||
@@ -1359,8 +1355,8 @@ const writeCopied = (
         continue;
       }
       if (entry.sequence === "next") {
-        liveSequence = (liveSequence ?? (yield* readLatestSequence(tx, scope))) + 1;
-        fresh.push({ message, sequence: liveSequence });
+        aboveBandSequence = (aboveBandSequence ?? (yield* readLatestSequence(tx, scope))) + 1;
+        fresh.push({ message, sequence: aboveBandSequence });
       } else {
         fresh.push({ message, sequence: entry.sequence });
       }
@@ -1524,7 +1520,7 @@ const writeCopied = (
       change: summaries > 0 || inserted.size > 0 ? change : null,
       lowestMainSequence,
       // The highest sequence written above the band, for the rooms' notice.
-      liveSequence: writtenMessages.reduce<number | null>(
+      aboveBandSequence: writtenMessages.reduce<number | null>(
         (highest, { message, sequence }) =>
           message.aboveBand && (highest === null || sequence > highest) ? sequence : highest,
         null,

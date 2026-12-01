@@ -47,6 +47,7 @@ import {
   messageReactions,
 } from "./schema.ts";
 import { maxSlackHistoryHolds } from "./slackHistory.ts";
+import { lockSlackOf } from "./slackLock.ts";
 import { addToGeneralChannel, peopleKey, restoreConversations } from "./workspaces.ts";
 
 /**
@@ -820,6 +821,25 @@ export const slackHistoryCopiesForTests = (channelId: string) =>
       .where(eq(slackHistoryCopies.channelId, channelId))
       .orderBy(slackHistoryCopies.createdAt)
       .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Holds the workspace's Slack lock, in a transaction of its own, until
+ * `until` ends: a write that needs the lock meanwhile (a link) waits for
+ * it. For tests only.
+ */
+export const holdSlackLockForTests = (input: {
+  readonly workspaceId: string;
+  readonly until: Effect.Effect<void>;
+}) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        yield* lockSlackOf(tx, input.workspaceId);
+        yield* input.until;
+      }),
+    );
   });
 
 /**

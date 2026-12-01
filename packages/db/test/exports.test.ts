@@ -247,6 +247,7 @@ describe("@zeke/db exports", () => {
       "expireWorkspaceInvitesForTests",
       "fillSlackHistoryHoldsForTests",
       "hasSlackPausesForTests",
+      "holdSlackLockForTests",
       "holdSlackPersonMatchForTests",
       "insertMessagesForTests",
       "insertRemovingFilesForTests",

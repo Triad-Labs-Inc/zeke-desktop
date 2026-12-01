@@ -15,6 +15,7 @@ import {
   ageSlackHistoryCopiesForTests,
   channelRowsForTests,
   fillSlackHistoryHoldsForTests,
+  holdSlackLockForTests,
   markSlackChannelPrivateForTests,
   setSlackLinkBoundaryForTests,
   skippedSlackMessagesForTests,
@@ -34,7 +35,7 @@ import {
   workspaceSlackLinkPath,
   workspaceSlackLinksPath,
 } from "@zeke/shared";
-import { Effect } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
 import type { HistorySettings } from "../src/slack/slackHistory.ts";
 import { type FakeSlackMessage, signedEventRequest, slackEvents } from "./fakeSlack.ts";
 import {
@@ -1996,5 +1997,56 @@ describe("copying a linked Slack channel's history", () => {
         { history: smallSteps },
       ),
     timeout,
+  );
+
+  it.live(
+    "a reply posted while the link waits for its locks, before it commits, is still copied: replies stop at the commit",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team, [
+              text(1, "old thread", { thread_ts: at(1), reply_count: 1 }),
+              text(2, "old reply", { thread_ts: at(1) }),
+              text(3, "boundary"),
+            ]);
+            const release = yield* Deferred.make<void>();
+            const holding = yield* onDatabase(
+              team.database,
+              holdSlackLockForTests({
+                workspaceId: team.workspaceId,
+                until: Deferred.await(release),
+              }),
+            ).pipe(Effect.forkChild);
+            yield* Effect.sleep("200 millis");
+            // The link's transaction starts, then waits for the Slack lock.
+            const linking = yield* link(team).pipe(Effect.forkChild);
+            yield* Effect.sleep("6 seconds");
+            // Posted more than five seconds after the link began, before it
+            // commits: Slack's event for it is not stored, so the copy must
+            // take it.
+            const posted = {
+              type: "message",
+              user: dana,
+              text: "posted while linking",
+              ts: `${Math.floor(Date.now() / 1000)}.000100`,
+              thread_ts: at(1),
+            };
+            team.slack.addMessage(general, posted);
+            yield* Deferred.succeed(release, undefined);
+            yield* Fiber.join(holding);
+            const linked = yield* Fiber.join(linking);
+            yield* team.takeHistory();
+            const rows = yield* rowsOf(team, linked);
+            const parent = rows.find((row) => row.text === "old thread");
+            assert.deepStrictEqual(
+              rows.filter((row) => row.parentMessageId === parent?.id).map((row) => row.text),
+              ["old reply", "posted while linking"],
+            );
+          }),
+        undefined,
+        { history: smallSteps },
+      ),
+    timeout * 2,
   );
 });
