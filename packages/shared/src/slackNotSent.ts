@@ -76,6 +76,8 @@ export const slackNotSentSentence = (reason: string | null): string => {
       return "Files aren't sent to Slack yet.";
     case "other-account":
       return "It may already be in Slack from the Slack account you used before.";
+    default:
+      return "Slack refused it.";
   }
 };
 

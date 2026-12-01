@@ -1,4 +1,4 @@
-import { slackTextMaxLength, zekeTextToSlack } from "@zeke/shared/slackText";
+import { slackLengthOf, slackTextMaxLength } from "@zeke/shared/slackText";
 import { canPostInChannel } from "@zeke/shared/workspacePermissions";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
@@ -44,20 +44,26 @@ const isSlackTs = (ts: string) => /^\d{1,12}\.\d{1,9}$/.test(ts);
  *   archived, and not private with a public Zeke channel: exactly when
  *   `findLinkedChannel` would carry Slack's messages into it. There, every
  *   write needs the writer's own connected Slack account
- *   ({@link SlackAccountNeeded}), a message or an edit at most
- *   `slackTextMaxLength` characters ({@link SlackTextTooLong}), and the
- *   write's own transaction inserts its job.
- * - A job is made only for what is in Slack, or on its way
- *   ({@link isInSlack}): a post for a new message (a reply only when its
- *   parent is), an edit, a delete or a reaction for a message the map holds
- *   or whose post is not given up. A message of files alone makes no post
- *   until Zeke copies files to Slack (layer 7).
+ *   ({@link SlackAccountNeeded}; taking one's own reaction back does not),
+ *   a message or an edit at most `slackTextMaxLength` characters as
+ *   Slack's text ({@link SlackTextTooLong}), and the write's own
+ *   transaction inserts its job.
+ * - Every new message gets its post job, and the consumer decides what can
+ *   go: a reply whose thread is not in Slack, and a message of files alone
+ *   until layer 7, fail with their reason, so the author is told. An
+ *   edit, a delete or a reaction gets one only for a message in Slack, or
+ *   on its way ({@link isInSlack}).
  * - A job names the message and the author's Slack user at the write; the
  *   consumer reads the text and the reaction from Zeke when it runs, so the
  *   newest is what Slack gets, and posts only with that Slack user's
  *   token.
- * - A message's jobs run in order ({@link claimSlackJobs} waits for every
- *   earlier one still out), at most {@link slackJobMaxAttempts} times.
+ * - A message's jobs run in order, and an author's posts in a link too
+ *   ({@link claimSlackJobs} waits for every earlier one still out), at
+ *   most {@link slackJobMaxAttempts} times. A message holds at most one
+ *   post still to do (`slack_outbound_open_post_idx`).
+ * - Every step of a consumer after its claim checks that the claim is
+ *   still its own (`claimedAs`, by the job's `attempts`, which every claim
+ *   moves), so a consumer that ran past its lease writes nothing.
  * - Echoes. Slack sends the events of the person's own posts back:
  *   {@link listSlackPostsOut} finds the posts whose call may be out, for
  *   the event of one to wait for the answer or be adopted
@@ -181,28 +187,9 @@ export const checkSlackAccount = (sync: SlackSync): Effect.Effect<string, SlackA
     : Effect.succeed(sync.slackUserId);
 
 /**
- * A stand-in Slack user for {@link slackLengthOf}: as long as a real id
- * (Slack's are 9 to 11 characters today), so a mention counts about as it
- * will in Slack.
- */
-const lengthStandInSlackUser = "U0000000000";
-
-/**
- * How long `text` is once written as Slack's text (`zekeTextToSlack`),
- * with every mentioned member counted as a Slack mention: names are not
- * read here. Slack's entities (`&amp;`, `&lt;`, `&gt;`) are what lengthen
- * a pasted text; a member with no Slack person, written by name when the
- * job runs, can still lengthen it, which the consumer checks again.
- */
-export const slackLengthOf = (text: string) =>
-  zekeTextToSlack(text, {
-    person: () => ({ kind: "slack", slackUserId: lengthStandInSlackUser, name: "" }),
-  }).length;
-
-/**
  * {@link checkSlackAccount}, and for a message or an edit, a text of at
  * most `slackTextMaxLength` characters written as Slack's
- * ({@link SlackTextTooLong}, {@link slackLengthOf}), so a message Slack
+ * ({@link SlackTextTooLong}, `slackLengthOf`), so a message Slack
  * would refuse is refused before it shows.
  */
 export const checkSlackWrite = (
@@ -606,7 +593,7 @@ export const readSlackJobFacts = (
         parentMessageId: row.parent_message_id,
         alsoInChannel: row.also_in_channel === true,
         mentionedUserIds: mentionedUserIdsOf(row.mentions),
-        fileCount: Number(row.file_count ?? 0),
+        fileCount: row.file_count ?? 0,
       },
       slackTs: row.slack_ts,
       parentTs: row.parent_ts,

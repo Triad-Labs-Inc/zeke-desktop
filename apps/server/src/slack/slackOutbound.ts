@@ -53,7 +53,8 @@ import { backoffSeconds, comparableSlackText } from "./slackInbound.ts";
  * - `post`: the message's text as Slack mrkdwn (`zekeTextToSlack`), its
  *   mentions written as Slack's for the members matched to Slack people;
  *   a reply under its parent's Slack `ts` (waiting while the parent's own
- *   post is out), `reply_broadcast` for one also sent to the channel. The
+ *   post is out), `reply_broadcast` for one also sent to the channel;
+ *   `@channel` and `@here` as Slack's broadcast only in the main list. The
  *   answer's `ts` goes in the map in the same step as the job is done. A
  *   message deleted before it ran posts nothing. Files come with layer 7:
  *   its text alone goes now.
@@ -76,10 +77,15 @@ import { backoffSeconds, comparableSlackText } from "./slackInbound.ts";
  * a try; a token Slack says is dead marks the account (`withJobToken`)
  * and the job fails (`account`), as one with no account does; Slack's
  * refusals become the job's failure (`not-in-channel`, `channel-closed`,
- * `too-long`, `not-allowed`, `refused`); Slack out of reach is tried again
- * after a backoff, at most `slackJobMaxAttempts` times. A failed job
- * stamps its message, and the room hears it, so the author's app shows
- * "Not sent to Slack" with Try again.
+ * `too-long`, `not-allowed`, `restricted`, `refused`; a missing scope is
+ * `account`); Slack out of reach, its own passing trouble answered as
+ * `ok: false` included, is tried again after a backoff, at most
+ * `slackJobMaxAttempts` times. What cannot go fails with its reason too:
+ * the link turned off on the way (`link-off`), a reply whose thread is not
+ * in Slack (`no-thread`), a message of files alone (`files-only`, until
+ * layer 7), a boundary not read in five minutes (`unavailable`). A failed
+ * job stamps its message, and the room hears it, so the author's app shows
+ * "Not sent to Slack" and why, with Try again where it can help.
  *
  * Logs are fixed sentences: never a text, a name, a token or an id.
  */

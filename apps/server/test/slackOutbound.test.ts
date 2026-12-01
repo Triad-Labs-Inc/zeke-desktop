@@ -3,6 +3,7 @@ import {
   type ChannelMessage,
   claimSlackJobs,
   clearSlackLiveReadWaiting,
+  DatabaseError,
   findChannelAccess,
   findWorkspaceMember,
   listMessagesBefore,
@@ -1160,28 +1161,28 @@ describe("what members write in a channel synced with Slack", () => {
   );
 });
 
+/** Hands every job still to do to the consumer again, due now. */
+const dueAgain = (team: SlackTeam) =>
+  Effect.gen(function* () {
+    yield* onDatabase(team.database, makeSlackJobsDueForTests(team.workspaceId));
+    team.outbound.splice(0);
+    team.outbound.push(...(yield* jobs(team)).map((job) => job.id));
+    return yield* team.takeOutbound();
+  });
+
+const retryAs = (team: SlackTeam, linked: Linked, messageId: string, session?: TestSession) =>
+  Effect.gen(function* () {
+    return yield* expectJson(
+      yield* team.fetchSlack(
+        messageSlackRetryPath(team.workspaceId, linked.channelId, messageId),
+        jsonRequest("POST", (session ?? team.linus).token, {}),
+      ),
+      200,
+      SlackSyncRetried,
+    );
+  });
+
 describe("writing to Slack: the review's fixes", () => {
-  /** Hands every job still to do to the consumer again, due now. */
-  const again = (team: SlackTeam) =>
-    Effect.gen(function* () {
-      yield* onDatabase(team.database, makeSlackJobsDueForTests(team.workspaceId));
-      team.outbound.splice(0);
-      team.outbound.push(...(yield* jobs(team)).map((job) => job.id));
-      return yield* team.takeOutbound();
-    });
-
-  const retry = (team: SlackTeam, linked: Linked, messageId: string, session = team.linus) =>
-    Effect.gen(function* () {
-      return yield* expectJson(
-        yield* team.fetchSlack(
-          messageSlackRetryPath(team.workspaceId, linked.channelId, messageId),
-          jsonRequest("POST", session.token, {}),
-        ),
-        200,
-        SlackSyncRetried,
-      );
-    });
-
   it.live(
     "a lost post's read that covers its whole window forgets its progress, so the next read covers it all again",
     () =>
@@ -1203,7 +1204,7 @@ describe("writing to Slack: the review's fixes", () => {
           const historyCalls = () =>
             team.slack.calls.filter((call) => call === "conversations.history").length;
           const before = historyCalls();
-          yield* again(team);
+          yield* dueAgain(team);
           // Three pages, none with it: unknown still, and no progress kept.
           assert.strictEqual(historyCalls() - before, 3);
           const [looked] = yield* jobs(team);
@@ -1211,7 +1212,7 @@ describe("writing to Slack: the review's fixes", () => {
           assert.isNull(looked?.slackTs ?? null);
           // The next read covers the whole window again.
           const second = historyCalls();
-          yield* again(team);
+          yield* dueAgain(team);
           assert.strictEqual(historyCalls() - second, 3);
           assert.strictEqual(writesOf(team, "chat.postMessage").length, 0);
         }),
@@ -1235,14 +1236,14 @@ describe("writing to Slack: the review's fixes", () => {
           );
           yield* team.takeOutbound();
           yield* onDatabase(team.database, ageSlackJobsForTests(team.workspaceId, 300));
-          yield* again(team);
+          yield* dueAgain(team);
           // And a second top-level message of the same text, whose call was
           // lost too (it waited for Linus's reply to be given up).
           team.slack.failNext("chat.postMessage");
           const twice = yield* sent(team, linked, team.linus, "Same words");
           yield* team.takeOutbound();
           yield* onDatabase(team.database, ageSlackJobsForTests(team.workspaceId, 300));
-          yield* again(team);
+          yield* dueAgain(team);
           // Neither took the parent's Slack message: both are left to their author.
           assert.isNull(yield* slackTsOf(team, reply.message.id));
           assert.isNull(yield* slackTsOf(team, twice.id));
@@ -1269,9 +1270,9 @@ describe("writing to Slack: the review's fixes", () => {
           assert.isNotNull(job?.sentText ?? null);
           // An edit meeting `fatal_error` is tried again, counted.
           team.slack.refuseCalls("chat.postMessage", null);
-          yield* again(team);
+          yield* dueAgain(team);
           yield* onDatabase(team.database, ageSlackJobsForTests(team.workspaceId, 300));
-          yield* again(team);
+          yield* dueAgain(team);
           const [posted] = yield* jobs(team);
           assert.strictEqual(posted?.state, "failed");
           assert.strictEqual(posted?.failure, "unavailable");
@@ -1390,8 +1391,8 @@ describe("writing to Slack: the review's fixes", () => {
           assert.strictEqual(writesOf(team, "chat.postMessage").length, 1);
           // Five minutes on the first is given up; the second goes.
           yield* onDatabase(team.database, ageSlackJobsForTests(team.workspaceId, 300));
-          yield* again(team);
-          yield* again(team);
+          yield* dueAgain(team);
+          yield* dueAgain(team);
           assert.isNull(yield* slackTsOf(team, first.id));
           assert.isNotNull(yield* slackTsOf(team, second.id));
         }),
@@ -1489,14 +1490,14 @@ describe("writing to Slack: the review's fixes", () => {
           yield* team.takeOutbound();
           assert.strictEqual((yield* jobs(team))[0]?.state, "queued");
           yield* onDatabase(team.database, ageSlackJobsForTests(team.workspaceId, 300));
-          yield* again(team);
+          yield* dueAgain(team);
           const [failed] = yield* jobs(team);
           assert.strictEqual(failed?.state, "failed");
           assert.strictEqual(failed?.failure, "unavailable");
           assert.isTrue(written(yield* mainList(team, linked))[0]?.slackNotSent);
           // Try again waits again, each wait counted now.
-          yield* retry(team, linked, saved.id);
-          yield* again(team);
+          yield* retryAs(team, linked, saved.id);
+          yield* dueAgain(team);
           const [waiting] = yield* jobs(team);
           assert.strictEqual(waiting?.state, "queued");
           assert.strictEqual(waiting?.attempts, 1);
@@ -1515,7 +1516,7 @@ describe("writing to Slack: the review's fixes", () => {
           const saved = yield* sent(team, linked, team.linus, "Under my old account");
           yield* team.takeOutbound();
           yield* onDatabase(team.database, ageSlackJobsForTests(team.workspaceId, 300));
-          yield* again(team);
+          yield* dueAgain(team);
           assert.strictEqual((yield* jobs(team))[0]?.failure, "unavailable");
           // Linus connects another Slack account of the same Slack.
           const otherLinus = { id: "U0000LIN02", teamId: team.slack.teams.test.id };
@@ -1528,7 +1529,7 @@ describe("writing to Slack: the review's fixes", () => {
             purpose: "own",
           });
           yield* finish(team, team.linus, own.finishCode);
-          const retried = yield* retry(team, linked, saved.id);
+          const retried = yield* retryAs(team, linked, saved.id);
           assert.strictEqual(retried.queued, 0);
           const [held] = yield* jobs(team);
           assert.strictEqual(held?.state, "failed");
@@ -1537,7 +1538,7 @@ describe("writing to Slack: the review's fixes", () => {
             written(yield* mainList(team, linked))[0]?.slackNotSentReason,
             "other-account",
           );
-          yield* again(team);
+          yield* dueAgain(team);
           assert.strictEqual(writesOf(team, "chat.postMessage").length, 0);
         }),
       ),
@@ -1567,9 +1568,9 @@ describe("writing to Slack: the review's fixes", () => {
           const jobsBefore = (yield* jobs(team)).length;
           assert.strictEqual((yield* react(false)).status, 200);
           assert.strictEqual((yield* jobs(team)).length, jobsBefore);
-          const again = yield* react(true);
-          assert.strictEqual(again.status, 403);
-          assert.include(yield* bodyText(again), slackAccountNeededRefusal);
+          const refusedAdd = yield* react(true);
+          assert.strictEqual(refusedAdd.status, 403);
+          assert.include(yield* bodyText(refusedAdd), slackAccountNeededRefusal);
         }),
       ),
     timeout,
@@ -1615,7 +1616,7 @@ describe("writing to Slack: the review's fixes", () => {
             team.database,
             insertSecondSlackPostForTests(job?.id ?? ""),
           ).pipe(Effect.flip);
-          assert.strictEqual(second._tag, "DatabaseError");
+          assert.instanceOf(second, DatabaseError);
           // Once done, another post of it (none is made) would be allowed.
           yield* team.takeOutbound();
           yield* onDatabase(team.database, insertSecondSlackPostForTests(job?.id ?? ""));

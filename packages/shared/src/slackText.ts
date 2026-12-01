@@ -555,12 +555,12 @@ class ZekeConverter {
         }
         case "mention": {
           const mention = piece.mention;
-          const plain = mention.kind === "channel" ? "@channel" : "@here";
+          const asText = mention.kind === "channel" ? "@channel" : "@here";
           written +=
             mention.kind === "person"
               ? this.person(mention.userId)
               : this.context.broadcast === false
-                ? plain
+                ? asText
                 : this.token(mention.kind === "channel" ? "<!channel>" : "<!here>");
           break;
         }
@@ -626,6 +626,27 @@ const slackTokensIn = (text: string) => Array.from(text.matchAll(/<[^<>]*>/g), (
  */
 export const zekeTextToSlack = (text: string, context: ZekeTextContext): string =>
   convertZekeText(text, context).text;
+
+/**
+ * A stand-in Slack user for {@link slackLengthOf}: as long as a real id
+ * (Slack's are 9 to 11 characters today), so a mention counts about as it
+ * will in Slack.
+ */
+const lengthStandInSlackUser = "U0000000000";
+
+/**
+ * How long `text` is once written as Slack's text ({@link zekeTextToSlack}),
+ * with every mentioned member counted as a Slack mention: names are not
+ * read. Slack's entities (`&amp;`, `&lt;`, `&gt;`) are what lengthen a
+ * pasted text. The server refuses a message or an edit in a channel synced
+ * with Slack past {@link slackTextMaxLength} by it, and the window's box
+ * counts the same; a member with no Slack person, written by name when the
+ * job runs, can still lengthen it, which the consumer checks again.
+ */
+export const slackLengthOf = (text: string) =>
+  zekeTextToSlack(text, {
+    person: () => ({ kind: "slack", slackUserId: lengthStandInSlackUser, name: "" }),
+  }).length;
 
 /**
  * {@link zekeTextToSlack} with whether its fallback gave the result: the

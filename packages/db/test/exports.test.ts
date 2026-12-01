@@ -227,7 +227,6 @@ describe("@zeke/db exports", () => {
       "slackInboxRowsWaiting",
       "slackJobMaxAttempts",
       "slackJobsWaiting",
-      "slackLengthOf",
       "slackLiveReadWaiting",
       "slackMessageOfTs",
       "slackPauseLeft",
