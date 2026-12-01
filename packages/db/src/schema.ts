@@ -666,9 +666,25 @@ export interface StoredMentions {
  * index `messages_main_list_idx` is built on this condition, and every
  * main-list query repeats it through {@link isMainListRow}: Postgres uses
  * a partial index only for a query whose condition implies the index's.
+ * The unread count repeats {@link isUnreadCandidateRow} instead, the
+ * condition of `messages_unread_idx`.
  */
 const mainListCondition = (parentMessageId: AnyPgColumn, alsoInChannel: AnyPgColumn) =>
   sql`(${parentMessageId} is null or ${alsoInChannel})`;
+
+/**
+ * A main-list row the Slack history copy did not write: the condition of
+ * the partial index `messages_unread_idx`, which the unread count repeats
+ * through {@link isUnreadCandidateRow}. Copied rows are never unread, and
+ * a channel's copied history can be 180 days of rows: walked through
+ * `messages_main_list_idx`, every one of them would be read from the
+ * table and passed over, for someone behind the band, on every count.
+ */
+const unreadCandidateCondition = (
+  parentMessageId: AnyPgColumn,
+  alsoInChannel: AnyPgColumn,
+  copiedFromSlack: AnyPgColumn,
+) => sql`${mainListCondition(parentMessageId, alsoInChannel)} and not ${copiedFromSlack}`;
 
 /**
  * The messages of a channel. Deleting the channel (through its workspace)
@@ -847,6 +863,15 @@ export const messages = pgTable(
     index("messages_main_list_idx")
       .on(table.channelId, table.sequence)
       .where(mainListCondition(table.parentMessageId, table.alsoInChannel)),
+    // The unread count: the main list without what the Slack history copy
+    // wrote, so the count never walks a copied band. Built without
+    // `concurrently` by the Slack history layer's migration, before the
+    // first deploy (see `messages_slack_author_idx`).
+    index("messages_unread_idx")
+      .on(table.channelId, table.sequence)
+      .where(
+        unreadCandidateCondition(table.parentMessageId, table.alsoInChannel, table.copiedFromSlack),
+      ),
     // A thread's pages, and the parent foreign key's lookup on delete, one
     // query per deleted message. Postgres takes this index for that lookup
     // only while its statistics know the channel is long; statistics older
@@ -913,6 +938,16 @@ export const messages = pgTable(
 
 /** {@link mainListCondition} over `messages`, for every main-list query. */
 export const isMainListRow = mainListCondition(messages.parentMessageId, messages.alsoInChannel);
+
+/**
+ * {@link unreadCandidateCondition} over `messages`: the unread count
+ * repeats it so `messages_unread_idx` serves it.
+ */
+export const isUnreadCandidateRow = unreadCandidateCondition(
+  messages.parentMessageId,
+  messages.alsoInChannel,
+  messages.copiedFromSlack,
+);
 
 /** A row that is not deleted: the unread count's, an edit's and a delete's. */
 export const isNotDeleted = sql`${messages.deletedAt} is null`;

@@ -229,15 +229,19 @@ export const insertMessagesForTests = (input: {
   readonly authorUserId: string;
   readonly count: number;
   readonly parentMessageId?: string;
+  /** Marks them as the Slack history copy's rows (`copied_from_slack`). */
+  readonly copiedFromSlack?: boolean;
 }): Effect.Effect<void, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     const parentMessageId = input.parentMessageId ?? null;
+    const copiedFromSlack = input.copiedFromSlack ?? false;
     yield* drizzle
       .execute(
-        sql`insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, parent_message_id)
+        sql`insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, parent_message_id, copied_from_slack)
           select ${input.workspaceId}::uuid, ${input.channelId}::uuid, latest.sequence + n,
-            ${input.authorUserId}, gen_random_uuid(), 'Message ' || n, ${parentMessageId}::uuid
+            ${input.authorUserId}, gen_random_uuid(), 'Message ' || n, ${parentMessageId}::uuid,
+            ${copiedFromSlack}::boolean
           from generate_series(1, ${input.count}::int) as n,
             (select coalesce(max(sequence), 0) as sequence from ${messages}
               where channel_id = ${input.channelId}::uuid) as latest`,

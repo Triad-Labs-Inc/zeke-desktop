@@ -21,7 +21,7 @@ CREATE TABLE "slack_history_copies" (
 	"replies_until" text NOT NULL,
 	"waiting" text,
 	"done_at" timestamp with time zone,
-	CONSTRAINT "slack_history_copies_waiting_check" CHECK ("waiting" is null or "waiting" in ('rate-limited', 'no-reader', 'channel-closed')),
+	CONSTRAINT "slack_history_copies_waiting_check" CHECK ("waiting" is null or "waiting" in ('rate-limited', 'no-reader', 'archived', 'starting')),
 	CONSTRAINT "slack_history_copies_state_check" CHECK ("state" in ('queued', 'copying', 'done', 'failed')),
 	CONSTRAINT "slack_history_copies_failure_check" CHECK (("state" = 'failed') = ("failure" is not null)),
 	CONSTRAINT "slack_history_copies_top_check" CHECK ("top" >= 1),
@@ -49,6 +49,7 @@ CREATE TABLE "slack_live_reads_waiting" (
 --> statement-breakpoint
 ALTER TABLE "messages" ADD COLUMN "slack_history" boolean DEFAULT false NOT NULL;--> statement-breakpoint
 ALTER TABLE "messages" ADD COLUMN "copied_from_slack" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+CREATE INDEX "messages_unread_idx" ON "messages" ("channel_id","sequence") WHERE ("parent_message_id" is null or "also_in_channel") and not "copied_from_slack";--> statement-breakpoint
 CREATE INDEX "slack_history_copies_link_idx" ON "slack_history_copies" ("link_id","created_at");--> statement-breakpoint
 CREATE INDEX "slack_history_copies_channel_idx" ON "slack_history_copies" ("channel_id","workspace_id");--> statement-breakpoint
 CREATE INDEX "slack_history_copies_due_idx" ON "slack_history_copies" ("moved_at") WHERE "state" in ('queued', 'copying');--> statement-breakpoint

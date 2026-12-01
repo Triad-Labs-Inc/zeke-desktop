@@ -35,7 +35,9 @@ export const slackHistoryFailures = [
  * - `rate-limited`: Slack asked it to wait (or a live read waits for the
  *   same method, and live reads go first);
  * - `no-reader`: nobody connected can read the channel in Slack;
- * - `channel-closed`: the Slack channel is archived, or the last read did
- *   not see it.
+ * - `archived`: the Slack channel is archived, or the last read did
+ *   not see it;
+ * - `starting`: the link has not read the channel's newest message in
+ *   Slack yet (its boundary), so the copy cannot start.
  */
-export const slackHistoryWaitings = ["rate-limited", "no-reader", "channel-closed"] as const;
+export const slackHistoryWaitings = ["rate-limited", "no-reader", "archived", "starting"] as const;

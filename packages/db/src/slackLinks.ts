@@ -1281,7 +1281,7 @@ export const findLinkedChannel = (input: {
  * {@link findLinkedChannel}: when the link no longer receives messages,
  * answers why instead, `unlinked` (the link is not active, or its
  * workspace is not connected), `slack-channel-closed` (its Slack channel
- * is deleted) or `slack-channel-paused` (archived, or `gone`: it may come
+ * is deleted) or `slack-channel-archived` (archived, or `gone`: it may come
  * back), so a copy never writes into it. One
  * statement through the primary keys and the connected team's row. Never
  * exported from the package.
@@ -1289,7 +1289,7 @@ export const findLinkedChannel = (input: {
 export const findLinkedChannelOfLink = (
   linkId: string,
 ): Effect.Effect<
-  LinkedChannel | "unlinked" | "slack-channel-closed" | "slack-channel-paused",
+  LinkedChannel | "unlinked" | "slack-channel-closed" | "slack-channel-archived",
   DatabaseError,
   Database
 > =>
@@ -1346,5 +1346,5 @@ export const findLinkedChannelOfLink = (
     }
     // A deleted Slack channel is for good; an archived one, or one the last
     // read did not see, may come back.
-    return deleted ? "slack-channel-closed" : "slack-channel-paused";
+    return deleted ? "slack-channel-closed" : "slack-channel-archived";
   }).pipe(Effect.withSpan("findLinkedChannelOfLink"));

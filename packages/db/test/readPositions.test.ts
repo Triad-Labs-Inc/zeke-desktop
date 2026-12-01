@@ -238,7 +238,7 @@ describe("the unread count", () => {
   );
 
   it.live(
-    "is read through messages_main_list_idx",
+    "is read through messages_unread_idx, which holds no copied row, so a copied band is never walked",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -257,6 +257,18 @@ describe("the unread count", () => {
             authorUserId: team.owner,
             count: 500,
           });
+          // The member has read everything so far; above their position, a
+          // copied band of Slack history, and one live message after it.
+          const access = yield* team.accessOf(team.member, team.generalId);
+          yield* markChannelRead(access, 2_000);
+          yield* insertMessagesForTests({
+            workspaceId: team.workspaceId,
+            channelId: team.generalId,
+            authorUserId: team.owner,
+            count: 5_000,
+            copiedFromSlack: true,
+          });
+          yield* team.send(team.owner, team.generalId, "after the band");
           const drizzle = drizzleOf(yield* Database);
           yield* drizzle.execute(sql`analyze messages`);
           const member = yield* team.memberOf(team.member);
@@ -272,12 +284,52 @@ describe("the unread count", () => {
               return JSON.stringify(result.rows);
             }).pipe(Effect.mapError(toDatabaseError)),
           );
-          assert.include(plan, `"Index Name":"messages_main_list_idx"`);
+          assert.include(plan, `"Index Name":"messages_unread_idx"`);
+          // The count reads only the rows it can count: none of the copied ones.
+          const analyzed = yield* inTransaction(drizzle, (tx) =>
+            tx.execute(
+              sql`explain (analyze, format json) ${channelSequencesQuery(tx, member).getSQL()}`,
+            ),
+          ).pipe(Effect.mapError(toDatabaseError));
+          const unreadScan = findPlanNode(analyzed.rows, "messages_unread_idx");
+          assert.isDefined(unreadScan);
+          const walked =
+            Number(unreadScan?.get("Actual Rows") ?? 0) +
+            Number(unreadScan?.get("Rows Removed by Filter") ?? 0);
+          assert.isBelow(walked, 200);
+          const [general] = (yield* listChannelSequences(member)).filter(
+            (entry) => entry.channelId === team.generalId,
+          );
+          assert.strictEqual(general?.unreadCount, 1);
         }),
       ),
     timeout,
   );
 });
+
+/** The fields of the first node of an `explain (format json)` plan that scans `indexName`. */
+const findPlanNode = (
+  rows: ReadonlyArray<unknown>,
+  indexName: string,
+): ReadonlyMap<string, unknown> | undefined => {
+  const visit = (node: unknown): ReadonlyMap<string, unknown> | undefined => {
+    if (typeof node !== "object" || node === null) {
+      return undefined;
+    }
+    const fields = new Map<string, unknown>(Object.entries(node));
+    if (fields.get("Index Name") === indexName) {
+      return fields;
+    }
+    for (const value of fields.values()) {
+      const found = visit(value);
+      if (found !== undefined) {
+        return found;
+      }
+    }
+    return undefined;
+  };
+  return visit(rows);
+};
 
 describe("markChannelRead", () => {
   it.live(

@@ -657,7 +657,7 @@ export interface ChannelSequenceOfMember {
  * Each channel also carries its latest change (`latestChangeOf`, one row
  * from the end of `messages_channel_id_change_idx`), the member's read
  * position, its unread count and its mention count, worked out here in the same query
- * (`unreadCountOf`, served by `messages_main_list_idx`, and
+ * (`unreadCountOf`, served by `messages_unread_idx`, and
  * `mentionCountOf`, served by `message_mentions_count_idx`, both capped),
  * so no send ever writes read state.
  */

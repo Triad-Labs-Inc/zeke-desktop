@@ -22,7 +22,13 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
-import { copyOldestTs, failedCopy, historySequenceOf, tsMicros } from "./historyBand.ts";
+import {
+  copyOldestTs,
+  failedCopy,
+  historySequenceOf,
+  releaseHeldEvents,
+  tsMicros,
+} from "./historyBand.ts";
 import { latestChangeOf } from "./latestSequence.ts";
 import { readLatestSequence } from "./messageRows.ts";
 import { resolveMentionsOfMany } from "./mentions.ts";
@@ -76,7 +82,7 @@ import { activeMember, uuidShape } from "./workspaces.ts";
  *    whose link is off, or whose Slack channel is deleted, ends `failed`
  *    (`unlinked` or `slack-channel-closed`, {@link failSlackHistoryCopy},
  *    which releases its holds); one whose Slack channel is archived or
- *    gone waits (`waiting: channel-closed`), and the hourly sweep sends it
+ *    gone waits (`waiting: archived`), and the hourly sweep sends it
  *    again until the channel reopens. The step that saves re-checks both
  *    under the channel lock, so a copy never writes into such a link.
  *    Every write that turns a link off also fails its copies
@@ -241,7 +247,7 @@ export const findSlackHistoryCopy = (
     }
   | { readonly kind: "closed"; readonly failure: ClosedLinkFailure }
   /** Its Slack channel is archived or not seen: the copy waits for it (`markSlackHistoryWaiting`). */
-  | { readonly kind: "paused" }
+  | { readonly kind: "archived" }
   | undefined,
   DatabaseError,
   Database
@@ -279,8 +285,8 @@ export const findSlackHistoryCopy = (
       return undefined;
     }
     const linked = yield* findLinkedChannelOfLink(row.linkId);
-    if (linked === "slack-channel-paused") {
-      return { kind: "paused" } as const;
+    if (linked === "slack-channel-archived") {
+      return { kind: "archived" } as const;
     }
     if (typeof linked === "string") {
       return { kind: "closed", failure: linked } as const;
@@ -382,7 +388,7 @@ export const failSlackHistoryCopy = (
  * Inside a step's transaction, after `lockLinked` answered nothing: the
  * linked Slack channel's state, to tell a link turned off (`open`) from a
  * deleted Slack channel (`deleted`) and one archived or not seen by the
- * last read (`paused`, which may come back). One statement by the Slack
+ * last read (`archived`, which may come back). One statement by the Slack
  * channel's key.
  */
 const slackChannelStateOf = (tx: Transaction, linked: LinkedChannel) =>
@@ -401,15 +407,15 @@ const slackChannelStateOf = (tx: Transaction, linked: LinkedChannel) =>
     )
     .pipe(
       Effect.mapError(toDatabaseError),
-      Effect.map(([row]): "open" | "deleted" | "paused" =>
-        row === undefined || row.gone || row.isArchived
-          ? row?.isDeleted === true
-            ? "deleted"
-            : "paused"
-          : row.isDeleted
-            ? "deleted"
-            : "open",
-      ),
+      Effect.map(([row]): "open" | "deleted" | "archived" => {
+        if (row?.isDeleted === true) {
+          return "deleted";
+        }
+        if (row === undefined || row.gone || row.isArchived) {
+          return "archived";
+        }
+        return "open";
+      }),
     );
 
 /** Copy `copyId` still to do waits, for `reason`, until a step saves (one statement). */
@@ -431,7 +437,8 @@ const markWaiting = (
 
 /**
  * Copy `copyId`, still to do, is not moving for `reason` (Slack asked to
- * wait, nobody can read the channel, its Slack channel is archived): the
+ * wait, nobody can read the channel, its Slack channel is archived, its
+ * boundary is not read yet): the
  * window says so (`SlackHistory.waiting`) until a step saves. Its
  * `moved_at` moves too, so the hourly sweep sends it again in turn, never
  * first every time. One statement by the primary key.
@@ -458,33 +465,13 @@ const releaseHolds = (
   workspaceId: string,
   slackChannelId: string,
 ) =>
-  Effect.gen(function* () {
-    const left = yield* tx
-      .delete(slackHistoryHolds)
-      .where(
-        and(
-          eq(slackHistoryHolds.workspaceId, workspaceId),
-          eq(slackHistoryHolds.slackChannelId, slackChannelId),
-        ),
-      )
-      .returning({ inboxId: slackHistoryHolds.inboxId })
-      .pipe(Effect.mapError(toDatabaseError));
-    if (left.length > 0) {
-      yield* tx
-        .update(slackInbox)
-        .set({ nextTryAt: sql`now()` })
-        .where(
-          and(
-            inArray(
-              slackInbox.id,
-              left.map((row) => row.inboxId),
-            ),
-            eq(slackInbox.state, "queued"),
-          ),
-        )
-        .pipe(Effect.mapError(toDatabaseError));
-    }
-  });
+  releaseHeldEvents(
+    tx,
+    and(
+      eq(slackHistoryHolds.workspaceId, workspaceId),
+      eq(slackHistoryHolds.slackChannelId, slackChannelId),
+    ),
+  ).pipe(Effect.asVoid);
 
 /**
  * Ends copy `copyId` for good, `failed` with `bad-data`: a step's write
@@ -680,7 +667,7 @@ const changedIfLinkMoved = <A, R>(
 
 /**
  * Inside a step's transaction, with what `lockLinked` answered: `open`
- * with the locked channel while the link receives messages; `paused`,
+ * with the locked channel while the link receives messages; `archived`,
  * the copy marked waiting, for a Slack channel archived or gone; else the
  * copy ends `failed` (`unlinked` for a link turned off or a workspace
  * disconnected, `slack-channel-closed` for a Slack channel deleted) in
@@ -699,7 +686,7 @@ const closedUnderLock = <C>(
       readonly failure: ClosedLinkFailure;
       readonly untold: UntoldSlackHistoryRows | null;
     }
-  | { readonly kind: "paused" }
+  | { readonly kind: "archived" }
   | { readonly kind: "changed" },
   DatabaseError
 > =>
@@ -724,11 +711,11 @@ const closedUnderLock = <C>(
       return { kind: "changed" } as const;
     }
     const state = yield* slackChannelStateOf(tx, linked);
-    if (state === "paused") {
+    if (state === "archived") {
       // Archived, or not seen by the last read: it may come back, so the
       // copy waits for it, and the hourly sweep sends it again.
-      yield* markWaiting(tx, copyId, "channel-closed");
-      return { kind: "paused" } as const;
+      yield* markWaiting(tx, copyId, "archived");
+      return { kind: "archived" } as const;
     }
     const failure: ClosedLinkFailure = state === "open" ? "unlinked" : "slack-channel-closed";
     const untold = yield* untoldOf(tx, linked, yield* endCopy(tx, copyId, failure));
@@ -757,7 +744,7 @@ export type SlackHistoryStartOutcome =
   /** The link moved since it was found (`SlackLinkChanged`): nothing written; find it again. */
   | { readonly kind: "changed" }
   /** Its Slack channel is archived or not seen: nothing written; the copy waits. */
-  | { readonly kind: "paused" };
+  | { readonly kind: "archived" };
 
 /**
  * Starts the unstarted copy `copyId` from its link's boundary
@@ -1140,42 +1127,19 @@ const wakeHeld = (
   linked: LinkedChannel,
   released: Released,
 ): Effect.Effect<ReadonlyArray<string>, DatabaseError> =>
-  Effect.gen(function* () {
-    const left = yield* tx
-      .delete(slackHistoryHolds)
-      .where(
-        and(
-          eq(slackHistoryHolds.workspaceId, linked.workspaceId),
-          eq(slackHistoryHolds.slackChannelId, linked.slackChannelId),
-          released === "all"
-            ? undefined
-            : or(
-                heldForMessages(released.messages),
-                heldForThreadsDone(released.walkTs, released.walkDone, released.threads),
-              ),
-        ),
-      )
-      .returning({ inboxId: slackHistoryHolds.inboxId })
-      .pipe(Effect.mapError(toDatabaseError));
-    if (left.length === 0) {
-      return [];
-    }
-    const woken = yield* tx
-      .update(slackInbox)
-      .set({ nextTryAt: sql`now()` })
-      .where(
-        and(
-          inArray(
-            slackInbox.id,
-            left.map((row) => row.inboxId),
+  releaseHeldEvents(
+    tx,
+    and(
+      eq(slackHistoryHolds.workspaceId, linked.workspaceId),
+      eq(slackHistoryHolds.slackChannelId, linked.slackChannelId),
+      released === "all"
+        ? undefined
+        : or(
+            heldForMessages(released.messages),
+            heldForThreadsDone(released.walkTs, released.walkDone, released.threads),
           ),
-          eq(slackInbox.state, "queued"),
-        ),
-      )
-      .returning({ id: slackInbox.id })
-      .pipe(Effect.mapError(toDatabaseError));
-    return woken.map((row) => row.id);
-  });
+    ),
+  );
 
 /**
  * The Slack people of the linked channel's workspace that a page's
@@ -1311,7 +1275,7 @@ export type SlackHistoryStepOutcome =
   /** The link moved since it was found (`SlackLinkChanged`): nothing written; find it again. */
   | { readonly kind: "changed" }
   /** Its Slack channel is archived or not seen: nothing written; the copy waits. */
-  | { readonly kind: "paused" };
+  | { readonly kind: "archived" };
 
 /** How often a copy tells the rooms at most while it runs (`told_at`). */
 const tellEverySeconds = 60;

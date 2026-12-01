@@ -1,6 +1,21 @@
-import { type AnyColumn, and, eq, gte, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import {
+  type AnyColumn,
+  and,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import { Effect } from "effect";
-import { type Transaction, toDatabaseError } from "./Database.ts";
+import {
+  type DatabaseError,
+  type drizzleOf,
+  type Transaction,
+  toDatabaseError,
+} from "./Database.ts";
 import type { ChannelScope } from "./channels.ts";
 import { readLatestSequence } from "./messageRows.ts";
 import {
@@ -279,6 +294,44 @@ export const failedCopy = (failure: (typeof slackHistoryFailures)[number]) => ({
 });
 
 /**
+ * The one way live events held for the history copy leave their hold
+ * rows: the holds `where` names are deleted, and their inbox rows still
+ * queued are due now. Answers the inbox ids made due, for the caller to
+ * send to the live queue (a stopped copy's are left to the inbox's sweep
+ * of due rows). Two statements through `slack_history_holds_held_idx`
+ * (step 17 of the lock order).
+ */
+export const releaseHeldEvents = (
+  tx: Transaction | ReturnType<typeof drizzleOf>,
+  where: SQL | undefined,
+): Effect.Effect<ReadonlyArray<string>, DatabaseError> =>
+  Effect.gen(function* () {
+    const left = yield* tx
+      .delete(slackHistoryHolds)
+      .where(where)
+      .returning({ inboxId: slackHistoryHolds.inboxId })
+      .pipe(Effect.mapError(toDatabaseError));
+    if (left.length === 0) {
+      return [];
+    }
+    const woken = yield* tx
+      .update(slackInbox)
+      .set({ nextTryAt: sql`now()` })
+      .where(
+        and(
+          inArray(
+            slackInbox.id,
+            left.map((row) => row.inboxId),
+          ),
+          eq(slackInbox.state, "queued"),
+        ),
+      )
+      .returning({ id: slackInbox.id })
+      .pipe(Effect.mapError(toDatabaseError));
+    return woken.map((row) => row.id);
+  });
+
+/**
  * Inside a write that holds the links `linkIds` (step 12 of the lock
  * order): their history copies still to do (or waiting for a boundary)
  * end `failed` with `failure`, so no step copies more (a step finds them
@@ -307,35 +360,12 @@ export const stopSlackHistoryCopies = (
           )
           .pipe(Effect.mapError(toDatabaseError));
         // Their held events leave their hold rows and are due now (step 17).
-        const released = yield* tx
-          .execute<{ readonly inbox_id: string }>(
-            sql`delete from ${slackHistoryHolds} as hold
-              using ${slackLinks} as link
-              where link.id in (${sql.join(
-                linkIds.map((id) => sql`${id}::uuid`),
-                sql`, `,
-              )})
-                and hold.workspace_id = link.workspace_id
-                and hold.slack_channel_id = link.slack_channel_id
-              returning hold.inbox_id`,
-            "objects",
-          )
-          .pipe(Effect.mapError(toDatabaseError));
-        if (released.length > 0) {
-          yield* tx
-            .update(slackInbox)
-            .set({ nextTryAt: sql`now()` })
-            .where(
-              and(
-                inArray(
-                  slackInbox.id,
-                  released.map((row) => row.inbox_id),
-                ),
-                eq(slackInbox.state, "queued"),
-              ),
-            )
-            .pipe(Effect.mapError(toDatabaseError));
-        }
+        yield* releaseHeldEvents(
+          tx,
+          sql`(${slackHistoryHolds.workspaceId}, ${slackHistoryHolds.slackChannelId}) in (
+            select ${slackLinks.workspaceId}, ${slackLinks.slackChannelId} from ${slackLinks}
+            where ${inArray(slackLinks.id, [...linkIds])})`,
+        );
       });
 
 /**

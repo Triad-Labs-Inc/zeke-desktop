@@ -6,7 +6,7 @@ import type { ChannelAccess } from "./channels.ts";
 import { latestSequenceOf } from "./latestSequence.ts";
 import {
   channelMembers,
-  isMainListRow,
+  isUnreadCandidateRow,
   isNotDeleted,
   messages,
   workspaceMembers,
@@ -47,18 +47,17 @@ import { activeMember, WorkspaceRoleNotAllowed } from "./workspaces.ts";
 /**
  * How many messages of the channel are unread for the person whose
  * `channel_members` row the outer query reads, at most `unreadCountCap`:
- * the main-list rows (so a plain reply in a thread does not count, and
- * `messages_main_list_idx` serves it) that are written messages (a
+ * the main-list rows (so a plain reply in a thread does not count) that
+ * the Slack history copy did not write (history is never unread), read
+ * through `messages_unread_idx` ({@link isUnreadCandidateRow}), that are
+ * written messages (a
  * history line does not count) and not deleted (no tombstone counts, not
  * even "This message was deleted.") with a sequence past their read
  * position, written by someone else. Tombstones are walked past, like the
  * person's own messages. A message whose author's account is gone (a null
- * author) counts as someone else's. A message the Slack history copy
- * wrote (`copied_from_slack`) never counts: history is never unread. The
- * `limit` keeps the count small however far behind the person is; copied
- * rows past the position are walked past, as tombstones are (someone
- * behind the band when a channel was linked walks its copied rows once,
- * until the desktop app marks the channel read).
+ * author) counts as someone else's. The `limit` keeps the count small
+ * however far behind the person is; copied rows are not in the index at
+ * all, so someone behind a copied band never walks it.
  */
 export const unreadCountOf = (row: {
   readonly workspaceId: AnyColumn;
@@ -70,11 +69,10 @@ export const unreadCountOf = (row: {
     select 1 from ${messages}
     where ${messages.workspaceId} = ${row.workspaceId}
       and ${messages.channelId} = ${row.channelId}
-      and ${isMainListRow}
+      and ${isUnreadCandidateRow}
       and ${messages.sequence} > ${row.lastReadSequence}
       and ${messages.kind} = 'text'
       and ${isNotDeleted}
-      and not ${messages.copiedFromSlack}
       and ${messages.authorUserId} is distinct from ${row.userId}
     limit ${sql.raw(String(unreadCountCap))}
   ) as unread)`.mapWith(Number);
