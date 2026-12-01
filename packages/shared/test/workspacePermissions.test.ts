@@ -18,6 +18,8 @@ import {
   canLeaveWorkspace,
   canManageInvites,
   canManageSlack,
+  canMatchSlackPeople,
+  canSeeSlackPeople,
   canManageMembers,
   canPostInChannel,
   canPostInConversation,
@@ -86,6 +88,24 @@ describe("the one-role permissions", () => {
 
   it("connect and disconnect Slack: the owner and admins", () => {
     assert.deepStrictEqual(answers(canManageSlack), {
+      owner: true,
+      admin: true,
+      member: false,
+      guest: false,
+    });
+  });
+
+  it("see the people read from Slack: everyone but guests", () => {
+    assert.deepStrictEqual(answers(canSeeSlackPeople), {
+      owner: true,
+      admin: true,
+      member: true,
+      guest: false,
+    });
+  });
+
+  it("match Slack people by hand: the owner and admins", () => {
+    assert.deepStrictEqual(answers(canMatchSlackPeople), {
       owner: true,
       admin: true,
       member: false,

@@ -18,7 +18,11 @@ import { refusalStatuses } from "../src/refusalStatuses.ts";
 import {
   SlackAlreadyConnected,
   SlackConnectNotFound,
+  SlackMatchTaken,
+  SlackNotConnected,
   SlackNotSetUp,
+  SlackOtherTeam,
+  SlackPersonNotFound,
   SlackTeamTaken,
   SlackTooManyAttempts,
 } from "../src/Slack.ts";
@@ -54,6 +58,10 @@ describe("refusalStatuses", () => {
       new SlackTeamTaken({ message: "" }),
       new SlackAlreadyConnected({ message: "" }),
       new SlackTooManyAttempts({ message: "" }),
+      new SlackNotConnected({ message: "" }),
+      new SlackOtherTeam({ message: "" }),
+      new SlackPersonNotFound({ message: "" }),
+      new SlackMatchTaken({ message: "" }),
     ].map(({ _tag: tag }) => tag);
     assert.deepStrictEqual(Object.keys(refusalStatuses).toSorted(), tags.toSorted());
   });
