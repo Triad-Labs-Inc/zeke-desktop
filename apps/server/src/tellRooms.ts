@@ -116,6 +116,33 @@ const isInMainList = (message: ChannelMessage) =>
  */
 export const tellMessageSent = (access: ChannelAccess, sent: SentMessage) =>
   Effect.gen(function* () {
+    const sentMessage = yield* tellChannelMessage(access, sent);
+    if (sent.conversationPeopleIds !== null && sent.message.sequence === 1) {
+      yield* tellFirstEntry(access, sent.latestSequence, sentMessage, sent.conversationPeopleIds);
+    }
+  });
+
+/**
+ * Where a message was written, which is all a notice about it needs: a
+ * `ChannelAccess` is one, and so is the place of a message from Slack
+ * (`SlackWritePlace`), which no member wrote.
+ */
+export interface MessagePlace {
+  readonly workspaceId: string;
+  readonly channelId: string;
+  readonly visibility: "public" | "private";
+}
+
+/**
+ * The `ChannelMessage` notice of a message saved in a channel: for
+ * {@link tellMessageSent}, and alone for a message from Slack, which is
+ * never a conversation's. Answers what it said of the message (`null` for
+ * a retry answered behind the latest sequence, or a message deleted since).
+ * A Slack-only author has no `authorUserId`, so every app counts it as
+ * someone else's.
+ */
+export const tellChannelMessage = (place: MessagePlace, sent: SentMessage) =>
+  Effect.gen(function* () {
     // A retry answered with a message deleted since says nothing of it either.
     const sentMessage: RoomSentMessage | null =
       sent.message.sequence === sent.latestSequence && sent.message.deletedAt === null
@@ -125,16 +152,14 @@ export const tellMessageSent = (access: ChannelAccess, sent: SentMessage) =>
             mentions: sent.mentionRows,
           }
         : null;
-    yield* (yield* Rooms).tell(access.workspaceId, {
+    yield* (yield* Rooms).tell(place.workspaceId, {
       kind: "ChannelMessage",
-      channelId: access.channelId,
+      channelId: place.channelId,
       sequence: sent.latestSequence,
-      isPublic: access.visibility === "public",
+      isPublic: place.visibility === "public",
       sent: sentMessage,
     });
-    if (sent.conversationPeopleIds !== null && sent.message.sequence === 1) {
-      yield* tellFirstEntry(access, sent.latestSequence, sentMessage, sent.conversationPeopleIds);
-    }
+    return sentMessage;
   });
 
 /**
@@ -158,7 +183,7 @@ export const tellMessageSent = (access: ChannelAccess, sent: SentMessage) =>
  * can notify the person mentioned again. So a same text without that id
  * tells nothing, and a message never edited tells nothing.
  */
-export const tellMessageEdited = (access: ChannelAccess, edited: EditedMessage) =>
+export const tellMessageEdited = (access: MessagePlace, edited: EditedMessage) =>
   Effect.gen(function* () {
     const { message } = edited;
     if (!edited.tellsRoom || message.change === null) {
@@ -230,7 +255,8 @@ export const tellMessageEdited = (access: ChannelAccess, edited: EditedMessage) 
  * `reactionToggleWindowSeconds`.
  */
 export const tellReactionChanged = (
-  access: ChannelAccess,
+  /** `userId`, who reacted: `null` for someone only in Slack, whom no author is told of. */
+  access: MessagePlace & { readonly userId: string | null },
   change: number,
   reaction: {
     readonly emoji: string;
@@ -242,8 +268,10 @@ export const tellReactionChanged = (
   Effect.gen(function* () {
     const { message } = reaction;
     const authorUserId = message.author?.userId;
+    const reactorUserId = access.userId;
     const tellsAuthor =
       reaction.added &&
+      reactorUserId !== null &&
       authorUserId !== undefined &&
       authorUserId !== access.userId &&
       message.deletedAt === null;
@@ -260,7 +288,7 @@ export const tellReactionChanged = (
       reacted: tellsAuthor
         ? {
             authorUserId,
-            reactorUserId: access.userId,
+            reactorUserId,
             messageId: message.id,
             sequence: message.sequence,
             emoji: reaction.emoji,
@@ -283,7 +311,10 @@ export const tellReactionChanged = (
  * author of a message an owner or admin deleted hears the same notice as
  * everyone.
  */
-export const tellMessageDeleted = (access: ChannelAccess, deleted: DeletedMessage) =>
+export const tellMessageDeleted = (
+  access: MessagePlace,
+  deleted: Pick<DeletedMessage, "change" | "countsChanged" | "mentionsRemoved" | "sequence">,
+) =>
   Effect.gen(function* () {
     yield* (yield* Rooms).tell(access.workspaceId, {
       kind: "MessagesChanged",

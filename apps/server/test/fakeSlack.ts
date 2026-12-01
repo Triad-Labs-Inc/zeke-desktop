@@ -178,6 +178,17 @@ export const slackUserObject = (user: FakeSlackUser, withEmail = true) => ({
 });
 
 /** A channel of the stand-in's Slack, as a test describes it. */
+/** A Slack app's bot, as `bots.info` answers it. */
+export interface FakeSlackBot {
+  readonly id: string;
+  readonly appId: string;
+  readonly name: string;
+  readonly userId?: string;
+}
+
+/** A message object as Slack's history and events give it (https://docs.slack.dev/reference/events/message). */
+export type FakeSlackMessage = Record<string, unknown> & { readonly ts: string };
+
 export interface FakeSlackChannel {
   readonly id: string;
   readonly teamId: string;
@@ -258,6 +269,9 @@ export const makeFakeSlack = () => {
   const rateLimited = new Map<string, number>();
   const rateLimitedCalls = new Map<string, { readonly call: number; readonly seconds: number }>();
   const users: Array<FakeSlackUser> = [];
+  const bots: Array<FakeSlackBot> = [];
+  /** Full messages by channel, beside a channel's plain `messages` list of `ts`es. */
+  const messagesOf = new Map<string, Array<FakeSlackMessage>>();
   const channels: Array<FakeSlackChannel> = [];
   const failing = new Set<string>();
   const refusing = new Map<string, string>();
@@ -358,6 +372,48 @@ export const makeFakeSlack = () => {
           user_id: known.userId,
         });
       }
+      case "bots.info":
+      case "chat.getPermalink": {
+        const token = bearerToken(request);
+        const known = token === undefined ? undefined : tokens.get(token);
+        if (known === undefined) {
+          return json({ ok: false, error: "invalid_auth" });
+        }
+        if (known.revoked) {
+          return json({ ok: false, error: "token_revoked" });
+        }
+        if (method === "chat.getPermalink") {
+          const channel = form.get("channel") ?? "";
+          const ts = form.get("message_ts") ?? "";
+          return json({
+            ok: true,
+            channel,
+            permalink: `https://example-team.slack.com/archives/${channel}/p${ts.replace(".", "")}`,
+          });
+        }
+        if (!known.scopes.includes("users:read")) {
+          return json({ ok: false, error: "missing_scope" });
+        }
+        const bot = bots.find((entry) => entry.id === form.get("bot"));
+        return bot === undefined
+          ? json({ ok: false, error: "bot_not_found" })
+          : json({
+              ok: true,
+              bot: {
+                id: bot.id,
+                deleted: false,
+                name: bot.name,
+                updated: 1_449_272_004,
+                app_id: bot.appId,
+                ...(bot.userId === undefined ? {} : { user_id: bot.userId }),
+                icons: {
+                  image_36: "https://avatars.slack-edge.com/2026-01-01/bot_36.png",
+                  image_48: "https://avatars.slack-edge.com/2026-01-01/bot_48.png",
+                  image_72: "https://avatars.slack-edge.com/2026-01-01/bot_72.png",
+                },
+              },
+            });
+      }
       case "users.list":
       case "users.info":
       case "team.info": {
@@ -409,7 +465,8 @@ export const makeFakeSlack = () => {
       }
       case "conversations.list":
       case "users.conversations":
-      case "conversations.history": {
+      case "conversations.history":
+      case "conversations.replies": {
         const token = bearerToken(request);
         const known = token === undefined ? undefined : tokens.get(token);
         if (known === undefined) {
@@ -421,7 +478,7 @@ export const makeFakeSlack = () => {
         const canSee = (channel: FakeSlackChannel) =>
           channel.teamId === known.teamId &&
           (!(channel.isPrivate ?? false) || channel.members.includes(known.userId));
-        if (method === "conversations.history") {
+        if (method === "conversations.history" || method === "conversations.replies") {
           const channel = channels.find((entry) => entry.id === form.get("channel"));
           if (channel === undefined || !canSee(channel)) {
             return json({ ok: false, error: "channel_not_found" });
@@ -429,6 +486,33 @@ export const makeFakeSlack = () => {
           const scope = channel.isPrivate === true ? "groups:history" : "channels:history";
           if (!known.scopes.includes(scope)) {
             return json({ ok: false, error: "missing_scope" });
+          }
+          const full = messagesOf.get(channel.id);
+          if (full !== undefined) {
+            const latest = form.get("latest");
+            const oldest = form.get("oldest");
+            const inclusive = form.get("inclusive") === "true";
+            const limit = Math.max(1, Number(form.get("limit") ?? "100"));
+            const thread = form.get("ts");
+            const chosen = full
+              .filter((message) =>
+                method === "conversations.replies"
+                  ? message.ts === thread || message["thread_ts"] === thread
+                  : message["thread_ts"] === undefined || message["thread_ts"] === message.ts,
+              )
+              .filter((message) =>
+                latest === null ? true : inclusive ? message.ts <= latest : message.ts < latest,
+              )
+              .filter((message) =>
+                oldest === null ? true : inclusive ? message.ts >= oldest : message.ts > oldest,
+              )
+              .toSorted((a, b) =>
+                method === "conversations.replies"
+                  ? a.ts.localeCompare(b.ts)
+                  : b.ts.localeCompare(a.ts),
+              )
+              .slice(0, limit);
+            return json({ ok: true, messages: chosen, has_more: false, pin_count: 0 });
           }
           const limit = Math.max(1, Number(form.get("limit") ?? "100"));
           const newest = (channel.messages ?? []).toReversed().slice(0, limit);
@@ -571,6 +655,16 @@ export const makeFakeSlack = () => {
       } else {
         users[index] = user;
       }
+    },
+    /** Adds a Slack app's bot, for `bots.info`. */
+    addBot: (bot: FakeSlackBot) => void bots.push(bot),
+    /**
+     * Adds a whole message to a channel's history, for `conversations.history`
+     * and `conversations.replies` (a channel with any is read from these).
+     */
+    addMessage: (channelId: string, message: FakeSlackMessage) => {
+      const list = messagesOf.get(channelId) ?? [];
+      messagesOf.set(channelId, [...list.filter((entry) => entry.ts !== message.ts), message]);
     },
     /** Adds a channel to the stand-in's Slack (or replaces the one with that id). */
     addChannel: (channel: FakeSlackChannel) => {
@@ -749,6 +843,99 @@ export const slackEvents = {
     event_id: `Ev${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
     // Each later event dispatched a second later, as Slack's would be.
     event_time: nextEventTime(),
+  }),
+  /**
+   * A `message` event of channel `channel` (https://docs.slack.dev/reference/events/message):
+   * a person's message unless `message` says otherwise (`bot_id`,
+   * `subtype`, `thread_ts`).
+   */
+  message: (teamId: string, channel: string, message: FakeSlackMessage) => ({
+    token: "XXYYZZ",
+    team_id: teamId,
+    api_app_id: "A0000TEST1",
+    event: {
+      type: "message",
+      channel,
+      channel_type: "channel",
+      event_ts: message.ts,
+      ...message,
+    },
+    type: "event_callback",
+    authorizations: [
+      { team_id: teamId, user_id: someoneId, is_bot: false, is_enterprise_install: false },
+    ],
+    event_id: `Ev${crypto.randomUUID().replaceAll("-", "").slice(0, 12).toUpperCase()}`,
+    event_time: Number(message.ts.split(".")[0]),
+  }),
+  /** `message_changed` (https://docs.slack.dev/reference/events/message/message_changed). */
+  messageChanged: (teamId: string, channel: string, message: FakeSlackMessage, at: string) => ({
+    token: "XXYYZZ",
+    team_id: teamId,
+    api_app_id: "A0000TEST1",
+    event: {
+      type: "message",
+      subtype: "message_changed",
+      hidden: true,
+      channel,
+      ts: at,
+      message: { type: "message", edited: { user: message["user"], ts: at }, ...message },
+    },
+    type: "event_callback",
+    authorizations: [
+      { team_id: teamId, user_id: someoneId, is_bot: false, is_enterprise_install: false },
+    ],
+    event_id: `Ev${crypto.randomUUID().replaceAll("-", "").slice(0, 12).toUpperCase()}`,
+    event_time: Number(at.split(".")[0]),
+  }),
+  /** `message_deleted` (https://docs.slack.dev/reference/events/message/message_deleted). */
+  messageDeleted: (teamId: string, channel: string, deletedTs: string, at: string) => ({
+    token: "XXYYZZ",
+    team_id: teamId,
+    api_app_id: "A0000TEST1",
+    event: {
+      type: "message",
+      subtype: "message_deleted",
+      hidden: true,
+      channel,
+      ts: at,
+      deleted_ts: deletedTs,
+    },
+    type: "event_callback",
+    authorizations: [
+      { team_id: teamId, user_id: someoneId, is_bot: false, is_enterprise_install: false },
+    ],
+    event_id: `Ev${crypto.randomUUID().replaceAll("-", "").slice(0, 12).toUpperCase()}`,
+    event_time: Number(at.split(".")[0]),
+  }),
+  /** `reaction_added` or `reaction_removed` (https://docs.slack.dev/reference/events/reaction_added). */
+  reaction: (
+    teamId: string,
+    input: {
+      readonly type: "reaction_added" | "reaction_removed";
+      readonly user: string;
+      readonly reaction: string;
+      readonly channel: string;
+      readonly ts: string;
+      readonly itemUser?: string;
+    },
+  ) => ({
+    token: "XXYYZZ",
+    team_id: teamId,
+    api_app_id: "A0000TEST1",
+    event: {
+      type: input.type,
+      user: input.user,
+      reaction: input.reaction,
+      ...(input.itemUser === undefined ? {} : { item_user: input.itemUser }),
+      item: { type: "message", channel: input.channel, ts: input.ts, channel_type: "channel" },
+      event_ts: "1800000000.000900",
+    },
+    type: "event_callback",
+    authorizations: [
+      { team_id: teamId, user_id: someoneId, is_bot: false, is_enterprise_install: false },
+    ],
+    event_id: `Ev${crypto.randomUUID().replaceAll("-", "").slice(0, 12).toUpperCase()}`,
+    event_time: 1_800_000_000,
   }),
   reactionAdded: (teamId: string) => ({
     token: "XXYYZZ",

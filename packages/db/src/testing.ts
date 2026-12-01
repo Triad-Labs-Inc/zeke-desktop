@@ -27,7 +27,9 @@ import {
   messageFiles,
   messages,
   slackChannelReads,
+  slackInbox,
   slackOAuthAttempts,
+  slackPauses,
   slackPeopleReads,
   slackTokensToRevoke,
   type WorkspaceRole,
@@ -450,4 +452,44 @@ export const slackChannelsReadStateForTests = (
       .where(eq(slackChannelReads.workspaceId, workspaceId))
       .pipe(Effect.mapError(toDatabaseError));
     return row === undefined ? undefined : { leased: row.leaseId !== null, due: row.due };
+  });
+
+/**
+ * Ends every Slack pause of a workspace and makes its stored Slack events
+ * due now, with no lease. For tests only: pauses and backoffs end on their
+ * own when their time is up.
+ */
+export const makeSlackEventsDueForTests = (
+  workspaceId: string,
+): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .delete(slackPauses)
+      .where(eq(slackPauses.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+    const rows = yield* drizzle
+      .update(slackInbox)
+      .set({ nextTryAt: sql`now()`, leaseUntil: null })
+      .where(and(eq(slackInbox.workspaceId, workspaceId), eq(slackInbox.state, "queued")))
+      .returning({ id: slackInbox.id })
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.map((row) => row.id);
+  });
+
+/** A workspace's stored Slack events, oldest first: their state, attempts and payload. For tests only. */
+export const slackInboxRowsForTests = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* drizzle
+      .select({
+        id: slackInbox.id,
+        state: slackInbox.state,
+        attempts: slackInbox.attempts,
+        payload: slackInbox.payload,
+      })
+      .from(slackInbox)
+      .where(eq(slackInbox.workspaceId, workspaceId))
+      .orderBy(slackInbox.receivedAt)
+      .pipe(Effect.mapError(toDatabaseError));
   });

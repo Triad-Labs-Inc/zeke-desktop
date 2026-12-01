@@ -239,6 +239,33 @@ const HistoryAnswer = Schema.Struct({
   messages: Schema.Array(Schema.Struct({ ts: Schema.String })),
 });
 
+const UserInfoAnswer = Schema.Struct({ ok: Schema.Literal(true), user: Schema.Unknown });
+
+const optionalText = Schema.optional(Schema.NullOr(Schema.String));
+
+const BotInfoAnswer = Schema.Struct({
+  ok: Schema.Literal(true),
+  bot: Schema.Struct({
+    id: Schema.String,
+    name: optionalText,
+    app_id: optionalText,
+    user_id: optionalText,
+    deleted: Schema.optional(Schema.NullOr(Schema.Boolean)),
+    icons: Schema.optional(
+      Schema.NullOr(
+        Schema.Struct({ image_72: optionalText, image_48: optionalText, image_36: optionalText }),
+      ),
+    ),
+  }),
+});
+
+const OneMessageAnswer = Schema.Struct({
+  ok: Schema.Literal(true),
+  messages: Schema.Array(Schema.Unknown),
+});
+
+const PermalinkAnswer = Schema.Struct({ ok: Schema.Literal(true), permalink: Schema.String });
+
 const TeamInfoAnswer = Schema.Struct({
   ok: Schema.Literal(true),
   team: Schema.Struct({ id: Schema.String, name: Schema.optional(Schema.String) }),
@@ -339,9 +366,65 @@ export interface SlackApi {
     token: Redacted.Redacted,
     slackChannelId: string,
   ) => Effect.Effect<string | null, SlackCallFailure>;
+  /**
+   * `users.info`: one person's user object, people of another company in
+   * a shared channel included ("Use users.info to retrieve additional
+   * information on cross-team user ID not found in users.list",
+   * https://docs.slack.dev/apis/slack-connect). Tier 4, `users:read`
+   * (https://docs.slack.dev/reference/methods/users.info).
+   */
+  readonly userInfo: (
+    token: Redacted.Redacted,
+    slackUserId: string,
+  ) => Effect.Effect<unknown, SlackCallFailure>;
+  /**
+   * `bots.info` with `bot`: a bot's name, app, own user and icons. Tier 3,
+   * `users:read` (https://docs.slack.dev/reference/methods/bots.info).
+   */
+  readonly botInfo: (
+    token: Redacted.Redacted,
+    botId: string,
+  ) => Effect.Effect<SlackBot, SlackCallFailure>;
+  /**
+   * One message of a channel by its `ts`, as Slack's guide reads one:
+   * `conversations.history` with `latest` the `ts`, `inclusive` and
+   * `limit=1`; `null` when that is not the message (deleted, or a reply,
+   * which only `conversations.replies` gives). With `threadTs`, the reply
+   * from `conversations.replies` instead. Tier 3, `channels:history` and
+   * `groups:history`
+   * (https://docs.slack.dev/reference/methods/conversations.history,
+   * https://docs.slack.dev/reference/methods/conversations.replies).
+   */
+  readonly messageAt: (
+    token: Redacted.Redacted,
+    input: { readonly slackChannelId: string; readonly ts: string; readonly threadTs?: string },
+  ) => Effect.Effect<unknown, SlackCallFailure>;
+  /**
+   * `chat.getPermalink`: a message's Slack address. No scope
+   * (https://docs.slack.dev/reference/methods/chat.getPermalink).
+   */
+  readonly permalink: (
+    token: Redacted.Redacted,
+    input: { readonly slackChannelId: string; readonly ts: string },
+  ) => Effect.Effect<string, SlackCallFailure>;
 }
 
 /** One page of channels, and the next page's cursor (`null` after the last). */
+/** A Slack app's bot, as `bots.info` describes it. */
+export interface SlackBot {
+  readonly botId: string;
+  readonly appId: string | null;
+  readonly slackUserId: string | null;
+  readonly name: string | null;
+  readonly imageUrl: string | null;
+}
+
+/** The `ts` of a message object Slack answered, or `undefined`. */
+const tsOf = (message: unknown) =>
+  typeof message === "object" && message !== null && "ts" in message && typeof message.ts === "string"
+    ? message.ts
+    : undefined;
+
 export interface SlackChannelsAnswer {
   readonly channels: ReadonlyArray<unknown>;
   readonly nextCursor: string | null;
@@ -421,4 +504,43 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
       { channel: slackChannelId, limit: "1" },
       HistoryAnswer,
     ).pipe(Effect.map((answer) => answer.messages[0]?.ts ?? null)),
+  userInfo: (token, slackUserId) =>
+    callSlack(fetch, "users.info", { kind: "token", token }, { user: slackUserId }, UserInfoAnswer).pipe(
+      Effect.map((answer) => answer.user),
+    ),
+  botInfo: (token, botId) =>
+    callSlack(fetch, "bots.info", { kind: "token", token }, { bot: botId }, BotInfoAnswer).pipe(
+      Effect.map(({ bot }) => ({
+        botId: bot.id,
+        appId: bot.app_id ?? null,
+        slackUserId: bot.user_id ?? null,
+        name: bot.name ?? null,
+        imageUrl: bot.icons?.image_72 ?? bot.icons?.image_48 ?? bot.icons?.image_36 ?? null,
+      })),
+    ),
+  messageAt: (token, { slackChannelId, ts, threadTs }) =>
+    (threadTs === undefined
+      ? callSlack(
+          fetch,
+          "conversations.history",
+          { kind: "token", token },
+          { channel: slackChannelId, latest: ts, inclusive: "true", limit: "1" },
+          OneMessageAnswer,
+        )
+      : callSlack(
+          fetch,
+          "conversations.replies",
+          { kind: "token", token },
+          { channel: slackChannelId, ts: threadTs, oldest: ts, inclusive: "true", limit: "2" },
+          OneMessageAnswer,
+        )
+    ).pipe(Effect.map((answer) => answer.messages.find((message) => tsOf(message) === ts) ?? null)),
+  permalink: (token, { slackChannelId, ts }) =>
+    callSlack(
+      fetch,
+      "chat.getPermalink",
+      { kind: "token", token },
+      { channel: slackChannelId, message_ts: ts },
+      PermalinkAnswer,
+    ).pipe(Effect.map((answer) => answer.permalink)),
 });

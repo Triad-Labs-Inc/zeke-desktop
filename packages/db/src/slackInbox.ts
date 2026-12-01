@@ -1,0 +1,305 @@
+import { and, asc, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { Effect } from "effect";
+import { Database, type DatabaseError, drizzleOf, toDatabaseError } from "./Database.ts";
+import { slackInbox, slackPauses, slackWorkspaces } from "./schema.ts";
+import { isSlackIdShape } from "./slackChannels.ts";
+import { uuidShape } from "./workspaces.ts";
+
+/**
+ * The Slack events Zeke still has work for (`slack_inbox`), and Slack's
+ * pauses (`slack_pauses`).
+ *
+ * The steps, each one statement:
+ *
+ * 1. The events address stores a signed event of a connected Slack
+ *    workspace ({@link storeSlackEvent}): a second delivery of the same
+ *    `event_id` adds nothing. The route then hands the row's id to the
+ *    live queue and answers Slack.
+ * 2. The queue's consumer claims the rows of a batch
+ *    ({@link claimSlackInboxRows}): only rows still `queued`, due, and
+ *    held by no other consumer's lease, so a row sent to the queue twice
+ *    is worked on once.
+ * 3. It settles each ({@link settleSlackInboxRow}): `done`, tried again
+ *    later, or `failed` after {@link slackInboxMaxAttempts}. A row done
+ *    with keeps no payload: the event's text leaves the table at once.
+ * 4. The hourly sweep sends the queue again the rows that have not moved
+ *    for a while ({@link listStuckSlackInboxRows}: a queue message lost
+ *    to a deploy), and deletes the rows done with three days ago
+ *    ({@link pruneSlackInbox}), both bounded.
+ *
+ * Exceptions to design decision 1, each acting only on our own rows:
+ * {@link storeSlackEvent} acts for a signed Slack event, whose team only
+ * finds the connected `slack_workspaces` row; the rest act for nobody on
+ * the ids those rows carry, and answer ids and Slack's own payload. What
+ * an event may change is decided later, through a `LinkedChannel`
+ * (`slackLinks.ts`).
+ *
+ * Nothing here logs; a payload can hold message text.
+ */
+
+/** How often a row is tried before it is `failed`. */
+export const slackInboxMaxAttempts = 12;
+
+/** How long a consumer holds the rows it claimed: far longer than a batch takes. */
+const leaseMinutes = 5;
+
+/** How long a row may stay due without moving before the sweep sends it again. */
+const stuckAfterMinutes = 10;
+
+/** How long a row done with is kept, for Slack's retries to find (they come within hours). */
+export const slackInboxKeepDays = 3;
+
+/** One stored event as the consumer reads it. */
+export interface SlackInboxRow {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly eventType: string;
+  readonly eventTime: number;
+  readonly receivedAt: Date;
+  readonly attempts: number;
+  readonly payload: unknown;
+}
+
+/**
+ * Stores Slack's event `eventId` for the Zeke workspace connected to Slack
+ * team `teamId`, and answers its row's id while it is still to do: the new
+ * row, or the one a first delivery stored (Slack retries when our answer
+ * was lost, and the queue message may have been lost with it). `undefined`
+ * when no workspace is connected to that team, or the event is done with.
+ */
+export const storeSlackEvent = (input: {
+  readonly teamId: string;
+  readonly eventId: string;
+  readonly eventType: string;
+  readonly eventTime: number;
+  readonly payload: unknown;
+}): Effect.Effect<string | undefined, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (
+      !isSlackIdShape(input.teamId) ||
+      !/^[A-Za-z0-9]{1,64}$/.test(input.eventId) ||
+      !/^[a-z_.]{1,64}$/.test(input.eventType) ||
+      !Number.isSafeInteger(input.eventTime)
+    ) {
+      return undefined;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const inserted = yield* drizzle
+      .execute<{ readonly id: string }>(
+        sql`insert into ${slackInbox} (workspace_id, event_id, event_type, event_time, payload)
+          select ${slackWorkspaces.workspaceId}, ${input.eventId}, ${input.eventType},
+            ${input.eventTime}, ${JSON.stringify(input.payload)}::jsonb
+          from ${slackWorkspaces}
+          where ${slackWorkspaces.slackTeamId} = ${input.teamId}
+            and ${slackWorkspaces.status} = 'connected'
+          on conflict (event_id) do nothing
+          returning id`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    if (inserted[0] !== undefined) {
+      return inserted[0].id;
+    }
+    const [stored] = yield* drizzle
+      .select({ id: slackInbox.id })
+      .from(slackInbox)
+      .where(and(eq(slackInbox.eventId, input.eventId), eq(slackInbox.state, "queued")))
+      .pipe(Effect.mapError(toDatabaseError));
+    return stored?.id;
+  }).pipe(Effect.withSpan("storeSlackEvent"));
+
+/**
+ * Claims the rows `ids` that are still to do, due, and not held by
+ * another consumer: each takes one more attempt and a lease. Answers the
+ * rows claimed, in the order Slack's events happened (`event_time`, then
+ * arrival), which is the order the consumer works in.
+ */
+export const claimSlackInboxRows = (
+  ids: ReadonlyArray<string>,
+): Effect.Effect<ReadonlyArray<SlackInboxRow>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const wanted = ids.filter((id) => uuidShape.test(id));
+    if (wanted.length === 0) {
+      return [];
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .update(slackInbox)
+      .set({
+        attempts: sql`${slackInbox.attempts} + 1`,
+        leaseUntil: sql`now() + make_interval(mins => ${leaseMinutes})`,
+      })
+      .where(
+        and(
+          inArray(slackInbox.id, wanted),
+          eq(slackInbox.state, "queued"),
+          lte(slackInbox.nextTryAt, sql`now()`),
+          or(isNull(slackInbox.leaseUntil), lt(slackInbox.leaseUntil, sql`now()`)),
+        ),
+      )
+      .returning({
+        id: slackInbox.id,
+        workspaceId: slackInbox.workspaceId,
+        eventType: slackInbox.eventType,
+        eventTime: slackInbox.eventTime,
+        receivedAt: slackInbox.receivedAt,
+        attempts: slackInbox.attempts,
+        payload: slackInbox.payload,
+      })
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.toSorted(
+      (a, b) =>
+        a.eventTime - b.eventTime ||
+        a.receivedAt.getTime() - b.receivedAt.getTime() ||
+        (a.id < b.id ? -1 : 1),
+    );
+  }).pipe(Effect.withSpan("claimSlackInboxRows"));
+
+/** How a row's work ended. */
+export type SlackInboxOutcome =
+  | { readonly kind: "done" }
+  /** Try again in `delaySeconds`, or give up once the row took its last attempt. */
+  | { readonly kind: "retry"; readonly delaySeconds: number };
+
+/**
+ * Settles a row this consumer claimed: `done` (its payload emptied), or
+ * due again in `delaySeconds`, or `failed` (payload emptied too) when that
+ * was its last attempt. Answers whether it is due again.
+ */
+export const settleSlackInboxRow = (
+  id: string,
+  outcome: SlackInboxOutcome,
+): Effect.Effect<boolean, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!uuidShape.test(id)) {
+      return false;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    if (outcome.kind === "done") {
+      yield* drizzle
+        .update(slackInbox)
+        .set({ state: "done", doneAt: sql`now()`, leaseUntil: null, payload: sql`'{}'::jsonb` })
+        .where(and(eq(slackInbox.id, id), eq(slackInbox.state, "queued")))
+        .pipe(Effect.mapError(toDatabaseError));
+      return false;
+    }
+    const delay = Math.min(Math.max(Math.ceil(outcome.delaySeconds), 1), 24 * 60 * 60);
+    const [row] = yield* drizzle
+      .update(slackInbox)
+      .set({
+        state: sql`case when ${slackInbox.attempts} >= ${slackInboxMaxAttempts} then 'failed' else 'queued' end`,
+        doneAt: sql`case when ${slackInbox.attempts} >= ${slackInboxMaxAttempts} then now() end`,
+        payload: sql`case when ${slackInbox.attempts} >= ${slackInboxMaxAttempts} then '{}'::jsonb else ${slackInbox.payload} end`,
+        nextTryAt: sql`now() + make_interval(secs => ${delay})`,
+        leaseUntil: null,
+      })
+      .where(and(eq(slackInbox.id, id), eq(slackInbox.state, "queued")))
+      .returning({ state: slackInbox.state })
+      .pipe(Effect.mapError(toDatabaseError));
+    return row?.state === "queued";
+  }).pipe(Effect.withSpan("settleSlackInboxRow"));
+
+/**
+ * At most `limit` rows still to do that have been due for a while with no
+ * consumer on them, oldest first: their queue message was lost (a deploy,
+ * a failure to send). Through `slack_inbox_due_idx`.
+ */
+export const listStuckSlackInboxRows = (input: {
+  readonly limit: number;
+}): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .select({ id: slackInbox.id })
+      .from(slackInbox)
+      .where(
+        and(
+          eq(slackInbox.state, "queued"),
+          lt(slackInbox.nextTryAt, sql`now() - make_interval(mins => ${stuckAfterMinutes})`),
+          or(isNull(slackInbox.leaseUntil), lt(slackInbox.leaseUntil, sql`now()`)),
+        ),
+      )
+      .orderBy(asc(slackInbox.nextTryAt))
+      .limit(input.limit)
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.map((row) => row.id);
+  }).pipe(Effect.withSpan("listStuckSlackInboxRows"));
+
+/**
+ * Deletes at most `limit` rows done with (or failed) more than
+ * {@link slackInboxKeepDays} days ago, through `slack_inbox_done_idx`.
+ * Answers how many went.
+ */
+export const pruneSlackInbox = (input: {
+  readonly limit: number;
+}): Effect.Effect<number, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .execute<{ readonly id: string }>(
+        sql`delete from ${slackInbox} where id in (
+          select id from ${slackInbox}
+          where state <> 'queued'
+            and done_at < now() - make_interval(days => ${slackInboxKeepDays})
+          order by done_at
+          limit ${input.limit}
+        ) returning id`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.length;
+  }).pipe(Effect.withSpan("pruneSlackInbox"));
+
+/** A Web API method's name, as `slack_pauses_method_check` takes it. */
+const methodShape = /^[a-z]+\.[A-Za-z.]+$/;
+
+/**
+ * How many seconds are left of Slack's pause of `method` in the workspace,
+ * or 0 when it is not paused (https://docs.slack.dev/apis/web-api/rate-limits).
+ */
+export const slackPauseLeft = (
+  workspaceId: string,
+  method: string,
+): Effect.Effect<number, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!uuidShape.test(workspaceId) || !methodShape.test(method)) {
+      return 0;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .select({
+        left: sql<number>`ceil(extract(epoch from (${slackPauses.pausedUntil} - now())))`.mapWith(
+          Number,
+        ),
+      })
+      .from(slackPauses)
+      .where(and(eq(slackPauses.workspaceId, workspaceId), eq(slackPauses.method, method)))
+      .pipe(Effect.mapError(toDatabaseError));
+    return Math.max(row?.left ?? 0, 0);
+  }).pipe(Effect.withSpan("slackPauseLeft"));
+
+/** Saves Slack's `Retry-After` for `method` in the workspace, never shortening a longer pause. */
+export const pauseSlackMethod = (
+  workspaceId: string,
+  method: string,
+  seconds: number,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!uuidShape.test(workspaceId) || !methodShape.test(method)) {
+      return;
+    }
+    const wait = Math.min(Math.max(Math.ceil(seconds), 1), 60 * 60);
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .insert(slackPauses)
+      .values({
+        workspaceId,
+        method,
+        pausedUntil: sql`now() + make_interval(secs => ${wait})`,
+      })
+      .onConflictDoUpdate({
+        target: [slackPauses.workspaceId, slackPauses.method],
+        set: { pausedUntil: sql`greatest(${slackPauses.pausedUntil}, excluded.paused_until)` },
+      })
+      .pipe(Effect.mapError(toDatabaseError));
+  }).pipe(Effect.withSpan("pauseSlackMethod"));

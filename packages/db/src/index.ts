@@ -46,7 +46,11 @@
 // and the links
 // (`slackLinks.ts`), except `findLinkedChannel`, the only way to a
 // `LinkedChannel`, built for a signed Slack event from an active link of a
-// workspace connected to its team.
+// workspace connected to its team. The messages of a
+// linked channel that come from Slack (`slackMessages.ts`) are written with
+// a `LinkedChannel`; the Slack events waiting for that work
+// (`slackInbox.ts`) are stored for a signed event's team and then handled
+// for nobody, by their row ids.
 //
 // Who may do what is decided by the functions in
 // `@zeke/shared/workspacePermissions`, which every operation on members,
@@ -119,6 +123,7 @@ export type {
   ChannelMessagePage,
   ChannelMessageReaction,
   MessageReplyDetails,
+  SlackAuthorDetails,
   ThreadReplierDetails,
   ThreadSummaryDetails,
 } from "./messageRows.ts";
@@ -297,6 +302,40 @@ export {
   type SlackLinkTarget,
   unlinkSlackChannel,
 } from "./slackLinks.ts";
+export {
+  claimSlackInboxRows,
+  listStuckSlackInboxRows,
+  pauseSlackMethod,
+  pruneSlackInbox,
+  settleSlackInboxRow,
+  slackInboxMaxAttempts,
+  type SlackInboxOutcome,
+  type SlackInboxRow,
+  slackPauseLeft,
+  storeSlackEvent,
+} from "./slackInbox.ts";
+export {
+  deleteSlackMessage,
+  editSlackMessage,
+  findSlackAuthor,
+  findSlackMessages,
+  findSlackPeopleNamed,
+  isSlackTs,
+  listSlackChannelReaders,
+  saveSlackApp,
+  sendSlackMessage,
+  setSlackReaction,
+  type SlackAppInput,
+  type SlackAuthorRef,
+  type SlackChannelReader,
+  type SlackDeleteOutcome,
+  type SlackEditOutcome,
+  type SlackMapped,
+  type SlackPersonNamed,
+  type SlackReactionOutcome,
+  type SlackSendOutcome,
+  type SlackWritePlace,
+} from "./slackMessages.ts";
 export { markThreadRead, type ThreadSeen } from "./threadReads.ts";
 export {
   listThreadReplies,

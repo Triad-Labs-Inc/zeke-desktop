@@ -25,6 +25,7 @@ import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { Slack, type SlackSetUp } from "../src/Slack.ts";
+import type { InboxResult } from "../src/slack/slackInbound.ts";
 import { slackReadMarkScopes, slackRequiredUserScopes } from "../src/slack/slackOAuth.ts";
 import { Workspaces } from "../src/Workspaces.ts";
 import { type FakeSlack, fakeSlackApp, fakeSlackSetUp, makeFakeSlack } from "./fakeSlack.ts";
@@ -51,6 +52,10 @@ export interface SlackTeam extends Team {
     readonly service: Slack["Service"];
     readonly fetchSlack: (path: string, init?: RequestInit) => Effect.Effect<Response>;
   };
+  /** The inbox row ids sent to the live queue and not taken yet. */
+  readonly queued: Array<string>;
+  /** Hands every queued row id to the live queue's consumer, as one batch. */
+  readonly takeQueued: () => Effect.Effect<ReadonlyArray<InboxResult>>;
 }
 
 /**
@@ -67,6 +72,7 @@ export const withSlackTeam = <A, E>(
   withTeam((team) =>
     Effect.gen(function* () {
       const slack = makeFakeSlack();
+      const queued: Array<string> = [];
       const logLines: Array<string> = [];
       const collectLogs = Logger.make((logOptions) => {
         logLines.push(JSON.stringify(Logger.formatStructured.log(logOptions)));
@@ -79,6 +85,8 @@ export const withSlackTeam = <A, E>(
           inBackground: team.rooms.inBackground,
           tellChanged: (workspaceId, linksChanged) =>
             team.rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }),
+          rooms: team.rooms,
+          work: { enqueue: (rowIds) => Effect.sync(() => void queued.push(...rowIds)) },
           peopleRead: { pageGap: Duration.zero, pageSize: options.pageSize ?? 200 },
           channelsRead: {
             listGap: Duration.zero,
@@ -119,7 +127,17 @@ export const withSlackTeam = <A, E>(
         const service = serviceWith(other);
         return { service, fetchSlack: fetchWith(service) };
       };
-      return yield* use({ ...team, slack, logLines, fetchSlack, slackService, withSetUp }).pipe(
+      const takeQueued = () => slackService.takeEvents(queued.splice(0));
+      return yield* use({
+        ...team,
+        slack,
+        logLines,
+        fetchSlack,
+        slackService,
+        withSetUp,
+        queued,
+        takeQueued,
+      }).pipe(
         Effect.provide(Logger.layer([collectLogs])),
       );
     }),

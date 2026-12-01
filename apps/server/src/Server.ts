@@ -30,7 +30,9 @@ import {
   productionWorkerPlacement,
 } from "./serverDatabase.ts";
 import { Slack } from "./Slack.ts";
+import { connectSlackLiveQueue, consumeSlackLiveQueue } from "./slack/slackLiveQueue.ts";
 import { readSlackSetUp } from "./slack/slackSetUp.ts";
+import { noSlackWork, type SlackWork } from "./slack/slackWork.ts";
 import { Workspaces } from "./Workspaces.ts";
 
 /**
@@ -61,6 +63,7 @@ const readSignInSecrets = Effect.gen(function* () {
 const makeDatabaseServices = (
   { kind, connectionString }: ConnectedServerDatabase,
   rooms: Rooms["Service"],
+  slackWork: SlackWork,
 ) =>
   Effect.gen(function* () {
     const database = yield* makeDatabase(connectionString);
@@ -92,6 +95,8 @@ const makeDatabaseServices = (
         inBackground: rooms.inBackground,
         tellChanged: (workspaceId, linksChanged) =>
           rooms.inBackground(rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged })),
+        rooms,
+        work: slackWork,
       }),
     };
   });
@@ -152,6 +157,11 @@ export default class Server extends Cloudflare.Worker<Server>()(
     // `database: "none"`, and every sign-in route answers 503, the
     // workspace, member, invite, channel, message and live routes included.
     const serverDatabase = yield* connectServerDatabase;
+    // The Slack bridge's live queue (`slack/slackLiveQueue.ts`), for exactly
+    // a Worker with a database, as the message files' bucket below: the
+    // events address sends stored Slack events to it, and this Worker
+    // consumes it.
+    const slackLive = serverDatabase.kind === "none" ? undefined : yield* connectSlackLiveQueue;
     const {
       databaseHealth,
       auth,
@@ -168,7 +178,10 @@ export default class Server extends Cloudflare.Worker<Server>()(
     } =
       serverDatabase.kind === "none"
         ? servicesWithoutDatabase
-        : yield* makeDatabaseServices(serverDatabase, rooms);
+        : yield* makeDatabaseServices(serverDatabase, rooms, slackLive?.work ?? noSlackWork);
+    if (slackLive !== undefined) {
+      yield* consumeSlackLiveQueue(slackLive.queue, slack.takeEvents);
+    }
 
     // Message files: their private bucket (`files/messageFilesBucket.ts`)
     // and the hourly sweep (`files/fileRemoval.ts`), for exactly a Worker
@@ -197,6 +210,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
               ),
             ),
           ),
+          slack.sweepInbox,
         ]),
       );
     }
@@ -235,6 +249,8 @@ export default class Server extends Cloudflare.Worker<Server>()(
       Cloudflare.R2.ReadBucketBinding,
       Cloudflare.R2.ReadWriteBucketBinding,
       Cloudflare.Workers.CronEventSourceLive,
+      Cloudflare.Queues.WriteQueueBinding,
+      Cloudflare.Queues.EventSourceLive,
     ]),
   ),
 ) {}

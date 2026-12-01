@@ -448,6 +448,8 @@ const oauthCallback = Effect.gen(function* () {
 const EventCallback = Schema.Struct({
   type: Schema.Literal("event_callback"),
   team_id: Schema.String,
+  event_id: Schema.optional(Schema.String),
+  event_time: Schema.optional(Schema.Number),
   event: Schema.Struct({ type: Schema.String }),
   /**
    * When Slack dispatched the event, in seconds
@@ -456,6 +458,12 @@ const EventCallback = Schema.Struct({
    */
   event_time: Schema.optional(Schema.Number),
 });
+
+/**
+ * The events the live queue works (`slack/slackInbound.ts`): stored in
+ * `slack_inbox` and handed to the queue, never worked in the request.
+ */
+const queuedEventTypes = new Set(["message", "reaction_added", "reaction_removed"]);
 
 const UrlVerification = Schema.Struct({
   type: Schema.Literal("url_verification"),
@@ -740,6 +748,22 @@ const slackEvents = Effect.gen(function* () {
     });
   }
   const teamId = envelope.value.team_id;
+  const eventType = envelope.value.event.type;
+  if (queuedEventTypes.has(eventType)) {
+    const { event_id: eventId, event_time: eventTime } = envelope.value;
+    if (eventId === undefined || eventTime === undefined || !Number.isSafeInteger(eventTime)) {
+      return received;
+    }
+    const kept = yield* slack.receiveEvent({
+      teamId,
+      eventId,
+      eventType,
+      eventTime,
+      payload: json,
+    });
+    // Slack sends an event again after a failure; a stored one is never stored twice.
+    return kept ? received : plain("Try again", 503);
+  }
   if (envelope.value.event.type === "tokens_revoked") {
     const revoked = decodeTokensRevoked(json);
     if (Option.isSome(revoked)) {

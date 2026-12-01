@@ -25,12 +25,14 @@ import {
   listSlackPeople,
   listSlackLinksToRead,
   listSlackReadTokens,
+  listStuckSlackInboxRows,
   markSlackAccountDead,
   markSlackLinkBoundaryFailed,
   pauseSlackLinkBoundaryReads,
   markSlackAppUninstalled,
   markSlackTokensRevoked,
   matchSlackPerson,
+  pruneSlackInbox,
   queueSlackTokenRevoke,
   requestSlackChannelsRefresh,
   requestSlackPeopleRefresh,
@@ -46,6 +48,7 @@ import {
   slackRevokeGiveUpDays,
   spendSlackConnectState,
   startSlackConnectAttempt,
+  storeSlackEvent,
   sweepSlackConnectAttempts,
   unlinkSlackChannel,
   type WorkspaceMember,
@@ -130,6 +133,9 @@ import {
   writeFailures,
 } from "./Workspaces.ts";
 import { toPersonInput } from "./slack/slackUsers.ts";
+import type { Rooms } from "./Rooms.ts";
+import { type InboxResult, makeSlackInbound } from "./slack/slackInbound.ts";
+import type { SlackWork } from "./slack/slackWork.ts";
 
 /**
  * What a server with the Slack app set up holds: the app's three secrets,
@@ -288,6 +294,12 @@ export const revokeRetrySeconds = (tries: number) =>
 
 /** The longest `state` or `code` the callback reads from the address; Slack's are far shorter. */
 const callbackValueMaxLength = 1024;
+
+/** The most waiting events one hourly sweep sends the queue again. */
+const inboxSweepRows = 500;
+
+/** The most events done with one hourly sweep deletes. */
+const inboxPruneRows = 5000;
 
 /** The name shown when Slack named no workspace in either answer. */
 const unnamedTeam = "Your Slack workspace";
@@ -642,6 +654,35 @@ export class Slack extends Context.Service<
      * for their rooms to be told. Logs a failure; never fails.
      */
     readonly sweep: Effect.Effect<ReadonlyArray<SlackChange>>;
+
+    /**
+     * A signed `message`, `reaction_added` or `reaction_removed` event of
+     * Slack team `teamId`, with its envelope as Slack sent it: stored in
+     * `slack_inbox` (a second delivery adds nothing) and handed to the live
+     * queue. Answers whether it was kept, or `false` when the database
+     * failed, for the route to ask Slack to send it again.
+     */
+    readonly receiveEvent: (input: {
+      readonly teamId: string;
+      readonly eventId: string;
+      readonly eventType: string;
+      readonly eventTime: number;
+      readonly payload: unknown;
+    }) => Effect.Effect<boolean>;
+
+    /**
+     * The live queue's consumer (`slack/slackInbound.ts`): works one batch
+     * of stored events and answers when each queue message should come back.
+     */
+    readonly takeEvents: (rowIds: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<InboxResult>>;
+
+    /**
+     * The hourly sweep of the inbox: sends the queue the rows that have not
+     * moved for a while, at most {@link inboxSweepRows}, and deletes the
+     * rows done with three days ago, at most {@link inboxPruneRows}. Logs a
+     * failure; never fails.
+     */
+    readonly sweepInbox: Effect.Effect<void>;
   }
 >()("@zeke/server/Slack") {
   /** For a server without a database: nothing is set up, and nothing can be read. */
@@ -668,6 +709,9 @@ export class Slack extends Context.Service<
     tokensRevoked: () => Effect.fail(workspacesUnavailable),
     appUninstalled: () => Effect.fail(workspacesUnavailable),
     sweep: Effect.succeed([]),
+    receiveEvent: () => Effect.succeed(false),
+    takeEvents: (rowIds) => Effect.succeed(rowIds.map((rowId) => ({ rowId, retryInSeconds: null }))),
+    sweepInbox: Effect.void,
   });
 
   /**
@@ -687,6 +731,10 @@ export class Slack extends Context.Service<
       readonly fetch: typeof globalThis.fetch;
       readonly inBackground: (work: Effect.Effect<void>) => Effect.Effect<void>;
       readonly tellChanged: (workspaceId: string, linksChanged: boolean) => Effect.Effect<void>;
+      /** The rooms, which the consumer tells of what it wrote. */
+      readonly rooms: Rooms["Service"];
+      /** Where stored events go: the live queue (`slack/slackWork.ts`). */
+      readonly work: SlackWork;
       readonly peopleRead?: PeopleReadSettings;
       /** Paces reads of Slack's channels (tests make it instant). */
       readonly channelsRead?: ChannelsReadSettings;
@@ -986,6 +1034,13 @@ export class Slack extends Context.Service<
       slackApi,
       withToken: withReadToken,
       settings: options.peopleRead ?? defaultPeopleReadSettings,
+    });
+
+    const inbound = makeSlackInbound({
+      run,
+      slackApi,
+      withReaderToken: withReadToken,
+      rooms: options.rooms,
     });
 
     const channelsReader = makeChannelsReader({
@@ -1511,6 +1566,32 @@ export class Slack extends Context.Service<
 
       appUninstalled: (teamId) =>
         run(markSlackAppUninstalled({ teamId })).pipe(Effect.catchTags(databaseFailures)),
+
+      receiveEvent: (input) =>
+        run(storeSlackEvent(input)).pipe(
+          Effect.tap((rowId) => (rowId === undefined ? Effect.void : options.work.enqueue([rowId]))),
+          Effect.as(true),
+          Effect.catchTags({
+            DatabaseError: () =>
+              Effect.logWarning("A Slack event could not be stored.").pipe(Effect.as(false)),
+            TimeoutError: () =>
+              Effect.logWarning("A Slack event could not be stored in time.").pipe(Effect.as(false)),
+          }),
+        ),
+
+      takeEvents: inbound.take,
+
+      sweepInbox: Effect.gen(function* () {
+        const stuck = yield* run(listStuckSlackInboxRows({ limit: inboxSweepRows }));
+        if (stuck.length > 0) {
+          yield* options.work.enqueue(stuck);
+          yield* Effect.logInfo(`The Slack sweep sent ${stuck.length} waiting events again.`);
+        }
+        const pruned = yield* run(pruneSlackInbox({ limit: inboxPruneRows }));
+        if (pruned > 0) {
+          yield* Effect.logInfo(`The Slack sweep removed ${pruned} events done with.`);
+        }
+      }).pipe(Effect.catchTags(databaseFailures), Effect.ignore),
 
       sweep: Effect.gen(function* () {
         yield* run(
