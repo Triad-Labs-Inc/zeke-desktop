@@ -53,23 +53,24 @@ export const stoppedHistoryLine = (failure: SlackHistory["failure"]): string => 
     case "no-room":
       return "History could not be copied: this channel has been linked and unlinked too many times. Link the Slack channel to a new channel to copy its history.";
     case "bad-data":
-      return "History stopped copying: Slack sent something Zeke could not store. Link the Slack channel to a new channel to try again.";
+      return "History stopped copying: Slack sent something Zeke could not store. Link the Slack channel to a new channel to copy its history.";
     default:
-      return "History could not be copied. Turn the link off and on again to try once more.";
+      return "History stopped copying. Link the Slack channel to a new channel to copy its history.";
   }
 };
 
-/** Why a copy still running is paused, in words, from its `waiting`: it goes on by itself. */
-export const waitingHistoryLine = (waiting: NonNullable<SlackHistory["waiting"]>): string => {
-  switch (waiting) {
-    case "rate-limited":
-      return "Paused, waiting for Slack. It continues by itself.";
-    case "no-reader":
-      return "Paused: nobody connected can read this channel in Slack. It continues once someone can.";
-    default:
-      return "Paused: the channel is archived in Slack. It continues if it is unarchived.";
-  }
+const waitingHistoryLines: Readonly<Record<NonNullable<SlackHistory["waiting"]>, string>> = {
+  "rate-limited": "Paused, waiting for Slack. It continues by itself.",
+  "no-reader":
+    "Paused: nobody connected can read this channel in Slack. It continues once someone can.",
+  archived: "Paused: the channel is archived in Slack. It continues if it is unarchived.",
+  starting:
+    "Starting: waiting to read the channel's newest message in Slack. It continues by itself.",
 };
+
+/** Why a copy still running is paused, in words, from its `waiting`: it goes on by itself. */
+export const waitingHistoryLine = (waiting: NonNullable<SlackHistory["waiting"]>): string =>
+  waitingHistoryLines[waiting];
 
 /** The line above the oldest copied message: `sentAt` is when that message was sent. */
 export function SlackHistoryLine({ sentAt }: { sentAt: string }) {

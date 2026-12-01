@@ -10,6 +10,7 @@ import {
   changesKnownAfterFeed,
   isMainListMessage,
   lateMessagePlace,
+  type SequenceSpan,
 } from "../cache/messageRuns.ts";
 import type { ChannelKey } from "../channelKey.ts";
 import { isSameChannel } from "../channelKey.ts";
@@ -63,7 +64,11 @@ import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
  *   all the same ({@link finishChangeCatchUp}). After
  *   {@link maxLateMessagesAdded} late inserts, the newest page replaces
  *   the run instead, so a long copy never piles its history into the
- *   window: the older pages bring it as the person scrolls up. Another
+ *   window: the older pages bring it as the person scrolls up. A page
+ *   whose rows are all the copy's, below the run, does not count toward
+ *   {@link maxChangeCatchUpPages} ({@link pageBelowRun}): a long copy
+ *   below the run is read through, never answered with a newest page
+ *   that would move a reader who scrolled up. Another
  *   channel is caught up when it
  *   is opened, from what it knows in the cache against what the app heard
  *   since.
@@ -304,6 +309,29 @@ export const startChangeCatchUp = (
     { kind: "changes", accountId, workspaceId, channelId, token, load, from: known },
     { ...state, lastLoad: load, channel: { ...channel, changeLoad: load } },
   ];
+};
+
+/**
+ * Whether every row of a page of changes of `channelId` is one the Slack
+ * history copy wrote (`copiedFromSlack`) below `run`: rows under what the
+ * window holds, which only say older messages exist (`lateMessagePlace`).
+ * Such a page does not count toward {@link maxChangeCatchUpPages}, so a
+ * long copy below the run never makes the newest page replace it under a
+ * reader who scrolled up. Any other row counts as before (edits of old
+ * messages after a long sleep are still cut short by a newest page). An
+ * empty page, or one with a row of another channel only, is not below.
+ */
+export const pageBelowRun = (
+  run: SequenceSpan | undefined,
+  channelId: string,
+  messages: ReadonlyArray<Message>,
+): boolean => {
+  const ofChannel = messages.filter((message) => message.channelId === channelId);
+  return (
+    run !== undefined &&
+    ofChannel.length > 0 &&
+    ofChannel.every((message) => message.copiedFromSlack === true && message.sequence < run.first)
+  );
 };
 
 /**

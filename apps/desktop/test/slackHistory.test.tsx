@@ -259,7 +259,10 @@ describe("where the copied Slack history starts", () => {
       "no-room",
       "History could not be copied: this channel has been linked and unlinked too many times.",
     ],
-    ["bad-data", "History stopped copying: Slack sent something Zeke could not store."],
+    [
+      "bad-data",
+      "History stopped copying: Slack sent something Zeke could not store. Link the Slack channel to a new channel to copy its history.",
+    ],
   ] as const)("says why a copy stopped (%s), never History copied", async (failure, sentence) => {
     const user = userEvent.setup();
     const list = await show({ state: "failed", percent: 0, since: null, failure });
@@ -281,6 +284,18 @@ describe("where the copied Slack history starts", () => {
     const panel = await screen.findByRole("dialog", { name: /History from Slack/ });
     expect(panel.textContent).toContain("Copying history · 40%");
     expect(panel.textContent).toContain("Paused, waiting for Slack. It continues by itself.");
+  });
+
+  it.each([
+    ["no-reader", "Paused: nobody connected can read this channel in Slack."],
+    ["archived", "Paused: the channel is archived in Slack. It continues if it is unarchived."],
+    ["starting", "Starting: waiting to read the channel's newest message in Slack."],
+  ] as const)("says why a copy is not moving (%s)", async (waiting, sentence) => {
+    const user = userEvent.setup();
+    const list = await show({ state: "copying", percent: 0, since: null, waiting });
+    await user.click(within(list).getByRole("button", { name: "History from Slack, from 5 June" }));
+    const panel = await screen.findByRole("dialog", { name: /History from Slack/ });
+    expect(panel.textContent).toContain(sentence);
   });
 
   it("keeps the line while copying when no link remains, and says nothing of the copy", async () => {

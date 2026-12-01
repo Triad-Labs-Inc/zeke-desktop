@@ -154,6 +154,8 @@ export interface FakeMessage {
   };
   /** For an app's message from Slack: its Slack address, for "Open in Slack". */
   openInSlack?: string;
+  /** For a message the Slack history copy wrote (`copyIntoBand`). */
+  copiedFromSlack?: true;
 }
 
 /** A file of a message, as the server's reads answer it (`MessageFile`). */
@@ -561,6 +563,7 @@ export const installMessageRoutes = (
           },
     reactions: reactionsJson(message, readerId),
     ...(message.files === undefined ? {} : { files: message.files }),
+    ...(message.copiedFromSlack === true ? { copiedFromSlack: true } : {}),
     // Only above 0, and never for a deleted message, as the server answers it.
     ...(message.deletedAt === null && (message.filesNotCopied ?? 0) > 0
       ? { filesNotCopied: message.filesNotCopied }
@@ -614,6 +617,74 @@ export const installMessageRoutes = (
         }
       }
     }
+    return message;
+  };
+
+  /** Puts `message` among its channel's in sequence order (`latestOf` reads the last). */
+  const insertInPlace = (message: FakeMessage) => {
+    const at = messages.findIndex(
+      (entry) => entry.channelId === message.channelId && entry.sequence > message.sequence,
+    );
+    if (at === -1) {
+      messages.push(message);
+    } else {
+      messages.splice(at, 0, message);
+    }
+  };
+
+  /**
+   * Reserves `size` sequences for the Slack history copy, as linking a
+   * Slack channel does: one hidden row (a tombstone with no reply) at the
+   * band's top. Returns the band's top; the copy writes below it
+   * (`copyIntoBand`), and later sends go above it.
+   */
+  const reserveBand = (channel: FakeChannel, size: number) => {
+    const top = latestOf(channel.id) + size;
+    messages.push({
+      id: crypto.randomUUID(),
+      channelId: channel.id,
+      sequence: top,
+      clientMessageId: crypto.randomUUID(),
+      author: null,
+      text: "",
+      createdAt: new Date(Date.UTC(2026, 10, 27, 12, 0, 0)).toISOString(),
+      editedAt: null,
+      change: null,
+      editId: null,
+      event: null,
+      parent: null,
+      alsoInChannel: false,
+      deletedAt: new Date(Date.UTC(2026, 10, 27, 12, 0, 0)).toISOString(),
+      reactions: [],
+    });
+    return top;
+  };
+
+  /**
+   * Writes a message of the Slack history copy at `sequence`, a free one
+   * in a reserved band, stamped with the channel's next change, as each
+   * copied row is. Returns it.
+   */
+  const copyIntoBand = (channel: FakeChannel, sequence: number, text: string) => {
+    const message: FakeMessage = {
+      id: crypto.randomUUID(),
+      channelId: channel.id,
+      sequence,
+      clientMessageId: crypto.randomUUID(),
+      author: grace,
+      text,
+      createdAt: new Date(Date.UTC(2026, 5, 5, 12, 0, 0)).toISOString(),
+      editedAt: null,
+      change: latestChangeOf(channel.id) + 1,
+      editId: null,
+      event: null,
+      parent: null,
+      alsoInChannel: false,
+      deletedAt: null,
+      reactions: [],
+      copiedFromSlack: true,
+    };
+    insertInPlace(message);
     return message;
   };
 
@@ -1359,6 +1430,8 @@ export const installMessageRoutes = (
     fileHooks,
     post,
     postMany,
+    reserveBand,
+    copyIntoBand,
     edit,
     remove,
     react,

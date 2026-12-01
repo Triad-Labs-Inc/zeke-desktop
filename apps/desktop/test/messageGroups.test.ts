@@ -227,7 +227,12 @@ describe("the NEW line", () => {
 
   it("never goes on a message the Slack history copy wrote: history is never unread", () => {
     const first = message("2026-11-25T17:00:00.000Z", grace);
-    const banded = { ...message("2026-11-25T17:01:00.000Z", grace), slackHistory: true as const };
+    // Every copied row carries `copiedFromSlack`; one in the band `slackHistory` too.
+    const banded = {
+      ...message("2026-11-25T17:01:00.000Z", grace),
+      slackHistory: true as const,
+      copiedFromSlack: true as const,
+    };
     const above = {
       ...message("2026-11-25T17:02:00.000Z", grace),
       copiedFromSlack: true as const,

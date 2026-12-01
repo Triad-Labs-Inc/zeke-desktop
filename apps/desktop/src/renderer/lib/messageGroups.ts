@@ -134,7 +134,6 @@ export function layoutMessages(
       message.event === null &&
       !message.deleted &&
       // History is never unread: no message the Slack history copy wrote.
-      message.slackHistory !== true &&
       message.copiedFromSlack !== true;
     if (startsNew) {
       newLineDrawn = true;
