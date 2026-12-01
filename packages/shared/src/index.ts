@@ -545,6 +545,7 @@ export {
   slackChannelsCursorMaxLength,
   SlackChannelsPage,
   slackChannelsPageSize,
+  slackChannelsReloadMaxSize,
   slackChannelsQueryMaxLength,
   SlackChannelUnlinked,
   SlackChannelUnreadable,
@@ -597,6 +598,7 @@ export {
 export {
   SlackChannelsView,
   SlackConnecting,
+  SlackLinkRequest,
   SlackPeopleView,
   SlackStatus,
   SlackView,

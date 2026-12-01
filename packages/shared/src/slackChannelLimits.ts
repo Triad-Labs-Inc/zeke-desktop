@@ -8,6 +8,14 @@
 /** The most Slack channels one page holds. */
 export const slackChannelsPageSize = 50;
 
+/**
+ * The most Slack channels a page holds when the request asks (`limit`):
+ * the main process asks again for every row the tab shows after a change,
+ * so the pages loaded with Show more stay. Ten pages; a longer list starts
+ * again from there.
+ */
+export const slackChannelsReloadMaxSize = 500;
+
 /** The longest search a page takes. */
 export const slackChannelsQueryMaxLength = 100;
 

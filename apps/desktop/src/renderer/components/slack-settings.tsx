@@ -6,6 +6,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { connectionKeyOf, keyOf } from "../lib/slackFocus.ts";
 import type { AccountsController } from "../lib/useAccounts.ts";
+import { type ChannelsController, channelsOf } from "../lib/useChannels.ts";
 import type { MembersController } from "../lib/useMembers.ts";
 import { type SlackController, slackOf } from "../lib/useSlack.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
@@ -43,8 +44,8 @@ import { Button } from "./ui/button.tsx";
  * meanwhile moves and says nothing.
  *
  * Under them, for everyone but guests, the connection's tabs
- * (`slack-connection-tabs.tsx`): People for now; Channels comes first once
- * it exists.
+ * (`slack-connection-tabs.tsx`): Channels (`slack-channels.tsx`), then
+ * People (`slack-people.tsx`).
  */
 /**
  * How long the polite region stays empty before a sentence: a sentence
@@ -57,11 +58,13 @@ export function SlackSettings({
   workspaces,
   accounts,
   members,
+  channels,
 }: {
   slack: SlackController;
   workspaces: WorkspacesController;
   accounts: AccountsController;
   members: MembersController;
+  channels: ChannelsController;
 }) {
   const selected = findSelectedEntry(workspaces.view);
   const [confirming, setConfirming] = useState<SlackDialogTarget | null>(null);
@@ -170,11 +173,13 @@ export function SlackSettings({
           {canSeeSlackPeople(selected.workspace.role) ? (
             <ConnectionTabs
               // Another workspace starts its tabs afresh: the tab, the
-              // search and what the People tab asked for.
+              // search and what each tab asked for.
               key={keyOf(view)}
               view={view}
               slack={slack}
               members={members}
+              zekeChannels={channelsOf(channels, selected)}
+              canManage={canManage}
               canMatch={canMatchSlackPeople(selected.workspace.role)}
             />
           ) : null}

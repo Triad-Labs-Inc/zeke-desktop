@@ -1,8 +1,15 @@
 import {
+  ChannelNameTaken,
+  ChannelNotFound,
   MemberNotFound,
   NotSignedIn,
   SlackAlreadyConnected,
+  SlackChannelNotFound,
+  SlackChannelUnreadable,
   SlackConnectNotFound,
+  SlackLinkNotFound,
+  SlackLinkNotPrivate,
+  SlackLinkTaken,
   SlackMatchTaken,
   SlackNotConnected,
   SlackNotSetUp,
@@ -36,6 +43,16 @@ export const slackNotices = {
   notACode: "That is not a code from Slack's page. Copy the whole code and paste it again.",
   tooManyAttempts:
     "Several Slack connections are waiting to finish. Finish one, or start again in ten minutes.",
+  notAllowedLinks: "Only owners and admins can link channels.",
+  slackChannelGone: "That Slack channel can't be linked now. Refresh from Slack and try again.",
+  slackChannelUnreadable:
+    "Zeke could not read that channel in Slack. Someone who connected their Slack must be in it. Try again.",
+  linkTaken: "That channel is linked already. Turn that link off first.",
+  linkNotPrivate: "A private Slack channel can only be linked to a private channel.",
+  linkGone: "That channel is no longer linked.",
+  zekeChannelGone: "That channel is no longer in Zeke.",
+  noFreeName:
+    "Zeke could not find a free name for the new channel. Link an existing channel instead.",
 } as const;
 
 /**
@@ -57,6 +74,13 @@ export const noticeFor = (
   if (failure instanceof SlackPersonNotFound) return slackNotices.personGone;
   if (failure instanceof SlackMatchTaken) return slackNotices.matchTaken;
   if (failure instanceof MemberNotFound) return slackNotices.memberGone;
+  if (failure instanceof SlackChannelNotFound) return slackNotices.slackChannelGone;
+  if (failure instanceof SlackChannelUnreadable) return slackNotices.slackChannelUnreadable;
+  if (failure instanceof SlackLinkTaken) return slackNotices.linkTaken;
+  if (failure instanceof SlackLinkNotPrivate) return slackNotices.linkNotPrivate;
+  if (failure instanceof SlackLinkNotFound) return slackNotices.linkGone;
+  if (failure instanceof ChannelNotFound) return slackNotices.zekeChannelGone;
+  if (failure instanceof ChannelNameTaken) return slackNotices.noFreeName;
   if (failure instanceof WorkspaceActionNotAllowed) {
     return refusalSentence(failure) ?? notAllowed;
   }

@@ -169,7 +169,12 @@ type SlackCall =
   | "searchSlackPeople"
   | "moreSlackPeople"
   | "reportSlackPeopleShown"
-  | "matchSlackPerson";
+  | "matchSlackPerson"
+  | "searchSlackChannels"
+  | "reportSlackChannelsShown"
+  | "moreSlackChannels"
+  | "linkSlackChannel"
+  | "unlinkSlackChannel";
 
 export const emptyJoin: JoinViewEncoded = { _tag: "JoinView", invite: null, notice: null };
 
@@ -295,7 +300,9 @@ type CallArgument =
   | null
   | ReadonlyArray<string>
   | SendReplyRequest
-  | MatchSlackPersonRequest;
+  | MatchSlackPersonRequest
+  | { readonly kind: "new" }
+  | { readonly kind: "existing"; readonly channelId: string };
 
 /** `args`, then `optional` only when the window passed it. */
 const withOptional = (
@@ -693,6 +700,16 @@ export function stubZeke(
       respondSlack("reportSlackPeopleShown", accountId, workspaceId, shown),
     matchSlackPerson: (accountId, workspaceId, personId, choice) =>
       respondSlack("matchSlackPerson", accountId, workspaceId, personId, choice),
+    searchSlackChannels: (accountId, workspaceId, query) =>
+      respondSlack("searchSlackChannels", accountId, workspaceId, query),
+    moreSlackChannels: (accountId, workspaceId) =>
+      respondSlack("moreSlackChannels", accountId, workspaceId),
+    reportSlackChannelsShown: (accountId, workspaceId, shown) =>
+      respondSlack("reportSlackChannelsShown", accountId, workspaceId, shown),
+    linkSlackChannel: (accountId, workspaceId, slackChannelId, target) =>
+      respondSlack("linkSlackChannel", accountId, workspaceId, slackChannelId, target),
+    unlinkSlackChannel: (accountId, workspaceId, slackChannelId, linkId) =>
+      respondSlack("unlinkSlackChannel", accountId, workspaceId, slackChannelId, linkId),
     onSlackChanged: (listener) => {
       slackListeners.add(listener);
       return () => slackListeners.delete(listener);

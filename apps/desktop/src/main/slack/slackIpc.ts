@@ -1,7 +1,9 @@
 import {
   AccountId,
+  ChannelId,
   maxPastedSlackCodeLength,
   SlackConnectPurpose,
+  slackChannelsQueryMaxLength,
   slackPeopleQueryMaxLength,
   SlackPersonId,
   SlackView,
@@ -53,6 +55,28 @@ const decodeMatch = Schema.decodeUnknownOption(
       Schema.Struct({ kind: Schema.Literal("automatic") }),
     ]),
   }),
+);
+
+const decodeChannelsSearch = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...onWorkspace.fields,
+    query: Schema.String.check(Schema.isMaxLength(slackChannelsQueryMaxLength)),
+  }),
+);
+/** A Slack channel's and a link's ids are Zeke's own UUIDs. */
+const zekeId = Schema.String.check(Schema.isUUID());
+const decodeLink = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...onWorkspace.fields,
+    slackChannelId: zekeId,
+    target: Schema.Union([
+      Schema.Struct({ kind: Schema.Literal("new") }),
+      Schema.Struct({ kind: Schema.Literal("existing"), channelId: ChannelId }),
+    ]),
+  }),
+);
+const decodeUnlink = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onWorkspace.fields, slackChannelId: zekeId, linkId: zekeId }),
 );
 
 const refused = (what: string) =>
@@ -138,6 +162,60 @@ export const makeSlackIpcHandlers = Effect.gen(function* () {
               request.value.choice,
             )
           : refused("a Slack match request"),
+      );
+    },
+    [IpcChannel.searchSlackChannels]: (input) => {
+      const request = decodeChannelsSearch(input);
+      return answer(
+        Option.isSome(request)
+          ? slack.searchChannels(
+              request.value.accountId,
+              request.value.workspaceId,
+              request.value.query,
+            )
+          : refused("a Slack channels search"),
+      );
+    },
+    [IpcChannel.reportSlackChannelsShown]: (input) => {
+      const report = decodeShown(input);
+      return answer(
+        Option.isSome(report)
+          ? slack.setChannelsShown(
+              report.value.accountId,
+              report.value.workspaceId,
+              report.value.shown,
+            )
+          : refused("a Slack Channels tab report"),
+      );
+    },
+    [IpcChannel.moreSlackChannels]: withWorkspace(
+      "a Slack channels page request",
+      (accountId, workspaceId) => slack.moreChannels(accountId, workspaceId),
+    ),
+    [IpcChannel.linkSlackChannel]: (input) => {
+      const request = decodeLink(input);
+      return answer(
+        Option.isSome(request)
+          ? slack.linkChannel(
+              request.value.accountId,
+              request.value.workspaceId,
+              request.value.slackChannelId,
+              request.value.target,
+            )
+          : refused("a Slack link request"),
+      );
+    },
+    [IpcChannel.unlinkSlackChannel]: (input) => {
+      const request = decodeUnlink(input);
+      return answer(
+        Option.isSome(request)
+          ? slack.unlinkChannel(
+              request.value.accountId,
+              request.value.workspaceId,
+              request.value.slackChannelId,
+              request.value.linkId,
+            )
+          : refused("a Slack unlink request"),
       );
     },
     [IpcChannel.pasteSlackCode]: (input) => {

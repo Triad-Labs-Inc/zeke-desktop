@@ -45,3 +45,18 @@ export const generalChannelName = "general";
  * Elsewhere the window writes "#design" (`placeName`).
  */
 export const spacedChannelName = (channelName: string) => `# ${channelName}`;
+
+/**
+ * A channel name made from a Slack channel's, for a channel created to
+ * link it: lower case, every other character a hyphen, starting with a
+ * letter or digit, within the length. Slack's own names already have
+ * this shape. "slack-channel" when nothing of it fits.
+ */
+export const channelNameFromSlack = (slackName: string) => {
+  const shaped = slackName
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9_-]/g, "-")
+    .replace(/^[^a-z0-9]+/, "")
+    .slice(0, channelNameMaxLength);
+  return isChannelName(shaped) ? shaped : "slack-channel";
+};

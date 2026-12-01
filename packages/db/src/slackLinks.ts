@@ -1,4 +1,4 @@
-import { channelNameMaxLength, isChannelName } from "@zeke/shared/channelNames";
+import { channelNameFromSlack, channelNameMaxLength } from "@zeke/shared/channelNames";
 import { canManageSlack } from "@zeke/shared/workspacePermissions";
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
@@ -152,20 +152,6 @@ export interface SlackLinkMade {
   /** Who was put in the new channel, its creator included; none for an existing one. */
   readonly addedUserIds: ReadonlyArray<string>;
 }
-
-/**
- * A channel name made from a Slack channel's: lower case, every other
- * character a hyphen, starting with a letter or digit, within the
- * length. Slack's own names are already of this shape.
- */
-export const channelNameFromSlack = (slackName: string) => {
-  const shaped = slackName
-    .toLowerCase()
-    .replaceAll(/[^a-z0-9_-]/g, "-")
-    .replace(/^[^a-z0-9]+/, "")
-    .slice(0, channelNameMaxLength);
-  return isChannelName(shaped) ? shaped : "slack-channel";
-};
 
 /** The names a new channel tries, in order: the name, then `name-2` to `name-20`. */
 const candidateNames = (base: string) => [

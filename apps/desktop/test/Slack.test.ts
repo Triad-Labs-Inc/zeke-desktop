@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { SlackView, WorkspacesView } from "@zeke/shared";
+import { slackChannelsPageSize } from "@zeke/shared/slackChannelLimits";
 import { slackPeoplePageSize } from "@zeke/shared/slackPeopleLimits";
 import { Effect, Fiber } from "effect";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
@@ -18,6 +19,7 @@ import {
   waitForView,
 } from "./accountsFakes.ts";
 import {
+  type FakeSlackChannel,
   type FakeSlackPerson,
   installSlackRoutes,
   makeSlackListener,
@@ -1387,6 +1389,300 @@ describe("Codes of one's own account", () => {
         Effect.gen(function* () {
           yield* slack.connect(grace.id, engine, "own");
           assert.strictEqual((yield* slack.view).notice, slackNotices.notAllowedOwn);
+        }),
+      );
+    }),
+  );
+});
+
+/** A Slack channel's row id: Zeke's own UUID, the `n`th. */
+const slackChannelId = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+const slackChannel = (n: number, name: string, fields: Partial<FakeSlackChannel> = {}) => ({
+  id: slackChannelId(n),
+  name,
+  isPrivate: false,
+  isShared: false,
+  isArchived: false,
+  memberCount: 3,
+  link: null,
+  ...fields,
+});
+
+const channelsPath = (engine: string) => `/api/workspaces/${engine}/slack/channels`;
+
+/** `count` Slack channels named in order, "channel-000" first. */
+const manyChannels = (count: number) =>
+  Array.from({ length: count }, (_, index) =>
+    slackChannel(index + 1, `channel-${String(index).padStart(3, "0")}`),
+  );
+
+describe("The Channels tab", () => {
+  it.effect("loads only when shown, pages, searches, and reloads quietly on a change", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([grace]);
+      routes.slackChannels.set(engine, [
+        slackChannel(1, "design"),
+        slackChannel(2, "general"),
+        slackChannel(3, "hiring", { isPrivate: true }),
+        slackChannel(4, "northwind", { isShared: true }),
+      ]);
+      yield* run(world, (slack) =>
+        Effect.gen(function* () {
+          const first = yield* slack.view;
+          assert.isNull(first.workspace?.channels);
+          assert.strictEqual(first.workspace?.connection?.channels?.count, 4);
+          assert.deepStrictEqual(requestsTo(world, "GET", channelsPath(engine)), []);
+
+          yield* slack.searchChannels(grace.id, engine, "");
+          const page = (yield* slack.view).workspace?.channels;
+          assert.strictEqual(page?.status, "loaded");
+          assert.deepStrictEqual(
+            page?.channels.map((channel) => channel.name),
+            ["design", "general", "hiring"],
+          );
+          assert.isTrue(page?.hasMore);
+          yield* slack.moreChannels(grace.id, engine);
+          assert.strictEqual((yield* slack.view).workspace?.channels?.channels.length, 4);
+
+          yield* slack.searchChannels(grace.id, engine, "north");
+          assert.deepStrictEqual(
+            (yield* slack.view).workspace?.channels?.channels.map((channel) => channel.name),
+            ["northwind"],
+          );
+          routes.slackChannels.get(engine)?.push(slackChannel(5, "northwind-ops"));
+          yield* slack.refreshQuietly;
+          assert.deepStrictEqual(
+            (yield* slack.view).workspace?.channels?.channels.map((channel) => channel.name),
+            ["northwind", "northwind-ops"],
+          );
+
+          world.server.mode = "down";
+          yield* slack.searchChannels(grace.id, engine, "north");
+          const offline = (yield* slack.view).workspace?.channels;
+          assert.strictEqual(offline?.status, "unreachable");
+          assert.strictEqual(offline?.channels.length, 2);
+        }),
+      );
+    }),
+  );
+
+  it.effect("holds channels only while the window shows the tab, and reloads none hidden", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([grace]);
+      routes.slackChannels.set(engine, manyChannels(5));
+      yield* run(world, (slack) =>
+        Effect.gen(function* () {
+          yield* slack.setChannelsShown(grace.id, engine, true);
+          yield* slack.searchChannels(grace.id, engine, "");
+          assert.strictEqual((yield* slack.view).workspace?.channels?.channels.length, 3);
+          yield* slack.setChannelsShown(grace.id, engine, false);
+          assert.isNull((yield* slack.view).workspace?.channels);
+          const before = requestsTo(world, "GET", channelsPath(engine)).length;
+          yield* slack.refreshQuietly;
+          yield* slack.moreChannels(grace.id, engine);
+          assert.strictEqual(requestsTo(world, "GET", channelsPath(engine)).length, before);
+          assert.isNull((yield* slack.view).workspace?.channels);
+        }),
+      );
+    }),
+  );
+
+  it.effect("a reload asks for every row shown, so the pages of Show more stay", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([grace]);
+      routes.channelsPageSize = slackChannelsPageSize;
+      routes.slackChannels.set(engine, manyChannels(120));
+      yield* run(world, (slack) =>
+        Effect.gen(function* () {
+          yield* slack.searchChannels(grace.id, engine, "");
+          yield* slack.moreChannels(grace.id, engine);
+          assert.strictEqual((yield* slack.view).workspace?.channels?.channels.length, 100);
+
+          yield* slack.refreshQuietly;
+          assert.strictEqual(routes.channelsLimits.at(-1), "100");
+          const after = (yield* slack.view).workspace?.channels;
+          assert.strictEqual(after?.channels.length, 100);
+          assert.isTrue(after?.hasMore);
+
+          // After a link too: the rows of Show more stay.
+          yield* slack.linkChannel(grace.id, engine, slackChannelId(90), { kind: "new" });
+          assert.strictEqual(routes.channelsLimits.at(-1), "100");
+          assert.strictEqual((yield* slack.view).workspace?.channels?.channels.length, 100);
+
+          // A first page alone asks for no more than a page.
+          yield* slack.searchChannels(grace.id, engine, "channel-0");
+          assert.isNull(routes.channelsLimits.at(-1));
+        }),
+      );
+    }),
+  );
+
+  it.effect("a reload during Show more waits for its page, then runs, keeping both pages", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([grace]);
+      routes.channelsPageSize = slackChannelsPageSize;
+      routes.slackChannels.set(engine, manyChannels(120));
+      yield* run(world, (slack) =>
+        Effect.gen(function* () {
+          yield* slack.searchChannels(grace.id, engine, "");
+          const held = holdRequests(world, channelsPath(engine), { count: 1 });
+          const more = yield* Effect.forkChild(slack.moreChannels(grace.id, engine));
+          yield* waitForSlack((view) => view.workspace?.channels?.loadingMore === true);
+          const before = routes.channelsLimits.length;
+          yield* slack.refreshQuietly;
+          assert.strictEqual(routes.channelsLimits.length, before);
+          held.release();
+          yield* Fiber.join(more);
+          yield* waitForSlack(() => routes.channelsLimits.length === before + 2);
+          assert.strictEqual(routes.channelsLimits.at(-1), "100");
+          yield* waitForSlack(
+            (view) =>
+              view.workspace?.channels?.channels.length === 100 &&
+              !view.workspace.channels.loadingMore,
+          );
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "an owner links and unlinks, the tab loads again, and a failure stays on its row; a member may not",
+    () =>
+      Effect.gen(function* () {
+        const { world, routes, engine } = connectedWorld([ada]);
+        routes.slackChannels.set(engine, [
+          slackChannel(1, "design"),
+          slackChannel(3, "hiring", { isPrivate: true }),
+        ]);
+        const design = slackChannelId(1);
+        const hiring = slackChannelId(3);
+        yield* run(world, (slack) =>
+          Effect.gen(function* () {
+            yield* slack.searchChannels(ada.id, engine, "");
+            yield* slack.linkChannel(ada.id, engine, design, { kind: "new" });
+            const linked = (yield* slack.view).workspace?.channels;
+            assert.strictEqual(linked?.channels[0]?.link?.channel?.name, "design");
+            assert.deepStrictEqual(linked?.linking, []);
+            const posted = requestsTo(world, "POST", `/api/workspaces/${engine}/slack/links`);
+            assert.deepStrictEqual(JSON.parse(posted[0]?.body ?? "{}"), {
+              slackChannelId: design,
+              target: { kind: "new" },
+            });
+            // The tab loaded again after the answer.
+            assert.strictEqual(requestsTo(world, "GET", channelsPath(engine)).length, 2);
+
+            const linkId = `link-${design}`;
+            yield* slack.unlinkChannel(ada.id, engine, design, linkId);
+            assert.isNull((yield* slack.view).workspace?.channels?.channels[0]?.link);
+            yield* slack.unlinkChannel(ada.id, engine, design, linkId);
+            const gone = yield* slack.view;
+            assert.isNull(gone.notice);
+            assert.deepStrictEqual(gone.workspace?.channels?.linkFailures, [
+              {
+                slackChannelId: design,
+                notice: slackNotices.linkGone,
+                request: { kind: "unlink", linkId },
+              },
+            ]);
+
+            const existing = "00000000-0000-4000-8000-0000000000aa";
+            routes.linkRefusal = { status: 409, tag: "SlackLinkNotPrivate" };
+            yield* slack.linkChannel(ada.id, engine, hiring, {
+              kind: "existing",
+              channelId: existing,
+            });
+            const refused = (yield* slack.view).workspace?.channels;
+            assert.deepStrictEqual(
+              refused?.linkFailures.find((failure) => failure.slackChannelId === hiring),
+              {
+                slackChannelId: hiring,
+                notice: slackNotices.linkNotPrivate,
+                request: { kind: "link", target: { kind: "existing", channelId: existing } },
+              },
+            );
+            assert.deepStrictEqual(refused?.linking, []);
+            // Trying again takes the row's failure away first.
+            routes.linkRefusal = undefined;
+            yield* slack.linkChannel(ada.id, engine, hiring, { kind: "new" });
+            assert.isUndefined(
+              (yield* slack.view).workspace?.channels?.linkFailures.find(
+                (failure) => failure.slackChannelId === hiring,
+              ),
+            );
+          }),
+        );
+
+        const member = connectedWorld([grace]);
+        member.routes.slackChannels.set(member.engine, [slackChannel(1, "design")]);
+        yield* run(member.world, (slack) =>
+          Effect.gen(function* () {
+            yield* slack.searchChannels(grace.id, member.engine, "");
+            yield* slack.linkChannel(grace.id, member.engine, design, { kind: "new" });
+            assert.strictEqual(
+              (yield* slack.view).workspace?.channels?.linkFailures[0]?.notice,
+              slackNotices.notAllowedLinks,
+            );
+            assert.isNull((yield* slack.view).workspace?.channels?.channels[0]?.link);
+          }),
+        );
+      }),
+  );
+
+  it.effect("the window's Channels calls are decoded; a bad one changes nothing", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([ada]);
+      routes.slackChannels.set(engine, [slackChannel(1, "design")]);
+      yield* run(world, () =>
+        Effect.gen(function* () {
+          const handlers = yield* makeSlackIpcHandlers;
+          yield* handlers["slack:search-channels"]({
+            accountId: ada.id,
+            workspaceId: engine,
+            query: "x".repeat(500),
+          });
+          yield* handlers["slack:link-channel"]({
+            accountId: ada.id,
+            workspaceId: engine,
+            slackChannelId: slackChannelId(1),
+            target: { kind: "existing", channelId: "not a channel id" },
+          });
+          // A Slack channel's id is Zeke's own UUID, never anything else.
+          yield* handlers["slack:link-channel"]({
+            accountId: ada.id,
+            workspaceId: engine,
+            slackChannelId: "C0000GEN01",
+            target: { kind: "new" },
+          });
+          yield* handlers["slack:unlink-channel"]({
+            accountId: ada.id,
+            workspaceId: engine,
+            slackChannelId: slackChannelId(1),
+          });
+          yield* handlers["slack:report-channels-shown"]({
+            accountId: ada.id,
+            workspaceId: engine,
+            shown: "yes",
+          });
+          assert.deepStrictEqual(
+            world.server.requests.filter(
+              (request) =>
+                request.path.includes("/slack/channels") || request.path.includes("/slack/links"),
+            ),
+            [],
+          );
+          const view = yield* handlers["slack:search-channels"]({
+            accountId: ada.id,
+            workspaceId: engine,
+            query: "",
+          });
+          assert.strictEqual(view.workspace?.channels?.channels[0]?.name, "design");
+          const hidden = yield* handlers["slack:report-channels-shown"]({
+            accountId: ada.id,
+            workspaceId: engine,
+            shown: false,
+          });
+          assert.isNull(hidden.workspace?.channels);
         }),
       );
     }),

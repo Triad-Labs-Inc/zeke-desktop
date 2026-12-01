@@ -14,6 +14,7 @@ import type { NotificationSettingsController } from "../lib/useNotificationSetti
 import type { ReleaseNotesController } from "../lib/useReleaseNotes.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
 import type { MembersController } from "../lib/useMembers.ts";
+import type { ChannelsController } from "../lib/useChannels.ts";
 import { isSlackConnected, type SlackController } from "../lib/useSlack.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { readyVersionOf } from "../lib/updates.ts";
@@ -51,6 +52,7 @@ export function SettingsPage({
   slack,
   workspaces,
   members,
+  channels,
 }: {
   section: SettingsSection;
   settings: SettingsController;
@@ -63,6 +65,7 @@ export function SettingsPage({
   slack: SlackController;
   workspaces: WorkspacesController;
   members: MembersController;
+  channels: ChannelsController;
 }) {
   const titleId = useId();
   const title = useRef<HTMLHeadingElement>(null);
@@ -140,6 +143,7 @@ export function SettingsPage({
               workspaces={workspaces}
               accounts={accounts}
               members={members}
+              channels={channels}
             />
           ) : null}
           {section === "updates" && subpage === "release-notes" ? (

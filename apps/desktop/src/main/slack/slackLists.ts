@@ -6,6 +6,7 @@ import type {
   SlackWorkspaceView,
 } from "@zeke/shared";
 import type { SlackFinishCode } from "./slackCode.ts";
+import { type ChannelsState, channelsForView } from "./slackChannelsLists.ts";
 import { type PeopleState, type PeopleWish, peopleForView } from "./slackPeopleLists.ts";
 
 /**
@@ -56,7 +57,8 @@ import { type PeopleState, type PeopleWish, peopleForView } from "./slackPeopleL
  *   `disconnectingAccount`, `refreshing`). A failed Refresh or own
  *   disconnect is kept per workspace too (`failures`), for the row it was
  *   taken from to say why with Try again, until that action runs again.
- * - The People tab is `slackPeopleLists.ts`.
+ * - The People tab is `slackPeopleLists.ts`, the Channels tab
+ *   `slackChannelsLists.ts`.
  */
 
 /** How many of this run's starts are remembered by their attempt's id. */
@@ -152,6 +154,10 @@ export interface SlackState {
   readonly peopleWanted: PeopleWish | undefined;
   readonly people: PeopleState | undefined;
   readonly lastPeopleLoad: number;
+  /** Whether the window shows the target's Channels tab. */
+  readonly channelsShown: boolean;
+  readonly channels: ChannelsState | undefined;
+  readonly lastChannelsLoad: number;
   readonly notice: string | null;
 }
 
@@ -185,6 +191,9 @@ export const noSlack: SlackState = {
   peopleWanted: undefined,
   people: undefined,
   lastPeopleLoad: 0,
+  channelsShown: false,
+  channels: undefined,
+  lastChannelsLoad: 0,
   notice: null,
 };
 
@@ -204,6 +213,7 @@ const keptAcrossTargets = (state: SlackState) => ({
   lastPeopleLoad: state.lastPeopleLoad,
   // It names its own workspace, which may be the new target.
   peopleWanted: state.peopleWanted,
+  lastChannelsLoad: state.lastChannelsLoad,
 });
 
 /** One key per workspace through one account. */
@@ -550,5 +560,6 @@ export const slackForView = (state: SlackState): SlackWorkspaceView | null => {
     refreshFailure: failureOf(state, key, "refreshing"),
     disconnectAccountFailure: failureOf(state, key, "disconnectingAccount"),
     people: peopleForView(state.people),
+    channels: channelsForView(state.channels),
   };
 };

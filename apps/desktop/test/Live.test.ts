@@ -1075,18 +1075,19 @@ describe("What the room says", () => {
     }),
   );
 
-  it.effect("loads the Slack connection again when the room says it changed", () =>
+  it.effect("loads the Slack connection and the channels again when the room says it changed", () =>
     Effect.gen(function* () {
       const { world, liveWorld, room, engine } = adaWorld();
       const slackPath = `/api/workspaces/${engine}/slack`;
-      const count = () =>
-        world.server.requests.filter(
-          (request) => request.method === "GET" && request.path === slackPath,
-        ).length;
+      const count = (path = slackPath) =>
+        world.server.requests.filter((request) => request.method === "GET" && request.path === path)
+          .length;
+      const channelsPath = `/api/workspaces/${engine}/channels`;
       const view = yield* run(world, liveWorld, () =>
         Effect.gen(function* () {
           yield* settleALot;
           const before = count();
+          const channelsBefore = count(channelsPath);
           liveWorld.slackRoutes.connections.set(engine, {
             teamName: "Example Team",
             status: "connected",
@@ -1095,6 +1096,8 @@ describe("What the room says", () => {
           });
           room.openSockets(engine)[0]?.notify({ _tag: "SlackChanged" });
           yield* waitUntil("reloaded", () => count() > before);
+          // A link or an unlink changes a channel's Slack mark.
+          yield* waitUntil("channels reloaded", () => count(channelsPath) > channelsBefore);
           return yield* waitForSlack(
             (current) => current.workspace?.connection?.workspace?.status === "connected",
           );

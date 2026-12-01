@@ -10,6 +10,7 @@ export {
   slackChannelsCursorMaxLength,
   slackChannelsPageSize,
   slackChannelsQueryMaxLength,
+  slackChannelsReloadMaxSize,
 } from "./slackChannelLimits.ts";
 import { slackLinkAttentions } from "./slackChannelLimits.ts";
 import { ChannelId, ChannelVisibility } from "./Channels.ts";
@@ -253,9 +254,7 @@ export const slackConnectionFields = {
    * how many the Channels tab lists, `null` for a guest, who does not see
    * it. Optional, so an answer from a server before it still reads.
    */
-  channels: Schema.optionalKey(
-    Schema.NullOr(Schema.Struct({ count: Schema.NullOr(Schema.Int) })),
-  ),
+  channels: Schema.optionalKey(Schema.NullOr(Schema.Struct({ count: Schema.NullOr(Schema.Int) }))),
 };
 
 /** `GET workspaceSlackPath`: the workspace's Slack connection as this member sees it. */

@@ -120,12 +120,21 @@ import {
   workspacePath,
   workspacesPath,
   SlackAlreadyConnected,
+  SlackChannelLinked,
+  type SlackChannelNotFound,
+  SlackChannelsPage,
+  SlackChannelUnlinked,
+  type SlackChannelUnreadable,
   SlackConnection,
   SlackConnectFinished,
   slackConnectFinishPath,
   type SlackConnectNotFound,
   type SlackConnectPurpose,
   SlackConnectStarted,
+  type SlackLinkNotFound,
+  type SlackLinkNotPrivate,
+  type SlackLinkTaken,
+  type SlackLinkTarget,
   type SlackMatchTaken,
   type SlackNotConnected,
   type SlackNotSetUp,
@@ -138,8 +147,11 @@ import {
   MatchSlackPersonRequest,
   StartSlackConnectRequest,
   workspaceSlackAccountDisconnectPath,
+  workspaceSlackChannelsPath,
   workspaceSlackConnectPath,
   workspaceSlackDisconnectPath,
+  workspaceSlackLinkPath,
+  workspaceSlackLinksPath,
   workspaceSlackPath,
   workspaceSlackPeoplePath,
   workspaceSlackPersonMatchPath,
@@ -165,7 +177,12 @@ import {
   reactingTooFast,
   refusalTagOf,
   slackAlreadyConnected,
+  slackChannelNotFound,
+  slackChannelUnreadable,
   slackConnectNotFound,
+  slackLinkNotFound,
+  slackLinkNotPrivate,
+  slackLinkTaken,
   slackMatchTaken,
   slackNotConnected,
   slackNotSetUp,
@@ -289,6 +306,9 @@ const encodeStartSlackConnect = Schema.encodeEffect(StartSlackConnectRequest);
 const encodeMatchSlackPerson = Schema.encodeEffect(MatchSlackPersonRequest);
 const decodeSlackPeoplePage = Schema.decodeUnknownEffect(SlackPeoplePage);
 const decodeSlackPersonMatched = Schema.decodeUnknownEffect(SlackPersonMatched);
+const decodeSlackChannelsPage = Schema.decodeUnknownEffect(SlackChannelsPage);
+const decodeSlackChannelLinked = Schema.decodeUnknownEffect(SlackChannelLinked);
+const decodeSlackChannelUnlinked = Schema.decodeUnknownEffect(SlackChannelUnlinked);
 
 /** Every way a workspace call can fail. None of them holds a token or a body. */
 export type WorkspaceCallFailure =
@@ -333,6 +353,13 @@ export type SlackCallFailure =
   | SlackOtherTeam
   | SlackPersonNotFound
   | SlackMatchTaken
+  | SlackChannelNotFound
+  | SlackChannelUnreadable
+  | SlackLinkTaken
+  | SlackLinkNotPrivate
+  | SlackLinkNotFound
+  | ChannelNotFound
+  | ChannelNameTaken
   | MemberNotFound
   | RequestNotEncoded;
 
@@ -1026,6 +1053,36 @@ export class ServerApi extends Context.Service<
       choice: MatchSlackPersonRequest,
     ): Effect.Effect<SlackPersonMatched, SlackCallFailure>;
 
+    /** One page of the Slack channels Zeke read, at `GET …/slack/channels`. Everyone but guests. */
+    listSlackChannels(
+      token: string,
+      workspaceId: string,
+      page: {
+        readonly query: string;
+        readonly cursor: string | null;
+        /** How many channels the page holds, when more than a page (a reload of the rows shown). */
+        readonly limit?: number;
+      },
+    ): Effect.Effect<SlackChannelsPage, SlackCallFailure>;
+
+    /**
+     * Links a Slack channel (the Channels tab's `id`) to a new or an
+     * existing Zeke channel, at `POST …/slack/links`. Owners and admins.
+     */
+    linkSlackChannel(
+      token: string,
+      workspaceId: string,
+      slackChannelId: string,
+      target: SlackLinkTarget,
+    ): Effect.Effect<SlackChannelLinked, SlackCallFailure>;
+
+    /** Turns a link off, at `DELETE …/slack/links/<id>`. Owners and admins. */
+    unlinkSlackChannel(
+      token: string,
+      workspaceId: string,
+      linkId: string,
+    ): Effect.Effect<SlackChannelUnlinked, SlackCallFailure>;
+
     /** What an invite code is for, from `POST /api/invites/preview`. No token. */
     previewInvite(code: string): Effect.Effect<InvitePreview, InvitePreviewFailure>;
 
@@ -1585,6 +1642,47 @@ const makeServerApi = ({
           decodeSlackPersonMatched,
         );
       }),
+
+    listSlackChannels: (token, workspaceId, page) => {
+      const search = new URLSearchParams({ query: page.query });
+      if (page.cursor !== null) {
+        search.set("cursor", page.cursor);
+      }
+      if (page.limit !== undefined) {
+        search.set("limit", String(page.limit));
+      }
+      return sendReadingRefusals(
+        `${workspaceSlackChannelsPath(workspaceId)}?${search.toString()}`,
+        { method: "GET", headers: bearer(token) },
+        [noSuchWorkspace],
+        decodeSlackChannelsPage,
+      );
+    },
+
+    linkSlackChannel: (token, workspaceId, slackChannelId, target) =>
+      sendReadingRefusals(
+        workspaceSlackLinksPath(workspaceId),
+        jsonRequest("POST", JSON.stringify({ slackChannelId, target }), bearer(token)),
+        [
+          noSuchWorkspace,
+          noSuchChannel,
+          nameTaken,
+          slackNotSetUp,
+          slackChannelNotFound,
+          slackChannelUnreadable,
+          slackLinkTaken,
+          slackLinkNotPrivate,
+        ],
+        decodeSlackChannelLinked,
+      ),
+
+    unlinkSlackChannel: (token, workspaceId, linkId) =>
+      sendReadingRefusals(
+        workspaceSlackLinkPath(workspaceId, linkId),
+        bodylessJsonRequest("DELETE", bearer(token)),
+        [noSuchWorkspace, slackLinkNotFound],
+        decodeSlackChannelUnlinked,
+      ),
 
     listMembers: (token, workspaceId) =>
       sendReadingRefusals(

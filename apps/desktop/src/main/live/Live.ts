@@ -123,8 +123,9 @@ import { makeOwnSignals } from "./ownSignals.ts";
  *   rail shows every workspace), and, for the selected workspace,
  *   `Members.refreshQuietly`, `Channels.refreshPeopleQuietly` and
  *   `Channels.refresh` (a person of a conversation left or came back).
- * - `SlackChanged` → `Slack.refreshQuietly`, for the selected workspace
- *   only; others load again when selected.
+ * - `SlackChanged` → `Slack.refreshQuietly` and `Channels.refresh` (a
+ *   channel's Slack mark), for the selected workspace only; others load
+ *   again when selected.
  * - `Hello`, `Presence`, `Typing` and `ThreadTyping` are kept here, for
  *   the window: typing in a thread apart from typing in the channel.
  *
@@ -637,6 +638,8 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         if (Predicate.isTagged(notice, "SlackChanged")) {
           if (yield* isSelected(running)) {
             yield* reloadSlack;
+            // A channel may have been linked or unlinked: its Slack mark.
+            yield* reloadChannels;
           }
           return;
         }

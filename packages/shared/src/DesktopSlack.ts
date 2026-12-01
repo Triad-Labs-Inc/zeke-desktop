@@ -5,6 +5,7 @@ import {
   SlackChannel,
   SlackConnectPurpose,
   slackConnectionFields,
+  SlackLinkTarget,
   SlackPerson,
 } from "./Slack.ts";
 import { WorkspaceId } from "./Workspaces.ts";
@@ -73,6 +74,14 @@ export const SlackPeopleView = Schema.Struct({
 
 export type SlackPeopleView = typeof SlackPeopleView.Type;
 
+/** A link or an unlink the window asked for, as Try again sends it again. */
+export const SlackLinkRequest = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("link"), target: SlackLinkTarget }),
+  Schema.Struct({ kind: Schema.Literal("unlink"), linkId: Schema.String }),
+]);
+
+export type SlackLinkRequest = typeof SlackLinkRequest.Type;
+
 /**
  * The Channels tab as the main process holds it: the pages loaded so far
  * for one search, never a Slack id.
@@ -89,6 +98,19 @@ export const SlackChannelsView = Schema.Struct({
   loadingMore: Schema.Boolean,
   /** The Slack channels (by `id`) whose link is being made or turned off. */
   linking: Schema.Array(Schema.String),
+  /** The last load was refused for the person's role (a guest now): the list is not theirs to see. */
+  refused: Schema.Boolean,
+  /**
+   * The links and unlinks that failed, each shown under its channel's row
+   * with Try again, which sends the same request.
+   */
+  linkFailures: Schema.Array(
+    Schema.Struct({
+      slackChannelId: Schema.String,
+      notice: Schema.String,
+      request: SlackLinkRequest,
+    }),
+  ),
 });
 
 export type SlackChannelsView = typeof SlackChannelsView.Type;

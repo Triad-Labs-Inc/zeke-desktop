@@ -79,6 +79,11 @@ export const IpcChannel = {
   moreSlackPeople: "slack:more-people",
   reportSlackPeopleShown: "slack:report-people-shown",
   matchSlackPerson: "slack:match-person",
+  searchSlackChannels: "slack:search-channels",
+  reportSlackChannelsShown: "slack:report-channels-shown",
+  moreSlackChannels: "slack:more-channels",
+  linkSlackChannel: "slack:link-channel",
+  unlinkSlackChannel: "slack:unlink-channel",
   /** Main to window: the Slack connection, a connection's progress or the notice changed. */
   slackChanged: "slack:changed",
   getJoin: "join:get",
@@ -259,6 +264,11 @@ export const slackChannels = [
   IpcChannel.moreSlackPeople,
   IpcChannel.reportSlackPeopleShown,
   IpcChannel.matchSlackPerson,
+  IpcChannel.searchSlackChannels,
+  IpcChannel.reportSlackChannelsShown,
+  IpcChannel.moreSlackChannels,
+  IpcChannel.linkSlackChannel,
+  IpcChannel.unlinkSlackChannel,
 ] as const;
 
 export type SlackChannel = (typeof slackChannels)[number];
@@ -594,6 +604,41 @@ export interface ZekeApi {
     workspaceId: string,
     personId: string,
     choice: MatchSlackPersonRequest,
+  ): Promise<SlackViewEncoded>;
+  /** Loads the Channels tab's first page for a search (empty for everyone). */
+  searchSlackChannels(
+    accountId: string,
+    workspaceId: string,
+    query: string,
+  ): Promise<SlackViewEncoded>;
+  /** Loads the Channels tab's next page. */
+  moreSlackChannels(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
+  /**
+   * The window shows the Channels tab of the workspace on screen, or no
+   * longer does: hidden, the main process drops its channels and reloads
+   * none.
+   */
+  reportSlackChannelsShown(
+    accountId: string,
+    workspaceId: string,
+    shown: boolean,
+  ): Promise<SlackViewEncoded>;
+  /**
+   * Links a Slack channel (the tab's `id`) to a new channel, or to the
+   * existing channel `channelId`. Owners and admins.
+   */
+  linkSlackChannel(
+    accountId: string,
+    workspaceId: string,
+    slackChannelId: string,
+    target: { readonly kind: "new" } | { readonly kind: "existing"; readonly channelId: string },
+  ): Promise<SlackViewEncoded>;
+  /** Turns a Slack channel's link off; its Zeke channel stays. Owners and admins. */
+  unlinkSlackChannel(
+    accountId: string,
+    workspaceId: string,
+    slackChannelId: string,
+    linkId: string,
   ): Promise<SlackViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onSlackChanged(listener: (view: SlackViewEncoded) => void): () => void;

@@ -234,7 +234,7 @@ export function ChannelPage({
               {entry.workspace.name}
             </span>
           ) : conversation === undefined ? (
-            <ChannelLabel channel={channel} />
+            <ChannelLabel channel={channel} slackTooltip />
           ) : (
             <ConversationHeading
               conversation={conversation}

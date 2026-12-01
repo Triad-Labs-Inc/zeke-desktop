@@ -12,6 +12,7 @@ import { App } from "../src/renderer/App.tsx";
 import { SlackSettings } from "../src/renderer/components/slack-settings.tsx";
 import {
   adaAccount,
+  emptyChannels,
   emptyView,
   emptyWorkspaces,
   installDialogShims,
@@ -70,6 +71,7 @@ const slackView = (
     refreshFailure: null,
     disconnectAccountFailure: null,
     people: null,
+    channels: null,
     ...workspace,
   },
   notice,
@@ -461,6 +463,7 @@ describe("Settings › Slack", () => {
             refresh: () => Promise.resolve(),
           }}
           members={controller(membersOf())}
+          channels={controller(emptyChannels)}
         />
       </main>
     );
@@ -756,6 +759,7 @@ describe("Settings › Slack › People", () => {
     render(<App />);
     const page = await openSlack(user);
     const tab = within(page).getByRole("tab", { name: /^People/ });
+    await user.click(tab);
     expect(tab.getAttribute("aria-selected")).toBe("true");
     expect(tab.textContent).toContain("6");
     expect(saidIn(page).join(" ")).toContain("Loading people…");
@@ -791,6 +795,7 @@ describe("Settings › Slack › People", () => {
     const user = userEvent.setup();
     render(<App />);
     const page = await openSlack(user);
+    await user.click(within(page).getByRole("tab", { name: /^People/ }));
     const table = await within(page).findByRole("table");
     // Apps and people of another company are never matched.
     expect(within(table).queryByRole("button", { name: "Match Alerts Example" })).toBeNull();
@@ -878,6 +883,7 @@ describe("Settings › Slack › People", () => {
     const user = userEvent.setup();
     render(<App />);
     const page = await openSlack(user);
+    await user.click(within(page).getByRole("tab", { name: /^People/ }));
     expect(page.textContent).toContain("Zeke could not load the people from Slack.");
     await user.click(within(page).getByRole("button", { name: "Try again" }));
     expect(zeke.slackCalls).toContainEqual({
@@ -904,6 +910,11 @@ const loadedPeople = (
 });
 
 /** The page drawn alone for `workspaceId`, its calls run through `window.zeke`. */
+/** Opens the People tab of the page on screen: Channels comes first. */
+const showPeopleTab = async () => {
+  await userEvent.setup().click(await screen.findByRole("tab", { name: /^People/ }));
+};
+
 const pageFor = (workspaceId: string, slack: SlackViewEncoded) => (
   <main aria-label="Slack">
     <SlackSettings
@@ -923,6 +934,7 @@ const pageFor = (workspaceId: string, slack: SlackViewEncoded) => (
         refresh: () => Promise.resolve(),
       }}
       members={controller(membersOf())}
+      channels={controller(emptyChannels)}
     />
   </main>
 );
@@ -930,10 +942,21 @@ const pageFor = (workspaceId: string, slack: SlackViewEncoded) => (
 describe("Settings › Slack › People across workspaces, the search box and the focus after a match", () => {
   it("asks another workspace's first page when the selection moves on the People tab", async () => {
     const zeke = stubZeke({ view: oneAccount, workspaces: twoWorkspacesWith(engineId) });
+    const user = userEvent.setup();
     const { rerender } = render(pageFor(engineId, withPeople()));
     const main = screen.getByRole("main", { name: "Slack" });
+    await user.click(within(main).getByRole("tab", { name: /^People/ }));
     await within(main).findByRole("table");
     rerender(pageFor(babbageId, inWorkspace(withPeople({ people: null }), babbageId)));
+    // Another workspace starts its tabs afresh, on Channels, which asks
+    // its own first page; People asks once it is opened.
+    await waitFor(() =>
+      expect(zeke.slackCalls).toContainEqual({
+        name: "searchSlackChannels",
+        arguments: [adaAccount.id, babbageId, ""],
+      }),
+    );
+    await user.click(within(main).getByRole("tab", { name: /^People/ }));
     await waitFor(() =>
       expect(zeke.slackCalls).toContainEqual({
         name: "searchSlackPeople",
@@ -951,6 +974,10 @@ describe("Settings › Slack › People across workspaces, the search box and th
     render(<App />);
     const page = await openSlack(user);
     const tabs = within(page).getByRole("tablist", { name: "Slack connection" });
+    // Channels comes first, with its own search in the same place.
+    const channelsSearch = within(page).getByRole("searchbox", { name: "Search channels" });
+    expect(tabs.parentElement?.contains(channelsSearch)).toBe(true);
+    await user.click(within(page).getByRole("tab", { name: /^People/ }));
     const search = within(page).getByRole("searchbox", { name: "Search people" });
     expect(search.getAttribute("type")).toBe("text");
     // The tabs and the search share one row.
@@ -978,6 +1005,7 @@ describe("Settings › Slack › People across workspaces, the search box and th
     const user = userEvent.setup();
     render(<App />);
     const page = await openSlack(user);
+    await user.click(within(page).getByRole("tab", { name: /^People/ }));
     const table = await within(page).findByRole("table");
     const match = within(table).getByRole("button", { name: "Match Dana Example" });
     await user.click(match);
@@ -1004,6 +1032,7 @@ describe("Settings › Slack › People across workspaces, the search box and th
   it("tells the main process the People tab is on screen, and when it goes", async () => {
     const zeke = stubZeke({ view: oneAccount, workspaces: twoWorkspacesWith(engineId) });
     const { unmount } = render(pageFor(engineId, withPeople()));
+    await showPeopleTab();
     await screen.findByRole("table");
     expect(zeke.slackCalls).toContainEqual({
       name: "reportSlackPeopleShown",
@@ -1019,6 +1048,7 @@ describe("Settings › Slack › People across workspaces, the search box and th
   it("asks again whenever no people are held and no request is out", async () => {
     const zeke = stubZeke({ view: oneAccount, workspaces: twoWorkspacesWith(engineId) });
     const { rerender } = render(pageFor(engineId, withPeople()));
+    await showPeopleTab();
     await screen.findByRole("table");
     const searches = () => zeke.slackCalls.filter((call) => call.name === "searchSlackPeople");
     const before = searches().length;
@@ -1058,6 +1088,7 @@ const adminPage = (slack: SlackViewEncoded) => (
         refresh: () => Promise.resolve(),
       }}
       members={controller(membersOf())}
+      channels={controller(emptyChannels)}
     />
   </main>
 );
@@ -1067,6 +1098,7 @@ describe("Settings › Slack › People: the match picker", () => {
     const zeke = stubZeke({ view: oneAccount, workspaces: workspacesAs("admin") });
     const user = userEvent.setup();
     render(adminPage(withPeople()));
+    await showPeopleTab();
     const table = await screen.findByRole("table");
     await user.click(within(table).getByRole("button", { name: "Match Dana Example" }));
     const dialog = await screen.findByRole("dialog", { name: "Match Dana Example" });
@@ -1106,6 +1138,7 @@ describe("Settings › Slack › People: the match picker", () => {
       pinned: true,
     });
     render(adminPage(withPeople({ people: loadedPeople([pinned]) })));
+    await showPeopleTab();
     const table = await screen.findByRole("table");
     expect(within(table).getAllByRole("row")[1]?.textContent).toContain(
       "Not in ZekeSet by an admin",
@@ -1141,6 +1174,7 @@ describe("Settings › Slack: failures where the action was taken", () => {
       ],
     };
     render(adminPage(withPeople({ people })));
+    await showPeopleTab();
     const table = await screen.findByRole("table");
     const rows = within(table).getAllByRole("row");
     const danaRow = rows.findIndex((row) => row.textContent?.includes("Dana Example"));
@@ -1247,6 +1281,7 @@ describe("Settings › Slack: failures where the action was taken", () => {
         }),
       ),
     );
+    await showPeopleTab();
     const main = screen.getByRole("main", { name: "Slack" });
     await waitFor(() =>
       expect(main.textContent).toContain(
@@ -1265,6 +1300,7 @@ describe("Settings › Slack › People: Show more", () => {
     const page = (people: SlackPeople) =>
       pageFor(engineId, withPeople({ people: { ...people, hasMore: true } }));
     const { rerender } = render(page(loadedPeople(first)));
+    await showPeopleTab();
     const more = await screen.findByRole("button", { name: "Show more" });
     await user.click(more);
     expect(zeke.slackCalls).toContainEqual({

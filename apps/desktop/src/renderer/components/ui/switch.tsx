@@ -11,13 +11,19 @@ import { cn } from "../../lib/utils.ts";
 
 type SwitchProps = Omit<ComponentProps<typeof SwitchPrimitive>, "className" | "children"> & {
   className?: string;
+  /**
+   * Off-limits without `disabled`: it says so (`aria-disabled`), stays
+   * focusable (for a description, or the focus a dialog gave back to it),
+   * and a press changes nothing. Use it with `checked`.
+   */
+  unavailable?: boolean;
 };
 
 /**
  * One switch with its thumb, in shadcn's shape. Name it after its row with
  * `aria-labelledby`, or put it in a `<label>` with its text.
  */
-function Switch({ className, ...props }: SwitchProps) {
+function Switch({ className, unavailable = false, onCheckedChange, ...props }: SwitchProps) {
   return (
     <SwitchPrimitive
       className={cn(
@@ -25,8 +31,15 @@ function Switch({ className, ...props }: SwitchProps) {
         "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
         "data-checked:bg-primary data-unchecked:bg-input",
         "data-disabled:cursor-not-allowed data-disabled:opacity-50",
+        "aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
         className,
       )}
+      aria-disabled={unavailable ? true : undefined}
+      {...(unavailable
+        ? { onCheckedChange: () => {} }
+        : onCheckedChange === undefined
+          ? {}
+          : { onCheckedChange })}
       {...props}
     >
       <SwitchThumbPrimitive

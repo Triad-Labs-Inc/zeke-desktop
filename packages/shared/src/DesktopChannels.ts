@@ -76,6 +76,13 @@ export const ChannelView = Schema.Struct({
   memberCount: Schema.Int,
   /** `null` for a channel; what only a conversation has, for a conversation. */
   conversation: Schema.NullOr(ConversationView),
+  /**
+   * The Slack channel it is synced with: the window shows Slack's mark
+   * after its name. Left out (or `null`) for none; a channel read from the
+   * local cache leaves it out until the server answers, since the cache
+   * does not keep it.
+   */
+  slack: Schema.optionalKey(Schema.NullOr(Schema.Struct({ channelName: Schema.String }))),
 });
 
 export type ChannelView = typeof ChannelView.Type;

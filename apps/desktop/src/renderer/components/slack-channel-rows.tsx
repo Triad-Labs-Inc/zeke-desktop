@@ -1,0 +1,271 @@
+import type { SlackLinkRequest } from "@zeke/shared";
+import { spacedChannelName } from "@zeke/shared/channelNames";
+import { slackLinkAttentionLines } from "@zeke/shared/slackChannelLimits";
+import { useId, useLayoutEffect, useRef } from "react";
+import type { SlackWorkspace } from "../lib/useSlack.ts";
+import { ChannelMark } from "./channels.tsx";
+import { FailureLine } from "./slack-failure-line.tsx";
+import { Badge } from "./ui/badge.tsx";
+import { Button } from "./ui/button.tsx";
+import { StatusDot } from "./ui/status-dot.tsx";
+import { Switch } from "./ui/switch.tsx";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table.tsx";
+
+export type ChannelsTab = NonNullable<SlackWorkspace["channels"]>;
+export type SlackChannelRow = ChannelsTab["channels"][number];
+type LinkFailure = ChannelsTab["linkFailures"][number];
+
+/**
+ * The Channels tab's list (`slack-channels.tsx`): loading, failed with Try
+ * again, empty, or the table, with Show more after it, which moves the
+ * focus to the first new row once its page is in, as the People tab does.
+ */
+export function ChannelsBody({
+  tab,
+  query,
+  canManage,
+  onSwitch,
+  onSendAgain,
+  onTryAgain,
+  onMore,
+}: {
+  tab: ChannelsTab | null;
+  query: string;
+  canManage: boolean;
+  onSwitch: (row: SlackChannelRow, on: boolean, element: HTMLElement | null) => void;
+  onSendAgain: (slackChannelId: string, request: SlackLinkRequest) => void;
+  onTryAgain: () => void;
+  onMore: () => void;
+}) {
+  const managedId = useId();
+  const tableRef = useRef<HTMLTableElement>(null);
+  // How many rows were shown when Show more was pressed: the first row
+  // after them takes the focus once its page is in.
+  const focusFrom = useRef<number | null>(null);
+  const rowCount = tab?.channels.length ?? 0;
+  const loadingMore = tab?.loadingMore ?? false;
+  useLayoutEffect(() => {
+    const from = focusFrom.current;
+    if (from === null) {
+      return;
+    }
+    if (rowCount > from) {
+      focusFrom.current = null;
+      tableRef.current?.querySelectorAll<HTMLElement>("tbody tr[data-channel]")[from]?.focus();
+    } else if (!loadingMore) {
+      // The page failed or added none: the focus stays on Show more.
+      focusFrom.current = null;
+    }
+  }, [rowCount, loadingMore]);
+
+  if (tab === null || (tab.status === "loading" && tab.channels.length === 0)) {
+    return (
+      <p role="status" className="text-[13px]/[18px] text-muted-foreground">
+        Loading channels…
+      </p>
+    );
+  }
+  if (tab.status === "unreachable" && tab.channels.length === 0) {
+    return (
+      <FailureLine
+        text={
+          tab.refused
+            ? "Only owners, admins and members can see the channels from Slack."
+            : "Zeke could not load the channels from Slack."
+        }
+        onTryAgain={onTryAgain}
+      />
+    );
+  }
+  if (tab.channels.length === 0) {
+    return (
+      <p className="text-[13px]/[18px] text-muted-foreground">
+        {query.trim() === ""
+          ? "Zeke has not found any channels in Slack yet."
+          : "No channel in Slack matches that."}
+      </p>
+    );
+  }
+  const failures = new Map(tab.linkFailures.map((failure) => [failure.slackChannelId, failure]));
+  return (
+    <div className="flex flex-col gap-3">
+      {canManage ? null : (
+        <p id={managedId} className="text-[13px]/[18px] text-muted-foreground">
+          Linked channels are managed by admins.
+        </p>
+      )}
+      {tab.status === "unreachable" ? (
+        <FailureLine
+          text={
+            tab.refused
+              ? "Only owners, admins and members can see the channels from Slack."
+              : "Zeke could not reach the server, so this may be out of date."
+          }
+          onTryAgain={onTryAgain}
+        />
+      ) : null}
+      <Table ref={tableRef}>
+        <TableHeader>
+          <TableRow>
+            <TableHead scope="col">Slack channel</TableHead>
+            <TableHead scope="col" className="w-[190px]">
+              In Zeke
+            </TableHead>
+            <TableHead scope="col" className="w-[200px]">
+              Status
+            </TableHead>
+            <TableHead scope="col" className="w-12 text-right">
+              Link
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {tab.channels.map((row) => (
+            <ChannelRows
+              key={row.id}
+              row={row}
+              canManage={canManage}
+              managedId={canManage ? undefined : managedId}
+              saving={tab.linking.includes(row.id)}
+              failure={failures.get(row.id)}
+              onSwitch={onSwitch}
+              onSendAgain={onSendAgain}
+            />
+          ))}
+        </TableBody>
+      </Table>
+      {tab.hasMore ? (
+        <div className="flex items-center gap-3">
+          <Button
+            variant="outline"
+            // Not `disabled` while the page loads: the button keeps the focus.
+            aria-disabled={tab.loadingMore ? true : undefined}
+            onClick={() => {
+              if (tab.loadingMore) return;
+              focusFrom.current = tab.channels.length;
+              onMore();
+            }}
+          >
+            Show more
+          </Button>
+          {tab.loadingMore ? (
+            <p role="status" className="text-[13px]/[18px] text-muted-foreground">
+              Loading more channels…
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** A channel's row, and under it, when its link or unlink failed, why, with Try again. */
+function ChannelRows({
+  row,
+  canManage,
+  managedId,
+  saving,
+  failure,
+  onSwitch,
+  onSendAgain,
+}: {
+  row: SlackChannelRow;
+  canManage: boolean;
+  /** The line that says admins manage the links, for a member's switch. */
+  managedId: string | undefined;
+  saving: boolean;
+  failure: LinkFailure | undefined;
+  onSwitch: (row: SlackChannelRow, on: boolean, element: HTMLElement | null) => void;
+  onSendAgain: (slackChannelId: string, request: SlackLinkRequest) => void;
+}) {
+  const switchRef = useRef<HTMLButtonElement>(null);
+  const link = row.link;
+  return (
+    <>
+      <TableRow data-channel="" tabIndex={-1} className="h-[52px]">
+        <TableCell>
+          <div className="flex min-w-0 items-center gap-2">
+            <ChannelMark visibility={row.isPrivate ? "private" : "public"} />
+            <span title={row.name} className="min-w-0 truncate text-sm/5 font-medium">
+              {row.name}
+            </span>
+            {row.isPrivate ? <span className="sr-only">, private</span> : null}
+            {row.isShared ? (
+              <Badge variant="tag" className="shrink-0">
+                Shared with another company
+              </Badge>
+            ) : null}
+          </div>
+        </TableCell>
+        <TableCell>
+          {link === null ? (
+            <span className="text-sm/5 text-muted-foreground">
+              <span aria-hidden="true">—</span>
+              <span className="sr-only">Not in Zeke</span>
+            </span>
+          ) : link.channel === null ? (
+            <span className="text-sm/5 text-muted-foreground">A private channel</span>
+          ) : (
+            <span className="flex min-w-0 items-center gap-2">
+              <ChannelMark visibility={link.channel.visibility} />
+              <span title={link.channel.name} className="min-w-0 truncate text-sm/5">
+                {link.channel.name}
+              </span>
+            </span>
+          )}
+        </TableCell>
+        <TableCell>
+          <LinkStatus link={link} />
+        </TableCell>
+        <TableCell className="text-right">
+          <Switch
+            ref={switchRef}
+            aria-label={`Link ${spacedChannelName(row.name)}`}
+            aria-describedby={managedId}
+            checked={link !== null}
+            // Off-limits for a member, and while its link saves, it stays
+            // focusable: the focus the dialog gave back to it stays.
+            unavailable={!canManage || saving}
+            onCheckedChange={(on) => onSwitch(row, on, switchRef.current)}
+          />
+        </TableCell>
+      </TableRow>
+      {failure === undefined ? null : (
+        <TableRow className="border-t-0">
+          <TableCell colSpan={4} className="pb-2">
+            <FailureLine
+              text={failure.notice}
+              onTryAgain={() => onSendAgain(row.id, failure.request)}
+            />
+          </TableCell>
+        </TableRow>
+      )}
+    </>
+  );
+}
+
+/** "Not linked", "Linked", or "Needs attention" with why and what to do. */
+function LinkStatus({ link }: { link: SlackChannelRow["link"] }) {
+  if (link === null) {
+    return <span className="text-[13px]/[18px] text-muted-foreground">Not linked</span>;
+  }
+  if (link.attention !== null) {
+    return (
+      <div className="flex flex-col">
+        <span className="flex items-center gap-[7px] text-[13px]/[18px] font-medium text-destructive">
+          <StatusDot variant="attention" />
+          Needs attention
+        </span>
+        <span className="pl-3.5 text-xs/4 text-muted-foreground">
+          {slackLinkAttentionLines[link.attention]}
+        </span>
+      </div>
+    );
+  }
+  return (
+    <span className="flex items-center gap-[7px] text-[13px]/[18px]">
+      <StatusDot variant="connected" />
+      Linked
+    </span>
+  );
+}
