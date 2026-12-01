@@ -26,6 +26,7 @@ import type {
   SendReplyRequest,
   MatchSlackPersonRequest,
   SlackConnectPurpose,
+  SlackLinkChoicesView,
   SlackViewEncoded,
   ThemeChoice,
   UnreadViewEncoded,
@@ -84,6 +85,7 @@ export const IpcChannel = {
   moreSlackChannels: "slack:more-channels",
   linkSlackChannel: "slack:link-channel",
   unlinkSlackChannel: "slack:unlink-channel",
+  slackLinkChoices: "slack:link-choices",
   /** Main to window: the Slack connection, a connection's progress or the notice changed. */
   slackChanged: "slack:changed",
   getJoin: "join:get",
@@ -269,6 +271,7 @@ export const slackChannels = [
   IpcChannel.moreSlackChannels,
   IpcChannel.linkSlackChannel,
   IpcChannel.unlinkSlackChannel,
+  IpcChannel.slackLinkChoices,
 ] as const;
 
 export type SlackChannel = (typeof slackChannels)[number];
@@ -633,13 +636,23 @@ export interface ZekeApi {
     slackChannelId: string,
     target: { readonly kind: "new" } | { readonly kind: "existing"; readonly channelId: string },
   ): Promise<SlackViewEncoded>;
-  /** Turns a Slack channel's link off; its Zeke channel stays. Owners and admins. */
+  /**
+   * Turns a Slack channel's link off; its Zeke channel stays. Owners and
+   * admins. Answers once the server did: the tab and the connection load
+   * again after.
+   */
   unlinkSlackChannel(
     accountId: string,
     workspaceId: string,
     slackChannelId: string,
     linkId: string,
   ): Promise<SlackViewEncoded>;
+  /** The Zeke channels the link dialog may offer for a Slack channel (the tab's `id`), from the server. */
+  slackLinkChoices(
+    accountId: string,
+    workspaceId: string,
+    slackChannelId: string,
+  ): Promise<SlackLinkChoicesView>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onSlackChanged(listener: (view: SlackViewEncoded) => void): () => void;
 

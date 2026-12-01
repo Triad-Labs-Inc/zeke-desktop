@@ -124,6 +124,7 @@ import {
   type SlackChannelNotFound,
   SlackChannelsPage,
   SlackChannelUnlinked,
+  SlackLinkChoices,
   SlackConnection,
   SlackConnectFinished,
   slackConnectFinishPath,
@@ -149,6 +150,7 @@ import {
   workspaceSlackChannelsPath,
   workspaceSlackConnectPath,
   workspaceSlackDisconnectPath,
+  workspaceSlackLinkChoicesPath,
   workspaceSlackLinkPath,
   workspaceSlackLinksPath,
   workspaceSlackPath,
@@ -307,6 +309,7 @@ const decodeSlackPersonMatched = Schema.decodeUnknownEffect(SlackPersonMatched);
 const decodeSlackChannelsPage = Schema.decodeUnknownEffect(SlackChannelsPage);
 const decodeSlackChannelLinked = Schema.decodeUnknownEffect(SlackChannelLinked);
 const decodeSlackChannelUnlinked = Schema.decodeUnknownEffect(SlackChannelUnlinked);
+const decodeSlackLinkChoices = Schema.decodeUnknownEffect(SlackLinkChoices);
 
 /** Every way a workspace call can fail. None of them holds a token or a body. */
 export type WorkspaceCallFailure =
@@ -1080,6 +1083,16 @@ export class ServerApi extends Context.Service<
       linkId: string,
     ): Effect.Effect<SlackChannelUnlinked, SlackCallFailure>;
 
+    /**
+     * The Zeke channels a Slack channel (the Channels tab's `id`) may be
+     * linked to, at `GET …/slack/link-choices`. Owners and admins.
+     */
+    slackLinkChoices(
+      token: string,
+      workspaceId: string,
+      slackChannelId: string,
+    ): Effect.Effect<SlackLinkChoices, SlackCallFailure>;
+
     /** What an invite code is for, from `POST /api/invites/preview`. No token. */
     previewInvite(code: string): Effect.Effect<InvitePreview, InvitePreviewFailure>;
 
@@ -1678,6 +1691,14 @@ const makeServerApi = ({
         bodylessJsonRequest("DELETE", bearer(token)),
         [noSuchWorkspace, slackLinkNotFound],
         decodeSlackChannelUnlinked,
+      ),
+
+    slackLinkChoices: (token, workspaceId, slackChannelId) =>
+      sendReadingRefusals(
+        workspaceSlackLinkChoicesPath(workspaceId, slackChannelId),
+        { method: "GET", headers: bearer(token) },
+        [noSuchWorkspace, slackChannelNotFound],
+        decodeSlackLinkChoices,
       ),
 
     listMembers: (token, workspaceId) =>

@@ -12,7 +12,6 @@ import { App } from "../src/renderer/App.tsx";
 import { SlackSettings } from "../src/renderer/components/slack-settings.tsx";
 import {
   adaAccount,
-  emptyChannels,
   emptyView,
   emptyWorkspaces,
   installDialogShims,
@@ -463,7 +462,6 @@ describe("Settings › Slack", () => {
             refresh: () => Promise.resolve(),
           }}
           members={controller(membersOf())}
-          channels={controller(emptyChannels)}
         />
       </main>
     );
@@ -934,7 +932,6 @@ const pageFor = (workspaceId: string, slack: SlackViewEncoded) => (
         refresh: () => Promise.resolve(),
       }}
       members={controller(membersOf())}
-      channels={controller(emptyChannels)}
     />
   </main>
 );
@@ -1088,7 +1085,6 @@ const adminPage = (slack: SlackViewEncoded) => (
         refresh: () => Promise.resolve(),
       }}
       members={controller(membersOf())}
-      channels={controller(emptyChannels)}
     />
   </main>
 );

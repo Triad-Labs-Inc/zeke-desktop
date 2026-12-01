@@ -4,6 +4,7 @@ import {
   maxPastedSlackCodeLength,
   SlackConnectPurpose,
   slackChannelsQueryMaxLength,
+  type SlackLinkChoicesView,
   slackPeopleQueryMaxLength,
   SlackPersonId,
   SlackView,
@@ -13,6 +14,7 @@ import {
 import { Effect, Option, Schema } from "effect";
 import { IpcChannel, type SlackChannel } from "../../ipc.ts";
 import { Slack } from "./Slack.ts";
+import { slackNotices } from "./slackNotices.ts";
 
 /**
  * The main process's answers to the window's Slack requests, without
@@ -75,6 +77,9 @@ const decodeLink = Schema.decodeUnknownOption(
     ]),
   }),
 );
+const decodeChoices = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onWorkspace.fields, slackChannelId: zekeId }),
+);
 const decodeUnlink = Schema.decodeUnknownOption(
   Schema.Struct({ ...onWorkspace.fields, slackChannelId: zekeId, linkId: zekeId }),
 );
@@ -83,9 +88,12 @@ const refused = (what: string) =>
   Effect.logWarning(`The window sent ${what} that is not valid; nothing was done.`);
 
 export type SlackIpcHandlers = Record<
-  SlackChannel,
+  Exclude<SlackChannel, typeof IpcChannel.slackLinkChoices>,
   (input: unknown) => Effect.Effect<SlackViewEncoded>
->;
+> & {
+  /** The one call that answers something else than the view: the link dialog's choices. */
+  readonly [IpcChannel.slackLinkChoices]: (input: unknown) => Effect.Effect<SlackLinkChoicesView>;
+};
 
 export const makeSlackIpcHandlers = Effect.gen(function* () {
   const slack = yield* Slack;
@@ -217,6 +225,22 @@ export const makeSlackIpcHandlers = Effect.gen(function* () {
             )
           : refused("a Slack unlink request"),
       );
+    },
+    [IpcChannel.slackLinkChoices]: (input) => {
+      const request = decodeChoices(input);
+      return Option.isSome(request)
+        ? slack.slackLinkChoices(
+            request.value.accountId,
+            request.value.workspaceId,
+            request.value.slackChannelId,
+          )
+        : refused("a Slack link choices request").pipe(
+            Effect.as({
+              kind: "failed" as const,
+              notice: slackNotices.notDone,
+              canRetry: false,
+            }),
+          );
     },
     [IpcChannel.pasteSlackCode]: (input) => {
       const pasted = decodePasted(input);

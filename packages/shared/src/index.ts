@@ -601,6 +601,7 @@ export {
 export {
   SlackChannelsView,
   SlackConnecting,
+  SlackLinkChoicesView,
   SlackLinkRequest,
   SlackPeopleView,
   SlackStatus,

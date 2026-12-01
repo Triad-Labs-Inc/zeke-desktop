@@ -94,6 +94,9 @@ export function ChannelsBody({
     );
   }
   const failures = new Map(tab.linkFailures.map((failure) => [failure.slackChannelId, failure]));
+  const shownIds = new Set(tab.channels.map((row) => row.id));
+  // A failure whose row the reload took away says so above the list.
+  const orphaned = tab.linkFailures.filter((failure) => !shownIds.has(failure.slackChannelId));
   return (
     <div className="flex flex-col gap-3">
       {canManage ? null : (
@@ -112,6 +115,9 @@ export function ChannelsBody({
           onTryAgain={onTryAgain}
         />
       ) : null}
+      {orphaned.map((failure) => (
+        <OrphanedFailure key={failure.slackChannelId} failure={failure} />
+      ))}
       <Table ref={tableRef}>
         <TableHeader>
           <TableRow>
@@ -187,11 +193,20 @@ function ChannelRows({
   onSendAgain: (slackChannelId: string, request: SlackLinkRequest) => void;
 }) {
   const switchRef = useRef<HTMLButtonElement>(null);
+  const savingId = useId();
   const link = row.link;
   const announceFailure = useAnnouncedLine(failure !== undefined);
+  const describedBy = [managedId, saving ? savingId : undefined]
+    .filter((id) => id !== undefined)
+    .join(" ");
   return (
     <>
-      <TableRow data-channel="" tabIndex={-1} className="h-[52px]">
+      <TableRow
+        data-channel=""
+        tabIndex={-1}
+        className="h-[52px]"
+        aria-busy={saving ? true : undefined}
+      >
         <TableCell>
           <div className="flex min-w-0 items-center gap-2">
             <ChannelMark visibility={row.isPrivate ? "private" : "public"} />
@@ -228,10 +243,16 @@ function ChannelRows({
           <LinkStatus link={link} unlinkedReason={canManage ? row.unlinkedReason : null} />
         </TableCell>
         <TableCell className="text-right">
+          {saving ? (
+            // Said with the switch while its link saves: it does not move yet.
+            <span id={savingId} className="sr-only">
+              Saving…
+            </span>
+          ) : null}
           <Switch
             ref={switchRef}
             aria-label={`Link ${spacedChannelName(row.name)}`}
-            aria-describedby={managedId}
+            aria-describedby={describedBy === "" ? undefined : describedBy}
             checked={link !== null}
             // Off-limits for a member, and while its link saves, it stays
             // focusable: the focus the dialog gave back to it stays.
@@ -246,12 +267,23 @@ function ChannelRows({
             <FailureLine
               text={failure.notice}
               announce={announceFailure}
-              onTryAgain={() => onSendAgain(row.id, failure.request)}
+              onTryAgain={failure.canRetry ? () => onSendAgain(row.id, failure.request) : undefined}
             />
           </TableCell>
         </TableRow>
       )}
     </>
+  );
+}
+
+/** A link's failure whose row is no longer in the list, with the row's name. */
+function OrphanedFailure({ failure }: { failure: LinkFailure }) {
+  const announce = useAnnouncedLine(true);
+  return (
+    <FailureLine
+      text={`${spacedChannelName(failure.channelName)}: ${failure.notice}`}
+      announce={announce}
+    />
   );
 }
 

@@ -1621,7 +1621,7 @@ describe("The Channels tab", () => {
   );
 
   it.effect(
-    "an owner links and unlinks, the tab loads again, and a failure stays on its row; a member may not",
+    "an owner links and unlinks, the row takes the answer at once, the tab loads again after, and a member may not",
     () =>
       Effect.gen(function* () {
         const { world, routes, engine } = connectedWorld([ada]);
@@ -1630,11 +1630,11 @@ describe("The Channels tab", () => {
           slackChannel(3, "hiring", { isPrivate: true }),
         ]);
         const design = slackChannelId(1);
-        const hiring = slackChannelId(3);
         yield* run(world, (slack) =>
           Effect.gen(function* () {
             yield* slack.searchChannels(ada.id, engine, "");
             yield* slack.linkChannel(ada.id, engine, design, { kind: "new" });
+            // The call answers with the server: the row is the server's at once.
             const linked = (yield* slack.view).workspace?.channels;
             assert.strictEqual(linked?.channels[0]?.link?.channel?.name, "design");
             assert.deepStrictEqual(linked?.linking, []);
@@ -1643,47 +1643,19 @@ describe("The Channels tab", () => {
               slackChannelId: design,
               target: { kind: "new" },
             });
-            // The tab loaded again after the answer.
-            assert.strictEqual(requestsTo(world, "GET", channelsPath(engine)).length, 2);
+            // The tab loads again after the answer, in the background.
+            yield* waitForSlack(() => requestsTo(world, "GET", channelsPath(engine)).length === 2);
 
             const linkId = `link-${design}`;
             yield* slack.unlinkChannel(ada.id, engine, design, linkId);
             assert.isNull((yield* slack.view).workspace?.channels?.channels[0]?.link);
+            // Already off: the unlink is done, with no failure and no Try again.
             yield* slack.unlinkChannel(ada.id, engine, design, linkId);
-            const gone = yield* slack.view;
+            const gone = yield* waitForSlack(
+              (view) => view.workspace?.channels?.linking.length === 0,
+            );
             assert.isNull(gone.notice);
-            assert.deepStrictEqual(gone.workspace?.channels?.linkFailures, [
-              {
-                slackChannelId: design,
-                notice: slackNotices.linkGone,
-                request: { kind: "unlink", linkId },
-              },
-            ]);
-
-            const existing = "00000000-0000-4000-8000-0000000000aa";
-            routes.linkRefusal = { status: 409, tag: "SlackLinkNotPrivate" };
-            yield* slack.linkChannel(ada.id, engine, hiring, {
-              kind: "existing",
-              channelId: existing,
-            });
-            const refused = (yield* slack.view).workspace?.channels;
-            assert.deepStrictEqual(
-              refused?.linkFailures.find((failure) => failure.slackChannelId === hiring),
-              {
-                slackChannelId: hiring,
-                notice: slackNotices.linkNotPrivate,
-                request: { kind: "link", target: { kind: "existing", channelId: existing } },
-              },
-            );
-            assert.deepStrictEqual(refused?.linking, []);
-            // Trying again takes the row's failure away first.
-            routes.linkRefusal = undefined;
-            yield* slack.linkChannel(ada.id, engine, hiring, { kind: "new" });
-            assert.isUndefined(
-              (yield* slack.view).workspace?.channels?.linkFailures.find(
-                (failure) => failure.slackChannelId === hiring,
-              ),
-            );
+            assert.deepStrictEqual(gone.workspace?.channels?.linkFailures, []);
           }),
         );
 
@@ -1693,14 +1665,155 @@ describe("The Channels tab", () => {
           Effect.gen(function* () {
             yield* slack.searchChannels(grace.id, member.engine, "");
             yield* slack.linkChannel(grace.id, member.engine, design, { kind: "new" });
-            assert.strictEqual(
-              (yield* slack.view).workspace?.channels?.linkFailures[0]?.notice,
-              slackNotices.notAllowedLinks,
-            );
+            const failure = (yield* slack.view).workspace?.channels?.linkFailures[0];
+            assert.strictEqual(failure?.notice, slackNotices.notAllowedLinks);
+            assert.isFalse(failure?.canRetry);
             assert.isNull((yield* slack.view).workspace?.channels?.channels[0]?.link);
           }),
         );
       }),
+  );
+
+  it.effect(
+    "a refusal that cannot succeed says why with no Try again and the row loads again; only an unreachable server offers Try again",
+    () =>
+      Effect.gen(function* () {
+        const { world, routes, engine } = connectedWorld([ada]);
+        routes.slackChannels.set(engine, [
+          slackChannel(1, "design"),
+          slackChannel(3, "hiring", { isPrivate: true }),
+        ]);
+        const design = slackChannelId(1);
+        const hiring = slackChannelId(3);
+        const existing = "00000000-0000-4000-8000-0000000000aa";
+        yield* run(world, (slack) =>
+          Effect.gen(function* () {
+            yield* slack.searchChannels(ada.id, engine, "");
+            const finalRefusals = [
+              { status: 409, tag: "SlackLinkNotPrivate", notice: slackNotices.linkNotPrivate },
+              { status: 409, tag: "SlackLinkTaken", notice: slackNotices.linkTaken },
+              { status: 404, tag: "SlackChannelNotFound", notice: slackNotices.slackChannelGone },
+            ] as const;
+            for (const refusal of finalRefusals) {
+              routes.linkRefusal = { status: refusal.status, tag: refusal.tag };
+              const loads = requestsTo(world, "GET", channelsPath(engine)).length;
+              yield* slack.linkChannel(ada.id, engine, hiring, {
+                kind: "existing",
+                channelId: existing,
+              });
+              // The row loads again, and stays being saved until it is in.
+              const reloaded = yield* waitForSlack(
+                (view) =>
+                  requestsTo(world, "GET", channelsPath(engine)).length === loads + 1 &&
+                  view.workspace?.channels?.linking.length === 0,
+              );
+              assert.deepStrictEqual(
+                reloaded.workspace?.channels?.linkFailures.find(
+                  (failure) => failure.slackChannelId === hiring,
+                ),
+                {
+                  slackChannelId: hiring,
+                  channelName: "hiring",
+                  notice: refusal.notice,
+                  request: { kind: "link", target: { kind: "existing", channelId: existing } },
+                  canRetry: false,
+                },
+              );
+            }
+            routes.linkRefusal = undefined;
+
+            // The server cannot be reached: Try again, and the row is free at once.
+            world.server.mode = "down";
+            yield* slack.linkChannel(ada.id, engine, design, { kind: "new" });
+            const offline = (yield* slack.view).workspace?.channels;
+            assert.deepStrictEqual(offline?.linking, []);
+            assert.isTrue(
+              offline?.linkFailures.find((failure) => failure.slackChannelId === design)?.canRetry,
+            );
+            world.server.mode = "up";
+            // Trying again takes the row's failure away first.
+            yield* slack.linkChannel(ada.id, engine, design, { kind: "new" });
+            assert.isUndefined(
+              (yield* slack.view).workspace?.channels?.linkFailures.find(
+                (failure) => failure.slackChannelId === design,
+              ),
+            );
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "between the answer and the reload the switch stays being saved, never pressable in its old place",
+    () =>
+      Effect.gen(function* () {
+        const { world, routes, engine } = connectedWorld([ada]);
+        routes.slackChannels.set(engine, [slackChannel(1, "design")]);
+        const design = slackChannelId(1);
+        yield* run(world, (slack) =>
+          Effect.gen(function* () {
+            yield* slack.searchChannels(ada.id, engine, "");
+            // A server whose answer does not carry the row: the reload brings it.
+            routes.linkAnswersRow = false;
+            const reload = holdRequests(world, channelsPath(engine), { count: 1 });
+            yield* slack.linkChannel(ada.id, engine, design, { kind: "new" });
+            const between = (yield* slack.view).workspace?.channels;
+            assert.deepStrictEqual(between?.linking, [design]);
+            assert.isNull(between?.channels[0]?.link);
+            reload.release();
+            const after = yield* waitForSlack(
+              (view) => view.workspace?.channels?.linking.length === 0,
+            );
+            assert.strictEqual(
+              after.workspace?.channels?.channels[0]?.link?.channel?.name,
+              "design",
+            );
+
+            // With the row in the answer there is no gap at all.
+            routes.linkAnswersRow = true;
+            const held = holdRequests(world, channelsPath(engine), { count: 1 });
+            yield* slack.unlinkChannel(ada.id, engine, design, `link-${design}`);
+            const unlinked = (yield* slack.view).workspace?.channels;
+            assert.deepStrictEqual(unlinked?.linking, []);
+            assert.isNull(unlinked?.channels[0]?.link);
+            held.release();
+          }),
+        );
+      }),
+  );
+
+  it.effect("the link dialog's choices come from the server, and a refusal says why", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([ada]);
+      routes.slackChannels.set(engine, [slackChannel(1, "design")]);
+      routes.linkChoices = [
+        {
+          id: "00000000-0000-4000-8000-0000000000b1",
+          name: "launch",
+          visibility: "public",
+          memberCount: 3,
+        },
+      ];
+      yield* run(world, (slack) =>
+        Effect.gen(function* () {
+          const choices = yield* slack.slackLinkChoices(ada.id, engine, slackChannelId(1));
+          assert.deepStrictEqual(choices, { kind: "choices", channels: routes.linkChoices });
+          const unknown = yield* slack.slackLinkChoices(
+            ada.id,
+            engine,
+            "00000000-0000-4000-8000-0000000000ff",
+          );
+          assert.deepStrictEqual(unknown, {
+            kind: "failed",
+            notice: slackNotices.slackChannelGone,
+            canRetry: false,
+          });
+          world.server.mode = "down";
+          const offline = yield* slack.slackLinkChoices(ada.id, engine, slackChannelId(1));
+          assert.isTrue(offline.kind === "failed" && offline.canRetry);
+        }),
+      );
+    }),
   );
 
   it.effect("the window's Channels calls are decoded; a bad one changes nothing", () =>

@@ -3,7 +3,8 @@ import { Button } from "./ui/button.tsx";
 
 /**
  * Why an action of Settings › Slack failed, where it was taken (a row, the
- * workspace's menu, a person of the People tab), with Try again. Announced
+ * workspace's menu, a person of the People tab), with Try again when
+ * `onTryAgain` is given: one that cannot succeed again has none. Announced
  * (`role="alert"`) only with `announce`, which the place that draws it
  * takes from `useAnnouncedLine` (`lib/useAnnouncedLine.ts`): a failure that
  * appears while the page is shown, never one already there when it opens.
@@ -16,7 +17,7 @@ export function FailureLine({
 }: {
   text: string;
   announce: boolean;
-  onTryAgain: () => void;
+  onTryAgain?: (() => void) | undefined;
   className?: string;
 }) {
   return (
@@ -24,9 +25,11 @@ export function FailureLine({
       <p role={announce ? "alert" : undefined} className="text-[13px]/[18px] text-destructive">
         {text}
       </p>
-      <Button variant="row-action" size="inline" onClick={onTryAgain}>
-        Try again
-      </Button>
+      {onTryAgain === undefined ? null : (
+        <Button variant="row-action" size="inline" onClick={onTryAgain}>
+          Try again
+        </Button>
+      )}
     </div>
   );
 }

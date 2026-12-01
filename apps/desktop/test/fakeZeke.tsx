@@ -13,6 +13,7 @@ import type {
   MacOptionsViewEncoded,
   ComposerChoicesViewEncoded,
   MembersViewEncoded,
+  SlackLinkChoicesView,
   SlackViewEncoded,
   MessageSendOutcome,
   MessageFilePlaceView,
@@ -174,7 +175,8 @@ type SlackCall =
   | "reportSlackChannelsShown"
   | "moreSlackChannels"
   | "linkSlackChannel"
-  | "unlinkSlackChannel";
+  | "unlinkSlackChannel"
+  | "slackLinkChoices";
 
 export const emptyJoin: JoinViewEncoded = { _tag: "JoinView", invite: null, notice: null };
 
@@ -383,6 +385,12 @@ export function stubZeke(
     /** The workspaces view each call answers with; defaults to the current one. */
     answerWorkspaces?: Partial<Record<WorkspacesCall, WorkspacesViewEncoded>>;
     slack?: SlackViewEncoded;
+    /** The link dialog's choices; none by default. */
+    slackLinkChoices?: (
+      accountId: string,
+      workspaceId: string,
+      slackChannelId: string,
+    ) => Promise<SlackLinkChoicesView>;
     /** The Slack view each call answers with; defaults to the current one. */
     answerSlack?: Partial<Record<SlackCall, SlackViewEncoded>>;
     members?: MembersViewEncoded;
@@ -710,6 +718,16 @@ export function stubZeke(
       respondSlack("linkSlackChannel", accountId, workspaceId, slackChannelId, target),
     unlinkSlackChannel: (accountId, workspaceId, slackChannelId, linkId) =>
       respondSlack("unlinkSlackChannel", accountId, workspaceId, slackChannelId, linkId),
+    slackLinkChoices: (accountId, workspaceId, slackChannelId) => {
+      slackCalls.push({
+        name: "slackLinkChoices",
+        arguments: [accountId, workspaceId, slackChannelId],
+      });
+      return (
+        options.slackLinkChoices?.(accountId, workspaceId, slackChannelId) ??
+        Promise.resolve({ kind: "choices", channels: [] })
+      );
+    },
     onSlackChanged: (listener) => {
       slackListeners.add(listener);
       return () => slackListeners.delete(listener);

@@ -134,6 +134,8 @@ const api: ZekeApi = {
       slackChannelId,
       linkId,
     }),
+  slackLinkChoices: (accountId, workspaceId, slackChannelId) =>
+    ipcRenderer.invoke(IpcChannel.slackLinkChoices, { accountId, workspaceId, slackChannelId }),
   onSlackChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: SlackViewEncoded) => listener(view);
     ipcRenderer.on(IpcChannel.slackChanged, handler);

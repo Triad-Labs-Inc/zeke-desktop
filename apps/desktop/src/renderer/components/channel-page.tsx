@@ -41,7 +41,12 @@ import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { ChannelPeopleButton } from "./channel-people.tsx";
 import { BrowseChannelsButton } from "./channel-browse.tsx";
-import { ChannelLabel, type DialogOpener, RenameChannelDialog } from "./channels.tsx";
+import {
+  ChannelLabel,
+  type DialogOpener,
+  RenameChannelDialog,
+  SlackSyncedMark,
+} from "./channels.tsx";
 import {
   AddConversationPeopleButton,
   candidatesOf,
@@ -224,25 +229,31 @@ export function ChannelPage({
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-background">
       <header className="window-drag flex h-12 shrink-0 items-center gap-1 border-b px-6">
-        <h1
-          ref={heading}
-          tabIndex={-1}
-          className="flex min-w-0 flex-1 items-center gap-1.5 font-display text-base/5 font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-        >
-          {channel === undefined ? (
-            <span title={entry.workspace.name} className="truncate">
-              {entry.workspace.name}
-            </span>
-          ) : conversation === undefined ? (
-            <ChannelLabel channel={channel} slackTooltip />
-          ) : (
-            <ConversationHeading
-              conversation={conversation}
-              viewerId={entry.accountId}
-              presenceOf={(userId) => presenceOf(shownLive, userId)}
-            />
-          )}
-        </h1>
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <h1
+            ref={heading}
+            tabIndex={-1}
+            className="flex min-w-0 items-center gap-1.5 font-display text-base/5 font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
+            {channel === undefined ? (
+              <span title={entry.workspace.name} className="truncate">
+                {entry.workspace.name}
+              </span>
+            ) : conversation === undefined ? (
+              <ChannelLabel channel={channel} inHeading />
+            ) : (
+              <ConversationHeading
+                conversation={conversation}
+                viewerId={entry.accountId}
+                presenceOf={(userId) => presenceOf(shownLive, userId)}
+              />
+            )}
+          </h1>
+          {/* After the heading, not in it: its name stays the channel's. */}
+          {conversation === undefined && channel?.slack?.channelName !== undefined ? (
+            <SlackSyncedMark slackName={channel.slack.channelName} />
+          ) : null}
+        </div>
         {conversation === undefined ? null : (
           <ConversationPeopleCount conversation={conversation} viewerId={entry.accountId} />
         )}

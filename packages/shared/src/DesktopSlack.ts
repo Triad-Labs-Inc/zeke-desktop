@@ -5,6 +5,7 @@ import {
   SlackChannel,
   SlackConnectPurpose,
   slackConnectionFields,
+  SlackLinkChoice,
   SlackLinkTarget,
   SlackPerson,
 } from "./Slack.ts";
@@ -102,18 +103,38 @@ export const SlackChannelsView = Schema.Struct({
   refused: Schema.Boolean,
   /**
    * The links and unlinks that failed, each shown under its channel's row
-   * with Try again, which sends the same request.
+   * (or above the list once the row is gone, with the name it had), with
+   * Try again, which sends the same request, only when `canRetry`: the
+   * server could not be reached.
    */
   linkFailures: Schema.Array(
     Schema.Struct({
       slackChannelId: Schema.String,
+      channelName: Schema.String,
       notice: Schema.String,
       request: SlackLinkRequest,
+      canRetry: Schema.Boolean,
     }),
   ),
 });
 
 export type SlackChannelsView = typeof SlackChannelsView.Type;
+
+/**
+ * What the main process answers the link dialog when it opens: the Zeke
+ * channels the Slack channel may be linked to, read from the server, or
+ * why they could not be read, with Try again only when `canRetry`.
+ */
+export const SlackLinkChoicesView = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("choices"), channels: Schema.Array(SlackLinkChoice) }),
+  Schema.Struct({
+    kind: Schema.Literal("failed"),
+    notice: Schema.String,
+    canRetry: Schema.Boolean,
+  }),
+]);
+
+export type SlackLinkChoicesView = typeof SlackLinkChoicesView.Type;
 
 /** The workspace on screen and its Slack connection. */
 export const SlackWorkspaceView = Schema.Struct({

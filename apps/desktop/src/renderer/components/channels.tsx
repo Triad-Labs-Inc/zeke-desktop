@@ -88,20 +88,21 @@ export function ChannelLabel({
   unread: unreadMessages = false,
   mentionCount = 0,
   muted = false,
-  slackTooltip = false,
+  inHeading = false,
 }: {
   channel: Pick<ChannelEntry, "name" | "visibility" | "slack">;
   unread?: boolean;
   mentionCount?: number;
   muted?: boolean;
   /**
-   * The channel's header: Slack's mark sits right after the name and says
-   * "Synced with Slack # name" in a tooltip. Elsewhere it sits at the end
-   * of the row, as decoration.
+   * The channel's heading: it says nothing of Slack, so the heading's name
+   * stays the channel's; the header puts {@link SlackSyncedMark} after the
+   * heading. Elsewhere Slack's mark sits at the end of the row, as
+   * decoration, and the name says ", synced with Slack".
    */
-  slackTooltip?: boolean;
+  inHeading?: boolean;
 }) {
-  const slackName = channel.slack?.channelName;
+  const slackName = inHeading ? undefined : channel.slack?.channelName;
   // A muted channel's plain unread messages show nowhere, not even to a
   // screen reader: only a mention of the person makes it unread.
   const unread = muted ? mentionCount > 0 : unreadMessages || mentionCount > 0;
@@ -122,16 +123,13 @@ export function ChannelLabel({
       >
         {channel.name}
       </span>
-      {slackName !== undefined && slackTooltip ? <SlackSyncedMark slackName={slackName} /> : null}
       {channel.visibility === "private" ? <span className="sr-only">, private</span> : null}
-      {slackName !== undefined && !slackTooltip ? (
-        <span className="sr-only">, synced with Slack</span>
-      ) : null}
+      {slackName === undefined ? null : <span className="sr-only">, synced with Slack</span>}
       {unread ? <span className="sr-only">, unread</span> : null}
       {muted ? <span className="sr-only">, muted</span> : null}
-      {muted || mentionCount > 0 || (slackName !== undefined && !slackTooltip) ? (
+      {muted || mentionCount > 0 || slackName !== undefined ? (
         <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-1">
-          {slackName !== undefined && !slackTooltip ? (
+          {slackName !== undefined ? (
             <SlackMark data-slack-mark="" className="size-[11px] text-slack-mark" />
           ) : null}
           {muted ? <MutedMark /> : null}
@@ -158,7 +156,7 @@ export function ChannelLabel({
  * reaches it and the header's drag region leaves it its clicks; a press
  * does nothing more.
  */
-function SlackSyncedMark({ slackName }: { slackName: string }) {
+export function SlackSyncedMark({ slackName }: { slackName: string }) {
   const label = `Synced with Slack ${spacedChannelName(slackName)}`;
   return (
     <Tooltip>

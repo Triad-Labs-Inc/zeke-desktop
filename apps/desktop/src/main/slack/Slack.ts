@@ -6,6 +6,7 @@ import {
   type SlackConnection,
   SlackConnectNotFound,
   type SlackConnectPurpose,
+  type SlackLinkChoicesView,
   type SlackLinkTarget,
   type SlackView,
   WorkspaceNotFound,
@@ -100,8 +101,9 @@ export { slackNotices } from "./slackNotices.ts";
  * (`refreshFromSlack`). The Channels tab (`slackChannelsActions.ts`) is
  * held the same way (`setChannelsShown`), and an owner or admin links a
  * Slack channel to a new or an existing Zeke channel (`linkChannel`) or
- * turns a link off (`unlinkChannel`); the tab loads again after each
- * answer.
+ * turns a link off (`unlinkChannel`), choosing among the channels the
+ * server offers (`slackLinkChoices`); the row takes the server's answer
+ * at once, and the tab and the connection load again after it.
  *
  * `Live` calls `refreshQuietly` on a `SlackChanged` notice, and after each
  * live open and passed check, which loads the People and Channels tabs'
@@ -637,6 +639,7 @@ const makeSlack = ({ build }: SlackSettings) =>
       sessionFor,
       afterRefusal,
       reloadConnection: reload,
+      inBackground: (effect) => Effect.forkIn(effect, scope).pipe(Effect.asVoid),
     });
 
     const refresh = Effect.gen(function* () {
@@ -687,6 +690,7 @@ const makeSlack = ({ build }: SlackSettings) =>
       moreChannels: channels.moreChannels,
       setChannelsShown: channels.setChannelsShown,
       linkChannel: channels.linkChannel,
+      slackLinkChoices: channels.linkChoices,
       unlinkChannel: channels.unlinkChannel,
     });
   });
@@ -758,6 +762,12 @@ export class Slack extends Context.Service<
       slackChannelId: string,
       linkId: string,
     ): Effect.Effect<void>;
+    /** The Zeke channels the link dialog offers for Slack channel `slackChannelId`, from the server. */
+    slackLinkChoices(
+      accountId: string,
+      workspaceId: string,
+      slackChannelId: string,
+    ): Effect.Effect<SlackLinkChoicesView>;
   }
 >()("@zeke/desktop/Slack") {
   static readonly layer = (settings: SlackSettings) => Layer.effect(Slack, makeSlack(settings));

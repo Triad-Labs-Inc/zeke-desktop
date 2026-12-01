@@ -1,7 +1,6 @@
 import { slackChannelsQueryMaxLength } from "@zeke/shared/slackChannelLimits";
 import { slackPeopleQueryMaxLength } from "@zeke/shared/slackPeopleLimits";
 import { useState } from "react";
-import type { WorkspaceChannels } from "../lib/useChannels.ts";
 import type { MembersController } from "../lib/useMembers.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { SlackChannels } from "./slack-channels.tsx";
@@ -37,15 +36,12 @@ export function ConnectionTabs({
   view,
   slack,
   members,
-  zekeChannels,
   canManage,
   canMatch,
 }: {
   view: SlackWorkspace;
   slack: SlackController;
   members: MembersController;
-  /** The person's own channels in this workspace, for the link dialog. */
-  zekeChannels: WorkspaceChannels | undefined;
   canManage: boolean;
   canMatch: boolean;
 }) {
@@ -93,13 +89,7 @@ export function ConnectionTabs({
       {/* Each tab's content is drawn only while it is active: it tells the main process. */}
       <TabsContent value="channels">
         {tab === "channels" ? (
-          <SlackChannels
-            view={view}
-            slack={slack}
-            zekeChannels={zekeChannels}
-            canManage={canManage}
-            query={channelsQuery}
-          />
+          <SlackChannels view={view} slack={slack} canManage={canManage} query={channelsQuery} />
         ) : null}
       </TabsContent>
       <TabsContent value="people">

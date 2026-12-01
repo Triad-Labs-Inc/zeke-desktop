@@ -6,7 +6,6 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { connectionKeyOf, keyOf } from "../lib/slackFocus.ts";
 import type { AccountsController } from "../lib/useAccounts.ts";
-import { type ChannelsController, channelsOf } from "../lib/useChannels.ts";
 import type { MembersController } from "../lib/useMembers.ts";
 import { type SlackController, slackOf } from "../lib/useSlack.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
@@ -58,13 +57,11 @@ export function SlackSettings({
   workspaces,
   accounts,
   members,
-  channels,
 }: {
   slack: SlackController;
   workspaces: WorkspacesController;
   accounts: AccountsController;
   members: MembersController;
-  channels: ChannelsController;
 }) {
   const selected = findSelectedEntry(workspaces.view);
   const [confirming, setConfirming] = useState<SlackDialogTarget | null>(null);
@@ -178,7 +175,6 @@ export function SlackSettings({
               view={view}
               slack={slack}
               members={members}
-              zekeChannels={channelsOf(channels, selected)}
               canManage={canManage}
               canMatch={canMatchSlackPeople(selected.workspace.role)}
             />

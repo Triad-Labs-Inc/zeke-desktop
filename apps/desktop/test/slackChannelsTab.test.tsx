@@ -188,6 +188,20 @@ const loadedTab = (
   linkFailures: [],
 });
 
+/** The link dialog's choices as the server answers them, by Slack channel. */
+const choiceOf = (zekeChannel: ChannelEncoded) => ({
+  id: zekeChannel.id,
+  name: zekeChannel.name ?? "",
+  visibility: zekeChannel.visibility,
+  memberCount: zekeChannel.memberCount,
+});
+const serverChoices = (slackChannelId: string) =>
+  Promise.resolve({
+    kind: "choices" as const,
+    // A private Slack channel takes private channels only; the linked one is never offered.
+    channels: (slackChannelId === "s5" ? [leads] : [launch, leads]).map(choiceOf),
+  });
+
 /** Opens Settings from the account menu, then its Slack section; resolves to the page. */
 async function openSlack(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole("button", { name: "Account menu" }));
@@ -220,9 +234,11 @@ describe("Settings › Slack › Channels", () => {
     const tab = within(page).getByRole("tab", { name: /^Channels/ });
     expect(tab.getAttribute("aria-selected")).toBe("true");
     expect(tab.textContent).toContain("6");
-    expect(within(within(page).getByRole("tabpanel")).getByRole("status").textContent).toContain(
-      "Loading channels…",
-    );
+    expect(
+      within(within(page).getByRole("tabpanel"))
+        .getAllByRole("status")
+        .map((region) => region.textContent),
+    ).toContain("Loading channels…");
     await waitFor(() =>
       expect(zeke.slackCalls).toContainEqual({
         name: "searchSlackChannels",
@@ -260,12 +276,13 @@ describe("Settings › Slack › Channels", () => {
     expect(page.textContent).not.toContain("Linked channels are managed by admins.");
   });
 
-  it("links to a new channel, or to an existing one with how many people will read it", async () => {
+  it("links to a new channel, or to an existing one the server offers, saying who will read it", async () => {
     const zeke = stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("owner"),
       channels: channelsView(),
       slack: slackView(loadedTab()),
+      slackLinkChoices: (_account, _workspace, slackChannelId) => serverChoices(slackChannelId),
     });
     const user = userEvent.setup();
     render(<App />);
@@ -288,9 +305,21 @@ describe("Settings › Slack › Channels", () => {
     );
     expect(screen.queryByRole("dialog", { name: "Link # design" })).toBeNull();
 
-    // An existing channel: the linked one is never offered.
+    // An existing channel: the choices are the server's answer for this row.
     await user.click(within(rowNamed(table, "northwind")).getByRole("switch"));
     const second = await screen.findByRole("dialog", { name: "Link # northwind" });
+    expect(zeke.slackCalls).toContainEqual({
+      name: "slackLinkChoices",
+      arguments: [adaAccount.id, engineId, "s4"],
+    });
+    const picker = within(second).getByRole("combobox", { name: "Channel to link" });
+    await waitFor(() => expect(picker.getAttribute("aria-disabled")).toBeNull());
+    // A private one: its people read what is copied.
+    await user.click(picker);
+    await user.click(
+      within(await screen.findByRole("listbox")).getByRole("option", { name: "# leads" }),
+    );
+    expect(second.textContent).toContain("Everyone in # leads can read what is copied: 4 people.");
     await user.click(within(second).getByRole("combobox", { name: "Channel to link" }));
     const listbox = await screen.findByRole("listbox");
     expect(
@@ -304,7 +333,11 @@ describe("Settings › Slack › Channels", () => {
         .getByRole("radio", { name: "A channel that already exists" })
         .getAttribute("aria-checked"),
     ).toBe("true");
-    expect(second.textContent).toContain("Everyone in # launch can read what is copied: 7 people.");
+    // A public one: everyone in the workspace can read it.
+    expect(second.textContent).toContain(
+      "Everyone in the workspace can read # launch, and so what is copied.",
+    );
+    expect(second.textContent).not.toContain("7 people");
     await user.click(within(second).getByRole("button", { name: "Link channel" }));
     await waitFor(() =>
       expect(zeke.slackCalls).toContainEqual({
@@ -314,12 +347,13 @@ describe("Settings › Slack › Channels", () => {
     );
   });
 
-  it("offers only private channels for a private Slack channel", async () => {
-    stubZeke({
+  it("offers the channels the server answers for a private Slack channel, never the sidebar's", async () => {
+    const zeke = stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("admin"),
       channels: channelsView(),
       slack: slackView(loadedTab()),
+      slackLinkChoices: (_account, _workspace, slackChannelId) => serverChoices(slackChannelId),
     });
     const user = userEvent.setup();
     render(<App />);
@@ -330,7 +364,13 @@ describe("Settings › Slack › Channels", () => {
     expect(dialog.textContent).toContain(
       "A private Slack channel can only be linked to a private channel.",
     );
-    await user.click(within(dialog).getByRole("combobox", { name: "Channel to link" }));
+    expect(zeke.slackCalls).toContainEqual({
+      name: "slackLinkChoices",
+      arguments: [adaAccount.id, engineId, "s5"],
+    });
+    const picker = within(dialog).getByRole("combobox", { name: "Channel to link" });
+    await waitFor(() => expect(picker.getAttribute("aria-disabled")).toBeNull());
+    await user.click(picker);
     const listbox = await screen.findByRole("listbox");
     expect(
       within(listbox)
@@ -403,6 +443,17 @@ describe("Settings › Slack › Channels", () => {
     expect(saving.getAttribute("aria-disabled") ?? saving.getAttribute("data-disabled")).not.toBe(
       null,
     );
+    // A screen reader hears that it saves, with the switch.
+    const described = (saving.getAttribute("aria-describedby") ?? "")
+      .split(" ")
+      .map((id) => document.getElementById(id)?.textContent);
+    expect(described).toContain("Saving…");
+    expect(rowNamed(adminTable, "design").getAttribute("aria-busy")).toBe("true");
+    expect(
+      within(rowNamed(adminTable, "northwind"))
+        .getByRole("switch")
+        .getAttribute("aria-describedby"),
+    ).toBeNull();
   });
 });
 
@@ -486,7 +537,7 @@ describe("Settings › Slack › Channels: the focus, failures and members", () 
     await waitFor(() => expect(document.activeElement).toBe(linked));
   });
 
-  it("shows a failed link under its row, with Try again sending the same request", async () => {
+  it("shows a failed link under its row, with Try again only when it can work, and one whose row went above the list", async () => {
     const zeke = stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("admin"),
@@ -496,13 +547,32 @@ describe("Settings › Slack › Channels: the focus, failures and members", () 
         linkFailures: [
           {
             slackChannelId: "s4",
-            notice: "That channel is linked already. Turn that link off first.",
+            channelName: "northwind",
+            notice: "Zeke could not reach the server.",
             request: { kind: "link", target: { kind: "existing", channelId: launch.id } },
+            canRetry: true,
           },
           {
             slackChannelId: "s1",
-            notice: "That channel is no longer linked.",
+            channelName: "general",
+            notice: "Zeke could not reach the server again.",
             request: { kind: "unlink", linkId: "l1" },
+            canRetry: true,
+          },
+          {
+            slackChannelId: "s3",
+            channelName: "design",
+            notice: "That channel is linked already. Turn that link off first.",
+            request: { kind: "link", target: { kind: "new" } },
+            canRetry: false,
+          },
+          {
+            // Its row is gone: the line says so above the list, with its name.
+            slackChannelId: "s9",
+            channelName: "archive",
+            notice: "That Slack channel isn't available to link.",
+            request: { kind: "link", target: { kind: "new" } },
+            canRetry: false,
           },
         ],
       }),
@@ -514,11 +584,21 @@ describe("Settings › Slack › Channels: the focus, failures and members", () 
     // Each under its own row, in the rows' order; already there when the
     // page opened, so neither is announced.
     const text = table.textContent;
-    const unlinkLine = text.indexOf("That channel is no longer linked.");
-    const linkLine = text.indexOf("That channel is linked already. Turn that link off first.");
+    const unlinkLine = text.indexOf("Zeke could not reach the server again.");
+    const linkLine = text.indexOf("Zeke could not reach the server.");
     expect(unlinkLine).toBeGreaterThan(-1);
     expect(linkLine).toBeGreaterThan(unlinkLine);
     expect(within(table).queryAllByRole("alert")).toEqual([]);
+    // A refusal that cannot succeed again offers no Try again.
+    const designRows = within(table)
+      .getAllByRole("row")
+      .filter((row) => row.textContent.includes("That channel is linked already"));
+    const designRow = designRows[0];
+    if (designRow === undefined) throw new Error("No failure under # design");
+    expect(designRows).toHaveLength(1);
+    expect(within(designRow).queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(page.textContent).toContain("# archive: That Slack channel isn't available to link.");
+    expect(within(table).getAllByRole("button", { name: "Try again" })).toHaveLength(2);
     const [unlinkAgain, linkAgain] = within(table).getAllByRole("button", { name: "Try again" });
     if (unlinkAgain === undefined || linkAgain === undefined) throw new Error("No Try again");
     await user.click(linkAgain);
@@ -563,12 +643,13 @@ describe("Settings › Slack › Channels: the focus, failures and members", () 
     expect(zeke.slackCalls.some((call) => call.name === "linkSlackChannel")).toBe(false);
   });
 
-  it("greys out an existing channel with the reason when none can take the link", async () => {
+  it("greys out an existing channel with the reason when the server offers none", async () => {
     stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("admin"),
       channels: channelsView([general, launch]),
       slack: slackView(loadedTab()),
+      slackLinkChoices: () => Promise.resolve({ kind: "choices", channels: [] }),
     });
     const user = userEvent.setup();
     render(<App />);
@@ -577,6 +658,7 @@ describe("Settings › Slack › Channels: the focus, failures and members", () 
     await user.click(within(rowNamed(table, "secret")).getByRole("switch"));
     const dialog = await screen.findByRole("dialog", { name: "Link # secret" });
     const existing = within(dialog).getByRole("radio", { name: "A channel that already exists" });
+    await waitFor(() => expect(existing.getAttribute("aria-describedby")).not.toBeNull());
     expect(
       existing.getAttribute("aria-disabled") ?? existing.getAttribute("data-disabled"),
     ).not.toBe(null);
@@ -610,7 +692,7 @@ describe("Settings › Slack › Channels: the focus, failures and members", () 
 });
 
 describe("A linked channel's Slack mark", () => {
-  it("follows the name in the sidebar, and says it is synced in the header's tooltip", async () => {
+  it("follows the name in the sidebar, and says it is synced in the header's tooltip, outside the heading", async () => {
     stubZeke({ view: oneAccount, workspaces: workspacesAs("member"), channels: channelsView() });
     const user = userEvent.setup();
     render(<App />);
@@ -622,9 +704,148 @@ describe("A linked channel's Slack mark", () => {
       within(list).getByRole("button", { name: "launch" }).querySelector("[data-slack-mark]"),
     ).toBeNull();
 
-    const header = await screen.findByRole("heading", { level: 1 });
+    // The heading's name is the channel's; the mark sits after it, not in it.
+    const heading = await screen.findByRole("heading", { level: 1, name: "general" });
+    expect(within(heading).queryByRole("button")).toBeNull();
+    const header = heading.closest("header");
+    if (header === null) throw new Error("No header");
     const mark = within(header).getByRole("button", { name: "Synced with Slack # general" });
     await user.hover(mark);
     expect((await screen.findByRole("tooltip")).textContent).toBe("Synced with Slack # general");
+  });
+});
+
+describe("Settings › Slack › Channels: the dialogs follow their row", () => {
+  it("asks the server for the choices right after start-up, says when it cannot, and tries again", async () => {
+    let reachable = false;
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("admin"),
+      // Only the cache so far: the sidebar knows nothing to offer.
+      channels: emptyChannels,
+      slack: slackView(loadedTab()),
+      slackLinkChoices: (_account, _workspace, slackChannelId) =>
+        reachable
+          ? serverChoices(slackChannelId)
+          : Promise.resolve({
+              kind: "failed",
+              notice: "Zeke could not reach the server. Check your connection and try again.",
+              canRetry: true,
+            }),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const table = await within(await openSlack(user)).findByRole("table");
+    await user.click(within(rowNamed(table, "design")).getByRole("switch"));
+    const dialog = await screen.findByRole("dialog", { name: "Link # design" });
+    await within(dialog).findByText(
+      "Zeke could not reach the server. Check your connection and try again.",
+    );
+    const existing = within(dialog).getByRole("radio", { name: "A channel that already exists" });
+    expect(
+      existing.getAttribute("aria-disabled") ?? existing.getAttribute("data-disabled"),
+    ).not.toBe(null);
+    // A new channel can still be linked meanwhile.
+    expect(
+      within(dialog).getByRole("button", { name: "Link channel" }).hasAttribute("disabled"),
+    ).toBe(false);
+    reachable = true;
+    await user.click(within(dialog).getByRole("button", { name: "Try again" }));
+    const picker = within(dialog).getByRole("combobox", { name: "Channel to link" });
+    await waitFor(() => expect(picker.getAttribute("aria-disabled")).toBeNull());
+    await user.click(picker);
+    expect(
+      within(await screen.findByRole("listbox"))
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["# launch", "# leads"]);
+  });
+
+  it("closes the link dialog with a sentence when someone else links its row meanwhile", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("admin"),
+      channels: channelsView(),
+      slack: slackView(loadedTab()),
+      slackLinkChoices: (_account, _workspace, slackChannelId) => serverChoices(slackChannelId),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openSlack(user);
+    const table = await within(page).findByRole("table");
+    await user.click(within(rowNamed(table, "design")).getByRole("switch"));
+    await screen.findByRole("dialog", { name: "Link # design" });
+    // A reload: someone else linked # design.
+    act(() =>
+      zeke.pushSlack(
+        slackView({
+          ...loadedTab(),
+          channels: slackRows.map((row) =>
+            row.id === "s3"
+              ? {
+                  ...row,
+                  link: {
+                    id: "l3",
+                    channel: { id: launch.id, name: "launch", visibility: "public" },
+                    attention: null,
+                  },
+                }
+              : row,
+          ),
+        }),
+      ),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Link # design" })).toBeNull());
+    expect(page.textContent).toContain("# design was linked by someone else meanwhile.");
+    expect(zeke.slackCalls.some((call) => call.name === "linkSlackChannel")).toBe(false);
+  });
+
+  it("starts the link form again when its row turns private, and closes Stop syncing when the link went", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("admin"),
+      channels: channelsView(),
+      slack: slackView(loadedTab()),
+      slackLinkChoices: (_account, _workspace, slackChannelId) => serverChoices(slackChannelId),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openSlack(user);
+    const table = await within(page).findByRole("table");
+    await user.click(within(rowNamed(table, "design")).getByRole("switch"));
+    const dialog = await screen.findByRole("dialog", { name: "Link # design" });
+    expect(dialog.textContent).not.toContain("A private Slack channel can only be linked");
+    act(() =>
+      zeke.pushSlack(
+        slackView({
+          ...loadedTab(),
+          channels: slackRows.map((row) => (row.id === "s3" ? { ...row, isPrivate: true } : row)),
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("dialog", { name: "Link # design" }).textContent).toContain(
+        "A private Slack channel can only be linked to a private channel.",
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    act(() => zeke.pushSlack(slackView(loadedTab())));
+    await user.click(within(rowNamed(table, "general")).getByRole("switch"));
+    await screen.findByRole("alertdialog", { name: "Stop syncing # general?" });
+    // Someone else turns the link off before the person confirms.
+    act(() =>
+      zeke.pushSlack(
+        slackView({
+          ...loadedTab(),
+          channels: slackRows.map((row) => (row.id === "s1" ? { ...row, link: null } : row)),
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("alertdialog", { name: "Stop syncing # general?" })).toBeNull(),
+    );
+    expect(page.textContent).toContain("The link of # general was turned off meanwhile.");
+    expect(zeke.slackCalls.some((call) => call.name === "unlinkSlackChannel")).toBe(false);
   });
 });
