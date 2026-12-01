@@ -4,6 +4,7 @@ import {
   findChannelAccess,
   findWorkspaceMember,
   listMessagesBefore,
+  pauseSlackMethod,
 } from "@zeke/db";
 import {
   loseSlackReadMarksForTests,
@@ -372,6 +373,39 @@ describe("read marks, Zeke to Slack", () => {
           yield* onDatabase(team.database, loseSlackReadMarksForTests(team.workspaceId));
           yield* team.slackService.sweepInbox;
           assert.lengthOf(team.readMarks, 1);
+          yield* runDue(team);
+          assert.strictEqual(team.slack.readMarkOf(team.slack.people.linus.id, general), tsA);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a 429 or a pause on conversations.info skips the mark: it never marks blind, and waits",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          yield* danaWrites(team, tsA);
+          const shown = yield* mainList(team, linked);
+          yield* read(team, linked, team.linus, sequenceOf(shown, tsA));
+          yield* team.takeReadMarks();
+          team.slack.rateLimitNext("conversations.info", 30);
+          const [limited] = yield* runDue(team);
+          assert.isAtLeast(limited?.retryInSeconds ?? 0, 30);
+          assert.lengthOf(marksOf(team), 0);
+          // Due again while conversations.info is still paused: it waits without calling Slack.
+          yield* onDatabase(team.database, makeSlackReadMarksDueForTests(team.workspaceId));
+          yield* onDatabase(
+            team.database,
+            pauseSlackMethod(team.workspaceId, "conversations.info", 30),
+          );
+          const calls = team.slack.calls.length;
+          const [paused] = yield* team.takeReadMarks();
+          assert.isAtLeast(paused?.retryInSeconds ?? 0, 1);
+          assert.strictEqual(team.slack.calls.length, calls);
+          assert.lengthOf(marksOf(team), 0);
+          // Once the pause is over, it reads Slack's cursor, then marks.
           yield* runDue(team);
           assert.strictEqual(team.slack.readMarkOf(team.slack.people.linus.id, general), tsA);
         }),
