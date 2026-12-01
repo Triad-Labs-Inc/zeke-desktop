@@ -85,10 +85,25 @@ pnpm dev:tunnel
 `pnpm dev:tunnel` starts `pnpm alchemy dev` with `ZEKE_PUBLIC_URL` set to
 your tunnel's address, and the tunnel beside it, with each one's output
 prefixed (`[server]`, `[tunnel]`). Ctrl-C stops both, and so does either
-one stopping. The command never prints the address: it says "the address
-in `~/.cloudflared/zeke-desktop-dev.yml`", and shows `<tunnel address>`
-where the server or `cloudflared` print it. Without the file, or without
+one stopping by itself, which also makes the command fail, whatever that
+one's exit code. Each runs in a process group of its own, which the
+command signals as a whole, so `workerd` never keeps port 1337 after a
+stop.
+
+The command never prints the address: it says "the address in
+`~/.cloudflared/zeke-desktop-dev.yml`", and where the server or
+`cloudflared` print something private it shows a placeholder instead:
+`<tunnel address>` for every ingress host name in the file, `<tunnel id>`
+for the tunnel's id, `<credentials file>` for the credentials file's
+path, and `~` for your home folder. Without the file, or without
 `cloudflared`, it says what is missing and stops.
+
+`alchemy dev` writes the address nowhere in the repository's folders: on
+2026-12-01 no file under `.alchemy/` (its local state, logs and bundles,
+which git ignores) or anywhere else in a worktree held it after a run with
+`ZEKE_PUBLIC_URL` set. Check again with
+`grep -rlF "$(awk '/hostname:/{print $NF; exit}' ~/.cloudflared/zeke-desktop-dev.yml)" .alchemy | wc -l`,
+which prints a count only.
 
 While it runs, the server signs people in only on the tunnel's address
 (Better Auth trusts only its public address), so the desktop app must use

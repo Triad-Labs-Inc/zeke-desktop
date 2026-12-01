@@ -9,20 +9,24 @@ Each server has its own copy of the app: one for production, and one per
 developer for their own tunnel. The app's settings live in
 [`apps/server/slack/manifest.yaml`](../../apps/server/slack/manifest.yaml).
 
+Do the steps in this order: the server needs the app's secrets before
+Slack checks its events address, or `/api/slack/events` answers 404 and
+Slack refuses the address.
+
 ## Create the app
 
 1. Decide the server's address, which Slack sends people and events to:
    `https://<your tunnel address>` for development (see
    [dev-tunnel.md](dev-tunnel.md)), or `https://work.zeke.so` for
    production.
-2. Copy `apps/server/slack/manifest.yaml` and replace both
-   `<your public address>` with that address. For a development copy, also
-   change `name` to `Zeke Sync (dev)`, so the two are told apart in Slack.
-3. At <https://api.slack.com/apps>, choose **Create New App → From a
-   manifest**, pick the Slack workspace the app belongs to, and paste it.
-   The app can be installed only in that workspace, since it is not
-   distributed.
-4. On the app's **Basic Information** page, under **App Credentials**, copy
+2. At <https://api.slack.com/apps>, choose **Create New App → From a
+   manifest**, pick the Slack workspace the app belongs to, and paste
+   `apps/server/slack/manifest.yaml` as it is. Then, in Slack's editor,
+   replace both `<your public address>` with that address (never in the
+   repository's file). For a development copy, also change `name` there to
+   `Zeke Sync (dev)`, so the two are told apart in Slack. The app can be
+   installed only in that workspace, since it is not distributed.
+3. On the app's **Basic Information** page, under **App Credentials**, copy
    the **Client ID**, the **Client Secret** and the **Signing Secret**.
 
 ## Give the server its secrets
@@ -46,26 +50,51 @@ Slack page says Slack is not set up on this server. With only some of
 them, or an encryption key that is not 32 bytes, the server refuses to
 start, with a message that names the problem and never the value.
 
-`dev` is shared by everyone's `alchemy dev`, so two developers with their
-own test apps each keep their own values: set them in an Infisical personal
-override, or agree on one shared development app.
+A fifth setting, `SLACK_READ_MARKS`, is optional and no secret: `off`
+stops asking for the scopes of read marks (see [Scopes](#scopes)). Unset,
+or `on`, asks for them.
+
+### Two developers and one Infisical `dev`
+
+`dev` is shared by everyone's `alchemy dev`, and so are its four Slack
+values. Infisical's personal overrides would give each developer their
+own values, but they belong to a user
+([personal overrides](https://infisical.com/docs/documentation/platform/secrets-mgmt/project#personal-overrides)),
+and the Stack normally reads Infisical as a machine identity (the
+"Machine identity" method of `alchemy profile edit --add Infisical`),
+which is no user, so it reads the shared values only. Alchemy's Infisical
+provider does ask for personal overrides (`includePersonalOverrides` in
+`@alchemy.run/infisical`), so they apply when Alchemy signs in as you: the
+profile's "User token" method, a token copied from Infisical's account
+menu ("Copy Token"), valid for ten days, or the same token in
+`INFISICAL_TOKEN`. This has not been tried yet.
+
+So a second developer with their own test Slack app either signs Alchemy
+in with their user token and sets personal overrides of the four Slack
+secrets (with a token key of their own), or does without their own app
+and uses the shared one, whose events reach only the address in its
+settings. With the machine identity, two developers cannot each have
+their own test Slack app against one `dev`.
 
 ## Check the events address
 
-Start the server at the address (`pnpm dev:tunnel` for development). Then,
-on the app's **Event Subscriptions** page (or **App Manifest**, where
-Slack asks you to), let Slack check the request URL: it sends a signed
-`url_verification`, which the server answers. Until then Slack sends no
-events.
+Start the server at the address (`pnpm dev:tunnel` for development); if it
+was already running when you added the secrets, stop it and start it
+again, since it reads them at start-up. Then, on the app's **Event
+Subscriptions** page (or **App Manifest**, where Slack asks you to), let
+Slack check the request URL: it sends a signed `url_verification`, which
+the server answers. Until then Slack sends no events.
 
 ## Connect a workspace
 
-In the Zeke app, an owner or admin of the Zeke workspace opens
+In Zeke (the desktop app), an owner or admin of the Zeke workspace opens
 **Settings → Slack** (under the workspace's name) and presses
 **Connect Slack**. The browser opens Slack, which asks them to approve the
 scopes below; approving installs the app with their user token, and the
-browser then opens Zeke again (or shows a code to paste) to finish. Their
-own Slack account is connected in the same step. Use this button rather
+browser then opens Zeke again (or shows a code to paste) to finish. The
+page names the Zeke workspace the code connects; the code works only for
+the person who started, and is never to be shared. Their own Slack
+account is connected in the same step. Use this button rather
 than **Install to Workspace** in the app's settings: that one installs the
 app too, but gives Zeke no token.
 
@@ -94,10 +123,19 @@ people, and Slack has no narrower scope for read marks
 ([channels:write](https://docs.slack.dev/reference/scopes/channels.write),
 [groups:write](https://docs.slack.dev/reference/scopes/groups.write)).
 Zeke uses them only to mark what people read. They are listed under
-`user_optional`, so each person can leave them out when they approve
-([optional scopes](https://docs.slack.dev/authentication/installing-with-oauth#optional-scopes)),
-and an owner can delete both lines from the manifest altogether. Read
-marks then stay off, and everything else works.
+`user_optional`, so each person can decline them when they approve and
+still connects
+([optional scopes](https://docs.slack.dev/authentication/installing-with-oauth#optional-scopes));
+Zeke keeps the scopes each person granted, and read marks stay off for
+whoever declined them.
+
+To never ask for them, do both at once: set `SLACK_READ_MARKS=off` in
+Infisical, and delete the two lines from `user` and the whole
+`user_optional` block in the settings in Slack's editor. The switch keeps
+the authorize address and the settings in step: Slack's documents do not
+say what asking for a scope missing from the app's settings does, so the
+server never asks for one the settings leave out. Deleting the lines
+alone, with the switch on, may stop people from connecting.
 
 ## Events
 

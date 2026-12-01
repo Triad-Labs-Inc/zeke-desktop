@@ -13,23 +13,32 @@ the Slack app and giving the server its secrets is
   person's own app finishes with it (or the person pastes the code in
   Settings › Slack). A connection attempt nobody finished is deleted by
   the hourly sweep (the Worker's existing Cron Trigger, which runs it
-  apart from the files sweep), and the token Slack gave it is revoked at
-  Slack. A finish that is refused (that Slack workspace is connected
-  elsewhere, this one to another Slack workspace) ends the attempt and
-  revokes its token at once. Neither revokes a token while the same
-  Slack account is connected in Zeke: Slack may have handed out the
-  same grant, and revoking it would disconnect that account too.
+  apart from the files sweep). A person can start again freely, but no
+  more than five approved attempts of theirs may wait to finish at once.
 - **Disconnecting.** Settings › Slack's ⋯ menu. It deletes the
-  workspace's Slack tokens at once and revokes them at Slack in the
-  background; it removes nothing else.
+  workspace's Slack tokens at once, ends every attempt still waiting to
+  finish, and removes nothing else.
 - **People leaving.** A member who leaves the workspace or is removed
-  takes their Slack token with them: it is revoked at Slack in the
-  background, unless the same Slack account is still connected in
-  another Zeke workspace.
-- **Revoking is best effort.** If Slack cannot be reached at that moment,
-  the token is gone from Zeke but still works at Slack until the person
-  removes Zeke Sync in Slack's settings (or an admin uninstalls it). The
-  logs say "Revoking a Slack token failed at Slack: …".
+  takes their Slack token with them.
+- **Revoking.** Every token that leaves Zeke (a disconnect, a member
+  leaving, a refused or expired attempt, a token the callback did not
+  keep) moves to the `slack_tokens_to_revoke` table in the same
+  transaction, still encrypted, and is revoked at Slack right after, each
+  apart from the others. Whatever Slack did not confirm stays there: the
+  hourly sweep tries again (at most 50 a run), after Slack's
+  `Retry-After` or a backoff that grows to six hours, and gives up after
+  seven days ("Zeke gave up revoking … Slack tokens after 7 days of
+  trying."). A token is never revoked while the same Slack account is
+  connected in Zeke or held by an attempt waiting to finish, checked just
+  before calling Slack: Slack hands back the same grant on every
+  authorization, and revoking it would disconnect that account too
+  ("… queued Slack tokens were kept at Slack: their accounts are connected
+  again.").
+- **A dead token.** When Slack answers a call made with a person's token
+  that the token is dead, or the token no longer decrypts (the encryption
+  key changed), that account shows as needing to connect again, and when
+  it was the workspace's last token, the workspace shows as disconnected
+  by Slack. An owner or admin presses Connect again in Settings › Slack.
 - **Events.** Slack posts to `/api/slack/events`. The server checks
   Slack's signature and timestamp (five minutes either way) before reading
   anything, and answers at once. So far it acts only on `tokens_revoked`
@@ -56,7 +65,13 @@ problem.
   exactly `<address>/api/slack/oauth/callback`), or the install was for a
   whole Enterprise organisation, which Zeke does not take.
 - **"This link has expired or was already used."** The attempt is older
-  than ten minutes, or its page was opened twice. Start again in the app.
+  than ten minutes, its page was opened twice, or the person pressed
+  Connect again meanwhile (a new start replaces the older one). Start
+  again in the app.
+- **"Zeke can no longer read this connection. Connect again."** The
+  server's `SLACK_TOKEN_ENCRYPTION_KEY` is not the one the tokens were
+  stored under. Put the old key back, or have each owner or admin connect
+  again.
 - **A workspace shows as disconnected by Slack.** Zeke Sync was
   uninstalled in Slack, which also happens by itself when the person who
   installed it leaves the Slack workspace or becomes a guest there. An
