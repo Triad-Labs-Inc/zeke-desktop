@@ -10,6 +10,14 @@ import { defineConfig } from "vitest/config";
 // At most four workers: `pnpm test` runs this package's tests beside the
 // other database package's, on one local Postgres, and nine workers each
 // overloaded it until race tests timed out.
+//
+// A test that names no timeout gets the package's `timeout` (10 seconds,
+// `test/testDatabase.ts`), not Vitest's 5: beside the server's and the
+// desktop's tests, a short test of many round trips took over 5.
 export default defineConfig({
-  test: { isolate: false, maxWorkers: Math.min(4, Math.max(1, availableParallelism() - 1)) },
+  test: {
+    isolate: false,
+    maxWorkers: Math.min(4, Math.max(1, availableParallelism() - 1)),
+    testTimeout: 10_000,
+  },
 });
