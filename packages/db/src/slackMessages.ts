@@ -40,6 +40,7 @@ import {
   slackWorkspaces,
   workspaceMembers,
 } from "./schema.ts";
+import { lockMatchedMember } from "./slackAuthors.ts";
 import { isSlackIdShape } from "./slackChannels.ts";
 import type { LinkedChannel } from "./slackLinks.ts";
 import { lockSlackOf } from "./slackLock.ts";
@@ -427,29 +428,9 @@ const lockLinked = (
       : { kind: channel.kind, visibility: channel.visibility, authorUserId };
   });
 
-/**
- * The active member matched to the linked workspace's Slack person
- * `slackPersonId` now, or `null`, locking the person's row for share (see
- * {@link lockLinked}). One statement by the primary keys.
- */
+/** The member matched to the linked workspace's Slack person now, under a share lock. */
 const lockAuthorNow = (tx: Transaction, linked: LinkedChannel, slackPersonId: string) =>
-  tx
-    .select({ userId: workspaceMembers.userId })
-    .from(slackPeople)
-    .leftJoin(
-      workspaceMembers,
-      and(
-        eq(workspaceMembers.workspaceId, slackPeople.workspaceId),
-        eq(workspaceMembers.userId, slackPeople.matchedUserId),
-        activeMember,
-      ),
-    )
-    .where(and(eq(slackPeople.id, slackPersonId), eq(slackPeople.workspaceId, linked.workspaceId)))
-    .for("share", { of: slackPeople })
-    .pipe(
-      Effect.mapError(toDatabaseError),
-      Effect.map(([row]) => row?.userId ?? null),
-    );
+  lockMatchedMember(tx, linked.workspaceId, slackPersonId);
 
 /** What {@link sendSlackMessage} did. */
 export type SlackSendOutcome =
@@ -727,6 +708,12 @@ export type SlackReactionOutcome =
       /** The message as it is now, read after the commit. */
       readonly message: ChannelMessage;
       readonly place: SlackWritePlace;
+      /**
+       * The member the reaction counts for, read under the person's lock
+       * inside the write (`null` for someone only in Slack): who the room
+       * is told reacted, never the match read before the write.
+       */
+      readonly reactorUserId: string | null;
     }
   /** Added already, or not there to take back. */
   | { readonly kind: "unchanged" }
@@ -868,6 +855,7 @@ export const setSlackReaction = (
           change: Number(stamped.change),
           messageId,
           place: placeOf(linked, channel.visibility),
+          reactorUserId: matchedUserId,
         } as const;
       }),
     );
@@ -885,6 +873,7 @@ export const setSlackReaction = (
       change: written.change,
       message: yield* toChannelMessage(drizzle, scope, saved),
       place: written.place,
+      reactorUserId: written.reactorUserId,
     };
     return outcome;
   }).pipe(Effect.withSpan("setSlackReaction"));

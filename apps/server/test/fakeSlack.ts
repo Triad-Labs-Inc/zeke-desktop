@@ -883,7 +883,13 @@ export const slackEvents = {
     event_time: Number(message.ts.split(".")[0]),
   }),
   /** `message_changed` (https://docs.slack.dev/reference/events/message/message_changed). */
-  messageChanged: (teamId: string, channel: string, message: FakeSlackMessage, at: string) => ({
+  messageChanged: (
+    teamId: string,
+    channel: string,
+    message: FakeSlackMessage,
+    at: string,
+    previous?: FakeSlackMessage,
+  ) => ({
     token: "XXYYZZ",
     team_id: teamId,
     api_app_id: "A0000TEST1",
@@ -894,6 +900,7 @@ export const slackEvents = {
       channel,
       ts: at,
       message: { type: "message", edited: { user: message["user"], ts: at }, ...message },
+      ...(previous === undefined ? {} : { previous_message: { type: "message", ...previous } }),
     },
     type: "event_callback",
     authorizations: [

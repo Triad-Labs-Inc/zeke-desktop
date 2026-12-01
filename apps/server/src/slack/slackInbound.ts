@@ -6,6 +6,7 @@ import {
   editSlackMessage,
   findLinkedChannel,
   findSlackAuthor,
+  findSlackMessages,
   findSlackPeopleNamed,
   isSlackTs,
   type LinkedChannel,
@@ -72,9 +73,11 @@ import { toPersonInput } from "./slackUsers.ts";
  *   before it waits for the history copy, tried again with a backoff.
  *   Files are not carried yet: a message of files alone is skipped. An
  *   app's message with buttons or menus keeps its Slack permalink.
- * - `message_changed`: the edit; an edit of a message Zeke does not have,
- *   after the boundary, saves the message as it is now. A change that
- *   leaves the text as it was (Slack's language detection) writes nothing.
+ * - `message_changed`: the edit, only when Slack's own text changed
+ *   (`previous_message`; a reply added, a preview or the language
+ *   detected is no edit); an edit of a message Zeke does not have, after
+ *   the boundary, saves the message as it is now. A change whose text
+ *   reads as Zeke has it writes nothing.
  * - `message_deleted`: the delete; one Zeke never saw is recorded, so a
  *   late copy is skipped.
  * - `reaction_added` and `reaction_removed`: the reactor's reaction, a
@@ -202,6 +205,7 @@ const MessageEvent = Schema.Struct({
   channel: Schema.String,
   ts: Schema.optional(Schema.String),
   message: Schema.optional(Schema.Unknown),
+  previous_message: Schema.optional(Schema.Unknown),
   deleted_ts: optionalText,
 });
 
@@ -564,10 +568,33 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       }
     });
 
-  const edit = (linked: LinkedChannel, message: SlackMessage, attempts: number) =>
+  /**
+   * Slack's `message_changed`. It also comes for changes that are not an
+   * edit (a reply added to the thread, a link's preview, the language
+   * detected): only a change of Slack's own text is an edit, never one
+   * the conversion makes because a person named was matched since. A
+   * change that is no edit only saves a live message the map does not
+   * hold (one read without a lock, never the channel's).
+   */
+  const edit = (
+    linked: LinkedChannel,
+    message: SlackMessage,
+    previous: Option.Option<SlackMessage>,
+    attempts: number,
+  ) =>
     Effect.gen(function* () {
       if (message.subtype === "tombstone") {
         yield* remove(linked, message.ts, attempts);
+        return;
+      }
+      if (Option.isSome(previous) && slackTextOf(previous.value) === slackTextOf(message)) {
+        if (!isSlackTs(message.ts) || !isLive(linked, message.ts)) {
+          return;
+        }
+        const mapped = yield* query(findSlackMessages(linked, [message.ts]), attempts);
+        if (mapped.length === 0) {
+          yield* create(linked, message, attempts);
+        }
         return;
       }
       const text = yield* zekeTextOf(linked, slackTextOf(message), attempts);
@@ -650,7 +677,11 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       if (subtype === "message_changed") {
         const message = decodeMessage(decoded.value.message);
         if (Option.isSome(message)) {
-          yield* edit(linked, message.value, attempts);
+          const previous =
+            decoded.value.previous_message === undefined
+              ? Option.none()
+              : decodeMessage(decoded.value.previous_message);
+          yield* edit(linked, message.value, previous, attempts);
         }
         return;
       }
@@ -706,7 +737,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       }
       if (outcome.kind === "changed") {
         yield* tellOf(
-          tellReactionChanged({ ...outcome.place, userId: reactor.matchedUserId }, outcome.change, {
+          tellReactionChanged({ ...outcome.place, userId: outcome.reactorUserId }, outcome.change, {
             emoji,
             added: on,
             message: outcome.message,

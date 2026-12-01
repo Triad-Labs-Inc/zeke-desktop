@@ -9,12 +9,14 @@ import {
   listThreadReplies,
   ReactionLimitReached,
   setReaction,
+  setSlackReaction,
 } from "@zeke/db";
 import {
   addOldSlackInboxRowForTests,
   ageSlackInboxRowsForTests,
   endGuestAccessForTests,
   hasSlackPausesForTests,
+  holdSlackPersonMatchForTests,
   makeSlackEventsDueForTests,
   slackAuthorsDueForTests,
   slackInboxRowsForTests,
@@ -38,7 +40,7 @@ import {
 } from "@zeke/shared";
 import { maxReactionsPerMessage } from "@zeke/shared/reactionEmoji";
 import { emojiOfSlackName } from "@zeke/shared/slackText";
-import { Effect } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
 import {
   hasInteractiveParts,
   isTsAfter,
@@ -809,6 +811,171 @@ describe("Slack's messages in a linked channel", () => {
             unmatched[0]?.reactions.map((reaction) => [reaction.emoji, reaction.reacted]),
             [["👀", true]],
           );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a match changed while a rewrite pass runs: the pass writes no author it read before the change",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          yield* deliverAndTake(
+            team,
+            message(team, { user: dana, text: "first", ts: live(1) }),
+            message(team, { user: dana, text: "second", ts: live(2) }),
+          );
+          const danaId = yield* slackPersonId(team, "Dana Okafor");
+          yield* expectJson(
+            yield* matchPerson(team, danaId, team.grace.user.id),
+            200,
+            SlackPersonMatched,
+          );
+          // Dana is unmatched in a transaction still open while the pass
+          // reads Grace as her member, and commits while it waits for the
+          // person's lock.
+          const release = yield* Deferred.make<void>();
+          const holding = yield* onDatabase(
+            team.database,
+            holdSlackPersonMatchForTests({
+              workspaceId: team.workspaceId,
+              personId: danaId,
+              matchedUserId: null,
+              until: Deferred.await(release),
+            }),
+          ).pipe(Effect.forkChild);
+          yield* Effect.sleep("200 millis");
+          const pass = yield* team.slackService
+            .rewriteAuthors(team.workspaceId)
+            .pipe(Effect.forkChild);
+          yield* Effect.sleep("300 millis");
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(holding);
+          yield* Fiber.join(pass);
+          assert.deepStrictEqual(
+            (yield* mainList(team, linked)).map((entry) => entry.author),
+            [null, null],
+          );
+          assert.include(
+            yield* onDatabase(team.database, slackAuthorsDueForTests(team.workspaceId)),
+            danaId,
+          );
+          // The next pass reads the match afresh, finds nothing to change, and settles.
+          yield* team.takeAuthors();
+          assert.deepStrictEqual(
+            yield* onDatabase(team.database, slackAuthorsDueForTests(team.workspaceId)),
+            [],
+          );
+          assert.deepStrictEqual(
+            (yield* mainList(team, linked)).map((entry) => entry.slackAuthor?.name),
+            ["Dana Okafor", "Dana Okafor"],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a reaction tells the room the member matched inside its write, never the match read before it",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          yield* linkGeneral(team);
+          yield* deliverAndTake(
+            team,
+            message(team, { user: team.slack.people.ada.id, text: "Ship it", ts: live(1) }),
+            message(team, { user: dana, text: "hello", ts: live(2) }),
+          );
+          const danaId = yield* slackPersonId(team, "Dana Okafor");
+          yield* expectJson(
+            yield* matchPerson(team, danaId, team.grace.user.id),
+            200,
+            SlackPersonMatched,
+          );
+          const outcome = yield* onDatabase(
+            team.database,
+            Effect.gen(function* () {
+              const linkedChannel = yield* findLinkedChannel({
+                teamId: team.slack.teams.test.id,
+                slackChannelId: general,
+              });
+              assert.isDefined(linkedChannel);
+              if (linkedChannel === undefined) {
+                return undefined;
+              }
+              // The reactor as read before the match: only in Slack.
+              return yield* setSlackReaction(linkedChannel, {
+                slackTs: live(1),
+                emoji: emojiOfSlackName("eyes") ?? "",
+                on: true,
+                reactor: { slackPersonId: danaId, matchedUserId: null },
+              });
+            }),
+          );
+          assert.strictEqual(outcome?.kind, "changed");
+          assert.strictEqual(
+            outcome?.kind === "changed" ? outcome.reactorUserId : undefined,
+            team.grace.user.id,
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a message_changed that leaves Slack's text as it was is no edit, even when a person it names was unmatched since",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const teamId = team.slack.teams.test.id;
+          const text = "<@U0000ADA01> can you look?";
+          yield* deliverAndTake(team, message(team, { user: dana, text, ts: live(1) }));
+          const adaId = yield* slackPersonId(team, "Ada Lovelace");
+          yield* expectJson(yield* matchPerson(team, adaId, null), 200, SlackPersonMatched);
+          team.recordedRooms.told.splice(0);
+          yield* deliverAndTake(
+            team,
+            // A reply added to its thread: Slack changes the message, not its text.
+            slackEvents.messageChanged(
+              teamId,
+              general,
+              { user: dana, text, ts: live(1) },
+              live(5),
+              { user: dana, text, ts: live(1) },
+            ),
+            // A live message Zeke never saw, changed but not edited: saved as it is.
+            slackEvents.messageChanged(
+              teamId,
+              general,
+              { user: dana, text: "Unseen", ts: live(2) },
+              live(6),
+              { user: dana, text: "Unseen", ts: live(2) },
+            ),
+          );
+          const [kept, unseen] = yield* mainList(team, linked);
+          assert.strictEqual(kept?.text, `<@${team.ada.user.id}> can you look?`);
+          assert.isNull(kept?.editedAt ?? null);
+          assert.strictEqual(unseen?.text, "Unseen");
+          assert.isFalse(
+            team.recordedRooms.told.some((entry) => entry.command.kind === "MessagesChanged"),
+          );
+          // A real edit of Slack's text is read with the match as it is now.
+          yield* deliverAndTake(
+            team,
+            slackEvents.messageChanged(
+              teamId,
+              general,
+              { user: dana, text: `${text} Please`, ts: live(1) },
+              live(7),
+              { user: dana, text, ts: live(1) },
+            ),
+          );
+          const [edited] = yield* mainList(team, linked);
+          assert.strictEqual(edited?.text, "@Ada Lovelace can you look? Please");
+          assert.isNotNull(edited?.editedAt ?? null);
         }),
       ),
     timeout,

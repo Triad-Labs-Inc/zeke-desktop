@@ -36,8 +36,11 @@ import { activeMember, uuidShape } from "./workspaces.ts";
  * new author in bounded batches, then clears the flag.
  *
  * - The new author is the active member matched now, else nobody (only in
- *   Slack), worked out again for every batch: a match that changes again
- *   meanwhile sets the flag again, and the next pass follows it.
+ *   Slack), read again in every batch under the person's share lock after
+ *   the channel's (`lockMatchedMember`, the order every Slack message
+ *   write takes): a match that changed since the pass read it writes
+ *   nothing, and the pass leaves the person for the next one, which reads
+ *   it afresh (the change set the flag again).
  * - Each batch locks one channel row (step 2 of the lock order in the
  *   header of `slackConnections.ts`), checks each row again under it, and
  *   stamps every row it changes with one more of the channel's change
@@ -136,6 +139,33 @@ const lockChannelRow = (tx: Transaction, workspaceId: string, channelId: string)
     );
 
 /**
+ * The active member matched to the workspace's Slack person
+ * `slackPersonId` now, or `null`, locking the person's row for share: a
+ * match that changes meanwhile waits for the transaction, or commits
+ * first and is read here. Taken after the channel's row, as every write
+ * of a Slack message takes it (`lockLinked` in `slackMessages.ts`). One
+ * statement by the primary keys.
+ */
+export const lockMatchedMember = (tx: Transaction, workspaceId: string, slackPersonId: string) =>
+  tx
+    .select({ userId: workspaceMembers.userId })
+    .from(slackPeople)
+    .leftJoin(
+      workspaceMembers,
+      and(
+        eq(workspaceMembers.workspaceId, slackPeople.workspaceId),
+        eq(workspaceMembers.userId, slackPeople.matchedUserId),
+        activeMember,
+      ),
+    )
+    .where(and(eq(slackPeople.id, slackPersonId), eq(slackPeople.workspaceId, workspaceId)))
+    .for("share", { of: slackPeople })
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map(([row]) => row?.userId ?? null),
+    );
+
+/**
  * `author_user_id is distinct from author`, written as ranges of
  * `messages_slack_author_idx` so its second column bounds the scan.
  */
@@ -187,6 +217,11 @@ const rewriteMessages = (workspaceId: string, person: DuePerson, limit: number) 
           if (channel === undefined) {
             return undefined;
           }
+          // The author read before the lock may be stale: a match that
+          // changed since writes nothing here, and the next pass reads it.
+          if ((yield* lockMatchedMember(tx, workspaceId, person.id)) !== person.author) {
+            return "stale" as const;
+          }
           const stamped = yield* tx
             .execute<{ readonly change: string | number }>(
               sql`with picked as (
@@ -211,6 +246,9 @@ const rewriteMessages = (workspaceId: string, person: DuePerson, limit: number) 
           return { visibility: channel.visibility, stamped };
         }),
       );
+      if (written === "stale") {
+        return { changed, found: found.length, stale: true };
+      }
       if (written !== undefined && written.stamped.length > 0) {
         changed.push({
           workspaceId,
@@ -220,7 +258,7 @@ const rewriteMessages = (workspaceId: string, person: DuePerson, limit: number) 
         });
       }
     }
-    return { changed, found: found.length };
+    return { changed, found: found.length, stale: false };
   });
 
 /**
@@ -233,7 +271,7 @@ const moveReactions = (workspaceId: string, person: DuePerson, limit: number) =>
   Effect.gen(function* () {
     const author = person.author;
     if (author === null) {
-      return { changed: [], found: 0 };
+      return { changed: [], found: 0, stale: false };
     }
     const drizzle = drizzleOf(yield* Database);
     const found = yield* drizzle
@@ -255,6 +293,9 @@ const moveReactions = (workspaceId: string, person: DuePerson, limit: number) =>
           const channel = yield* lockChannelRow(tx, workspaceId, channelId);
           if (channel === undefined) {
             return undefined;
+          }
+          if ((yield* lockMatchedMember(tx, workspaceId, person.id)) !== author) {
+            return "stale" as const;
           }
           const moved = yield* tx
             .delete(slackReactions)
@@ -313,6 +354,9 @@ const moveReactions = (workspaceId: string, person: DuePerson, limit: number) =>
           return { visibility: channel.visibility, stamped };
         }),
       );
+      if (written === "stale") {
+        return { changed, found: found.length, stale: true };
+      }
       if (written !== undefined && written.stamped.length > 0) {
         changed.push({
           workspaceId,
@@ -322,7 +366,7 @@ const moveReactions = (workspaceId: string, person: DuePerson, limit: number) =>
         });
       }
     }
-    return { changed, found: found.length };
+    return { changed, found: found.length, stale: false };
   });
 
 /** Clears the person's flag while their match is still `matchedUserId`. */
@@ -403,12 +447,18 @@ export const rewriteSlackAuthors = (
         const rewritten = yield* rewriteMessages(workspaceId, person, batch);
         note(rewritten.changed);
         budget -= rewritten.found;
+        if (rewritten.stale) {
+          break;
+        }
         if (rewritten.found > 0) {
           continue;
         }
         const reactions = yield* moveReactions(workspaceId, person, batch);
         note(reactions.changed);
         budget -= reactions.found;
+        if (reactions.stale) {
+          break;
+        }
         if (reactions.found === 0) {
           done = true;
           break;

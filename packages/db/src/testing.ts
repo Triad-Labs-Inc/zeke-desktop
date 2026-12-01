@@ -604,3 +604,35 @@ export const ageSlackInboxRowsForTests = (
       .where(inArray(slackInbox.id, [...ids]))
       .pipe(Effect.mapError(toDatabaseError));
   });
+
+/**
+ * Changes the Slack person `personId`'s match to `matchedUserId` (flagging
+ * their messages for the authors' rewrite, as every match write does) in a
+ * transaction that stays open until `until` ends, so a test can run
+ * something against the change while it is not committed. For tests only.
+ */
+export const holdSlackPersonMatchForTests = <E>(input: {
+  readonly workspaceId: string;
+  readonly personId: string;
+  readonly matchedUserId: string | null;
+  readonly until: Effect.Effect<void, E>;
+}): Effect.Effect<void, DatabaseError | E, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        yield* tx
+          .update(slackPeople)
+          .set({
+            matchedUserId: input.matchedUserId,
+            match: input.matchedUserId === null ? "none" : "admin",
+            authorsDue: true,
+          })
+          .where(
+            and(eq(slackPeople.id, input.personId), eq(slackPeople.workspaceId, input.workspaceId)),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        yield* input.until;
+      }),
+    );
+  });
