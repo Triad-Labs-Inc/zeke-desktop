@@ -207,6 +207,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
         slack.takeEvents,
         slack.rewriteAuthors,
         slack.takeOutbound,
+        slack.takeReadMarks,
       );
     }
     if (slackHistory !== undefined) {

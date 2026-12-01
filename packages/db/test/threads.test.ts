@@ -32,7 +32,11 @@ import {
 import { pageQuery } from "../src/messageRows.ts";
 import { mainListPageFilter } from "../src/messages.ts";
 import { messages, type WorkspaceRole } from "../src/schema.ts";
-import { addWorkspaceMemberForTests, insertMessagesForTests } from "../src/testing.ts";
+import {
+  addWorkspaceMemberForTests,
+  analyzeMessagesForTests,
+  insertMessagesForTests,
+} from "../src/testing.ts";
 import { threadPageFilter } from "../src/threads.ts";
 import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 
@@ -576,7 +580,7 @@ describe("the channel's pages", () => {
           });
           const drizzle = drizzleOf(yield* Database);
           // Statistics fresh for this fixture, whatever other tests wrote.
-          yield* drizzle.execute(sql`analyze messages`);
+          yield* analyzeMessagesForTests;
           const access = yield* team.accessOf(team.member, team.generalId);
           const latestSequence = 3_302;
           // Inside a transaction that allows index scans only, so the plan

@@ -374,11 +374,10 @@ also waits for one approval.
   migration the database has applied (`RewrittenMigrationHistoryError`),
   before the Worker changes. Otherwise revert the code with a pull request
   that keeps the migration, and deploy `main`.
-- **Rolling back past the Slack bridge's sixth layer** (writing to Slack)
-  leaves its jobs (`slack_outbound`) waiting: the older Worker neither
-  runs nor sweeps them, and Slack's events of posts it made are applied as
-  new messages, so a post whose answer was out can show twice. The jobs
-  run once a Worker with layer 6 is back.
+- **Rolling back past a layer of the Slack bridge** stops that layer and
+  leaves its work waiting; what each layer costs (messages written in
+  Slack meanwhile, a post that can show twice) is in
+  [slack-bridge.md](slack-bridge.md#5-rolling-back).
 - **Every migration must work with the Worker before it**: add columns
   and tables; drop or rename only in a later deploy, once no deployed code
   uses them. The reason is beside the `ZEKE_DEPLOYED_AFTER_MIGRATION`

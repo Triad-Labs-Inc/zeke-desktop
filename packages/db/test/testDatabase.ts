@@ -13,6 +13,13 @@ import { deleteWorkspacesOfUserForTests } from "../src/testing.ts";
 
 export const timeout = 10_000;
 
+/**
+ * The plan tests' budget: `rebuildUnreadIndexForTests` waits for every
+ * older transaction of the shared database, which other packages' tests
+ * keep busy while `pnpm check` runs them side by side.
+ */
+export const planTestTimeout = 60_000;
+
 /** The ids of the users {@link insertUser} inserted during one {@link atDatabase}. */
 class InsertedUsers extends Context.Service<InsertedUsers, Array<string>>()(
   "@zeke/db/test/InsertedUsers",
@@ -93,8 +100,21 @@ export const rebuildUnreadIndexForTests = Effect.promise(async () => {
   try {
     await client.query("select pg_advisory_lock($1)", [unreadIndexLock]);
     try {
-      await client.query("reindex index concurrently messages_unread_idx");
-      await client.query("analyze messages");
+      // A concurrent reindex waits for older transactions while it holds the
+      // table's lock, so an `analyze messages` elsewhere can deadlock with
+      // it: Postgres ends one of them, and each side tries again.
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          await client.query("reindex index concurrently messages_unread_idx");
+          await client.query("analyze messages");
+          break;
+        } catch (error) {
+          if (attempt >= 5) {
+            throw error;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+      }
     } finally {
       await client.query("select pg_advisory_unlock($1)", [unreadIndexLock]);
     }

@@ -24,8 +24,12 @@ Slack refuses the address.
    `apps/server/slack/manifest.yaml` as it is. Then, in Slack's editor,
    replace both `<your public address>` with that address (never in the
    repository's file). For a development copy, also change `name` there to
-   `Zeke Sync (dev)`, so the two are told apart in Slack. The app can be
-   installed only in that workspace, since it is not distributed.
+   `Zeke Sync (dev)`, so the two are told apart in Slack. A development
+   copy stays internal: it can be installed only in that workspace.
+   The production copy serves other teams' Slack workspaces, so on its
+   **Manage Distribution** page choose **Activate Public Distribution**
+   (unlisted, not in the Slack Marketplace: see the slow tier under
+   Known risks).
 3. On the app's **Basic Information** page, under **App Credentials**, copy
    the **Client ID**, the **Client Secret** and the **Signing Secret**.
 
@@ -51,12 +55,12 @@ them, or an encryption key that is not 32 bytes, the server refuses to
 start, with a message that names the problem and never the value.
 
 A fifth setting, `SLACK_READ_MARKS`, is optional and no secret: `off`
-stops asking for the scopes of read marks (see [Scopes](#scopes)). Unset,
-or `on`, asks for them. The server reads it as it reads `ZEKE_PUBLIC_URL`,
-from Alchemy's settings: a value in the shell that runs `alchemy dev` or
-a deploy counts as much as Infisical's, so a stray `SLACK_READ_MARKS` in
-that shell flips it. Any value other than `on` or `off` stops the server
-from starting, with a message that says so.
+stops asking for the scopes of read marks and stops every read mark (see
+[Scopes](#scopes)). Unset, or `on`, asks for them. The server reads it as
+it reads `ZEKE_PUBLIC_URL`, from Alchemy's settings: a value in the shell
+that runs `alchemy dev` or a deploy counts as much as Infisical's, so a
+stray `SLACK_READ_MARKS` in that shell flips it. Any value other than `on`
+or `off` stops the server from starting, with a message that says so.
 
 ### Two developers and one Infisical `dev`
 
@@ -105,70 +109,51 @@ to approve Zeke Sync first.
 
 ## Scopes
 
-Every scope is a user scope; there are no bot scopes.
-
-| Scope                                | Why                                                                           |
-| ------------------------------------ | ----------------------------------------------------------------------------- |
-| `channels:read`, `groups:read`       | List public and private channels and their members, and hear channel events.  |
-| `channels:history`, `groups:history` | Read messages: the history copy, and new messages as they come.               |
-| `chat:write`                         | Post, edit and delete messages as the person who wrote them in Zeke.          |
-| `reactions:read`, `reactions:write`  | Bring reactions in, and send Zeke reactions out.                              |
-| `files:read`, `files:write`          | Bring files in, and send Zeke files out.                                      |
-| `users:read`                         | Names and pictures of people, apps and people from other companies.           |
-| `users:read.email`                   | Match Slack people to Zeke members by email.                                  |
-| `team:read`                          | The Slack workspace's name, and the other company's name in a shared channel. |
-| `channels:write`, `groups:write`     | Only for read marks (`conversations.mark`). Optional; see below.              |
-
-`channels:write` and `groups:write` are broad: besides read marks, they
-also allow archiving and renaming channels and inviting or removing
-people, and Slack has no narrower scope for read marks
-([channels:write](https://docs.slack.dev/reference/scopes/channels.write),
-[groups:write](https://docs.slack.dev/reference/scopes/groups.write)).
-Zeke uses them only to mark what people read. They are listed under
-`user_optional`, so each person can decline them when they approve and
-still connects
-([optional scopes](https://docs.slack.dev/authentication/installing-with-oauth#optional-scopes));
-Zeke keeps the scopes each person granted, and read marks stay off for
-whoever declined them.
-
-To never ask for them, do both at once: set `SLACK_READ_MARKS=off` in
-Infisical, and delete the two lines from `user` and the whole
-`user_optional` block in the settings in Slack's editor. The switch keeps
-the authorize address and the settings in step: Slack's documents do not
-say what asking for a scope missing from the app's settings does, so the
-server never asks for one the settings leave out. Deleting the lines
-alone, with the switch on, may stop people from connecting.
+Every scope is a user scope; there are no bot scopes. Why each one is
+there, and how to drop the two broad, optional scopes of read marks
+(`channels:write`, `groups:write`) with `SLACK_READ_MARKS=off`, is the
+[Scopes section of slack-bridge.md](slack-bridge.md#scopes).
 
 ## Events
 
-All are user events, sent for what the connected people can see:
-`message.channels`, `message.groups`, `reaction_added`, `reaction_removed`,
-`channel_rename`, `group_rename`, `channel_archive`, `channel_deleted`,
-`channel_left`, `group_left`, `member_joined_channel`,
-`member_left_channel`, `channel_shared`, `channel_unshared`,
-`channel_id_changed`, `group_deleted`, `file_deleted`, `file_unshared`,
-`user_change`, `team_join`, `tokens_revoked` and `app_uninstalled`.
+All are user events, sent for what the connected people can see, and the
+list is exactly `slackUserEvents` in `apps/server/src/slack/slackRoutes.ts`
+(a test holds the settings file to it). Each event's page is
+`https://docs.slack.dev/reference/events/<name>`.
 
-`file_deleted` and `file_unshared` (`files:read`) take a file Slack
-deleted, or stopped sharing in a synced channel, out of the Zeke
-messages that show it, its copy included. Neither names a channel, and
-Slack does not document whether it also sends `message_changed` then,
-so Zeke listens to both.
+| Event                                          | Scope it needs                   | Why Zeke subscribes                                                                                          |
+| ---------------------------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `message.channels`                             | `channels:history`               | Messages, edits, deletes and files of linked public channels, and the archive and conversion messages below. |
+| `message.groups`                               | `groups:history`                 | The same for private channels.                                                                               |
+| `reaction_added`, `reaction_removed`           | `reactions:read`                 | Reactions of linked channels.                                                                                |
+| `channel_rename`                               | `channels:read`                  | A public channel's new name.                                                                                 |
+| `group_rename`                                 | `groups:read`                    | A private channel's new name; also says a channel held as public became private.                             |
+| `channel_archive`                              | none                             | A public channel archived.                                                                                   |
+| `channel_deleted`                              | `channels:read`                  | A public channel deleted.                                                                                    |
+| `group_deleted`                                | `groups:read`                    | A private channel deleted.                                                                                   |
+| `channel_left`, `group_left`                   | `channels:read`, `groups:read`   | The connected person left a channel; Slack sends it to that person alone.                                    |
+| `member_joined_channel`, `member_left_channel` | `channels:read`, `groups:read`   | Who is in a linked channel.                                                                                  |
+| `channel_shared`, `channel_unshared`           | `channels:read` or `groups:read` | A channel shared with, or unshared from, another company.                                                    |
+| `channel_id_changed`                           | none                             | A private channel shared with another company gets a new id.                                                 |
+| `file_deleted`, `file_unshared`                | `files:read`                     | A file deleted in Slack, or no longer shared in a synced channel, leaves the Zeke messages that show it.     |
+| `user_change`, `team_join`                     | `users:read`                     | A Slack person's name, picture or email, for matching people.                                                |
+| `tokens_revoked`, `app_uninstalled`            | none                             | A connection that ended in Slack.                                                                            |
+
+`file_deleted` and `file_unshared` name no channel, and Slack does not
+document whether it also sends `message_changed` then, so Zeke listens
+to both.
 
 `tokens_revoked` and `app_uninstalled` are app events, which need no scope
 ([events API](https://docs.slack.dev/apis/events-api#app-events)). With no
 bot, the user events are the only place to list them; Slack's documents
 do not say whether it accepts them there. If Slack refuses the manifest
 for them, delete those two lines: Zeke then learns of a revoked token at
-its next call to Slack instead. `channel_id_changed` (a private channel
-shared with another company gets a new id;
-[channel_id_changed](https://docs.slack.dev/reference/events/channel_id_changed))
-needs no scope either, and the same doubt applies: if Slack refuses it
-there, delete its line, and the next read of the channels finds the new
-id (the link then needs turning on again). Slack documents
-`group_archive`, `group_unarchive` and `channel_unarchive` for its old
-RTM API only; Zeke reads them from the `message` events of those
-subtypes, which `message.channels` and `message.groups` deliver.
+its next call to Slack instead. `channel_id_changed` and `channel_archive`
+need no scope either, and the same doubt applies: if Slack refuses
+`channel_id_changed` there, delete its line, and the next read of the
+channels finds the new id (the link then needs turning on again); if it
+refuses `channel_archive`, delete its line, and the `channel_archive`
+message that `message.channels` delivers still tells Zeke.
 `group_deleted` ([group_deleted](https://docs.slack.dev/reference/events/group_deleted))
 is a user event of `groups:read`; if Slack refuses it in the settings
 file all the same, delete its line. What is lost: a deleted private
@@ -177,6 +162,27 @@ day later, or at Refresh), which marks it gone, so its link says Zeke
 can't read it rather than that it was deleted. Every `group_*` event also
 tells Zeke that a channel it holds as public became private, so without
 `group_deleted` one more such sign is gone; the read still finds it.
+
+Not subscribed, on purpose:
+
+- `channel_unarchive`, `group_archive` and `group_unarchive`: Slack
+  documents these events for its old RTM API only, so the settings file
+  cannot list them. Zeke reads the `message` events of those subtypes,
+  which `message.channels` and `message.groups` deliver, and reads the
+  events too should Slack ever send them. Slack's pages of those three
+  message subtypes also list RTM only (the `channel_archive` subtype's
+  lists the Events API), so whether they arrive is for a real Slack to
+  show; if they do not, the next read of the channels (at most a day
+  later, or Refresh) finds the channel's state.
+- `channel_convert_to_private` and `channel_convert_to_public` are not
+  events at all: they are `message` subtypes, which the same two
+  subscriptions deliver
+  ([channel_convert_to_private](https://docs.slack.dev/reference/events/message/channel_convert_to_private)).
+- `file_shared` and `file_change`: a linked channel's files come in the
+  `message` events (a share's files, an edit's), and these events carry
+  only a file's id, for every file the person can see. Nothing reads
+  them, so they would only add requests. (`file_deleted` and
+  `file_unshared` are subscribed: see the table.)
 
 ## Known risks
 
@@ -188,12 +194,14 @@ tells Zeke that a channel it holds as public became private, so without
 - Slack's rate limits count per app, per Slack workspace and per method,
   not per token, so more connected people add no capacity
   ([rate limits](https://docs.slack.dev/apis/web-api/rate-limits)).
-- An internal app like this one is not under the 2025 limits on
-  `conversations.history` and `conversations.replies` for commercially
-  distributed apps
+- A development copy (internal, one Slack workspace) keeps Tier 3 for
+  `conversations.history` and `conversations.replies`. The production
+  copy, distributed outside the Slack Marketplace, is on Slack's slow tier
+  for them: one call a minute, 15 messages a call
   ([the change](https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps),
   [clarified](https://docs.slack.dev/changelog/2025/06/03/rate-limits-clarity)).
-  Distributing it outside its own workspace would change that.
+  The owner decided on no Marketplace listing for now; a listing would
+  remove the limit. [slack-bridge.md](slack-bridge.md) says what it slows.
 - Slack disables an app's event subscriptions when most deliveries fail
   for an hour, and someone must turn them back on in the app's settings
   ([events API](https://docs.slack.dev/apis/events-api)).

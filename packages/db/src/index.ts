@@ -442,6 +442,19 @@ export {
   SlackTextTooLong,
   startSlackPosting,
 } from "./slackOutbound.ts";
+export {
+  claimSlackReadMark,
+  holdSlackReadMark,
+  listLostSlackReadMarks,
+  postponeSlackReadMark,
+  readSlackReadMarkFacts,
+  refuseSlackReadMarks,
+  saveSlackReadMark,
+  type SlackReadMarkClaim,
+  type SlackReadMarkFacts,
+  type SlackReadMarkKey,
+  slackReadMarkWindow,
+} from "./slackReadMarks.ts";
 export { markThreadRead, type ThreadSeen } from "./threadReads.ts";
 export {
   listThreadReplies,

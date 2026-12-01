@@ -617,6 +617,9 @@ const ChannelInfoAnswer = Schema.Struct({
     id: Schema.String,
     is_private: Schema.optional(Schema.Boolean),
     is_archived: Schema.optional(Schema.Boolean),
+    // Read loosely: anything but a string (a boolean) reads as not said.
+    last_read: Schema.optional(Schema.Unknown),
+    is_member: Schema.optional(Schema.Unknown),
   }),
 });
 
@@ -862,17 +865,36 @@ export interface SlackApi {
     input: { readonly slackChannelId: string; readonly ts: string },
   ) => Effect.Effect<string, SlackCallFailure>;
   /**
-   * `conversations.info`: whether a channel is private and archived now.
-   * Tier 3, `channels:read` and `groups:read`
-   * (https://docs.slack.dev/reference/methods/conversations.info).
+   * `conversations.info`: whether a channel is private and archived now,
+   * and the token's person's read cursor there (`last_read`, "the
+   * timestamp for the last message the calling user has read in this
+   * channel", https://docs.slack.dev/reference/objects/conversation-object),
+   * `null` when the answer does not carry it. Tier 3, `channels:read` and
+   * `groups:read` (https://docs.slack.dev/reference/methods/conversations.info).
    */
   readonly channelInfo: (
     token: Redacted.Redacted,
     slackChannelId: string,
   ) => Effect.Effect<
-    { readonly isPrivate: boolean; readonly isArchived: boolean },
+    {
+      readonly isPrivate: boolean;
+      readonly isArchived: boolean;
+      readonly lastRead: string | null;
+      /** Whether the token's person is in the channel, or `null` when not said. */
+      readonly isMember: boolean | null;
+    },
     SlackCallFailure
   >;
+  /**
+   * `conversations.mark`: moves the token's person's read cursor in the
+   * channel to message `ts`. Tier 3, `channels:write` or `groups:write`;
+   * "The associated user must be a member of the channel"
+   * (https://docs.slack.dev/reference/methods/conversations.mark).
+   */
+  readonly markRead: (
+    token: Redacted.Redacted,
+    input: { readonly slackChannelId: string; readonly ts: string },
+  ) => Effect.Effect<void, SlackCallFailure>;
   /**
    * `chat.postMessage` as the token's own person, answering the message's
    * `ts`: `text` is mrkdwn already escaped (`zekeTextToSlack`), posted
@@ -1234,8 +1256,18 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
       Effect.map(({ channel }) => ({
         isPrivate: channel.is_private ?? false,
         isArchived: channel.is_archived ?? false,
+        lastRead: typeof channel.last_read === "string" ? channel.last_read : null,
+        isMember: typeof channel.is_member === "boolean" ? channel.is_member : null,
       })),
     ),
+  markRead: (token, input) =>
+    callSlack(
+      fetch,
+      "conversations.mark",
+      { kind: "token", token },
+      { channel: input.slackChannelId, ts: input.ts },
+      OkAnswer,
+    ).pipe(Effect.asVoid),
   postMessage: (token, input) =>
     callSlack(
       fetch,

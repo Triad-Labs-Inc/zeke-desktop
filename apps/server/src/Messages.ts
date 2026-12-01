@@ -336,13 +336,17 @@ export class Messages extends Context.Service<
     /**
      * Moves the person's read position in the channel forward to
      * `sequence`, never past the channel's latest sequence, and answers the
-     * position stored. Someone not in the channel gets 403
-     * `WorkspaceActionNotAllowed`.
+     * position stored, and whether the channel may need a read mark in
+     * Slack for the person (`markChannelRead` in `@zeke/db`). Someone not
+     * in the channel gets 403 `WorkspaceActionNotAllowed`.
      */
     readonly markRead: (
       access: ChannelAccess,
       sequence: number,
-    ) => Effect.Effect<number, WorkspaceActionNotAllowed | WorkspacesUnavailable>;
+    ) => Effect.Effect<
+      { readonly lastReadSequence: number; readonly slackReadMark: boolean },
+      WorkspaceActionNotAllowed | WorkspacesUnavailable
+    >;
 
     /**
      * Moves the person's seen position in the thread of `parentMessageId`

@@ -7,6 +7,7 @@ import {
   slackOAuthCallbackPath,
   workspaceSlackConnectPath,
 } from "@zeke/shared";
+import type { SlackReadMarkKey } from "@zeke/db";
 import { Duration, Effect, Logger } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
 import { Auth } from "../src/Auth.ts";
@@ -29,6 +30,7 @@ import type { FileCopyTiming, FileStepResult } from "../src/slack/slackFiles.ts"
 import type { HistorySettings, HistoryStepResult } from "../src/slack/slackHistory.ts";
 import type { InboxResult } from "../src/slack/slackInbound.ts";
 import type { OutboundResult } from "../src/slack/slackOutbound.ts";
+import type { ReadMarkResult } from "../src/slack/slackReadMarks.ts";
 import { slackReadMarkScopes, slackRequiredUserScopes } from "../src/slack/slackOAuth.ts";
 import { Workspaces } from "../src/Workspaces.ts";
 import { type FakeSlack, fakeSlackApp, fakeSlackSetUp, makeFakeSlack } from "./fakeSlack.ts";
@@ -69,6 +71,14 @@ export interface SlackTeam extends Team {
    * batch's results.
    */
   readonly takeOutbound: (rounds?: number) => Effect.Effect<ReadonlyArray<OutboundResult>>;
+  /** The read marks for Slack sent to the live queue and not taken yet. */
+  readonly readMarks: Array<SlackReadMarkKey>;
+  /**
+   * Hands every queued read mark to the live queue's consumer, as one
+   * batch, and keeps those it asked back for (without waiting their delay):
+   * answers the batch's results.
+   */
+  readonly takeReadMarks: () => Effect.Effect<ReadonlyArray<ReadMarkResult>>;
   /** The workspaces whose rewrite of Slack authors was sent to the live queue and not run yet. */
   readonly queuedAuthors: Array<string>;
   /** Runs every queued pass of the authors' rewrite, and the passes they send; answers how many ran. */
@@ -122,6 +132,7 @@ export const withSlackTeam = <A, E>(
       const slack = makeFakeSlack();
       const queued: Array<string> = [];
       const outbound: Array<string> = [];
+      const readMarks: Array<SlackReadMarkKey> = [];
       const queuedAuthors: Array<string> = [];
       const historyQueued: Array<string> = [];
       const filesQueued: Array<string> = [];
@@ -142,6 +153,7 @@ export const withSlackTeam = <A, E>(
             enqueueAuthors: (workspaceIds) =>
               Effect.sync(() => void queuedAuthors.push(...workspaceIds)),
             enqueueOutbound: (jobIds) => Effect.sync(() => void outbound.push(...jobIds)),
+            enqueueReadMarks: (keys) => Effect.sync(() => void readMarks.push(...keys)),
             enqueueHistory: (copyIds) => Effect.sync(() => void historyQueued.push(...copyIds)),
             enqueueSlackFiles: (messageIds) =>
               Effect.sync(() => void filesQueued.push(...messageIds)),
@@ -208,6 +220,16 @@ export const withSlackTeam = <A, E>(
             }
           }
           return results;
+        });
+      const takeReadMarks = () =>
+        Effect.gen(function* () {
+          const batch = yield* slackService.takeReadMarks(readMarks.splice(0));
+          for (const result of batch) {
+            if (result.retryInSeconds !== null) {
+              readMarks.push(result.key);
+            }
+          }
+          return batch;
         });
       // As the live queue does: each pass that leaves more sends the next.
       const takeAuthors = () =>
@@ -280,6 +302,8 @@ export const withSlackTeam = <A, E>(
         takeQueued,
         outbound,
         takeOutbound,
+        readMarks,
+        takeReadMarks,
         queuedAuthors,
         takeAuthors,
         historyQueued,

@@ -318,6 +318,7 @@ A pnpm workspace run by Turborepo.
   channels; `slackInbound.ts`, the live queue's consumer of Slack's
   events; `slackOutbound.ts`, its consumer of the jobs Zeke's writes
   leave for Slack; `slackFiles.ts`, the file copy of Slack's files;
+  `slackReadMarks.ts`, its consumer of read marks;
   `slackInbox.ts`, storing events, the inbox's sweep and the authors'
   rewrite's passes, spread into the service;
   `slackLiveQueue.ts`, the queue; `slackHistory.ts`, the history copy's
@@ -385,7 +386,8 @@ A pnpm workspace run by Turborepo.
   (`slackMessages.ts`), their authors' rewrite (`slackAuthors.ts`) and
   each link's history copy (`slackHistory.ts`, with the band of sequences
   it writes into in `historyBand.ts`), what Zeke writes to Slack as a
-  member (`slackOutbound.ts`), and the Slack files of messages from Slack
+  member (`slackOutbound.ts`) and the read marks it sets there
+  (`slackReadMarks.ts`), and the Slack files of messages from Slack
   (`slackFiles.ts`). It
   exports operations and keeps its tables private, so the checks of design
   decision 1 live in one place. Better
@@ -539,7 +541,12 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    (`findSlackFileHolders`; the event's ids are lookup keys only), and
    each drop goes through that message's link the same way. Its uploads
    to Slack act for nobody too, claimed by the job's id
-   (`claimSlackJobForUploads`).
+   (`claimSlackJobForUploads`). Read marks
+   (`slack_read_marks`, `packages/db/src/slackReadMarks.ts`) run for
+   nobody, by the ids of one person in one channel that the mark route's
+   own queue message carries (or the sweep, from our rows), read that
+   person's membership and own account again, and mark only with their
+   token.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -2864,8 +2871,10 @@ the steps are the header of
   (`slackReadMarkScopes` in `slackOAuth.ts`) are optional scopes, and one
   switch, `SLACK_READ_MARKS=off`, stops asking for them; the settings
   file and the guide name it, and a test holds the file's `user` and
-  `user_optional` lists to the code's. A person who declines them still
-  connects (`grantsReadMarks` reads the scopes kept on the account).
+  `user_optional` lists to the code's, and its `user_events` to
+  `slackUserEvents` in `slackRoutes.ts`. A person who declines them still
+  connects (`grantsReadMarks`, in `@zeke/shared/slackReadMarks`, reads
+  the scopes kept on the account). See "Read marks in Slack" below.
 - A token whose decryption fails, or that Slack answers is dead, must
   surface: every call as a person goes through `Slack.withAccountToken`,
   which marks the account `revoked` with `revoked_reason`
@@ -3243,7 +3252,9 @@ the steps are the header of
   `group_left` (the leaver is the event's authorization). Slack documents
   `group_archive` and the unarchives for RTM only, so they are read from
   `message` events of those subtypes (`channelEventOf` in `slackRoutes.ts`),
-  as are `channel_convert_to_private` and `channel_convert_to_public`.
+  as are `channel_convert_to_private` and `channel_convert_to_public`
+  (Slack's pages of those three subtypes say RTM only too; the
+  `user_events` list and its doubts are `docs/operations/slack-app.md`).
 
 ### Slack's messages on the server
 
@@ -3868,6 +3879,56 @@ identity`) and held to `files.info`'s size.
   days after the first deploy with files. `skip_reason`'s check does not
   tie it to `skipped_at`, which that Worker clears alone.
 
+### Read marks in Slack
+
+Reading a synced channel in Zeke marks it read in Slack as the reader
+(`conversations.mark`, layer 8). The rules are the header of
+`packages/db/src/slackReadMarks.ts`, the steps the header of
+`apps/server/src/slack/slackReadMarks.ts`, the timing
+`@zeke/shared/slackReadMarks`. The traps:
+
+- The mark route stays one statement: `markChannelRead`'s update answers
+  `slackReadMark` from its `before` row (the position moved) and a
+  subquery (the active link's index, the account's primary key), and only
+  then does the route hand the live queue one message of ids. Never add a
+  statement or a Slack call to it; the consumer checks everything again.
+- One call per person and channel per `slackReadMarkSpacingSeconds`:
+  `claimSlackReadMark` keeps one queue message promised per row (`due_at`)
+  and drops the others; the promised one reads the position when it runs.
+  A message arriving up to two seconds early is still the promised one:
+  dropping it would lose the mark until the sweep.
+- What is marked: the newest mapped, shown, top-level message at or below
+  the position (a reply also sent to the channel counts on both sides but
+  is never the target), and before every mapped one past it (Zeke numbers
+  a late Slack message after newer ones; marking past it would mark it
+  read for someone who did not read it). Both sides walk at most
+  `slackReadMarkWindow` rows of `messages_main_list_idx`, and a full
+  window past the position marks nothing. A queued `slack_inbox` message
+  event of that Slack channel at or before the target marks nothing either
+  (Zeke has not stored it; one whose `ts` does not read holds marks until
+  it is given up): read through the partial `slack_inbox_due_idx` on the
+  consumer, never on the route.
+- Never back: nothing at or before `marked_ts` (per Slack user) goes
+  again, and each mark reads Slack's `last_read` first
+  (`conversations.info`, shared with live events' reads: Tier 3 counts the
+  whole app per workspace, hence the minute's spacing). A 429 or a pause
+  there skips the mark: never mark blind. An answer without `last_read`
+  that says `is_member: true` stops those reads for that workspace in that
+  Worker (`withoutLastRead`, memory only), and marks go by `marked_ts`
+  alone, and a person with no `marked_ts` is not marked; a `last_read`
+  that fails `isSlackTs` skips too. A non-member's answer never sets it
+  (Slack gives `last_read` only to a member); `is_member: false` or
+  `not_in_channel` ends the mark and holds that person and channel an hour
+  (`hold_until`): only their next read tries again, never a retry loop.
+- `missing_scope` sets `slack_accounts.read_marks_refused_at`, which only
+  a finish clears; the view's `account.readMarks` says why marks are off
+  (`readMarkStateOf` in `Slack.ts`).
+- Slack sends no event for a read in Slack (`channel_marked` is RTM only),
+  so Zeke's unread never follows Slack's. Do not fake it.
+- Lock order: a claim locks the person's `channel_members` row (key share)
+  before its `slack_read_marks` row, the order leaving the channel takes
+  through the foreign key's cascade.
+
 ### Guests
 
 A guest sees only the channels they were invited to and can message only the
@@ -4357,88 +4418,54 @@ on a tile's whole image, the referrer check removed, and a dropped
 answer's body in a test: that Electron cancels the scheme's stream when
 the page drops an `<img>` or the view closes is for a real window).
 
-The Slack bridge's first layer has run only in tests: the server against
-the local Postgres and the local stand-in for Slack (`test/fakeSlack.ts`,
-in the shapes of Slack's documented examples), the desktop main process
-with the fake server, and Settings › Slack only in jsdom. Nothing has
-called real Slack: the manifest has not been pasted into Slack (whether
-it accepts `tokens_revoked` and `app_uninstalled` under `user_events` is
-not documented), no real install, `oauth.v2.access` answer for user
-scopes only, signed event or `url_verification` from Slack, and no
-`pnpm dev:tunnel` run against a real tunnel. The page in a real window
-and the `<scheme>://slack` link opening the app are for a maintainer to
-confirm on a Mac, following `docs/operations/slack-app.md`. Also untried:
-`auth.revoke` and its `Retry-After` from real Slack (the revocation queue
-has run only against the stand-in), a person declining the optional
-scopes on Slack's real page, two developers' redirect URLs on one test
-Slack app (`slack-app.md`), and `pnpm dev:tunnel`'s process groups with a real `workerd`
-(only fake children in `test/tunnelConfig.test.ts`).
+The Slack bridge (all eight layers: connecting, people, channels and
+links, messages from Slack, the history copy, writing to Slack, files and
+read marks) has run only in tests: the server against the local Postgres
+and the local stand-in for Slack (`test/fakeSlack.ts`, in the shapes of
+Slack's documented examples, with its rate limits, lost answers and dead
+tokens), the desktop main process with the fake server, and its screens
+only in jsdom. Nothing has been seen against real Slack, and neither
+queue has run under `alchemy dev` or on Cloudflare (Alchemy's local
+queue, batches, `retry({ delaySeconds })`, concurrency 1 and 5). For a
+maintainer to confirm, following `docs/operations/slack-app.md` and
+`docs/operations/slack-bridge.md`:
 
-The bridge's second layer (one's own Slack account, Slack's people and
-matching them) has run only in tests the same way: the stand-in answers
-`users.list`, `users.info` and `team.info` in the documented shapes. Not
-run against real Slack: `users.list` paging and its rate limit, emails
-with `users:read.email`, `team.info` for another company's team with a
-user token (not documented; a refusal leaves the name empty), the
-`team=` hint for a second person's install, and `user_change` and
-`team_join` as user events, and `is_email_confirmed` in a real answer:
-if real `users.list` objects or events leave the flag out, email
-matching never forms (account and admin matches still work), and the
-rule in `slackUsers.ts` must be revisited.
-The own-account row, the People tab, its tabs, the table
-(`components/ui/table.tsx`), the search field
-(`components/ui/search-input.tsx`), the match dialog and the "Have a
-code?" disclosure (`components/ui/collapsible.tsx`) have run only in
-jsdom.
-
-The Slack bridge's third layer (Slack's channels, links, the Channels
-tab, the link dialog and the Slack mark) has run only in tests: the
-server against the local Postgres and the stand-in for Slack, the main
-process with the fake server, and the screens in jsdom. Nothing has
-called real Slack: whether Slack accepts `channel_id_changed` and
-`group_deleted` under `user_events` in the settings file, whether a
-user token's `message.groups` delivers `channel_convert_to_private` and
-`message.channels` `channel_convert_to_public` (their pages name only
-the history scopes), the shapes of
-real `users.conversations` answers for shared channels, a link's
-boundary read from real `conversations.history`, and the switch, the
-dialog, the tooltip and the grey mark in a real window in both themes
-are for a maintainer to confirm. The link dialog says "New messages go
-both ways straight away. The last 180 days are copied in the
-background.", which only the message layer (layer 4) and the history
-copy make true: it assumes layers 3 and 4 ship in one release (0.1.5, as
-one stack), as reactions assumed of editing and deleting.
-
-The bridge's fourth layer (Slack's messages, edits, deletes and
-reactions through the inbox and the live queue, the text conversion,
-and how someone only in Slack and an app look) has run only in tests:
-the consumer against the local Postgres and the stand-in for Slack (its
-events in the shapes of the documented examples), the window in jsdom.
-Not run: the queue under `alchemy dev` or on Cloudflare (Alchemy's local
-queue, the consumer's batch, `retry({ delaySeconds })`, concurrency 1),
-real Slack events (whether a user-token app gets `bot_message`, what
-`message_changed` carries for a reply, the skin-tone form in `text`),
-`team.info` of another company and `chat.getPermalink` with a user
-token, and the tag, the profile card and "Open in Slack" in a real
-window in both themes. Slack pictures have run only against the
-stand-in's picture hosts and in jsdom: a real `avatars.slack-edge.com`
-or Gravatar answer (its redirect for a missing picture, its headers) and
-the picture in a real window are untried. The rewrite of authors after
-a match change has run only against the local Postgres, its queue
-messages handed over by the tests.
-
-The Slack history copy has run only in tests, against the local
-Postgres, the stand-in for Slack, real SQLite files and jsdom: the
-history queue on Cloudflare, real Slack's history and its slow tier, and
-the line in a real window are for a maintainer to confirm.
-
-Slack's files (layer 7) have run only in tests, against the stand-in
-for Slack; nothing has read or written a real Slack file. Two unknowns
-bear on decisions: whether `url_private_download` and the thumbnails
-are always on `files.slack.com` (an Enterprise Grid or GovSlack host
-would leave every file in Slack, and `slackFileHosts` would need it),
-and `FixedLengthStream`, used for an upload's body only on Workers, on
-a real 100 MiB upload. The rest is in the PR of layer 7.
+- The settings file pasted into Slack: whether it accepts
+  `tokens_revoked`, `app_uninstalled`, `channel_id_changed` and
+  `group_deleted` under `user_events`, and two developers' redirect URLs
+  on one test app; a real install, `oauth.v2.access` for user scopes
+  only, the `team=` hint, a person declining the optional scopes, a
+  signed event and `url_verification`, `pnpm dev:tunnel` against a real
+  tunnel (its process groups have run only with fake children), and the
+  `<scheme>://slack` link opening the app.
+- Slack's real answers: `users.list` paging, emails and
+  `is_email_confirmed` (if real objects leave the flag out, email
+  matching never forms and `slackUsers.ts` must be revisited),
+  `team.info` and `chat.getPermalink` with a user token,
+  `users.conversations` for shared channels, whether a user token's
+  `message.groups` and `message.channels` deliver the convert subtypes,
+  `bot_message` and a reply's `message_changed`, `auth.revoke` and every
+  `Retry-After`, and real picture hosts.
+- The history copy on Slack's slow tier, and the lost-post lookup's
+  pages of 15.
+- Writing to Slack: whether a user-token post shows an app label, whether
+  its event carries `client_msg_id` and the text unchanged, the clock
+  difference between Slack's `ts` and Postgres (the echo checks allow 15
+  seconds).
+- Files (the rest is in layer 7's PR): whether `url_private_download`
+  and the thumbnails are always on `files.slack.com` (an Enterprise Grid
+  or GovSlack host would leave every file in Slack, and `slackFileHosts`
+  would need it), and `FixedLengthStream`, used for an upload's body only
+  on Workers, on a real 100 MiB upload.
+- Read marks: whether `conversations.info` answers `last_read` for a
+  user token (without it Zeke falls back to the `ts` it set itself,
+  stops asking that workspace for the Worker's life, and a read further
+  on in Slack can be moved back), and that
+  `conversations.mark` clears Slack's unread dot for that person.
+- Every Slack screen (Settings › Slack and its tabs, the link dialog,
+  the tags and profile cards, "Copying history", the locked message box,
+  "Not sent to Slack", "Copying from Slack…" and "In Slack" cards, and
+  the read marks line) in a real window, in both themes.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

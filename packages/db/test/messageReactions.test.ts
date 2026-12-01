@@ -37,7 +37,11 @@ import { pageQuery } from "../src/messageRows.ts";
 import { mainListPageFilter } from "../src/messages.ts";
 import { messageReactions, messages, type WorkspaceRole } from "../src/schema.ts";
 import { threadPageFilter } from "../src/threads.ts";
-import { addWorkspaceMemberForTests, insertMessagesForTests } from "../src/testing.ts";
+import {
+  addWorkspaceMemberForTests,
+  analyzeMessagesForTests,
+  insertMessagesForTests,
+} from "../src/testing.ts";
 import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 
 /**
@@ -763,7 +767,7 @@ describe("the pages that read reactions", () => {
                 from messages where channel_id = ${team.generalId}::uuid and sequence % 3 = 0`,
             );
           }
-          yield* drizzle.execute(sql`analyze messages`);
+          yield* analyzeMessagesForTests;
           yield* drizzle.execute(sql`analyze message_reactions`);
           const access = yield* team.accessOf(team.linus, team.generalId);
           const latestSequence = 3_001;

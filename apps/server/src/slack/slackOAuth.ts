@@ -1,4 +1,5 @@
 import { slackAuthorizeAddress, slackOAuthCallbackPath } from "@zeke/shared";
+import { grantsReadMarks, slackReadMarkScopes } from "@zeke/shared/slackReadMarks";
 
 /**
  * The OAuth side of connecting Slack: the scopes, Slack's authorize
@@ -28,36 +29,26 @@ export const slackRequiredUserScopes = [
 ] as const;
 
 /**
- * The scopes of read marks (`conversations.mark`), and only of them. They
- * are broad (they also allow archiving, renaming, inviting and removing
- * people), so they are optional scopes in the settings file
- * (`user_optional`): each person may decline them on Slack's page and
- * still connects, with read marks off
+ * The scopes of read marks (`conversations.mark`), and only of them, from
+ * `@zeke/shared/slackReadMarks`. They are broad (they also allow
+ * archiving, renaming, inviting and removing people), so they are optional
+ * scopes in the settings file (`user_optional`): each person may decline
+ * them on Slack's page and still connects, with read marks off
  * (https://docs.slack.dev/authentication/installing-with-oauth#optional-scopes).
  *
  * One switch, `SLACK_READ_MARKS` (`slackSetUp.ts`), keeps the settings
  * file and the authorize address in step for a server that never wants
- * them: `off` stops asking for them, and the guide says to delete them
- * from the settings file at the same time. Slack's documents do not say
- * what asking for a scope missing from the app's settings does, so the
- * address never asks for one the guide says to delete.
+ * them: `off` stops asking for them and stops every mark, and the guide
+ * says to delete them from the settings file at the same time. Slack's
+ * documents do not say what asking for a scope missing from the app's
+ * settings does, so the address never asks for one the guide says to
+ * delete.
  */
-export const slackReadMarkScopes = ["channels:write", "groups:write"] as const;
+export { grantsReadMarks, slackReadMarkScopes };
 
 /** The scopes the authorize address asks for, with or without read marks'. */
 export const slackUserScopesToAsk = (askReadMarks: boolean): ReadonlyArray<string> =>
   askReadMarks ? [...slackRequiredUserScopes, ...slackReadMarkScopes] : slackRequiredUserScopes;
-
-/**
- * Whether the scopes a person granted (Slack's comma-separated list, as
- * `slack_accounts.scopes` keeps it) allow read marks: both of
- * {@link slackReadMarkScopes}. A person who declined them is connected all
- * the same; read marks stay off for them.
- */
-export const grantsReadMarks = (grantedScopes: string) => {
-  const granted = grantedSet(grantedScopes);
-  return slackReadMarkScopes.every((scope) => granted.has(scope));
-};
 
 /**
  * Whether the scopes a person granted let their token see people's emails

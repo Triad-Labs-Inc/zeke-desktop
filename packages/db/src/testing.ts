@@ -13,7 +13,7 @@
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import { isAlwaysInGeneral } from "@zeke/shared/workspacePermissions";
 import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
-import { Effect } from "effect";
+import { Effect, Schedule } from "effect";
 import {
   Database,
   type DatabaseError,
@@ -42,6 +42,7 @@ import {
   slackPeople,
   slackReactions,
   slackPeopleReads,
+  slackReadMarks,
   slackTokensToRevoke,
   type WorkspaceRole,
   workspaceInvites,
@@ -90,7 +91,7 @@ export const deleteWorkspacesOfUserForTests = (
       .limit(1)
       .pipe(Effect.mapError(toDatabaseError));
     if (longChannels.length > 0) {
-      yield* drizzle.execute(sql`analyze ${messages}`).pipe(Effect.mapError(toDatabaseError));
+      yield* analyzeMessagesForTests;
     }
     // A sent file's foreign key refuses its message's deletion (shipped code
     // must remove files first), and an unsent upload has no key to cascade
@@ -1177,3 +1178,143 @@ export const deleteSkippedAsBeforeFilesForTests = (workspaceId: string) =>
       .where(and(eq(slackMessages.workspaceId, workspaceId), isNotNull(slackMessages.skippedAt)))
       .pipe(Effect.mapError(toDatabaseError));
   });
+
+/**
+ * Makes a workspace's read marks for Slack due now, as time passing would:
+ * a promised mark's time comes, the spacing since the last call is over,
+ * and Slack's pauses end. For tests only.
+ */
+export const makeSlackReadMarksDueForTests = (
+  workspaceId: string,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .delete(slackPauses)
+      .where(eq(slackPauses.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+    yield* drizzle
+      .update(slackReadMarks)
+      .set({
+        dueAt: sql`case when ${slackReadMarks.dueAt} is null then null
+          else now() - interval '1 second' end`,
+        markedAt: sql`${slackReadMarks.markedAt} - interval '1 day'`,
+      })
+      .where(eq(slackReadMarks.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** Makes a workspace's promised read marks look lost to the sweep (promised an hour ago). For tests only. */
+export const loseSlackReadMarksForTests = (
+  workspaceId: string,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackReadMarks)
+      .set({ dueAt: sql`now() - interval '1 hour'` })
+      .where(and(eq(slackReadMarks.workspaceId, workspaceId), isNotNull(slackReadMarks.dueAt)))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** A workspace's read marks for Slack as stored. For tests only. */
+export const slackReadMarksForTests = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* drizzle
+      .select({
+        channelId: slackReadMarks.channelId,
+        userId: slackReadMarks.userId,
+        slackUserId: slackReadMarks.slackUserId,
+        markedTs: slackReadMarks.markedTs,
+        promised: sql<boolean>`${slackReadMarks.dueAt} is not null`,
+      })
+      .from(slackReadMarks)
+      .where(eq(slackReadMarks.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Writes one message per Slack `ts` into a linked channel at once, each
+ * with its map row, as live sync would have (`Note <ts>`, by
+ * `authorUserId`, the channel's next sequences in the order given). For
+ * tests only: it skips everything live sync checks.
+ */
+export const insertSlackMessagesForTests = (input: {
+  readonly workspaceId: string;
+  readonly channelId: string;
+  readonly slackChannelId: string;
+  readonly authorUserId: string;
+  readonly tses: ReadonlyArray<string>;
+}): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .execute(
+        sql`with given as (
+            select ts, n from unnest(${sql`array[${sql.join(
+              input.tses.map((ts) => sql`${ts}`),
+              sql`, `,
+            )}]::text[]`}) with ordinality as given(ts, n)
+          ),
+          written as (
+            insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text)
+            select ${input.workspaceId}::uuid, ${input.channelId}::uuid, latest.sequence + given.n,
+              ${input.authorUserId}, gen_random_uuid(), 'Note ' || given.ts
+            from given,
+              (select coalesce(max(sequence), 0) as sequence from ${messages}
+                where channel_id = ${input.channelId}::uuid) as latest
+            returning id, text
+          )
+          insert into ${slackMessages} (workspace_id, slack_channel_id, channel_id, slack_ts, message_id, origin)
+          select ${input.workspaceId}::uuid, ${input.slackChannelId}, ${input.channelId}::uuid,
+            substr(written.text, 6), written.id, 'slack'
+          from written`,
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** The column each way of closing a Slack channel sets, for {@link closeSlackChannelForTests}. */
+const closedChannelColumns = {
+  archived: { isArchived: true },
+  deleted: { isDeleted: true },
+  gone: { gone: true },
+} as const;
+
+/**
+ * Marks a workspace's Slack channel as closed in our rows, as the channel
+ * events would: archived, deleted, or no longer seen (`gone`). For tests
+ * only.
+ */
+export const closeSlackChannelForTests = (input: {
+  readonly workspaceId: string;
+  readonly slackChannelId: string;
+  readonly how: "archived" | "deleted" | "gone";
+}): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackChannels)
+      .set(closedChannelColumns[input.how])
+      .where(
+        and(
+          eq(slackChannels.workspaceId, input.workspaceId),
+          eq(slackChannels.slackChannelId, input.slackChannelId),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * `analyze messages`, tried again a few times: on a database other test
+ * files share, a `reindex index concurrently` of a plan test waits for
+ * older transactions while holding the table's lock an analyze needs, and
+ * Postgres ends one of the two as a deadlock. Analyzing again is harmless.
+ * For tests only.
+ */
+export const analyzeMessagesForTests: Effect.Effect<void, DatabaseError, Database> = Effect.gen(
+  function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle.execute(sql`analyze ${messages}`).pipe(Effect.mapError(toDatabaseError));
+  },
+).pipe(Effect.retry({ times: 5, schedule: Schedule.spaced("200 millis") }));

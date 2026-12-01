@@ -41,6 +41,7 @@ import { addWorkspaceMemberForTests, insertMessagesForTests } from "../src/testi
 import {
   atLocalDatabase,
   insertUser,
+  planTestTimeout,
   rebuildUnreadIndexForTests,
   timeout,
 } from "./testDatabase.ts";
@@ -853,6 +854,6 @@ describe("the reads that pass over tombstones", () => {
           assert.isTrue(thread.replies.every((message) => message.sequence % 7 !== 0));
         }),
       ),
-    timeout,
+    planTestTimeout,
   );
 });

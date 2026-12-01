@@ -46,6 +46,16 @@ describe("readNotesFolder and checkNotesFor", () => {
     expect(() => checkNotesFor("0.1.1", notes)).not.toThrow();
   });
 
+  it("refuses a file that still holds a PLACEHOLDER line", () => {
+    expect(
+      refusal(() =>
+        readNotesFolder([
+          { name: "0.1.5.md", text: "0.1.5\n\n- One change\n- PLACEHOLDER: to write\n" },
+        ]),
+      ),
+    ).toContain("release-notes/0.1.5.md still holds a PLACEHOLDER line");
+  });
+
   it("refuses a file not named <release version>.md", () => {
     expect(refusal(() => readNotesFolder([{ name: "README.md", text: notesText("x") }]))).toContain(
       "release-notes/README.md is not named <version>.md",

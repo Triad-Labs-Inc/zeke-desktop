@@ -7,8 +7,10 @@ import type {
   WorkspaceRole,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
+import { type SlackReadMarkState, slackReadMarkStates } from "@zeke/shared/slackReadMarks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
+import { readMarkLines } from "../src/renderer/components/slack-own-account.tsx";
 import { SlackSettings } from "../src/renderer/components/slack-settings.tsx";
 import {
   adaAccount,
@@ -79,6 +81,7 @@ const slackView = (
 const connected = (
   account: "connected" | "revoked" | null = "connected",
   revokedReason: "slack" | "unreadable" = "slack",
+  readMarks?: SlackReadMarkState,
 ) =>
   slackView({
     connection: {
@@ -97,6 +100,7 @@ const connected = (
               status: account,
               revokedReason: account === "revoked" ? revokedReason : null,
               connectedAt: "2026-12-02T10:00:00.000Z",
+              ...(readMarks === undefined ? {} : { readMarks }),
             },
     },
   });
@@ -744,6 +748,39 @@ describe("Settings › Slack › your own account", () => {
       name: "connectOwnSlack",
       arguments: [adaAccount.id, engineId],
     });
+  });
+});
+
+describe("Settings › Slack › read marks", () => {
+  it("says in one's own row whether read marks are on, and why not", async () => {
+    const user = userEvent.setup();
+    for (const state of slackReadMarkStates) {
+      stubZeke({
+        view: oneAccount,
+        workspaces: workspacesAs("member"),
+        slack: connected("connected", "slack", state),
+      });
+      render(<App />);
+      const page = await openSlack(user);
+      expect(page.textContent).toContain(readMarkLines[state]);
+      cleanup();
+    }
+    // The broad permission, and how to turn them off, are said where read marks are on.
+    expect(readMarkLines.on).toBe(
+      "Read marks sync to Slack: a channel you read here is marked read there. Slack's permission for this also allows archiving, renaming and inviting to channels; Zeke never does those. To turn read marks off, disconnect and connect again without allowing them.",
+    );
+    expect(readMarkLines.refused).toBe(
+      "Read marks are off: Slack refused them for your account. Disconnect and connect again to try again.",
+    );
+    // A server from before read marks says nothing about them.
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      slack: connected("connected"),
+    });
+    render(<App />);
+    const page = await openSlack(user);
+    expect(page.textContent).not.toContain("Read marks");
   });
 });
 

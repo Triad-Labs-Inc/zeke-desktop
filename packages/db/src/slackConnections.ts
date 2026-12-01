@@ -113,7 +113,8 @@ import {
  * Slack write (here, in `slackPeople.ts`, `slackPeopleReads.ts`,
  * `slackChannels.ts`, `slackChannelReads.ts`, `slackLinks.ts`,
  * `historyBand.ts`, `slackMessages.ts`, `slackAuthors.ts`,
- * `slackHistory.ts`, `slackOutbound.ts` and `slackFiles.ts`):
+ * `slackHistory.ts`, `slackOutbound.ts`, `slackFiles.ts` and
+ * `slackReadMarks.ts`):
  *
  * 1. member rows (`lockMemberRows`): the actor's (`lockActor`), plus
  *    for an admin's choice of a member in the People tab
@@ -151,6 +152,10 @@ import {
  *     rows (whose "channel lock" is the channel row of step 2);
  * 17. `slack_history_holds` rows, then the `slack_inbox` rows they name
  *     (live events held for a history copy).
+ * 18. `slack_read_marks` rows (`slackReadMarks.ts`): a claim takes the
+ *     person's `channel_members` row (key share) first, then its row, the
+ *     order in which leaving the channel deletes it; no other Slack step
+ *     is taken in the same transaction.
  *
  * A write skips the steps it does not need and never goes back to an
  * earlier one. The channel writes that touch many of these, in that
@@ -446,6 +451,10 @@ export interface SlackConnectionDetails {
     /** Why a revoked account stopped working; `null` while connected. */
     readonly revokedReason: "slack" | "unreadable" | null;
     readonly connectedAt: Date;
+    /** The scopes the person granted, as Slack listed them. */
+    readonly scopes: string;
+    /** Slack answered `missing_scope` to a read mark with it (`slackReadMarks.ts`). */
+    readonly readMarksRefused: boolean;
   } | null;
 }
 
@@ -520,6 +529,8 @@ export const findSlackConnection = (
         status: slackAccounts.status,
         revokedReason: slackAccounts.revokedReason,
         connectedAt: slackAccounts.connectedAt,
+        scopes: slackAccounts.scopes,
+        readMarksRefusedAt: slackAccounts.readMarksRefusedAt,
       })
       .from(slackAccounts)
       .where(
@@ -540,6 +551,8 @@ export const findSlackConnection = (
               revokedReason:
                 account.status === "revoked" ? (account.revokedReason ?? "slack") : null,
               connectedAt: account.connectedAt,
+              scopes: account.scopes,
+              readMarksRefused: account.readMarksRefusedAt !== null,
             },
     };
   }).pipe(Effect.withSpan("findSlackConnection"));
@@ -1011,6 +1024,8 @@ export const finishSlackConnect = (
           connectedAt: sql`now()`,
           revokedAt: null,
           revokedReason: null,
+          // Connecting again asks Slack for the scopes afresh.
+          readMarksRefusedAt: null,
         };
         yield* tx
           .insert(slackAccounts)

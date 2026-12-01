@@ -617,13 +617,29 @@ const invalidMarkReadRequest = new InvalidWorkspaceRequest({
   message: 'Send JSON like { "sequence": <a whole number of 0 or more> }.',
 });
 
-/** `POST /api/workspaces/<id>/channels/<channelId>/read`. */
+/**
+ * `POST /api/workspaces/<id>/channels/<channelId>/read`. Its one statement
+ * also says whether the channel may need a read mark in Slack; only then
+ * one queue message of ids goes (`Slack.markReadInSlack`, which never
+ * fails, as a write's job does), which the live queue's consumer checks
+ * again and coalesces per person and channel (`slack/slackReadMarks.ts`).
+ */
 const markChannelRead = (rawWorkspaceId: string, rawChannelId: string) =>
   Effect.gen(function* () {
     const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
     const body = yield* decodeJsonBody(MarkChannelReadRequest, invalidMarkReadRequest);
-    const lastReadSequence = yield* (yield* Messages).markRead(access, body.sequence);
+    const { lastReadSequence, slackReadMark } = yield* (yield* Messages).markRead(
+      access,
+      body.sequence,
+    );
     yield* tellChannelRead(access, lastReadSequence);
+    if (slackReadMark) {
+      yield* (yield* Slack).markReadInSlack({
+        workspaceId: access.workspaceId,
+        channelId: access.channelId,
+        userId: access.userId,
+      });
+    }
     return yield* encodeChannelReadPosition(
       { _tag: "ChannelReadPosition", channelId: access.channelId, lastReadSequence },
       privateResponse,

@@ -1,3 +1,4 @@
+import type { SlackReadMarkState } from "@zeke/shared/slackReadMarks";
 import { ChevronRightIcon } from "lucide-react";
 import { type RefObject, useRef, useState } from "react";
 import { connectionKeyOf, useFocusWhenConnected } from "../lib/slackFocus.ts";
@@ -20,12 +21,27 @@ const ownAccountLines = {
 } as const;
 
 /**
+ * Whether read marks are on for a connected account, by the server's
+ * `readMarks`. Their Slack permission (`channels:write`, `groups:write`)
+ * is broad, so the line that says they are on says that too.
+ */
+export const readMarkLines: Record<SlackReadMarkState, string> = {
+  on: "Read marks sync to Slack: a channel you read here is marked read there. Slack's permission for this also allows archiving, renaming and inviting to channels; Zeke never does those. To turn read marks off, disconnect and connect again without allowing them.",
+  "server-off": "Read marks are off: this server does not ask Slack for them.",
+  "not-granted":
+    "Read marks are off: you did not allow them when you connected. Disconnect and connect again to allow them.",
+  refused:
+    "Read marks are off: Slack refused them for your account. Disconnect and connect again to try again.",
+};
+
+/**
  * "Your Slack account", for every member: connect it to write in linked
  * channels as yourself, or disconnect it (which asks first, about the
  * workspace on screen when it opened). A revoked account says why (Slack
  * ended it, or this server can no longer read it) and offers Connect
  * again. When Zeke read the people from Slack and found none matched to
- * this person, the row says so: Zeke looks for them by their email. Once
+ * this person, the row says so: Zeke looks for them by their email. A
+ * connected account's row says whether read marks are on, and why not. Once
  * their own connection started here finishes, the row takes the focus. A
  * disconnect that failed says so in the row, with Try again.
  */
@@ -82,6 +98,11 @@ export function OwnAccountRow({
             Your Slack account
           </h2>
           <p className="text-[13px]/[18px] text-muted-foreground">{line}</p>
+          {account?.status === "connected" && account.readMarks !== undefined ? (
+            <p className="text-[13px]/[18px] text-muted-foreground">
+              {readMarkLines[account.readMarks]}
+            </p>
+          ) : null}
           {notFound ? (
             <p className="text-[13px]/[18px] text-muted-foreground">
               Zeke found no one in Slack with your email.
