@@ -229,8 +229,12 @@ export function MessageRows({
     const pendingDelete = deletes.get(message.id);
     const canEdit = offersEdit(message, deletes);
     const canDelete = deleteAsOf(message, deleting.moderates) !== null;
-    // Until Zeke sends changes to Slack, a message from Slack takes none here.
+    // Until Zeke sends changes to Slack, a message from Slack takes none
+    // here: the More menu shows, off with the reason, what the person
+    // would otherwise do (`canEdit` and `deleteAsOf` are off for it).
     const fromSlack = message.fromSlack === true;
+    const editInSlack = fromSlack && message.isOwn;
+    const deleteInSlack = fromSlack && (message.isOwn || deleting.moderates);
     return message.event === null ? (
       <MessageRow
         key={message.id}
@@ -262,7 +266,8 @@ export function MessageRows({
         onRetryEdit={editing.onRetry}
         onCancelEdit={editing.onCancel}
         canDelete={canDelete}
-        changesInSlack={fromSlack && (message.isOwn || deleting.moderates)}
+        editInSlack={editInSlack}
+        deleteInSlack={deleteInSlack}
         deleteStatus={pendingDelete?.status ?? null}
         deleteProblem={pendingDelete?.problem ?? null}
         onDelete={deleting.onDelete}
@@ -573,7 +578,8 @@ const MessageRow = memo(function MessageRow({
   onRetryEdit,
   onCancelEdit,
   canDelete,
-  changesInSlack,
+  editInSlack,
+  deleteInSlack,
   deleteStatus,
   deleteProblem,
   onDelete,
@@ -638,11 +644,17 @@ const MessageRow = memo(function MessageRow({
   /** Whether the person may delete it: their own, or someone else's as an owner or admin. */
   canDelete: boolean;
   /**
-   * Whether it came from Slack and the person would otherwise edit or
-   * delete it (the member matched to its author, or a moderator): the
-   * More menu says to do that in Slack.
+   * Whether it came from Slack and the person would otherwise edit it
+   * (the member matched to its author): the More menu shows Edit off, and
+   * says to do it in Slack.
    */
-  changesInSlack: boolean;
+  editInSlack: boolean;
+  /**
+   * Whether it came from Slack and the person would otherwise delete it
+   * (the member matched to its author, or a moderator): the More menu
+   * shows Delete off, and says to do it in Slack.
+   */
+  deleteInSlack: boolean;
   /** Where the person's delete of it stands, or `null` for none. */
   deleteStatus: "deleting" | "failed" | null;
   deleteProblem: ListDeleting["deletes"][number]["problem"];
@@ -906,7 +918,8 @@ const MessageRow = memo(function MessageRow({
             openThreadId={openThreadId}
             canEdit={canEdit}
             canDelete={canDelete}
-            changesInSlack={changesInSlack}
+            editInSlack={editInSlack}
+            deleteInSlack={deleteInSlack}
             text={text}
             pendingText={pendingText}
             mentionsKey={mentionsKey}
@@ -934,14 +947,15 @@ const MessageRow = memo(function MessageRow({
  * `openThreadId`, then More, whose menu has "Edit message" on the
  * person's own (`canEdit`; off, with the reason, while editing is
  * blocked, which it reads from the list's `RowsBlockedContext`), then
- * a disabled "Edit message" that says to edit or delete it in Slack on a
- * message from Slack the person would otherwise change
- * (`changesInSlack`), then "Copy text", which copies the text the row shows:
- * an edit not saved yet (`pendingText`) when there is one, then, on a
- * message the person may delete (`canDelete`), a separator and "Delete
- * message…" in the destructive colour, with its key's hint (Backspace, ⌫
- * on a Mac); off with the reason while deleting is blocked, as Edit is. It
- * opens the list's confirmation. Mounted on one row at a time
+ * "Copy text", which copies the text the row shows: an edit not saved yet
+ * (`pendingText`) when there is one, then, on a message the person may
+ * delete (`canDelete`), a separator and "Delete message…" in the
+ * destructive colour, with its key's hint (Backspace, ⌫ on a Mac); off
+ * with the reason while deleting is blocked, as Edit is. It opens the
+ * list's confirmation. On a message from Slack, each of Edit and Delete
+ * the person would otherwise have (`editInSlack`, `deleteInSlack`) is
+ * there, off, saying to do it in Slack: its matched author sees both, a
+ * moderator only Delete, as on any message. Mounted on one row at a time
  * (`lib/messageBar.ts`), so a button added here costs one row, not the
  * whole list.
  */
@@ -952,7 +966,8 @@ function RowBar({
   openThreadId,
   canEdit,
   canDelete,
-  changesInSlack,
+  editInSlack,
+  deleteInSlack,
   text,
   pendingText,
   mentionsKey,
@@ -972,7 +987,8 @@ function RowBar({
   openThreadId: string | null;
   canEdit: boolean;
   canDelete: boolean;
-  changesInSlack: boolean;
+  editInSlack: boolean;
+  deleteInSlack: boolean;
   text: string;
   pendingText: string | null;
   mentionsKey: string | null;
@@ -1034,14 +1050,10 @@ function RowBar({
             )}
           </DropdownMenuItem>
         ) : null}
-        {changesInSlack ? (
+        {!canEdit && editInSlack ? (
           <DropdownMenuItem disabled>
             Edit message
-            {/* Read with the item's name: a disabled item shows no tooltip. */}
-            <DropdownMenuShortcut aria-hidden={false}>
-              <span className="sr-only">, </span>
-              {slackMessageRefusal}
-            </DropdownMenuShortcut>
+            <SlackRefusalShortcut />
           </DropdownMenuItem>
         ) : null}
         <DropdownMenuItem onSelect={() => copyText(copiedText())}>Copy text</DropdownMenuItem>
@@ -1070,9 +1082,27 @@ function RowBar({
               )}
             </DropdownMenuItem>
           </>
+        ) : deleteInSlack ? (
+          <>
+            <DropdownMenuSeparator className="mx-0 my-0" />
+            <DropdownMenuItem variant="destructive" disabled>
+              Delete message…
+              <SlackRefusalShortcut />
+            </DropdownMenuItem>
+          </>
         ) : null}
       </MessageMoreMenu>
     </MessageActionBar>
+  );
+}
+
+/** Why an item is off on a message from Slack, read with the item's name: a disabled item shows no tooltip. */
+function SlackRefusalShortcut() {
+  return (
+    <DropdownMenuShortcut aria-hidden={false}>
+      <span className="sr-only">, </span>
+      {slackMessageRefusal}
+    </DropdownMenuShortcut>
   );
 }
 

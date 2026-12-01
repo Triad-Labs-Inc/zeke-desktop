@@ -319,11 +319,17 @@ describe("changing a message from Slack", () => {
     await user.click(within(bar).getByRole("button", { name: "More" }));
     const menu = await screen.findByRole("menu");
     const items = within(menu).getAllByRole("menuitem");
+    // Its matched author would edit and delete it: both are there, off, saying why.
     expect(items.map((item) => item.textContent)).toEqual([
       `Edit message, ${slackMessageRefusal}`,
       "Copy text",
+      `Delete message…, ${slackMessageRefusal}`,
     ]);
-    expect(items[0]!.getAttribute("aria-disabled")).toBe("true");
+    expect(items.map((item) => item.getAttribute("aria-disabled"))).toEqual([
+      "true",
+      null,
+      "true",
+    ]);
     await user.keyboard("{Escape}");
     await user.hover(row);
     await user.keyboard("e");
@@ -334,6 +340,67 @@ describe("changing a message from Slack", () => {
         ["editMessage", "deleteMessage", "setReaction"].includes(call.name),
       ),
     ).toEqual([]);
+  });
+});
+
+describe("a moderator's More menu on a message from Slack", () => {
+  it("shows Delete off with the reason, and no Edit, as on someone else's message", async () => {
+    const user = userEvent.setup();
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: workspacesAs("owner"),
+      channels: channelsView,
+      messages: {
+        ...messagesView,
+        channel: {
+          ...messagesView.channel!,
+          moderates: true,
+          messages: [fromSlack(1, 31, dana, "Written in Slack", { fromSlack: true })],
+        },
+      },
+    });
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const row = within(list).getAllByRole("listitem")[0]!;
+    await user.hover(row);
+    const bar = within(row).getByRole("toolbar", { name: "Message actions" });
+    await user.click(within(bar).getByRole("button", { name: "More" }));
+    const menu = await screen.findByRole("menu");
+    const items = within(menu).getAllByRole("menuitem");
+    expect(items.map((item) => item.textContent)).toEqual([
+      "Copy text",
+      `Delete message…, ${slackMessageRefusal}`,
+    ]);
+    expect(items[1]!.getAttribute("aria-disabled")).toBe("true");
+    await user.click(items[1]!);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(zeke.messageCalls.some((call) => call.name === "deleteMessage")).toBe(false);
+  });
+
+  it("shows neither to a member who is not its author", async () => {
+    const user = userEvent.setup();
+    stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: workspacesAs("member"),
+      channels: channelsView,
+      messages: {
+        ...messagesView,
+        channel: {
+          ...messagesView.channel!,
+          messages: [fromSlack(1, 31, dana, "Written in Slack", { fromSlack: true })],
+        },
+      },
+    });
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const row = within(list).getAllByRole("listitem")[0]!;
+    await user.hover(row);
+    const bar = within(row).getByRole("toolbar", { name: "Message actions" });
+    await user.click(within(bar).getByRole("button", { name: "More" }));
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Copy text",
+    ]);
   });
 });
 
