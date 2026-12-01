@@ -294,12 +294,31 @@ describe("messages' positions", () => {
             Number(2n * micros - 4n),
             top - 1,
           ]);
+
+          // Held at the link's place (posted after the link, or Slack's clock
+          // ahead), in sequence order: the later takes the higher slot.
+          const ahead = BigInt(Date.now() + 3_600_000) * 1000n;
+          const scope = { workspaceId: team.workspaceId, channelId: team.channelId };
+          const held = yield* inTransaction(drizzle, (tx) =>
+            copiedPositions(tx, scope, top, [microsTs(ahead), microsTs(ahead + 5n)]),
+          );
+          assert.deepStrictEqual(held, [top - 3, top - 1]);
+          // A held parent and its reply copied in one call: the reply above it,
+          // and a message before the link below both, at its own time.
+          const thread = yield* inTransaction(drizzle, (tx) =>
+            copiedPositions(tx, scope, top, [
+              microsTs(micros - 10n),
+              microsTs(ahead + 100n),
+              microsTs(ahead + 200n),
+            ]),
+          );
+          assert.deepStrictEqual(thread, [Number(2n * (micros - 10n)), top - 3, top - 1]);
         }),
       ),
   );
 
   it.live(
-    "a history copied into a new conversation keeps its positions, and both history lines come after; one not ready yet waits for the backfill",
+    "a history copied into a new conversation keeps its positions, and both history lines come after; one copied between two backfill batches copies none and waits for the backfill",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -331,6 +350,11 @@ describe("messages' positions", () => {
             role: "member",
           });
           yield* forgetPositionsForTests(pair);
+          // Half backfilled when it is copied: some rows placed, some not.
+          yield* oneBatch(team.workspaceId, 2);
+          const half = yield* rowsOf(pair);
+          assert.isTrue(half.some((row) => row.position !== null));
+          assert.isTrue(half.some((row) => row.position === null));
           const later = yield* addConversationPeople(
             yield* team.accessOf(team.owner, pair),
             [team.other, third],

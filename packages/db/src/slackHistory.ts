@@ -1503,6 +1503,16 @@ interface CopiedPlace {
   readonly topPosition: number | null;
 }
 
+/** A message a step writes, at the sequence it takes. */
+interface FreshRow {
+  readonly message: SlackHistoryMessage;
+  readonly sequence: number;
+  /** For a band's row, its copy's top position; `null` for the next sequence. */
+  readonly topPosition: number | null;
+  /** Whether it takes the channel's next sequence (above every band). */
+  readonly next: boolean;
+}
+
 /**
  * The writes of a step's messages; see {@link saveSlackHistoryStep}. In a
  * channel that is `positions_ready` each takes its position
@@ -1557,13 +1567,7 @@ const writeCopied = (
     const deletedFirst = new Set(
       mappedRows.filter((row) => row.messageId === null && !row.skipped).map((row) => row.slackTs),
     );
-    const fresh: Array<{
-      readonly message: SlackHistoryMessage;
-      readonly sequence: number;
-      /** For a band's row, its copy's top position; `null` for the next sequence. */
-      readonly topPosition: number | null;
-      readonly next: boolean;
-    }> = [];
+    const fresh: Array<FreshRow> = [];
     let aboveBandSequence: number | null = null;
     const waiting = wanted.filter(
       ({ message }) =>
@@ -1804,12 +1808,7 @@ const writeCopied = (
 const copiedRowPositions = (
   tx: Transaction,
   scope: { readonly workspaceId: string; readonly channelId: string },
-  fresh: ReadonlyArray<{
-    readonly message: SlackHistoryMessage;
-    readonly sequence: number;
-    readonly topPosition: number | null;
-    readonly next: boolean;
-  }>,
+  fresh: ReadonlyArray<FreshRow>,
 ) =>
   Effect.gen(function* () {
     const positions = new Map<string, number>();
@@ -1821,7 +1820,10 @@ const copiedRowPositions = (
         positions.set(entry.message.ts, position);
       }
     });
-    const band = fresh.filter((entry) => !entry.next);
+    // In sequence order, so rows held at the same slot keep it (`evenPositions`).
+    const band = fresh
+      .filter((entry) => !entry.next)
+      .toSorted((left, right) => left.sequence - right.sequence);
     const wanted: Array<bigint> = [];
     for (const entry of band) {
       if (entry.topPosition === null) {

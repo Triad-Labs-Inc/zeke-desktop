@@ -3619,7 +3619,11 @@ channel, newest first, through the history queue. Running it is
   stepped down past taken slots (`copiedPositions`), below the band's top
   row, whose position (the link's place) the copy keeps as
   `top_position`; a reply copied above the band takes Zeke's next
-  position. Never give a copied row a position another way.
+  position. Never give a copied row a position another way. Rows held at
+  `top_position - 1` (posted after the link, or Slack's clock ahead) keep
+  their order only within one call: pass them in sequence order. A held
+  reply copied in a later step than its held parent lands below it, a
+  limit the merge-by-time spec accepts.
 - A copied message's Slack files are `slack_files` rows written in the
   step's transaction (one statement) and handed to the file copy after
   the step; a message of files alone is copied with an empty text, and

@@ -177,7 +177,8 @@ export const copiedPositionWanted = (topPosition: number, ts: string) => {
 
 /**
  * The even positions of messages copied from Slack's history at or before
- * the boundary, one per `ts`, in the same order, each at
+ * the boundary, one per `ts` (pass them in sequence order, which for a
+ * band is `ts` order), in the same order, each at
  * {@link copiedPositionWanted} or, when that slot is taken, the next free
  * even one below it. Call it only under the channel's lock, in a channel
  * that is `positions_ready`.
@@ -196,10 +197,19 @@ export const copiedPositions = (
 
 /**
  * Free even positions for `wanted`, in the same order: each the slot it
- * wants or the next free even one below it. The highest wanted is placed
- * first, so their order is kept. A round asks which of its tries are taken
- * with one select through the unique index, and the next round steps the
- * taken ones down past what it learned: one round when nothing collides.
+ * wants or the next free even one below it. Pass the rows in sequence
+ * order. The highest wanted is placed first, and of rows that want the
+ * same slot (several held at `top_position - 1`: Slack messages posted
+ * between the link's commit and its boundary read, or a Slack clock ahead
+ * of ours) the later in sequence, so it takes the higher slot and the
+ * others step down below it: their order is kept, a reply above its
+ * parent. A round asks which of its tries are taken with one select
+ * through the unique index, and the next round steps the taken ones down
+ * past what it learned: one round when nothing collides.
+ *
+ * The limit, which the spec accepts: rows are ordered only within one
+ * call. A held reply copied in a later step than its held parent finds
+ * the parent's slot taken and steps down below it.
  */
 export const evenPositions = (
   tx: Transaction,
@@ -210,7 +220,8 @@ export const evenPositions = (
     const order = wanted
       .map((value, index) => ({ value, index }))
       .toSorted((left, right) =>
-        left.value === right.value ? left.index - right.index : left.value > right.value ? -1 : 1,
+        // On a tie, the later row (in sequence order) takes the higher slot.
+        left.value === right.value ? right.index - left.index : left.value > right.value ? -1 : 1,
       );
     const taken = new Set<bigint>();
     const checked = new Set<bigint>();
