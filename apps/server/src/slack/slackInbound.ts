@@ -548,8 +548,9 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       );
       const decoded = Option.flatMap(parent, decodeMessage);
       if (Option.isNone(decoded)) {
-        yield* Effect.logInfo("A Slack reply's thread could not be read; the reply is skipped.");
-        return;
+        return yield* Effect.logInfo(
+          "A Slack reply's thread could not be read; the reply is skipped.",
+        );
       }
       yield* create(linked, decoded.value, attempts, true);
       return yield* create(linked, message, attempts, true);

@@ -625,7 +625,7 @@ describe("mention tokens", () => {
     // backtick, which paired with the one after the token as code; now
     // the backtick is escaped and opens nothing, so the token counts.
     expect(
-      countedMentions("https://example.com/a\\`<!here>`").map((mention) => mention.token),
+      countedMentions("https://example.com/a\\`<!here>`").map((counted) => counted.token),
     ).toEqual([{ kind: "here" }]);
   });
 });
