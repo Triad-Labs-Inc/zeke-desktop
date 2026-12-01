@@ -887,4 +887,110 @@ describe("what members write in a channel synced with Slack", () => {
       ),
     timeout,
   );
+
+  it.live(
+    "a lookup cut short by Slack's page limit and a 429 ends, goes on where it stopped at Try again, and a 429 on the post keeps the author's ask",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          // The call never reached Slack, but nobody can know.
+          team.slack.failNext("chat.postMessage");
+          const saved = yield* sent(team, linked, team.linus, "Lost in a busy channel");
+          yield* team.takeOutbound();
+          // Five minutes on, in a busy channel: 40 messages around the call.
+          yield* onDatabase(team.database, ageSlackJobsForTests(team.workspaceId, 300));
+          for (let index = 0; index < 40; index += 1) {
+            team.slack.addMessage(general, {
+              type: "message",
+              user: dana,
+              text: `Busy ${index}`,
+              ts: nowTs(-340 + index * 3),
+            });
+          }
+          team.slack.capHistoryPages(15);
+          const historyCalls = () =>
+            team.slack.calls.filter((call) => call === "conversations.history").length;
+          team.slack.rateLimitCall("conversations.history", historyCalls() + 2, 60);
+          const again = () =>
+            Effect.gen(function* () {
+              yield* onDatabase(team.database, makeSlackJobsDueForTests(team.workspaceId));
+              team.outbound.splice(0);
+              team.outbound.push(...(yield* jobs(team)).map((job) => job.id));
+              return yield* team.takeOutbound();
+            });
+          yield* again();
+          // One page read, the next refused: the read is not finished by five
+          // minutes, so the automatic wait ends; its progress is kept.
+          const [failed] = yield* jobs(team);
+          assert.strictEqual(failed?.state, "failed");
+          assert.strictEqual(failed?.failure, "unavailable");
+          assert.isNotNull(failed?.slackTs ?? null);
+          assert.strictEqual(writesOf(team, "chat.postMessage").length, 0);
+          // Try again: the post's first call meets a 429; the ask holds.
+          yield* expectJson(
+            yield* team.fetchSlack(
+              messageSlackRetryPath(team.workspaceId, linked.channelId, saved.id),
+              jsonRequest("POST", team.linus.token, {}),
+            ),
+            200,
+            SlackSyncRetried,
+          );
+          team.slack.rateLimitNext("chat.postMessage", 5);
+          const readsBefore = historyCalls();
+          yield* again();
+          // The read went on from where it stopped: the two pages left.
+          assert.strictEqual(historyCalls() - readsBefore, 2);
+          assert.strictEqual(writesOf(team, "chat.postMessage").length, 0);
+          assert.strictEqual((yield* jobs(team))[0]?.state, "unknown");
+          yield* again();
+          assert.strictEqual(writesOf(team, "chat.postMessage").length, 1);
+          assert.isNotNull(yield* slackTsOf(team, saved.id));
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "Slack's event of a post given up while it may have gone adopts it",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          team.slack.loseAnswerNext("chat.postMessage");
+          const saved = yield* sent(team, linked, team.linus, "Late echo");
+          yield* team.takeOutbound();
+          const [posted] = team.slack
+            .messagesIn(general)
+            .filter((entry) => entry["text"] === "Late echo");
+          // Its reads found nothing in their window (moved back here), and it gave up.
+          yield* onDatabase(team.database, ageSlackJobsForTests(team.workspaceId, 600));
+          yield* onDatabase(team.database, makeSlackJobsDueForTests(team.workspaceId));
+          team.outbound.push(...(yield* jobs(team)).map((job) => job.id));
+          yield* team.takeOutbound();
+          assert.strictEqual((yield* jobs(team))[0]?.state, "failed");
+          assert.isTrue(written(yield* mainList(team, linked))[0]?.slackNotSent);
+          team.recordedRooms.told.splice(0);
+          yield* deliverAndTake(
+            team,
+            message(team, {
+              user: team.slack.people.linus.id,
+              text: "Late echo",
+              ts: posted?.ts ?? "",
+            }),
+          );
+          assert.strictEqual((yield* jobs(team))[0]?.state, "done");
+          assert.strictEqual((yield* slackTsOf(team, saved.id))?.slackTs, posted?.ts);
+          const shown = written(yield* mainList(team, linked));
+          assert.deepStrictEqual(
+            shown.map((entry) => [entry.text, entry.slackNotSent]),
+            [["Late echo", false]],
+          );
+          assert.isTrue(
+            team.recordedRooms.told.some((entry) => entry.command.kind === "MessagesChanged"),
+          );
+        }),
+      ),
+    timeout,
+  );
 });

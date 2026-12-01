@@ -6,9 +6,12 @@ import {
   findSlackMentionPeople,
   findSlackPeopleNamed,
   type LinkedChannel,
+  isSlackTs,
+  isSlackTsAfter,
   mapSlackPost,
   pauseSlackMethod,
   readSlackJobFacts,
+  saveLostPostProgress,
   settleSlackJob,
   type SlackJob,
   type SlackJobFacts,
@@ -108,8 +111,13 @@ const parentWaitSeconds = 5;
 /** How long after a post with no answer it is tried again (Slack's event usually comes first). */
 const unknownWaitSeconds = 60;
 
-/** How far before a lost call's start the next try reads Slack for it. */
+/**
+ * The window a lost call's post is looked for in: from a minute before the
+ * call to two minutes after it (Slack's clock and Postgres' may differ a
+ * little). Bounded, so the read always ends.
+ */
 const lostCallLookBackSeconds = 60;
+const lostCallLookAheadSeconds = 120;
 
 /**
  * How long after a lost call its post is looked for in Slack: about a
@@ -128,8 +136,14 @@ const lostCallGiveUpSeconds = 300;
  */
 const lostCallReadLimit = 100;
 
-/** The most pages that read takes; a window not covered by then is looked at again later. */
+/**
+ * The most pages one try of that read takes; it goes on from where it
+ * stopped (`saveLostPostProgress`) at the next try.
+ */
 const lostCallReadPages = 10;
+
+/** How long an unknown post waits between its reads, at least, before its last one at five minutes. */
+const lostCallReadGapSeconds = 30;
 
 /** How long a job waits for its link's boundary, read after the link commits. */
 const boundaryWaitSeconds = 10;
@@ -189,7 +203,7 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
     job: SlackJob,
     method: string,
     failure: SlackCallFailure,
-    call: "post" | "other",
+    call: "post" | "other" | "read",
   ): Effect.Effect<SlackJobOutcome, DatabaseError | TimeoutError> =>
     Effect.gen(function* () {
       if (Predicate.isTagged(failure, "SlackRateLimited")) {
@@ -283,14 +297,20 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
 
   /**
    * A post whose earlier call had no answer: the channel (or the thread)
-   * read since a little before that call, page by page until the window is
-   * covered, for a message of the author's Slack user with the text Zeke
-   * sent. Answers its `ts` (`found`), `absent` once the whole window was
-   * read without it, or the job's outcome when the read could not be made
-   * (Slack's pause or 429 waits, uncounted; a dead token or no account
-   * fails; anything else, or a window not covered in
-   * {@link lostCallReadPages} pages, is looked at again later): never
-   * "not found" for a read that did not happen.
+   * read for a message of the author's Slack user with the text Zeke sent,
+   * in a bounded window around that call (from {@link lostCallLookBackSeconds}
+   * before to {@link lostCallLookAheadSeconds} after), page by page. Each
+   * page read moves the job's progress (`saveLostPostProgress`), so a read
+   * that Slack cuts short (15 a page and a call a minute for an app outside
+   * the Marketplace,
+   * https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps)
+   * goes on where it stopped at the next try, and the window is always
+   * covered in the end. Answers its `ts` (`found`), `absent` once the
+   * whole window was read without it, or the job's outcome when the read
+   * could not finish now (`outcomeOf`: Slack's pause or a 429 waits, a dead
+   * token or no account fails): never "not found" for a read that did not
+   * happen. A 429 on a try that read no page counts as a try, so a read
+   * that never gets through ends.
    */
   const findLostPost = (
     job: SlackJob,
@@ -310,33 +330,38 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
       if (paused > 0) {
         return {
           kind: "outcome",
-          outcome: { kind: "retry", delaySeconds: paused, counted: false },
+          outcome: { kind: "retry", delaySeconds: paused, counted: false, nothingWent: true },
         } as const;
       }
       // The text Zeke sent, read back once for every message compared.
       const sent = yield* readBack(linked, job.sentText);
-      const oldest = `${Math.floor(job.postingAt.getTime() / 1000) - lostCallLookBackSeconds}.000000`;
-      let latest = `${Math.floor(Date.now() / 1000) + 60}.000000`;
-      let cursor: string | null = null;
+      const calledAt = Math.floor(job.postingAt.getTime() / 1000);
+      const windowStart = `${calledAt - lostCallLookBackSeconds}.000000`;
+      const windowEnd = `${calledAt + lostCallLookAheadSeconds}.000000`;
+      // History reads newest first, down from `windowEnd`; replies read
+      // oldest first, up from `windowStart`. `progress` is the last `ts`
+      // read in that order, kept on the job between tries.
+      let progress = job.slackTs;
       for (let page = 0; page < lostCallReadPages; page += 1) {
         const threadTs = job.threadTs;
+        const from = progress;
         const answer = yield* deps
           .withJobToken(job, (token) =>
             threadTs === null
               ? slackApi.historyPage(token, {
                   slackChannelId: linked.slackChannelId,
-                  latest,
-                  inclusive: page === 0,
-                  oldest,
+                  latest: from ?? windowEnd,
+                  inclusive: from === null,
+                  oldest: windowStart,
                   limit: lostCallReadLimit,
                 })
               : slackApi.repliesPage(token, {
                   slackChannelId: linked.slackChannelId,
                   threadTs,
-                  oldest,
-                  latest: null,
+                  oldest: from ?? windowStart,
+                  latest: windowEnd,
                   limit: lostCallReadLimit,
-                  cursor,
+                  cursor: null,
                 }),
           )
           .pipe(Effect.result);
@@ -348,26 +373,19 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
           ) {
             return yield* failure;
           }
-          if (Predicate.isTagged(failure, "SlackRateLimited")) {
-            yield* deps.run(pauseSlackMethod(job.workspaceId, method, failure.retryAfterSeconds));
-            return {
-              kind: "outcome",
-              outcome: { kind: "retry", delaySeconds: failure.retryAfterSeconds, counted: false },
-            } as const;
-          }
-          if (Predicate.isTagged(failure, "SlackTokenRevoked")) {
-            return { kind: "outcome", outcome: { kind: "failed", reason: "account" } } as const;
-          }
+          const outcome = yield* outcomeOf(job, method, failure, "read");
+          // A try that read no page at all counts, so it cannot go on for ever.
           return {
             kind: "outcome",
-            outcome: { kind: "retry", delaySeconds: backoffSeconds(job.attempts), counted: true },
+            outcome:
+              outcome.kind === "retry" && page === 0 ? { ...outcome, counted: true } : outcome,
           } as const;
         }
         if (Option.isNone(answer.success)) {
           return { kind: "outcome", outcome: { kind: "failed", reason: "account" } } as const;
         }
         const read = answer.success.value;
-        let oldestRead: string | null = null;
+        let reached: string | null = null;
         for (const message of read.messages) {
           if (typeof message !== "object" || message === null) {
             continue;
@@ -375,39 +393,34 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
           const user: unknown = Reflect.get(message, "user");
           const text: unknown = Reflect.get(message, "text");
           const ts: unknown = Reflect.get(message, "ts");
-          if (typeof ts === "string" && (oldestRead === null || ts < oldestRead)) {
-            oldestRead = ts;
+          if (typeof ts !== "string" || !isSlackTs(ts)) {
+            continue;
+          }
+          // Compared as numbers (`isSlackTsAfter`), never as strings.
+          if (
+            reached === null ||
+            (threadTs === null ? isSlackTsAfter(reached, ts) : isSlackTsAfter(ts, reached))
+          ) {
+            reached = ts;
           }
           if (
             user === job.slackUserId &&
             typeof text === "string" &&
-            typeof ts === "string" &&
             (yield* readBack(linked, text)) === sent
           ) {
             return { kind: "found", ts } as const;
           }
         }
-        if (!read.hasMore) {
+        if (!read.hasMore || reached === null) {
           return { kind: "absent" } as const;
         }
-        // History reads newest first: the next page ends before the oldest
-        // read; replies go on from Slack's cursor.
-        if (threadTs === null) {
-          if (oldestRead === null) {
-            break;
-          }
-          latest = oldestRead;
-        } else {
-          if (read.nextCursor === null) {
-            break;
-          }
-          cursor = read.nextCursor;
-        }
+        progress = reached;
+        yield* deps.run(saveLostPostProgress(job.id, reached));
       }
-      // The window is not covered yet: looked at again later.
+      // This try's pages are spent: the next goes on from `progress`.
       return {
         kind: "outcome",
-        outcome: { kind: "retry", delaySeconds: unknownWaitSeconds, counted: true },
+        outcome: { kind: "retry", delaySeconds: lostCallReadGapSeconds, counted: false },
       } as const;
     });
 
@@ -426,9 +439,17 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
       if (job.state !== "queued") {
         // A call of it may have gone: look first, and post again only once
         // its author asked (Try again), never by itself.
+        const age =
+          job.postingAt === null
+            ? lostCallGiveUpSeconds
+            : (Date.now() - job.postingAt.getTime()) / 1000;
         const lost = yield* findLostPost(job, linked);
         if (lost.kind === "outcome") {
-          return lost.outcome;
+          // A read not finished by five minutes ends the automatic wait: its
+          // author decides (Try again goes on with the read).
+          return lost.outcome.kind === "retry" && !job.authorRetried && age >= lostCallGiveUpSeconds
+            ? ({ kind: "failed", reason: "unavailable" } as const)
+            : lost.outcome;
         }
         if (lost.kind === "found") {
           yield* deps.run(
@@ -437,14 +458,10 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
           return { kind: "done" } as const;
         }
         if (!job.authorRetried) {
-          const age =
-            job.postingAt === null
-              ? lostCallGiveUpSeconds
-              : (Date.now() - job.postingAt.getTime()) / 1000;
           return age < lostCallGiveUpSeconds
             ? ({
                 kind: "unknown",
-                delaySeconds: Math.max(lostCallGiveUpSeconds - age, boundaryWaitSeconds),
+                delaySeconds: Math.max(lostCallGiveUpSeconds - age, lostCallReadGapSeconds),
               } as const)
             : ({ kind: "failed", reason: "unavailable" } as const);
         }

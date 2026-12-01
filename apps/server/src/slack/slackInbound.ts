@@ -50,6 +50,7 @@ import {
   tellMessageEdited,
   tellReactionChanged,
   tellSlackChanged,
+  tellSlackSyncChanged,
 } from "../tellRooms.ts";
 import { type SlackApi, type SlackCallFailure } from "./slackApi.ts";
 import { grantsEmails } from "./slackOAuth.ts";
@@ -808,7 +809,8 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
    * Whether Slack's new message is one Zeke posted as its author
    * (`slack/slackOutbound.ts`) whose answer is not mapped yet: a post of
    * that Slack user in this channel whose call is out (`posting`, or
-   * `unknown` once its answer was lost). The first such post of the same
+   * `unknown` once its answer was lost, `failed` once given up while it
+   * may have gone). The first such post of the same
    * thread whose text reads back as this message's is adopted: the map
    * takes the event's `ts` for that Zeke message, the job is done, and
    * nothing more is written (`adopted`). Otherwise, while a call of theirs
@@ -849,14 +851,32 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           post.sentText,
           yield* query(findSlackPeopleNamed(linked, slackUserIdsIn(post.sentText)), attempts),
         );
-        if (
-          sent === shown &&
-          (yield* query(adoptSlackPost(linked, { jobId: post.id, slackTs: message.ts }), attempts))
-        ) {
+        if (sent !== shown) {
+          continue;
+        }
+        const adopted = yield* query(
+          adoptSlackPost(linked, { jobId: post.id, slackTs: message.ts }),
+          attempts,
+        );
+        if (adopted.adopted) {
+          // A post its author saw as "Not sent to Slack" did reach Slack.
+          if (adopted.change !== null) {
+            yield* tellOf(
+              tellSlackSyncChanged(
+                {
+                  workspaceId: linked.workspaceId,
+                  channelId: linked.channelId,
+                  visibility: linked.channelVisibility,
+                },
+                adopted.change,
+              ),
+            );
+          }
           return "adopted";
         }
       }
-      if (out.some((post) => post.ageSeconds <= echoWindowSeconds)) {
+      // Only a call that may still be out is waited for, never a failed post.
+      if (out.some((post) => post.state !== "failed" && post.ageSeconds <= echoWindowSeconds)) {
         return yield* new RetryLater({ seconds: echoWaitSeconds });
       }
       return "none";
