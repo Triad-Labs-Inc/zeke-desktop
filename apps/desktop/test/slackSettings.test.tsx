@@ -869,3 +869,172 @@ describe("Settings › Slack › People", () => {
     });
   });
 });
+
+/** The People tab's pages, loaded, with `rows` and the matches being saved. */
+const loadedPeople = (
+  rows: ReadonlyArray<SlackPersonRow>,
+  matching: ReadonlyArray<string> = [],
+): SlackPeople => ({
+  query: "",
+  status: "loaded",
+  people: rows,
+  hasMore: false,
+  loadingMore: false,
+  matchedUserIds: [],
+  matching,
+});
+
+describe("Settings › Slack › People, after review", () => {
+  /** The page drawn alone for `workspaceId`, its calls run through `window.zeke`. */
+  const pageFor = (workspaceId: string, slack: SlackViewEncoded) => (
+    <main aria-label="Slack">
+      <SlackSettings
+        slack={{
+          view: slack,
+          notice: null,
+          act: async (call: () => Promise<unknown>) => {
+            await call();
+            return true;
+          },
+        }}
+        workspaces={controller(twoWorkspacesWith(workspaceId))}
+        accounts={{
+          view: oneAccount,
+          notice: null,
+          act: () => Promise.resolve(oneAccount),
+          refresh: () => Promise.resolve(),
+        }}
+        members={controller(membersOf())}
+      />
+    </main>
+  );
+
+  it("asks another workspace's first page when the selection moves on the People tab", async () => {
+    const zeke = stubZeke({ view: oneAccount, workspaces: twoWorkspacesWith(engineId) });
+    const { rerender } = render(pageFor(engineId, withPeople()));
+    const main = screen.getByRole("main", { name: "Slack" });
+    await within(main).findByRole("table");
+    rerender(pageFor(babbageId, inWorkspace(withPeople({ people: null }), babbageId)));
+    await waitFor(() =>
+      expect(zeke.slackCalls).toContainEqual({
+        name: "searchSlackPeople",
+        arguments: [adaAccount.id, babbageId, ""],
+      }),
+    );
+    // Its answer shows, rather than "Loading people…" for ever.
+    rerender(pageFor(babbageId, inWorkspace(withPeople(), babbageId)));
+    expect(await within(main).findByRole("table")).toBeTruthy();
+  });
+
+  it("puts the search box in the tabs row, as a search field with no clear button of Chromium's", async () => {
+    stubZeke({ view: oneAccount, workspaces: workspacesAs("member"), slack: withPeople() });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openSlack(user);
+    const tabs = within(page).getByRole("tablist", { name: "Slack connection" });
+    const search = within(page).getByRole("searchbox", { name: "Search people" });
+    expect(search.getAttribute("type")).toBe("text");
+    // The tabs and the search share one row.
+    expect(tabs.parentElement?.contains(search)).toBe(true);
+    expect(within(page).getByRole("tabpanel").contains(search)).toBe(false);
+  });
+
+  it("gives the focus back to Match after a match, and never disables it while saving", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("admin"),
+      slack: withPeople(),
+      members: membersOf(),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openSlack(user);
+    const table = await within(page).findByRole("table");
+    const match = within(table).getByRole("button", { name: "Match Dana Example" });
+    await user.click(match);
+    const dialog = await screen.findByRole("dialog", { name: "Match Dana Example" });
+    await user.click(within(dialog).getByRole("radio", { name: "Grace" }));
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(document.activeElement).toBe(match));
+
+    act(() =>
+      zeke.pushSlack(
+        withPeople({
+          people: loadedPeople(examplePeople, ["00000000-0000-4000-8000-0000000000a3"]),
+        }),
+      ),
+    );
+    expect(match.hasAttribute("disabled")).toBe(false);
+    expect(match.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(match);
+    // A press while it saves opens nothing.
+    await user.click(match);
+    expect(screen.queryByRole("dialog", { name: "Match Dana Example" })).toBeNull();
+  });
+
+  it("cuts a long name in its column instead of widening the table", async () => {
+    const long = "Ada Example ".repeat(20).trim();
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      slack: withPeople({
+        people: loadedPeople([person("00000000-0000-4000-8000-0000000000b1", long)]),
+      }),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openSlack(user);
+    const table = await within(page).findByRole("table");
+    expect(table.classList.contains("table-fixed")).toBe(true);
+    const name = within(table).getByText(long);
+    expect(name.classList.contains("truncate")).toBe(true);
+    expect(name.classList.contains("min-w-0")).toBe(true);
+    const cell = name.closest("td");
+    expect(cell?.classList.contains("min-w-0")).toBe(true);
+    expect(cell?.classList.contains("pr-4")).toBe(true);
+  });
+});
+
+describe("Settings › Slack › your own account, after review", () => {
+  it("gives the focus to Connect once the account is disconnected", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      slack: withPeople({ account: "connected" }),
+      answerSlack: { disconnectOwnSlack: withPeople({ account: null }) },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openSlack(user);
+    await user.click(within(page).getByRole("button", { name: "Disconnect" }));
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "Disconnect your Slack account?",
+    });
+    await user.click(within(dialog).getByRole("button", { name: "Disconnect" }));
+    const connect = await within(page).findByRole("button", { name: "Connect" });
+    await waitFor(() => expect(document.activeElement).toBe(connect));
+  });
+
+  it("folds the code form away behind Have a code?, unless a connection waits", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      slack: withPeople({ account: null }),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openSlack(user);
+    const toggle = within(page).getByRole("button", { name: "Have a code?" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(within(page).queryByRole("textbox", { name: "Code from Slack's page" })).toBeNull();
+    await user.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const field = within(page).getByRole("textbox", { name: "Code from Slack's page" });
+    await user.type(field, "AbcFinishCode");
+    await user.click(within(page).getByRole("button", { name: "Continue" }));
+    expect(zeke.slackCalls).toContainEqual({
+      name: "pasteSlackCode",
+      arguments: ["AbcFinishCode"],
+    });
+  });
+});

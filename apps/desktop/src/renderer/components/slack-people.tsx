@@ -1,13 +1,8 @@
 import type { SlackMatchKind } from "@zeke/shared";
-import { slackPeopleQueryMaxLength } from "@zeke/shared/slackPeopleLimits";
-import { SearchIcon } from "lucide-react";
-import { type FormEvent, useEffect, useId, useRef, useState } from "react";
-import { avatarTint } from "../lib/avatarTint.ts";
-import { initialOf } from "../lib/initials.ts";
+import { type FormEvent, type RefObject, useEffect, useId, useRef, useState } from "react";
 import type { MembersController } from "../lib/useMembers.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
-import { cn } from "../lib/utils.ts";
-import { Avatar, AvatarFallback } from "./ui/avatar.tsx";
+import { InitialAvatar } from "./person-avatar.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import {
@@ -19,7 +14,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "./ui/dialog.tsx";
-import { Input } from "./ui/input.tsx";
 import { RadioGroup, RadioGroupItem } from "./ui/radio-group.tsx";
 
 type PeopleView = NonNullable<SlackWorkspace["people"]>;
@@ -42,26 +36,35 @@ const matchWords: Record<SlackMatchKind, string> = {
  * Settings › Slack › People: the people Zeke read from Slack and who each
  * is in Zeke, for everyone but guests. The main process holds the pages
  * loaded for one search; this asks for the first page when it opens and
- * after a pause in typing, and for the next on Show more. Owners and
- * admins match a person by hand ("Match", "Change"); members see the list
- * without that column. Pictures are initials for now: the window never
- * fetches one.
+ * after a pause in typing (the search box is the tabs row's, so `query`
+ * comes from there), and for the next on Show more. Owners and admins
+ * match a person by hand ("Match", "Change"); members see the list without
+ * that column. Pictures are initials for now: the window never fetches
+ * one. The page belongs to one workspace: Settings keys it by the
+ * workspace, so another one starts afresh.
+ *
+ * A known limit: the match picker lists every member who can be matched,
+ * with no search of its own, which a workspace of hundreds will want.
  */
 export function SlackPeople({
   view,
   slack,
   members,
   canMatch,
+  query,
 }: {
   view: SlackWorkspace;
   slack: SlackController;
   members: MembersController;
   canMatch: boolean;
+  query: string;
 }) {
   const people = view.people;
   const { accountId, workspaceId } = view;
-  const [query, setQuery] = useState(people?.query ?? "");
   const [matching, setMatching] = useState<SlackPersonRow | undefined>(undefined);
+  // The row's Match or Change button that opened the picker: it takes the
+  // focus back when the picker closes, saved or not.
+  const opener = useRef<HTMLElement | null>(null);
   const lastAsked = useRef<string | undefined>(people === null ? undefined : people.query);
   const { act } = slack;
 
@@ -89,30 +92,14 @@ export function SlackPeople({
 
   return (
     <div className="flex flex-col gap-3.5">
-      <div className="flex justify-end">
-        <div className="relative w-[220px]">
-          <SearchIcon
-            aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-          />
-          <Input
-            type="search"
-            aria-label="Search people"
-            placeholder="Search people"
-            value={query}
-            onValueChange={setQuery}
-            maxLength={slackPeopleQueryMaxLength}
-            autoComplete="off"
-            spellCheck={false}
-            className="h-[30px] pl-8"
-          />
-        </div>
-      </div>
       <PeopleBody
         people={people}
         query={query}
         canMatch={canMatch}
-        onMatch={setMatching}
+        onMatch={(person, button) => {
+          opener.current = button;
+          setMatching(person);
+        }}
         onTryAgain={searchAgain}
         onMore={() => void act(() => window.zeke.moreSlackPeople(accountId, workspaceId))}
       />
@@ -121,6 +108,7 @@ export function SlackPeople({
         view={view}
         slack={slack}
         members={members}
+        opener={opener}
         onClose={() => setMatching(undefined)}
       />
     </div>
@@ -138,7 +126,7 @@ function PeopleBody({
   people: PeopleView | null;
   query: string;
   canMatch: boolean;
-  onMatch: (person: SlackPersonRow) => void;
+  onMatch: (person: SlackPersonRow, button: HTMLElement) => void;
   onTryAgain: () => void;
   onMore: () => void;
 }) {
@@ -182,13 +170,14 @@ function PeopleBody({
           </Button>
         </div>
       ) : null}
-      <table className="w-full border-collapse text-left">
+      {/* Fixed columns, so a long name is cut instead of widening the table. */}
+      <table className="w-full table-fixed border-collapse text-left">
         <thead>
           <tr className="h-8 text-[11px]/[14px] font-medium tracking-[0.06em] text-muted-foreground uppercase">
-            <th scope="col" className="font-medium">
+            <th scope="col" className="pr-4 font-medium">
               Person in Slack
             </th>
-            <th scope="col" className="w-[170px] font-medium">
+            <th scope="col" className="w-[170px] pr-4 font-medium">
               In Zeke
             </th>
             {canMatch ? (
@@ -233,44 +222,36 @@ function PersonRow({
   person: SlackPersonRow;
   canMatch: boolean;
   saving: boolean;
-  onMatch: (person: SlackPersonRow) => void;
+  onMatch: (person: SlackPersonRow, button: HTMLElement) => void;
 }) {
   const matchable = person.kind === "person" && !person.external;
+  const app = person.kind === "app";
   return (
     <tr className="h-[50px] border-t">
-      <td>
+      <td className="min-w-0 pr-4">
         <div className="flex min-w-0 items-center gap-2.5">
-          <Avatar
-            aria-hidden="true"
-            className={cn("size-[26px]", person.kind === "app" && "rounded-lg")}
-          >
-            <AvatarFallback
-              className={cn(
-                "text-xs/[14px] font-semibold",
-                person.kind === "app" ? "rounded-lg bg-muted" : avatarTint(person.id),
-              )}
-            >
-              {initialOf(person.name)}
-            </AvatarFallback>
-          </Avatar>
-          <span className="truncate text-sm/5 font-medium">{person.name}</span>
+          <InitialAvatar
+            userId={app ? null : person.id}
+            name={person.name}
+            size="row"
+            shape={app ? "square" : "circle"}
+          />
+          <span data-slot="slack-person-name" className="min-w-0 truncate text-sm/5 font-medium">
+            {person.name}
+          </span>
           {person.company === null ? null : (
-            <span className="truncate text-[13px]/[18px] text-muted-foreground">
+            <span className="min-w-0 truncate text-[13px]/[18px] text-muted-foreground">
               {person.company}
             </span>
           )}
-          {person.kind === "app" ? (
-            <Badge variant="muted" className="rounded px-1.5 text-[11px]/[14px]">
-              Slack app
-            </Badge>
-          ) : null}
+          {app ? <Badge variant="tag">Slack app</Badge> : null}
         </div>
       </td>
-      <td className="w-[170px]">
+      <td className="min-w-0 pr-4">
         {person.match === null ? (
           <span className="text-[13px]/[18px] text-muted-foreground">Not in Zeke</span>
         ) : (
-          <span className="flex flex-col">
+          <span className="flex min-w-0 flex-col">
             <span className="truncate text-[13px]/[18px]">{person.match.name}</span>
             <span className="text-xs/4 text-muted-foreground">{matchWords[person.match.how]}</span>
           </span>
@@ -288,8 +269,12 @@ function PersonRow({
                   ? `Match ${person.name}`
                   : `Change the match of ${person.name}`
               }
-              disabled={saving}
-              onClick={() => onMatch(person)}
+              // Not `disabled` while a match saves: the button keeps the
+              // focus the picker gave back to it.
+              aria-disabled={saving ? true : undefined}
+              onClick={(event) => {
+                if (!saving) onMatch(person, event.currentTarget);
+              }}
             >
               {person.match === null ? "Match" : "Change"}
             </Button>
@@ -310,12 +295,15 @@ function MatchDialog({
   view,
   slack,
   members,
+  opener,
   onClose,
 }: {
   person: SlackPersonRow | undefined;
   view: SlackWorkspace;
   slack: SlackController;
   members: MembersController;
+  /** The row's button that opened the picker. */
+  opener: RefObject<HTMLElement | null>;
   onClose: () => void;
 }) {
   return (
@@ -325,7 +313,12 @@ function MatchDialog({
         if (!open) onClose();
       }}
     >
-      <DialogContent className="sm:max-w-md">
+      <DialogContent
+        className="sm:max-w-md"
+        // The row stays after a match (its button reads Change), so the
+        // focus goes back to the button that opened the picker.
+        finalFocus={() => (opener.current?.isConnected === true ? opener.current : undefined)}
+      >
         {person === undefined ? null : (
           // Keyed by the person, so each opening starts from their match.
           <MatchForm

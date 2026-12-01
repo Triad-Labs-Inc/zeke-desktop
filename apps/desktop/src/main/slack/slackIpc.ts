@@ -2,6 +2,7 @@ import {
   AccountId,
   maxPastedSlackCodeLength,
   slackPeopleQueryMaxLength,
+  SlackPersonId,
   SlackView,
   type SlackViewEncoded,
   WorkspaceId,
@@ -31,12 +32,12 @@ const decodeSearch = Schema.decodeUnknownOption(
     query: Schema.String.check(Schema.isMaxLength(slackPeopleQueryMaxLength)),
   }),
 );
-/** A Slack person's id is Zeke's own: a UUID, never longer. */
+/** A Slack person's id is Zeke's own UUID; the member is a user id, as an account's is. */
 const decodeMatch = Schema.decodeUnknownOption(
   Schema.Struct({
     ...onWorkspace.fields,
-    personId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
-    userId: Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))),
+    personId: SlackPersonId,
+    userId: Schema.NullOr(AccountId),
   }),
 );
 

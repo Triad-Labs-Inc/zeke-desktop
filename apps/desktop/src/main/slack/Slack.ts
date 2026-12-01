@@ -52,7 +52,6 @@ import {
   withActionOut,
   withAttemptStarted,
   withConnection,
-  withDisconnecting,
   withFinished,
   withFinishFailed,
   withMatching,
@@ -569,14 +568,16 @@ const makeSlack = ({ build }: SlackSettings) =>
         if (session === undefined) {
           return;
         }
-        yield* updateState((current) => withDisconnecting(current, accountId, workspaceId, true));
+        yield* updateState((current) =>
+          withActionOut(current, "disconnecting", accountId, workspaceId, true),
+        );
         const answer = yield* server
           .disconnectSlack(session.token, workspaceId)
           .pipe(Effect.result);
         if (Result.isSuccess(answer)) {
           yield* updateState((current) =>
             withConnection(
-              withDisconnecting(current, accountId, workspaceId, false),
+              withActionOut(current, "disconnecting", accountId, workspaceId, false),
               accountId,
               workspaceId,
               fieldsOf(answer.success),
@@ -586,7 +587,7 @@ const makeSlack = ({ build }: SlackSettings) =>
         }
         yield* Effect.logWarning(`Disconnecting Slack failed: ${describeFailure(answer.failure)}`);
         yield* updateState((current) => ({
-          ...withDisconnecting(current, accountId, workspaceId, false),
+          ...withActionOut(current, "disconnecting", accountId, workspaceId, false),
           notice: isOnScreen(current, accountId, workspaceId)
             ? noticeFor(answer.failure)
             : current.notice,

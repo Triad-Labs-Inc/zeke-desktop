@@ -1021,10 +1021,18 @@ describe("The People tab", () => {
             workspaceId: engine,
             query: "x".repeat(500),
           });
+          // A person id that is not a UUID, and a user id of another shape.
           yield* handlers["slack:match-person"]({
             accountId: ada.id,
             workspaceId: engine,
             personId: "p3",
+            userId: null,
+          });
+          yield* handlers["slack:match-person"]({
+            accountId: ada.id,
+            workspaceId: engine,
+            personId: "00000000-0000-4000-8000-0000000000a3",
+            userId: "not a user id",
           });
           assert.deepStrictEqual(
             world.server.requests.filter((request) => request.path.includes("/slack/people")),

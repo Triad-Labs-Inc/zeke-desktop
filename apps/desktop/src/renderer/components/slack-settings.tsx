@@ -4,7 +4,8 @@ import {
   canSeeSlackPeople,
 } from "@zeke/shared/workspacePermissions";
 import { maxPastedSlackCodeLength } from "@zeke/shared/desktopSlackLinks";
-import { EllipsisIcon } from "lucide-react";
+import { slackPeopleQueryMaxLength } from "@zeke/shared/slackPeopleLimits";
+import { ChevronRightIcon, EllipsisIcon, SearchIcon } from "lucide-react";
 import {
   type FormEvent,
   type RefObject,
@@ -35,6 +36,7 @@ import {
   AlertDialogTitle,
 } from "./ui/alert-dialog.tsx";
 import { Button } from "./ui/button.tsx";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -55,9 +57,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs.tsx";
  * for themselves. When the person's own token stopped working (Slack ended
  * it, or this server can no longer read it), their row says why, with
  * Connect again. The card, and the account's row while it is not
- * connected, always take the code Slack's page shows, so the page's
- * fallback works even after Zeke was restarted; while a connection waits
- * for the browser, its card or row says so. Every failure says why, with
+ * connected (behind "Have a code?"), always take the code Slack's page
+ * shows, so the page's fallback works even after Zeke was restarted;
+ * while a connection waits for the browser, its card or row says so and
+ * shows the field. Every failure says why, with
  * Try again where trying again can help.
  *
  * The confirmation of Disconnect lives here, not in the connected rows,
@@ -200,6 +203,9 @@ export function SlackSettings({
           />
           {canSeeSlackPeople(selected.workspace.role) ? (
             <ConnectionTabs
+              // Another workspace starts its tabs afresh: the tab, the
+              // search and what the People tab asked for.
+              key={keyOf(view)}
               view={view}
               slack={slack}
               members={members}
@@ -622,7 +628,9 @@ function OwnAccountRow({
 }) {
   const [confirming, setConfirming] = useState(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
-  const disconnectButton = useRef<HTMLButtonElement>(null);
+  // Disconnect, or Connect in its place: once the account is disconnected
+  // the confirmation gives the focus to Connect.
+  const actionButton = useRef<HTMLButtonElement>(null);
   const account = view.connection?.account ?? null;
   const people = view.connection?.people ?? null;
   useFocusWhenConnected({
@@ -671,7 +679,7 @@ function OwnAccountRow({
         ) : null}
         {account?.status === "connected" ? (
           <Button
-            ref={disconnectButton}
+            ref={actionButton}
             variant="outline"
             size="md"
             disabled={view.disconnectingAccount}
@@ -680,7 +688,12 @@ function OwnAccountRow({
             Disconnect
           </Button>
         ) : (
-          <Button size="md" disabled={view.connecting !== "idle"} onClick={connect}>
+          <Button
+            ref={actionButton}
+            size="md"
+            disabled={view.connecting !== "idle"}
+            onClick={connect}
+          >
             {account === null ? "Connect" : "Connect again"}
           </Button>
         )}
@@ -690,17 +703,28 @@ function OwnAccountRow({
           <WaitingForBrowser view={view} slack={slack} />
         </div>
       ) : account?.status === "connected" ? null : (
-        <div className="pb-4">
-          <CodeForm
-            slack={slack}
-            disabled={view.connecting !== "idle"}
-            label="Have a code from Slack's page?"
-            help="If you approved Zeke Sync in your browser and Zeke did not open, paste the code Slack's page shows."
-          />
-        </div>
+        // Folded away until asked for: the code is the page's fallback
+        // when Zeke did not open, which a connection waiting here shows.
+        <Collapsible className="pb-4">
+          <CollapsibleTrigger className="group/code inline-flex items-center gap-1 self-start text-[13px]/[18px] font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+            <ChevronRightIcon
+              aria-hidden="true"
+              className="size-3.5 transition-transform group-data-open/code:rotate-90"
+            />
+            Have a code?
+          </CollapsibleTrigger>
+          <CollapsiblePanel>
+            <CodeForm
+              slack={slack}
+              disabled={view.connecting !== "idle"}
+              label="Code from Slack's page"
+              help="If you approved Zeke Sync in your browser and Zeke did not open, paste the code Slack's page shows."
+            />
+          </CollapsiblePanel>
+        </Collapsible>
       )}
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
-        <AlertDialogContent finalFocus={() => disconnectButton.current}>
+        <AlertDialogContent finalFocus={() => actionButton.current}>
           <AlertDialogHeader>
             <AlertDialogTitle>Disconnect your Slack account?</AlertDialogTitle>
             <AlertDialogDescription>
@@ -725,9 +749,13 @@ function OwnAccountRow({
   );
 }
 
+/** The connection's tabs. */
+type ConnectionTab = "people";
+
 /**
- * The connection's tabs, each with its count. Only People exists so far;
- * Channels goes first in the list once it does.
+ * The connection's tabs, each with its count, and the active tab's search
+ * box at the end of their row. Only People exists so far; Channels goes
+ * first in the list once it does, with its own search in the same place.
  */
 function ConnectionTabs({
   view,
@@ -740,28 +768,89 @@ function ConnectionTabs({
   members: MembersController;
   canMatch: boolean;
 }) {
+  const [tab, setTab] = useState<ConnectionTab>("people");
+  const [peopleQuery, setPeopleQuery] = useState(view.people?.query ?? "");
   const count = view.connection?.people?.count ?? null;
   return (
-    <Tabs defaultValue="people">
-      <TabsList aria-label="Slack connection">
-        <TabsTrigger value="people">
-          People
-          {count === null ? null : (
-            <>
-              <span
-                aria-hidden="true"
-                className="text-[13px]/[18px] font-normal text-muted-foreground"
-              >
-                {count}
-              </span>
-              <span className="sr-only"> ({count})</span>
-            </>
-          )}
-        </TabsTrigger>
-      </TabsList>
+    <Tabs<ConnectionTab>
+      value={tab}
+      onValueChange={(value) => {
+        if (value !== null) setTab(value);
+      }}
+    >
+      <div className="flex items-center justify-between gap-3">
+        <TabsList aria-label="Slack connection">
+          <TabsTrigger value="people">
+            People
+            {count === null ? null : (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="text-[13px]/[18px] font-normal text-muted-foreground"
+                >
+                  {count}
+                </span>
+                <span className="sr-only"> ({count})</span>
+              </>
+            )}
+          </TabsTrigger>
+        </TabsList>
+        {tab === "people" ? (
+          <TabSearch
+            label="Search people"
+            value={peopleQuery}
+            onValueChange={setPeopleQuery}
+            maxLength={slackPeopleQueryMaxLength}
+          />
+        ) : null}
+      </div>
       <TabsContent value="people">
-        <SlackPeople view={view} slack={slack} members={members} canMatch={canMatch} />
+        <SlackPeople
+          view={view}
+          slack={slack}
+          members={members}
+          canMatch={canMatch}
+          query={peopleQuery}
+        />
       </TabsContent>
     </Tabs>
+  );
+}
+
+/**
+ * The active tab's search box, in the tabs row. A plain text field with
+ * the search role: Chromium's search field would add a clear button of its
+ * own, drawn outside our tokens.
+ */
+function TabSearch({
+  label,
+  value,
+  onValueChange,
+  maxLength,
+}: {
+  label: string;
+  value: string;
+  onValueChange: (value: string) => void;
+  maxLength: number;
+}) {
+  return (
+    <div className="relative w-[220px] shrink-0">
+      <SearchIcon
+        aria-hidden="true"
+        className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+      />
+      <Input
+        type="text"
+        role="searchbox"
+        aria-label={label}
+        placeholder={label}
+        value={value}
+        onValueChange={onValueChange}
+        maxLength={maxLength}
+        autoComplete="off"
+        spellCheck={false}
+        className="h-[30px] pl-8"
+      />
+    </div>
   );
 }

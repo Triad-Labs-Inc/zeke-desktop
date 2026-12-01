@@ -1,6 +1,7 @@
 import type { SlackPeopleCursor } from "@zeke/db";
 import { InvalidWorkspaceRequest, slackPeopleCursorMaxLength } from "@zeke/shared";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Result, Schema } from "effect";
+import { Base64Url } from "effect/encoding";
 
 /**
  * The People tab's cursor: where the next page starts (the last person's
@@ -16,19 +17,14 @@ const invalidCursor = new InvalidWorkspaceRequest({
   message: "That page of people is not valid. Load the list again.",
 });
 
-const toBase64Url = (text: string) => {
-  let binary = "";
-  for (const byte of new TextEncoder().encode(text)) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-};
-
+/** The text a cursor holds, or `undefined` when it is not base64url of UTF-8. */
 const fromBase64Url = (text: string) => {
+  const bytes = Base64Url.decode(text);
+  if (Result.isFailure(bytes)) {
+    return undefined;
+  }
   try {
-    const binary = atob(text.replaceAll("-", "+").replaceAll("_", "/"));
-    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes.success);
   } catch {
     return undefined;
   }
@@ -36,7 +32,7 @@ const fromBase64Url = (text: string) => {
 
 /** The cursor of the page after `next`. */
 export const encodePeopleCursor = (next: SlackPeopleCursor) =>
-  toBase64Url(JSON.stringify([next.sortKey, next.id]));
+  Base64Url.encode(JSON.stringify([next.sortKey, next.id]));
 
 /** `null` for the first page; a cursor that does not read back is a 400. */
 export const decodePeopleCursor = (

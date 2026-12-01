@@ -13,7 +13,7 @@ import { cn } from "../../lib/utils.ts";
 // plain elements, in shadcn as here, so they set their own.
 
 const avatarVariants = cva(
-  "relative flex shrink-0 rounded-full font-semibold leading-none text-foreground select-none",
+  "relative flex shrink-0 font-semibold leading-none text-foreground select-none",
   {
     variants: {
       size: {
@@ -24,6 +24,8 @@ const avatarVariants = cva(
         default: "size-8 text-[13px]",
         // An account in the rail.
         sm: "size-7 text-xs",
+        // A person in Settings › Slack › People.
+        row: "size-[26px] text-xs",
         // A message's author, quoted in a dialog (the delete confirmation).
         quote: "size-6 text-[11px]",
         // The channel header's people.
@@ -31,9 +33,16 @@ const avatarVariants = cva(
         // A direct message in the sidebar.
         "2xs": "size-[18px] text-[10px]",
       },
+      // A person is a circle; an app (a Slack app in the People tab) a
+      // rounded square.
+      shape: {
+        circle: "rounded-full",
+        square: "rounded-lg",
+      },
     },
     defaultVariants: {
       size: "default",
+      shape: "circle",
     },
   },
 );
@@ -41,17 +50,21 @@ const avatarVariants = cva(
 /** The sizes an avatar comes in. */
 type AvatarSize = NonNullable<VariantProps<typeof avatarVariants>["size"]>;
 
+/** A person's circle, or an app's square. */
+type AvatarShape = NonNullable<VariantProps<typeof avatarVariants>["shape"]>;
+
 type AvatarProps = Omit<ComponentProps<typeof AvatarPrimitive>, "className"> &
   VariantProps<typeof avatarVariants> & {
     className?: string;
   };
 
-/** The circle. Its size sets the size of the initial inside it too. */
-function Avatar({ className, size, ...props }: AvatarProps) {
+/** The circle (or an app's square). Its size sets the size of the initial inside it too. */
+function Avatar({ className, size, shape, ...props }: AvatarProps) {
   return (
     <AvatarPrimitive
       data-size={size ?? "default"}
-      className={cn(avatarVariants({ size }), className)}
+      data-shape={shape ?? "circle"}
+      className={cn(avatarVariants({ size, shape }), className)}
       {...props}
     />
   );
@@ -63,7 +76,7 @@ function AvatarImage({
 }: Omit<ComponentProps<typeof AvatarImagePrimitive>, "className"> & { className?: string }) {
   return (
     <AvatarImagePrimitive
-      className={cn("aspect-square size-full rounded-full object-cover", className)}
+      className={cn("aspect-square size-full rounded-[inherit] object-cover", className)}
       {...props}
     />
   );
@@ -76,7 +89,10 @@ function AvatarFallback({
 }: Omit<ComponentProps<typeof AvatarFallbackPrimitive>, "className"> & { className?: string }) {
   return (
     <AvatarFallbackPrimitive
-      className={cn("flex size-full items-center justify-center rounded-full bg-muted", className)}
+      className={cn(
+        "flex size-full items-center justify-center rounded-[inherit] bg-muted",
+        className,
+      )}
       {...props}
     />
   );
@@ -131,5 +147,6 @@ export {
   AvatarGroup,
   AvatarGroupCount,
   AvatarImage,
+  type AvatarShape,
   type AvatarSize,
 };

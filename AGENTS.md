@@ -2938,10 +2938,14 @@ the steps are the header of
 - The People tab (`slack-people.tsx`) loads only once the window opens
   it, one search at a time, page by page (`startPeopleLoad` in
   `slackLists.ts`); a reload after `SlackChanged` loads the search shown
-  again from its first page, keeping what is on screen until its
-  answer. The window sends a search after a pause in typing, never per
-  key. The tabs (`components/ui/tabs.tsx`) hold only People for now;
-  Channels goes first once it exists.
+  again from its first page with as many rows as are shown (`limit`, up
+  to `slackPeopleReloadMaxSize`), so Show more's pages stay, keeping
+  what is on screen until its answer. The window sends a search after a
+  pause in typing, never per key. The tabs (`components/ui/tabs.tsx`)
+  hold only People for now; Channels goes first once it exists. The
+  active tab's search box sits in the tabs row (`TabSearch` in
+  `slack-settings.tsx`, one per tab), and the tabs are keyed by the
+  workspace, so another workspace starts them afresh.
 - A Slack person's picture is initials tinted by `avatarTint` of the
   person's Zeke id, square for an app: the window fetches no picture.
 
@@ -3459,7 +3463,8 @@ with `users:read.email`, `team.info` for another company's team with a
 user token (not documented; a refusal leaves the name empty), the
 `team=` hint for a second person's install, and `user_change` and
 `team_join` as user events. The own-account row, the People tab, its
-tabs and the match dialog have run only in jsdom.
+tabs, the match dialog and the "Have a code?" disclosure
+(`components/ui/collapsible.tsx`) have run only in jsdom.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

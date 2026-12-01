@@ -438,14 +438,6 @@ export const withActionOut = (
   return { ...state, [action]: out ? [...others, key] : others };
 };
 
-/** Marks a disconnect out, or no longer out, for one workspace. */
-export const withDisconnecting = (
-  state: SlackState,
-  accountId: string,
-  workspaceId: string,
-  out: boolean,
-): SlackState => withActionOut(state, "disconnecting", accountId, workspaceId, out);
-
 /**
  * How far a connection of the target has got, and what it is for: its
  * start's stage, or `finishing` while a finish is out for its attempt, its

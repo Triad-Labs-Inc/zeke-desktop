@@ -561,6 +561,7 @@ export {
   slackPeopleQueryMaxLength,
   SlackPerson,
   SlackPersonMatched,
+  SlackPersonId,
   SlackPersonNotFound,
   slackOAuthCallbackPath,
   SlackTeamTaken,
