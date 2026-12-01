@@ -941,18 +941,25 @@ export const makeFakeSlack = () => {
           if (file === undefined) {
             return json({ ok: false, error: "file_not_found" });
           }
-          const shares = Object.entries(file.shares ?? {});
+          // As Slack does: a private channel's share shows only to its members.
+          const isPrivate = (channelId: string) =>
+            channels.find((channel) => channel.id === channelId)?.isPrivate === true;
+          const shares = Object.entries(file.shares ?? {}).filter(
+            ([channelId]) =>
+              !isPrivate(channelId) ||
+              channels.find((channel) => channel.id === channelId)?.members.includes(known.userId),
+          );
+          const publicShares = shares.filter(([channelId]) => !isPrivate(channelId));
+          const privateShares = shares.filter(([channelId]) => isPrivate(channelId));
+          const byChannel = (list: typeof shares) =>
+            Object.fromEntries(list.map(([channel, ts]) => [channel, [{ ts, reply_count: 0 }]]));
           return json({
             ok: true,
             file: {
               ...slackFileObject(file),
-              shares: {
-                public: Object.fromEntries(
-                  shares.map(([channel, ts]) => [channel, [{ ts, reply_count: 0 }]]),
-                ),
-              },
-              channels: shares.map(([channel]) => channel),
-              groups: [],
+              shares: { public: byChannel(publicShares), private: byChannel(privateShares) },
+              channels: publicShares.map(([channel]) => channel),
+              groups: privateShares.map(([channel]) => channel),
             },
           });
         }

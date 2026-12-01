@@ -175,6 +175,20 @@ type LaneOutcome = SlackJobOutcome & { readonly handOff?: "upload" | "share" };
  */
 const uploadsHandOffSeconds = 10 * 60;
 
+/**
+ * A post handed on, nothing of it gone to Slack: its next upload to the
+ * history queue, the job put off until the uploads' chain brings it back
+ * ({@link uploadsHandOffSeconds}); or its share to the live queue, due at
+ * the settle's shortest wait.
+ */
+const handOffTo = (next: "upload" | "share"): LaneOutcome => ({
+  kind: "retry",
+  delaySeconds: next === "upload" ? uploadsHandOffSeconds : 0,
+  counted: false,
+  nothingWent: true,
+  handOff: next,
+});
+
 /** How long a reply waits for its parent's post, which runs first. */
 const parentWaitSeconds = 5;
 
@@ -632,13 +646,7 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
       if (next !== undefined && lane === "live") {
         // Uploads take the history queue: the live queue's one lane never
         // waits for a file's bytes. Put off until their chain is done.
-        return {
-          kind: "retry",
-          delaySeconds: uploadsHandOffSeconds,
-          counted: false,
-          nothingWent: true,
-          handOff: "upload",
-        } as const;
+        return handOffTo("upload");
       }
       if (next !== undefined) {
         return yield* uploadOne(job, next, uploaded.length + 1 === files.length);
@@ -646,13 +654,7 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
       if (lane === "uploads") {
         // Every file is in Slack: the share goes from the live queue, in
         // its author's order.
-        return {
-          kind: "retry",
-          delaySeconds: 0,
-          counted: false,
-          nothingWent: true,
-          handOff: "share",
-        } as const;
+        return handOffTo("share");
       }
       if (firstFileId === undefined || uploaded.length !== files.length) {
         // Its files changed under it (none can be added to a sent message):
@@ -779,21 +781,7 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
       }
       // No message went: an upload alone shows nothing in Slack. Put off
       // for the live queue while the uploads go on, due for the share.
-      return last
-        ? ({
-            kind: "retry",
-            delaySeconds: 0,
-            counted: false,
-            nothingWent: true,
-            handOff: "share",
-          } as const)
-        : ({
-            kind: "retry",
-            delaySeconds: uploadsHandOffSeconds,
-            counted: false,
-            nothingWent: true,
-            handOff: "upload",
-          } as const);
+      return handOffTo(last ? "share" : "upload");
     });
 
   /** One post's work (see the top of this file). */
@@ -1123,10 +1111,12 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
   /**
    * One step of a post's uploads, on the history queue (see the top):
    * claims post `jobId` for them (`claimSlackJobForUploads`), uploads its
-   * next file, and answers what the queue does with the step: the next
-   * upload sent (`next`), this message again later (`retry`), or nothing
-   * more (`ended`: the share went back to the live queue, the post ended,
-   * or another consumer has it). Never fails.
+   * next file, and answers what the queue does with the step: this
+   * message again later (`retry`), or nothing more (`ended`: the next
+   * upload was sent as a message of its own, the share went back to the
+   * live queue, the post ended, or another consumer has it). Never
+   * answers `next`: the step sends what follows itself (`runJob`). Never
+   * fails.
    */
   const takeUploads = (jobId: string): Effect.Effect<FileStepResult> =>
     Effect.gen(function* () {

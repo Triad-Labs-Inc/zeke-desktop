@@ -156,7 +156,12 @@ interface Linked {
  * Dana is only in Slack. Slack's general (with `history` before the
  * boundary) is linked to Zeke's general; the history copy is left queued.
  */
-const linkGeneral = (team: SlackTeam, history: ReadonlyArray<FakeSlackMessage> = []) =>
+const linkGeneral = (
+  team: SlackTeam,
+  history: ReadonlyArray<FakeSlackMessage> = [],
+  /** Whether Ada is in Slack's general (she is unless a test says not). */
+  adaInGeneral = true,
+) =>
   Effect.gen(function* () {
     const teamId = team.slack.teams.test.id;
     const { ada, linus } = team.slack.people;
@@ -167,7 +172,7 @@ const linkGeneral = (team: SlackTeam, history: ReadonlyArray<FakeSlackMessage> =
       id: general,
       teamId,
       name: "general",
-      members: [ada.id, linus.id, dana],
+      members: adaInGeneral ? [ada.id, linus.id, dana] : [linus.id, dana],
     });
     team.slack.addChannel({ id: elsewhere, teamId, name: "elsewhere", members: [ada.id, dana] });
     for (const message of history) {
@@ -1198,6 +1203,93 @@ describe("files from Slack", () => {
           assert.deepStrictEqual(yield* stuck(1), [second]);
           assert.deepStrictEqual(yield* stuck(5), [second, first]);
           assert.deepStrictEqual(yield* stuck(5, []), []);
+        }),
+      ),
+    timeout,
+  );
+  it.live(
+    "file_unshared asks each link's own reader, so a private channel the other reader is not in keeps its copy; no answer drops nothing",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          // Readers that differ: general's is Linus (Ada is not in it), and a
+          // private Slack channel's is Ada (Linus is not in it).
+          const secret = "C0000SEC01";
+          team.slack.addChannel({
+            id: secret,
+            teamId: team.slack.teams.test.id,
+            name: "secret",
+            isPrivate: true,
+            members: [team.slack.people.ada.id, dana],
+          });
+          yield* linkGeneral(team, [], false);
+          const page = yield* expectJson(
+            yield* team.fetchSlack(workspaceSlackChannelsPath(team.workspaceId), {
+              headers: bearer(team.ada.token),
+            }),
+            200,
+            SlackChannelsPage,
+          );
+          const row = page.channels.find((channel) => channel.name === "secret");
+          yield* expectJson(
+            yield* team.fetchSlack(
+              workspaceSlackLinksPath(team.workspaceId),
+              jsonRequest("POST", team.ada.token, {
+                slackChannelId: row?.id ?? "",
+                target: { kind: "new" },
+              }),
+            ),
+            200,
+            SlackChannelLinked,
+          );
+          const both = fileIn(team, live(1), {
+            id: "F0000BTH01",
+            name: "both.txt",
+            bytes: plainBytes(40),
+            shares: { [general]: live(1), [secret]: live(2) },
+          });
+          yield* deliver(
+            team,
+            messageEvent(team, {
+              user: dana,
+              text: "in general",
+              ts: live(1),
+              files: [slackFileObject(both)],
+            }),
+            slackEvents.message(team.slack.teams.test.id, secret, {
+              type: "message",
+              user: dana,
+              text: "in secret",
+              ts: live(2),
+              files: [slackFileObject(both)],
+            }),
+          );
+          yield* team.takeFiles();
+          const [inGeneral, inSecret] = (yield* slackFiles(team)).map((entry) => entry.messageId);
+          assert.deepStrictEqual(
+            (yield* slackFiles(team)).map((entry) => entry.state),
+            ["copied", "copied"],
+          );
+          // Unshared from general only: general's copy goes, the private
+          // channel's stays, though Linus's answer would not show it.
+          team.slack.addFile({ ...both, shares: { [secret]: live(2) } });
+          yield* deliver(team, slackEvents.fileUnshared(team.slack.teams.test.id, both.id));
+          assert.deepStrictEqual(
+            (yield* slackFiles(team)).map((entry) => entry.messageId),
+            [inSecret],
+          );
+          assert.isDefined(inGeneral);
+          // Unshared there too, but Slack does not answer: nothing goes.
+          team.slack.addFile({ ...both, shares: {} });
+          team.slack.failNext("files.info");
+          yield* deliver(team, slackEvents.fileUnshared(team.slack.teams.test.id, both.id));
+          assert.deepStrictEqual(
+            (yield* slackFiles(team)).map((entry) => entry.messageId),
+            [inSecret],
+          );
+          // Its event again, answered: it goes.
+          yield* deliver(team, slackEvents.fileUnshared(team.slack.teams.test.id, both.id));
+          assert.deepStrictEqual(yield* slackFiles(team), []);
         }),
       ),
     timeout,

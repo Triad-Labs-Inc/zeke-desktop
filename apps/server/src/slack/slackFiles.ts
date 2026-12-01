@@ -560,8 +560,10 @@ export const makeSlackFiles = (deps: SlackFilesDeps) => {
    * `slackFileId` of team `teamId`: the file leaves every Zeke message of
    * that workspace that holds it (`dropSlackFiles`, its copy's bytes
    * deleted after), or, unshared, every one whose Slack channel Slack no
-   * longer shares it in (`files.info` with a reader of the first such
-   * message's link; a file Slack no longer has leaves them all). Neither
+   * longer shares it in: `files.info` once per link, with a reader of that
+   * link, each link judged only by its own Slack channel in that answer (a
+   * file Slack no longer has leaves the link's messages; no answer leaves
+   * them as they are). Neither
    * event names a channel (https://docs.slack.dev/reference/events/file_deleted,
    * https://docs.slack.dev/reference/events/file_unshared). Run in the
    * events request's background: never fails, and a failure leaves the
@@ -574,54 +576,53 @@ export const makeSlackFiles = (deps: SlackFilesDeps) => {
   }): Effect.Effect<void> =>
     Effect.gen(function* () {
       const holders = yield* deps.run(findSlackFileHolders(input));
-      const first = holders[0];
-      if (first === undefined) {
-        return;
-      }
-      // The Slack channels the file stays in: none for a deleted file.
-      let staysIn: ReadonlySet<string> = new Set();
-      if (input.kind === "unshared") {
-        const linked = yield* deps.run(findSlackFileLink(first));
-        if (typeof linked === "string") {
-          return;
-        }
-        const info = yield* deps.readSlack(linked, "files.info", 1, (token) =>
-          slackApi.fileInfo(token, input.slackFileId).pipe(
-            Effect.map((answer): SlackFileInfo | null => answer),
-            Effect.catchTag("SlackRefused", (refused) =>
-              refused.code === "file_not_found" || refused.code === "file_deleted"
-                ? Effect.succeed(null)
-                : Effect.fail(refused),
-            ),
-          ),
-        );
-        if (Option.isNone(info)) {
-          yield* Effect.logWarning("A Slack file unshared could not be read; it stays.");
-          return;
-        }
-        staysIn = new Set(info.value?.channelIds ?? []);
-      }
-      for (const holder of holders) {
-        if (staysIn.has(holder.slackChannelId)) {
-          continue;
-        }
-        const linked = yield* deps.run(findSlackFileLink(holder));
+      // One link at a time, each judged by its own reader: a reader sees
+      // only the channels it is in, so another link's private channel
+      // would be missing from its answer.
+      const byLink = Map.groupBy(holders, (holder) => holder.linkId);
+      for (const [linkId, ofLink] of byLink) {
+        const linked = yield* deps.run(findSlackFileLink({ linkId }));
         if (typeof linked === "string") {
           continue;
         }
-        const dropped = yield* deps
-          .run(dropSlackFiles(linked, { slackTs: holder.slackTs, keep: holder.keep }))
-          .pipe(
-            Effect.catchTags({
-              SlackLinkChanged: () => Effect.succeed({ kind: "unlinked" } as const),
-              SlackPersonGone: () => Effect.succeed({ kind: "unlinked" } as const),
-            }),
-          );
-        if (dropped.kind === "dropped") {
-          yield* deps.removeFiles(dropped.removed);
-          yield* tellSlackSyncChanged(dropped.place, dropped.change).pipe(
-            Effect.provideService(Rooms, deps.rooms),
-          );
+        if (input.kind === "unshared") {
+          const info = yield* deps
+            .readSlack(linked, "files.info", 1, (token) =>
+              slackApi.fileInfo(token, input.slackFileId).pipe(
+                Effect.map((answer): SlackFileInfo | null => answer),
+                Effect.catchTag("SlackRefused", (refused) =>
+                  refused.code === "file_not_found" || refused.code === "file_deleted"
+                    ? Effect.succeed(null)
+                    : Effect.fail(refused),
+                ),
+              ),
+            )
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          if (Option.isNone(info)) {
+            // No answer for this link: its copies stay.
+            yield* Effect.logWarning("A Slack file unshared could not be read; it stays.");
+            continue;
+          }
+          // Still shared in this link's Slack channel: it stays here.
+          if (info.value !== null && info.value.channelIds.includes(linked.slackChannelId)) {
+            continue;
+          }
+        }
+        for (const holder of ofLink) {
+          const dropped = yield* deps
+            .run(dropSlackFiles(linked, { slackTs: holder.slackTs, keep: holder.keep }))
+            .pipe(
+              Effect.catchTags({
+                SlackLinkChanged: () => Effect.succeed({ kind: "unlinked" } as const),
+                SlackPersonGone: () => Effect.succeed({ kind: "unlinked" } as const),
+              }),
+            );
+          if (dropped.kind === "dropped") {
+            yield* deps.removeFiles(dropped.removed);
+            yield* tellSlackSyncChanged(dropped.place, dropped.change).pipe(
+              Effect.provideService(Rooms, deps.rooms),
+            );
+          }
         }
       }
     }).pipe(
