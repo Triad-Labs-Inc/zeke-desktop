@@ -13,7 +13,11 @@ import {
   ReplyNotAllowed,
   SlackAlreadyConnected,
   SlackConnectNotFound,
+  SlackMatchTaken,
+  SlackNotConnected,
   SlackNotSetUp,
+  SlackOtherTeam,
+  SlackPersonNotFound,
   SlackTeamTaken,
   SlackTooManyAttempts,
   TooManyFileWrites,
@@ -157,6 +161,18 @@ export const slackAlreadyConnected = new SlackAlreadyConnected({
 export const slackTooManyAttempts = new SlackTooManyAttempts({
   message: "Too many Slack connections wait to finish.",
 });
+
+/** Only connecting one's own account and Refresh answer it: Slack is not connected here. */
+export const slackNotConnected = new SlackNotConnected({ message: "Slack is not connected." });
+
+/** Only finishing one's own account answers it: the account is of another Slack workspace. */
+export const slackOtherTeam = new SlackOtherTeam({ message: "Another Slack workspace." });
+
+/** Only matching answers it: no such Slack person to match. */
+export const slackPersonNotFound = new SlackPersonNotFound({ message: "No such person." });
+
+/** Only matching answers it: that member is matched to another Slack person. */
+export const slackMatchTaken = new SlackMatchTaken({ message: "That member is matched." });
 
 /** What every route under a workspace can refuse with: a role that may not, or a bad request. */
 export const notAllowedOrInvalid = [notAllowed, invalidRequest] as const;

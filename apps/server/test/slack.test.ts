@@ -834,7 +834,12 @@ describe("the callback page", () => {
             200,
             Workspace,
           );
-          const { html } = yield* connectUntilCode(team, team.eve, team.slack.people.linus, named.id);
+          const { html } = yield* connectUntilCode(
+            team,
+            team.eve,
+            team.slack.people.linus,
+            named.id,
+          );
           assert.include(html, "&lt;b&gt;Acme&lt;/b&gt; &amp; &quot;Co&quot;");
           assert.notInclude(html, "<b>Acme</b>");
         }),

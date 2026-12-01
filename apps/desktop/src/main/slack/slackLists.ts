@@ -1,6 +1,9 @@
 import type {
   SlackConnecting,
   SlackConnection,
+  SlackConnectPurpose,
+  SlackPeoplePage,
+  SlackPerson,
   SlackStatus,
   SlackWorkspaceView,
 } from "@zeke/shared";
@@ -45,7 +48,17 @@ import type { SlackFinishCode } from "./slackCode.ts";
  *   press of Open Zeke on Slack's page still open sends a code this run
  *   cannot know finished. A pasted code always says so, since a mistyped
  *   paste must not pass in silence.
- * - Disconnects are kept per workspace (`disconnecting`).
+ * - A connection is for the workspace or for the person's own account
+ *   (`purpose`, on the start and its attempt); the view says which while
+ *   one is under way (`connectingPurpose`), so the right row shows it.
+ * - Disconnects, of the workspace and of the person's own account, and
+ *   Refresh from Slack are kept per workspace (`disconnecting`,
+ *   `disconnectingAccount`, `refreshing`).
+ * - The People tab (`people`) loads only once the window asks for it, for
+ *   one search at a time, page after page; a new search starts again from
+ *   the first page, and only the latest load counts. A reload after a
+ *   change (`SlackChanged`) keeps what is shown until its answer. Another
+ *   workspace starts without it.
  */
 
 /** How many of this run's starts are remembered by their attempt's id. */
@@ -66,6 +79,8 @@ export interface StartedConnect {
   /** The server's id of the attempt; `undefined` while opening. */
   readonly attemptId: string | undefined;
   readonly stage: "opening" | "waiting";
+  /** The workspace, or the person's own account. */
+  readonly purpose: SlackConnectPurpose;
 }
 
 /** A start of this run, by its attempt's id. */
@@ -73,6 +88,20 @@ export interface KnownAttempt {
   readonly attemptId: string;
   readonly accountId: string;
   readonly workspaceId: string;
+  readonly purpose: SlackConnectPurpose;
+}
+
+/** The People tab: the pages loaded for one search. */
+export interface PeopleState {
+  readonly query: string;
+  readonly status: SlackStatus;
+  readonly rows: ReadonlyArray<SlackPerson>;
+  readonly nextCursor: string | null;
+  readonly matchedUserIds: ReadonlyArray<string>;
+  /** The load out, if any: its number, and whether it adds the next page. */
+  readonly load: { readonly number: number; readonly more: boolean } | undefined;
+  /** The people whose match is being saved. */
+  readonly matching: ReadonlyArray<string>;
 }
 
 /** A finish being sent: whose attempt it is for, when that is known. */
@@ -116,8 +145,14 @@ export interface SlackState {
   readonly lastFinishedCode: string | undefined;
   /** The workspaces a disconnect is out for, as {@link workspaceKey}s. */
   readonly disconnecting: ReadonlyArray<string>;
+  /** The workspaces a disconnect of the person's own account is out for. */
+  readonly disconnectingAccount: ReadonlyArray<string>;
+  /** The workspaces a Refresh from Slack is out for. */
+  readonly refreshing: ReadonlyArray<string>;
   readonly load: number | undefined;
   readonly lastLoad: number;
+  readonly people: PeopleState | undefined;
+  readonly lastPeopleLoad: number;
   readonly notice: string | null;
 }
 
@@ -132,8 +167,12 @@ export const noSlack: SlackState = {
   pendingCode: undefined,
   lastFinishedCode: undefined,
   disconnecting: [],
+  disconnectingAccount: [],
+  refreshing: [],
   load: undefined,
   lastLoad: 0,
+  people: undefined,
+  lastPeopleLoad: 0,
   notice: null,
 };
 
@@ -146,7 +185,10 @@ const keptAcrossTargets = (state: SlackState) => ({
   pendingCode: state.pendingCode,
   lastFinishedCode: state.lastFinishedCode,
   disconnecting: state.disconnecting,
+  disconnectingAccount: state.disconnectingAccount,
+  refreshing: state.refreshing,
   lastLoad: state.lastLoad,
+  lastPeopleLoad: state.lastPeopleLoad,
 });
 
 /** One key per workspace through one account. */
@@ -379,37 +421,56 @@ export const isQuietNotFound = (
       code.attempt.workspaceId === state.target.workspaceId)) &&
   state.connection?.workspace?.status === "connected";
 
+/** The actions kept per workspace while they are out. */
+export type WorkspaceAction = "disconnecting" | "disconnectingAccount" | "refreshing";
+
+/** Marks an action out, or no longer out, for one workspace. */
+export const withActionOut = (
+  state: SlackState,
+  action: WorkspaceAction,
+  accountId: string,
+  workspaceId: string,
+  out: boolean,
+): SlackState => {
+  const key = workspaceKey(accountId, workspaceId);
+  const others = state[action].filter((candidate) => candidate !== key);
+  return { ...state, [action]: out ? [...others, key] : others };
+};
+
 /** Marks a disconnect out, or no longer out, for one workspace. */
 export const withDisconnecting = (
   state: SlackState,
   accountId: string,
   workspaceId: string,
   out: boolean,
-): SlackState => {
-  const key = workspaceKey(accountId, workspaceId);
-  const others = state.disconnecting.filter((candidate) => candidate !== key);
-  return { ...state, disconnecting: out ? [...others, key] : others };
-};
+): SlackState => withActionOut(state, "disconnecting", accountId, workspaceId, out);
 
 /**
- * How far a connection of the target has got: its start's stage, or
- * `finishing` while a finish is out for its attempt, its workspace, or no
- * known attempt (a pasted code finishes from the page on screen).
+ * How far a connection of the target has got, and what it is for: its
+ * start's stage, or `finishing` while a finish is out for its attempt, its
+ * workspace, or no known attempt (a pasted code finishes from the page on
+ * screen, for whatever the target's start is for, else the workspace).
  */
-const connectingOf = (state: SlackState, target: SlackTarget): SlackConnecting => {
+const connectingOf = (
+  state: SlackState,
+  target: SlackTarget,
+): { readonly stage: SlackConnecting; readonly purpose: SlackConnectPurpose } => {
   const { finishing } = state;
-  const startedHere = startedFor(state, target.accountId, target.workspaceId);
+  const started = startedFor(state, target.accountId, target.workspaceId)
+    ? state.started
+    : undefined;
   if (finishing !== undefined) {
     const attempt = finishing.attempt;
-    if (
-      attempt === undefined
-        ? true
-        : attempt.accountId === target.accountId && attempt.workspaceId === target.workspaceId
-    ) {
-      return "finishing";
+    if (attempt === undefined) {
+      return { stage: "finishing", purpose: started?.purpose ?? "workspace" };
+    }
+    if (attempt.accountId === target.accountId && attempt.workspaceId === target.workspaceId) {
+      return { stage: "finishing", purpose: attempt.purpose };
     }
   }
-  return startedHere ? (state.started?.stage ?? "idle") : "idle";
+  return started === undefined
+    ? { stage: "idle", purpose: "workspace" }
+    : { stage: started.stage, purpose: started.purpose };
 };
 
 /** The window's view of the target, with a connection started for it. */
@@ -418,13 +479,172 @@ export const slackForView = (state: SlackState): SlackWorkspaceView | null => {
   if (target === undefined) {
     return null;
   }
+  const key = workspaceKey(target.accountId, target.workspaceId);
+  const connecting = connectingOf(state, target);
+  const { people } = state;
   return {
     accountId: target.accountId,
     workspaceId: target.workspaceId,
     status: state.status,
     connection: state.connection,
-    connecting: connectingOf(state, target),
+    connecting: connecting.stage,
+    connectingPurpose: connecting.purpose,
     canRetryFinish: heldCodeOnScreen(state) !== undefined,
-    disconnecting: state.disconnecting.includes(workspaceKey(target.accountId, target.workspaceId)),
+    disconnecting: state.disconnecting.includes(key),
+    disconnectingAccount: state.disconnectingAccount.includes(key),
+    refreshing: state.refreshing.includes(key),
+    people:
+      people === undefined
+        ? null
+        : {
+            query: people.query,
+            status: people.status,
+            people: people.rows,
+            hasMore: people.nextCursor !== null,
+            loadingMore: people.load?.more === true,
+            matchedUserIds: people.matchedUserIds,
+            matching: people.matching,
+          },
+  };
+};
+
+/** A load of the People tab to run. */
+export interface StartedPeopleLoad {
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly token: string;
+  readonly number: number;
+  readonly query: string;
+  readonly cursor: string | null;
+}
+
+/**
+ * Starts a load of the People tab, if the target has a token:
+ *
+ * - `search`: the first page of `query`. A new search shows nothing until
+ *   its answer; the same one again (a reload) keeps what is shown.
+ * - `more`: the next page of the search shown, if there is one and no
+ *   load is out.
+ */
+export const startPeopleLoad = (
+  state: SlackState,
+  request: { readonly kind: "search"; readonly query: string } | { readonly kind: "more" },
+): readonly [StartedPeopleLoad | undefined, SlackState] => {
+  const { target, people } = state;
+  if (target === undefined || target.token === undefined) {
+    return [undefined, state];
+  }
+  const number = state.lastPeopleLoad + 1;
+  const started = (query: string, cursor: string | null) => ({
+    accountId: target.accountId,
+    workspaceId: target.workspaceId,
+    token: target.token ?? "",
+    number,
+    query,
+    cursor,
+  });
+  if (request.kind === "more") {
+    if (people === undefined || people.nextCursor === null || people.load !== undefined) {
+      return [undefined, state];
+    }
+    return [
+      started(people.query, people.nextCursor),
+      {
+        ...state,
+        lastPeopleLoad: number,
+        people: { ...people, load: { number, more: true } },
+      },
+    ];
+  }
+  const same = people !== undefined && people.query === request.query;
+  return [
+    started(request.query, null),
+    {
+      ...state,
+      lastPeopleLoad: number,
+      people: {
+        query: request.query,
+        status: same ? people.status : "loading",
+        rows: same ? people.rows : [],
+        nextCursor: same ? people.nextCursor : null,
+        matchedUserIds: people?.matchedUserIds ?? [],
+        load: { number, more: false },
+        matching: people?.matching ?? [],
+      },
+    },
+  ];
+};
+
+/**
+ * Records the answer of People load `number` (`undefined` for a failure),
+ * if it is still the latest: a first page replaces the rows, the next
+ * page adds its own. A failure keeps the rows and says `unreachable`.
+ */
+export const finishPeopleLoad = (
+  state: SlackState,
+  number: number,
+  page: SlackPeoplePage | undefined,
+): SlackState => {
+  const { people } = state;
+  if (people === undefined || people.load?.number !== number) {
+    return state;
+  }
+  if (page === undefined) {
+    return { ...state, people: { ...people, status: "unreachable", load: undefined } };
+  }
+  const known = new Set(people.load.more ? people.rows.map((row) => row.id) : []);
+  return {
+    ...state,
+    people: {
+      ...people,
+      status: "loaded",
+      rows: people.load.more
+        ? [...people.rows, ...page.people.filter((row) => !known.has(row.id))]
+        : page.people,
+      nextCursor: page.nextCursor,
+      matchedUserIds: page.matchedUserIds,
+      load: undefined,
+    },
+  };
+};
+
+/** Marks `personId`'s match as being saved, or saved (`saving` false). */
+export const withMatching = (state: SlackState, personId: string, saving: boolean): SlackState => {
+  const { people } = state;
+  if (people === undefined) {
+    return state;
+  }
+  const others = people.matching.filter((id) => id !== personId);
+  return { ...state, people: { ...people, matching: saving ? [...others, personId] : others } };
+};
+
+/**
+ * Puts a match's answer in place, if the target is still `workspaceId`:
+ * the person's row, and who is matched.
+ */
+export const withPersonMatched = (
+  state: SlackState,
+  workspaceId: string,
+  person: SlackPerson,
+): SlackState => {
+  const { people } = state;
+  if (people === undefined || state.target?.workspaceId !== workspaceId) {
+    return state;
+  }
+  const before = people.rows.find((row) => row.id === person.id);
+  const matched = new Set(people.matchedUserIds);
+  if (before?.match !== null && before?.match !== undefined) {
+    matched.delete(before.match.userId);
+  }
+  if (person.match !== null) {
+    matched.add(person.match.userId);
+  }
+  return {
+    ...state,
+    people: {
+      ...people,
+      rows: people.rows.map((row) => (row.id === person.id ? person : row)),
+      matchedUserIds: [...matched],
+    },
   };
 };

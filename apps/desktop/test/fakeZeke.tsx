@@ -161,7 +161,13 @@ type SlackCall =
   | "pasteSlackCode"
   | "retrySlackConnect"
   | "cancelSlackConnect"
-  | "disconnectSlack";
+  | "disconnectSlack"
+  | "connectOwnSlack"
+  | "disconnectOwnSlack"
+  | "refreshSlackPeople"
+  | "searchSlackPeople"
+  | "moreSlackPeople"
+  | "matchSlackPerson";
 
 export const emptyJoin: JoinViewEncoded = { _tag: "JoinView", invite: null, notice: null };
 
@@ -663,6 +669,18 @@ export function stubZeke(
     cancelSlackConnect: () => respondSlack("cancelSlackConnect"),
     disconnectSlack: (accountId, workspaceId) =>
       respondSlack("disconnectSlack", accountId, workspaceId),
+    connectOwnSlack: (accountId, workspaceId) =>
+      respondSlack("connectOwnSlack", accountId, workspaceId),
+    disconnectOwnSlack: (accountId, workspaceId) =>
+      respondSlack("disconnectOwnSlack", accountId, workspaceId),
+    refreshSlackPeople: (accountId, workspaceId) =>
+      respondSlack("refreshSlackPeople", accountId, workspaceId),
+    searchSlackPeople: (accountId, workspaceId, query) =>
+      respondSlack("searchSlackPeople", accountId, workspaceId, query),
+    moreSlackPeople: (accountId, workspaceId) =>
+      respondSlack("moreSlackPeople", accountId, workspaceId),
+    matchSlackPerson: (accountId, workspaceId, personId, userId) =>
+      respondSlack("matchSlackPerson", accountId, workspaceId, personId, userId),
     onSlackChanged: (listener) => {
       slackListeners.add(listener);
       return () => slackListeners.delete(listener);

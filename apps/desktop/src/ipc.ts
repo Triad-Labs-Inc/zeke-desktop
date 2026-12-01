@@ -70,6 +70,12 @@ export const IpcChannel = {
   retrySlackConnect: "slack:retry-connect",
   cancelSlackConnect: "slack:cancel-connect",
   disconnectSlack: "slack:disconnect",
+  connectOwnSlack: "slack:connect-own",
+  disconnectOwnSlack: "slack:disconnect-own",
+  refreshSlackPeople: "slack:refresh-people",
+  searchSlackPeople: "slack:search-people",
+  moreSlackPeople: "slack:more-people",
+  matchSlackPerson: "slack:match-person",
   /** Main to window: the Slack connection, a connection's progress or the notice changed. */
   slackChanged: "slack:changed",
   getJoin: "join:get",
@@ -243,6 +249,12 @@ export const slackChannels = [
   IpcChannel.retrySlackConnect,
   IpcChannel.cancelSlackConnect,
   IpcChannel.disconnectSlack,
+  IpcChannel.connectOwnSlack,
+  IpcChannel.disconnectOwnSlack,
+  IpcChannel.refreshSlackPeople,
+  IpcChannel.searchSlackPeople,
+  IpcChannel.moreSlackPeople,
+  IpcChannel.matchSlackPerson,
 ] as const;
 
 export type SlackChannel = (typeof slackChannels)[number];
@@ -540,6 +552,27 @@ export interface ZekeApi {
   cancelSlackConnect(): Promise<SlackViewEncoded>;
   /** Disconnects the workspace on screen from Slack. Owners and admins. */
   disconnectSlack(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
+  /** Starts connecting the person's own Slack account: Slack opens in the system browser. */
+  connectOwnSlack(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
+  /** Disconnects the person's own Slack account in the workspace on screen. */
+  disconnectOwnSlack(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
+  /** Reads the people from Slack again. Owners and admins. */
+  refreshSlackPeople(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
+  /** Loads the People tab's first page for a search (empty for everyone). */
+  searchSlackPeople(
+    accountId: string,
+    workspaceId: string,
+    query: string,
+  ): Promise<SlackViewEncoded>;
+  /** Loads the People tab's next page. */
+  moreSlackPeople(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
+  /** Matches a Slack person to a member, or `null` for "Not in Zeke". Owners and admins. */
+  matchSlackPerson(
+    accountId: string,
+    workspaceId: string,
+    personId: string,
+    userId: string | null,
+  ): Promise<SlackViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onSlackChanged(listener: (view: SlackViewEncoded) => void): () => void;
 

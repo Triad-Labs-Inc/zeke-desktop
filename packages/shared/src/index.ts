@@ -576,6 +576,7 @@ export {
 } from "./Slack.ts";
 export {
   SlackConnecting,
+  SlackPeopleView,
   SlackStatus,
   SlackView,
   type SlackViewEncoded,

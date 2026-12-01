@@ -133,9 +133,7 @@ const readPeopleInBackground = (
   readPeople: Effect.Effect<{ readonly ended: boolean }>,
 ) =>
   tellSlackChangedAfter(
-    readPeople.pipe(
-      Effect.map((outcome) => (outcome.ended ? [workspaceId] : [])),
-    ),
+    readPeople.pipe(Effect.map((outcome) => (outcome.ended ? [workspaceId] : []))),
   );
 
 /** `POST /api/workspaces/<id>/slack/refresh`. */

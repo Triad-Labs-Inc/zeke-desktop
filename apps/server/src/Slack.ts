@@ -633,7 +633,11 @@ export class Slack extends Context.Service<
      * Marks the account whose token `token` is dead (`markSlackAccountDead`),
      * logs it in a fixed sentence and tells the room. Never fails.
      */
-    const accountTokenDead = (owner: TokenOwner, tokenIv: Uint8Array, reason: "slack" | "unreadable") =>
+    const accountTokenDead = (
+      owner: TokenOwner,
+      tokenIv: Uint8Array,
+      reason: "slack" | "unreadable",
+    ) =>
       run(
         markSlackAccountDead({
           workspaceId: owner.workspaceId,

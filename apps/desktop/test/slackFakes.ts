@@ -31,8 +31,22 @@ interface FakeAttempt {
   readonly workspaceId: string;
   readonly userId: string;
   readonly code: string;
+  readonly purpose: "workspace" | "own";
   used: boolean;
 }
+
+/** A person of the fake server's Slack, as the People tab shows them. */
+export interface FakeSlackPerson {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: "person" | "app";
+  readonly company: string | null;
+  readonly external: boolean;
+  match: { userId: string; name: string; how: "email" | "admin" } | null;
+}
+
+/** The fake People tab's page size, small so tests page. */
+export const fakePeoplePageSize = 3;
 
 const connectedAt = "2026-12-02T10:00:00.000Z";
 
@@ -48,11 +62,14 @@ export const installSlackRoutes = (server: FakeServer) => {
   >();
   const accounts = new Map<string, "connected" | "revoked">();
   const attempts: Array<FakeAttempt> = [];
-  const routes = { available: true, connections, accounts, attempts };
+  const people = new Map<string, Array<FakeSlackPerson>>();
+  const routes = { available: true, connections, accounts, attempts, people, refreshes: 0 };
+  const peopleOf = (workspaceId: string) => people.get(workspaceId) ?? [];
 
   const connectionOf = (workspaceId: string, userId: string) => {
     const workspace = connections.get(workspaceId);
     const account = accounts.get(`${workspaceId}/${userId}`);
+    const listed = people.get(workspaceId);
     return {
       _tag: "SlackConnection",
       available: routes.available,
@@ -65,15 +82,26 @@ export const installSlackRoutes = (server: FakeServer) => {
               revokedReason: account === "revoked" ? "slack" : null,
               connectedAt,
             },
+      // Only a test that gives the workspace people answers their summary.
+      ...(listed === undefined
+        ? {}
+        : {
+            people: {
+              readAt: connectedAt,
+              count: listed.length,
+              ownPersonFound: listed.some((person) => person.match?.userId === userId),
+            },
+          }),
     };
   };
 
   const answering = server.answer;
   server.answer = async (input, init) => {
     const url = requestUrl(input);
-    const workspaceMatch = /^\/api\/workspaces\/([^/]+)\/slack(?:\/(connect|disconnect))?$/.exec(
-      url.pathname,
-    );
+    const workspaceMatch =
+      /^\/api\/workspaces\/([^/]+)\/slack(?:\/(connect|disconnect|account\/disconnect|refresh|people|people\/[^/]+\/match))?$/.exec(
+        url.pathname,
+      );
     if (workspaceMatch === null && url.pathname !== "/api/slack/connect/finish") {
       return answering(input, init);
     }
@@ -103,12 +131,14 @@ export const installSlackRoutes = (server: FakeServer) => {
         return json(404, { _tag: "SlackConnectNotFound", message: "No." });
       }
       attempt.used = true;
-      connections.set(attempt.workspaceId, {
-        teamName: "Example Team",
-        status: "connected",
-        connectedByName: user.name,
-        disconnectedBy: null,
-      });
+      if (attempt.purpose === "workspace") {
+        connections.set(attempt.workspaceId, {
+          teamName: "Example Team",
+          status: "connected",
+          connectedByName: user.name,
+          disconnectedBy: null,
+        });
+      }
       accounts.set(`${attempt.workspaceId}/${user.id}`, "connected");
       return json(200, {
         _tag: "SlackConnectFinished",
@@ -130,20 +160,101 @@ export const installSlackRoutes = (server: FakeServer) => {
         ? json(200, connectionOf(workspaceId, user.id))
         : new Response("Not found", { status: 404 });
     }
+    if (action === "people") {
+      if (method !== "GET") return new Response("Not found", { status: 404 });
+      if (role === "guest") return json(403, { _tag: "WorkspaceActionNotAllowed", message: "" });
+      const query = (url.searchParams.get("query") ?? "").toLowerCase();
+      const start = Number(url.searchParams.get("cursor") ?? "0");
+      const matching = peopleOf(workspaceId).filter((person) =>
+        person.name.toLowerCase().includes(query),
+      );
+      const page = matching.slice(start, start + fakePeoplePageSize);
+      return json(200, {
+        _tag: "SlackPeoplePage",
+        people: page,
+        nextCursor:
+          start + fakePeoplePageSize < matching.length ? String(start + fakePeoplePageSize) : null,
+        matchedUserIds: peopleOf(workspaceId).flatMap((person) =>
+          person.match === null ? [] : [person.match.userId],
+        ),
+      });
+    }
+    const matchAction = /^people\/([^/]+)\/match$/.exec(action);
+    if (matchAction !== null) {
+      if (method !== "PUT" || headers["content-type"] !== "application/json") {
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+      }
+      if (!canManageSlack(role)) {
+        return json(403, { _tag: "WorkspaceActionNotAllowed", message: "" });
+      }
+      const person = peopleOf(workspaceId).find(
+        (candidate) => candidate.id === decodeURIComponent(matchAction[1] ?? ""),
+      );
+      if (person === undefined || person.kind === "app" || person.external) {
+        return json(404, { _tag: "SlackPersonNotFound", message: "No." });
+      }
+      const parsed: unknown = JSON.parse(body ?? "{}");
+      const given =
+        typeof parsed === "object" && parsed !== null && "userId" in parsed
+          ? parsed.userId
+          : undefined;
+      const userId = typeof given === "string" ? given : null;
+      if (userId === null) {
+        person.match = null;
+      } else {
+        const member = server.workspaces
+          .find((candidate) => candidate.id === workspaceId)
+          ?.roles.has(userId);
+        if (member !== true) {
+          return json(404, { _tag: "MemberNotFound", message: "No." });
+        }
+        if (
+          peopleOf(workspaceId).some(
+            (other) => other.id !== person.id && other.match?.userId === userId,
+          )
+        ) {
+          return json(409, { _tag: "SlackMatchTaken", message: "Taken." });
+        }
+        person.match = { userId, name: `Member ${userId}`, how: "admin" };
+      }
+      return json(200, { _tag: "SlackPersonMatched", person });
+    }
     if (method !== "POST" || headers["content-type"] !== "application/json") {
       return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
     }
-    if (!canManageSlack(role)) {
+    if (action === "account/disconnect") {
+      accounts.delete(`${workspaceId}/${user.id}`);
+      return json(200, connectionOf(workspaceId, user.id));
+    }
+    const parsedStart: unknown = action === "connect" ? JSON.parse(body ?? "{}") : {};
+    const purpose =
+      typeof parsedStart === "object" &&
+      parsedStart !== null &&
+      "purpose" in parsedStart &&
+      parsedStart.purpose === "own"
+        ? "own"
+        : "workspace";
+    if (purpose === "workspace" && !canManageSlack(role)) {
       return json(403, { _tag: "WorkspaceActionNotAllowed", message: "" });
+    }
+    if (action === "refresh") {
+      if (connections.get(workspaceId)?.status !== "connected") {
+        return json(409, { _tag: "SlackNotConnected", message: "Not connected." });
+      }
+      routes.refreshes += 1;
+      return json(200, connectionOf(workspaceId, user.id));
     }
     if (action === "connect") {
       if (!routes.available) {
         return json(409, { _tag: "SlackNotSetUp", message: "Not set up." });
       }
+      if (purpose === "own" && connections.get(workspaceId)?.status !== "connected") {
+        return json(409, { _tag: "SlackNotConnected", message: "Not connected." });
+      }
       const number = attempts.length + 1;
       const code = `FakeFinishCode${String(number).padStart(29, "0")}`;
       const id = `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
-      attempts.push({ id, workspaceId, userId: user.id, code, used: false });
+      attempts.push({ id, workspaceId, userId: user.id, code, purpose, used: false });
       return json(200, {
         _tag: "SlackConnectStarted",
         authorizeUrl: `https://slack.com/oauth/v2/authorize?client_id=0000.0001&state=fake-state-${number}`,

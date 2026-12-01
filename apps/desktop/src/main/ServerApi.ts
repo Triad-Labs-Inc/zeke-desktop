@@ -124,14 +124,25 @@ import {
   SlackConnectFinished,
   slackConnectFinishPath,
   type SlackConnectNotFound,
+  type SlackConnectPurpose,
   SlackConnectStarted,
+  type SlackMatchTaken,
+  type SlackNotConnected,
   type SlackNotSetUp,
+  type SlackOtherTeam,
+  SlackPeoplePage,
+  type SlackPersonNotFound,
+  SlackPersonMatched,
   type SlackTeamTaken,
   type SlackTooManyAttempts,
   StartSlackConnectRequest,
+  workspaceSlackAccountDisconnectPath,
   workspaceSlackConnectPath,
   workspaceSlackDisconnectPath,
   workspaceSlackPath,
+  workspaceSlackPeoplePath,
+  workspaceSlackPersonMatchPath,
+  workspaceSlackRefreshPath,
 } from "@zeke/shared";
 import { Context, type DateTime, type Duration, Effect, Layer, Schema } from "effect";
 import { fileKinds, type FileKind } from "@zeke/shared/messageFileRules";
@@ -154,7 +165,11 @@ import {
   refusalTagOf,
   slackAlreadyConnected,
   slackConnectNotFound,
+  slackMatchTaken,
+  slackNotConnected,
   slackNotSetUp,
+  slackOtherTeam,
+  slackPersonNotFound,
   slackTeamTaken,
   slackTooManyAttempts,
   tooManyFileWrites,
@@ -270,6 +285,8 @@ const decodeSlackConnection = Schema.decodeUnknownEffect(SlackConnection);
 const decodeSlackConnectStarted = Schema.decodeUnknownEffect(SlackConnectStarted);
 const decodeSlackConnectFinished = Schema.decodeUnknownEffect(SlackConnectFinished);
 const encodeStartSlackConnect = Schema.encodeEffect(StartSlackConnectRequest);
+const decodeSlackPeoplePage = Schema.decodeUnknownEffect(SlackPeoplePage);
+const decodeSlackPersonMatched = Schema.decodeUnknownEffect(SlackPersonMatched);
 
 /** Every way a workspace call can fail. None of them holds a token or a body. */
 export type WorkspaceCallFailure =
@@ -310,6 +327,11 @@ export type SlackCallFailure =
   | SlackTeamTaken
   | SlackAlreadyConnected
   | SlackTooManyAttempts
+  | SlackNotConnected
+  | SlackOtherTeam
+  | SlackPersonNotFound
+  | SlackMatchTaken
+  | MemberNotFound
   | RequestNotEncoded;
 
 /**
@@ -941,13 +963,15 @@ export class ServerApi extends Context.Service<
     ): Effect.Effect<SlackConnection, SlackCallFailure>;
 
     /**
-     * Starts connecting the workspace to Slack, at `POST …/slack/connect`:
-     * answers Slack's address, for the system browser. Owners and admins.
+     * Starts connecting Slack, at `POST …/slack/connect`: answers Slack's
+     * address, for the system browser. The workspace (owners and admins),
+     * or the person's own account (`own`: anyone, once connected).
      */
     startSlackConnect(
       token: string,
       workspaceId: string,
       desktopBuild: "installed" | "development",
+      purpose?: SlackConnectPurpose,
     ): Effect.Effect<SlackConnectStarted, SlackCallFailure>;
 
     /**
@@ -964,6 +988,36 @@ export class ServerApi extends Context.Service<
       token: string,
       workspaceId: string,
     ): Effect.Effect<SlackConnection, SlackCallFailure>;
+
+    /** Disconnects the person's own Slack account, at `POST …/slack/account/disconnect`. */
+    disconnectSlackAccount(
+      token: string,
+      workspaceId: string,
+    ): Effect.Effect<SlackConnection, SlackCallFailure>;
+
+    /** Reads the people from Slack again, at `POST …/slack/refresh`. Owners and admins. */
+    refreshSlackPeople(
+      token: string,
+      workspaceId: string,
+    ): Effect.Effect<SlackConnection, SlackCallFailure>;
+
+    /** One page of the people read from Slack, at `GET …/slack/people`. Everyone but guests. */
+    listSlackPeople(
+      token: string,
+      workspaceId: string,
+      page: { readonly query: string; readonly cursor: string | null },
+    ): Effect.Effect<SlackPeoplePage, SlackCallFailure>;
+
+    /**
+     * Matches a Slack person to a member, or `null` for "Not in Zeke", at
+     * `PUT …/slack/people/<id>/match`. Owners and admins.
+     */
+    matchSlackPerson(
+      token: string,
+      workspaceId: string,
+      personId: string,
+      userId: string | null,
+    ): Effect.Effect<SlackPersonMatched, SlackCallFailure>;
 
     /** What an invite code is for, from `POST /api/invites/preview`. No token. */
     previewInvite(code: string): Effect.Effect<InvitePreview, InvitePreviewFailure>;
@@ -1448,15 +1502,13 @@ const makeServerApi = ({
         decodeSlackConnection,
       ),
 
-    startSlackConnect: (token, workspaceId, desktopBuild) =>
+    startSlackConnect: (token, workspaceId, desktopBuild, purpose = "workspace") =>
       Effect.gen(function* () {
-        const body = yield* encodeBody(
-          encodeStartSlackConnect({ purpose: "workspace", desktopBuild }),
-        );
+        const body = yield* encodeBody(encodeStartSlackConnect({ purpose, desktopBuild }));
         return yield* sendReadingRefusals(
           workspaceSlackConnectPath(workspaceId),
           jsonRequest("POST", body, bearer(token)),
-          [noSuchWorkspace, slackNotSetUp, slackTooManyAttempts],
+          [noSuchWorkspace, slackNotSetUp, slackTooManyAttempts, slackNotConnected],
           decodeSlackConnectStarted,
         );
       }),
@@ -1465,7 +1517,14 @@ const makeServerApi = ({
       sendReadingRefusals(
         slackConnectFinishPath,
         jsonRequest("POST", JSON.stringify({ code }), bearer(token)),
-        [slackNotSetUp, slackConnectNotFound, slackTeamTaken, slackAlreadyConnected],
+        [
+          slackNotSetUp,
+          slackConnectNotFound,
+          slackTeamTaken,
+          slackAlreadyConnected,
+          slackNotConnected,
+          slackOtherTeam,
+        ],
         decodeSlackConnectFinished,
       ),
 
@@ -1475,6 +1534,43 @@ const makeServerApi = ({
         bodylessJsonRequest("POST", bearer(token)),
         [noSuchWorkspace],
         decodeSlackConnection,
+      ),
+
+    disconnectSlackAccount: (token, workspaceId) =>
+      sendReadingRefusals(
+        workspaceSlackAccountDisconnectPath(workspaceId),
+        bodylessJsonRequest("POST", bearer(token)),
+        [noSuchWorkspace],
+        decodeSlackConnection,
+      ),
+
+    refreshSlackPeople: (token, workspaceId) =>
+      sendReadingRefusals(
+        workspaceSlackRefreshPath(workspaceId),
+        bodylessJsonRequest("POST", bearer(token)),
+        [noSuchWorkspace, slackNotConnected],
+        decodeSlackConnection,
+      ),
+
+    listSlackPeople: (token, workspaceId, page) => {
+      const search = new URLSearchParams({ query: page.query });
+      if (page.cursor !== null) {
+        search.set("cursor", page.cursor);
+      }
+      return sendReadingRefusals(
+        `${workspaceSlackPeoplePath(workspaceId)}?${search.toString()}`,
+        { method: "GET", headers: bearer(token) },
+        [noSuchWorkspace],
+        decodeSlackPeoplePage,
+      );
+    },
+
+    matchSlackPerson: (token, workspaceId, personId, userId) =>
+      sendReadingRefusals(
+        workspaceSlackPersonMatchPath(workspaceId, personId),
+        jsonRequest("PUT", JSON.stringify({ userId }), bearer(token)),
+        [noSuchWorkspace, noSuchMember, slackPersonNotFound, slackMatchTaken],
+        decodeSlackPersonMatched,
       ),
 
     listMembers: (token, workspaceId) =>

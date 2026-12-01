@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { AccountId } from "./DesktopAccounts.ts";
-import { slackConnectionFields } from "./Slack.ts";
+import { SlackConnectPurpose, slackConnectionFields, SlackPerson } from "./Slack.ts";
 import { WorkspaceId } from "./Workspaces.ts";
 
 /**
@@ -32,6 +32,28 @@ export const SlackConnecting = Schema.Literals(["idle", "opening", "waiting", "f
 
 export type SlackConnecting = typeof SlackConnecting.Type;
 
+/**
+ * The People tab as the main process holds it: the pages loaded so far
+ * for one search, never an email or a Slack id.
+ */
+export const SlackPeopleView = Schema.Struct({
+  /** The search these people answer; empty for everyone. */
+  query: Schema.String,
+  /** `loading` until the search's first answer, `unreachable` when the last load failed. */
+  status: SlackStatus,
+  people: Schema.Array(SlackPerson),
+  /** Whether the server has more people after these. */
+  hasMore: Schema.Boolean,
+  /** Whether the next page is loading. */
+  loadingMore: Schema.Boolean,
+  /** Every member matched to someone, so the match picker offers the others. */
+  matchedUserIds: Schema.Array(Schema.String),
+  /** The people whose match is being saved. */
+  matching: Schema.Array(Schema.String),
+});
+
+export type SlackPeopleView = typeof SlackPeopleView.Type;
+
 /** The workspace on screen and its Slack connection. */
 export const SlackWorkspaceView = Schema.Struct({
   accountId: AccountId,
@@ -45,8 +67,16 @@ export const SlackWorkspaceView = Schema.Struct({
    * the main process holds its code. Only then does the window offer it.
    */
   canRetryFinish: Schema.Boolean,
+  /** What the connection under way is for, while `connecting` is not `idle`. */
+  connectingPurpose: SlackConnectPurpose,
   /** Whether a disconnect is out. */
   disconnecting: Schema.Boolean,
+  /** Whether a disconnect of the person's own account is out. */
+  disconnectingAccount: Schema.Boolean,
+  /** Whether a Refresh from Slack is out. */
+  refreshing: Schema.Boolean,
+  /** The People tab, or `null` until the window opens it. */
+  people: Schema.NullOr(SlackPeopleView),
 });
 
 export type SlackWorkspaceView = typeof SlackWorkspaceView.Type;

@@ -93,9 +93,7 @@ export interface PeopleReader {
 }
 
 export const makePeopleReader = (deps: {
-  readonly run: <A, E>(
-    query: Effect.Effect<A, E, Database>,
-  ) => Effect.Effect<A, E | TimeoutError>;
+  readonly run: <A, E>(query: Effect.Effect<A, E, Database>) => Effect.Effect<A, E | TimeoutError>;
   readonly slackApi: SlackApi;
   /**
    * Runs `call` with a connected account's token: one that does not
