@@ -2751,17 +2751,21 @@ the steps are the header of
   admins finishing at once for two Slack workspaces would each find none.
   Its place in the lock order is beside `lockMemberRows` in
   `packages/db/src/workspaces.ts`.
-- Every token that leaves our rows is revoked at Slack (`auth.revoke`,
+- A token that leaves our rows is revoked at Slack (`auth.revoke`,
   best effort, in the background or in the sweep): a disconnect's, a
   refused finish's (`endSlackConnectAttempt`), an attempt approved and
   never finished (the sweep, at most 50 a run), an Enterprise
   organisation's install (refused at the callback), and a member's who
   leaves or is removed (`takeSlackTokensOf` inside that write, two
   indexed statements; the route hands them to `Slack.revokeRemovedTokens`).
-  Connecting the same Slack workspace again replaces the person's token
-  and revokes nothing: Slack adds scopes to the grant the person already
-  gave, so the old value may be the same grant (the header of
-  `slackConnections.ts` links Slack's page).
+  Slack adds scopes to the grant the person already gave (the header of
+  `slackConnections.ts` links Slack's page), so a token may be the same
+  grant as one in use: connecting the same Slack workspace again
+  replaces the person's token and revokes nothing, and the other paths
+  hand back a token only while no other connected account, in any
+  workspace, is the same Slack user of the same team
+  (`noOtherConnectedAccount`); its columns are emptied either way. The
+  sweep and a member's leaving lock attempt rows in `id` order.
 - The hourly cron runs the files sweep and the Slack sweep apart
   (`hourlySweeps.ts`): one failing never skips the other.
 - Every change tells the workspace's room `SlackChanged`, from our rows'

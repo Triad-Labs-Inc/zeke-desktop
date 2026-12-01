@@ -473,7 +473,8 @@ export class Slack extends Context.Service<
           );
           /**
            * A refusal that ends the attempt: its code stops working, and
-           * the token Slack gave it is revoked after the answer.
+           * the token Slack gave it is revoked after the answer, unless
+           * that Slack account is connected (`endSlackConnectAttempt`).
            */
           const refuse = <E>(answer: E) =>
             run(endSlackConnectAttempt(member, codeHash)).pipe(

@@ -97,6 +97,16 @@ const ageAttempt = (attemptId: string) =>
       .where(eq(slackOAuthAttempts.id, attemptId));
   });
 
+/** The token an attempt still holds, or `null`. */
+const tokenOfAttempt = (attemptId: string) =>
+  Effect.gen(function* () {
+    const [row] = yield* drizzleOf(yield* Database)
+      .select({ token: slackOAuthAttempts.tokenCiphertext })
+      .from(slackOAuthAttempts)
+      .where(eq(slackOAuthAttempts.id, attemptId));
+    return row?.token ?? null;
+  });
+
 /** How often the race of two first connections is run. */
 const raceRounds = 20;
 
@@ -380,6 +390,177 @@ describe("connecting a workspace to Slack", () => {
             .from(slackOAuthAttempts)
             .where(eq(slackOAuthAttempts.id, taken.attemptId));
           assert.isNull(row?.token);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("tokens of a Slack user still connected elsewhere", () => {
+  it.live(
+    "a refused finish and the sweep answer no token while the same Slack user is connected, and empty it all the same",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const first = yield* makeTeam;
+          const second = yield* makeTeam;
+          const third = yield* makeTeam;
+          const teamId = newTeamId();
+          const otherTeamId = newTeamId();
+          yield* finishSlackConnect(
+            yield* first.memberOf(first.owner),
+            (yield* holdResult(first.memberOf, first.owner, {
+              teamId,
+              slackUserId: "U0000ADA01",
+            })).finishCodeHash,
+          );
+          yield* finishSlackConnect(
+            yield* third.memberOf(third.owner),
+            (yield* holdResult(third.memberOf, third.owner, {
+              teamId: otherTeamId,
+              slackUserId: "U0000GRA01",
+            })).finishCodeHash,
+          );
+          // SlackTeamInUse, for the Slack account connected in the first workspace.
+          const teamInUse = yield* holdResult(second.memberOf, second.owner, {
+            teamId,
+            slackUserId: "U0000ADA01",
+          });
+          const secondOwner = yield* second.memberOf(second.owner);
+          assert.instanceOf(
+            yield* finishSlackConnect(secondOwner, teamInUse.finishCodeHash).pipe(Effect.flip),
+            SlackTeamInUse,
+          );
+          assert.isUndefined(yield* endSlackConnectAttempt(secondOwner, teamInUse.finishCodeHash));
+          assert.isNull(yield* tokenOfAttempt(teamInUse.attemptId));
+          assert.isUndefined(yield* findSlackConnectFinish(teamInUse.finishCodeHash, second.owner));
+
+          // SlackAccountInUse: another member here with the same Slack account.
+          const admin = yield* first.add("Admin", "admin");
+          const accountInUse = yield* holdResult(first.memberOf, admin, {
+            teamId,
+            slackUserId: "U0000ADA01",
+          });
+          const adminMember = yield* first.memberOf(admin);
+          assert.instanceOf(
+            yield* finishSlackConnect(adminMember, accountInUse.finishCodeHash).pipe(Effect.flip),
+            SlackAccountInUse,
+          );
+          assert.isUndefined(
+            yield* endSlackConnectAttempt(adminMember, accountInUse.finishCodeHash),
+          );
+          assert.isNull(yield* tokenOfAttempt(accountInUse.attemptId));
+
+          // SlackWorkspaceOnOtherTeam, for a Slack account connected in the third workspace.
+          const firstOwner = yield* first.memberOf(first.owner);
+          const onOther = yield* holdResult(first.memberOf, first.owner, {
+            teamId: otherTeamId,
+            slackUserId: "U0000GRA01",
+          });
+          assert.instanceOf(
+            yield* finishSlackConnect(firstOwner, onOther.finishCodeHash).pipe(Effect.flip),
+            SlackWorkspaceOnOtherTeam,
+          );
+          assert.isUndefined(yield* endSlackConnectAttempt(firstOwner, onOther.finishCodeHash));
+          assert.isNull(yield* tokenOfAttempt(onOther.attemptId));
+
+          // The same refusal for a Slack account connected nowhere answers its token.
+          const plain = yield* holdResult(first.memberOf, first.owner, {
+            teamId: newTeamId(),
+            slackUserId: "U0000LIN01",
+            tokenByte: 2,
+          });
+          assert.instanceOf(
+            yield* finishSlackConnect(firstOwner, plain.finishCodeHash).pipe(Effect.flip),
+            SlackWorkspaceOnOtherTeam,
+          );
+          const ended = yield* endSlackConnectAttempt(firstOwner, plain.finishCodeHash);
+          assert.deepStrictEqual([...(ended?.ciphertext ?? [])], [2, 2, 2]);
+
+          // The sweep deletes an expired attempt of a connected Slack account without answering its token.
+          const expired = yield* holdResult(second.memberOf, second.owner, {
+            teamId,
+            slackUserId: "U0000ADA01",
+            tokenByte: 6,
+          });
+          yield* ageAttempt(expired.attemptId);
+          const swept = yield* sweepSlackConnectAttempts();
+          assert.isUndefined(
+            swept.tokens.find(
+              (entry) => entry.workspaceId === second.workspaceId && entry.userId === second.owner,
+            ),
+          );
+          const left = yield* drizzleOf(yield* Database)
+            .select({ id: slackOAuthAttempts.id })
+            .from(slackOAuthAttempts)
+            .where(eq(slackOAuthAttempts.id, expired.attemptId));
+          assert.deepStrictEqual(left, []);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "leaving or being removed answers no token of a Slack user still connected in another workspace",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const first = yield* makeTeam;
+          const second = yield* makeTeam;
+          const teamId = newTeamId();
+          yield* finishSlackConnect(
+            yield* first.memberOf(first.owner),
+            (yield* holdResult(first.memberOf, first.owner, {
+              teamId,
+              slackUserId: "U0000ADA01",
+            })).finishCodeHash,
+          );
+
+          // An attempt refused for the team in use and not ended yet.
+          const admin = yield* second.add("Admin", "admin");
+          const pending = yield* holdResult(second.memberOf, admin, {
+            teamId,
+            slackUserId: "U0000ADA01",
+          });
+          assert.instanceOf(
+            yield* finishSlackConnect(yield* second.memberOf(admin), pending.finishCodeHash).pipe(
+              Effect.flip,
+            ),
+            SlackTeamInUse,
+          );
+          assert.deepStrictEqual(yield* leaveWorkspace(yield* second.memberOf(admin)), []);
+          const attemptsLeft = yield* drizzleOf(yield* Database)
+            .select({ id: slackOAuthAttempts.id })
+            .from(slackOAuthAttempts)
+            .where(eq(slackOAuthAttempts.workspaceId, second.workspaceId));
+          assert.deepStrictEqual(attemptsLeft, []);
+
+          // An account of the same Slack user, connected here as well
+          // (written directly: connecting refuses a team in use).
+          const member = yield* second.add("Member", "member");
+          yield* drizzleOf(yield* Database)
+            .insert(slackAccounts)
+            .values({
+              workspaceId: second.workspaceId,
+              userId: member,
+              slackTeamId: teamId,
+              slackUserId: "U0000ADA01",
+              tokenCiphertext: new Uint8Array([4, 4, 4]),
+              tokenIv: new Uint8Array(12).fill(4),
+              tokenKeyVersion: 1,
+              scopes: "channels:read",
+              status: "connected",
+              connectedAt: sql`now()`,
+            });
+          assert.deepStrictEqual(
+            yield* removeWorkspaceMember(yield* second.memberOf(second.owner), member),
+            [],
+          );
+          const accountsLeft = yield* drizzleOf(yield* Database)
+            .select({ userId: slackAccounts.userId })
+            .from(slackAccounts)
+            .where(eq(slackAccounts.workspaceId, second.workspaceId));
+          assert.deepStrictEqual(accountsLeft, []);
         }),
       ),
     timeout,

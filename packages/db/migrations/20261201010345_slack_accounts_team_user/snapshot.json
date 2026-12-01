@@ -1,0 +1,65 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "0a24baab-7ef6-4608-b085-a92022e01cb9",
+  "prevIds": [
+    "fdcdf33c-5674-48af-84d1-f827e3bb3608"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_accounts",
+        "slack_accounts_connected_team_user_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_accounts_connected_team_user_idx",
+        "n|idx|public.slack_accounts_connected_team_user_idx",
+        "e|idx|public.slack_accounts_connected_team_user_idx",
+        "n|rel|public.slack_accounts_connected_team_user_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_accounts",
+        "n|sch|public",
+        "n|col|public.slack_accounts.slack_team_id",
+        "n|col|public.slack_accounts.slack_user_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_accounts",
+        "name": "slack_accounts_connected_team_user_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "slack_team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "slack_user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"status\" = 'connected'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

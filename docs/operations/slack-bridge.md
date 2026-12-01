@@ -16,13 +16,16 @@ the Slack app and giving the server its secrets is
   apart from the files sweep), and the token Slack gave it is revoked at
   Slack. A finish that is refused (that Slack workspace is connected
   elsewhere, this one to another Slack workspace) ends the attempt and
-  revokes its token at once.
+  revokes its token at once. Neither revokes a token while the same
+  Slack account is connected in Zeke: Slack may have handed out the
+  same grant, and revoking it would disconnect that account too.
 - **Disconnecting.** Settings › Slack's ⋯ menu. It deletes the
   workspace's Slack tokens at once and revokes them at Slack in the
   background; it removes nothing else.
 - **People leaving.** A member who leaves the workspace or is removed
   takes their Slack token with them: it is revoked at Slack in the
-  background.
+  background, unless the same Slack account is still connected in
+  another Zeke workspace.
 - **Revoking is best effort.** If Slack cannot be reached at that moment,
   the token is gone from Zeke but still works at Slack until the person
   removes Zeke Sync in Slack's settings (or an admin uninstalls it). The
