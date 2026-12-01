@@ -21,6 +21,7 @@ import {
 import {
   addOldSlackInboxRowForTests,
   ageSlackInboxRowsForTests,
+  endSlackChannelsReadPauseForTests,
   endSlackInboxLeasesForTests,
   endGuestAccessForTests,
   hasSlackPausesForTests,
@@ -1474,7 +1475,9 @@ describe("Slack's messages in a linked channel", () => {
           )).find((row) => row.id === tooOld?.rowId);
           assert.deepStrictEqual([failed?.state, failed?.payload], ["failed", {}]);
 
-          // The hourly sweep reads the boundary; the held events go.
+          // Slack's pause ends, and the hourly sweep reads the boundary;
+          // the held events go.
+          yield* onDatabase(team.database, endSlackChannelsReadPauseForTests(team.workspaceId));
           yield* team.slackService.sweep;
           assert.strictEqual((yield* linkedNow())?.boundaryTs, boundary);
           yield* team.slackService.takeEvents(

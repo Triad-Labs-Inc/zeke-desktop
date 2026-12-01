@@ -10,7 +10,6 @@ import {
   findSlackPeopleNamed,
   isSlackTs,
   type LinkedChannel,
-  linkedChannelVisibility,
   listSlackChannelReaders,
   pauseSlackMethod,
   saveSlackApp,
@@ -371,6 +370,8 @@ export interface SlackInboundDeps {
   readonly channelMadePrivate: (
     teamId: string,
     slackChannelId: string,
+    /** The stored event's `event_time`, in seconds. */
+    eventTime: number,
   ) => Effect.Effect<void, unknown>;
 }
 
@@ -718,7 +719,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       return linked;
     });
 
-  const onMessage = (teamId: string, event: unknown, attempts: number) =>
+  const onMessage = (teamId: string, event: unknown, attempts: number, eventTime: number) =>
     Effect.gen(function* () {
       const decoded = decodeMessageEvent(event);
       if (Option.isNone(decoded)) {
@@ -733,19 +734,16 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       // (https://docs.slack.dev/reference/events/message.groups): a Slack
       // channel made private while linked to a public Zeke channel, whose
       // `channel_convert_to_private` was missed. Its link is turned off,
-      // as that event's would be, and nothing is copied. One read of the
-      // Zeke channel's row, only for a private channel's event.
-      if (decoded.value.channel_type === "group") {
-        const visibility = yield* query(linkedChannelVisibility(linked), attempts);
-        if (visibility === "public") {
-          yield* deps
-            .channelMadePrivate(teamId, channel)
-            .pipe(Effect.mapError(() => new RetryLater({ seconds: backoffSeconds(attempts) })));
-          yield* Effect.logInfo(
-            "A private Slack channel's message turned off its link to a public channel.",
-          );
-          return;
-        }
+      // as that event's would be, and nothing is copied. The Zeke
+      // channel's visibility is the one `findLinkedChannel` read.
+      if (decoded.value.channel_type === "group" && linked.channelVisibility === "public") {
+        yield* deps
+          .channelMadePrivate(teamId, channel, eventTime)
+          .pipe(Effect.mapError(() => new RetryLater({ seconds: backoffSeconds(attempts) })));
+        yield* Effect.logInfo(
+          "A private Slack channel's message turned off its link to a public channel.",
+        );
+        return;
       }
       if (subtype === undefined || subtype === null || newMessageSubtypes.has(subtype)) {
         const message = decodeMessage(event);
@@ -834,6 +832,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
     readonly eventType: string;
     readonly payload: unknown;
     readonly attempts: number;
+    readonly eventTime: number;
   }) =>
     Effect.gen(function* () {
       const envelope = decodeEnvelope(row.payload);
@@ -842,7 +841,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       }
       const { team_id: teamId, event } = envelope.value;
       if (row.eventType === "message") {
-        yield* onMessage(teamId, event, row.attempts);
+        yield* onMessage(teamId, event, row.attempts, row.eventTime);
       } else if (row.eventType === "reaction_added" || row.eventType === "reaction_removed") {
         yield* onReaction(teamId, event, row.attempts);
       }

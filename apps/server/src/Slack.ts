@@ -1070,8 +1070,10 @@ export class Slack extends Context.Service<
       withReaderToken: withReadToken,
       rooms,
       // Defined below; called only once a batch runs.
-      channelMadePrivate: (teamId, slackChannelId) =>
-        Effect.suspend(() => channelChanged(teamId, { kind: "madePrivate", slackChannelId }, null)).pipe(
+      channelMadePrivate: (teamId, slackChannelId, eventTime) =>
+        Effect.suspend(() =>
+          channelChanged(teamId, { kind: "madePrivate", slackChannelId }, eventTime),
+        ).pipe(
           Effect.flatMap((changes) =>
             Effect.forEach(
               changes,

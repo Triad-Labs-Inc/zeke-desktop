@@ -335,24 +335,6 @@ export const listSlackChannelReaders = (
     );
   }).pipe(Effect.withSpan("listSlackChannelReaders"));
 
-/**
- * The visibility of the linked Zeke channel, or `undefined` when it is
- * gone: one statement by the primary key, for an event Slack delivered as
- * a private channel's.
- */
-export const linkedChannelVisibility = (
-  linked: LinkedChannel,
-): Effect.Effect<ChannelVisibility | undefined, DatabaseError, Database> =>
-  Effect.gen(function* () {
-    const drizzle = drizzleOf(yield* Database);
-    const [row] = yield* drizzle
-      .select({ visibility: channels.visibility })
-      .from(channels)
-      .where(and(eq(channels.id, linked.channelId), eq(channels.workspaceId, linked.workspaceId)))
-      .pipe(Effect.mapError(toDatabaseError));
-    return row?.visibility;
-  }).pipe(Effect.withSpan("linkedChannelVisibility"));
-
 /** The Zeke messages the map holds for these Slack `ts`es, and the ones known deleted. */
 export interface SlackMapped {
   readonly slackTs: string;

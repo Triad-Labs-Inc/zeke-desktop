@@ -479,7 +479,6 @@ const EventCallback = Schema.Struct({
   type: Schema.Literal("event_callback"),
   team_id: Schema.String,
   event_id: Schema.optional(Schema.String),
-  event_time: Schema.optional(Schema.Number),
   event: Schema.Struct({ type: Schema.String }),
   /**
    * When Slack dispatched the event, in seconds
