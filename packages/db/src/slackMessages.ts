@@ -131,6 +131,16 @@ export class SlackLinkChanged extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("SlackLinkChanged", {}) {}
 
+/**
+ * The Slack person a write was given (a message's author, a reactor) has
+ * no row any more: deleted since the server read it. The write writes
+ * nothing; the server tries again, reading the person afresh.
+ */
+export class SlackPersonGone extends Schema.TaggedError<
+  SlackPersonGone,
+  { readonly brand: unique symbol }
+>()("SlackPersonGone", {}) {}
+
 const placeOf = (linked: LinkedChannel, visibility: ChannelVisibility): SlackWritePlace => ({
   workspaceId: linked.workspaceId,
   channelId: linked.channelId,
@@ -467,6 +477,12 @@ const lockLinked = (
     }
     const authorUserId =
       slackPersonId === undefined ? null : yield* lockAuthorNow(tx, linked, slackPersonId);
+    // The Slack person read before this write is gone (a forgotten person
+    // deleted): writing would break the message's or the reaction's
+    // foreign key. The server tries again, reading the person afresh.
+    if (authorUserId === undefined) {
+      return yield* new SlackPersonGone();
+    }
     // The Slack channel as it is now, held for share (step 10, before the
     // link's row): an archive, a delete, a `gone` read or a new id that
     // commits during the Slack reads before this write is seen here, and
@@ -572,7 +588,7 @@ export const sendSlackMessage = (
     readonly openInSlackUrl: string | null;
     readonly onlineUserIds: ReadonlyArray<string>;
   },
-): Effect.Effect<SlackSendOutcome, DatabaseError | SlackLinkChanged, Database> =>
+): Effect.Effect<SlackSendOutcome, DatabaseError | SlackLinkChanged | SlackPersonGone, Database> =>
   Effect.gen(function* () {
     if (
       !isSlackTs(input.slackTs) ||
@@ -701,7 +717,7 @@ export type SlackSkipOutcome =
 export const recordSkippedSlackMessage = (
   linked: LinkedChannel,
   input: { readonly slackTs: string },
-): Effect.Effect<SlackSkipOutcome, DatabaseError | SlackLinkChanged, Database> =>
+): Effect.Effect<SlackSkipOutcome, DatabaseError | SlackLinkChanged | SlackPersonGone, Database> =>
   Effect.gen(function* () {
     if (!isSlackTs(input.slackTs)) {
       return { kind: "known" } as const;
@@ -780,7 +796,7 @@ export const editSlackMessage = (
     readonly text: string;
     readonly onlineUserIds: ReadonlyArray<string>;
   },
-): Effect.Effect<SlackEditOutcome, DatabaseError | SlackLinkChanged, Database> =>
+): Effect.Effect<SlackEditOutcome, DatabaseError | SlackLinkChanged | SlackPersonGone, Database> =>
   Effect.gen(function* () {
     if (!isSlackTs(input.slackTs) || !isSlackTs(input.versionTs)) {
       return { kind: "unmapped" } as const;
@@ -849,7 +865,11 @@ export type SlackDeleteOutcome =
 export const deleteSlackMessage = (
   linked: LinkedChannel,
   input: { readonly slackTs: string },
-): Effect.Effect<SlackDeleteOutcome, DatabaseError | SlackLinkChanged, Database> =>
+): Effect.Effect<
+  SlackDeleteOutcome,
+  DatabaseError | SlackLinkChanged | SlackPersonGone,
+  Database
+> =>
   Effect.gen(function* () {
     if (!isSlackTs(input.slackTs)) {
       return { kind: "gone" } as const;
@@ -965,7 +985,11 @@ export const setSlackReaction = (
     readonly eventTs: string | null;
     readonly readFromSlack: boolean;
   },
-): Effect.Effect<SlackReactionOutcome, DatabaseError | SlackLinkChanged, Database> =>
+): Effect.Effect<
+  SlackReactionOutcome,
+  DatabaseError | SlackLinkChanged | SlackPersonGone,
+  Database
+> =>
   Effect.gen(function* () {
     if (
       !isSlackTs(input.slackTs) ||

@@ -725,3 +725,20 @@ export const slackMessageMapForTests = (
       .pipe(Effect.mapError(toDatabaseError));
     return rows.map((row) => [row.slackChannelId, row.slackTs] as const);
   });
+
+/**
+ * Takes message `messageId` off its Slack person (`slack_author_id` null),
+ * as the authors' pass detaches a forgotten person's messages. For tests
+ * only.
+ */
+export const detachSlackAuthorForTests = (
+  messageId: string,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(messages)
+      .set({ slackAuthorId: null })
+      .where(eq(messages.id, messageId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });

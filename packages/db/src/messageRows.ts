@@ -282,9 +282,12 @@ const seenSequenceOf = (parentMessageId: SQLWrapper, userId: string) => sql`(
  * (`removed`). One counts as the member it names (`user_id`, the member
  * matched to its Slack person), named and counted as theirs; someone only
  * in Slack is named by their Slack name, with `slack:` and their Slack
- * person's id in place of a user id, never the reader. A message from
- * Slack takes no reaction from Zeke, so the two tables never hold the
- * same member's reaction on one message.
+ * person's id in place of a user id, never the reader. A member counts
+ * once per emoji whatever holds their reaction: a message whose Slack
+ * author was detached (a connection to another Slack workspace) is an
+ * ordinary Zeke message, which takes Zeke's presses beside the Slack
+ * reactions it kept, so the count is of distinct people and a member in
+ * both tables is named once.
  */
 const reactionsOf = (messageId: SQLWrapper, readerId: string) => sql<unknown>`(
   select json_agg(json_build_object(
@@ -309,6 +312,10 @@ const reactionsOf = (messageId: SQLWrapper, readerId: string) => sql<unknown>`(
           where other.message_id = ${messageId} and other.emoji = grouped.emoji
             and not other.removed
             and (other.user_id is null or other.user_id <> ${readerId})
+            -- A member with this emoji in both tables is named once.
+            and not exists (select 1 from ${messageReactions} as own
+              where own.message_id = other.message_id and own.emoji = other.emoji
+                and own.user_id = other.user_id)
           order by created_at, user_id, slack_person_id
           limit ${sql.raw(String(maxReactionPeopleNamed))}
         ) as first
@@ -317,14 +324,17 @@ const reactionsOf = (messageId: SQLWrapper, readerId: string) => sql<unknown>`(
       ))
     order by grouped.first_at, grouped.emoji)
   from (
-    select every_reaction.emoji, count(*) as count, min(every_reaction.created_at) as first_at,
-      bool_or(every_reaction.by_reader) as reacted
+    select every_reaction.emoji, count(distinct every_reaction.who) as count,
+      min(every_reaction.created_at) as first_at, bool_or(every_reaction.by_reader) as reacted
     from (
-      select reaction.emoji, reaction.created_at, reaction.user_id = ${readerId} as by_reader
+      select reaction.emoji, reaction.created_at, reaction.user_id as who,
+        reaction.user_id = ${readerId} as by_reader
       from ${messageReactions} as reaction
       where reaction.message_id = ${messageId}
       union all
-      select reaction.emoji, reaction.created_at, coalesce(reaction.user_id = ${readerId}, false)
+      select reaction.emoji, reaction.created_at,
+        coalesce(reaction.user_id, 'slack:' || reaction.slack_person_id::text),
+        coalesce(reaction.user_id = ${readerId}, false)
       from ${slackReactions} as reaction
       where reaction.message_id = ${messageId} and not reaction.removed
     ) as every_reaction

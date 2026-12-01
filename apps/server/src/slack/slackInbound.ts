@@ -23,7 +23,9 @@ import {
   type SlackAuthorRef,
   type SlackChannelReader,
   type SlackInboxOutcome,
+  type SlackReactionOutcome,
   type SlackLinkChanged,
+  type SlackPersonGone,
   slackInboxRowsWaiting,
   slackPauseLeft,
 } from "@zeke/db";
@@ -96,11 +98,14 @@ import { toPersonInput } from "./slackUsers.ts";
  *   whose order cannot be known (no `event_ts`, or the same one the other
  *   way) takes what Slack holds now, read again. An added reaction on a
  *   message Zeke does not have, after the boundary, saves the message
- *   first, a reply too (`liveMessageAt`), with the reactions Slack holds
- *   now; for a public Zeke channel Slack is asked first whether the
- *   channel is private now (`conversations.info`: a reaction does not say,
- *   and a missed `channel_convert_to_private` must never copy a private
- *   channel's text). A reaction taken back from one Zeke does not have
+ *   first, a reply too (`liveMessageAt`), with every reaction Slack
+ *   shows on it now, each keyed by its Slack person (`reactionsShown`).
+ *   Any message read from Slack, not delivered by its own event (a
+ *   reaction's, a reply's parent, an edit read again), goes into a public
+ *   Zeke channel only once Slack says the channel is public
+ *   (`conversations.info`, asked once per event in `create`: a read does
+ *   not say, and a missed `channel_convert_to_private` must never copy a
+ *   private channel's text). A reaction taken back from one Zeke does not have
  *   changes nothing. A new emoji on a
  *   message that carries `maxReactionsPerMessage` different ones already
  *   is not kept: Slack allows more, Zeke shows that many at most, and
@@ -118,6 +123,12 @@ import { toPersonInput } from "./slackUsers.ts";
  *
  * Logs are fixed sentences: never a text, a name or an id.
  */
+
+/** A reaction that changed something, with its emoji, for the room. */
+interface SlackReactionChanged {
+  readonly emoji: string;
+  readonly outcome: Extract<SlackReactionOutcome, { readonly kind: "changed" }>;
+}
 
 /** What the consumer answers for each queue message it was given. */
 export interface InboxResult {
@@ -430,6 +441,28 @@ export interface SlackInboundDeps {
   ) => Effect.Effect<void, unknown>;
 }
 
+/**
+ * Where a message being saved came from: its own event, which says
+ * whether its channel is private (`channel_type`), or a read of Slack (a
+ * reaction's message, a reply's parent, an edit read again), which does
+ * not. `eventTime` is the stored event's. `checkedPublic` is shared by the
+ * saves one event makes, so Slack is asked about the channel at most once.
+ */
+interface Origin {
+  readonly eventTime: number;
+  readonly readFromSlack: boolean;
+  readonly checkedPublic: { done: boolean };
+}
+
+const fromEvent = (eventTime: number): Origin => ({
+  eventTime,
+  readFromSlack: false,
+  checkedPublic: { done: false },
+});
+
+/** The same event's origin, for a message read from Slack. */
+const readOf = (origin: Origin): Origin => ({ ...origin, readFromSlack: true });
+
 export const makeSlackInbound = (deps: SlackInboundDeps) => {
   const { slackApi, rooms } = deps;
 
@@ -439,7 +472,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
    * its data, which gives the row up.
    */
   const query = <A>(
-    effect: Effect.Effect<A, DatabaseError | SlackLinkChanged, Database>,
+    effect: Effect.Effect<A, DatabaseError | SlackLinkChanged | SlackPersonGone, Database>,
     attempts: number,
   ): Effect.Effect<A, RetryLater | GiveUp> =>
     deps
@@ -603,6 +636,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
     message: SlackMessage,
     threadTs: string | null,
     attempts: number,
+    origin: Origin,
     parentFetched: boolean,
   ): Effect.Effect<void, RetryLater | HeldForHistory | GiveUp> =>
     Effect.gen(function* () {
@@ -621,19 +655,23 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           "A Slack reply's thread could not be read; the reply is skipped.",
         );
       }
-      yield* create(linked, decoded.value, attempts, true);
-      return yield* create(linked, message, attempts, true);
+      yield* create(linked, decoded.value, attempts, readOf(origin), true);
+      return yield* create(linked, message, attempts, origin, true);
     });
 
   /**
    * Saves `message` of the linked channel as a new Zeke message (see the
    * top of this file). `parentFetched` is set once a missing parent was
-   * read and saved, so a reply never fetches twice.
+   * read and saved, so a reply never fetches twice. A message read from
+   * Slack (`origin.readFromSlack`), whose channel may have turned private
+   * unseen, goes into a public Zeke channel only once Slack says the
+   * channel is public ({@link stillPublic}), whichever path read it.
    */
   const create = (
     linked: LinkedChannel,
     message: SlackMessage,
     attempts: number,
+    origin: Origin,
     parentFetched = false,
   ): Effect.Effect<void, RetryLater | HeldForHistory | GiveUp> =>
     Effect.gen(function* () {
@@ -646,6 +684,9 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       // thread is saved now when its parent is in Zeke, else held for the
       // history copy (`waitForParent`).
       if (threadTs === null && !isLive(linked, message.ts)) {
+        return;
+      }
+      if (origin.readFromSlack && !(yield* stillPublic(linked, attempts, origin))) {
         return;
       }
       const author = yield* authorOf(
@@ -691,7 +732,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           yield* tellOf(tellChannelMessage(outcome.place, outcome.sent));
           return;
         case "parent-missing":
-          yield* waitForParent(linked, message, threadTs, attempts, parentFetched);
+          yield* waitForParent(linked, message, threadTs, attempts, origin, parentFetched);
           return;
         case "parent-skipped":
           yield* Effect.logInfo(
@@ -753,6 +794,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
     message: SlackMessage,
     previous: Option.Option<SlackMessage>,
     attempts: number,
+    origin: Origin,
   ): Effect.Effect<void, RetryLater | HeldForHistory | GiveUp> =>
     Effect.gen(function* () {
       if (message.subtype === "tombstone") {
@@ -765,7 +807,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         }
         const mapped = yield* query(findSlackMessages(linked, [message.ts]), attempts);
         if (mapped.every((row) => row.skipped)) {
-          yield* create(linked, message, attempts);
+          yield* create(linked, message, attempts, origin);
         }
         return;
       }
@@ -779,7 +821,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           yield* Effect.logInfo("A Slack edit with no version could not be read again; skipped.");
           return;
         }
-        yield* edit(linked, now.value, Option.none(), attempts);
+        yield* edit(linked, now.value, Option.none(), attempts, readOf(origin));
         return;
       }
       const text = yield* zekeTextOf(linked, slackTextOf(message), attempts);
@@ -798,7 +840,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       if (outcome.kind === "edited") {
         yield* tellOf(tellMessageEdited(outcome.place, outcome.edited));
       } else if (outcome.kind === "unmapped" && isLiveMessage(linked, message)) {
-        yield* create(linked, message, attempts);
+        yield* create(linked, message, attempts, origin);
       }
     });
 
@@ -852,11 +894,12 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
    * turns the link off; one nobody can ask about copies nothing either.
    * Answers whether the message may be copied.
    */
-  const stillPublic = (linked: LinkedChannel, attempts: number, eventTime: number) =>
+  const stillPublic = (linked: LinkedChannel, attempts: number, origin: Origin) =>
     Effect.gen(function* () {
-      if (linked.channelVisibility !== "public") {
+      if (linked.channelVisibility !== "public" || origin.checkedPublic.done) {
         return true;
       }
+      const { eventTime } = origin;
       const info = yield* readSlack(linked, "conversations.info", attempts, (token) =>
         slackApi.channelInfo(token, linked.slackChannelId),
       );
@@ -868,6 +911,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         yield* turnOffPublicLink(linked.teamId, linked.slackChannelId, attempts, eventTime);
         return false;
       }
+      origin.checkedPublic.done = true;
       return true;
     });
 
@@ -895,7 +939,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       if (subtype === undefined || subtype === null || newMessageSubtypes.has(subtype)) {
         const message = decodeMessage(event);
         if (Option.isSome(message)) {
-          yield* create(linked, message.value, attempts);
+          yield* create(linked, message.value, attempts, fromEvent(eventTime));
         }
         return;
       }
@@ -906,7 +950,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
             decoded.value.previous_message === undefined
               ? Option.none()
               : decodeMessage(decoded.value.previous_message);
-          yield* edit(linked, message.value, previous, attempts);
+          yield* edit(linked, message.value, previous, attempts, fromEvent(eventTime));
         }
         return;
       }
@@ -988,10 +1032,17 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       // A reaction carries only the message's own `ts`. One at or before the
       // boundary is history's whatever it is (a reply's parent is older
       // still); a later one is read, and `create` judges a reply by its parent.
+      let othersChanged: SlackReactionChanged | undefined;
       if (outcome.kind === "unmapped" && on && isLive(linked, ts)) {
         const found = yield* liveMessageAt(linked, ts, attempts);
-        if (Option.isSome(found) && (yield* stillPublic(linked, attempts, eventTime))) {
-          yield* create(linked, found.value, attempts);
+        if (Option.isSome(found)) {
+          // `create` asks Slack whether the channel is private first.
+          yield* create(linked, found.value, attempts, readOf(fromEvent(eventTime)));
+          // The reactions Slack holds now, everyone's (the event's own last).
+          othersChanged = yield* reactionsShown(linked, found.value, ts, eventTs, attempts, {
+            name: reaction,
+            user,
+          });
           outcome = yield* reactAsShown(found.value);
         }
       }
@@ -1006,7 +1057,72 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
             message: outcome.message,
           }),
         );
+      } else if (othersChanged !== undefined) {
+        // The event's own reaction changed nothing: the apps still read the others.
+        yield* tellOf(
+          tellReactionChanged(
+            { ...othersChanged.outcome.place, userId: othersChanged.outcome.reactorUserId },
+            othersChanged.outcome.change,
+            {
+              emoji: othersChanged.emoji,
+              added: othersChanged.outcome.added,
+              message: othersChanged.outcome.message,
+            },
+          ),
+        );
       }
+    });
+
+  /**
+   * For a message Zeke just saved from a read of Slack: every reaction it
+   * shows, written as Slack holds it (`readFromSlack`, with the event's
+   * `event_ts` as what it covers), keyed by each Slack person as any
+   * reaction is, but `except` (the event's own, written after). A custom
+   * emoji, and a person Zeke cannot read, are skipped. Answers the last
+   * reaction that changed something, for the room. At most
+   * `maxReactionsPerMessage` emoji show on a message, and Slack lists only
+   * some of a reaction's people.
+   */
+  const reactionsShown = (
+    linked: LinkedChannel,
+    message: SlackMessage,
+    ts: string,
+    eventTs: string | null,
+    attempts: number,
+    except: { readonly name: string; readonly user: string },
+  ) =>
+    Effect.gen(function* () {
+      let changed: SlackReactionChanged | undefined;
+      for (const shown of message.reactions ?? []) {
+        const emoji = emojiOfSlackName(shown.name);
+        if (emoji === null) {
+          continue;
+        }
+        for (const user of shown.users ?? []) {
+          if (shown.name === except.name && user === except.user) {
+            continue;
+          }
+          const reactor = yield* authorOf(linked, { user, botId: null }, attempts);
+          if (reactor === undefined) {
+            continue;
+          }
+          const outcome = yield* query(
+            setSlackReaction(linked, {
+              slackTs: ts,
+              emoji,
+              on: true,
+              reactor,
+              eventTs,
+              readFromSlack: true,
+            }),
+            attempts,
+          );
+          if (outcome.kind === "changed") {
+            changed = { emoji, outcome };
+          }
+        }
+      }
+      return changed;
     });
 
   /** One stored event's work. */

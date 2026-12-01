@@ -1302,16 +1302,12 @@ describe("messages from Slack in the cache", () => {
     const nameRead = () =>
       cachedMessages(database.newestMessages(engine, generalId, 50))[0]?.slackAuthor?.name;
     database.saveMessages(engine, generalId, pageAt([renamed("Dana Okafor", 1)], 1, 0));
-    // Renamed in Slack: no change moved, a page read again brings it.
+    // A copy of the same change brings the newest name, as it does a mention's.
     database.saveMessages(engine, generalId, pageAt([renamed("Dana Okafor-Reyes", 1)], 1, 0));
     assert.strictEqual(nameRead(), "Dana Okafor-Reyes");
-    // The newest page read only for its summaries brings it too.
-    database.saveSummaries(engine, generalId, [renamed("Dana Reyes", 1)]);
-    assert.strictEqual(nameRead(), "Dana Reyes");
     // An older copy (a smaller change) changes nothing.
-    database.saveSummaries(engine, generalId, [renamed("Old name", 0)]);
     database.saveMessages(engine, generalId, pageAt([renamed("Old name", 0)], 1, 0));
-    assert.strictEqual(nameRead(), "Dana Reyes");
+    assert.strictEqual(nameRead(), "Dana Okafor-Reyes");
     database.close();
   });
 });

@@ -348,6 +348,7 @@ export {
   type SlackPersonNamed,
   type SlackReactionOutcome,
   SlackLinkChanged,
+  SlackPersonGone,
   type SlackSendOutcome,
   type SlackSkipOutcome,
   type SlackWritePlace,

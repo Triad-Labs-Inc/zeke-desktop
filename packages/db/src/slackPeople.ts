@@ -281,9 +281,14 @@ export const upsertPeople = (tx: Transaction, rows: ReadonlyArray<PersonRow>) =>
     return written;
   });
 
-/** Whether an upsert changes what a person's messages show of them: a name or the picture. */
-const renamed = sql`((${slackPeople.name}, ${slackPeople.displayName}, ${slackPeople.imageUrl})
-  is distinct from (excluded.name, excluded.display_name, excluded.image_url))`;
+/**
+ * Whether an upsert changes what a person's messages show of them: a
+ * name, the picture, whether they are an app, or their company.
+ */
+const renamed = sql`((${slackPeople.name}, ${slackPeople.displayName}, ${slackPeople.imageUrl},
+    ${slackPeople.kind}, ${slackPeople.companyName})
+  is distinct from (excluded.name, excluded.display_name, excluded.image_url, excluded.kind,
+    coalesce(excluded.company_name, ${slackPeople.companyName})))`;
 
 const upsertRows = (tx: Transaction, rows: ReadonlyArray<PersonRow>, emailTold: boolean) => {
   const emailMatchKept = emailTold

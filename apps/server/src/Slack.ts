@@ -484,11 +484,14 @@ export class Slack extends Context.Service<
 
     /**
      * The Slack picture of the workspace's Slack person `personId`, for
-     * any active member (`slackPictures.ts` in `@zeke/shared` says why
-     * only the server fetches it): fetched from Slack's picture hosts
+     * an owner, admin or member, or for a guest when the person wrote or
+     * reacted in a channel the guest is in (`findSlackPersonPicture`;
+     * `slackPictures.ts` in `@zeke/shared` says why only the server
+     * fetches it): fetched from Slack's picture hosts
      * alone (`SlackApi.picture`), each time it is asked; the desktop app
      * keeps it in memory for the run. `SlackPersonNotFound` for no such
-     * person, no picture, or a picture Zeke will not serve.
+     * person, no picture, a picture Zeke will not serve, or one the
+     * member may not see.
      */
     readonly picture: (
       member: WorkspaceMember,

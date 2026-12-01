@@ -922,16 +922,14 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     /**
      * A page read again for what moves without a `change`: its thread
      * summaries, moved forward on the parents the channel's cached run
-     * holds, and its Slack authors' names on the rows of the same
-     * `change` (`moveSummariesForward`, `followSlackAuthors` in
-     * `cacheMessages.ts`). Nothing is added; the queue is not touched.
+     * holds (`moveSummariesForward` in `cacheMessages.ts`). Nothing is
+     * added; the queue is not touched.
      */
     saveSummaries: (workspaceId: string, channelId: string, messages: ReadonlyArray<Message>) =>
       inTransaction(database, () => {
         const run = runOf(workspaceId, channelId);
         if (run !== undefined) {
           rows.moveSummariesForward(run.runId, messages);
-          rows.followSlackAuthors(run.runId, messages);
         }
       }),
 

@@ -260,13 +260,6 @@ export const messageRowStatements = {
       AND (last_reply_sequence IS NULL OR last_reply_sequence < ?)
       AND NOT EXISTS (SELECT 1 FROM messages d
         WHERE d.run_id = ? AND d.sequence = ? AND d.deleted_at IS NOT NULL)`,
-  // A Slack author renamed in Slack, from a page read again: their name
-  // moves no `change`, so the copy of the same `change` brings it. Only on
-  // a row that has one, so a match or a detach (which move `change`) is
-  // left to the copies that carry them.
-  slackAuthorFollow: `UPDATE messages SET slack_author = ?
-    WHERE run_id = ? AND sequence = ? AND message_id = ? AND change = ?
-      AND slack_author IS NOT NULL AND slack_author IS NOT ?`,
   // Only forward, each on its own, and only on a parent.
   seenForward: `UPDATE messages
     SET thread_following = max(thread_following, ?), thread_seen = max(thread_seen, ?)
@@ -436,7 +429,6 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
     parent: database.prepare(messageRowStatements.parent),
     insert: database.prepare(messageRowStatements.insert),
     summaryForward: database.prepare(messageRowStatements.summaryForward),
-    slackAuthorFollow: database.prepare(messageRowStatements.slackAuthorFollow),
     seenForward: database.prepare(messageRowStatements.seenForward),
     seenById: database.prepare(messageRowStatements.seenById),
     setKnownFrom: database.prepare(messageRowStatements.setKnownFrom),
@@ -732,32 +724,9 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
   const parentRow = (runId: string, parent: { readonly id: string; readonly sequence: number }) =>
     statements.parent.get(runId, parent.sequence, parent.id);
 
-  /**
-   * Gives each row the run `runId` holds of `messages`, at the same
-   * `change`, the Slack author that copy carries: a rename in Slack moves
-   * no `change` (see `slackAuthorFollow`).
-   */
-  const followSlackAuthors = (runId: string, messages: ReadonlyArray<Message>) => {
-    for (const message of messages) {
-      const column = slackAuthorColumnOf(message);
-      if (column !== null) {
-        statements.slackAuthorFollow.run(
-          column,
-          runId,
-          message.sequence,
-          message.id,
-          message.change ?? 0,
-          column,
-        );
-      }
-    }
-  };
-
   return {
     /** Moves forward, on the parents the run `runId` holds, every summary `messages` tell of. */
     moveSummariesForward,
-
-    followSlackAuthors,
 
     /**
      * Copies of `messages` read after a change: each row the run `runId`

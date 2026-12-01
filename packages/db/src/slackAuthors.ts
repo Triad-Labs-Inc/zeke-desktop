@@ -204,7 +204,8 @@ const lockChannelRow = (tx: Transaction, workspaceId: string, channelId: string)
 
 /**
  * The active member matched to the workspace's Slack person
- * `slackPersonId` now, or `null`, locking the person's row for share: a
+ * `slackPersonId` now, or `null`, or `undefined` when there is no such
+ * person (deleted since it was read), locking the person's row for share: a
  * match that changes meanwhile waits for the transaction, or commits
  * first and is read here. Taken after the channel's row, as every write
  * of a Slack message takes it (`lockLinked` in `slackMessages.ts`). One
@@ -226,7 +227,7 @@ export const lockMatchedMember = (tx: Transaction, workspaceId: string, slackPer
     .for("share", { of: slackPeople })
     .pipe(
       Effect.mapError(toDatabaseError),
-      Effect.map(([row]) => row?.userId ?? null),
+      Effect.map(([row]) => (row === undefined ? undefined : row.userId)),
     );
 
 /**

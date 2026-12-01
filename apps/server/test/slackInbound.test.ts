@@ -20,11 +20,13 @@ import {
   sendSlackMessage,
   setReaction,
   setSlackReaction,
+  SlackPersonGone,
 } from "@zeke/db";
 import {
   addOldSlackInboxRowForTests,
   ageSlackInboxRowsForTests,
   constraintFailureForTests,
+  detachSlackAuthorForTests,
   markSlackChannelPrivateForTests,
   skippedSlackMessagesForTests,
   endSlackChannelsReadPauseForTests,
@@ -2493,6 +2495,216 @@ describe("a Slack person's name and their threads", () => {
             afterDelete?.thread?.recentRepliers.map((replier) => replier.userId),
             [team.linus.user.id],
           );
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("every message read from Slack asks whether its channel is private first", () => {
+  it.live(
+    "a reply's parent, and an edit read again, of a channel made private unseen copy nothing into a public channel",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const teamId = team.slack.teams.test.id;
+          const linked = yield* linkGeneral(team);
+          team.slack.addMessage(general, {
+            type: "message",
+            user: dana,
+            text: "Private parent",
+            ts: live(1),
+          });
+          // The reply came while the channel was public; the conversion's event was missed.
+          team.slack.changeChannel(general, { isPrivate: true });
+          const before = team.slack.calls.length;
+          yield* deliverAndTake(
+            team,
+            message(team, { user: dana, text: "A reply", ts: live(2), thread_ts: live(1) }),
+          );
+          assert.include(team.slack.calls.slice(before), "conversations.info");
+          assert.deepStrictEqual(yield* mainList(team, linked), []);
+          assert.isUndefined(
+            yield* onDatabase(
+              team.database,
+              findLinkedChannel({ teamId, slackChannelId: general }),
+            ),
+          );
+        }),
+      ).pipe(
+        Effect.andThen(
+          withSlackTeam((team) =>
+            Effect.gen(function* () {
+              const teamId = team.slack.teams.test.id;
+              const linked = yield* linkGeneral(team);
+              team.slack.addMessage(general, {
+                type: "message",
+                user: dana,
+                text: "Private now",
+                ts: live(1),
+                edited: { user: dana, ts: live(3) },
+              });
+              team.slack.changeChannel(general, { isPrivate: true });
+              // An edit with no version of a message Zeke never saw: read again, then asked about.
+              const changed = slackEvents.messageChanged(
+                teamId,
+                general,
+                { user: dana, text: "unversioned", ts: live(1) },
+                live(2),
+              );
+              yield* deliverAndTake(team, {
+                ...changed,
+                event: {
+                  ...changed.event,
+                  message: { type: "message", user: dana, text: "unversioned", ts: live(1) },
+                },
+              });
+              assert.deepStrictEqual(yield* mainList(team, linked), []);
+              assert.isUndefined(
+                yield* onDatabase(
+                  team.database,
+                  findLinkedChannel({ teamId, slackChannelId: general }),
+                ),
+              );
+            }),
+          ),
+        ),
+      ),
+    timeout,
+  );
+});
+
+describe("a reaction's message read from Slack, and the people behind writes", () => {
+  it.live(
+    "a reaction on a message Zeke never saw saves everyone's reactions Slack holds on it",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const teamId = team.slack.teams.test.id;
+          const linked = yield* linkGeneral(team);
+          team.slack.addMessage(general, {
+            type: "message",
+            user: dana,
+            text: "Reacted to before the event",
+            ts: live(1),
+            reactions: [
+              { name: "eyes", users: [dana, team.slack.people.linus.id], count: 2 },
+              { name: "tada", users: [team.slack.people.ada.id], count: 1 },
+              { name: "custom-party", users: [dana], count: 1 },
+            ],
+          });
+          yield* deliverAndTake(
+            team,
+            slackEvents.reaction(teamId, {
+              type: "reaction_added",
+              user: dana,
+              reaction: "eyes",
+              channel: general,
+              ts: live(1),
+            }),
+          );
+          const [saved] = yield* mainList(team, linked);
+          assert.deepStrictEqual(
+            saved?.reactions.map((shown) => [shown.emoji, shown.count]),
+            [
+              ["👀", 2],
+              ["🎉", 1],
+            ],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a member counts once on a message whose Slack author was detached, pressing in Zeke beside their Slack reaction",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const teamId = team.slack.teams.test.id;
+          const linked = yield* linkGeneral(team);
+          yield* deliverAndTake(
+            team,
+            message(team, { user: dana, text: "Detached later", ts: live(1) }),
+            // Linus is matched (his own Slack account): his reaction counts as him.
+            slackEvents.reaction(teamId, {
+              type: "reaction_added",
+              user: team.slack.people.linus.id,
+              reaction: "eyes",
+              channel: general,
+              ts: live(1),
+            }),
+          );
+          const [saved] = yield* mainList(team, linked);
+          assert.isDefined(saved);
+          yield* onDatabase(team.database, detachSlackAuthorForTests(saved?.id ?? ""));
+          const access = yield* onDatabase(team.database, accessOf(team, linked, team.linus));
+          yield* onDatabase(
+            team.database,
+            setReaction(access, {
+              messageId: saved?.id ?? "",
+              emoji: emojiOfSlackName("eyes") ?? "",
+              on: true,
+            }),
+          );
+          const [asLinus] = yield* mainList(team, linked, team.linus);
+          assert.deepStrictEqual(
+            asLinus?.reactions.map((shown) => [shown.emoji, shown.count, shown.reacted]),
+            [["👀", 1, true]],
+          );
+          const [asAda] = yield* mainList(team, linked, team.ada);
+          assert.deepStrictEqual(
+            asAda?.reactions.map((shown) => shown.people.map((person) => person.userId)),
+            [[team.linus.user.id]],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a Slack person deleted between the read and the write makes the write wait, never fail for good",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          yield* linkGeneral(team);
+          const teamId = team.slack.teams.test.id;
+          const outcome = yield* onDatabase(
+            team.database,
+            Effect.gen(function* () {
+              const linkedChannel = yield* findLinkedChannel({ teamId, slackChannelId: general });
+              assert.isDefined(linkedChannel);
+              if (linkedChannel === undefined) {
+                return undefined;
+              }
+              const gone = { slackPersonId: crypto.randomUUID(), matchedUserId: null };
+              return [
+                yield* sendSlackMessage(linkedChannel, {
+                  slackTs: live(1),
+                  versionTs: live(1),
+                  clientMessageId: yield* slackClientMessageId(general, live(1)),
+                  text: "From someone gone",
+                  author: gone,
+                  threadTs: null,
+                  alsoInChannel: false,
+                  openInSlackUrl: null,
+                  onlineUserIds: [],
+                }).pipe(Effect.flip),
+                yield* setSlackReaction(linkedChannel, {
+                  slackTs: live(1),
+                  emoji: emojiOfSlackName("eyes") ?? "",
+                  on: true,
+                  reactor: gone,
+                  eventTs: null,
+                  readFromSlack: false,
+                }).pipe(Effect.flip),
+              ];
+            }),
+          );
+          for (const failure of outcome ?? []) {
+            assert.instanceOf(failure, SlackPersonGone);
+          }
+          assert.strictEqual(outcome?.length, 2);
         }),
       ),
     timeout,

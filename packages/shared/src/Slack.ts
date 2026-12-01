@@ -88,10 +88,13 @@ export const workspaceSlackPeoplePath = (workspaceId: string) =>
 /**
  * `GET` answers the Slack picture of someone only in Slack, or of a Slack
  * app, by their id (`slackPictures.ts` says why only the server fetches
- * it): any active member, guests too. One image of at most
+ * it): owners, admins and members get any Slack person's, a guest only
+ * that of someone who wrote or reacted in a channel the guest is in
+ * (`findSlackPersonPicture` in `@zeke/db`). One image of at most
  * `slackPictureMaxBytes`, PNG, JPEG, GIF or WebP by its first bytes; 404
- * `SlackPersonNotFound` for a person who is not there, has no picture, or
- * whose picture Slack did not give.
+ * `SlackPersonNotFound` for a person who is not there, has no picture,
+ * whose picture Slack did not give, or whom a guest may not see: one
+ * answer for all.
  */
 export const workspaceSlackPersonPicturePath = (workspaceId: string, personId: string) =>
   `${workspaceSlackPeoplePath(workspaceId)}/${encodeURIComponent(personId)}/picture`;

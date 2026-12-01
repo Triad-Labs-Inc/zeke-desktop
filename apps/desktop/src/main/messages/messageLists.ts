@@ -4,7 +4,6 @@ import {
   type Message,
   type MessagePage,
   messagePageMaxLimit,
-  type MessageViewEncoded,
   type UnsentMessageView,
 } from "@zeke/shared";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
@@ -40,7 +39,6 @@ import {
   withNewerSummaries,
   withoutMessages,
   withNewerSummary,
-  withSlackAuthorOf,
   withSummariesKeptFrom,
   withDropped,
 } from "./messageViews.ts";
@@ -728,69 +726,6 @@ export const withSummariesFrom = (
     ...state,
     channel: loaded === channel.messages ? channel : { ...channel, messages: loaded },
     thread: parentChanged && thread !== undefined ? { ...thread, parent } : thread,
-  };
-};
-
-/**
- * The Slack authors `messages` carry (a page read again, as for
- * {@link withSummariesFrom}), given to the loaded copies of the same
- * `change` in the main list and the open thread, while `key` is the
- * channel on screen: a rename in Slack moves no `change`, so only a read
- * brings the new name (`withSlackAuthorOf`). The very same state when
- * nothing differs.
- */
-export const withSlackAuthorsFrom = (
-  state: MessagesState,
-  key: ChannelKey,
-  messages: ReadonlyArray<Message>,
-): MessagesState => {
-  const { channel, thread } = state;
-  if (channel === undefined || !isSameChannel(channel.target, key)) {
-    return state;
-  }
-  const read = new Map<string, MessageViewEncoded>();
-  for (const message of messages) {
-    if (message.slackAuthor !== undefined && message.slackAuthor !== null) {
-      read.set(message.id, toMessageView(message, key.accountId));
-    }
-  }
-  if (read.size === 0) {
-    return state;
-  }
-  const follow = (list: ReadonlyArray<MessageViewEncoded>) => {
-    let changed = false;
-    const next = list.map((message) => {
-      const copy = read.get(message.id);
-      const followed =
-        copy === undefined || copy.change !== message.change
-          ? message
-          : withSlackAuthorOf(message, copy);
-      changed ||= followed !== message;
-      return followed;
-    });
-    return changed ? next : list;
-  };
-  const loaded = follow(channel.messages);
-  const parentCopy = thread?.parent === undefined ? undefined : read.get(thread.parent.id);
-  const parent =
-    thread?.parent === undefined ||
-    parentCopy === undefined ||
-    parentCopy.change !== thread.parent.change
-      ? thread?.parent
-      : withSlackAuthorOf(thread.parent, parentCopy);
-  const replies = thread === undefined ? undefined : follow(thread.replies);
-  const threadChanged =
-    thread !== undefined && (parent !== thread.parent || replies !== thread.replies);
-  if (loaded === channel.messages && !threadChanged) {
-    return state;
-  }
-  return {
-    ...state,
-    channel: loaded === channel.messages ? channel : { ...channel, messages: loaded },
-    thread:
-      threadChanged && thread !== undefined
-        ? { ...thread, parent, replies: replies ?? thread.replies }
-        : thread,
   };
 };
 

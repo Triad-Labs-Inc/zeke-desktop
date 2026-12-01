@@ -7,8 +7,9 @@
  * Nobody but the server ever holds a Slack picture's address: the server
  * fetches it from Slack's own picture hosts and answers it at
  * `GET /api/workspaces/<id>/slack/people/<personId>/picture`
- * ({@link workspaceSlackPersonPicturePath} in `Slack.ts`) to any active
- * member of the workspace. The window puts a `zeke-file:` address of ids
+ * ({@link workspaceSlackPersonPicturePath} in `Slack.ts`) to an owner,
+ * admin or member of the workspace, and to a guest only for someone who
+ * wrote or reacted in a channel the guest is in. The window puts a `zeke-file:` address of ids
  * only in an `<img>`, which the main process answers (`fileProtocol.ts`
  * in the desktop app) with the account's token:
  *

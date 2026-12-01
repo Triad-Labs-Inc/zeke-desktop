@@ -3342,7 +3342,7 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   finds what a lost message left. Each batch reads the person's member
   again under their share lock after the channel's
   (`lockMatchedMember`), and writes nothing when the match changed since
-  the pass read it. A new name, display name or picture
+  the pass read it. A new name, display name, picture, kind or company
   (`upsertPeople`) gives the person a fresh `names_due` token and
   `authors_due`, and the pass then stamps the messages of theirs with no
   member author, by id (`names_stamped_through`), so apps read the new
@@ -3527,10 +3527,9 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   People tab and in messages alike; in a message, their Slack picture
   over it once it loads, when the view says `hasPicture`.
 - A message from someone only in Slack carries `slackAuthor` in its view
-  (kept by the cache, layout 14; a rename in Slack moves no `change`, so
-  a copy of the same `change` brings the new name, in the state and the
-  cache, and the newest page read again after each live open and passed
-  check does: `withSlackAuthorOf`, `followSlackAuthors`): the row shows
+  (kept by the cache, layout 14; a new name, picture or company in Slack
+  moves the `change` of their messages, stamped by the server's authors'
+  pass, so the catch-up of changes brings it): the row shows
   their name (or "Slack user", "Slack app" when Slack gave none,
   `slackAuthorNameOf`, also a notification's title), the "Slack"
   tag (an app: "Slack app" and a square picture), their company, and no

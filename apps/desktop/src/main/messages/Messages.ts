@@ -131,7 +131,6 @@ import {
   startCatchUp,
   startCheckForNewer,
   startOlderLoad,
-  withSlackAuthorsFrom,
   withSummariesFrom,
   withoutUnreachableReveal,
 } from "./messageLists.ts";
@@ -1054,8 +1053,9 @@ const makeMessages = Effect.gen(function* () {
    * been lost while this app slept, and the channels' sequences say
    * nothing of threads. So, after a live open or passed check, the newest
    * page of the channel on screen is read again, quietly, for its thread
-   * summaries and its Slack authors alone (a rename in Slack moves no
-   * `change`, `withSlackAuthorsFrom`): the summaries move forward (`withSummariesFrom`, and the
+   * summaries alone (a Slack person's new name moves their messages'
+   * `change`, which the catch-up of changes reads): the summaries move
+   * forward (`withSummariesFrom`, and the
    * cache's forward-only statements) on the main list, the open thread's
    * parent and the cached run. The page never enters as a stretch: a page
    * past the run's end would replace the run and drop the history loaded
@@ -1077,9 +1077,7 @@ const makeMessages = Effect.gen(function* () {
       }
       const { messages } = answer.success;
       yield* cache.saveSummaries(key, messages);
-      yield* updateState((current) =>
-        withSlackAuthorsFrom(withSummariesFrom(current, key, messages), key, messages),
-      );
+      yield* updateState((current) => withSummariesFrom(current, key, messages));
     });
 
   const catchUpWorkspace = (
