@@ -50,7 +50,7 @@ export const expectJson = <A>(response: Response, status: number, schema: Schema
 /** The raw body text, to compare two answers byte for byte. */
 export const bodyText = (response: Response) => Effect.promise(() => response.text());
 
-/** Runs `effect` on `database`, in its own scope, so its pool closes after. */
+/** Runs `effect` on `database`, in a scope of its own (the pool is the test's). */
 export const onDatabase = <A, E>(
   database: Database["Service"],
   effect: Effect.Effect<A, E, Database>,
