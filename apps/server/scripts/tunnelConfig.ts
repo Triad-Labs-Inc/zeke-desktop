@@ -48,7 +48,13 @@ export const shownPath = (path: string, home: string) =>
 export interface PrivateTunnelValues {
   /** Every ingress host name, not only the one the command uses. */
   readonly hostnames: ReadonlyArray<string>;
-  readonly tunnelId: string | undefined;
+  /**
+   * The tunnel's id wherever the file gives it: the `tunnel:` value (an
+   * id, or the tunnel's name) and the id in the credentials file's name
+   * (`<id>.json`), which cloudflared prints even when the config names the
+   * tunnel by name.
+   */
+  readonly tunnelIds: ReadonlyArray<string>;
   readonly credentialsFile: string | undefined;
 }
 
@@ -97,17 +103,32 @@ const topLevelValue = (text: string, key: string) => {
   return undefined;
 };
 
+/** A tunnel's id as cloudflared writes it: a UUID. */
+const tunnelIdPattern = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+/** The tunnel id in a credentials file's name (`…/<id>.json`), or `undefined`. */
+const tunnelIdOfCredentials = (path: string | undefined) => {
+  const name = path?.split(/[\\/]/).at(-1) ?? "";
+  return new RegExp(`^(${tunnelIdPattern.source})\\.json$`, "i").exec(name)?.[1];
+};
+
 /** What of `text` must never be printed (see {@link PrivateTunnelValues}). */
 const privateValuesOf = (
   text: string,
   entries: ReadonlyArray<Readonly<Record<string, string>>>,
-): PrivateTunnelValues => ({
-  hostnames: entries
-    .map((entry) => (entry["hostname"] ?? "").replace(/^\*\./, "").toLowerCase())
-    .filter((hostname) => hostname !== ""),
-  tunnelId: topLevelValue(text, "tunnel"),
-  credentialsFile: topLevelValue(text, "credentials-file"),
-});
+): PrivateTunnelValues => {
+  const credentialsFile = topLevelValue(text, "credentials-file");
+  const ids = [topLevelValue(text, "tunnel"), tunnelIdOfCredentials(credentialsFile)].flatMap(
+    (id) => (id === undefined ? [] : [id.toLowerCase()]),
+  );
+  return {
+    hostnames: entries
+      .map((entry) => (entry["hostname"] ?? "").replace(/^\*\./, "").toLowerCase())
+      .filter((hostname) => hostname !== ""),
+    tunnelIds: [...new Set(ids)],
+    credentialsFile,
+  };
+};
 
 /**
  * The entries of the top-level `ingress:` list, each as its keys and
@@ -205,8 +226,8 @@ export interface Redactor {
 /**
  * The redactor of the command's children's output: every value of
  * `values` replaced by its placeholder (each host name by
- * {@link hiddenAddress}, in any letter case; the tunnel's id by
- * {@link hiddenTunnelId}; the credentials file's path, also as `~/…`, by
+ * {@link hiddenAddress}, in any letter case; the tunnel's id, wherever
+ * the file gave it, by {@link hiddenTunnelId}; the credentials file's path, also as `~/…`, by
  * {@link hiddenCredentialsFile}), and then the home folder `home` by `~`.
  * The longest values go first, so a path holding the home folder is
  * replaced whole.
@@ -214,9 +235,7 @@ export interface Redactor {
 export const makeRedactor = (values: PrivateTunnelValues, home: string): Redactor => {
   const pairs: Array<{ readonly value: string; readonly by: string; readonly anyCase: boolean }> = [
     ...values.hostnames.map((value) => ({ value, by: hiddenAddress, anyCase: true })),
-    ...(values.tunnelId === undefined
-      ? []
-      : [{ value: values.tunnelId, by: hiddenTunnelId, anyCase: true }]),
+    ...values.tunnelIds.map((value) => ({ value, by: hiddenTunnelId, anyCase: true })),
     ...(values.credentialsFile === undefined
       ? []
       : [

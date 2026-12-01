@@ -75,9 +75,7 @@ if (!config.ok) {
 const hostname = config.ok ? config.hostname : "";
 const publicUrl = `https://${hostname}`;
 const redactor = makeRedactor(
-  config.ok
-    ? config.privateValues
-    : { hostnames: [], tunnelId: undefined, credentialsFile: undefined },
+  config.ok ? config.privateValues : { hostnames: [], tunnelIds: [], credentialsFile: undefined },
   home,
 );
 

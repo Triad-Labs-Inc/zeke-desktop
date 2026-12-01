@@ -28,13 +28,13 @@ ingress:
 
 const privateValues: PrivateTunnelValues = {
   hostnames: ["zeke-dev.example.test", "other-dev.example.test"],
-  tunnelId: "00000000-0000-4000-8000-000000000000",
+  tunnelIds: ["00000000-0000-4000-8000-000000000000"],
   credentialsFile: "/home/ada/.cloudflared/00000000-0000-4000-8000-000000000000.json",
 };
 
 /** A redactor of one host name only. */
 const ofHostname = (hostname: string) =>
-  makeRedactor({ hostnames: [hostname], tunnelId: undefined, credentialsFile: undefined }, "");
+  makeRedactor({ hostnames: [hostname], tunnelIds: [], credentialsFile: undefined }, "");
 
 describe("the tunnel's config file", () => {
   it("takes the first ingress hostname that forwards to the local Worker", () => {
@@ -120,6 +120,31 @@ describe("the tunnel's address in output", () => {
     );
     // A home folder of one character is not replaced: it would hide every slash.
     expect(makeRedactor(privateValues, "/").redact("/tmp/x")).toBe("/tmp/x");
+  });
+
+  it("hides the tunnel's id from the credentials file's name when the config names the tunnel by name", () => {
+    const answer = readTunnelConfig(
+      [
+        "tunnel: zeke-dev",
+        "credentials-file: /home/ada/.cloudflared/0000ABCD-0000-4000-8000-000000000001.json",
+        "ingress:",
+        "  - hostname: zeke-dev.example.test",
+        "    service: http://localhost:1337",
+        "",
+      ].join("\n"),
+    );
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.privateValues.tunnelIds).toEqual([
+      "zeke-dev",
+      "0000abcd-0000-4000-8000-000000000001",
+    ]);
+    const redactor = makeRedactor(answer.privateValues, "/home/ada");
+    expect(
+      redactor.redact(
+        "Starting tunnel tunnelID=0000abcd-0000-4000-8000-000000000001 (0000ABCD-0000-4000-8000-000000000001)",
+      ),
+    ).toBe(`Starting tunnel tunnelID=${hiddenTunnelId} (${hiddenTunnelId})`);
   });
 
   it("is redacted even when a chunk splits it, since output is relayed by whole lines", () => {
