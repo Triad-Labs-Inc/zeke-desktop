@@ -276,6 +276,7 @@ What to look at:
   never does. The history copy is layer 5 of the Slack bridge: until it
   is deployed, nothing brings such a parent, and every reply to a
   thread from before the link fails after a day.
+
 - **`failed` rows.** Each is a Slack event Zeke gave up on, logged as
   "A Slack event was given up; its row is marked failed.": after its
   last try, or at once when the database refused its data (which would

@@ -1,5 +1,5 @@
 import type { SlackAuthorView } from "@zeke/shared";
-import { slackPictureUrl } from "@zeke/shared/slackPictures";
+import { slackPictureUrl, slackReplierPersonId } from "@zeke/shared/slackPictures";
 import {
   createContext,
   type ReactNode,
@@ -129,6 +129,42 @@ function SlackAvatar({
       picture={picture}
     />
   );
+}
+
+/**
+ * One of a thread's recent repliers on the reply line: a member's (or a
+ * deleted account's "?") initial on their tint, and someone only in Slack
+ * (`slack:<slackPersonId>`) as their messages show them, tinted from their
+ * Slack person's id, with their Slack picture through the app's scheme
+ * when they have one (the main process serves it for a replier of a
+ * message on screen, as for an author).
+ */
+export function ReplierAvatar({
+  replier,
+}: {
+  replier: { readonly userId: string; readonly name: string | null; readonly hasPicture?: boolean };
+}) {
+  const place = use(MessagePlaceContext);
+  const slackPersonId = slackReplierPersonId(replier.userId);
+  if (slackPersonId === null) {
+    // A deleted account has no name left: the neutral "?".
+    return (
+      <InitialAvatar
+        userId={replier.name === null ? null : replier.userId}
+        name={replier.name}
+        size="xs"
+      />
+    );
+  }
+  const picture =
+    place === null || replier.hasPicture !== true
+      ? null
+      : slackPictureUrl({
+          accountId: place.accountId,
+          workspaceId: place.workspaceId,
+          slackPersonId,
+        });
+  return <InitialAvatar userId={slackPersonId} name={replier.name} size="xs" picture={picture} />;
 }
 
 /** The picture at the start of a message's group: a button that opens their profile card. */

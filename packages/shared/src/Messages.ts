@@ -340,10 +340,17 @@ export { excerptOf, threadExcerptLength };
  * One of a thread's recent repliers, with the name their account has now:
  * `null` for an account deleted since, which the window draws as an
  * unknown person.
+ *
+ * Someone only in Slack is `slack:` and their Slack person's id
+ * (`slackReplierPersonId` in `slackPictures.ts`), as reactions name them, with their Slack
+ * name and `hasPicture`, whether they have a Slack picture. A server from
+ * before them sends neither, and an app from before them shows the name
+ * with no member behind it (an excess key is ignored on decode).
  */
 export const ThreadReplier = Schema.Struct({
   userId: Schema.String,
   name: Schema.NullOr(Schema.String),
+  hasPicture: Schema.optionalKey(Schema.Boolean),
 });
 
 export type ThreadReplier = typeof ThreadReplier.Type;

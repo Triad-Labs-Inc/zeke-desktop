@@ -74,6 +74,7 @@ import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
 import {
   OpenInSlack,
+  ReplierAvatar,
   SlackAuthorAvatar,
   SlackAuthorName,
   slackAuthorKeyOf,
@@ -1209,13 +1210,7 @@ function ThreadLine({
             )}
           >
             {repliers.map((replier) => (
-              <InitialAvatar
-                key={replier.userId}
-                // A deleted account has no name left: the neutral "?".
-                userId={replier.name === null ? null : replier.userId}
-                name={replier.name}
-                size="xs"
-              />
+              <ReplierAvatar key={replier.userId} replier={replier} />
             ))}
           </AvatarGroup>
         )}

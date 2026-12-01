@@ -247,6 +247,46 @@ describe("messages from Slack", () => {
     expect(sources.every((source) => source?.startsWith("zeke-file://") ?? true)).toBe(true);
   });
 
+  it("draws someone only in Slack among a thread's repliers with their Slack name and picture, by ids", async () => {
+    stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: workspacesAs("member"),
+      channels: channelsView,
+      messages: {
+        ...messagesView,
+        channel: {
+          ...messagesView.channel!,
+          messages: [
+            fromSlack(1, 31, dana, "A question with replies", {
+              thread: {
+                replyCount: 3,
+                lastReplyAt: "2026-11-25T11:30:00.000Z",
+                lastReplySequence: 4,
+                recentRepliers: [
+                  { userId: "slack:s-dana", name: "Dana Okafor", hasPicture: true },
+                  { userId: "slack:s-pat", name: "Pat Partner", hasPicture: false },
+                  { userId: adaAccount.id, name: "Ada Lovelace" },
+                ],
+                following: false,
+                lastSeenSequence: 0,
+                hasNew: false,
+              },
+            }),
+          ],
+        },
+      },
+    });
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const line = within(list).getByRole("button", { name: /3 replies/ });
+    const pictures = Array.from(line.querySelectorAll("img"), (image) => image.getAttribute("src"));
+    // Only the replier with a picture asks for one, through the app's scheme.
+    expect(pictures).toEqual([`zeke-file://slack-picture/${adaAccount.id}/${engineId}/s-dana`]);
+    // Their initials on their Slack person's tint, as their messages show them.
+    expect(within(line).getByText("P").className).toContain(avatarTint("s-pat"));
+    expect(within(line).getByText("A").className).toContain(avatarTint(adaAccount.id));
+  });
+
   it("opens their profile card from the name, with Invite to Zeke only for someone who may invite", async () => {
     const user = userEvent.setup();
     const { items } = await show("member");

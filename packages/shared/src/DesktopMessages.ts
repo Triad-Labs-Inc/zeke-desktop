@@ -40,6 +40,8 @@ export type MessageEventView = typeof MessageEventView.Type;
 export const ThreadReplierView = Schema.Struct({
   userId: Schema.String,
   name: Schema.NullOr(Schema.String),
+  /** Only for someone only in Slack (`slack:<slackPersonId>`): whether they have a Slack picture. */
+  hasPicture: Schema.optionalKey(Schema.Boolean),
 });
 
 export type ThreadReplierView = typeof ThreadReplierView.Type;

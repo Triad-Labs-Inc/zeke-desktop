@@ -100,10 +100,15 @@ export function threadLineName(words: ThreadLineWords): string {
     .join(" · ");
 }
 
-/** One of a thread's recent repliers as the line draws them: `null` names a deleted account. */
+/**
+ * One of a thread's recent repliers as the line draws them: `null` names a
+ * deleted account. Someone only in Slack is `slack:<slackPersonId>`, with
+ * whether they have a Slack picture.
+ */
 export interface ReplierFace {
   readonly userId: string;
   readonly name: string | null;
+  readonly hasPicture?: boolean;
 }
 
 /**

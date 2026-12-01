@@ -2469,10 +2469,15 @@ describe("a Slack person's name and their threads", () => {
           const danaId = yield* slackPersonId(team, "Dana Okafor");
           const [parent] = yield* mainList(team, linked);
           assert.deepStrictEqual(
-            parent?.thread?.recentRepliers.map((replier) => [replier.userId, replier.name]),
+            parent?.thread?.recentRepliers.map((replier) => [
+              replier.userId,
+              replier.name,
+              replier.hasPicture,
+            ]),
             [
-              [team.linus.user.id, team.linus.user.name],
-              [`slack:${danaId}`, "Dana Okafor"],
+              [team.linus.user.id, team.linus.user.name, undefined],
+              // Whether the reply line may ask for their Slack picture.
+              [`slack:${danaId}`, "Dana Okafor", true],
             ],
           );
           yield* deliverAndTake(

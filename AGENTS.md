@@ -3256,8 +3256,11 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   someone only in Slack follows nothing (`countReply`'s
   `authorIsMember`), and is named among the recent repliers as
   `slack:<slack person id>` (`replierKeyOf` in `threads.ts`, the form
-  reactions use), read with their Slack name; an app that does not know
-  the form shows a name with no member behind it.
+  reactions use), read with their Slack name and `hasPicture`; an app
+  that does not know the form shows a name with no member behind it. The
+  window's reply line draws them as their messages do (`ReplierAvatar`
+  in `slack-profile.tsx`), and the main process serves the picture of a
+  replier named on a message on screen (`heldSlackAuthorIn`).
 - Order: an edit applies only when its `edited.ts` is later than the
   message's `slack_messages.version_ts`, a reaction only when its
   `event_ts` is later than its row's `event_ts` (a reaction taken back

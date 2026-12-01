@@ -5,6 +5,7 @@ import type {
   OlderMessagesStatus,
   RevealMessageView,
 } from "@zeke/shared";
+import { slackReplierPersonId } from "@zeke/shared/slackPictures";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import type { ChannelOnScreen } from "../channels/channelLists.ts";
 import type { SequenceSpan } from "../cache/messageRuns.ts";
@@ -304,6 +305,17 @@ const picturedAuthorsByList = new WeakMap<ReadonlyArray<MessageViewEncoded>, Rea
 const hasSlackPicture = (message: MessageViewEncoded) =>
   !message.deleted && message.slackAuthor !== undefined && message.slackAuthor.hasPicture;
 
+/**
+ * The Slack people among `message`'s thread's recent repliers
+ * (`slack:<slackPersonId>`) who have a picture: the reply line draws them
+ * beside the message, so their pictures are served as its author's are.
+ */
+const slackRepliersWithPictures = (message: MessageViewEncoded): ReadonlyArray<string> =>
+  (message.thread?.recentRepliers ?? []).flatMap((replier) => {
+    const slackPersonId = slackReplierPersonId(replier.userId);
+    return slackPersonId === null || replier.hasPicture !== true ? [] : [slackPersonId];
+  });
+
 const picturedAuthorsOf = (messages: ReadonlyArray<MessageViewEncoded>): ReadonlySet<string> => {
   const known = picturedAuthorsByList.get(messages);
   if (known !== undefined) {
@@ -314,6 +326,9 @@ const picturedAuthorsOf = (messages: ReadonlyArray<MessageViewEncoded>): Readonl
     if (hasSlackPicture(message) && message.slackAuthor !== undefined) {
       authors.add(message.slackAuthor.slackPersonId);
     }
+    for (const replier of slackRepliersWithPictures(message)) {
+      authors.add(replier);
+    }
   }
   picturedAuthorsByList.set(messages, authors);
   return authors;
@@ -322,7 +337,8 @@ const picturedAuthorsOf = (messages: ReadonlyArray<MessageViewEncoded>): Readonl
 /**
  * Whether a message the window shows, in the main list or the open thread
  * of the channel on screen through `accountId` in `workspaceId`, has the
- * Slack author `slackPersonId` with a picture: the main process serves a
+ * Slack author `slackPersonId` with a picture, or names them with one
+ * among its thread's recent repliers: the main process serves a
  * Slack picture (`slackPictures/`) only for an author the window shows.
  * Each `<img>` asks on every draw, so it is a lookup in an index of each
  * list ({@link picturedAuthorsOf}), not a walk of the messages.
@@ -346,8 +362,9 @@ export const heldSlackAuthorIn = (
     picturedAuthorsOf(channel.messages).has(slackPersonId) ||
     (thread !== undefined &&
       ((thread.parent !== undefined &&
-        hasSlackPicture(thread.parent) &&
-        thread.parent.slackAuthor?.slackPersonId === slackPersonId) ||
+        ((hasSlackPicture(thread.parent) &&
+          thread.parent.slackAuthor?.slackPersonId === slackPersonId) ||
+          slackRepliersWithPictures(thread.parent).includes(slackPersonId))) ||
         picturedAuthorsOf(thread.replies).has(slackPersonId)))
   );
 };

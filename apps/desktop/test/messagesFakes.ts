@@ -431,10 +431,21 @@ export const installMessageRoutes = (
     if (last === undefined) {
       return null;
     }
-    const repliers: Array<{ userId: string; name: string }> = [];
+    const repliers: Array<{ userId: string; name: string; hasPicture?: boolean }> = [];
     for (const reply of replies.toReversed()) {
-      if (reply.author !== null && !repliers.some((known) => known.userId === reply.author?.id)) {
-        repliers.push({ userId: reply.author.id, name: reply.author.name });
+      // Someone only in Slack is `slack:` and their Slack person's id, as the server names them.
+      const replier =
+        reply.slackAuthor !== undefined
+          ? {
+              userId: `slack:${reply.slackAuthor.slackPersonId}`,
+              name: reply.slackAuthor.name,
+              hasPicture: reply.slackAuthor.hasPicture,
+            }
+          : reply.author === null
+            ? null
+            : { userId: reply.author.id, name: reply.author.name };
+      if (replier !== null && !repliers.some((known) => known.userId === replier.userId)) {
+        repliers.push(replier);
       }
     }
     const seen =

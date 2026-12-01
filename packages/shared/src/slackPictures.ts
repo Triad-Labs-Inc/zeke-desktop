@@ -38,6 +38,14 @@ export interface SlackPicturePlace {
   readonly slackPersonId: string;
 }
 
+/**
+ * The Slack person's id of a thread's recent replier named
+ * `slack:<slackPersonId>` (someone only in Slack, as reactions name them
+ * too), or `null` for a member's user id.
+ */
+export const slackReplierPersonId = (userId: string): string | null =>
+  userId.startsWith("slack:") ? userId.slice("slack:".length) : null;
+
 /** The address of the Slack picture at `place`. */
 export const slackPictureUrl = (place: SlackPicturePlace) =>
   `zeke-file://${slackPictureHost}/${[place.accountId, place.workspaceId, place.slackPersonId]

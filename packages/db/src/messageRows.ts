@@ -80,6 +80,8 @@ export interface ChannelMessageEvent {
 export interface ThreadReplierDetails {
   readonly userId: string;
   readonly name: string | null;
+  /** Only for someone only in Slack (`slack:` and their Slack person's id): whether they have a picture. */
+  readonly hasPicture?: boolean;
 }
 
 /**
@@ -221,15 +223,18 @@ const readerMentions = alias(messageMentions, "reader_mentions");
  * with the name its account has now, as JSON: `[{ userId, name }]`, with a
  * `null` name for an account deleted since. Someone only in Slack is
  * `slack:` and their Slack person's id (`replierKeyOf` in `threads.ts`, as
- * reactions name them), named by their Slack name: an app that does not
- * know the form shows a name with no member behind it. One lookup in
+ * reactions name them), named by their Slack name and with whether they
+ * have a Slack picture (`hasPicture`, only on such a replier): an app that
+ * does not know the form shows a name with no member behind it. One lookup in
  * `users`, or in `slack_people`, by its primary key per id,
  * `maxRecentRepliers` at most.
  */
 const recentRepliersOf = (replierIds: SQLWrapper) => sql<unknown>`(
   select coalesce(
-    json_agg(json_build_object('userId', named.user_id,
-        'name', coalesce(replier.name, slack_replier.name))
+    json_agg(case when slack_replier.id is null
+        then json_build_object('userId', named.user_id, 'name', replier.name)
+        else json_build_object('userId', named.user_id, 'name', slack_replier.name,
+          'hasPicture', slack_replier.image_url is not null) end
       order by named.position),
     '[]'::json)
   from unnest(${replierIds}) with ordinality as named(user_id, position)
@@ -437,7 +442,11 @@ const MentionPeopleRow = Schema.Array(
 );
 
 const ThreadRepliersRow = Schema.Array(
-  Schema.Struct({ userId: Schema.String, name: Schema.NullOr(Schema.String) }),
+  Schema.Struct({
+    userId: Schema.String,
+    name: Schema.NullOr(Schema.String),
+    hasPicture: Schema.optionalKey(Schema.Boolean),
+  }),
 );
 
 const decodeThreadRepliers = Schema.decodeUnknownSync(ThreadRepliersRow);

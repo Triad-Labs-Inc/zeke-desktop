@@ -1618,6 +1618,50 @@ describe("Slack pictures through the app's scheme", () => {
       }),
   );
 
+  it.effect(
+    "serves the picture of someone only in Slack among a shown message's thread's repliers, and never of one with none",
+    () =>
+      Effect.gen(function* () {
+        const { setup, asked } = slackWorld();
+        // No message of theirs is on screen: only the reply line names them.
+        const replier = people.elsewhere;
+        const withoutPicture = "00000000-0000-4000-8000-00000000a008";
+        const parent = setup.messageRoutes.post(setup.general, grace, "A question");
+        for (const [slackPersonId, hasPicture] of [
+          [replier, true],
+          [withoutPicture, false],
+        ] as const) {
+          const reply = setup.messageRoutes.post(
+            setup.general,
+            grace,
+            "From Slack, in the thread",
+            crypto.randomUUID(),
+            null,
+            parent,
+          );
+          reply.slackAuthor = {
+            slackPersonId,
+            name: "Dana Okafor",
+            kind: "person",
+            company: null,
+            hasPicture,
+          };
+        }
+        const statuses = yield* run(setup, () =>
+          Effect.all([
+            askScheme(addressOf(setup, replier)),
+            askScheme(addressOf(setup, withoutPicture)),
+          ]),
+        );
+        assert.deepStrictEqual(
+          statuses.map((answer) => answer.status),
+          [200, 404],
+        );
+        // Only the replier with a picture was asked of the server.
+        assert.notInclude(asked, withoutPicture);
+      }),
+  );
+
   it.effect("asks again for a picture remembered as none once that has expired", () =>
     Effect.gen(function* () {
       const { setup, asked } = slackWorld();
