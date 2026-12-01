@@ -619,6 +619,15 @@ describe("mention tokens", () => {
       paragraph(text("https://example.com/a\\b")),
     ]);
   });
+
+  it("count a token after an escaped backtick that once belonged to a bare URL", () => {
+    // Before the URL ended at the backslash, its last character was the
+    // backtick, which paired with the one after the token as code; now
+    // the backtick is escaped and opens nothing, so the token counts.
+    expect(
+      countedMentions("https://example.com/a\\`<!here>`").map((mention) => mention.token),
+    ).toEqual([{ kind: "here" }]);
+  });
 });
 
 /** Each span of `value` as its kind and the text of its markers and content. */

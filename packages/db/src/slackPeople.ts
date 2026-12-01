@@ -195,10 +195,7 @@ const authorsDueIf = (newMatch: SQL) =>
 /** How often the People tab's first page works the matches out again, at most. */
 export const rematchGapSeconds = 60;
 
-/**
- * Text Postgres can store, at most `max` characters long, counted in code
- * points as Postgres' `char_length` counts them (so a pair is never cut).
- */
+/** An optional text through `cleanSlackText`: `null` for none, or for one left empty. */
 const cleanOptional = (text: string | null, max: number) => {
   if (text === null) return null;
   const cleaned = cleanSlackText(text, max);

@@ -20,8 +20,12 @@ import type { SlackWork } from "./slackWork.ts";
  *   `Retry-After` or the backoff as its delay; a retry or an ack called
  *   first wins over the batch's own ack
  *   (https://developers.cloudflare.com/queues/configuration/batching-retries/).
- *   The inbox counts the attempts itself (`slackInboxMaxAttempts`), so
- *   the queue's `maxRetries` is set above it and never drops a row first.
+ *   The inbox counts its own attempts (`slackInboxMaxAttempts`), but
+ *   every `retry()` also counts toward the queue's `maxRetries` (20),
+ *   the ones that count no attempt included (a row held for its
+ *   boundary or for history, a row not claimable yet). A long hold can
+ *   use them up, and the queue then drops the message: the hourly sweep
+ *   sends the row again.
  * - A row the batch could not claim (a lease a crashed batch left, a row
  *   not due yet) is retried until it can be, never acked and left to the
  *   sweep; a delay is at most {@link queueRetryMaxSeconds}.
@@ -39,7 +43,8 @@ const liveQueueSettings = {
 
 /**
  * The longest delay a queue message may be retried with: 24 hours
- * (https://developers.cloudflare.com/queues/platform/limits/). The inbox
+ * ("`delaySeconds` when sending or retrying: 24 hours",
+ * https://developers.cloudflare.com/queues/platform/limits/). The inbox
  * keeps a row's delay within it too (`settleSlackInboxRow`); a row due
  * later would come back sooner, find itself not due, and be retried for
  * what is left (`slackInboxRowsWaiting`).

@@ -191,6 +191,9 @@ describe("messages from Slack", () => {
     expect(within(grouped).getByText("Dana Okafor").className).toContain("sr-only");
     // Someone of another company: their company after the name.
     expect(partner.textContent).toContain("· Example Partner");
+    // A long company gives way: it truncates, and the tag never shrinks.
+    expect(within(partner).getByText("· Example Partner").className).toContain("truncate");
+    expect(within(partner).getByText("Slack").className).toContain("shrink-0");
   });
 
   it("shows an app with the Slack app tag, a square picture and Open in Slack, through the main process", async () => {

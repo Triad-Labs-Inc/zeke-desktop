@@ -2315,7 +2315,12 @@ Each file's header has the details; the traps:
   its text. Layout 13 adds
   `open_uploads`, keeping every run and the queue; it goes with the
   server copies when a file is reduced to its queue, which leaves those
-  uploads to the server's sweep.
+  uploads to the server's sweep. Layout 14 adds a message's
+  `slack_author`, `open_in_slack` and `from_slack`, keeping every run
+  and the queue: no released server sent a message from Slack. Its step
+  was changed in place (adding `from_slack`) before any release, and
+  the Slack bridge's later layers build on it: that assumes all eight
+  layers ship together, in 0.1.5.
 - A run's span is on its channel row (`run_first`, `run_last`, layout
   5); reads stay inside it, and a stretch writes only its rows inside the
   span it claims. A run's gaps are legitimate, so a row deleted behind the
@@ -2644,8 +2649,11 @@ still written, and in a channel `@channel` and `@here`, into tokens
   (`readBareUrl` in `messageMarkdown.ts`), so `https://a.example/\<!here>`
   keeps its `<` plain. Such a URL was always refused as a link (it holds
   a backslash); the rule came with Slack's text, where a typed `<` after
-  a link must never become a token, and it changed who is notified only
-  for text like that.
+  a link must never become a token. It changed who is notified both
+  ways, only for text like that: `https://a.example/\<!here>` no longer
+  counts, and `` https://a.example/\`<!here>` `` now counts: the
+  backtick that was the URL's last character paired with the one after
+  the token as code, and now it is escaped and opens nothing.
 
 ### Formatting and emoji in the message box
 
@@ -2833,19 +2841,22 @@ the steps are the header of
   `slackConnections.ts`: member rows (the actor's, plus for an admin's
   choice in the People tab the chosen member's, in the same statement,
   so a removal cannot slip between the check and the match), a channel
-  row (only a link to an existing channel, through `lockChannel`), the
-  Slack lock, attempts (all a write needs in one statement, in `id`
-  order, whatever they hold), `slack_workspaces`, `slack_accounts`,
-  `slack_people_reads`, `slack_people`, `slack_channel_reads`, then
+  row (a link to an existing channel, and a Slack event's write into its
+  linked channel, through `lockChannel`), the Slack lock, attempts (all
+  a write needs in one statement, in `id` order, whatever they hold),
+  `slack_workspaces`, `slack_accounts`, `slack_people_reads`,
+  `slack_people`, `slack_channel_reads`, then
   `slack_channel_person_reads`, `slack_channels`,
   `slack_channel_departures`, then `slack_channel_members`,
-  `slack_links`, the revocation queue. A write skips steps, never goes
-  back; no channel write takes the Slack lock. A channel event decides
-  everything first, then writes in that order; the header names the
-  writes that touch many of these (`mergeChannelIds`,
-  `endSlackChannelsRead`, `forgetSlackChannelsOf`, which locks the
-  channel rows before deleting the departures, since a cascade from
-  them would take memberships and links first). Every write that ends
+  `slack_links`, the revocation queue, `slack_messages`, then the
+  channel's `messages`, `message_reactions` and `slack_reactions`. A
+  write skips steps, never goes back; no channel write takes the Slack
+  lock, and a Slack event's write takes no member row and never the
+  Slack lock. A channel event decides everything first, then writes in
+  that order; the header names the writes that touch many of these
+  (`mergeChannelIds`, `endSlackChannelsRead`, `forgetSlackChannelsOf`,
+  which keeps the old workspace's channels and deletes their departures
+  and memberships before turning their links off). Every write that ends
   accounts deletes their membership rows after them and before the links
   (`forgetSlackMembershipsOf`), with or without the Slack lock. A member's leaving takes the person's
   attempts before their account too: a disconnect, an event or the sweep
@@ -3237,7 +3248,9 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   can come after it): in a thread Zeke has it is saved whatever its own
   `ts`; one whose parent is history's and not in Zeke is held like an
   event waiting for its boundary (`HeldForHistory`: attempts not
-  counted, `failed` a day old), the hook the history copy uses; one
+  counted, `failed` a day old), the hook the history copy uses: the
+  history copy (layer 5 of the Slack bridge) brings the parent, and
+  until it does such a reply fails a day after it arrived; one
   whose parent is live is read from Slack and its parent saved first.
   An edit of a live message Zeke never saw saves the message as
   `message_changed` carries it. A reaction carries only the message's
@@ -3253,7 +3266,8 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   Slack) for a link to a public Zeke channel is that channel made
   private: `Slack.channelChanged`'s `madePrivate` turns the link off
   (`now-private`) and nothing is copied. The Zeke channel's visibility
-  is read only for such an event.
+  is the one `findLinkedChannel` answered (`LinkedChannel`), never read
+  again.
 - Until Zeke sends changes to Slack (layer 6), a message from Slack (one
   with `slack_author_id`) is edited, deleted and reacted to only in
   Slack: `editMessage`, `deleteMessage` and `setReaction` refuse it with

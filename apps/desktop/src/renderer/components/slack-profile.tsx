@@ -80,7 +80,7 @@ const SlackProfileContext = createContext<((payload: ProfilePayload) => void) | 
  */
 export function SlackTag({ kind }: { kind: SlackAuthorView["kind"] }) {
   return (
-    <Badge variant="tag" className="h-[18px] gap-1 self-center rounded-sm px-1.5">
+    <Badge variant="tag" className="h-[18px] shrink-0 gap-1 self-center rounded-sm px-1.5">
       {kind === "person" ? <SlackMark className="size-[9px] text-slack-mark" /> : null}
       {kind === "person" ? "Slack" : "Slack app"}
     </Badge>
@@ -151,7 +151,8 @@ export function SlackAuthorName({ author }: { author: SlackAuthorView }) {
         {author.name}
       </PlainButton>
       {author.company === null ? null : (
-        <span className="shrink-0 text-sm text-muted-foreground">· {author.company}</span>
+        // A long company name gives way before the tag.
+        <span className="min-w-0 truncate text-sm text-muted-foreground">· {author.company}</span>
       )}
       <SlackTag kind={author.kind} />
     </>

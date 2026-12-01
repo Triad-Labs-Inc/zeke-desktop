@@ -341,6 +341,14 @@ export const canDeleteMessage = (input: {
 }) => input.isAuthor || (input.kind === "channel" && runsWorkspace(input.role));
 
 /**
+ * The refusal of an edit, a delete or a reaction of a message that came
+ * from a linked Slack channel (it has a Slack author), whoever asks: until
+ * Zeke sends changes back to Slack, they happen in Slack. The server
+ * answers it, and the window shows it where those controls would be.
+ */
+export const slackMessageRefusal = "This message came from Slack. Change it in Slack.";
+
+/**
  * How the person looking may delete a message the window shows, or `null`
  * when they may not: `own` for a message they may edit (their own written
  * message, not deleted: `MessageView.canEdit`), `moderator` for any other
@@ -350,14 +358,6 @@ export const canDeleteMessage = (input: {
  * it, and its confirmation names the author for `moderator`; the main
  * process checks a delete by it too; the server still decides.
  */
-/**
- * The refusal of an edit, a delete or a reaction of a message that came
- * from a linked Slack channel (it has a Slack author), whoever asks: until
- * Zeke sends changes back to Slack, they happen in Slack. The server
- * answers it, and the window shows it where those controls would be.
- */
-export const slackMessageRefusal = "This message came from Slack. Edit or delete it in Slack.";
-
 export const deleteAsOf = (
   message: {
     readonly canEdit: boolean;

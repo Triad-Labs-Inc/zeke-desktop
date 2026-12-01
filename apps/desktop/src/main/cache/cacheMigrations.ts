@@ -344,6 +344,12 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
     // Runs and the send queue are kept, as steps 10 to 13 kept them: no
     // released server sent a message from Slack before this layout, so
     // NULL is right for every row of layout 13.
+    //
+    // This step was changed in place (adding `from_slack`) before any
+    // release, and the Slack bridge's later layers build on layout 14.
+    // That assumes all eight of its layers ship together, in 0.1.5: a
+    // file of layout 14 without `from_slack` exists only on a
+    // developer's computer.
     database.exec(`
       ALTER TABLE messages ADD COLUMN slack_author TEXT;
       ALTER TABLE messages ADD COLUMN open_in_slack TEXT;

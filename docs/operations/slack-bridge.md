@@ -253,7 +253,9 @@ slack_inbox where state = 'queued' order by next_try_at limit 20`. A
   high attempt count with a `slack_pauses` row is Slack's rate limit; a
   reply waiting for history waits, without counting tries, until the
   history copy brings its thread, and fails a day after it arrived if it
-  never does.
+  never does. The history copy is layer 5 of the Slack bridge: until it
+  is deployed, nothing brings such a parent, and every reply to a
+  thread from before the link fails after a day.
 - **`failed` rows.** Each is a Slack event Zeke gave up on. The logs say
   why in fixed sentences ("A Slack read was rate limited; the event
   waits.", "A Slack event could not be handled; it is tried again
