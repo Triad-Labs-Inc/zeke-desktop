@@ -14,7 +14,7 @@ import { type ChannelAccess, lockChannel, type NoChannelAccess } from "./channel
 import { latestChangeOf } from "./latestSequence.ts";
 import { type ChannelMessage, selectMessages, toChannelMessage } from "./messageRows.ts";
 import { checkConversationPerson, type ConversationPersonGone } from "./messages.ts";
-import { messageReactions, messages } from "./schema.ts";
+import { messageReactions, messages, slackReactions } from "./schema.ts";
 import {
   type NotAWorkspaceMember,
   peopleOfKey,
@@ -31,8 +31,11 @@ import {
  *   makes of the other person): the same toggle both ways. A guest reacts
  *   where they post.
  * - One reaction per person per emoji per message (the primary key), and
- *   at most `maxReactionsPerMessage` different emoji on a message. Adding
- *   an emoji the message already carries is always allowed.
+ *   at most `maxReactionsPerMessage` different emoji on a message, counting
+ *   the reactions of people only in Slack (`slack_reactions`) too. Adding
+ *   an emoji the message already carries is always allowed. A reaction
+ *   from Slack that would pass the limit is not kept (`setSlackReaction`):
+ *   Slack allows more, and Zeke never shows more than the limit.
  * - A reaction changes the message: when a request adds or deletes a row,
  *   the message takes the channel's next change number under the channel's
  *   lock, as an edit does, touching nothing else (no text, `edited_at` or
@@ -116,10 +119,20 @@ interface ReactionTarget {
  * reaction, whether anyone has this emoji on it, and, only for an add of
  * an emoji new to the message, how many different emoji it carries (a
  * `case` runs that subquery only then). Each reaction part is a range of
- * the primary key `(message_id, emoji, user_id)`.
+ * the primary key `(message_id, emoji, user_id)`, or of
+ * `slack_reactions`' `(message_id, emoji, slack_person_id)`.
  */
-const reactionFacts = (tx: Transaction, access: ChannelAccess, target: ReactionTarget) =>
-  tx
+const reactionFacts = (tx: Transaction, access: ChannelAccess, target: ReactionTarget) => {
+  // Someone only in Slack's reactions (`slack_reactions`) count too: the
+  // message shows them beside the members'.
+  const emojiUsed = sql`exists (
+    select 1 from ${messageReactions} as reaction
+    where reaction.message_id = message.id and reaction.emoji = ${target.emoji}
+    union all
+    select 1 from ${slackReactions} as reaction
+    where reaction.message_id = message.id and reaction.emoji = ${target.emoji}
+  )`;
+  return tx
     .execute<{
       readonly id: string;
       readonly kind: string;
@@ -133,16 +146,15 @@ const reactionFacts = (tx: Transaction, access: ChannelAccess, target: ReactionT
           where reaction.message_id = message.id and reaction.emoji = ${target.emoji}
             and reaction.user_id = ${target.userId}
         ) as mine,
-        exists (
-          select 1 from ${messageReactions} as reaction
-          where reaction.message_id = message.id and reaction.emoji = ${target.emoji}
-        ) as emoji_used,
-        case when ${target.on} and not exists (
-          select 1 from ${messageReactions} as reaction
-          where reaction.message_id = message.id and reaction.emoji = ${target.emoji}
-        ) then (
-          select count(distinct reaction.emoji) from ${messageReactions} as reaction
-          where reaction.message_id = message.id
+        ${emojiUsed} as emoji_used,
+        case when ${target.on} and not ${emojiUsed} then (
+          select count(distinct every_reaction.emoji) from (
+            select reaction.emoji from ${messageReactions} as reaction
+            where reaction.message_id = message.id
+            union all
+            select reaction.emoji from ${slackReactions} as reaction
+            where reaction.message_id = message.id
+          ) as every_reaction
         ) end as emoji_count
       from ${messages} as message
       where message.workspace_id = ${access.workspaceId}::uuid
@@ -164,6 +176,7 @@ const reactionFacts = (tx: Transaction, access: ChannelAccess, target: ReactionT
             },
       ),
     );
+};
 
 /**
  * The one write under the lock: inserts (`on`) or deletes the person's

@@ -70,7 +70,10 @@ import { toPersonInput } from "./slackUsers.ts";
  * - `message_deleted`: the delete; one Zeke never saw is recorded, so a
  *   late copy is skipped.
  * - `reaction_added` and `reaction_removed`: the reactor's reaction, a
- *   standard emoji only (a custom one is skipped).
+ *   standard emoji only (a custom one is skipped). A new emoji on a
+ *   message that carries `maxReactionsPerMessage` different ones already
+ *   is not kept: Slack allows more, Zeke shows that many at most, and
+ *   Zeke's own reactions count Slack's toward the same limit.
  *
  * Every Slack read uses a connected account's token that may read the
  * channel (`listSlackChannelReaders`): a token Slack says is revoked marks
@@ -617,6 +620,9 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           yield* create(linked, decodedMessage.value, attempts);
           outcome = yield* react;
         }
+      }
+      if (outcome.kind === "full") {
+        yield* Effect.logInfo("A Slack reaction past Zeke's limit of emoji was not kept.");
       }
       if (outcome.kind === "changed") {
         yield* tellOf(

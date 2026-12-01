@@ -6,6 +6,8 @@ import {
   findWorkspaceMember,
   listMessagesBefore,
   listThreadReplies,
+  ReactionLimitReached,
+  setReaction,
 } from "@zeke/db";
 import {
   addOldSlackInboxRowForTests,
@@ -22,6 +24,8 @@ import {
   workspaceSlackChannelsPath,
   workspaceSlackLinksPath,
 } from "@zeke/shared";
+import { maxReactionsPerMessage } from "@zeke/shared/reactionEmoji";
+import { emojiOfSlackName } from "@zeke/shared/slackText";
 import { Effect } from "effect";
 import {
   hasInteractiveParts,
@@ -610,6 +614,86 @@ describe("Slack's messages in a linked channel", () => {
       ),
     timeout,
   );
+  it.live(
+    "the limit of different emoji counts Slack's reactions and Zeke's alike, and one from Slack past it is not kept",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const teamId = team.slack.teams.test.id;
+          yield* deliverAndTake(
+            team,
+            message(team, { user: team.slack.people.ada.id, text: "Vote", ts: live(1) }),
+          );
+          const names = [
+            "eyes",
+            "tada",
+            "rocket",
+            "fire",
+            "heart",
+            "star",
+            "coffee",
+            "pizza",
+            "apple",
+            "banana",
+            "cat",
+            "dog",
+            "fish",
+            "frog",
+            "horse",
+            "koala",
+            "lemon",
+            "moon",
+            "rainbow",
+            "snowman",
+            "cactus",
+          ];
+          assert.isTrue(names.length > maxReactionsPerMessage);
+          for (const name of names) {
+            assert.isNotNull(emojiOfSlackName(name));
+          }
+          yield* deliverAndTake(
+            team,
+            ...names.map((reaction) =>
+              slackEvents.reaction(teamId, {
+                type: "reaction_added",
+                user: dana,
+                reaction,
+                channel: general,
+                ts: live(1),
+              }),
+            ),
+          );
+          const saved = only(yield* mainList(team, linked));
+          assert.strictEqual(saved.reactions.length, maxReactionsPerMessage);
+          assert.isFalse(
+            saved.reactions.some((reaction) => reaction.emoji === emojiOfSlackName("cactus")),
+          );
+          const access = yield* onDatabase(team.database, accessOf(team, linked, team.linus));
+          const refused = yield* onDatabase(
+            team.database,
+            setReaction(access, {
+              messageId: saved.id,
+              emoji: emojiOfSlackName("cactus") ?? "",
+              on: true,
+            }).pipe(Effect.flip),
+          );
+          assert.instanceOf(refused, ReactionLimitReached);
+          // An emoji the message carries, from Slack only, is always allowed.
+          const taken = yield* onDatabase(
+            team.database,
+            setReaction(access, {
+              messageId: saved.id,
+              emoji: emojiOfSlackName("eyes") ?? "",
+              on: true,
+            }),
+          );
+          assert.isNotNull(taken.change);
+        }),
+      ),
+    timeout,
+  );
+
   it.live(
     "the hourly sweep sends waiting events again and prunes old ones and ended pauses, only in its own workspaces",
     () =>
