@@ -154,10 +154,9 @@ import {
  * the end of a read (`endSlackChannelsRead`: the
  * read's row, the channel rows, the departures, the memberships); and a
  * connection to another Slack workspace (`forgetSlackChannelsOf`: the
- * read's row, the person reads, the channel rows locked, the departures,
- * the memberships, the links, then the channel rows deleted, since a
- * cascade from them would take memberships and links before the
- * departures). Every write that ends accounts deletes their membership
+ * read's row, the person reads, the departures, the memberships, then the
+ * links turned off; the old workspace's channel rows stay, unseen, with
+ * their messages' map rows, so none is locked or deleted). Every write that ends accounts deletes their membership
  * rows after them and before the links (`forgetSlackMembershipsOf`),
  * with the Slack lock or without it.
  *
