@@ -518,7 +518,8 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    A link's history copy (`packages/db/src/slackHistory.ts`) runs for
    nobody, by the id of our own copy row its queue message carries, with
    a `LinkedChannel` built only from an active link of a connected
-   workspace (`findLinkedChannelOfLink`).
+   workspace (`findLinkedChannelOfLink`), and holds and wakes stored
+   events by their row ids under that `LinkedChannel`.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -3255,7 +3256,7 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   archived, deleted or `gone`, and that neither channel's visibility
   moved since the link was found (else `SlackLinkChanged`: the row is
   tried again and the link found afresh). Lock order: steps 2, 8, 10,
-  12, 14 and 15 of the one list in the header of `slackConnections.ts`
+  12, 15 and 16 of the one list in the header of `slackConnections.ts`
   (the channel row, the author's `slack_people` row for share, the
   Slack channel's row for share, the link row, `slack_messages`, the
   channel's messages and reactions); never a member row and never the
@@ -3306,16 +3307,14 @@ channel, Zeke channel, ts)` is written in the message's transaction,
   deleted, and the copy of files finds the rest
   (`slack_messages_skipped_idx`).
 - `ts` at or before the link's `boundary_ts` is history's: skipped
-  live, and an edit or a reaction of such a message too. A reply is
-  judged by its parent's `ts`, never its own (`isLiveMessage`; the
-  boundary is the channel's newest message, and an older thread's reply
-  can come after it): in a thread Zeke has it is saved whatever its own
-  `ts`; one whose parent is history's and not in Zeke is held like an
-  event waiting for its boundary (`HeldForHistory`: attempts not
-  counted, `failed` a day old), the hook the history copy uses: the
-  history copy (layer 5 of the Slack bridge) brings the parent, and
-  until it does such a reply fails a day after it arrived; one
-  whose parent is live is read from Slack and its parent saved first.
+  live, and an edit or a reaction of such a message waits for the
+  history copy. A reply is judged by its parent's `ts`, never its own
+  (`isLiveMessage`; the boundary is the channel's newest message, and
+  an older thread's reply can come after it): one whose parent is live
+  is read from Slack and its parent saved first; one whose parent is
+  history's waits for the history copy (`HeldForHistory`, the one
+  mechanism, held in `slack_history_holds`: see "Slack's history on the
+  server").
   An edit of a live message Zeke never saw saves the message as
   `message_changed` carries it. A reaction carries only the message's
   `ts`: for a live message Zeke never saw, `liveMessageAt` reads
@@ -3465,6 +3464,18 @@ channel, newest first, through the history queue. Running it is
 - Everyone whose read position was at the channel's latest moves to the
   band's top, so copied history is never unread for them; someone behind
   keeps theirs and counts the copied messages as unread (capped).
+- A copy follows live's rules for what it writes: every Slack reaction
+  a `slack_reactions` row keyed by its Slack person (`user_id` the member
+  matched at the write, `event_ts` empty so a later event applies), a
+  message of files alone a skipped map row (a reply to it settles), each
+  map row the text's version (`version_ts`: `edited.ts`, else `ts`) so a
+  later edit applies only when newer, and the lock's checks
+  (`lockLinkedWithAuthors`: a closed Slack channel ends the copy, a link
+  that moved, `SlackLinkChanged`, writes nothing and the step comes back
+  a second later). For a public Zeke channel each step asks Slack first
+  whether the channel is private now (`conversations.info`, one call a
+  step), and a link Zeke read as private to a public channel is turned
+  off before anything is read: both stop the copy as `now-private`.
 - A copied message is a message from Slack as live writes it, with
   `slack_history` set and its `created_at` the `ts`'s own time; its
   mentions show but count for nobody (no `message_mentions` row, no
@@ -3480,19 +3491,95 @@ channel, newest first, through the history queue. Running it is
   delivered twice saves nothing twice and a copy stopped anywhere goes
   on where it was. The hourly sweep sends the queue again any copy that
   has not moved for ten minutes, up to 50.
-- Live skips every `ts` at or before the link's boundary, so the two
-  never write one message; the map's key is the backstop, and a `ts` the
-  map knows (deleted before Zeke saw it) is skipped. A live edit or
-  reaction that lands between a step's read and its write is lost to
-  that message; Slack's next edit or the message as copied holds what it
-  says then.
-- A live reply waiting for a parent the copy writes is made due and sent
-  to the live queue again by that step (`wakeSlackRepliesWaitingFor`).
-  One whose parent the copy reaches after its twelve tries (about six
-  hours) is dropped.
+- The boundary is the newest top-level message, so a thread's replies
+  can be newer than it and older than the link, with no event Zeke kept.
+  So a reply belongs to the copy by its parent's `ts`: the copy reads
+  every reply of every thread it copies, to the thread's newest, from
+  the step after its parent's. One at or before the boundary goes into
+  the band; one after it goes through the live write
+  (`writeCopiedReply`), in the thread's order, above the band. A link
+  made again walks below its `fromTs` to `oldest_ts`, copying nothing
+  there, for the threads of earlier messages with replies since
+  (`latest_reply`), read from `fromTs` on.
+- Live skips every top-level `ts` at or before the boundary and every
+  reply of a thread a running copy has still to read, so the two never
+  write one message; the map's key is the backstop, and a `ts` the map
+  knows (deleted before Zeke saw it) is skipped.
+- A live event the copy must come first for is held in
+  `slack_history_holds` (`HeldForHistory`, `holdSlackEventForHistory`),
+  each hold row with its `kind`: `thread`, every event about a reply of a
+  history thread the copy has still to read (the reply, its edit, a
+  reaction, which reads the message first), released by the step that
+  finishes the thread (its walk passed the parent and `threads` no
+  longer holds it), so a reply the copy took is found in the map and one
+  posted since lands after them, in order; `message`, an edit or a
+  reaction of a top-level message at or before the boundary the copy has
+  not written yet (the step may have read it before the change),
+  released by the step that writes it. It is held under the channel lock
+  only while it still has to wait (else `ready`, worked at once); its
+  inbox row stays `queued`, due six hours later, its try given back. The
+  releasing step makes it due in its own transaction (`wakeHeld`) and
+  sends it to the live queue. A copy that ends wakes its channel's
+  events; a `message` event that still finds nothing then is dropped,
+  and so is a reply whose parent no copy will write (older than 180
+  days), with a fixed log line. At most `maxSlackHistoryHolds` (1,000)
+  are held per workspace; past that an event is tried again later, as
+  one held for its boundary is, never dropped. Two opposite reactions on
+  one message, woken into two queue batches, can land in the wrong order.
+- A step tells the rooms at most once a minute; one that does not tell
+  keeps the lowest main-list sequence it wrote (`untold_lowest`), and
+  the next telling, always the last step's, carries it with the
+  channel's latest change, so no copied row or count is left untold.
+- A link commits with no boundary and reads it right after. Its band is
+  reserved in the link's transaction all the same, and its copy row has
+  no boundary until the step that finds the link's starts it and copies
+  (`startSlackHistoryCopy`), retrying every 30 seconds for 15 minutes,
+  then left to the hourly sweep, which reads a failed boundary again
+  before it sends stuck copies again. A copy never ends for want of a
+  boundary; an empty channel's `0.000000` ends it with nothing copied.
+- Two kinds of held events, never both at once: while the link has no
+  boundary, the live consumer holds every event (`HeldForBoundary`,
+  layer 4, no hold row); once it has one, the history copy's holds
+  above (layer 5). A hold judges an unstarted copy from the link's
+  boundary, as its start will.
+- The window draws "History from Slack" in the main list only
+  (`MessageRows`' `slackHistoryLine`), and its panel says why a copy
+  stopped from `SlackHistory.failure`, never "History copied" for a
+  stopped copy or a channel no longer linked.
+- A copied message's author and reactors are the members matched and
+  active at the step's write, read under share locks of their
+  `slack_people` rows in `id` order (`lockLinkedWithAuthors`, as
+  `lockLinked` reads a live author), never the server's earlier read
+  (`findSlackAuthors`, kept for the texts' mentions); a later match
+  change rewrites copied rows like any (`rewriteSlackAuthors` goes by
+  `slack_author_id`).
+- A copy never writes into a link that no longer receives. Every write
+  that turns a link off fails its copies in the same transaction
+  (`stopSlackHistoryCopies`): `now-private`, or `unlinked` (an unlink, a
+  disconnect, another link taking the Slack channel, a connection to
+  another Slack workspace). A step re-checks under the channel lock and
+  ends the copy itself when the link is off (`unlinked`) or its Slack
+  channel is deleted, archived or gone (`slack-channel-closed`), which
+  turns no link off; a step that finds it before reading Slack ends it
+  with `failSlackHistoryCopy`. Held events are left to the hourly sweep,
+  which sends them again within six hours and drops them. Linking the
+  pair again resumes `unlinked` and `slack-channel-closed` copies that
+  had started, each in its own band (`resumeSlackHistoryCopies`), and
+  one that never started hands its range to the new copy; `now-private`
+  and `no-room` are for good.
+- Every history path takes the channel row as an event's write does and
+  never the Slack lock after it: the steps of the lock order are 2, 8
+  (a step's authors and reactors, for share), 10 (the Slack channel's
+  row, for share), 12, 13 (the copy), 15, 16
+  and 17 (the holds, then their inbox rows), in the header of
+  `slackConnections.ts`. Its Slack reads go through the
+  live consumer's `readSlack`, each with a reader's stored token
+  (`withReaderToken`). The sweep of stuck copies keeps to `sweepOnly` in
+  tests, as every sweep.
 - Linking the same pair again reserves a new band and copies what came
   after the later of its earlier boundary and `last_seen_ts` (which live
-  inserts move); an earlier copy not done goes on in its own band.
+  inserts move); an earlier copy the unlink stopped goes on in its own
+  band.
 - Messages of files alone are skipped, as live does: nothing is kept for
   the files layer.
 

@@ -176,7 +176,6 @@ the Slack app and giving the server its secrets is
   old channels leave the Channels tab and their links are turned off;
   `select count(*) from slack_people where forgotten_at is not null`
   shows the old people still waiting.
-  alone is skipped, one with text keeps its text.
 - **History.** Linking a channel starts a copy of its last 180 days in
   Slack, newest first, through a second Cloudflare Queue,
   `zeke-desktop-slack-history`, so a long copy never holds up live
@@ -184,8 +183,10 @@ the Slack app and giving the server its secrets is
   and the replies of its threads, and writes them in one transaction.
   Copied messages sit below every live message, in Slack's order; they
   notify nobody and are never unread for someone who had read the
-  channel to its end. Linking the same pair again copies what was missed
-  while it was off. Older than 180 days stays in Slack.
+  channel to its end. Turning a link off (or disconnecting, or the Slack
+  channel being archived or deleted) stops its copy at once; linking the
+  same pair again resumes it and copies what was missed while it was
+  off. Older than 180 days stays in Slack.
 
 ## Without Slack
 
@@ -287,12 +288,14 @@ What to look at:
   where state = 'queued' order by next_try_at limit 20
   ```
 
-  A high attempt count with a `slack_pauses` row is Slack's rate limit; a
-  reply waiting for history waits, without counting tries, until the
-  history copy brings its thread, and fails a day after it arrived if it
-  never does. The history copy is layer 5 of the Slack bridge: until it
-  is deployed, nothing brings such a parent, and every reply to a
-  thread from before the link fails after a day.
+  A high attempt count with a `slack_pauses` row is Slack's rate limit.
+  A row due hours from now with a `slack_history_holds` row is a live
+  event held for the history copy (an edit or a reaction of a message
+  the copy is to write, or any event about a reply of a thread the copy
+  has still to read): the step that copies that message or finishes
+  that thread sends it again, and the copy's end settles the rest. Its
+  tries are not counted. One whose copy stopped is sent again by the
+  hourly sweep within six hours and dropped.
 
 - **`failed` rows.** Each is a Slack event Zeke gave up on, logged as
   "A Slack event was given up; its row is marked failed.": after its
@@ -342,6 +345,36 @@ copied_count, moved_at from slack_history_copies where state <> 'done'`.
 - A copy skips messages Zeke cannot show ("The Slack history copy skipped
   N messages it cannot show."): files alone (files are carried later),
   or an author Slack would not describe.
+- **Held events.** `select kind, count(*) from slack_history_holds group
+by kind` per workspace stays under 1,000; past that a new event is tried
+  again later ("A Slack event waits: too many events are held for the
+  history copy."), and fails after a day. "A Slack reply whose thread is
+  older than the copied history was skipped." is a live reply to a
+  thread older than 180 days: Zeke has no parent to put it under.
+- **Replies newer than the link's newest message.** A thread's replies
+  posted after the channel's newest top-level message, before the link,
+  are copied too: those after it are written as live messages, in the
+  thread's order, and can notify as a live reply would.
+- **A copy at 0% for a while** with `boundary_ts` null: its link has not
+  read the Slack channel's newest message yet (the link shows "Needs
+  attention" once a read failed). It starts in the first step after the
+  read; after 15 minutes of retries it waits for the hourly sweep ("A
+  Slack history copy waits for its channel's newest message."), which
+  reads the boundary again and then sends the copy again. A copy never
+  ends for want of a boundary; an empty Slack channel's copy ends with
+  nothing copied ("A Slack history copy had nothing to copy.").
+- **`failed` with `now-private`.** The Slack channel became private
+  while linked to a public Zeke channel, so Zeke turned the link off and
+  stopped its copy; what was copied stays. Link the Slack channel to a
+  private channel to sync it again.
+- **`failed` with `unlinked` or `slack-channel-closed`.** The link was
+  turned off (an unlink, a disconnect, or another link took the Slack
+  channel), or its Slack channel was archived, deleted or could no longer
+  be seen ("A Slack history copy stopped: its link no longer receives."
+  in the logs). Nothing more is written into the channel; what was copied
+  stays. Linking the same pair again resumes the copy where it stopped
+  (an archived channel: unarchive it in Slack, then turn the link off and
+  on).
 
 ## When something is wrong
 
