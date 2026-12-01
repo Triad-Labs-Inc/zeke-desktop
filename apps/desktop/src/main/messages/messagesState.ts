@@ -251,6 +251,38 @@ export const heldFileIn = (
 };
 
 /**
+ * Whether a message the window shows, in the main list or the open thread
+ * of the channel on screen through `accountId` in `workspaceId`, has the
+ * Slack author `slackPersonId` with a picture: the main process serves a
+ * Slack picture (`slackPictures/`) only for an author the window shows.
+ */
+export const heldSlackAuthorIn = (
+  state: MessagesState,
+  accountId: string,
+  workspaceId: string,
+  slackPersonId: string,
+): boolean => {
+  const channel = state.channel;
+  if (
+    channel === undefined ||
+    channel.target.accountId !== accountId ||
+    channel.target.workspaceId !== workspaceId
+  ) {
+    return false;
+  }
+  const shows = (message: MessageViewEncoded) =>
+    !message.deleted &&
+    message.slackAuthor?.slackPersonId === slackPersonId &&
+    message.slackAuthor.hasPicture === true;
+  const thread = state.thread;
+  return (
+    channel.messages.some(shows) ||
+    (thread !== undefined &&
+      ((thread.parent !== undefined && shows(thread.parent)) || thread.replies.some(shows)))
+  );
+};
+
+/**
  * The sequences of `key`'s messages the state found deleted (`dropped`),
  * while it is the channel on screen; none otherwise. A delete is final, so
  * the cache may count them as deleted in any later write of the channel

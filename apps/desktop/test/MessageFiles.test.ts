@@ -4,6 +4,7 @@ import {
   type MessageFilesView,
   messageFileUrl,
   type WorkspacesView,
+  slackPictureUrl,
 } from "@zeke/shared";
 import { Effect, Exit, Fiber, Layer, Logger } from "effect";
 import { TestClock } from "effect/testing";
@@ -33,6 +34,7 @@ import {
 import { makeMessageFilesIpcHandlers } from "../src/main/messageFiles/messageFilesIpc.ts";
 import { Messages } from "../src/main/messages/Messages.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
+import { SlackPictures } from "../src/main/slackPictures/SlackPictures.ts";
 import { IpcChannel } from "../src/ipc.ts";
 import {
   ada,
@@ -199,17 +201,16 @@ const captureLogs = Logger.layer([
   }),
 ]);
 
-const filesLayer = (setup: AdaWorld) =>
-  MessageFiles.layer.pipe(
-    Layer.provide([
-      ServerApi.layer({
-        serverAddress: serverAddressOf(undefined),
-        scheme,
-        fetch: setup.world.server.fetch,
-      }),
-      setup.views.layer,
-      setup.downloads.layer,
-    ]),
+const filesLayer = (setup: AdaWorld) => {
+  const server = ServerApi.layer({
+    serverAddress: serverAddressOf(undefined),
+    scheme,
+    fetch: setup.world.server.fetch,
+  });
+  return Layer.mergeAll(
+    MessageFiles.layer.pipe(Layer.provide([server, setup.views.layer, setup.downloads.layer])),
+    SlackPictures.layer.pipe(Layer.provide(server)),
+  ).pipe(
     Layer.provideMerge(
       messagesLayer(
         setup.world,
@@ -220,13 +221,14 @@ const filesLayer = (setup: AdaWorld) =>
       ),
     ),
   );
+};
 
 /** Runs `use` once start-up has settled and "general" shows its messages. */
 const run = <A, E>(
   setup: AdaWorld,
   use: (
     files: MessageFiles["Service"],
-  ) => Effect.Effect<A, E, MessageFiles | Messages | Accounts | Cache>,
+  ) => Effect.Effect<A, E, MessageFiles | SlackPictures | Messages | Accounts | Cache>,
 ) =>
   Effect.gen(function* () {
     yield* waitForView((view) => view.accounts.every((account) => account.status === "signed-in"));
@@ -1483,5 +1485,135 @@ describe("A whole image's stream", () => {
       yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 80)));
       assert.strictEqual(ended, 1);
     }),
+  );
+});
+
+/** Slack people's ids, and what the server answers for each one's picture. */
+const people = {
+  shown: "00000000-0000-4000-8000-00000000a001",
+  gone: "00000000-0000-4000-8000-00000000a002",
+  long: "00000000-0000-4000-8000-00000000a003",
+  svg: "00000000-0000-4000-8000-00000000a004",
+  huge: "00000000-0000-4000-8000-00000000a005",
+  elsewhere: "00000000-0000-4000-8000-00000000a006",
+};
+
+/** Ada's world, with a message from each Slack person but `elsewhere`, and the picture route. */
+const slackWorld = () => {
+  const setup = adaWorld();
+  for (const [key, slackPersonId] of Object.entries(people)) {
+    if (key === "elsewhere") continue;
+    const message = setup.messageRoutes.post(setup.general, grace, `From Slack ${key}`);
+    message.slackAuthor = {
+      slackPersonId,
+      name: "Dana Okafor",
+      kind: "person",
+      company: null,
+      hasPicture: true,
+    };
+  }
+  const pictures = new Map<string, () => Response>([
+    [
+      people.shown,
+      () => new Response(pngBytes(400, 72, 72), { headers: { "content-type": "image/png" } }),
+    ],
+    [
+      people.gone,
+      () => Response.json({ _tag: "SlackPersonNotFound", message: "None." }, { status: 404 }),
+    ],
+    [
+      people.long,
+      () =>
+        new Response(pngBytes(300 * 1024, 72, 72), { headers: { "content-type": "image/png" } }),
+    ],
+    [
+      people.svg,
+      () =>
+        new Response(new TextEncoder().encode("<svg/>"), {
+          headers: { "content-type": "image/png" },
+        }),
+    ],
+    [
+      people.huge,
+      () => new Response(pngBytes(400, 4096, 4096), { headers: { "content-type": "image/png" } }),
+    ],
+    [
+      people.elsewhere,
+      () => new Response(pngBytes(400, 72, 72), { headers: { "content-type": "image/png" } }),
+    ],
+  ]);
+  const asked: Array<string> = [];
+  const answering = setup.world.server.answer;
+  setup.world.server.answer = async (input, init) => {
+    const url = new URL(
+      typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+    );
+    const match = /^\/api\/workspaces\/[^/]+\/slack\/people\/([^/]+)\/picture$/.exec(url.pathname);
+    if (match === null) {
+      return answering(input, init);
+    }
+    asked.push(match[1] ?? "");
+    const respond = pictures.get(match[1] ?? "");
+    return respond === undefined ? new Response("", { status: 500 }) : respond();
+  };
+  return { setup, asked };
+};
+
+const addressOf = (setup: AdaWorld, slackPersonId: string) =>
+  slackPictureUrl({ accountId: ada.id, workspaceId: setup.engine, slackPersonId });
+
+describe("Slack pictures through the app's scheme", () => {
+  it.effect("serves a shown Slack author's picture, asked once, then from memory", () =>
+    Effect.gen(function* () {
+      const { setup, asked } = slackWorld();
+      const [first, second] = yield* run(setup, () =>
+        Effect.all(
+          [askScheme(addressOf(setup, people.shown)), askScheme(addressOf(setup, people.shown))],
+          {
+            concurrency: "unbounded",
+          },
+        ),
+      );
+      for (const answer of [first, second]) {
+        assert.strictEqual(answer.status, 200);
+        assert.strictEqual(answer.headers.get("content-type"), "image/png");
+        assert.strictEqual(answer.headers.get("x-content-type-options"), "nosniff");
+        assert.deepStrictEqual(bytesOf(answer), Array.from(pngBytes(400, 72, 72)));
+      }
+      assert.deepStrictEqual(asked, [people.shown]);
+    }),
+  );
+
+  it.effect(
+    "refuses a picture the server has not, one too long, one not an image, one too large to draw, an author not on screen, and anything but a GET",
+    () =>
+      Effect.gen(function* () {
+        const { setup, asked } = slackWorld();
+        const answers = yield* run(setup, () =>
+          Effect.gen(function* () {
+            const statuses: Array<number> = [];
+            for (const slackPersonId of [people.gone, people.long, people.svg, people.huge]) {
+              statuses.push((yield* askScheme(addressOf(setup, slackPersonId))).status);
+              // Remembered for the run: never asked again.
+              statuses.push((yield* askScheme(addressOf(setup, slackPersonId))).status);
+            }
+            statuses.push((yield* askScheme(addressOf(setup, people.elsewhere))).status);
+            statuses.push(
+              (yield* askScheme(addressOf(setup, people.shown), { method: "POST" })).status,
+            );
+            statuses.push(
+              (yield* askScheme(addressOf(setup, people.shown).replace(ada.id, "not an id")))
+                .status,
+            );
+            return statuses;
+          }),
+        );
+        assert.deepStrictEqual(answers, Array(11).fill(404));
+        assert.deepStrictEqual(asked, [people.gone, people.long, people.svg, people.huge]);
+        const logs = logged.join("\n");
+        for (const id of Object.values(people)) {
+          assert.notInclude(logs, id);
+        }
+      }),
   );
 });

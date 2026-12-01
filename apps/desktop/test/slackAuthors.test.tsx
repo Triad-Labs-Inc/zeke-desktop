@@ -205,6 +205,35 @@ describe("messages from Slack", () => {
     );
   });
 
+  it("asks for a Slack picture only through the app's scheme, by ids, and only for an author with one", async () => {
+    stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: workspacesAs("member"),
+      channels: channelsView,
+      messages: {
+        ...messagesView,
+        channel: {
+          ...messagesView.channel!,
+          messages: [
+            fromSlack(1, 31, { ...dana, hasPicture: true }, "With a picture"),
+            fromSlack(2, 35, pat, "Without one"),
+          ],
+        },
+      },
+    });
+    const { container } = render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const [withPicture, without] = within(list).getAllByRole("listitem");
+    const sources = Array.from(container.querySelectorAll("img"), (image) =>
+      image.getAttribute("src"),
+    );
+    expect(withPicture!.querySelector("img")?.getAttribute("src")).toBe(
+      `zeke-file://slack-picture/${adaAccount.id}/${engineId}/s-dana`,
+    );
+    expect(without!.querySelector("img")).toBeNull();
+    expect(sources.every((source) => source?.startsWith("zeke-file://") ?? true)).toBe(true);
+  });
+
   it("opens their profile card from the name, with Invite to Zeke only for someone who may invite", async () => {
     const user = userEvent.setup();
     const { items } = await show("member");

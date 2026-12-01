@@ -1,10 +1,12 @@
 import type { SlackAuthorView } from "@zeke/shared";
+import { slackPictureUrl } from "@zeke/shared/slackPictures";
 import { createContext, type ReactNode, use, useMemo, useState } from "react";
 import { avatarTint } from "../lib/avatarTint.ts";
 import { initialOf } from "../lib/initials.ts";
 import { cn } from "../lib/utils.ts";
 import { SlackMark } from "./slack-mark.tsx";
-import { Avatar, AvatarFallback } from "./ui/avatar.tsx";
+import { MessagePlaceContext } from "../lib/useMessageFiles.ts";
+import { Avatar, AvatarFallback, AvatarImage } from "./ui/avatar.tsx";
 import { Button, PlainButton } from "./ui/button.tsx";
 import { createPopoverController, Popover, PopoverContent } from "./ui/popover.tsx";
 
@@ -75,15 +77,32 @@ export function SlackTag({ kind }: { kind: SlackAuthorView["kind"] }) {
   );
 }
 
-/** Their initial on their tint, round for a person, square for an app. */
+/**
+ * Their Slack picture, round for a person, square for an app, with their
+ * initial on their tint until it loads, or when there is none. The picture
+ * comes through the app's scheme by ids only (`slackPictureUrl`): the
+ * window never holds its Slack address, and the main process serves it
+ * only for an author of a message on screen.
+ */
 function SlackAvatar({ author, size }: { author: SlackAuthorView; size?: "default" | "profile" }) {
   const square = author.kind === "app";
+  const place = use(MessagePlaceContext);
+  const picture =
+    place === null || author.hasPicture !== true
+      ? null
+      : slackPictureUrl({
+          accountId: place.accountId,
+          workspaceId: place.workspaceId,
+          slackPersonId: author.slackPersonId,
+        });
   return (
     <Avatar
       aria-hidden="true"
-      className={cn(square && "rounded-lg", size === "profile" && "size-11 text-[17px]")}
+      shape={square ? "square" : "circle"}
+      className={cn(size === "profile" && "size-11 text-[17px]")}
     >
-      <AvatarFallback className={cn(square ? "rounded-lg bg-muted" : tintOf(author))}>
+      {picture === null ? null : <AvatarImage src={picture} alt="" />}
+      <AvatarFallback className={cn(square ? "bg-muted" : tintOf(author))}>
         {initialOf(author.name)}
       </AvatarFallback>
     </Avatar>

@@ -156,6 +156,7 @@ import {
   workspaceSlackPath,
   workspaceSlackPeoplePath,
   workspaceSlackPersonMatchPath,
+  workspaceSlackPersonPicturePath,
   workspaceSlackRefreshPath,
 } from "@zeke/shared";
 import { Context, type DateTime, type Duration, Effect, Layer, Schema } from "effect";
@@ -408,6 +409,9 @@ export type FileCallFailure =
  * removed one, an unknown id).
  */
 export type FileReadFailure = WorkspaceCallFailure | ChannelNotFound | FileNotFound;
+
+/** Every way reading a Slack person's picture can fail. */
+export type SlackPictureReadFailure = WorkspaceCallFailure | SlackPersonNotFound;
 
 /**
  * A file's bytes as the server started to answer them, not yet read: the
@@ -985,6 +989,18 @@ export class ServerApi extends Context.Service<
       part: "file" | "preview",
     ): Effect.Effect<FileBody, FileReadFailure>;
 
+    /**
+     * Starts reading the Slack picture of the workspace's Slack person
+     * `slackPersonId`, at `GET …/slack/people/<id>/picture`, as
+     * {@link readFile} does: the answer's headers, with the body still to
+     * read. `SlackPersonNotFound` for no picture to give.
+     */
+    readSlackPicture(
+      token: string,
+      workspaceId: string,
+      slackPersonId: string,
+    ): Effect.Effect<FileBody, SlackPictureReadFailure>;
+
     /** The workspace's Slack connection, from `GET /api/workspaces/<id>/slack`. */
     getSlackConnection(
       token: string,
@@ -1345,7 +1361,11 @@ const makeServerApi = ({
    * own, not the fiber's: the body outlives this call, and `cancel` or an
    * interruption before the headers stops it.
    */
-  const openFileBody = (path: string, token: string): Effect.Effect<FileBody, FileReadFailure> =>
+  const openFileBody = <Refusal extends { readonly _tag: RefusalTag }>(
+    path: string,
+    token: string,
+    refusals: ReadonlyArray<Refusal>,
+  ): Effect.Effect<FileBody, NotSignedIn | ServerUnreachable | Refusal> =>
     Effect.gen(function* () {
       if (serverAddress === undefined) {
         return yield* new ServerUnreachable({ reason: "no-server" });
@@ -1385,12 +1405,7 @@ const makeServerApi = ({
       const response = answer.response;
       const body = response?.body ?? null;
       if (response === undefined || body === null) {
-        return yield* failureFor(answer.status, answer.body, [
-          ...notAllowedOrInvalid,
-          noSuchWorkspace,
-          noSuchChannel,
-          noSuchFile,
-        ]);
+        return yield* Effect.fail(failureFor(answer.status, answer.body, refusals));
       }
       const kind = kindOfContentType(response.headers.get("content-type"));
       const length = response.headers.get("content-length");
@@ -1924,7 +1939,15 @@ const makeServerApi = ({
           ? channelFilePath(workspaceId, channelId, fileId)
           : filePreviewPath(workspaceId, channelId, fileId),
         token,
+        [...notAllowedOrInvalid, noSuchWorkspace, noSuchChannel, noSuchFile],
       ),
+
+    readSlackPicture: (token, workspaceId, slackPersonId) =>
+      openFileBody(workspaceSlackPersonPicturePath(workspaceId, slackPersonId), token, [
+        ...notAllowedOrInvalid,
+        noSuchWorkspace,
+        slackPersonNotFound,
+      ]),
 
     editMessage: (token, workspaceId, channelId, messageId, text, editId) =>
       Effect.gen(function* () {

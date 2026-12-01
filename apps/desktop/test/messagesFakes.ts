@@ -144,6 +144,14 @@ export interface FakeMessage {
   files?: ReadonlyArray<FakeMessageFile>;
   /** For a copy in a conversation's shared history: how many files it did not carry over. */
   filesNotCopied?: number;
+  /** For a message from someone only in Slack: who; its `author` then reads as none. */
+  slackAuthor?: {
+    readonly slackPersonId: string;
+    readonly name: string;
+    readonly kind: "person" | "app";
+    readonly company: string | null;
+    readonly hasPicture: boolean;
+  };
 }
 
 /** A file of a message, as the server's reads answer it (`MessageFile`). */
@@ -504,9 +512,10 @@ export const installMessageRoutes = (
     sequence: message.sequence,
     clientMessageId: message.clientMessageId,
     author:
-      message.author === null
+      message.author === null || message.slackAuthor !== undefined
         ? null
         : { _tag: "Person", userId: message.author.id, name: message.author.name, image: null },
+    ...(message.slackAuthor === undefined ? {} : { slackAuthor: message.slackAuthor }),
     text: message.text,
     createdAt: message.createdAt,
     editedAt: message.editedAt,

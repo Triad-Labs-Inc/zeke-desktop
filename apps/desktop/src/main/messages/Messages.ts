@@ -140,6 +140,7 @@ import {
   heldMessage,
   type HeldFile,
   heldFileIn,
+  heldSlackAuthorIn,
   isOnScreen,
   markOffline,
   markSending,
@@ -2813,6 +2814,10 @@ const makeMessages = Effect.gen(function* () {
       Ref.get(state).pipe(Effect.map((current) => newestPostsIn(current, key))),
     heldFile: (key, messageId, fileId) =>
       Ref.get(state).pipe(Effect.map((current) => heldFileIn(current, key, messageId, fileId))),
+    heldSlackAuthor: (accountId, workspaceId, slackPersonId) =>
+      Ref.get(state).pipe(
+        Effect.map((current) => heldSlackAuthorIn(current, accountId, workspaceId, slackPersonId)),
+      ),
     loadOlder,
     openThread: (accountId, workspaceId, channelId, parentMessageId) =>
       Effect.gen(function* () {
@@ -2942,6 +2947,17 @@ export class Messages extends Context.Service<
       messageId: string,
       fileId: string,
     ): Effect.Effect<HeldFile | undefined>;
+    /**
+     * Whether the window shows a message by the Slack author
+     * `slackPersonId` with a picture, in the channel on screen through
+     * `accountId` in `workspaceId` (`heldSlackAuthorIn`): for the Slack
+     * pictures, served only for an author on screen. No request.
+     */
+    heldSlackAuthor(
+      accountId: string,
+      workspaceId: string,
+      slackPersonId: string,
+    ): Effect.Effect<boolean>;
     /** Loads the page before the first loaded message, if there are older ones. */
     loadOlder(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
     /**

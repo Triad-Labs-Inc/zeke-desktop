@@ -95,6 +95,7 @@ import {
   electronMessageFilesListener,
 } from "./messageFiles/electronServices.ts";
 import { MessageFiles } from "./messageFiles/MessageFiles.ts";
+import { SlackPictures } from "./slackPictures/SlackPictures.ts";
 import {
   makeMessageFilesIpcHandlers,
   type MessageFilesIpcHandlers,
@@ -338,6 +339,7 @@ const servicesLayer = (
   const messageFiles = MessageFiles.layer.pipe(
     Layer.provide([server, electronMessageFilesListener(appPageUrl()), electronDownloadsFolder]),
   );
+  const slackPictures = SlackPictures.layer.pipe(Layer.provide(server));
   const join = Join.layer.pipe(Layer.provide([server, electronJoinListener(appPageUrl())]));
   const unread = Unread.layer.pipe(Layer.provide([server, electronUnreadListener(appPageUrl())]));
   const notificationSettings = NotificationSettings.layer.pipe(
@@ -356,7 +358,7 @@ const servicesLayer = (
           Layer.mergeAll(
             members,
             slack,
-            Layer.mergeAll(attachments, messageFiles).pipe(
+            Layer.mergeAll(attachments, messageFiles, slackPictures).pipe(
               Layer.provideMerge(
                 messages.pipe(Layer.provideMerge(unread), Layer.provideMerge(channels)),
               ),
@@ -540,7 +542,9 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       );
       attachmentsHandlers.resolve(yield* makeAttachmentsIpcHandlers);
       messageFilesHandlers.resolve(yield* makeMessageFilesIpcHandlers);
-      const runPicture = Effect.runPromiseWith(yield* Effect.context<MessageFiles>());
+      const runPicture = Effect.runPromiseWith(
+        yield* Effect.context<MessageFiles | SlackPictures>(),
+      );
       answerPicture.resolve((request) => runPicture(answerFileRequest(request)));
       liveHandlers.resolve(yield* makeLiveIpcHandlers);
       unreadHandlers.resolve(yield* makeUnreadIpcHandlers);
