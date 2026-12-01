@@ -20,6 +20,7 @@ import {
   findWorkspaceMember,
   finishSlackConnect,
   holdSlackConnectResult,
+  leaveWorkspace,
   linkSlackChannel,
   listChannelsOf,
   nextSlackChannelsPersonRead,
@@ -2982,6 +2983,35 @@ describe("a channel id that changes", () => {
       }),
     ),
   );
+
+  it.live("from one Zeke does not know keeps a leave noted under the old id", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam;
+        yield* team.connect(team.member, "U0000MEM01", "own");
+        yield* read(
+          team,
+          [],
+          [
+            ["U0000MEM01", []],
+            ["U0000OWN01", []],
+          ],
+        );
+        yield* applySlackChannelEvent({
+          teamId: team.teamId,
+          event: { kind: "memberLeft", slackChannelId: "G0000OLD01", slackUserId: "U0000MEM01" },
+          eventTime: 1_700_000_100,
+        });
+        yield* applySlackChannelEvent({
+          teamId: team.teamId,
+          event: { kind: "idChanged", oldChannelId: "G0000OLD01", newChannelId: "C0000OLD01" },
+          eventTime: 1_700_000_200,
+        });
+        assert.isUndefined(yield* departureOf(team, "G0000OLD01", "U0000MEM01"));
+        assert.isDefined(yield* departureOf(team, "C0000OLD01", "U0000MEM01"));
+      }),
+    ),
+  );
 });
 
 describe("an account that ends", () => {
@@ -3014,6 +3044,27 @@ describe("an account that ends", () => {
         assert.isFalse(yield* isIn("U0000ADM01"));
         yield* markSlackTokensRevoked({ teamId: team.teamId, slackUserIds: ["U0000OWN01"] });
         assert.isFalse(yield* isIn("U0000OWN01"));
+      }),
+    ),
+  );
+
+  it.live("and a member who leaves the workspace takes theirs", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam;
+        yield* team.connect(team.member, "U0000MEM01", "own");
+        const design = channel("C0000DES01", "design");
+        yield* read(
+          team,
+          [design],
+          [
+            ["U0000MEM01", [design]],
+            ["U0000OWN01", [design]],
+          ],
+        );
+        yield* leaveWorkspace(yield* team.memberOf(team.member));
+        assert.isFalse(yield* isMemberRow(team, "C0000DES01", "U0000MEM01"));
+        assert.isTrue(yield* isMemberRow(team, "C0000DES01", "U0000OWN01"));
       }),
     ),
   );

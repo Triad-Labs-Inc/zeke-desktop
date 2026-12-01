@@ -1047,7 +1047,9 @@ const mergeChannelIds = (
     const old = rows.find((row) => row.slackChannelId === oldChannelId);
     const taken = rows.find((row) => row.slackChannelId === newChannelId);
     if (old === undefined) {
-      // Unknown here: the read finds it under its new id.
+      // Unknown here: the read finds it under its new id. A leave noted
+      // under the old id still counts under the new one.
+      yield* mergeDepartures(tx, workspaceId, event);
       return { changed: heldPublic, linksChanged: false };
     }
     const links = yield* tx

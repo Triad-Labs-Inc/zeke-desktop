@@ -1033,7 +1033,8 @@ export const endSlackConnectAttempt = (
  * inside its transaction and after it locked that row: deletes all the
  * person's attempts and their Slack account, which the row's foreign keys
  * would delete with it, ends every match of a Slack person to them
- * (`endSlackMatchesOf`, at most one row, after the account), and moves
+ * (`endSlackMatchesOf`, at most one row, after the account), deletes
+ * their Slack channel memberships (`forgetSlackMembershipsOf`), and moves
  * their tokens to the revocation queue, answering the queued rows' ids. Two deletes, by the attempts' member
  * index and the account's primary key, and one insert only when a token
  * was held. They keep the lock order of the header: the attempts first,
@@ -1068,9 +1069,10 @@ export const takeSlackTokensOf = (
       .where(and(eq(slackAccounts.workspaceId, workspaceId), eq(slackAccounts.userId, userId)))
       .returning(releasedColumns(slackAccounts))
       .pipe(Effect.mapError(toDatabaseError));
-    yield* forgetSlackMembershipsOf(tx, workspaceId, slackUserIdsOf(account));
     // Every match of theirs ends with their membership, an admin's too.
     yield* endSlackMatchesOf(tx, workspaceId, userId);
+    // After `slack_people` (the lock order).
+    yield* forgetSlackMembershipsOf(tx, workspaceId, slackUserIdsOf(account));
     return yield* queueReleased(tx, [...account, ...attempts]);
   });
 
