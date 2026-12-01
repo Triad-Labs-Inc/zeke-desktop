@@ -1124,8 +1124,12 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   `positions_ready` true (the column's default is false, for a rollback's
   Worker). Older channels get theirs from the backfill, run by the hourly
   sweep (`apps/server/src/messagePositionsSweep.ts`) in batches with no
-  channel lock but the last. A position crossing into JavaScript goes
-  through `checkedPosition`.
+  channel lock but the last. The same run first mends a ready channel
+  with rows missing a position (a rollback's Worker, an old instance
+  during a deploy): not ready, every position back to null, placed again.
+  A copied row whose copy is gone is placed with Zeke's rows, in sequence
+  order. A position crossing into JavaScript goes through
+  `checkedPosition`.
 - Removing a `messages` row runs the parent foreign key's cascade, one
   query per row, which scans the whole channel when Postgres' statistics
   are older than the channel: an operation that removes many rows must

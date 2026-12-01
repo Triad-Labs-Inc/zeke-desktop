@@ -51,12 +51,21 @@ import {
   workspaces,
   messageReactions,
 } from "./schema.ts";
+import { tsMicros } from "./historyBand.ts";
 import { maxSlackHistoryHolds } from "./slackHistory.ts";
+
+import { lockSlackOf } from "./slackLock.ts";
+import { addToGeneralChannel, peopleKey, restoreConversations } from "./workspaces.ts";
+
+export { makeScopedAuthDatabaseForTests } from "./authDatabase.ts";
+export { makeScopedDatabaseForTests } from "./scopedTestDatabase.ts";
 
 /**
  * For the bulk inserts below: the position of the `n`th row (from 1) of
- * one insert into a channel, as `livePositionSql` gives one at a time, by
- * Postgres' clock; null while the channel is not `positions_ready`.
+ * one insert into a channel. It mirrors `livePositionSql` in
+ * `messagePositions.ts` (the next odd position after the channel's
+ * largest, clamped to the clock), for many rows at once and by Postgres'
+ * clock; null while the channel is not `positions_ready`.
  */
 const testPositionOf = (channelId: string, n: SQL) =>
   sql`(select case when channel.positions_ready then greatest(
@@ -66,11 +75,26 @@ const testPositionOf = (channelId: string, n: SQL) =>
         (select coalesce(max(position), 0) as m from ${messages}
           where channel_id = ${channelId}::uuid) as latest
       where channel.id = ${channelId}::uuid)`;
-import { lockSlackOf } from "./slackLock.ts";
-import { addToGeneralChannel, peopleKey, restoreConversations } from "./workspaces.ts";
 
-export { makeScopedAuthDatabaseForTests } from "./authDatabase.ts";
-export { makeScopedDatabaseForTests } from "./scopedTestDatabase.ts";
+/** A Slack `ts` in microseconds (`tsMicros`), for tests that check copied positions. */
+export const slackTsMicrosForTests = (ts: string) => tsMicros(ts) ?? 0n;
+
+/**
+ * How rows (in sequence order) stand against the positions' rule of a
+ * channel made since positions came: whether every one has a position,
+ * whether none shares one, and their sequences ordered by position, which
+ * must equal `bySequence`. For tests only.
+ */
+export const positionOrderForTests = (
+  rows: ReadonlyArray<{ readonly sequence: number; readonly position: number | null }>,
+) => ({
+  allPlaced: rows.every((row) => row.position !== null),
+  distinct: new Set(rows.map((row) => row.position)).size === rows.length,
+  bySequence: rows.map((row) => row.sequence),
+  byPosition: rows
+    .toSorted((left, right) => (left.position ?? 0) - (right.position ?? 0))
+    .map((row) => row.sequence),
+});
 
 /**
  * Deletes every workspace `userId` created or is a member of, with all of
@@ -1442,5 +1466,41 @@ export const expirePositionLeaseForTests = (channelId: string) =>
       .update(messagePositionBackfills)
       .set({ leaseUntil: sql`now() - interval '1 second'` })
       .where(eq(messagePositionBackfills.channelId, channelId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** Clears one message's position, as a Worker from before positions writes it. For tests only. */
+export const clearMessagePositionForTests = (messageId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(messages)
+      .set({ position: null })
+      .where(eq(messages.id, messageId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Marks messages as the history copy's band rows (`slack_history`), with no
+ * copy of theirs: as a copy's rows are left when its link row is deleted.
+ * For tests only.
+ */
+export const markOrphanBandRowsForTests = (messageIds: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(messages)
+      .set({ slackHistory: true, copiedFromSlack: true })
+      .where(inArray(messages.id, [...messageIds]))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** Deletes a Slack link row, its copies going with it, as a Slack channel id change does. For tests only. */
+export const deleteSlackLinkForTests = (linkId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .delete(slackLinks)
+      .where(eq(slackLinks.id, linkId))
       .pipe(Effect.mapError(toDatabaseError));
   });

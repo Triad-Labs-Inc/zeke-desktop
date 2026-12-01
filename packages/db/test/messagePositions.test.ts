@@ -21,12 +21,17 @@ import {
   checkedPosition,
   copiedPositions,
   largestPositionStatement,
+  livePositionSql,
   outsideBandStatement,
 } from "../src/messagePositions.ts";
 import {
   addWorkspaceMemberForTests,
   channelRowsForTests,
+  clearMessagePositionForTests,
+  expirePositionLeaseForTests,
   forgetPositionsForTests,
+  markOrphanBandRowsForTests,
+  positionOrderForTests,
   insertMessagesForTests,
   positionStateForTests,
   setMessagePositionForTests,
@@ -100,20 +105,10 @@ const assertSequenceOrder = (
   label: string,
 ) => {
   assert.isAbove(rows.length, 0, label);
-  assert.isTrue(
-    rows.every((row) => row.position !== null),
-    `${label}: every row has a position`,
-  );
-  const bySequence = rows.map((row) => row.sequence);
-  const byPosition = rows
-    .toSorted((left, right) => (left.position ?? 0) - (right.position ?? 0))
-    .map((row) => row.sequence);
-  assert.deepStrictEqual(byPosition, bySequence, `${label}: position order is sequence order`);
-  assert.strictEqual(
-    new Set(rows.map((row) => row.position)).size,
-    rows.length,
-    `${label}: no position twice`,
-  );
+  const order = positionOrderForTests(rows);
+  assert.isTrue(order.allPlaced, `${label}: every row has a position`);
+  assert.isTrue(order.distinct, `${label}: no position twice`);
+  assert.deepStrictEqual(order.byPosition, order.bySequence, `${label}: position order`);
 };
 
 /** Today's rule one row after another: `pos_i = greatest(2 * created_µs + 1, pos_{i-1} + 2)`. */
@@ -139,17 +134,28 @@ const clockAt = (live: Clock.Clock, millis: () => number): Clock.Clock => ({
 });
 
 /**
- * Runs the backfill of `workspaceId` for exactly one batch: its clock moves
- * a second at every read, past a budget of 1.5 seconds after the batch.
+ * Runs the backfill of `workspaceId` for exactly one batch: its clock's
+ * milliseconds move a second at every read, past a budget of 1.5 seconds
+ * after the batch.
  */
 const oneBatch = (workspaceId: string, batchSize: number) =>
   Effect.gen(function* () {
     const live = yield* Clock.Clock;
     let now = Date.now();
-    const stepping = clockAt(live, () => {
+    // Only the deadline's reads step: spans and the rest read the live nanoseconds.
+    const stepped = () => {
       now += 1000;
       return now;
-    });
+    };
+    const stepping: Clock.Clock = {
+      currentTimeMillisUnsafe: stepped,
+      currentTimeMillis: Effect.sync(stepped),
+      currentTimeNanosUnsafe: () => live.currentTimeNanosUnsafe(),
+      currentTimeNanos: live.currentTimeNanos,
+      monotonicTimeNanosUnsafe: () => live.monotonicTimeNanosUnsafe(),
+      monotonicTimeNanos: live.monotonicTimeNanos,
+      sleep: (duration) => live.sleep(duration),
+    };
     return yield* backfillMessagePositions({
       budgetMillis: 1500,
       batchSize,
@@ -520,6 +526,92 @@ describe("the positions backfill", () => {
   );
 
   it.live(
+    "mends a ready channel with a row that has no position (a Worker from before positions): not ready, every position back to null, then placed again",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const sent: Array<{ readonly message: { readonly id: string } }> = [];
+          for (let index = 0; index < 5; index += 1) {
+            sent.push(yield* team.send(`message ${index}`));
+          }
+          // An old Worker's send: no position, in a channel that is ready.
+          yield* clearMessagePositionForTests(sent[4]?.message.id ?? "");
+          const run = yield* backfillMessagePositions({
+            budgetMillis: 60_000,
+            onlyWorkspaceIds: [team.workspaceId],
+          });
+          assert.deepStrictEqual([run.mended, run.channelsReady], [1, 1]);
+          const rows = yield* rowsOf(team.channelId);
+          assert.deepStrictEqual(
+            rows.map((row) => row.position),
+            stepRule(rows.map((row) => row.createdMicros)),
+          );
+          assert.isTrue((yield* positionStateForTests(team.channelId)).positionsReady);
+          // Nothing left to mend.
+          const again = yield* backfillMessagePositions({
+            budgetMillis: 60_000,
+            onlyWorkspaceIds: [team.workspaceId],
+          });
+          assert.deepStrictEqual([again.mended, again.batches], [0, 0]);
+        }),
+      ),
+  );
+
+  it.live(
+    "places copied rows whose copy is gone by their time in sequence order, and starts a channel again when one turns up behind the first pass",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const sent: Array<{ readonly message: { readonly id: string } }> = [];
+          for (let index = 0; index < 6; index += 1) {
+            sent.push(yield* team.send(`message ${index}`));
+          }
+          const id = (index: number) => sent[index]?.message.id ?? "";
+          // Band rows of a copy deleted with its link row: no band to sit in.
+          yield* markOrphanBandRowsForTests([id(2), id(3)]);
+          yield* forgetPositionsForTests(team.channelId);
+          const run = yield* backfillMessagePositions({
+            budgetMillis: 60_000,
+            onlyWorkspaceIds: [team.workspaceId],
+          });
+          assert.strictEqual(run.channelsReady, 1);
+          let rows = yield* rowsOf(team.channelId);
+          assertSequenceOrder(rows, "with orphaned rows");
+          assert.deepStrictEqual(
+            rows.map((row) => row.position),
+            stepRule(rows.map((row) => row.createdMicros)),
+          );
+
+          // One orphaned behind the first pass (its copy deleted mid-way).
+          yield* forgetPositionsForTests(team.channelId);
+          yield* oneBatch(team.workspaceId, 3);
+          yield* clearMessagePositionForTests(id(0));
+          yield* markOrphanBandRowsForTests([id(0)]);
+          let restarted = 0;
+          for (let round = 0; round < 20; round += 1) {
+            if ((yield* positionStateForTests(team.channelId)).positionsReady) {
+              break;
+            }
+            const done = yield* oneBatch(team.workspaceId, 3);
+            restarted += done.restarted;
+            if (done.restarted > 0) {
+              // Started again from nothing; its lease runs out before the next run.
+              assert.isTrue((yield* rowsOf(team.channelId)).every((row) => row.position === null));
+              yield* expirePositionLeaseForTests(team.channelId);
+            }
+          }
+          assert.strictEqual(restarted, 1);
+          rows = yield* rowsOf(team.channelId);
+          assertSequenceOrder(rows, "after starting again");
+          assert.isTrue((yield* positionStateForTests(team.channelId)).positionsReady);
+        }),
+      ),
+    timeout * 2,
+  );
+
+  it.live(
     "the next position is one probe at the end of the unique index, and a batch walks only the rows without one",
     () =>
       atPlanDatabase(
@@ -548,9 +640,14 @@ describe("the positions backfill", () => {
             drizzle
               .execute(sql`explain (format json) ${statement}`)
               .pipe(Effect.map((result) => JSON.stringify(result.rows)));
-          const next = yield* plan(
-            largestPositionStatement({ workspaceId: team.workspaceId, channelId: team.channelId }),
-          ).pipe(Effect.mapError(toDatabaseError));
+          const scope = { workspaceId: team.workspaceId, channelId: team.channelId };
+          // What a send runs inside its insert, and what a step's rows read.
+          const send = yield* plan(sql`select ${livePositionSql(scope, 0n)}`).pipe(
+            Effect.mapError(toDatabaseError),
+          );
+          const next = yield* plan(largestPositionStatement(scope)).pipe(
+            Effect.mapError(toDatabaseError),
+          );
           const batch = yield* plan(
             outsideBandStatement(
               { workspaceId: team.workspaceId, channelId: older },
@@ -558,6 +655,8 @@ describe("the positions backfill", () => {
               5000,
             ),
           ).pipe(Effect.mapError(toDatabaseError));
+          assert.include(send, `"Index Name":"messages_channel_id_position_key"`);
+          assert.include(send, `"Scan Direction":"Backward"`);
           assert.include(next, `"Index Name":"messages_channel_id_position_key"`);
           assert.include(next, `"Scan Direction":"Backward"`);
           assert.include(batch, `"Index Name":"messages_position_missing_idx"`);

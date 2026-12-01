@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, type SQL, sql } from "drizzle-orm";
 import { Clock, Effect } from "effect";
 import {
   Database,
@@ -140,7 +140,14 @@ export const nextLivePositions = (
 export const nextLivePosition = (
   tx: Transaction,
   scope: { readonly workspaceId: string; readonly channelId: string },
-) => nextLivePositions(tx, scope, 1).pipe(Effect.map((positions) => positions[0] ?? 0));
+) =>
+  nextLivePositions(tx, scope, 1).pipe(
+    Effect.flatMap(([position]) =>
+      position === undefined
+        ? Effect.die(new Error("One position asked for, none given."))
+        : Effect.succeed(position),
+    ),
+  );
 
 /**
  * The next position of Zeke's rows as an insert's value, worked out by
@@ -280,14 +287,28 @@ export const evenPositions = (
  * holding the channel's lock but for the last batch.
  *
  * First pass (`outside-band`): every row but the copied rows in a history
- * copy's band (`slack_history`), in sequence order, as if each had been
- * written by today's rule at its `created_at`: row `i` (0, 1, 2, …) takes
- * `pos_i = greatest(c_i, pos_{i-1} + 2)` with `c_i = 2 * created_µs + 1`,
- * which is the closed form `2i + greatest(1, max(c_j - 2j) for j ≤ i)` one
- * window function works out over a batch: the batch carries `rank` (the
- * next `i`) and `running_max` (the largest `c_j - 2j` so far, at least 1)
- * over to the next. So Zeke's rows rise in sequence order, odd, from
- * their own times.
+ * copy's band, in sequence order, as if each had been written by today's
+ * rule at its `created_at`: row `i` (0, 1, 2, …) takes
+ * `pos_i = greatest(c_i, pos_{i-1} + 2)` with `c_i = 2 * created_µs + 1`
+ * (odd), and `pos_{-1} = -1`, so the first row of an empty channel takes at
+ * least 1, as a live write does. The closed form one window function
+ * works out over a batch: let `q_i = pos_i - 2i`. Then
+ * `q_i = greatest(c_i - 2i, pos_{i-1} + 2 - 2i) = greatest(c_i - 2i, q_{i-1})`,
+ * a running maximum, so `q_i = greatest(q_{-1}, max(c_j - 2j) for j ≤ i)`
+ * and `pos_i = 2i + q_i`, with `q_{-1} = pos_{-1} + 2 = 1`. A batch carries
+ * `rank` (the next `i`) and `running_max` (the `q` of the batch before,
+ * 1 to start) over to the next. So Zeke's rows rise in sequence order,
+ * odd, from their own times.
+ *
+ * A copied row whose copy is gone (its link row deleted when its Slack
+ * channel's id changed, the copies with it) has no band to sit in: it is
+ * placed in this pass too, by its `created_at`, as a row of its sequence.
+ * That keeps every rule: sequence order is position order for these rows,
+ * so a thread's order holds, and the band sat below its top row (still
+ * there: messages are never deleted), so they stay below the link's place.
+ * Placing them by their exact time instead would need the copy's
+ * boundary, which went with it, and `created_at` holds only milliseconds,
+ * which could put a reply before its parent.
  *
  * Second pass (`band`): each copied row of a band takes
  * `least(2 * ts_µs, top - 1)`, where `top` is the position the first pass
@@ -304,10 +325,23 @@ export const evenPositions = (
  * row, copied rows anywhere in a band), sets each copy's `top_position`
  * and makes the channel ready: from its commit every write places its own.
  *
+ * A row the last batch still cannot place (a copy deleted after the first
+ * pass went by its rows) makes it start the channel again: every
+ * position of the channel goes back to null and the progress to the
+ * start. Nothing reads a channel's positions before it is ready, so
+ * that is safe, and the next run places them all.
+ *
  * One runner per channel: a lease in `message_position_backfills`, which
  * every batch checks first and moves on, so a runner whose lease ran out
  * writes nothing. The progress row makes it resumable: a run stopped
  * anywhere (its time budget, a deploy, a failure) goes on where it was.
+ *
+ * It mends a ready channel with rows that have no position (written by a
+ * Worker from before positions: a rollback, or an old instance still
+ * running during a deploy) before anything else: one transaction under
+ * the channel's lock makes it not ready, with no position on any of its
+ * rows or copies, and the backfill then places it as an older channel
+ * ({@link mendChannelsMissingPositions}).
  *
  * Exception to design decision 1: it acts for nobody, on channels read
  * from our own rows (`channels.positions_ready`), and answers counts only.
@@ -330,8 +364,13 @@ export interface PositionBackfillRun {
   readonly batches: number;
   /** Batches that failed (a write held a row; the next run tries again). */
   readonly failures: number;
-  /** Channels whose rows it could not all place: they stay not ready. */
-  readonly stuck: number;
+  /**
+   * Channels it started again: a row neither pass could place (a copy
+   * deleted after the first pass went by its rows). The next run goes on.
+   */
+  readonly restarted: number;
+  /** Ready channels with rows that had no position, made not ready to be placed again. */
+  readonly mended: number;
   /** Whether it stopped at its time budget with work left. */
   readonly timeUp: boolean;
 }
@@ -344,14 +383,16 @@ interface PositionClaim {
 }
 
 /** What one call of {@link runPositionBatch} did. */
-type PositionBatchOutcome = "more" | "ready" | "lost" | "stuck";
+type PositionBatchOutcome = "more" | "ready" | "lost" | "restarted";
 
 /**
  * Runs the backfill for at most `budgetMillis` (the hourly sweep's share),
  * a channel at a time, oldest first, each to the end or until time is up.
  * `onlyWorkspaceIds` keeps it to those workspaces (tests share one
- * Postgres). A batch that fails leaves its channel's lease to run out and
- * the run goes on with the next channel.
+ * Postgres). First it mends ready channels missing positions
+ * ({@link mendChannelsMissingPositions}). A batch that fails, or a
+ * channel started again, leaves its channel's lease to run out and the
+ * run goes on with the next channel.
  */
 export const backfillMessagePositions = (options: {
   readonly budgetMillis: number;
@@ -361,21 +402,28 @@ export const backfillMessagePositions = (options: {
   Effect.gen(function* () {
     const batchSize = options.batchSize ?? positionBatchSize;
     const deadline = (yield* Clock.currentTimeMillis) + options.budgetMillis;
-    const run = { channelsReady: 0, batches: 0, failures: 0, stuck: 0, timeUp: false };
+    const run = {
+      channelsReady: 0,
+      batches: 0,
+      failures: 0,
+      restarted: 0,
+      mended: yield* mendChannelsMissingPositions(options.onlyWorkspaceIds),
+      timeUp: false,
+    };
     for (;;) {
       if ((yield* Clock.currentTimeMillis) >= deadline) {
-        run.timeUp = (yield* claimPositionBackfill(options.onlyWorkspaceIds, true)) !== null;
+        run.timeUp = yield* positionBackfillWaiting(options.onlyWorkspaceIds);
         return run;
       }
-      const claim = yield* claimPositionBackfill(options.onlyWorkspaceIds, false);
+      const claim = yield* claimPositionBackfill(options.onlyWorkspaceIds);
       if (claim === null) {
         return run;
       }
       for (;;) {
-        const outcome = yield* runPositionBatch(claim, batchSize).pipe(
-          Effect.map((done): PositionBatchOutcome | "failed" => done),
-          Effect.catchTag("DatabaseError", () => Effect.succeed("failed" as const)),
-        );
+        const outcome: PositionBatchOutcome | "failed" = yield* runPositionBatch(
+          claim,
+          batchSize,
+        ).pipe(Effect.catchTag("DatabaseError", () => Effect.succeed("failed" as const)));
         run.batches += 1;
         if (outcome === "failed") {
           run.failures += 1;
@@ -385,8 +433,8 @@ export const backfillMessagePositions = (options: {
           run.channelsReady += 1;
           break;
         }
-        if (outcome === "stuck") {
-          run.stuck += 1;
+        if (outcome === "restarted") {
+          run.restarted += 1;
           break;
         }
         if (outcome === "lost") {
@@ -416,31 +464,38 @@ const onlyIn = (onlyWorkspaceIds: ReadonlyArray<string> | undefined) => {
 };
 
 /**
+ * The oldest channel not `positions_ready` whose lease is free, read with
+ * no lock.
+ */
+const waitingChannel = (onlyWorkspaceIds: ReadonlyArray<string> | undefined) =>
+  sql`select channel.id, channel.workspace_id from ${channels} as channel
+    where not channel.positions_ready and ${onlyIn(onlyWorkspaceIds)}
+      and not exists (select 1 from ${messagePositionBackfills} as held
+        where held.channel_id = channel.id and held.lease_until > now())
+    order by channel.created_at, channel.id
+    limit 1`;
+
+/** Whether a channel waits for the backfill with its lease free. One statement. */
+const positionBackfillWaiting = (onlyWorkspaceIds: ReadonlyArray<string> | undefined) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .execute<{ readonly id: string }>(waitingChannel(onlyWorkspaceIds), "objects")
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.length > 0;
+  });
+
+/**
  * Takes the lease of the oldest channel not `positions_ready` whose lease
  * is free (its progress row made when it has none), or answers `null`.
- * With `lookOnly`, answers whether one is waiting and takes nothing. One
- * statement; the channels are read with no lock.
+ * One statement.
  */
 const claimPositionBackfill = (
   onlyWorkspaceIds: ReadonlyArray<string> | undefined,
-  lookOnly: boolean,
 ): Effect.Effect<PositionClaim | null, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
-    const candidate = sql`select channel.id, channel.workspace_id from ${channels} as channel
-      where not channel.positions_ready and ${onlyIn(onlyWorkspaceIds)}
-        and not exists (select 1 from ${messagePositionBackfills} as held
-          where held.channel_id = channel.id and held.lease_until > now())
-      order by channel.created_at, channel.id
-      limit 1`;
-    if (lookOnly) {
-      const [row] = yield* drizzle
-        .execute<{ readonly id: string; readonly workspace_id: string }>(candidate, "objects")
-        .pipe(Effect.mapError(toDatabaseError));
-      return row === undefined
-        ? null
-        : { workspaceId: row.workspace_id, channelId: row.id, token: "" };
-    }
+    const candidate = waitingChannel(onlyWorkspaceIds);
     const token = crypto.randomUUID();
     const [row] = yield* drizzle
       .execute<{ readonly channel_id: string; readonly workspace_id: string }>(
@@ -532,6 +587,19 @@ const saveProgress = (tx: Transaction, claim: PositionClaim, progress: PositionP
     .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
 
 /**
+ * Whether the row `message` (an alias) lies in the band of one of its
+ * channel's copies that has a boundary: a copied row whose copy is still
+ * there. Through `slack_history_copies_channel_idx`.
+ */
+const inCopiedBand = (message: SQL) =>
+  sql`exists (select 1 from ${slackHistoryCopies} as band_copy
+    where band_copy.workspace_id = ${message}.workspace_id
+      and band_copy.channel_id = ${message}.channel_id
+      and band_copy.boundary_ts is not null
+      and ${message}.sequence < band_copy.top
+      and ${message}.sequence > band_copy.top - ${historyBand}::bigint)`;
+
+/**
  * The statement of {@link placeOutsideBand}: the batch through
  * `messages_position_missing_idx`, the closed form over it, the update,
  * and what carries over. Exported for the plan test.
@@ -546,19 +614,20 @@ export const outsideBandStatement = (
   limit: number,
 ) =>
   sql`with batch as (
-      select id, sequence,
-        2 * (extract(epoch from created_at) * 1000000)::bigint + 1 as c,
-        ${progress.rank}::bigint + row_number() over (order by sequence) - 1 as i
-      from ${messages}
-      where workspace_id = ${scope.workspaceId}::uuid
-        and channel_id = ${scope.channelId}::uuid
-        and position is null
-        and sequence > ${progress.throughSequence}::bigint
-        and not slack_history
-      order by sequence
+      select message.id, message.sequence,
+        2 * (extract(epoch from message.created_at) * 1000000)::bigint + 1 as c,
+        ${progress.rank}::bigint + row_number() over (order by message.sequence) - 1 as i
+      from ${messages} as message
+      where message.workspace_id = ${scope.workspaceId}::uuid
+        and message.channel_id = ${scope.channelId}::uuid
+        and message.position is null
+        and message.sequence > ${progress.throughSequence}::bigint
+        and not (message.slack_history and ${inCopiedBand(sql`message`)})
+      order by message.sequence
       limit ${limit}
     ),
     placed as (
+      -- k = c_i - 2i: q_i, the running maximum of k, is pos_i - 2i.
       select id, sequence, c - 2 * i as k,
         2 * i + greatest(${progress.runningMax}::bigint,
           max(c - 2 * i) over (order by sequence rows between unbounded preceding and current row)) as position
@@ -740,8 +809,9 @@ const runPositionBatch = (
  * the passes went by, both passes again; each copy's `top_position`; then
  * the channel is `positions_ready` and its progress row goes. When more
  * than a batch was written since, it saves what it placed and lets the
- * unlocked batches go on; a row neither pass can place (none should be)
- * leaves the channel not ready (`stuck`).
+ * unlocked batches go on; a row neither pass can place (a copy deleted
+ * after the first pass went by its rows) starts the channel again
+ * (`restarted`, see the top).
  */
 const finishPositions = (
   claim: PositionClaim,
@@ -765,18 +835,7 @@ const finishPositions = (
           yield* deleteProgress(tx, claim);
           return "ready" as const;
         }
-        yield* tx
-          .select({ id: slackHistoryCopies.id })
-          .from(slackHistoryCopies)
-          .where(
-            and(
-              eq(slackHistoryCopies.channelId, claim.channelId),
-              eq(slackHistoryCopies.workspaceId, claim.workspaceId),
-            ),
-          )
-          .orderBy(slackHistoryCopies.id)
-          .for("update")
-          .pipe(Effect.mapError(toDatabaseError));
+        yield* lockCopies(tx, claim);
         const outside = yield* placeOutsideBand(tx, claim, progress, batchSize);
         if (outside.placed >= batchSize) {
           yield* saveProgress(tx, claim, { ...outside.progress, phase: "outside-band" });
@@ -800,8 +859,9 @@ const finishPositions = (
           .limit(1)
           .pipe(Effect.mapError(toDatabaseError));
         if (left !== undefined) {
-          yield* saveProgress(tx, claim, { ...outside.progress, phase: "band" });
-          return "stuck" as const;
+          yield* forgetPositions(tx, claim);
+          yield* saveProgress(tx, claim, fromTheStart);
+          return "restarted" as const;
         }
         yield* tx
           .execute(
@@ -824,6 +884,155 @@ const finishPositions = (
         return "ready" as const;
       }),
     );
+  });
+
+/** Where a channel's backfill starts. */
+const fromTheStart: PositionProgress = {
+  phase: "outside-band",
+  throughSequence: 0,
+  rank: 0,
+  runningMax: "1",
+};
+
+/**
+ * Every position of the channel back to null: its messages' and its
+ * copies' top positions. Only under the channel's lock, with its copies'
+ * rows locked first (the lock order), in a channel that is not ready or
+ * is being made not ready in the same transaction.
+ */
+const forgetPositions = (
+  tx: Transaction,
+  scope: { readonly workspaceId: string; readonly channelId: string },
+) =>
+  Effect.gen(function* () {
+    yield* tx
+      .update(messages)
+      .set({ position: null })
+      .where(
+        and(
+          eq(messages.workspaceId, scope.workspaceId),
+          eq(messages.channelId, scope.channelId),
+          isNotNull(messages.position),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    yield* tx
+      .update(slackHistoryCopies)
+      .set({ topPosition: null })
+      .where(
+        and(
+          eq(slackHistoryCopies.workspaceId, scope.workspaceId),
+          eq(slackHistoryCopies.channelId, scope.channelId),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** Locks the channel's copies' rows, in `id` order (step 13, after the channel row). */
+const lockCopies = (
+  tx: Transaction,
+  scope: { readonly workspaceId: string; readonly channelId: string },
+) =>
+  tx
+    .select({ id: slackHistoryCopies.id })
+    .from(slackHistoryCopies)
+    .where(
+      and(
+        eq(slackHistoryCopies.channelId, scope.channelId),
+        eq(slackHistoryCopies.workspaceId, scope.workspaceId),
+      ),
+    )
+    .orderBy(slackHistoryCopies.id)
+    .for("update")
+    .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+
+/** How many channels one run looks at for rows with no position. */
+const mendProbes = 1000;
+
+/**
+ * Mends the ready channels that have rows with no position (see the top):
+ * found by a walk over the distinct channels of
+ * `messages_position_missing_idx`, one probe per channel that has such
+ * rows (at most {@link mendProbes} a run), and each made not ready in one
+ * transaction: the channel row locked for update and checked again, its
+ * copies' rows locked, every position of its messages and copies back to
+ * null, `positions_ready` false and any progress row deleted. The backfill
+ * then places it from the start. Answers how many it mended.
+ */
+export const mendChannelsMissingPositions = (
+  onlyWorkspaceIds: ReadonlyArray<string> | undefined,
+): Effect.Effect<number, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const broken = yield* drizzle
+      .execute<{ readonly id: string; readonly workspace_id: string }>(
+        sql`with recursive missing(channel_id, step) as (
+            (select channel_id, 1 from ${messages} where position is null
+              order by channel_id limit 1)
+            union all
+            select (select next.channel_id from ${messages} as next
+                where next.position is null and next.channel_id > missing.channel_id
+                order by next.channel_id limit 1),
+              missing.step + 1
+            from missing
+            where missing.channel_id is not null and missing.step < ${mendProbes}
+          )
+          select channel.id, channel.workspace_id
+          from missing
+          join ${channels} as channel on channel.id = missing.channel_id
+          where channel.positions_ready and ${onlyIn(onlyWorkspaceIds)}`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    let mended = 0;
+    for (const row of broken) {
+      const scope = { workspaceId: row.workspace_id, channelId: row.id };
+      const done = yield* inTransaction(drizzle, (tx) =>
+        Effect.gen(function* () {
+          const [channel] = yield* tx
+            .select({ positionsReady: channels.positionsReady })
+            .from(channels)
+            .where(
+              and(eq(channels.id, scope.channelId), eq(channels.workspaceId, scope.workspaceId)),
+            )
+            .for("update")
+            .pipe(Effect.mapError(toDatabaseError));
+          const [missing] = yield* tx
+            .select({ id: messages.id })
+            .from(messages)
+            .where(
+              and(
+                eq(messages.workspaceId, scope.workspaceId),
+                eq(messages.channelId, scope.channelId),
+                isNull(messages.position),
+              ),
+            )
+            .limit(1)
+            .pipe(Effect.mapError(toDatabaseError));
+          if (channel?.positionsReady !== true || missing === undefined) {
+            return false;
+          }
+          yield* lockCopies(tx, scope);
+          yield* forgetPositions(tx, scope);
+          yield* tx
+            .update(channels)
+            .set({ positionsReady: false })
+            .where(
+              and(eq(channels.id, scope.channelId), eq(channels.workspaceId, scope.workspaceId)),
+            )
+            .pipe(Effect.mapError(toDatabaseError));
+          yield* tx
+            .delete(messagePositionBackfills)
+            .where(eq(messagePositionBackfills.channelId, scope.channelId))
+            .pipe(Effect.mapError(toDatabaseError));
+          return true;
+        }),
+      );
+      if (done) {
+        mended += 1;
+      }
+    }
+    return mended;
   });
 
 const deleteProgress = (tx: Transaction, claim: PositionClaim) =>

@@ -15,9 +15,13 @@ import {
 import {
   ageSlackHistoryCopiesForTests,
   channelRowsForTests,
+  clearMessagePositionForTests,
+  deleteSlackLinkForTests,
   forgetPositionsForTests,
+  positionOrderForTests,
   positionStateForTests,
   slackJobsForTests,
+  slackTsMicrosForTests,
   fillSlackHistoryHoldsForTests,
   holdSlackLockForTests,
   insertSlackPeopleForTests,
@@ -2476,12 +2480,6 @@ describe("copying a linked Slack channel's history", () => {
   );
 });
 
-/** A Slack `ts` in microseconds (the six decimals of {@link at}). */
-const microsOf = (ts: string) => {
-  const [seconds = "0", fraction = "0"] = ts.split(".");
-  return BigInt(seconds) * 1_000_000n + BigInt(fraction);
-};
-
 /** Zeke's general channel's id, as Ada's channel list has it. */
 const generalOf = (team: SlackTeam) =>
   Effect.gen(function* () {
@@ -2513,13 +2511,9 @@ const sendAs = (team: SlackTeam, session: TestSession, channelId: string, words:
 const assertSequenceOrder = (
   rows: ReadonlyArray<{ readonly sequence: number; readonly position: number | null }>,
 ) => {
-  assert.isTrue(rows.every((row) => row.position !== null));
-  assert.deepStrictEqual(
-    rows
-      .toSorted((left, right) => (left.position ?? 0) - (right.position ?? 0))
-      .map((row) => row.sequence),
-    rows.map((row) => row.sequence),
-  );
+  const order = positionOrderForTests(rows);
+  assert.isTrue(order.allPlaced && order.distinct);
+  assert.deepStrictEqual(order.byPosition, order.bySequence);
 };
 
 /** The history a test copies: two threads, one with a reply after the boundary. */
@@ -2567,7 +2561,7 @@ describe("positions of a linked channel's messages", () => {
             );
             assert.isTrue(band.every((row) => (row.position ?? 0) % 2 === 0));
             assert.isTrue(band.every((row) => (row.position ?? 0) < top));
-            assert.strictEqual(position("first"), Number(2n * microsOf(at(1))));
+            assert.strictEqual(position("first"), Number(2n * slackTsMicrosForTests(at(1))));
             // Zeke's rows: odd; the copy's month-old history sits below what
             // Zeke said before the link, by time.
             for (const words of ["zeke before one", "zeke before two"]) {
@@ -2677,12 +2671,59 @@ describe("positions of a linked channel's messages", () => {
               (yield* onDatabase(team.database, positionStateForTests(linked.channelId)))
                 .positionsReady,
             );
+            // A row an old Worker wrote with no position: the next run mends
+            // the channel and places it all again, the same way.
+            yield* onDatabase(team.database, clearMessagePositionForTests(zeke.at(-1)?.id ?? ""));
+            const mended = yield* sweepMessagePositions(team.database, {
+              onlyWorkspaceIds: [team.workspaceId],
+            });
+            assert.deepStrictEqual([mended.mended, mended.channelsReady], [1, 1]);
+            const again = yield* rowsOf(team, linked);
+            assert.deepStrictEqual(band(again), band(copied));
+            assert.strictEqual(
+              (yield* copiesOf(team, linked))[0]?.topPosition,
+              again.find((row) => row.sequence === copy?.top)?.position,
+            );
             // A live message after it places its own, above everything.
             yield* deliver(team, event(team, text(12, "live after")));
             yield* team.takeQueued();
             const last = (yield* rowsOf(team, linked)).at(-1);
             assert.strictEqual(last?.text, "live after");
             assert.isAbove(last?.position ?? 0, Math.max(...rows.map((row) => row.position ?? 0)));
+          }),
+        undefined,
+        { history: smallSteps },
+      ),
+    timeout,
+  );
+
+  it.live(
+    "copied rows whose copy went with its link row are placed by the backfill in sequence order, below the link's place",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team, positionsHistory);
+            const generalId = yield* generalOf(team);
+            yield* sendAs(team, team.ada, generalId, "zeke before");
+            const linked = yield* link(team);
+            yield* team.takeHistory();
+            yield* team.takeQueued();
+            const [copy] = yield* copiesOf(team, linked);
+            yield* onDatabase(team.database, forgetPositionsForTests(linked.channelId));
+            // As a Slack channel id change deletes an unlinked link row.
+            yield* onDatabase(team.database, deleteSlackLinkForTests(linked.linkId));
+            assert.lengthOf(yield* copiesOf(team, linked), 0);
+            const run = yield* sweepMessagePositions(team.database, {
+              onlyWorkspaceIds: [team.workspaceId],
+            });
+            assert.deepStrictEqual([run.channelsReady, run.restarted], [1, 0]);
+            const rows = yield* rowsOf(team, linked);
+            assertSequenceOrder(rows);
+            const top = rows.find((row) => row.sequence === copy?.top)?.position ?? 0;
+            assert.isTrue(
+              rows.filter((row) => row.slackHistory).every((row) => (row.position ?? 0) < top),
+            );
           }),
         undefined,
         { history: smallSteps },
