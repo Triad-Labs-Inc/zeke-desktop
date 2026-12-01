@@ -28,13 +28,13 @@ import {
   slackAccounts,
   slackAttemptLifetimeMinutes,
   slackOAuthAttempts,
-  slackPeople,
   slackPeopleReads,
   slackTokensToRevoke,
   slackWorkspaces,
   users,
   workspaces,
 } from "./schema.ts";
+import { forgetSlackPeopleOf } from "./slackAuthors.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import { markSlackChannelsPersonReadDue, markSlackChannelsReadDue } from "./slackChannelReads.ts";
 import { forgetSlackChannelsOf, forgetSlackMembershipsOf } from "./slackChannels.ts";
@@ -995,10 +995,10 @@ export const finishSlackConnect = (
               .where(eq(slackPeopleReads.workspaceId, member.workspaceId))
               .pipe(Effect.mapError(toDatabaseError));
             yield* markSlackPeopleReadDue(tx, member.workspaceId);
-            yield* tx
-              .delete(slackPeople)
-              .where(eq(slackPeople.workspaceId, member.workspaceId))
-              .pipe(Effect.mapError(toDatabaseError));
+            // Never a statement per message here: people that messages or
+            // reactions still name are only marked, and the authors' pass
+            // detaches them in bounded batches (`forgetSlackPeopleOf`).
+            yield* forgetSlackPeopleOf(tx, member.workspaceId);
           } else {
             yield* markSlackPeopleReadDue(tx, member.workspaceId);
           }

@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import {
   Database,
@@ -60,6 +60,13 @@ import { activeMember, uuidShape } from "./workspaces.ts";
  * - The flag is cleared, under the workspace's Slack lock as every write
  *   of `slack_people`, only while the person's match is still the one the
  *   pass followed.
+ *
+ * - A person forgotten when the workspace was connected to another Slack
+ *   workspace ({@link forgetSlackPeopleOf}) is detached instead: their
+ *   messages lose their Slack person (a member's stays the member's, an
+ *   ordinary Zeke message; one by someone only in Slack shows an unknown
+ *   author), their reactions from Slack are removed, each batch stamped
+ *   the same way, and then the person is deleted.
  *
  * An exception to design decision 1: the rewrite acts for nobody, on a
  * workspace id read from our own rows (a person flagged by our own
@@ -124,7 +131,51 @@ interface DuePerson {
   readonly id: string;
   readonly matchedUserId: string | null;
   readonly author: string | null;
+  /** Forgotten at a switch to another Slack workspace: detached, then deleted. */
+  readonly forgotten: boolean;
 }
+
+/**
+ * Inside the transaction that connects the workspace to another Slack
+ * workspace than before (it holds the Slack lock): the old workspace's
+ * people go. Those no message and no reaction names are deleted; the
+ * others are forgotten (`forgotten_at`): no match, no email, and out of
+ * Slack's ids (`slack_user_id` becomes `forgotten:` and the row's id, no
+ * `bot_id`), so the new workspace's people never meet them, kept out of
+ * every list (`deleted`), and flagged for the authors' pass, which
+ * detaches them from their messages in bounded batches
+ * ({@link rewriteSlackAuthors}) and then deletes them. Two statements,
+ * each bounded by the workspace's people (never its messages), through
+ * `messages_slack_author_idx` and `slack_reactions_slack_person_id_idx`.
+ */
+export const forgetSlackPeopleOf = (tx: Transaction, workspaceId: string) =>
+  Effect.gen(function* () {
+    const named = sql`(exists (select 1 from ${messages}
+        where ${messages.slackAuthorId} = ${slackPeople.id})
+      or exists (select 1 from ${slackReactions}
+        where ${slackReactions.slackPersonId} = ${slackPeople.id}))`;
+    yield* tx
+      .delete(slackPeople)
+      .where(and(eq(slackPeople.workspaceId, workspaceId), sql`not ${named}`))
+      .pipe(Effect.mapError(toDatabaseError));
+    yield* tx
+      .update(slackPeople)
+      .set({
+        forgottenAt: sql`now()`,
+        slackUserId: sql`'forgotten:' || ${slackPeople.id}::text`,
+        botId: null,
+        appId: null,
+        email: null,
+        matchedUserId: null,
+        match: "none",
+        adminUnmatched: false,
+        deleted: true,
+        authorsDue: true,
+        updatedAt: sql`now()`,
+      })
+      .where(and(eq(slackPeople.workspaceId, workspaceId), isNull(slackPeople.forgottenAt)))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
 
 /** Locks the channel row; answers its visibility, or `undefined` when it is gone. */
 const lockChannelRow = (tx: Transaction, workspaceId: string, channelId: string) =>
@@ -369,6 +420,161 @@ const moveReactions = (workspaceId: string, person: DuePerson, limit: number) =>
     return { changed, found: found.length, stale: false };
   });
 
+/**
+ * For a forgotten person: takes at most `limit` of their messages off
+ * them (`slack_author_id` null), one channel at a time, each stamped with
+ * one more change. A message a member wrote stays theirs, now an ordinary
+ * Zeke message; one by someone only in Slack shows an unknown author.
+ */
+const detachMessages = (workspaceId: string, person: DuePerson, limit: number) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const found = yield* drizzle
+      .select({ id: messages.id, channelId: messages.channelId })
+      .from(messages)
+      .where(and(eq(messages.slackAuthorId, person.id), eq(messages.workspaceId, workspaceId)))
+      .limit(limit)
+      .pipe(Effect.mapError(toDatabaseError));
+    const changed: Array<SlackAuthorsChannel> = [];
+    for (const [channelId, rows] of byChannel(found)) {
+      const ids = rows.map((row) => row.id);
+      const written = yield* inTransaction(drizzle, (tx) =>
+        Effect.gen(function* () {
+          const channel = yield* lockChannelRow(tx, workspaceId, channelId);
+          if (channel === undefined) {
+            return undefined;
+          }
+          const stamped = yield* tx
+            .execute<{ readonly change: string | number }>(
+              sql`with picked as (
+                  select ${messages.id} as id, row_number() over (order by ${messages.sequence}) as n
+                  from ${messages}
+                  where ${messages.workspaceId} = ${workspaceId}::uuid
+                    and ${messages.channelId} = ${channelId}::uuid
+                    and ${inArray(messages.id, ids)}
+                    and ${messages.slackAuthorId} = ${person.id}::uuid
+                ), base as (
+                  select ${latestChangeOf(workspaceId, channelId)} as latest
+                )
+                update ${messages}
+                set slack_author_id = null, change = base.latest + picked.n
+                from picked, base
+                where ${messages.id} = picked.id
+                returning ${messages.change} as change`,
+              "objects",
+            )
+            .pipe(Effect.mapError(toDatabaseError));
+          return { visibility: channel.visibility, stamped };
+        }),
+      );
+      if (written !== undefined && written.stamped.length > 0) {
+        changed.push({
+          workspaceId,
+          channelId,
+          visibility: written.visibility,
+          change: Math.max(...written.stamped.map((row) => Number(row.change))),
+        });
+      }
+    }
+    return { changed, found: found.length, stale: false };
+  });
+
+/**
+ * For a forgotten person: removes at most `limit` of their reactions from
+ * Slack (`slack_reactions`), one channel at a time, each message reacted
+ * to stamped with one more change.
+ */
+const removeReactions = (workspaceId: string, person: DuePerson, limit: number) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const found = yield* drizzle
+      .select({ messageId: slackReactions.messageId, channelId: slackReactions.channelId })
+      .from(slackReactions)
+      .where(
+        and(
+          eq(slackReactions.slackPersonId, person.id),
+          eq(slackReactions.workspaceId, workspaceId),
+        ),
+      )
+      .limit(limit)
+      .pipe(Effect.mapError(toDatabaseError));
+    const changed: Array<SlackAuthorsChannel> = [];
+    for (const [channelId, rows] of byChannel(found)) {
+      const messageIds = [...new Set(rows.map((row) => row.messageId))];
+      const written = yield* inTransaction(drizzle, (tx) =>
+        Effect.gen(function* () {
+          const channel = yield* lockChannelRow(tx, workspaceId, channelId);
+          if (channel === undefined) {
+            return undefined;
+          }
+          const stamped = yield* tx
+            .execute<{ readonly change: string | number }>(
+              sql`with removed as (
+                  delete from ${slackReactions}
+                  where ${slackReactions.slackPersonId} = ${person.id}::uuid
+                    and ${slackReactions.channelId} = ${channelId}::uuid
+                    and ${inArray(slackReactions.messageId, messageIds)}
+                  returning ${slackReactions.messageId} as message_id
+                ), picked as (
+                  select ${messages.id} as id, row_number() over (order by ${messages.sequence}) as n
+                  from ${messages}
+                  where ${messages.workspaceId} = ${workspaceId}::uuid
+                    and ${messages.channelId} = ${channelId}::uuid
+                    and ${messages.id} in (select message_id from removed)
+                ), base as (
+                  select ${latestChangeOf(workspaceId, channelId)} as latest
+                )
+                update ${messages}
+                set change = base.latest + picked.n
+                from picked, base
+                where ${messages.id} = picked.id
+                returning ${messages.change} as change`,
+              "objects",
+            )
+            .pipe(Effect.mapError(toDatabaseError));
+          return { visibility: channel.visibility, stamped };
+        }),
+      );
+      if (written !== undefined && written.stamped.length > 0) {
+        changed.push({
+          workspaceId,
+          channelId,
+          visibility: written.visibility,
+          change: Math.max(...written.stamped.map((row) => Number(row.change))),
+        });
+      }
+    }
+    return { changed, found: found.length, stale: false };
+  });
+
+/**
+ * Deletes a forgotten person once nothing names them, under the Slack
+ * lock as every write of `slack_people`.
+ */
+const deleteForgotten = (workspaceId: string, person: DuePerson) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        yield* lockSlackOf(tx, workspaceId);
+        yield* tx
+          .delete(slackPeople)
+          .where(
+            and(
+              eq(slackPeople.id, person.id),
+              eq(slackPeople.workspaceId, workspaceId),
+              isNotNull(slackPeople.forgottenAt),
+              sql`not exists (select 1 from ${messages}
+                where ${messages.slackAuthorId} = ${slackPeople.id})`,
+              sql`not exists (select 1 from ${slackReactions}
+                where ${slackReactions.slackPersonId} = ${slackPeople.id})`,
+            ),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+      }),
+    );
+  });
+
 /** Clears the person's flag while their match is still `matchedUserId`. */
 const clearDue = (workspaceId: string, person: DuePerson) =>
   Effect.gen(function* () {
@@ -414,6 +620,7 @@ export const rewriteSlackAuthors = (
         id: slackPeople.id,
         matchedUserId: slackPeople.matchedUserId,
         author: workspaceMembers.userId,
+        forgotten: sql<boolean>`(${slackPeople.forgottenAt} is not null)`,
       })
       .from(slackPeople)
       .leftJoin(
@@ -444,7 +651,11 @@ export const rewriteSlackAuthors = (
       let done = false;
       while (budget > 0) {
         const batch = Math.min(slackAuthorsBatchRows, budget);
-        const rewritten = yield* rewriteMessages(workspaceId, person, batch);
+        const rewritten = yield* (person.forgotten ? detachMessages : rewriteMessages)(
+          workspaceId,
+          person,
+          batch,
+        );
         note(rewritten.changed);
         budget -= rewritten.found;
         if (rewritten.stale) {
@@ -453,7 +664,11 @@ export const rewriteSlackAuthors = (
         if (rewritten.found > 0) {
           continue;
         }
-        const reactions = yield* moveReactions(workspaceId, person, batch);
+        const reactions = yield* (person.forgotten ? removeReactions : moveReactions)(
+          workspaceId,
+          person,
+          batch,
+        );
         note(reactions.changed);
         budget -= reactions.found;
         if (reactions.stale) {
@@ -468,7 +683,7 @@ export const rewriteSlackAuthors = (
         more = true;
         break;
       }
-      yield* clearDue(workspaceId, person);
+      yield* (person.forgotten ? deleteForgotten : clearDue)(workspaceId, person);
     }
     return { channels: [...latest.values()], more };
   }).pipe(Effect.withSpan("rewriteSlackAuthors"));

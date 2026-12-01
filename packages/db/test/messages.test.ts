@@ -170,6 +170,7 @@ describe("sendMessage", () => {
               filesNotCopied: 0,
               slackAuthor: null,
               openInSlackUrl: null,
+              fromSlack: false,
             },
           );
           assert.instanceOf(first.message.createdAt, Date);

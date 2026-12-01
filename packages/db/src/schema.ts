@@ -1512,6 +1512,14 @@ export const slackPeople = pgTable(
      * (`slackAuthors.ts`) clears it once none is left behind.
      */
     authorsDue: boolean("authors_due").default(false).notNull(),
+    /**
+     * When the workspace was connected to another Slack workspace while
+     * messages or reactions still named this person: they are kept,
+     * cleared and out of Slack's ids (`forgetSlackPeopleOf` in
+     * `slackAuthors.ts`), until the authors' pass has detached them from
+     * their messages, and then deleted.
+     */
+    forgottenAt: timestamp("forgotten_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [

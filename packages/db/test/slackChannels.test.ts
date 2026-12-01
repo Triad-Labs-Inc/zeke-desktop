@@ -765,8 +765,10 @@ describe("unlinking", () => {
             yield* findLinkedChannel({ teamId: team.teamId, slackChannelId: "C0000DES01" }),
           );
 
-          // Connected to another Slack workspace: the old one's channels,
-          // their read and their links go; the Zeke channel stays.
+          // Connected to another Slack workspace: the old one's channels
+          // leave the tab and their links are turned off (their rows stay,
+          // unseen, so no map row cascades), the read starts afresh, and
+          // the Zeke channel stays.
           const otherTeamId = newTeamId();
           const stateHash = `state-${crypto.randomUUID()}`;
           yield* startSlackConnectAttempt(owner, {
@@ -788,10 +790,10 @@ describe("unlinking", () => {
           assert.deepStrictEqual(yield* tabOf(team, team.owner), []);
           const drizzle = drizzleOf(yield* Database);
           const links = yield* drizzle
-            .select({ id: slackLinks.id })
+            .select({ status: slackLinks.status })
             .from(slackLinks)
             .where(eq(slackLinks.workspaceId, team.workspaceId));
-          assert.deepStrictEqual(links, []);
+          assert.isTrue(links.every((link) => link.status === "unlinked"));
           const [nextRead] = yield* drizzle
             .select({ due: slackChannelReads.due, phase: slackChannelReads.phase })
             .from(slackChannelReads)

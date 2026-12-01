@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "ff7515e5-864a-446d-aed1-d264326fd6d8",
+  "id": "01e2f563-32fc-4f81-8c98-b5471e100ae0",
   "prevIds": [
     "62013b4d-279a-414f-8f0e-7ba79a6b89f6"
   ],
@@ -113,6 +113,24 @@
         "s|col|public.slack_people.authors_due",
         "n|col|public.slack_people.authors_due",
         "e|col|public.slack_people.authors_due"
+      ],
+      "reads": [
+        "n|tbl|public.slack_people",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_people",
+        "forgotten_at"
+      ],
+      "writes": [
+        "s|col|public.slack_people.forgotten_at",
+        "n|col|public.slack_people.forgotten_at",
+        "e|col|public.slack_people.forgotten_at"
       ],
       "reads": [
         "n|tbl|public.slack_people",
@@ -878,6 +896,22 @@
         "notNull": true,
         "dimensions": 0,
         "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_people",
+        "name": "forgotten_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
         "generated": null,
         "identity": null,
         "entityType": "columns"

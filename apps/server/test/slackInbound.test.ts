@@ -42,6 +42,8 @@ import {
   workspaceMemberPath,
   workspaceSlackChannelsPath,
   workspaceSlackLinksPath,
+  SlackConnection,
+  workspaceSlackDisconnectPath,
 } from "@zeke/shared";
 import { maxReactionsPerMessage } from "@zeke/shared/reactionEmoji";
 import { emojiOfSlackName } from "@zeke/shared/slackText";
@@ -62,7 +64,7 @@ import {
   withSlackTeam,
 } from "./slackTestTeam.ts";
 import type { TestSession } from "./testBetterAuth.ts";
-import { bearer, expectJson, jsonRequest, onDatabase, timeout } from "./testRoutes.ts";
+import { bearer, expectJson, jsonHeaders, jsonRequest, onDatabase, timeout } from "./testRoutes.ts";
 
 /**
  * The Slack bridge's fourth layer against the local Postgres and the local
@@ -1063,6 +1065,90 @@ describe("Slack's messages in a linked channel", () => {
           const [again] = yield* team.slackService.takeEvents(ids);
           assert.isNull(again?.retryInSeconds ?? null);
         }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "connected to another Slack workspace: the old one's people are detached from their messages in bounded passes, never in the switch",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* linkGeneral(team);
+            const teamId = team.slack.teams.test.id;
+            yield* deliverAndTake(
+              team,
+              message(team, { user: dana, text: "only in Slack", ts: live(1) }),
+              message(team, { user: team.slack.people.ada.id, text: "a member's", ts: live(2) }),
+              message(team, { user: dana, text: "again", ts: live(3) }),
+              slackEvents.reaction(teamId, {
+                type: "reaction_added",
+                user: dana,
+                reaction: "eyes",
+                channel: general,
+                ts: live(2),
+              }),
+            );
+            yield* expectJson(
+              yield* team.fetchSlack(workspaceSlackDisconnectPath(team.workspaceId), {
+                method: "POST",
+                headers: jsonHeaders(team.ada.token),
+              }),
+              200,
+              SlackConnection,
+            );
+            team.queuedAuthors.splice(0);
+            team.recordedRooms.told.splice(0);
+            yield* connectWorkspace(team, team.grace, team.slack.people.grace);
+            // The switch wrote no message: they still show as they were.
+            const before = yield* mainList(team, linked);
+            assert.deepStrictEqual(
+              before.map((entry) => [entry.slackAuthor?.name ?? null, entry.fromSlack]),
+              [
+                ["Dana Okafor", true],
+                [null, true],
+                ["Dana Okafor", true],
+              ],
+            );
+            assert.strictEqual(before[1]?.reactions.length, 1);
+            assert.isFalse(
+              team.recordedRooms.told.some((entry) => entry.command.kind === "MessagesChanged"),
+            );
+            assert.isUndefined(
+              yield* onDatabase(
+                team.database,
+                findLinkedChannel({ teamId, slackChannelId: general }),
+              ),
+            );
+            assert.include(team.queuedAuthors, team.workspaceId);
+            assert.isAtLeast(yield* team.takeAuthors(), 2);
+            const after = yield* mainList(team, linked);
+            assert.deepStrictEqual(
+              after.map((entry) => [
+                entry.text,
+                entry.author?.userId ?? null,
+                entry.slackAuthor ?? null,
+                entry.fromSlack,
+              ]),
+              [
+                ["only in Slack", null, null, false],
+                ["a member's", team.ada.user.id, null, false],
+                ["again", null, null, false],
+              ],
+            );
+            assert.deepStrictEqual(after[1]?.reactions, []);
+            assert.isTrue(
+              team.recordedRooms.told.some((entry) => entry.command.kind === "MessagesChanged"),
+            );
+            // Nothing is left to do, and the old people are gone.
+            assert.deepStrictEqual(
+              yield* onDatabase(team.database, slackAuthorsDueForTests(team.workspaceId)),
+              [],
+            );
+          }),
+        undefined,
+        { authorsPassRows: 2 },
       ),
     timeout,
   );
