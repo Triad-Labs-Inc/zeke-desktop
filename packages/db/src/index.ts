@@ -37,7 +37,11 @@
 // code's workspace (keyed by the session's user id), marking tokens revoked
 // or the app uninstalled (a signed event's team), marking one account's
 // token dead (matched by that token), queueing the callback's token, the
-// attempts' sweep and the revocation queue. Its header lists them.
+// attempts' sweep and the revocation queue. Its header lists them. So are
+// the people read from Slack (`slackPeople.ts`), except saving a person from
+// a signed Slack event, and the steps of reading them (`slackPeopleReads.ts`),
+// which act for nobody on a connected workspace's own rows; each header
+// lists them.
 //
 // Who may do what is decided by the functions in
 // `@zeke/shared/workspacePermissions`, which every operation on members,
@@ -180,6 +184,7 @@ export { markChannelRead } from "./readPositions.ts";
 export {
   claimSlackTokensToRevoke,
   type ClaimedSlackRevoke,
+  disconnectOwnSlackAccount,
   disconnectSlackWorkspace,
   type EncryptedSlackToken,
   endSlackConnectAttempt,
@@ -195,8 +200,10 @@ export {
   settleSlackTokenRevoke,
   SlackAccountInUse,
   SlackAttemptsWaiting,
+  SlackAccountOnOtherTeam,
   type SlackConnectionDetails,
   SlackFinishNotFound,
+  SlackNotConnectedHere,
   SlackTeamInUse,
   SlackWorkspaceOnOtherTeam,
   slackRevokeGiveUpDays,
@@ -206,6 +213,33 @@ export {
   startSlackConnectAttempt,
   sweepSlackConnectAttempts,
 } from "./slackConnections.ts";
+export {
+  findSlackPeopleSummary,
+  listSlackPeople,
+  matchSlackPerson,
+  saveSlackPersonFromEvent,
+  SlackMatchMemberMissing,
+  SlackMemberMatched,
+  type SlackPeopleCursor,
+  SlackPeopleNotConnected,
+  type SlackPeopleSummary,
+  type SlackPersonInput,
+  type SlackPersonChoice,
+  SlackPersonMissing,
+  type SlackPersonRow,
+} from "./slackPeople.ts";
+export {
+  claimSlackPeopleRead,
+  knownSlackCompanyNames,
+  listDueSlackPeopleReads,
+  listSlackReadTokens,
+  pauseSlackPeopleRead,
+  releaseSlackPeopleRead,
+  requestSlackPeopleRefresh,
+  saveSlackPeoplePage,
+  type SlackPeopleLease,
+  type SlackReadToken,
+} from "./slackPeopleReads.ts";
 export { markThreadRead, type ThreadSeen } from "./threadReads.ts";
 export {
   listThreadReplies,

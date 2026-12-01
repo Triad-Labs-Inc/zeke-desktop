@@ -1,6 +1,9 @@
 import {
   AccountId,
   maxPastedSlackCodeLength,
+  SlackConnectPurpose,
+  slackPeopleQueryMaxLength,
+  SlackPersonId,
   SlackView,
   type SlackViewEncoded,
   WorkspaceId,
@@ -22,7 +25,34 @@ export const encodeSlackView = Schema.encodeSync(SlackView);
 const onWorkspace = Schema.Struct({ accountId: AccountId, workspaceId: WorkspaceId });
 const decodeWorkspace = Schema.decodeUnknownOption(onWorkspace);
 const decodePasted = Schema.decodeUnknownOption(
-  Schema.String.check(Schema.isMaxLength(maxPastedSlackCodeLength)),
+  Schema.Struct({
+    text: Schema.String.check(Schema.isMaxLength(maxPastedSlackCodeLength)),
+    purpose: Schema.optionalKey(SlackConnectPurpose),
+  }),
+);
+const decodeShown = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onWorkspace.fields, shown: Schema.Boolean }),
+);
+const decodeSearch = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...onWorkspace.fields,
+    query: Schema.String.check(Schema.isMaxLength(slackPeopleQueryMaxLength)),
+  }),
+);
+/**
+ * A Slack person's id is Zeke's own UUID; the choice is the request's
+ * (`MatchSlackPersonRequest`), its member a user id, as an account's is.
+ */
+const decodeMatch = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...onWorkspace.fields,
+    personId: SlackPersonId,
+    choice: Schema.Union([
+      Schema.Struct({ kind: Schema.Literal("member"), userId: AccountId }),
+      Schema.Struct({ kind: Schema.Literal("notInZeke") }),
+      Schema.Struct({ kind: Schema.Literal("automatic") }),
+    ]),
+  }),
 );
 
 const refused = (what: string) =>
@@ -55,11 +85,68 @@ export const makeSlackIpcHandlers = Effect.gen(function* () {
     [IpcChannel.refreshSlack]: () => answer(slack.refresh),
     [IpcChannel.reloadSlack]: () => answer(slack.refreshQuietly),
     [IpcChannel.connectSlack]: withWorkspace("a Slack connect request", (accountId, workspaceId) =>
-      slack.connect(accountId, workspaceId),
+      slack.connect(accountId, workspaceId, "workspace"),
     ),
+    [IpcChannel.connectOwnSlack]: withWorkspace(
+      "a Slack account connect request",
+      (accountId, workspaceId) => slack.connect(accountId, workspaceId, "own"),
+    ),
+    [IpcChannel.disconnectOwnSlack]: withWorkspace(
+      "a Slack account disconnect request",
+      (accountId, workspaceId) => slack.disconnectOwn(accountId, workspaceId),
+    ),
+    [IpcChannel.refreshSlackPeople]: withWorkspace(
+      "a Slack refresh request",
+      (accountId, workspaceId) => slack.refreshFromSlack(accountId, workspaceId),
+    ),
+    [IpcChannel.searchSlackPeople]: (input) => {
+      const request = decodeSearch(input);
+      return answer(
+        Option.isSome(request)
+          ? slack.searchPeople(
+              request.value.accountId,
+              request.value.workspaceId,
+              request.value.query,
+            )
+          : refused("a Slack people search"),
+      );
+    },
+    [IpcChannel.moreSlackPeople]: withWorkspace(
+      "a Slack people page request",
+      (accountId, workspaceId) => slack.morePeople(accountId, workspaceId),
+    ),
+    [IpcChannel.reportSlackPeopleShown]: (input) => {
+      const report = decodeShown(input);
+      return answer(
+        Option.isSome(report)
+          ? slack.setPeopleShown(
+              report.value.accountId,
+              report.value.workspaceId,
+              report.value.shown,
+            )
+          : refused("a Slack People tab report"),
+      );
+    },
+    [IpcChannel.matchSlackPerson]: (input) => {
+      const request = decodeMatch(input);
+      return answer(
+        Option.isSome(request)
+          ? slack.matchPerson(
+              request.value.accountId,
+              request.value.workspaceId,
+              request.value.personId,
+              request.value.choice,
+            )
+          : refused("a Slack match request"),
+      );
+    },
     [IpcChannel.pasteSlackCode]: (input) => {
-      const text = decodePasted(input);
-      return answer(Option.isSome(text) ? slack.pasteCode(text.value) : refused("a Slack code"));
+      const pasted = decodePasted(input);
+      return answer(
+        Option.isSome(pasted)
+          ? slack.pasteCode(pasted.value.text, pasted.value.purpose)
+          : refused("a Slack code"),
+      );
     },
     [IpcChannel.retrySlackConnect]: () => answer(slack.tryAgain),
     [IpcChannel.cancelSlackConnect]: () => answer(slack.cancelConnect),

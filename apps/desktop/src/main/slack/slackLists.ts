@@ -1,10 +1,12 @@
 import type {
   SlackConnecting,
   SlackConnection,
+  SlackConnectPurpose,
   SlackStatus,
   SlackWorkspaceView,
 } from "@zeke/shared";
 import type { SlackFinishCode } from "./slackCode.ts";
+import { type PeopleState, type PeopleWish, peopleForView } from "./slackPeopleLists.ts";
 
 /**
  * What the app knows about the selected workspace's Slack connection, and
@@ -40,12 +42,21 @@ import type { SlackFinishCode } from "./slackCode.ts";
  *   (`lastFinishedCode`), so the page's link and the pasted code, or a
  *   second press of Open Zeke, never say that a code which just worked
  *   does not work.
- * - A link the server does not find says nothing while the workspace on
- *   screen is connected (`isQuietNotFound`): after a restart, a second
+ * - A link the server does not find says nothing while what it would
+ *   connect is connected (`isQuietNotFound`): after a restart, a second
  *   press of Open Zeke on Slack's page still open sends a code this run
  *   cannot know finished. A pasted code always says so, since a mistyped
  *   paste must not pass in silence.
- * - Disconnects are kept per workspace (`disconnecting`).
+ * - A connection is for the workspace or for the person's own account
+ *   (`purpose`, on the start and its attempt, or for a pasted code of no
+ *   known attempt, the row it was pasted in); the view says which while
+ *   one is under way (`connectingPurpose`), so the right row shows it.
+ * - Disconnects, of the workspace and of the person's own account, and
+ *   Refresh from Slack are kept per workspace (`disconnecting`,
+ *   `disconnectingAccount`, `refreshing`). A failed Refresh or own
+ *   disconnect is kept per workspace too (`failures`), for the row it was
+ *   taken from to say why with Try again, until that action runs again.
+ * - The People tab is `slackPeopleLists.ts`.
  */
 
 /** How many of this run's starts are remembered by their attempt's id. */
@@ -66,6 +77,8 @@ export interface StartedConnect {
   /** The server's id of the attempt; `undefined` while opening. */
   readonly attemptId: string | undefined;
   readonly stage: "opening" | "waiting";
+  /** The workspace, or the person's own account. */
+  readonly purpose: SlackConnectPurpose;
 }
 
 /** A start of this run, by its attempt's id. */
@@ -73,11 +86,14 @@ export interface KnownAttempt {
   readonly attemptId: string;
   readonly accountId: string;
   readonly workspaceId: string;
+  readonly purpose: SlackConnectPurpose;
 }
 
 /** A finish being sent: whose attempt it is for, when that is known. */
 export interface FinishOut {
   readonly attempt: KnownAttempt | undefined;
+  /** What it connects, when no attempt is known: the row the code was pasted in. */
+  readonly purpose: SlackConnectPurpose | undefined;
 }
 
 /** How a code reached the app: Slack's page opened a link, or the person pasted it. */
@@ -86,6 +102,8 @@ export type CodeVia = "link" | "paste";
 /** A code as it arrived. */
 export interface ReceivedCode extends SlackFinishCode {
   readonly via: CodeVia;
+  /** For a pasted code, what the row it was pasted in connects. */
+  readonly purpose?: SlackConnectPurpose;
 }
 
 /** A code being sent, or held for Try again. */
@@ -116,9 +134,35 @@ export interface SlackState {
   readonly lastFinishedCode: string | undefined;
   /** The workspaces a disconnect is out for, as {@link workspaceKey}s. */
   readonly disconnecting: ReadonlyArray<string>;
+  /** The workspaces a disconnect of the person's own account is out for. */
+  readonly disconnectingAccount: ReadonlyArray<string>;
+  /** The workspaces a Refresh from Slack is out for. */
+  readonly refreshing: ReadonlyArray<string>;
+  /** Why the last Refresh or own disconnect of a workspace failed, until it runs again. */
+  readonly failures: ReadonlyArray<ActionFailure>;
   readonly load: number | undefined;
   readonly lastLoad: number;
+  /** Whether the window shows the target's People tab. */
+  readonly peopleShown: boolean;
+  /**
+   * The People tab the window shows and the search in its box, as it last
+   * asked (`slackPeopleLists.ts`), whether or not that workspace was on
+   * screen with a session then.
+   */
+  readonly peopleWanted: PeopleWish | undefined;
+  readonly people: PeopleState | undefined;
+  readonly lastPeopleLoad: number;
   readonly notice: string | null;
+}
+
+/** The actions whose failure their row shows. */
+export type FailingAction = "refreshing" | "disconnectingAccount";
+
+export interface ActionFailure {
+  /** The workspace, as a {@link workspaceKey}. */
+  readonly key: string;
+  readonly action: FailingAction;
+  readonly notice: string;
 }
 
 export const noSlack: SlackState = {
@@ -132,8 +176,15 @@ export const noSlack: SlackState = {
   pendingCode: undefined,
   lastFinishedCode: undefined,
   disconnecting: [],
+  disconnectingAccount: [],
+  refreshing: [],
+  failures: [],
   load: undefined,
   lastLoad: 0,
+  peopleShown: false,
+  peopleWanted: undefined,
+  people: undefined,
+  lastPeopleLoad: 0,
   notice: null,
 };
 
@@ -146,7 +197,13 @@ const keptAcrossTargets = (state: SlackState) => ({
   pendingCode: state.pendingCode,
   lastFinishedCode: state.lastFinishedCode,
   disconnecting: state.disconnecting,
+  disconnectingAccount: state.disconnectingAccount,
+  refreshing: state.refreshing,
+  failures: state.failures,
   lastLoad: state.lastLoad,
+  lastPeopleLoad: state.lastPeopleLoad,
+  // It names its own workspace, which may be the new target.
+  peopleWanted: state.peopleWanted,
 });
 
 /** One key per workspace through one account. */
@@ -359,57 +416,116 @@ export const withFinishFailed = (
 
 /**
  * Whether a code the server did not find (`SlackConnectNotFound`) says
- * nothing: only a code that came as a link (never a pasted one), while the
- * workspace on screen is connected, and not of an attempt this run started
- * for another workspace. Such a link is Slack's page opening the app again
- * for a connection that finished meanwhile: on another computer, by the
- * same code before a restart (this run cannot know it finished), or by the
- * code pasted first. The code that just finished this run is ignored
- * before it is sent (`lastFinishedCode`). A pasted code always says it does
- * not work: a mistyped paste must not pass in silence.
+ * nothing: only a code that came as a link (never a pasted one), not of an
+ * attempt this run started for another workspace, while what it would
+ * connect is connected on screen: for an attempt of the person's own
+ * account, their account; for the workspace's, the workspace; for a link
+ * of no known attempt, both (a workspace connect connects its admin's
+ * account too). Such a link is Slack's page opening the app again for a
+ * connection that finished meanwhile: on another computer, by the same
+ * code before a restart (this run cannot know it finished), or by the code
+ * pasted first. The code that just finished this run is ignored before it
+ * is sent (`lastFinishedCode`). A pasted code always says it does not
+ * work: a mistyped paste must not pass in silence.
  */
 export const isQuietNotFound = (
   state: SlackState,
   code: { readonly via: CodeVia; readonly attempt: KnownAttempt | undefined },
-) =>
-  code.via === "link" &&
-  state.target !== undefined &&
-  (code.attempt === undefined ||
-    (code.attempt.accountId === state.target.accountId &&
-      code.attempt.workspaceId === state.target.workspaceId)) &&
-  state.connection?.workspace?.status === "connected";
+) => {
+  const { target, connection } = state;
+  if (code.via !== "link" || target === undefined) {
+    return false;
+  }
+  const { attempt } = code;
+  if (
+    attempt !== undefined &&
+    (attempt.accountId !== target.accountId || attempt.workspaceId !== target.workspaceId)
+  ) {
+    return false;
+  }
+  const workspaceConnected = connection?.workspace?.status === "connected";
+  const accountConnected = connection?.account?.status === "connected";
+  if (attempt === undefined) {
+    return workspaceConnected && accountConnected;
+  }
+  return attempt.purpose === "own" ? accountConnected : workspaceConnected;
+};
 
-/** Marks a disconnect out, or no longer out, for one workspace. */
-export const withDisconnecting = (
+/** The actions kept per workspace while they are out. */
+export type WorkspaceAction = "disconnecting" | "disconnectingAccount" | "refreshing";
+
+/** Marks an action out, or no longer out, for one workspace. */
+export const withActionOut = (
   state: SlackState,
+  action: WorkspaceAction,
   accountId: string,
   workspaceId: string,
   out: boolean,
 ): SlackState => {
   const key = workspaceKey(accountId, workspaceId);
-  const others = state.disconnecting.filter((candidate) => candidate !== key);
-  return { ...state, disconnecting: out ? [...others, key] : others };
+  const others = state[action].filter((candidate) => candidate !== key);
+  return {
+    ...state,
+    [action]: out ? [...others, key] : others,
+    // An action that runs again forgets its earlier failure.
+    failures: out
+      ? state.failures.filter((failure) => failure.key !== key || failure.action !== action)
+      : state.failures,
+  };
 };
 
+/** A Refresh or own disconnect of one workspace failed: its row says why. */
+export const withActionFailed = (
+  state: SlackState,
+  action: FailingAction,
+  accountId: string,
+  workspaceId: string,
+  notice: string,
+): SlackState => {
+  const key = workspaceKey(accountId, workspaceId);
+  return {
+    ...state,
+    failures: [
+      ...state.failures.filter((failure) => failure.key !== key || failure.action !== action),
+      { key, action, notice },
+    ],
+  };
+};
+
+const failureOf = (state: SlackState, key: string, action: FailingAction) =>
+  state.failures.find((failure) => failure.key === key && failure.action === action)?.notice ??
+  null;
+
 /**
- * How far a connection of the target has got: its start's stage, or
- * `finishing` while a finish is out for its attempt, its workspace, or no
- * known attempt (a pasted code finishes from the page on screen).
+ * How far a connection of the target has got, and what it is for: its
+ * start's stage, or `finishing` while a finish is out for its attempt, its
+ * workspace, or no known attempt (a pasted code finishes from the page on
+ * screen, for what the row it was pasted in connects, else the target's
+ * start, else the workspace).
  */
-const connectingOf = (state: SlackState, target: SlackTarget): SlackConnecting => {
+const connectingOf = (
+  state: SlackState,
+  target: SlackTarget,
+): { readonly stage: SlackConnecting; readonly purpose: SlackConnectPurpose } => {
   const { finishing } = state;
-  const startedHere = startedFor(state, target.accountId, target.workspaceId);
+  const started = startedFor(state, target.accountId, target.workspaceId)
+    ? state.started
+    : undefined;
   if (finishing !== undefined) {
     const attempt = finishing.attempt;
-    if (
-      attempt === undefined
-        ? true
-        : attempt.accountId === target.accountId && attempt.workspaceId === target.workspaceId
-    ) {
-      return "finishing";
+    if (attempt === undefined) {
+      return {
+        stage: "finishing",
+        purpose: finishing.purpose ?? started?.purpose ?? "workspace",
+      };
+    }
+    if (attempt.accountId === target.accountId && attempt.workspaceId === target.workspaceId) {
+      return { stage: "finishing", purpose: attempt.purpose };
     }
   }
-  return startedHere ? (state.started?.stage ?? "idle") : "idle";
+  return started === undefined
+    ? { stage: "idle", purpose: "workspace" }
+    : { stage: started.stage, purpose: started.purpose };
 };
 
 /** The window's view of the target, with a connection started for it. */
@@ -418,13 +534,21 @@ export const slackForView = (state: SlackState): SlackWorkspaceView | null => {
   if (target === undefined) {
     return null;
   }
+  const key = workspaceKey(target.accountId, target.workspaceId);
+  const connecting = connectingOf(state, target);
   return {
     accountId: target.accountId,
     workspaceId: target.workspaceId,
     status: state.status,
     connection: state.connection,
-    connecting: connectingOf(state, target),
+    connecting: connecting.stage,
+    connectingPurpose: connecting.purpose,
     canRetryFinish: heldCodeOnScreen(state) !== undefined,
-    disconnecting: state.disconnecting.includes(workspaceKey(target.accountId, target.workspaceId)),
+    disconnecting: state.disconnecting.includes(key),
+    disconnectingAccount: state.disconnectingAccount.includes(key),
+    refreshing: state.refreshing.includes(key),
+    refreshFailure: failureOf(state, key, "refreshing"),
+    disconnectAccountFailure: failureOf(state, key, "disconnectingAccount"),
+    people: peopleForView(state.people),
   };
 };

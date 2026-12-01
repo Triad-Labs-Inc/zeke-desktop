@@ -55,9 +55,20 @@ export const slackUserScopesToAsk = (askReadMarks: boolean): ReadonlyArray<strin
  * the same; read marks stay off for them.
  */
 export const grantsReadMarks = (grantedScopes: string) => {
-  const granted = new Set(grantedScopes.split(",").map((scope) => scope.trim()));
+  const granted = grantedSet(grantedScopes);
   return slackReadMarkScopes.every((scope) => granted.has(scope));
 };
+
+/**
+ * Whether the scopes a person granted let their token see people's emails
+ * (`users:read.email`): a read with a token that cannot says nothing about
+ * them, so it keeps the stored ones.
+ */
+export const grantsEmails = (grantedScopes: string) =>
+  grantedSet(grantedScopes).has("users:read.email");
+
+const grantedSet = (grantedScopes: string) =>
+  new Set(grantedScopes.split(",").map((scope) => scope.trim()));
 
 /**
  * The redirect address, from the server's public origin only, never from
@@ -67,17 +78,27 @@ export const grantsReadMarks = (grantedScopes: string) => {
 export const slackRedirectUri = (publicOrigin: string) =>
   `${publicOrigin}${slackOAuthCallbackPath}`;
 
-/** Slack's authorize address for one attempt, asking for `scopes` (user scopes only). */
+/**
+ * Slack's authorize address for one attempt, asking for `scopes` (user
+ * scopes only). `team` names the Slack workspace to sign in to, for
+ * connecting one's own account to the one connected already: Slack treats
+ * it "as a hint rather than a guarantee", so the finish checks the team
+ * again.
+ */
 export const slackAuthorizeUrl = (input: {
   readonly clientId: string;
   readonly state: string;
   readonly redirectUri: string;
   readonly scopes: ReadonlyArray<string>;
+  readonly team?: string | null;
 }) => {
   const url = new URL(slackAuthorizeAddress);
   url.searchParams.set("client_id", input.clientId);
   url.searchParams.set("user_scope", input.scopes.join(","));
   url.searchParams.set("state", input.state);
   url.searchParams.set("redirect_uri", input.redirectUri);
+  if (input.team !== undefined && input.team !== null) {
+    url.searchParams.set("team", input.team);
+  }
   return url.toString();
 };

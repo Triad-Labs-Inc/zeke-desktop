@@ -2,20 +2,29 @@ import {
   type ClaimedSlackRevoke,
   claimSlackTokensToRevoke,
   type Database,
+  disconnectOwnSlackAccount,
   disconnectSlackWorkspace,
+  type EncryptedSlackToken,
   endSlackConnectAttempt,
   findSlackAccountToken,
   findSlackConnectFinish,
   findSlackConnection,
+  findSlackPeopleSummary,
   findWorkspaceMember,
   finishSlackConnect,
   holdSlackConnectResult,
+  listDueSlackPeopleReads,
+  listSlackPeople,
   markSlackAccountDead,
   markSlackAppUninstalled,
   markSlackTokensRevoked,
+  matchSlackPerson,
   queueSlackTokenRevoke,
+  requestSlackPeopleRefresh,
+  saveSlackPersonFromEvent,
   settleSlackTokenRevoke,
   type SlackConnectionDetails,
+  type SlackPeopleSummary,
   slackRevokeGiveUpDays,
   spendSlackConnectState,
   startSlackConnectAttempt,
@@ -24,11 +33,20 @@ import {
 } from "@zeke/db";
 import {
   type DesktopBuild,
+  type InvalidWorkspaceRequest,
+  MemberNotFound,
   SlackAlreadyConnected,
   type SlackConnection,
   SlackConnectNotFound,
   type SlackConnectStarted,
+  SlackMatchTaken,
+  SlackNotConnected,
   SlackNotSetUp,
+  SlackOtherTeam,
+  type MatchSlackPersonRequest,
+  type SlackPeoplePage,
+  type SlackPerson,
+  SlackPersonNotFound,
   SlackTeamTaken,
   SlackTooManyAttempts,
   type StartSlackConnectRequest,
@@ -36,8 +54,15 @@ import {
   type WorkspaceNotFound,
   type WorkspacesUnavailable,
 } from "@zeke/shared";
-import { Context, DateTime, Effect, Option, Redacted } from "effect";
+import { Context, DateTime, Duration, Effect, Option, Redacted } from "effect";
 import type { SignedInUser } from "./Auth.ts";
+import { decodePeopleCursor, encodePeopleCursor } from "./slack/peopleCursor.ts";
+import {
+  defaultPeopleReadSettings,
+  makePeopleReader,
+  type PeopleReadOutcome,
+  type PeopleReadSettings,
+} from "./slack/peopleRead.ts";
 import {
   makeSlackApi,
   type SlackCallFailure,
@@ -66,6 +91,7 @@ import {
   workspacesUnavailable,
   writeFailures,
 } from "./Workspaces.ts";
+import { toPersonInput } from "./slack/slackUsers.ts";
 
 /**
  * What a server with the Slack app set up holds: the app's three secrets,
@@ -100,6 +126,8 @@ export type SlackCallbackOutcome =
       readonly desktopBuild: DesktopBuild;
       /** The Zeke workspace the code connects, so a person can tell it is not theirs. */
       readonly workspaceName: string;
+      /** What the code connects: the workspace, or the reader's own Slack account in it. */
+      readonly purpose: "workspace" | "own";
     }
   | { readonly kind: "expired" | "refused" | "unavailable" | "not-set-up" };
 
@@ -126,6 +154,35 @@ const tooManyAttempts = new SlackTooManyAttempts({
     "Several Slack connections are waiting to finish. Finish one, or start again in ten minutes.",
 });
 
+const notConnected = new SlackNotConnected({
+  message: "Slack is not connected to this workspace yet.",
+});
+
+const otherTeam = new SlackOtherTeam({
+  message: "That Slack account is in a different Slack workspace.",
+});
+
+const personNotFound = new SlackPersonNotFound({ message: "No such person from Slack." });
+
+const matchTaken = new SlackMatchTaken({
+  message: "That member is matched to another person from Slack. Undo that match first.",
+});
+
+const matchMemberNotFound = new MemberNotFound({
+  message: "That person is not a member of this workspace.",
+});
+
+/**
+ * How long a read of Slack's people runs after a request (a connect, a
+ * Refresh): within the 10 seconds `Rooms.inBackground` gives work after a
+ * request. The hourly sweep goes on with what is left.
+ */
+const backgroundReadBudget = Duration.seconds(8);
+
+/** How long the sweep reads each workspace's people, and how many workspaces a run takes. */
+const sweepReadBudget = Duration.seconds(30);
+const sweepReadsPerRun = 10;
+
 /** How long a try to revoke a token waits before the next, after its `tries`-th failure. */
 export const revokeRetrySeconds = (tries: number) =>
   Math.min(60 * 2 ** Math.max(tries - 1, 0), 6 * 60 * 60);
@@ -137,9 +194,21 @@ const callbackValueMaxLength = 1024;
 const unnamedTeam = "Your Slack workspace";
 
 /** The answer's shape from our rows. */
-const toConnection = (available: boolean, details: SlackConnectionDetails): SlackConnection => ({
+const toConnection = (
+  available: boolean,
+  details: SlackConnectionDetails,
+  people: SlackPeopleSummary | null,
+): SlackConnection => ({
   _tag: "SlackConnection",
   available,
+  people:
+    people === null
+      ? null
+      : {
+          readAt: people.readAt === null ? null : DateTime.fromDateUnsafe(people.readAt),
+          count: people.count,
+          ownPersonFound: people.ownPersonFound,
+        },
   workspace:
     details.workspace === null
       ? null
@@ -203,8 +272,10 @@ export class Slack extends Context.Service<
     ) => Effect.Effect<SlackConnection, WorkspacesUnavailable>;
 
     /**
-     * Starts connecting: an owner or admin only. Answers Slack's authorize
-     * address, with a new state whose hash only is stored.
+     * Starts connecting: the workspace (an owner or admin only), or the
+     * member's own account (anyone, once the workspace is connected).
+     * Answers Slack's authorize address, with a new state whose hash only
+     * is stored.
      */
     readonly startConnect: (
       member: WorkspaceMember,
@@ -212,6 +283,7 @@ export class Slack extends Context.Service<
     ) => Effect.Effect<
       SlackConnectStarted,
       | SlackNotSetUp
+      | SlackNotConnected
       | SlackTooManyAttempts
       | WorkspaceNotFound
       | WorkspaceActionNotAllowed
@@ -231,19 +303,30 @@ export class Slack extends Context.Service<
 
     /**
      * Finishes with the finish code, for the session's own person only,
-     * still an owner or admin of the attempt's workspace. Answers which
-     * workspace and its connection now. A refused finish ends the attempt,
-     * and its token is queued and revoked at Slack in the background.
+     * still an owner or admin of the attempt's workspace (any member, for
+     * their own account). Answers which workspace and its connection now.
+     * A refused finish ends the attempt, and its token is queued and
+     * revoked at Slack in the background.
      */
     readonly finish: (
       user: SignedInUser,
       code: string,
     ) => Effect.Effect<
-      { readonly workspaceId: string; readonly connection: SlackConnection },
+      {
+        readonly workspaceId: string;
+        readonly connection: SlackConnection;
+        /**
+         * For a workspace connection, the first read of Slack's people,
+         * for the route to run in the background; nothing otherwise.
+         */
+        readonly readPeople: Effect.Effect<PeopleReadOutcome>;
+      },
       | SlackNotSetUp
       | SlackConnectNotFound
       | SlackTeamTaken
       | SlackAlreadyConnected
+      | SlackNotConnected
+      | SlackOtherTeam
       | WorkspaceActionNotAllowed
       | WorkspacesUnavailable
     >;
@@ -264,6 +347,68 @@ export class Slack extends Context.Service<
      * and never fails; the hourly sweep tries again what is left.
      */
     readonly revokeQueuedSoon: (ids: ReadonlyArray<string>) => Effect.Effect<void>;
+
+    /**
+     * Disconnects the member's own Slack account. Its token leaves our
+     * rows at once for the revocation queue, and is revoked at Slack in
+     * the background.
+     */
+    readonly disconnectOwn: (
+      member: WorkspaceMember,
+    ) => Effect.Effect<void, WorkspaceNotFound | WorkspacesUnavailable>;
+
+    /** One page of the people read from Slack: everyone but guests. */
+    readonly people: (
+      member: WorkspaceMember,
+      input: { readonly query: string; readonly cursor: string | null; readonly limit: number },
+    ) => Effect.Effect<
+      SlackPeoplePage,
+      InvalidWorkspaceRequest | WorkspaceActionNotAllowed | WorkspacesUnavailable
+    >;
+
+    /**
+     * An owner's or admin's choice for a Slack person: a member, "Not in
+     * Zeke" or "Match automatically". Answers the person, whether
+     * anything changed (a choice that changes nothing writes nothing), and
+     * every member matched to someone after it.
+     */
+    readonly matchPerson: (
+      member: WorkspaceMember,
+      input: { readonly personId: string; readonly choice: MatchSlackPersonRequest },
+    ) => Effect.Effect<
+      {
+        readonly person: SlackPerson;
+        readonly changed: boolean;
+        readonly matchedUserIds: ReadonlyArray<string>;
+      },
+      | SlackPersonNotFound
+      | SlackMatchTaken
+      | MemberNotFound
+      | WorkspaceNotFound
+      | WorkspaceActionNotAllowed
+      | WorkspacesUnavailable
+    >;
+
+    /**
+     * Refresh from Slack: owners and admins, while connected. Answers the
+     * read to run in the background.
+     */
+    readonly refreshPeople: (
+      member: WorkspaceMember,
+    ) => Effect.Effect<
+      { readonly readPeople: Effect.Effect<PeopleReadOutcome> },
+      SlackNotConnected | WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
+    >;
+
+    /**
+     * Slack's `user_change` and `team_join`: saves the person for the
+     * workspace connected to `teamId`. Answers that workspace when what
+     * its People tab shows changed.
+     */
+    readonly personChanged: (
+      teamId: string,
+      user: unknown,
+    ) => Effect.Effect<ReadonlyArray<string>, WorkspacesUnavailable>;
 
     /**
      * Runs `call` with the member's own Slack token: the one way any call
@@ -301,10 +446,12 @@ export class Slack extends Context.Service<
      * The hourly sweep: deletes expired attempts (queueing the tokens of
      * those approved and never finished), then revokes what the queue
      * holds that is due, at most `revokesPerClaim` a run, and gives up on
-     * tokens queued `slackRevokeGiveUpDays` ago. Logs a failure; never
-     * fails.
+     * tokens queued `slackRevokeGiveUpDays` ago; then goes on with the
+     * reads of Slack's people still due (each read a day after the last
+     * one too). Answers the workspaces whose people changed, for their
+     * rooms to be told. Logs a failure; never fails.
      */
-    readonly sweep: Effect.Effect<void>;
+    readonly sweep: Effect.Effect<ReadonlyArray<string>>;
   }
 >()("@zeke/server/Slack") {
   /** For a server without a database: nothing is set up, and nothing can be read. */
@@ -316,11 +463,16 @@ export class Slack extends Context.Service<
     finish: () => Effect.fail(notSetUp),
     disconnect: () => Effect.fail(workspacesUnavailable),
     revokeQueuedSoon: () => Effect.void,
+    disconnectOwn: () => Effect.fail(workspacesUnavailable),
+    people: () => Effect.fail(workspacesUnavailable),
+    matchPerson: () => Effect.fail(workspacesUnavailable),
+    refreshPeople: () => Effect.fail(workspacesUnavailable),
+    personChanged: () => Effect.fail(workspacesUnavailable),
     withAccountToken: () => Effect.fail(workspacesUnavailable),
     isSigned: () => Effect.succeed(false),
     tokensRevoked: () => Effect.fail(workspacesUnavailable),
     appUninstalled: () => Effect.fail(workspacesUnavailable),
-    sweep: Effect.void,
+    sweep: Effect.succeed([]),
   });
 
   /**
@@ -329,7 +481,8 @@ export class Slack extends Context.Service<
    * available), and nobody can connect. `fetch` reaches Slack.
    * `inBackground` runs work after the current request (`Rooms.inBackground`),
    * and `tellChanged` tells a workspace's room `SlackChanged` (for a change
-   * no route made: a token found dead).
+   * no route made: a token found dead). `peopleRead` paces reads of
+   * Slack's people (tests make it instant).
    */
   static readonly fromDatabase = (
     database: Database["Service"],
@@ -339,6 +492,13 @@ export class Slack extends Context.Service<
       readonly fetch: typeof globalThis.fetch;
       readonly inBackground: (work: Effect.Effect<void>) => Effect.Effect<void>;
       readonly tellChanged: (workspaceId: string) => Effect.Effect<void>;
+      readonly peopleRead?: PeopleReadSettings;
+      /**
+       * The workspaces the hourly sweep acts on (expired attempts, queued
+       * tokens, people to read); every one when left out. Tests name their
+       * own, since test files share one Postgres.
+       */
+      readonly sweepOnly?: ReadonlyArray<string>;
     },
   ) => {
     const run = runOn(database);
@@ -414,7 +574,13 @@ export class Slack extends Context.Service<
           return;
         }
         const { claimed, forgotten, gaveUp } = yield* run(
-          claimSlackTokensToRevoke(ids === undefined ? {} : { ids }),
+          claimSlackTokensToRevoke(
+            ids !== undefined
+              ? { ids }
+              : options.sweepOnly === undefined
+                ? {}
+                : { onlyWorkspaceIds: options.sweepOnly },
+          ),
         );
         if (gaveUp > 0) {
           yield* Effect.logWarning(
@@ -491,14 +657,14 @@ export class Slack extends Context.Service<
      * logs it in a fixed sentence and tells the room. Never fails.
      */
     const accountTokenDead = (
-      member: WorkspaceMember,
+      owner: TokenOwner,
       tokenIv: Uint8Array,
       reason: "slack" | "unreadable",
     ) =>
       run(
         markSlackAccountDead({
-          workspaceId: member.workspaceId,
-          userId: member.userId,
+          workspaceId: owner.workspaceId,
+          userId: owner.userId,
           tokenIv,
           reason,
         }),
@@ -512,7 +678,7 @@ export class Slack extends Context.Service<
                   : changed.workspaceDisconnected
                     ? "Slack said a workspace's last Slack token is dead; the workspace is marked disconnected."
                     : "Slack said a stored Slack token is dead; its account is marked disconnected.",
-              ).pipe(Effect.andThen(tellChanged(member.workspaceId))),
+              ).pipe(Effect.andThen(tellChanged(owner.workspaceId))),
         ),
         Effect.catchTags({
           DatabaseError: (error) =>
@@ -548,8 +714,38 @@ export class Slack extends Context.Service<
           }
         }
         const details = yield* run(findSlackConnection(member));
-        return toConnection(setUp !== undefined, details);
+        const people =
+          details.workspace === null ? null : yield* run(findSlackPeopleSummary(member));
+        return toConnection(setUp !== undefined, details, people);
       }).pipe(Effect.catchTags(databaseFailures));
+
+    /**
+     * Runs `call` with one account's stored token, read from its row
+     * (`owner`): a token that no longer decrypts, or that Slack answers is
+     * dead, marks that account (`accountTokenDead`) and fails with
+     * `SlackTokenRevoked`. Only for a server with the Slack app set up.
+     */
+    const withStoredToken = <A>(
+      setUpKey: Uint8Array,
+      owner: TokenOwner,
+      stored: EncryptedSlackToken,
+      call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
+    ): Effect.Effect<A, SlackCallFailure> =>
+      Effect.gen(function* () {
+        const key = yield* keyOf(setUpKey);
+        const token = yield* decryptToken(key, stored, owner).pipe(Effect.option);
+        if (Option.isNone(token)) {
+          yield* accountTokenDead(owner, stored.iv, "unreadable");
+          return yield* new SlackTokenRevoked();
+        }
+        return yield* call(Redacted.make(token.value)).pipe(
+          Effect.tapError((failure) =>
+            failure instanceof SlackTokenRevoked
+              ? accountTokenDead(owner, stored.iv, "slack")
+              : Effect.void,
+          ),
+        );
+      });
 
     const withAccountToken = <A>(
       member: WorkspaceMember,
@@ -565,21 +761,29 @@ export class Slack extends Context.Service<
         if (stored === undefined) {
           return Option.none();
         }
-        const key = yield* keyOf(setUp.tokenKeyBytes);
-        const token = yield* decryptToken(key, stored.token, member).pipe(Effect.option);
-        if (Option.isNone(token)) {
-          yield* accountTokenDead(member, stored.token.iv, "unreadable");
-          return yield* new SlackTokenRevoked();
-        }
-        const answer = yield* call(Redacted.make(token.value)).pipe(
-          Effect.tapError((failure) =>
-            failure instanceof SlackTokenRevoked
-              ? accountTokenDead(member, stored.token.iv, "slack")
-              : Effect.void,
-          ),
-        );
-        return Option.some(answer);
+        return Option.some(yield* withStoredToken(setUp.tokenKeyBytes, member, stored.token, call));
       });
+
+    const peopleReader = makePeopleReader({
+      run,
+      slackApi,
+      withToken: (workspaceId, entry, call) =>
+        setUp === undefined
+          ? Effect.fail(new SlackTokenRevoked())
+          : withStoredToken(
+              setUp.tokenKeyBytes,
+              { workspaceId, userId: entry.userId },
+              entry.token,
+              call,
+            ),
+      settings: options.peopleRead ?? defaultPeopleReadSettings,
+    });
+
+    /** A read of the workspace's people after a request, within the background's time. */
+    const readPeopleSoon = (workspaceId: string) =>
+      setUp === undefined
+        ? Effect.succeed<PeopleReadOutcome>({ ended: false })
+        : peopleReader.read(workspaceId, backgroundReadBudget);
 
     const completeCallback = (input: {
       readonly code: string | null;
@@ -653,6 +857,7 @@ export class Slack extends Context.Service<
           attemptId: attempt.attemptId,
           desktopBuild: attempt.desktopBuild,
           workspaceName: attempt.workspaceName,
+          purpose: attempt.purpose,
         } as const;
       }).pipe(
         Effect.catchTags({
@@ -678,7 +883,7 @@ export class Slack extends Context.Service<
             return yield* notSetUp;
           }
           const state = yield* generateOneTimeValue;
-          const attemptId = yield* run(
+          const started = yield* run(
             startSlackConnectAttempt(member, {
               purpose: request.purpose,
               desktopBuild: request.desktopBuild,
@@ -688,6 +893,7 @@ export class Slack extends Context.Service<
             Effect.catchTags({
               ...writeFailures,
               SlackAttemptsWaiting: () => Effect.fail(tooManyAttempts),
+              SlackNotConnectedHere: () => Effect.fail(notConnected),
             }),
           );
           return {
@@ -697,8 +903,9 @@ export class Slack extends Context.Service<
               state,
               redirectUri,
               scopes: slackUserScopesToAsk(setUp.askReadMarks),
+              team: started.connectedTeamId,
             }),
-            attemptId,
+            attemptId: started.attemptId,
           };
         }),
 
@@ -739,7 +946,7 @@ export class Slack extends Context.Service<
               Effect.ignore,
               Effect.andThen(Effect.fail(answer)),
             );
-          const queued = yield* run(finishSlackConnect(member, codeHash)).pipe(
+          const finished = yield* run(finishSlackConnect(member, codeHash)).pipe(
             Effect.catchTags({
               ...databaseFailures,
               // Removed meanwhile: the code no longer works for them.
@@ -749,10 +956,19 @@ export class Slack extends Context.Service<
               SlackTeamInUse: () => refuse(teamTaken),
               SlackWorkspaceOnOtherTeam: () => refuse(alreadyConnected),
               SlackAccountInUse: () => refuse(accountInUse),
+              SlackNotConnectedHere: () => refuse(notConnected),
+              SlackAccountOnOtherTeam: () => refuse(otherTeam),
             }),
           );
-          yield* revokeQueuedSoon(queued);
-          return { workspaceId: member.workspaceId, connection: yield* connection(member) };
+          yield* revokeQueuedSoon(finished.revokeIds);
+          return {
+            workspaceId: member.workspaceId,
+            connection: yield* connection(member),
+            readPeople:
+              finished.purpose === "workspace"
+                ? readPeopleSoon(member.workspaceId)
+                : Effect.succeed<PeopleReadOutcome>({ ended: false }),
+          };
         }),
 
       disconnect: (member) =>
@@ -764,6 +980,66 @@ export class Slack extends Context.Service<
         }),
 
       revokeQueuedSoon,
+
+      disconnectOwn: (member) =>
+        Effect.gen(function* () {
+          const queued = yield* run(disconnectOwnSlackAccount(member)).pipe(
+            Effect.catchTags({
+              ...databaseFailures,
+              NotAWorkspaceMember: writeFailures.NotAWorkspaceMember,
+            }),
+          );
+          yield* revokeQueuedSoon(queued);
+        }),
+
+      people: (member, input) =>
+        Effect.gen(function* () {
+          const after = yield* decodePeopleCursor(input.cursor);
+          const page = yield* run(
+            listSlackPeople(member, { query: input.query, after, limit: input.limit }),
+          ).pipe(
+            Effect.catchTags({
+              ...databaseFailures,
+              WorkspaceRoleNotAllowed: writeFailures.WorkspaceRoleNotAllowed,
+            }),
+          );
+          return {
+            _tag: "SlackPeoplePage" as const,
+            people: page.people,
+            nextCursor: page.next === null ? null : encodePeopleCursor(page.next),
+            matchedUserIds: page.matchedUserIds,
+          };
+        }),
+
+      matchPerson: (member, input) =>
+        run(matchSlackPerson(member, input)).pipe(
+          Effect.catchTags({
+            ...writeFailures,
+            SlackPersonMissing: () => Effect.fail(personNotFound),
+            SlackMatchMemberMissing: () => Effect.fail(matchMemberNotFound),
+            SlackMemberMatched: () => Effect.fail(matchTaken),
+          }),
+        ),
+
+      refreshPeople: (member) =>
+        run(requestSlackPeopleRefresh(member)).pipe(
+          Effect.catchTags({
+            ...writeFailures,
+            SlackPeopleNotConnected: () => Effect.fail(notConnected),
+          }),
+          Effect.as({ readPeople: readPeopleSoon(member.workspaceId) }),
+        ),
+
+      personChanged: (teamId, user) =>
+        Effect.gen(function* () {
+          // An event's object says the email by having the field.
+          const person = toPersonInput(user, teamId, true);
+          if (Option.isNone(person)) {
+            return [];
+          }
+          const saved = yield* run(saveSlackPersonFromEvent({ teamId, person: person.value }));
+          return saved?.shownChanged === true ? [saved.workspaceId] : [];
+        }).pipe(Effect.catchTags(databaseFailures)),
 
       withAccountToken,
 
@@ -789,18 +1065,45 @@ export class Slack extends Context.Service<
       appUninstalled: (teamId) =>
         run(markSlackAppUninstalled({ teamId })).pipe(Effect.catchTags(databaseFailures)),
 
-      sweep: run(sweepSlackConnectAttempts()).pipe(
-        Effect.tap(({ deleted }) =>
-          deleted === 0
-            ? Effect.void
-            : Effect.logInfo(`The Slack sweep removed ${deleted} expired attempts.`),
-        ),
-        Effect.catchTags(databaseFailures),
-        Effect.ignore,
+      sweep: Effect.gen(function* () {
+        yield* run(
+          sweepSlackConnectAttempts(
+            options.sweepOnly === undefined ? {} : { onlyWorkspaceIds: options.sweepOnly },
+          ),
+        ).pipe(
+          Effect.tap(({ deleted }) =>
+            deleted === 0
+              ? Effect.void
+              : Effect.logInfo(`The Slack sweep removed ${deleted} expired attempts.`),
+          ),
+          Effect.catchTags(databaseFailures),
+          Effect.ignore,
+        );
         // The attempts' failure never skips the queue: it holds what earlier
         // paths queued as well.
-        Effect.andThen(revokeQueued()),
-      ),
+        yield* revokeQueued();
+        if (setUp === undefined) {
+          return [];
+        }
+        const due = yield* run(
+          listDueSlackPeopleReads(
+            options.sweepOnly === undefined
+              ? { limit: sweepReadsPerRun }
+              : { limit: sweepReadsPerRun, onlyWorkspaceIds: options.sweepOnly },
+          ),
+        ).pipe(
+          Effect.catchTags(databaseFailures),
+          Effect.orElseSucceed((): ReadonlyArray<string> => []),
+        );
+        const changed: Array<string> = [];
+        for (const workspaceId of due) {
+          const outcome = yield* peopleReader.read(workspaceId, sweepReadBudget);
+          if (outcome.ended) {
+            changed.push(workspaceId);
+          }
+        }
+        return changed;
+      }),
     });
   };
 }

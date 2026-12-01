@@ -1,5 +1,11 @@
 import { Schema } from "effect";
 import { slackFinishCodeMaxLength } from "./desktopSlackLinks.ts";
+export {
+  slackPeopleCursorMaxLength,
+  slackPeoplePageSize,
+  slackPeopleQueryMaxLength,
+  slackPeopleReloadMaxSize,
+} from "./slackPeopleLimits.ts";
 import { WorkspaceId, workspacePath } from "./Workspaces.ts";
 
 /**
@@ -21,6 +27,18 @@ import { WorkspaceId, workspacePath } from "./Workspaces.ts";
  * `GET workspaceSlackPath` answers the workspace's {@link SlackConnection}
  * for any member; `POST workspaceSlackDisconnectPath` disconnects it.
  * Neither ever carries a token.
+ *
+ * A member's own Slack account takes the same three steps with `purpose`
+ * `own`: any member, guests included, once the workspace is connected,
+ * and only with an account of the connected Slack workspace.
+ * `POST workspaceSlackAccountDisconnectPath` disconnects it.
+ *
+ * The people Zeke read from Slack: `GET workspaceSlackPeoplePath` pages
+ * them ({@link SlackPeoplePage}), for everyone but guests;
+ * `PUT workspaceSlackPersonMatchPath` matches one to a member by hand or
+ * undoes a match ({@link MatchSlackPersonRequest}), and
+ * `POST workspaceSlackRefreshPath` reads them from Slack again, both for
+ * owners and admins. No answer ever carries an email.
  */
 
 /** The server path of a workspace's Slack connection: `GET` answers it for any member. */
@@ -34,6 +52,25 @@ export const workspaceSlackConnectPath = (workspaceId: string) =>
 export const workspaceSlackDisconnectPath = (workspaceId: string) =>
   `${workspaceSlackPath(workspaceId)}/disconnect`;
 
+/** `POST` disconnects the person's own Slack account in the workspace (any member). */
+export const workspaceSlackAccountDisconnectPath = (workspaceId: string) =>
+  `${workspaceSlackPath(workspaceId)}/account/disconnect`;
+
+/** `POST` reads the workspace's people from Slack again (owners and admins). */
+export const workspaceSlackRefreshPath = (workspaceId: string) =>
+  `${workspaceSlackPath(workspaceId)}/refresh`;
+
+/**
+ * `GET` pages the people Zeke read from Slack, with `?query=` (part of a
+ * name) and `?cursor=` (the last page's `nextCursor`). Everyone but guests.
+ */
+export const workspaceSlackPeoplePath = (workspaceId: string) =>
+  `${workspaceSlackPath(workspaceId)}/people`;
+
+/** `PUT` matches one Slack person to a member, or undoes it (owners and admins). */
+export const workspaceSlackPersonMatchPath = (workspaceId: string, personId: string) =>
+  `${workspaceSlackPeoplePath(workspaceId)}/${encodeURIComponent(personId)}/match`;
+
 /** `POST` finishes a connection with the finish code, with the starter's own session. */
 export const slackConnectFinishPath = "/api/slack/connect/finish";
 
@@ -45,10 +82,10 @@ export const slackEventsPath = "/api/slack/events";
 
 /**
  * What a connection is for. `workspace` connects the Zeke workspace (and
- * the connecting admin's own account with it); connecting one's own
- * account alone comes later, as another value.
+ * the connecting admin's own account with it); `own` connects only the
+ * person's own account, once the workspace is connected.
  */
-export const SlackConnectPurpose = Schema.Literals(["workspace"]);
+export const SlackConnectPurpose = Schema.Literals(["workspace", "own"]);
 
 export type SlackConnectPurpose = typeof SlackConnectPurpose.Type;
 
@@ -164,6 +201,23 @@ export const slackConnectionFields = {
       connectedAt: Schema.DateTimeUtcFromString,
     }),
   ),
+  /**
+   * The people Zeke read from the Slack workspace, or `null` while it was
+   * never connected. Optional, so an answer from a server before it still
+   * reads.
+   */
+  people: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        /** When Zeke last finished reading them, or `null` before the first read finished. */
+        readAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+        /** How many the People tab lists; `null` for a guest, who does not see it. */
+        count: Schema.NullOr(Schema.Int),
+        /** Whether one of them is matched to the person asking (by email, their own account or an admin). */
+        ownPersonFound: Schema.Boolean,
+      }),
+    ),
+  ),
 };
 
 /** `GET workspaceSlackPath`: the workspace's Slack connection as this member sees it. */
@@ -178,6 +232,90 @@ export const SlackConnectFinished = Schema.TaggedStruct("SlackConnectFinished", 
 });
 
 export type SlackConnectFinished = typeof SlackConnectFinished.Type;
+
+/**
+ * How a Slack person is matched to a member: by the same email, because
+ * the member connected that person's Slack account, or by an admin's hand.
+ */
+export const SlackMatchKind = Schema.Literals(["email", "account", "admin"]);
+
+export type SlackMatchKind = typeof SlackMatchKind.Type;
+
+/** A Slack person's id in Zeke: the row's own UUID, never a Slack id. */
+export const SlackPersonId = Schema.String.check(Schema.isUUID());
+
+/**
+ * One person Zeke read from Slack, as the People tab shows them. Never
+ * their email, and no Slack id: `id` is Zeke's own.
+ */
+export const SlackPerson = Schema.Struct({
+  id: Schema.String,
+  /** Their Slack name: the display name, else the full name, else Slack's handle. */
+  name: Schema.String,
+  /** `app` for a Slack app or bot, shown with a square picture and a tag. */
+  kind: Schema.Literals(["person", "app"]),
+  /** For someone of another company (a shared channel), that company's name when Slack said it. */
+  company: Schema.NullOr(Schema.String),
+  /** Whether they are of another company: never matched to a member. */
+  external: Schema.Boolean,
+  /** The member they are matched to, or `null` for "Not in Zeke". */
+  match: Schema.NullOr(
+    Schema.Struct({ userId: Schema.String, name: Schema.String, how: SlackMatchKind }),
+  ),
+  /** An owner or admin said "Not in Zeke" for them: nothing matches them by itself. */
+  pinned: Schema.Boolean,
+});
+
+export type SlackPerson = typeof SlackPerson.Type;
+
+/** `GET workspaceSlackPeoplePath`: one page of people, by name. */
+export const SlackPeoplePage = Schema.TaggedStruct("SlackPeoplePage", {
+  people: Schema.Array(SlackPerson),
+  /** The cursor of the next page, or `null` for the last one. */
+  nextCursor: Schema.NullOr(Schema.String),
+  /** Every member matched to someone, so a match picker offers only the others. */
+  matchedUserIds: Schema.Array(Schema.String),
+});
+
+export type SlackPeoplePage = typeof SlackPeoplePage.Type;
+
+/** A member's user id in a request: never empty, never a NUL (Postgres refuses one). */
+const RequestUserId = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(255),
+  Schema.makeFilter((value: string) => (value.includes("\u0000") ? "No NUL." : undefined)),
+);
+
+/**
+ * The JSON body of `PUT workspaceSlackPersonMatchPath`, an owner's or
+ * admin's choice: a member (`member`), "Not in Zeke" (`notInZeke`, which
+ * nothing overrides by itself), or "Match automatically" (`automatic`,
+ * which takes their earlier choice away so the person's own Slack account
+ * or email matches them again). A choice that changes nothing is
+ * answered and writes nothing: choosing the member already matched keeps
+ * how they were matched.
+ */
+export const MatchSlackPersonRequest = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("member"), userId: RequestUserId }),
+  Schema.Struct({ kind: Schema.Literal("notInZeke") }),
+  Schema.Struct({ kind: Schema.Literal("automatic") }),
+]);
+
+export type MatchSlackPersonRequest = typeof MatchSlackPersonRequest.Type;
+
+/**
+ * `PUT workspaceSlackPersonMatchPath`: the person as they are now, and
+ * every member matched to someone after the choice (a member it took the
+ * person from may be matched to someone else at once). `matchedUserIds`
+ * is missing from a server before it, so an app then loads the people
+ * again.
+ */
+export const SlackPersonMatched = Schema.TaggedStruct("SlackPersonMatched", {
+  person: SlackPerson,
+  matchedUserIds: Schema.optional(Schema.Array(Schema.String)),
+});
+
+export type SlackPersonMatched = typeof SlackPersonMatched.Type;
 
 /**
  * This server has no Slack app set up: its four Slack secrets are not
@@ -225,3 +363,33 @@ export class SlackTooManyAttempts extends Schema.TaggedError<
   SlackTooManyAttempts,
   { readonly brand: unique symbol }
 >()("SlackTooManyAttempts", { message: Schema.String }) {}
+
+/**
+ * The workspace is not connected to Slack: an owner or admin connects it
+ * before anyone connects their own account or the people are read.
+ */
+export class SlackNotConnected extends Schema.TaggedError<
+  SlackNotConnected,
+  { readonly brand: unique symbol }
+>()("SlackNotConnected", { message: Schema.String }) {}
+
+/** That Slack account is in another Slack workspace than the one connected here. */
+export class SlackOtherTeam extends Schema.TaggedError<
+  SlackOtherTeam,
+  { readonly brand: unique symbol }
+>()("SlackOtherTeam", { message: Schema.String }) {}
+
+/**
+ * No such Slack person to match: unknown here, or one never matched (an
+ * app, or someone of another company). One answer for all.
+ */
+export class SlackPersonNotFound extends Schema.TaggedError<
+  SlackPersonNotFound,
+  { readonly brand: unique symbol }
+>()("SlackPersonNotFound", { message: Schema.String }) {}
+
+/** That member is matched to another Slack person already: undo that match first. */
+export class SlackMatchTaken extends Schema.TaggedError<
+  SlackMatchTaken,
+  { readonly brand: unique symbol }
+>()("SlackMatchTaken", { message: Schema.String }) {}

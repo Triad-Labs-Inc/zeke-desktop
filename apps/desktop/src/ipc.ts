@@ -24,6 +24,8 @@ import type {
   ReleaseNotesViewEncoded,
   SaveNotificationSettingsRequest,
   SendReplyRequest,
+  MatchSlackPersonRequest,
+  SlackConnectPurpose,
   SlackViewEncoded,
   ThemeChoice,
   UnreadViewEncoded,
@@ -70,6 +72,13 @@ export const IpcChannel = {
   retrySlackConnect: "slack:retry-connect",
   cancelSlackConnect: "slack:cancel-connect",
   disconnectSlack: "slack:disconnect",
+  connectOwnSlack: "slack:connect-own",
+  disconnectOwnSlack: "slack:disconnect-own",
+  refreshSlackPeople: "slack:refresh-people",
+  searchSlackPeople: "slack:search-people",
+  moreSlackPeople: "slack:more-people",
+  reportSlackPeopleShown: "slack:report-people-shown",
+  matchSlackPerson: "slack:match-person",
   /** Main to window: the Slack connection, a connection's progress or the notice changed. */
   slackChanged: "slack:changed",
   getJoin: "join:get",
@@ -243,6 +252,13 @@ export const slackChannels = [
   IpcChannel.retrySlackConnect,
   IpcChannel.cancelSlackConnect,
   IpcChannel.disconnectSlack,
+  IpcChannel.connectOwnSlack,
+  IpcChannel.disconnectOwnSlack,
+  IpcChannel.refreshSlackPeople,
+  IpcChannel.searchSlackPeople,
+  IpcChannel.moreSlackPeople,
+  IpcChannel.reportSlackPeopleShown,
+  IpcChannel.matchSlackPerson,
 ] as const;
 
 export type SlackChannel = (typeof slackChannels)[number];
@@ -532,14 +548,53 @@ export interface ZekeApi {
   reloadSlack(): Promise<SlackViewEncoded>;
   /** Starts connecting the workspace on screen: Slack opens in the system browser. Owners and admins. */
   connectSlack(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
-  /** Finishes with the code Slack's page showed, pasted; only the code is read from the text. */
-  pasteSlackCode(text: string): Promise<SlackViewEncoded>;
+  /**
+   * Finishes with the code Slack's page showed, pasted; only the code is
+   * read from the text. `purpose`: what the row it was pasted in connects
+   * (the workspace's card, or "Your Slack account"), for a code this run
+   * did not start.
+   */
+  pasteSlackCode(text: string, purpose?: SlackConnectPurpose): Promise<SlackViewEncoded>;
   /** Finishes again with the code a finish could not send. */
   retrySlackConnect(): Promise<SlackViewEncoded>;
   /** Stops waiting for the browser. */
   cancelSlackConnect(): Promise<SlackViewEncoded>;
   /** Disconnects the workspace on screen from Slack. Owners and admins. */
   disconnectSlack(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
+  /** Starts connecting the person's own Slack account: Slack opens in the system browser. */
+  connectOwnSlack(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
+  /** Disconnects the person's own Slack account in the workspace on screen. */
+  disconnectOwnSlack(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
+  /** Reads the people from Slack again. Owners and admins. */
+  refreshSlackPeople(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
+  /** Loads the People tab's first page for a search (empty for everyone). */
+  searchSlackPeople(
+    accountId: string,
+    workspaceId: string,
+    query: string,
+  ): Promise<SlackViewEncoded>;
+  /** Loads the People tab's next page. */
+  moreSlackPeople(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
+  /**
+   * The window shows the People tab of the workspace on screen, or no
+   * longer does: hidden, the main process drops its people and reloads
+   * none.
+   */
+  reportSlackPeopleShown(
+    accountId: string,
+    workspaceId: string,
+    shown: boolean,
+  ): Promise<SlackViewEncoded>;
+  /**
+   * An owner's or admin's choice for a Slack person: a member, "Not in
+   * Zeke", or "Match automatically" (`MatchSlackPersonRequest`).
+   */
+  matchSlackPerson(
+    accountId: string,
+    workspaceId: string,
+    personId: string,
+    choice: MatchSlackPersonRequest,
+  ): Promise<SlackViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onSlackChanged(listener: (view: SlackViewEncoded) => void): () => void;
 

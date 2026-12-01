@@ -7,11 +7,9 @@ import {
   SlackAlreadyConnected,
   SlackConnection,
   SlackConnectFinished,
-  slackConnectFinishPath,
   SlackConnectNotFound,
   SlackConnectStarted,
   slackEventsPath,
-  slackOAuthCallbackPath,
   SlackTeamTaken,
   SlackTooManyAttempts,
   Workspace,
@@ -23,38 +21,20 @@ import {
   workspaceSlackPath,
   workspacesPath,
 } from "@zeke/shared";
-import { Effect, Exit, Logger, Option } from "effect";
-import * as HttpEffect from "effect/http/HttpEffect";
-import { Auth } from "../src/Auth.ts";
-import { authFromBetterAuth } from "../src/betterAuth.ts";
-import { Channels } from "../src/Channels.ts";
-import { Conversations } from "../src/Conversations.ts";
-import { DatabaseHealth } from "../src/DatabaseHealth.ts";
-import { Downloads } from "../src/Downloads.ts";
-import { FileStore } from "../src/FileStore.ts";
-import { handleRequest } from "../src/handleRequest.ts";
-import { Invites } from "../src/Invites.ts";
-import { Members } from "../src/Members.ts";
-import { MessageFiles } from "../src/MessageFiles.ts";
-import { Messages } from "../src/Messages.ts";
-import { NotificationSettings } from "../src/NotificationSettings.ts";
-import { Rooms } from "../src/Rooms.ts";
-import { RoutingNotes } from "../src/RoutingNotes.ts";
-import { Slack, type SlackSetUp } from "../src/Slack.ts";
+import { Effect, Exit, Option } from "effect";
+import { Slack } from "../src/Slack.ts";
 import { makeSlackApi } from "../src/slack/slackApi.ts";
-import { slackReadMarkScopes, slackRequiredUserScopes } from "../src/slack/slackOAuth.ts";
-import { Workspaces } from "../src/Workspaces.ts";
+import { slackRequiredUserScopes } from "../src/slack/slackOAuth.ts";
+import { fakeSlackApp, fakeSlackSetUp, signedEventRequest, slackEvents } from "./fakeSlack.ts";
 import {
-  type FakeSlack,
-  fakePeople,
-  fakeSlackApp,
-  fakeSlackSetUp,
-  fakeTeams,
-  makeFakeSlack,
-  signedEventRequest,
-  slackEvents,
-} from "./fakeSlack.ts";
-import type { TestSession } from "./testBetterAuth.ts";
+  callback,
+  connectUntilCode,
+  finish,
+  redirectUri,
+  slackChangedFor,
+  startConnect,
+  withSlackTeam,
+} from "./slackTestTeam.ts";
 import {
   bearer,
   bodyText,
@@ -62,9 +42,7 @@ import {
   jsonHeaders,
   jsonRequest,
   onDatabase,
-  type Team,
   timeout,
-  withTeam,
 } from "./testRoutes.ts";
 
 /**
@@ -74,144 +52,6 @@ import {
  * connect flow and who may take each step, disconnecting, and the logs,
  * which must hold no token, code, name or id.
  */
-
-const redirectUri = `${localServerOrigin}${slackOAuthCallbackPath}`;
-
-interface SlackTeam extends Team {
-  readonly slack: FakeSlack;
-  /** The server's Slack service, for the sweep. */
-  readonly service: Slack["Service"];
-  readonly logLines: Array<string>;
-  readonly fetchSlack: (path: string, init?: RequestInit) => Effect.Effect<Response>;
-  /** The same server on the same database, with other Slack secrets (another token key). */
-  readonly withSetUp: (setUp: SlackSetUp) => {
-    readonly service: Slack["Service"];
-    readonly fetchSlack: (path: string, init?: RequestInit) => Effect.Effect<Response>;
-  };
-}
-
-/** A team (Ada owner, Grace admin, Linus member, Mary guest, Eve outside) with a Slack. */
-const withSlackTeam = <A, E>(
-  use: (team: SlackTeam) => Effect.Effect<A, E>,
-  /** `null` for a server without the Slack app's secrets. */
-  setUp: SlackSetUp | null = fakeSlackSetUp,
-) =>
-  withTeam((team) =>
-    Effect.gen(function* () {
-      const slack = makeFakeSlack();
-      const logLines: Array<string> = [];
-      const collectLogs = Logger.make((options) => {
-        logLines.push(JSON.stringify(Logger.formatStructured.log(options)));
-      });
-      const serviceWith = (withSetUp: SlackSetUp | undefined) =>
-        Slack.fromDatabase(team.database, {
-          publicOrigin: localServerOrigin,
-          setUp: withSetUp,
-          fetch: slack.fetch,
-          inBackground: team.rooms.inBackground,
-          tellChanged: (workspaceId) => team.rooms.tell(workspaceId, { kind: "SlackChanged" }),
-        });
-      const fetchWith = (slackService: Slack["Service"]) => {
-        const handler = HttpEffect.toWebHandler(
-          handleRequest.pipe(
-            Effect.provideService(DatabaseHealth, DatabaseHealth.none),
-            Effect.provideService(Auth, authFromBetterAuth(team.betterAuth)),
-            Effect.provideService(Workspaces, team.workspaces),
-            Effect.provideService(Members, team.members),
-            Effect.provideService(Invites, Invites.unavailable),
-            Effect.provideService(Channels, team.channels),
-            Effect.provideService(Conversations, Conversations.unavailable),
-            Effect.provideService(Messages, Messages.unavailable),
-            Effect.provideService(MessageFiles, MessageFiles.unavailable),
-            Effect.provideService(FileStore, FileStore.unavailable),
-            Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
-            Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
-            Effect.provideService(Rooms, team.rooms),
-            Effect.provideService(Downloads, Downloads.none),
-            Effect.provideService(Slack, slackService),
-            Effect.provide(Logger.layer([collectLogs])),
-          ),
-        );
-        return (path: string, init?: RequestInit) =>
-          Effect.promise(() => handler(new Request(new URL(path, localServerOrigin), init)));
-      };
-      const slackService = serviceWith(setUp ?? undefined);
-      const fetchSlack = fetchWith(slackService);
-      const withSetUp = (other: SlackSetUp) => {
-        const service = serviceWith(other);
-        return { service, fetchSlack: fetchWith(service) };
-      };
-      return yield* use({ ...team, slack, service: slackService, logLines, fetchSlack, withSetUp });
-    }),
-  );
-
-/** Presses Connect as `session`: answers the state in Slack's address, after checking it. */
-const startConnect = (team: SlackTeam, session: TestSession, workspaceId = team.workspaceId) =>
-  Effect.gen(function* () {
-    const response = yield* team.fetchSlack(
-      workspaceSlackConnectPath(workspaceId),
-      jsonRequest("POST", session.token, { purpose: "workspace", desktopBuild: "development" }),
-    );
-    const started = yield* expectJson(response, 200, SlackConnectStarted);
-    const url = new URL(started.authorizeUrl);
-    assert.strictEqual(`${url.origin}${url.pathname}`, "https://slack.com/oauth/v2/authorize");
-    assert.strictEqual(url.searchParams.get("client_id"), fakeSlackApp.clientId);
-    assert.strictEqual(
-      url.searchParams.get("user_scope"),
-      [...slackRequiredUserScopes, ...slackReadMarkScopes].join(","),
-    );
-    assert.isNull(url.searchParams.get("scope"));
-    assert.strictEqual(url.searchParams.get("redirect_uri"), redirectUri);
-    lastAttemptIds.set(team, started.attemptId);
-    return url.searchParams.get("state") ?? "";
-  });
-
-/** The attempt id each team's last start answered. */
-const lastAttemptIds = new WeakMap<SlackTeam, string>();
-
-/** Slack sends the browser back: answers the page's response. */
-const callback = (team: SlackTeam, query: Record<string, string>) =>
-  team.fetchSlack(`${slackOAuthCallbackPath}?${new URLSearchParams(query).toString()}`);
-
-/** The finish code the page shows, and the app link its button opens. */
-const pageCode = (html: string) => {
-  const code = /id="code"[^>]*value="([^"]+)"/.exec(html)?.[1] ?? "";
-  const link = /data-link="([^"]+)"/.exec(html)?.[1] ?? "";
-  return { code, link };
-};
-
-/** Connect, approve at Slack, and read the page: answers the finish code. */
-const connectUntilCode = (
-  team: SlackTeam,
-  session: TestSession,
-  person: { readonly id: string; readonly teamId: string } = fakePeople.ada,
-  workspaceId = team.workspaceId,
-) =>
-  Effect.gen(function* () {
-    const state = yield* startConnect(team, session, workspaceId);
-    const code = team.slack.approve(person, redirectUri);
-    const page = yield* callback(team, { code, state });
-    assert.strictEqual(page.status, 200);
-    assert.strictEqual(page.headers.get("cache-control"), "no-store");
-    assert.strictEqual(page.headers.get("referrer-policy"), "no-referrer");
-    assert.match(page.headers.get("content-security-policy") ?? "", /script-src 'self'/);
-    const html = yield* bodyText(page);
-    assert.notInclude(html, "<script>");
-    const shown = pageCode(html);
-    assert.match(shown.code, /^[A-Za-z0-9_-]{43}$/);
-    assert.strictEqual(
-      shown.link,
-      `zeke-desktop-dev://slack#code=${shown.code}&amp;attempt=${lastAttemptIds.get(team)}`,
-    );
-    assert.include(html, "Never share this code.");
-    return { state, finishCode: shown.code, html };
-  });
-
-const finish = (team: SlackTeam, session: TestSession, code: string) =>
-  team.fetchSlack(slackConnectFinishPath, jsonRequest("POST", session.token, { code }));
-
-const slackChangedFor = (team: Team) =>
-  team.recordedRooms.told.filter((entry) => entry.command.kind === "SlackChanged");
 
 describe("the events address", () => {
   it.live(
@@ -300,7 +140,7 @@ describe("the events address", () => {
           Effect.gen(function* () {
             const reaction = yield* team.fetchSlack(
               slackEventsPath,
-              yield* signedEventRequest(slackEvents.reactionAdded(fakeTeams.test.id)),
+              yield* signedEventRequest(slackEvents.reactionAdded(team.slack.teams.test.id)),
             );
             assert.strictEqual(reaction.status, 200);
             assert.strictEqual(yield* bodyText(reaction), "");
@@ -344,6 +184,7 @@ describe("connecting a workspace", () => {
           assert.deepStrictEqual(before, {
             _tag: "SlackConnection",
             available: true,
+            people: null,
             workspace: null,
             account: null,
           });
@@ -363,18 +204,19 @@ describe("connecting a workspace", () => {
           );
           assert.strictEqual(finished.workspaceId, team.workspaceId);
           assert.strictEqual(finished.connection.workspace?.status, "connected");
-          assert.strictEqual(finished.connection.workspace?.teamName, fakeTeams.test.name);
+          assert.strictEqual(finished.connection.workspace?.teamName, team.slack.teams.test.name);
           assert.strictEqual(finished.connection.workspace?.connectedByName, "Grace");
           assert.strictEqual(finished.connection.account?.status, "connected");
+          // The finish, then the first read of Slack's people after it.
           assert.deepStrictEqual(
             slackChangedFor(team).map((entry) => entry.workspaceId),
-            [team.workspaceId],
+            [team.workspaceId, team.workspaceId],
           );
 
           // The code and the state work once.
           yield* expectJson(yield* finish(team, team.grace, finishCode), 404, SlackConnectNotFound);
           const again = yield* callback(team, {
-            code: team.slack.approve(fakePeople.ada, redirectUri),
+            code: team.slack.approve(team.slack.people.ada, redirectUri),
             state,
           });
           assert.strictEqual(again.status, 400);
@@ -443,7 +285,7 @@ describe("connecting a workspace", () => {
           const expiredState = yield* startConnect(team, team.ada);
           yield* onDatabase(team.database, expireSlackConnectAttemptsForTests(team.workspaceId));
           const expired = yield* callback(team, {
-            code: team.slack.approve(fakePeople.ada, redirectUri),
+            code: team.slack.approve(team.slack.people.ada, redirectUri),
             state: expiredState,
           });
           assert.strictEqual(expired.status, 400);
@@ -472,7 +314,7 @@ describe("connecting a workspace", () => {
           const busyState = yield* startConnect(team, team.ada);
           team.slack.rateLimitNext("oauth.v2.access", 30);
           const busy = yield* callback(team, {
-            code: team.slack.approve(fakePeople.ada, redirectUri),
+            code: team.slack.approve(team.slack.people.ada, redirectUri),
             state: busyState,
           });
           assert.strictEqual(busy.status, 503);
@@ -480,7 +322,7 @@ describe("connecting a workspace", () => {
           const downState = yield* startConnect(team, team.ada);
           team.slack.failNext("auth.test");
           const down = yield* callback(team, {
-            code: team.slack.approve(fakePeople.ada, redirectUri),
+            code: team.slack.approve(team.slack.people.ada, redirectUri),
             state: downState,
           });
           assert.strictEqual(down.status, 503);
@@ -504,7 +346,7 @@ describe("connecting a workspace", () => {
             200,
             SlackConnectFinished,
           );
-          assert.strictEqual(finished.connection.workspace?.teamName, fakeTeams.test.name);
+          assert.strictEqual(finished.connection.workspace?.teamName, team.slack.teams.test.name);
         }),
       ),
     timeout,
@@ -518,7 +360,7 @@ describe("connecting a workspace", () => {
           team.slack.answerAsEnterpriseInstall();
           const state = yield* startConnect(team, team.ada);
           const page = yield* callback(team, {
-            code: team.slack.approve(fakePeople.ada, redirectUri),
+            code: team.slack.approve(team.slack.people.ada, redirectUri),
             state,
           });
           assert.strictEqual(page.status, 400);
@@ -546,10 +388,10 @@ describe("connecting a workspace", () => {
             200,
             Workspace,
           );
-          const taken = yield* connectUntilCode(team, team.eve, fakePeople.linus, other.id);
+          const taken = yield* connectUntilCode(team, team.eve, team.slack.people.linus, other.id);
           yield* expectJson(yield* finish(team, team.eve, taken.finishCode), 409, SlackTeamTaken);
 
-          const otherTeam = yield* connectUntilCode(team, team.grace, fakePeople.grace);
+          const otherTeam = yield* connectUntilCode(team, team.grace, team.slack.people.grace);
           yield* expectJson(
             yield* finish(team, team.grace, otherTeam.finishCode),
             409,
@@ -597,7 +439,8 @@ describe("disconnecting, and Slack ending tokens", () => {
           assert.strictEqual(after.workspace?.status, "disconnected");
           assert.strictEqual(after.workspace?.disconnectedBy, "admin");
           assert.deepStrictEqual(team.slack.liveTokens(), []);
-          assert.strictEqual(slackChangedFor(team).length, 2);
+          // The finish, the people read after it, and the disconnect.
+          assert.strictEqual(slackChangedFor(team).length, 3);
         }),
       ),
     timeout,
@@ -621,7 +464,7 @@ describe("disconnecting, and Slack ending tokens", () => {
           const revoked = yield* team.fetchSlack(
             slackEventsPath,
             yield* signedEventRequest(
-              slackEvents.tokensRevoked(fakeTeams.test.id, [fakePeople.ada.id]),
+              slackEvents.tokensRevoked(team.slack.teams.test.id, [team.slack.people.ada.id]),
             ),
           );
           assert.strictEqual(revoked.status, 200);
@@ -631,13 +474,14 @@ describe("disconnecting, and Slack ending tokens", () => {
 
           const uninstalled = yield* team.fetchSlack(
             slackEventsPath,
-            yield* signedEventRequest(slackEvents.appUninstalled(fakeTeams.test.id)),
+            yield* signedEventRequest(slackEvents.appUninstalled(team.slack.teams.test.id)),
           );
           assert.strictEqual(uninstalled.status, 200);
           const afterUninstall = yield* read();
           assert.strictEqual(afterUninstall.workspace?.status, "disconnected");
           assert.strictEqual(afterUninstall.workspace?.disconnectedBy, "slack");
-          assert.strictEqual(slackChangedFor(team).length, 3);
+          // The finish, the people read after it, and the two events.
+          assert.strictEqual(slackChangedFor(team).length, 4);
         }),
       ),
     timeout,
@@ -663,7 +507,7 @@ describe("tokens that leave our rows are revoked at Slack", () => {
             jsonRequest("PATCH", team.ada.token, { role: "admin" }),
           );
           assert.strictEqual(promoted.status, 200);
-          yield* connectUntilCode(team, team.linus, fakePeople.linus);
+          yield* connectUntilCode(team, team.linus, team.slack.people.linus);
           assert.strictEqual(team.slack.liveTokens().length, 2);
 
           const left = yield* team.fetchSlack(leaveWorkspacePath(team.workspaceId), {
@@ -692,7 +536,7 @@ describe("tokens that leave our rows are revoked at Slack", () => {
           yield* connectUntilCode(team, team.ada);
           assert.strictEqual(team.slack.liveTokens().length, 1);
           yield* onDatabase(team.database, expireSlackConnectAttemptsForTests(team.workspaceId));
-          yield* team.service.sweep;
+          yield* team.slackService.sweep;
           assert.deepStrictEqual(team.slack.liveTokens(), []);
         }),
       ),
@@ -714,7 +558,7 @@ describe("a token whose grant is still in use is never revoked", () => {
           const again = yield* startConnect(team, team.ada);
           team.slack.failNext("auth.test");
           const page = yield* callback(team, {
-            code: team.slack.approve(fakePeople.ada, redirectUri),
+            code: team.slack.approve(team.slack.people.ada, redirectUri),
             state: again,
           });
           assert.strictEqual(page.status, 503);
@@ -729,7 +573,7 @@ describe("a token whose grant is still in use is never revoked", () => {
             200,
             Workspace,
           );
-          const taken = yield* connectUntilCode(team, team.eve, fakePeople.ada, other.id);
+          const taken = yield* connectUntilCode(team, team.eve, team.slack.people.ada, other.id);
           yield* expectJson(yield* finish(team, team.eve, taken.finishCode), 409, SlackTeamTaken);
           assert.strictEqual(team.slack.liveTokens().length, 1);
           assert.notInclude(team.slack.calls, "auth.revoke");
@@ -752,7 +596,7 @@ describe("the revocation queue", () => {
             SlackConnectFinished,
           );
           // Ada approves at Slack as Linus and never finishes.
-          yield* connectUntilCode(team, team.ada, fakePeople.linus);
+          yield* connectUntilCode(team, team.ada, team.slack.people.linus);
           assert.strictEqual(team.slack.liveTokens().length, 2);
           // The first revocation answers only once the second call is made:
           // one after the other, it would time out first.
@@ -785,14 +629,14 @@ describe("the revocation queue", () => {
           });
           assert.strictEqual(team.slack.liveTokens().length, 1);
           // Not due yet: the sweep leaves it.
-          yield* team.service.sweep;
+          yield* team.slackService.sweep;
           assert.strictEqual(team.slack.liveTokens().length, 1);
           yield* onDatabase(team.database, makeSlackRevokesDueForTests(team.workspaceId));
           team.slack.failNext("auth.revoke");
-          yield* team.service.sweep;
+          yield* team.slackService.sweep;
           assert.strictEqual(team.slack.liveTokens().length, 1);
           yield* onDatabase(team.database, makeSlackRevokesDueForTests(team.workspaceId));
-          yield* team.service.sweep;
+          yield* team.slackService.sweep;
           assert.deepStrictEqual(team.slack.liveTokens(), []);
         }),
       ),
@@ -832,13 +676,15 @@ describe("a dead token", () => {
           const { finishCode } = yield* connectUntilCode(team, team.ada);
           yield* expectJson(yield* finish(team, team.ada, finishCode), 200, SlackConnectFinished);
           const [token] = team.slack.liveTokens();
+          // The finish and the first read of the people told the room already.
+          const toldBefore = slackChangedFor(team).length;
           team.slack.revokeToken(token ?? "");
           const member = yield* onDatabase(
             team.database,
             findWorkspaceMember({ workspaceId: team.workspaceId, userId: team.ada.user.id }),
           );
           const api = makeSlackApi(team.slack.fetch);
-          const exit = yield* Effect.exit(team.service.withAccountToken(member, api.testAuth));
+          const exit = yield* Effect.exit(team.slackService.withAccountToken(member, api.testAuth));
           assert.isTrue(Exit.isFailure(exit));
           assert.include(String(exit), "SlackTokenRevoked");
           const seen = yield* expectJson(
@@ -852,9 +698,9 @@ describe("a dead token", () => {
           assert.strictEqual(seen.account?.revokedReason, "slack");
           assert.strictEqual(seen.workspace?.status, "disconnected");
           assert.strictEqual(seen.workspace?.disconnectedBy, "slack");
-          assert.strictEqual(slackChangedFor(team).length, 2);
+          assert.strictEqual(slackChangedFor(team).length - toldBefore, 1);
           // No account any more: nothing is called.
-          const none = yield* team.service.withAccountToken(member, api.testAuth);
+          const none = yield* team.slackService.withAccountToken(member, api.testAuth);
           assert.isTrue(Option.isNone(none));
         }),
       ),
@@ -935,7 +781,7 @@ describe("a changed token key", () => {
           assert.strictEqual(team.slack.liveTokens().length, 1);
           // The old key, put back, revokes it at Slack.
           yield* onDatabase(team.database, makeSlackRevokesDueForTests(team.workspaceId));
-          yield* team.service.sweep;
+          yield* team.slackService.sweep;
           assert.deepStrictEqual(team.slack.liveTokens(), []);
           // The account still asks to connect again.
           const after = yield* expectJson(
@@ -988,7 +834,12 @@ describe("the callback page", () => {
             200,
             Workspace,
           );
-          const { html } = yield* connectUntilCode(team, team.eve, fakePeople.linus, named.id);
+          const { html } = yield* connectUntilCode(
+            team,
+            team.eve,
+            team.slack.people.linus,
+            named.id,
+          );
           assert.include(html, "&lt;b&gt;Acme&lt;/b&gt; &amp; &quot;Co&quot;");
           assert.notInclude(html, "<b>Acme</b>");
         }),
@@ -1049,19 +900,19 @@ describe("the Slack bridge's logs", () => {
           const busy = yield* startConnect(team, team.ada);
           team.slack.rateLimitNext("oauth.v2.access", 5);
           yield* callback(team, {
-            code: team.slack.approve(fakePeople.ada, redirectUri),
+            code: team.slack.approve(team.slack.people.ada, redirectUri),
             state: busy,
           });
           const failing = yield* startConnect(team, team.ada);
           team.slack.failNext("auth.test");
           yield* callback(team, {
-            code: team.slack.approve(fakePeople.ada, redirectUri),
+            code: team.slack.approve(team.slack.people.ada, redirectUri),
             state: failing,
           });
           yield* team.fetchSlack(
             slackEventsPath,
             yield* signedEventRequest(
-              slackEvents.tokensRevoked(fakeTeams.test.id, [fakePeople.ada.id]),
+              slackEvents.tokensRevoked(team.slack.teams.test.id, [team.slack.people.ada.id]),
             ),
           );
           yield* team.fetchSlack(workspaceSlackDisconnectPath(team.workspaceId), {
@@ -1075,9 +926,9 @@ describe("the Slack bridge's logs", () => {
             ...team.slack.issuedTokens(),
             state,
             finishCode,
-            fakeTeams.test.id,
-            fakeTeams.test.name,
-            fakePeople.ada.id,
+            team.slack.teams.test.id,
+            team.slack.teams.test.name,
+            team.slack.people.ada.id,
             team.workspaceId,
             team.ada.user.id,
             "Ada",

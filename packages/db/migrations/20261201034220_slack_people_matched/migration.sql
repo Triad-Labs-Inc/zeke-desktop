@@ -1,0 +1,1 @@
+CREATE INDEX "slack_people_matched_idx" ON "slack_people" ("workspace_id") WHERE "matched_user_id" is not null;

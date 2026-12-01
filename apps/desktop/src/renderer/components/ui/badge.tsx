@@ -16,6 +16,9 @@ const badgeVariants = cva("inline-flex shrink-0 items-center whitespace-nowrap",
       // clay text on full clay would read below 4.5:1 at this size.
       update: `${pill} bg-clay/15 text-foreground`,
       muted: `${pill} bg-muted text-muted-foreground`,
+      // A small tag beside a name, such as "Slack app" in Settings › Slack
+      // › People: a round pill 20 pixels high, 11/14 text.
+      tag: "h-5 rounded-full bg-muted px-[7px] text-[11px]/[14px] font-medium text-muted-foreground",
       // The clay pill of unread messages beside a direct message in the
       // sidebar, 18 pixels high and at least as wide, white Geist 11/14
       // semibold. Its number is decoration: say the count in words to

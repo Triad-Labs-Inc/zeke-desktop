@@ -20,6 +20,7 @@ import {
 } from "./Database.ts";
 import { users, type WorkspaceRole, workspaceMembers } from "./schema.ts";
 import { takeSlackTokensOf } from "./slackConnections.ts";
+import { endSlackMatchesOf } from "./slackPeople.ts";
 import {
   addToGeneralChannel,
   InvalidGuestAccessEnd,
@@ -124,7 +125,10 @@ const lockActorAndTarget = (tx: Transaction, member: WorkspaceMember, targetUser
     if (targetRow === undefined) {
       return yield* new WorkspaceMemberNotFound();
     }
-    return { actor, target: { userId: targetRow.userId, role: targetRow.role } };
+    return {
+      actor,
+      target: { userId: targetRow.userId, role: targetRow.role, isActive: targetRow.isActive },
+    };
   });
 
 /**
@@ -195,6 +199,11 @@ export const changeMemberRole = (
           if (isAlwaysInGeneral(role)) {
             yield* addToGeneralChannel(tx, member.workspaceId, target.userId);
           }
+          // A guest whose end date passed is active again: the Slack matches
+          // that ended with their access stay ended (`endSlackMatchesOf`).
+          if (!target.isActive) {
+            yield* endSlackMatchesOf(tx, member.workspaceId, target.userId);
+          }
         }
         return yield* readMemberDetails(tx, member.workspaceId, target.userId);
       }),
@@ -245,6 +254,12 @@ export const setGuestAccessEnd = (
             ),
           )
           .pipe(Effect.mapError(toDatabaseError));
+        // The date is in the future (or gone), so a guest whose date passed
+        // is active again: the Slack matches that ended with their access
+        // stay ended (`endSlackMatchesOf`).
+        if (!target.isActive) {
+          yield* endSlackMatchesOf(tx, member.workspaceId, target.userId);
+        }
         return yield* readMemberDetails(tx, member.workspaceId, target.userId);
       }),
     );

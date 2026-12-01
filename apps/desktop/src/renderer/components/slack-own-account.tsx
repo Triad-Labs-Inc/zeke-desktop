@@ -1,0 +1,161 @@
+import { ChevronRightIcon } from "lucide-react";
+import { type RefObject, useRef, useState } from "react";
+import { connectionKeyOf, useFocusWhenConnected } from "../lib/slackFocus.ts";
+import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
+import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
+import { InitialAvatar } from "./person-avatar.tsx";
+import { CodeForm, WaitingForBrowser } from "./slack-connect-card.tsx";
+import { DisconnectOwnSlackDialog, type SlackDialogTarget } from "./slack-dialogs.tsx";
+import { FailureLine } from "./slack-failure-line.tsx";
+import { Button } from "./ui/button.tsx";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible.tsx";
+import { StatusDot } from "./ui/status-dot.tsx";
+
+/** What the person's own row says, by the account's state and why a revoked one stopped. */
+const ownAccountLines = {
+  none: "Not connected. You can read linked channels; connect to write in them.",
+  connected: "Connected. What you write in a linked channel is posted to Slack as you.",
+  slack: "Slack disconnected your account. Zeke no longer posts to Slack as you.",
+  unreadable: "Zeke can no longer read this connection. Connect again.",
+} as const;
+
+/**
+ * "Your Slack account", for every member: connect it to write in linked
+ * channels as yourself, or disconnect it (which asks first, about the
+ * workspace on screen when it opened). A revoked account says why (Slack
+ * ended it, or this server can no longer read it) and offers Connect
+ * again. When Zeke read the people from Slack and found none matched to
+ * this person, the row says so: Zeke looks for them by their email. Once
+ * their own connection started here finishes, the row takes the focus. A
+ * disconnect that failed says so in the row, with Try again.
+ */
+export function OwnAccountRow({
+  view,
+  slack,
+  personName,
+  focusWhenConnectedRef,
+  onConnected,
+}: {
+  view: SlackWorkspace;
+  slack: SlackController;
+  personName: string;
+  focusWhenConnectedRef: RefObject<string | null>;
+  onConnected: () => void;
+}) {
+  const [confirming, setConfirming] = useState<SlackDialogTarget | null>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  // Disconnect, or Connect in its place: once the account is disconnected
+  // the confirmation gives the focus to Connect.
+  const actionButton = useRef<HTMLButtonElement>(null);
+  const account = view.connection?.account ?? null;
+  const people = view.connection?.people ?? null;
+  const announceDisconnectFailure = useAnnouncedLine(view.disconnectAccountFailure !== null);
+  useFocusWhenConnected({
+    connectedNow: view.connecting === "idle" && account?.status === "connected",
+    connectionKey: connectionKeyOf(view, "own"),
+    focusWhenConnectedRef,
+    heading: headingRef,
+    onConnected,
+  });
+  const waiting =
+    view.connectingPurpose === "own" &&
+    (view.connecting === "waiting" || view.connecting === "finishing");
+  const connect = () =>
+    void slack.act(() => window.zeke.connectOwnSlack(view.accountId, view.workspaceId));
+  const line =
+    account === null
+      ? ownAccountLines.none
+      : account.status === "connected"
+        ? ownAccountLines.connected
+        : ownAccountLines[account.revokedReason ?? "slack"];
+  const notFound =
+    account?.status !== "connected" &&
+    people !== null &&
+    people.readAt !== null &&
+    !people.ownPersonFound;
+  return (
+    <div className="flex flex-col border-y">
+      <div className="flex items-center gap-3.5 py-4">
+        <InitialAvatar userId={view.accountId} name={personName} size="lg" />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <h2 ref={headingRef} tabIndex={-1} className="text-sm/5 font-medium outline-none">
+            Your Slack account
+          </h2>
+          <p className="text-[13px]/[18px] text-muted-foreground">{line}</p>
+          {notFound ? (
+            <p className="text-[13px]/[18px] text-muted-foreground">
+              Zeke found no one in Slack with your email.
+            </p>
+          ) : null}
+        </div>
+        {account?.status === "revoked" ? (
+          <div className="flex shrink-0 items-center gap-1.5 text-[13px]/[18px]">
+            <StatusDot variant="attention" />
+            Needs connecting again
+          </div>
+        ) : null}
+        {account?.status === "connected" ? (
+          <Button
+            ref={actionButton}
+            variant="outline"
+            size="md"
+            disabled={view.disconnectingAccount}
+            onClick={() =>
+              setConfirming({ accountId: view.accountId, workspaceId: view.workspaceId })
+            }
+          >
+            Disconnect
+          </Button>
+        ) : (
+          <Button
+            ref={actionButton}
+            size="md"
+            disabled={view.connecting !== "idle"}
+            onClick={connect}
+          >
+            {account === null ? "Connect" : "Connect again"}
+          </Button>
+        )}
+      </div>
+      {view.disconnectAccountFailure === null ? null : (
+        <FailureLine
+          className="pb-4"
+          text={view.disconnectAccountFailure}
+          announce={announceDisconnectFailure}
+          onTryAgain={() =>
+            void slack.act(() => window.zeke.disconnectOwnSlack(view.accountId, view.workspaceId))
+          }
+        />
+      )}
+      {waiting ? (
+        <div className="pb-4">
+          <WaitingForBrowser view={view} slack={slack} purpose="own" />
+        </div>
+      ) : account?.status === "connected" ? null : (
+        // Folded away until asked for: the code is the page's fallback
+        // when Zeke did not open, which a connection waiting here shows.
+        <Collapsible className="pb-4">
+          <CollapsibleTrigger variant="disclosure">
+            <ChevronRightIcon aria-hidden="true" />
+            Have a code?
+          </CollapsibleTrigger>
+          <CollapsiblePanel>
+            <CodeForm
+              slack={slack}
+              purpose="own"
+              disabled={view.connecting !== "idle"}
+              label="Code from Slack's page"
+              help="If you approved Zeke Sync in your browser and Zeke did not open, paste the code Slack's page shows."
+            />
+          </CollapsiblePanel>
+        </Collapsible>
+      )}
+      <DisconnectOwnSlackDialog
+        target={confirming}
+        slack={slack}
+        onClose={() => setConfirming(null)}
+        finalFocus={() => actionButton.current}
+      />
+    </div>
+  );
+}

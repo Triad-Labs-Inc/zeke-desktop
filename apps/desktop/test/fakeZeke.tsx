@@ -22,6 +22,7 @@ import type {
   ReleaseNotesViewEncoded,
   SaveNotificationSettingsRequest,
   SendReplyRequest,
+  MatchSlackPersonRequest,
   ChannelNotify,
   ThemeChoice,
   UnreadViewEncoded,
@@ -161,7 +162,14 @@ type SlackCall =
   | "pasteSlackCode"
   | "retrySlackConnect"
   | "cancelSlackConnect"
-  | "disconnectSlack";
+  | "disconnectSlack"
+  | "connectOwnSlack"
+  | "disconnectOwnSlack"
+  | "refreshSlackPeople"
+  | "searchSlackPeople"
+  | "moreSlackPeople"
+  | "reportSlackPeopleShown"
+  | "matchSlackPerson";
 
 export const emptyJoin: JoinViewEncoded = { _tag: "JoinView", invite: null, notice: null };
 
@@ -280,7 +288,14 @@ export const runningReleaseNotes: ReleaseNotesViewEncoded = {
 type ReleaseNotesCall = "refreshReleaseNotes" | "dismissUpdatedNotice";
 
 /** An argument a call was made with, as the window passed it. */
-type CallArgument = string | number | boolean | null | ReadonlyArray<string> | SendReplyRequest;
+type CallArgument =
+  | string
+  | number
+  | boolean
+  | null
+  | ReadonlyArray<string>
+  | SendReplyRequest
+  | MatchSlackPersonRequest;
 
 /** `args`, then `optional` only when the window passed it. */
 const withOptional = (
@@ -658,11 +673,26 @@ export function stubZeke(
     refreshSlack: () => respondSlack("refreshSlack"),
     reloadSlack: () => respondSlack("reloadSlack"),
     connectSlack: (accountId, workspaceId) => respondSlack("connectSlack", accountId, workspaceId),
-    pasteSlackCode: (text) => respondSlack("pasteSlackCode", text),
+    pasteSlackCode: (text, purpose) =>
+      respondSlack("pasteSlackCode", ...withOptional([text], purpose)),
     retrySlackConnect: () => respondSlack("retrySlackConnect"),
     cancelSlackConnect: () => respondSlack("cancelSlackConnect"),
     disconnectSlack: (accountId, workspaceId) =>
       respondSlack("disconnectSlack", accountId, workspaceId),
+    connectOwnSlack: (accountId, workspaceId) =>
+      respondSlack("connectOwnSlack", accountId, workspaceId),
+    disconnectOwnSlack: (accountId, workspaceId) =>
+      respondSlack("disconnectOwnSlack", accountId, workspaceId),
+    refreshSlackPeople: (accountId, workspaceId) =>
+      respondSlack("refreshSlackPeople", accountId, workspaceId),
+    searchSlackPeople: (accountId, workspaceId, query) =>
+      respondSlack("searchSlackPeople", accountId, workspaceId, query),
+    moreSlackPeople: (accountId, workspaceId) =>
+      respondSlack("moreSlackPeople", accountId, workspaceId),
+    reportSlackPeopleShown: (accountId, workspaceId, shown) =>
+      respondSlack("reportSlackPeopleShown", accountId, workspaceId, shown),
+    matchSlackPerson: (accountId, workspaceId, personId, choice) =>
+      respondSlack("matchSlackPerson", accountId, workspaceId, personId, choice),
     onSlackChanged: (listener) => {
       slackListeners.add(listener);
       return () => slackListeners.delete(listener);

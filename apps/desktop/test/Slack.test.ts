@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { SlackView, WorkspacesView } from "@zeke/shared";
+import { slackPeoplePageSize } from "@zeke/shared/slackPeopleLimits";
 import { Effect, Fiber } from "effect";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Slack, slackNotices } from "../src/main/slack/Slack.ts";
@@ -16,7 +17,13 @@ import {
   type TestWorld,
   waitForView,
 } from "./accountsFakes.ts";
-import { installSlackRoutes, makeSlackListener, slackLayer, waitForSlack } from "./slackFakes.ts";
+import {
+  type FakeSlackPerson,
+  installSlackRoutes,
+  makeSlackListener,
+  slackLayer,
+  waitForSlack,
+} from "./slackFakes.ts";
 import { makeWorkspacesWorld, waitForWorkspaces } from "./workspacesFakes.ts";
 
 type Services = Slack | Workspaces | Accounts;
@@ -88,6 +95,7 @@ describe("Finishing with a code", () => {
         workspaceId: engine,
         userId: ada.id,
         code: "ColdStartFinishCode0000000000000000000000001",
+        purpose: "workspace",
         used: false,
       });
       yield* run(
@@ -373,6 +381,7 @@ describe("The Slack connection of the selected workspace", () => {
           workspaceId: graces,
           userId: grace.id,
           code: "GraceFinishCode00000000000000000000000000001",
+          purpose: "workspace",
           used: false,
         });
         yield* run(world, (slack) =>
@@ -435,6 +444,8 @@ describe("The Slack connection of the selected workspace", () => {
             connectedByName: "Ada",
             disconnectedBy: null,
           });
+          // Ada's own account too, as a workspace connect connects it.
+          routes.accounts.set(`${engine}/${ada.id}`, "connected");
           yield* slack.refresh;
           // Connected already, a pasted code still says so: it may be mistyped.
           yield* slack.pasteCode("NobodysFinishCode000000000000000000000000002");
@@ -559,6 +570,7 @@ describe("Which accounts a code is sent with", () => {
           userId: grace.id,
           code: "GraceColdFinishCode00000000000000000000001",
           used: false,
+          purpose: "workspace",
         });
         yield* run(
           world,
@@ -688,6 +700,7 @@ describe("Which accounts a code is sent with", () => {
               userId: linus.id,
               code: "LinusFinishCode0000000000000000000000000001",
               used: false,
+              purpose: "workspace",
             });
             yield* slack.pasteCode("LinusFinishCode0000000000000000000000000001");
             assert.deepStrictEqual(
@@ -724,6 +737,7 @@ describe("Which accounts a code is sent with", () => {
         userId: grace.id,
         code: "GraceFinishCode00000000000000000000000000002",
         used: false,
+        purpose: "workspace",
       });
       yield* run(world, (slack) =>
         Effect.gen(function* () {
@@ -780,6 +794,599 @@ describe("Try again", () => {
           const view = yield* slack.view;
           assert.strictEqual(view.workspace?.connection?.workspace?.status, "connected");
           assert.isFalse(view.workspace?.canRetryFinish);
+        }),
+      );
+    }),
+  );
+});
+
+/** The Analytical Engine, connected to Slack by Ada. */
+const connectedWorld = (users: ReadonlyArray<TestUser> = [ada]) => {
+  const world = adaWorld(users);
+  world.routes.connections.set(world.engine, {
+    teamName: "Example Team",
+    status: "connected",
+    connectedByName: "Ada",
+    disconnectedBy: null,
+  });
+  return world;
+};
+
+const slackPerson = (id: string, name: string, fields: Partial<FakeSlackPerson> = {}) => ({
+  id,
+  name,
+  kind: "person" as const,
+  company: null,
+  external: false,
+  match: null,
+  ...fields,
+});
+
+describe("One's own Slack account", () => {
+  it.effect(
+    "a member connects their own account once the workspace is connected, and disconnects it",
+    () =>
+      Effect.gen(function* () {
+        const notYet = adaWorld([grace]);
+        yield* run(notYet.world, (slack) =>
+          Effect.gen(function* () {
+            yield* slack.connect(grace.id, notYet.engine, "own");
+            assert.strictEqual((yield* slack.view).notice, slackNotices.notConnected);
+            assert.deepStrictEqual(notYet.world.browser.opened, []);
+          }),
+        );
+
+        const { world, routes, engine } = connectedWorld([grace]);
+        yield* run(world, (slack) =>
+          Effect.gen(function* () {
+            yield* slack.connect(grace.id, engine, "own");
+            const waiting = yield* slack.view;
+            assert.strictEqual(waiting.workspace?.connecting, "waiting");
+            assert.strictEqual(waiting.workspace?.connectingPurpose, "own");
+            const start = requestsTo(world, "POST", `/api/workspaces/${engine}/slack/connect`);
+            assert.deepStrictEqual(JSON.parse(start[0]?.body ?? "{}"), {
+              purpose: "own",
+              desktopBuild: "development",
+            });
+
+            yield* slack.receiveCode(routes.approveLink());
+            const connected = yield* slack.view;
+            assert.strictEqual(connected.workspace?.connecting, "idle");
+            assert.strictEqual(connected.workspace?.connection?.account?.status, "connected");
+            // Connecting one's own account leaves the workspace as it was.
+            assert.strictEqual(connected.workspace?.connection?.workspace?.connectedByName, "Ada");
+
+            yield* slack.disconnectOwn(grace.id, engine);
+            const after = yield* slack.view;
+            assert.isNull(after.workspace?.connection?.account);
+            assert.strictEqual(after.workspace?.disconnectingAccount, false);
+            assert.strictEqual(after.workspace?.connection?.workspace?.status, "connected");
+          }),
+        );
+      }),
+  );
+});
+
+describe("The People tab", () => {
+  it.effect("loads only when opened, pages, searches, and reloads quietly on a change", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([grace]);
+      routes.people.set(engine, [
+        slackPerson("p1", "Ada Example", {
+          match: { userId: ada.id, name: "Ada", how: "email" },
+        }),
+        slackPerson("p2", "Alerts Example", { kind: "app" }),
+        slackPerson("p3", "Grace Example"),
+        slackPerson("p4", "Linus Example"),
+        slackPerson("p5", "Partner Example", { external: true, company: "Example Partner" }),
+      ]);
+      yield* run(world, (slack) =>
+        Effect.gen(function* () {
+          const first = yield* slack.view;
+          assert.isNull(first.workspace?.people);
+          assert.strictEqual(first.workspace?.connection?.people?.count, 5);
+          assert.deepStrictEqual(
+            requestsTo(world, "GET", `/api/workspaces/${engine}/slack/people`),
+            [],
+          );
+
+          yield* slack.searchPeople(grace.id, engine, "");
+          const page = (yield* slack.view).workspace?.people;
+          assert.strictEqual(page?.status, "loaded");
+          assert.deepStrictEqual(
+            page?.people.map((person) => person.name),
+            ["Ada Example", "Alerts Example", "Grace Example"],
+          );
+          assert.isTrue(page?.hasMore);
+          assert.deepStrictEqual(page?.matchedUserIds, [ada.id]);
+
+          yield* slack.morePeople(grace.id, engine);
+          const more = (yield* slack.view).workspace?.people;
+          assert.strictEqual(more?.people.length, 5);
+          assert.isFalse(more?.hasMore);
+
+          yield* slack.searchPeople(grace.id, engine, "lin");
+          assert.deepStrictEqual(
+            (yield* slack.view).workspace?.people?.people.map((person) => person.name),
+            ["Linus Example"],
+          );
+
+          // A change elsewhere: the same search loads again.
+          routes.people.get(engine)?.push(slackPerson("p6", "Linnea Example"));
+          yield* slack.refreshQuietly;
+          assert.deepStrictEqual(
+            (yield* slack.view).workspace?.people?.people.map((person) => person.name),
+            ["Linus Example", "Linnea Example"],
+          );
+
+          world.server.mode = "down";
+          yield* slack.searchPeople(grace.id, engine, "lin");
+          const offline = (yield* slack.view).workspace?.people;
+          assert.strictEqual(offline?.status, "unreachable");
+          assert.strictEqual(offline?.people.length, 2);
+        }),
+      );
+    }),
+  );
+
+  it.effect("a reload asks for every row shown, so the pages of Show more stay", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([grace]);
+      routes.peoplePageSize = slackPeoplePageSize;
+      const many = Array.from({ length: 120 }, (_, index) =>
+        slackPerson(
+          `p${String(index).padStart(3, "0")}`,
+          `Person ${String(index).padStart(3, "0")}`,
+        ),
+      );
+      routes.people.set(engine, many);
+      yield* run(world, (slack) =>
+        Effect.gen(function* () {
+          yield* slack.searchPeople(grace.id, engine, "");
+          yield* slack.morePeople(grace.id, engine);
+          assert.strictEqual((yield* slack.view).workspace?.people?.people.length, 100);
+
+          yield* slack.refreshQuietly;
+          assert.strictEqual(routes.peopleLimits.at(-1), "100");
+          const after = (yield* slack.view).workspace?.people;
+          assert.strictEqual(after?.people.length, 100);
+          assert.isTrue(after?.hasMore);
+          // A first page alone asks for no more than a page.
+          yield* slack.searchPeople(grace.id, engine, "Person 0");
+          assert.isNull(routes.peopleLimits.at(-1));
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "an owner matches and unmatches by hand, and is told when someone else got there first",
+    () =>
+      Effect.gen(function* () {
+        const { world, routes, engine } = connectedWorld([ada]);
+        routes.people.set(engine, [
+          slackPerson("p1", "Ada Example", {
+            match: { userId: ada.id, name: "Ada", how: "email" },
+          }),
+          slackPerson("p3", "Grace Example"),
+        ]);
+        yield* run(world, (slack) =>
+          Effect.gen(function* () {
+            yield* slack.searchPeople(ada.id, engine, "");
+            yield* slack.matchPerson(ada.id, engine, "p3", { kind: "member", userId: grace.id });
+            const matched = (yield* slack.view).workspace?.people;
+            assert.deepStrictEqual(
+              matched?.people.find((person) => person.id === "p3")?.match?.how,
+              "admin",
+            );
+            assert.sameMembers([...(matched?.matchedUserIds ?? [])], [ada.id, grace.id]);
+            assert.deepStrictEqual(matched?.matching, []);
+
+            const loadsBefore = requestsTo(
+              world,
+              "GET",
+              `/api/workspaces/${engine}/slack/people`,
+            ).length;
+            yield* slack.matchPerson(ada.id, engine, "p1", { kind: "member", userId: grace.id });
+            // The refusal shows on the person's row, with the choice for Try again.
+            const refused = yield* slack.view;
+            assert.isNull(refused.notice);
+            assert.deepStrictEqual(refused.workspace?.people?.matchFailures, [
+              {
+                personId: "p1",
+                notice: slackNotices.matchTaken,
+                choice: { kind: "member", userId: grace.id },
+              },
+            ]);
+            // And the list, out of date, is loaded again.
+            assert.strictEqual(
+              requestsTo(world, "GET", `/api/workspaces/${engine}/slack/people`).length,
+              loadsBefore + 1,
+            );
+
+            yield* slack.matchPerson(ada.id, engine, "p1", { kind: "notInZeke" });
+            const unmatched = (yield* slack.view).workspace?.people;
+            assert.isNull(unmatched?.people.find((person) => person.id === "p1")?.match);
+            assert.isTrue(unmatched?.people.find((person) => person.id === "p1")?.pinned);
+            assert.deepStrictEqual(unmatched?.matchedUserIds, [grace.id]);
+            // A new match of that person takes its failure away.
+            assert.deepStrictEqual(unmatched?.matchFailures, []);
+
+            yield* slack.refreshFromSlack(ada.id, engine);
+            assert.strictEqual(routes.refreshes, 1);
+            assert.strictEqual((yield* slack.view).workspace?.refreshing, false);
+          }),
+        );
+
+        const member = connectedWorld([grace]);
+        member.routes.people.set(member.engine, [slackPerson("p3", "Grace Example")]);
+        yield* run(member.world, (slack) =>
+          Effect.gen(function* () {
+            yield* slack.searchPeople(grace.id, member.engine, "");
+            yield* slack.matchPerson(grace.id, member.engine, "p3", {
+              kind: "member",
+              userId: grace.id,
+            });
+            assert.strictEqual(
+              (yield* slack.view).workspace?.people?.matchFailures[0]?.notice,
+              slackNotices.notAllowedPeople,
+            );
+            yield* slack.refreshFromSlack(grace.id, member.engine);
+            // A failed Refresh shows in the workspace's row, not as the page's notice.
+            const view = yield* slack.view;
+            assert.strictEqual(view.workspace?.refreshFailure, slackNotices.notAllowedPeople);
+            assert.isNull(view.notice);
+            assert.strictEqual(member.routes.refreshes, 0);
+          }),
+        );
+      }),
+  );
+
+  it.effect("who is matched after a choice is the server's answer, or the list loaded again", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([ada]);
+      routes.people.set(engine, [
+        slackPerson("p1", "Ada Example"),
+        slackPerson("p2", "Linus Example"),
+        slackPerson("p3", "Grace Example"),
+      ]);
+      const people = () => routes.people.get(engine) ?? [];
+      const matchOn = (id: string, userId: string) => {
+        const person = people().find((each) => each.id === id);
+        if (person !== undefined) person.match = { userId, name: "Someone", how: "email" };
+      };
+      yield* run(world, (slack) =>
+        Effect.gen(function* () {
+          yield* slack.searchPeople(ada.id, engine, "");
+          assert.deepStrictEqual((yield* slack.view).workspace?.people?.matchedUserIds, []);
+          // The server matched someone meanwhile (a displaced member, by email):
+          // the answer says so, though the list was not loaded again.
+          matchOn("p2", "user-linus");
+          yield* slack.matchPerson(ada.id, engine, "p3", { kind: "member", userId: grace.id });
+          assert.sameMembers(
+            [...((yield* slack.view).workspace?.people?.matchedUserIds ?? [])],
+            ["user-linus", grace.id],
+          );
+
+          // A server before the answer said it: the list is loaded again.
+          routes.matchAnswersMatched = false;
+          matchOn("p1", ada.id);
+          const loadsBefore = requestsTo(world, "GET", peoplePath(engine)).length;
+          yield* slack.matchPerson(ada.id, engine, "p3", { kind: "notInZeke" });
+          assert.strictEqual(requestsTo(world, "GET", peoplePath(engine)).length, loadsBefore + 1);
+          const reloaded = (yield* slack.view).workspace?.people;
+          assert.sameMembers([...(reloaded?.matchedUserIds ?? [])], ["user-linus", ada.id]);
+          assert.isTrue(reloaded?.people.find((person) => person.id === "p3")?.pinned);
+        }),
+      );
+    }),
+  );
+
+  it.effect("the window's People calls are decoded; a bad one changes nothing", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([ada]);
+      routes.people.set(engine, [slackPerson("p3", "Grace Example")]);
+      yield* run(world, () =>
+        Effect.gen(function* () {
+          const handlers = yield* makeSlackIpcHandlers;
+          yield* handlers["slack:search-people"]({
+            accountId: ada.id,
+            workspaceId: engine,
+            query: "x".repeat(500),
+          });
+          // A person id that is not a UUID, a user id of another shape, and
+          // the request's shape before choices.
+          yield* handlers["slack:match-person"]({
+            accountId: ada.id,
+            workspaceId: engine,
+            personId: "p3",
+            choice: { kind: "notInZeke" },
+          });
+          yield* handlers["slack:match-person"]({
+            accountId: ada.id,
+            workspaceId: engine,
+            personId: "00000000-0000-4000-8000-0000000000a3",
+            choice: { kind: "member", userId: "not a user id" },
+          });
+          yield* handlers["slack:match-person"]({
+            accountId: ada.id,
+            workspaceId: engine,
+            personId: "00000000-0000-4000-8000-0000000000a3",
+            userId: null,
+          });
+          assert.deepStrictEqual(
+            world.server.requests.filter((request) => request.path.includes("/slack/people")),
+            [],
+          );
+          const view = yield* handlers["slack:search-people"]({
+            accountId: ada.id,
+            workspaceId: engine,
+            query: "",
+          });
+          assert.strictEqual(view.workspace?.people?.people[0]?.name, "Grace Example");
+        }),
+      );
+    }),
+  );
+});
+
+const fivePeople = () => [
+  slackPerson("p1", "Ada Example"),
+  slackPerson("p2", "Grace Example"),
+  slackPerson("p3", "Linus Example"),
+  slackPerson("p4", "Mary Example"),
+  slackPerson("p5", "Nomail Example"),
+];
+const peoplePath = (engine: string) => `/api/workspaces/${engine}/slack/people`;
+
+describe("The People tab, while it is shown", () => {
+  it.effect("holds people only while the window shows the tab, and reloads none hidden", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([grace]);
+      routes.people.set(engine, fivePeople());
+      yield* run(world, (slack) =>
+        Effect.gen(function* () {
+          yield* slack.setPeopleShown(grace.id, engine, true);
+          yield* slack.searchPeople(grace.id, engine, "");
+          assert.strictEqual((yield* slack.view).workspace?.people?.people.length, 3);
+          yield* slack.setPeopleShown(grace.id, engine, false);
+          assert.isNull((yield* slack.view).workspace?.people);
+          const before = requestsTo(world, "GET", peoplePath(engine)).length;
+          yield* slack.refreshQuietly;
+          yield* slack.morePeople(grace.id, engine);
+          assert.strictEqual(requestsTo(world, "GET", peoplePath(engine)).length, before);
+          assert.isNull((yield* slack.view).workspace?.people);
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "an ask that could start nothing goes once the account is confirmed, not again after a failure",
+    () =>
+      Effect.gen(function* () {
+        const { world, routes, engine } = connectedWorld([grace]);
+        routes.people.set(engine, fivePeople());
+        const check = holdRequests(world, "/api/me");
+        yield* run(
+          world,
+          (slack) =>
+            Effect.gen(function* () {
+              yield* waitForView((view) => view.accounts.some((a) => a.status === "checking"));
+              // The window shows the tab and asks, as on mount: no session yet.
+              yield* slack.setPeopleShown(grace.id, engine, true);
+              yield* slack.searchPeople(grace.id, engine, "lin");
+              assert.deepStrictEqual(requestsTo(world, "GET", peoplePath(engine)), []);
+              assert.isNull((yield* slack.view).workspace?.people ?? null);
+
+              check.release();
+              const loaded = yield* waitForSlack(
+                (view) => view.workspace?.people?.status === "loaded",
+              );
+              assert.strictEqual(loaded.workspace?.people?.query, "lin");
+              assert.deepStrictEqual(
+                loaded.workspace?.people?.people.map((person) => person.name),
+                ["Linus Example"],
+              );
+              assert.strictEqual(requestsTo(world, "GET", peoplePath(engine)).length, 1);
+
+              // A failure is held with Try again: no change asks again by itself.
+              world.server.mode = "down";
+              yield* slack.setPeopleShown(grace.id, engine, false);
+              yield* slack.setPeopleShown(grace.id, engine, true);
+              yield* slack.searchPeople(grace.id, engine, "lin");
+              assert.strictEqual((yield* slack.view).workspace?.people?.status, "unreachable");
+              assert.strictEqual(requestsTo(world, "GET", peoplePath(engine)).length, 2);
+              // A change of the selection runs the kept ask's check: it starts nothing.
+              yield* (yield* Workspaces).select(grace.id, engine);
+              yield* settle;
+              assert.strictEqual(requestsTo(world, "GET", peoplePath(engine)).length, 2);
+              assert.strictEqual((yield* slack.view).workspace?.people?.status, "unreachable");
+            }),
+          makeSlackListener(),
+          { midCheck: true },
+        );
+      }),
+  );
+
+  it.effect("an ask kept for a hidden tab starts nothing once the account is confirmed", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([grace]);
+      routes.people.set(engine, fivePeople());
+      const check = holdRequests(world, "/api/me");
+      yield* run(
+        world,
+        (slack) =>
+          Effect.gen(function* () {
+            yield* waitForView((view) => view.accounts.some((a) => a.status === "checking"));
+            yield* slack.setPeopleShown(grace.id, engine, true);
+            yield* slack.searchPeople(grace.id, engine, "");
+            yield* slack.setPeopleShown(grace.id, engine, false);
+            check.release();
+            yield* waitForSlack((view) => view.workspace?.status === "loaded");
+            yield* settle;
+            assert.deepStrictEqual(requestsTo(world, "GET", peoplePath(engine)), []);
+            assert.isNull((yield* slack.view).workspace?.people ?? null);
+          }),
+        makeSlackListener(),
+        { midCheck: true },
+      );
+    }),
+  );
+
+  it.effect("a reload during Show more waits for its page, then runs, keeping both pages", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([grace]);
+      routes.peoplePageSize = slackPeoplePageSize;
+      routes.people.set(
+        engine,
+        Array.from({ length: 120 }, (_, index) =>
+          slackPerson(
+            `p${String(index).padStart(3, "0")}`,
+            `Person ${String(index).padStart(3, "0")}`,
+          ),
+        ),
+      );
+      yield* run(world, (slack) =>
+        Effect.gen(function* () {
+          yield* slack.searchPeople(grace.id, engine, "");
+          const held = holdRequests(world, peoplePath(engine), { count: 1 });
+          const more = yield* Effect.forkChild(slack.morePeople(grace.id, engine));
+          yield* waitForSlack((view) => view.workspace?.people?.loadingMore === true);
+          const before = routes.peopleLimits.length;
+          yield* slack.refreshQuietly;
+          // Nothing replaced the page that is out.
+          assert.strictEqual(routes.peopleLimits.length, before);
+          assert.isTrue((yield* slack.view).workspace?.people?.loadingMore);
+          held.release();
+          yield* Fiber.join(more);
+          yield* waitForSlack(() => routes.peopleLimits.length === before + 2);
+          // The page came in, then the reload ran, asking for every row shown.
+          assert.strictEqual(routes.peopleLimits.at(-1), "100");
+          const after = yield* waitForSlack(
+            (view) =>
+              view.workspace?.people?.people.length === 100 && !view.workspace.people.loadingMore,
+          );
+          assert.isTrue(after.workspace?.people?.hasMore);
+        }),
+      );
+    }),
+  );
+
+  it.effect("an older search's answer arriving after a newer one changes nothing", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([grace]);
+      routes.people.set(engine, fivePeople());
+      yield* run(world, (slack) =>
+        Effect.gen(function* () {
+          const held = holdRequests(world, peoplePath(engine), { count: 1 });
+          const older = yield* Effect.forkChild(slack.searchPeople(grace.id, engine, "a"));
+          yield* waitForSlack((view) => view.workspace?.people?.query === "a");
+          yield* slack.searchPeople(grace.id, engine, "lin");
+          held.release();
+          yield* Fiber.join(older);
+          const people = (yield* slack.view).workspace?.people;
+          assert.strictEqual(people?.query, "lin");
+          assert.deepStrictEqual(
+            people?.people.map((person) => person.name),
+            ["Linus Example"],
+          );
+        }),
+      );
+    }),
+  );
+
+  it.effect("a workspace switch while a People load is out shows none of it", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([ada]);
+      const other = world.server.addWorkspace("Difference Engine", [[ada, "owner"]]);
+      routes.people.set(engine, fivePeople());
+      yield* run(world, (slack) =>
+        Effect.gen(function* () {
+          const held = holdRequests(world, peoplePath(engine), { count: 1 });
+          const load = yield* Effect.forkChild(slack.searchPeople(ada.id, engine, ""));
+          yield* waitForSlack((view) => view.workspace?.people?.status === "loading");
+          yield* (yield* Workspaces).select(ada.id, other);
+          yield* waitForSlack(
+            (view) => view.workspace?.workspaceId === other && view.workspace.status === "loaded",
+          );
+          held.release();
+          yield* Fiber.join(load);
+          const view = yield* slack.view;
+          assert.strictEqual(view.workspace?.workspaceId, other);
+          assert.isNull(view.workspace?.people);
+        }),
+      );
+    }),
+  );
+});
+
+describe("Codes of one's own account", () => {
+  it.effect(
+    "a link of one's own attempt the server does not find speaks unless one's account is connected",
+    () =>
+      Effect.gen(function* () {
+        const { world, routes, engine } = connectedWorld([ada]);
+        yield* run(world, (slack) =>
+          Effect.gen(function* () {
+            yield* slack.connect(ada.id, engine, "own");
+            const link = routes.approveLink();
+            // Finished elsewhere meanwhile: the server no longer finds it.
+            const attempt = routes.attempts.at(-1);
+            if (attempt !== undefined) attempt.used = true;
+            // The workspace is connected, but not Ada's own account.
+            yield* slack.receiveCode(link);
+            assert.strictEqual((yield* slack.view).notice, slackNotices.codeNotValid);
+
+            routes.accounts.set(`${engine}/${ada.id}`, "connected");
+            yield* slack.refresh;
+            yield* slack.receiveCode(link);
+            assert.isNull((yield* slack.view).notice);
+          }),
+        );
+      }),
+  );
+
+  it.effect("a code pasted in one's own row finishes as one's own account", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([ada]);
+      routes.attempts.push({
+        id: "00000000-0000-4000-8000-0000000000e1",
+        workspaceId: engine,
+        userId: ada.id,
+        code: "AdaOwnFinishCode000000000000000000000000001",
+        used: false,
+        purpose: "own",
+      });
+      yield* run(world, (slack) =>
+        Effect.gen(function* () {
+          const held = holdRequests(world, "/api/slack/connect/finish", { count: 1 });
+          const finish = yield* Effect.forkChild(
+            slack.pasteCode("AdaOwnFinishCode000000000000000000000000001", "own"),
+          );
+          const finishing = yield* waitForSlack(
+            (view) => view.workspace?.connecting === "finishing",
+          );
+          assert.strictEqual(finishing.workspace?.connectingPurpose, "own");
+          held.release();
+          yield* Fiber.join(finish);
+          assert.strictEqual(
+            (yield* slack.view).workspace?.connection?.account?.status,
+            "connected",
+          );
+        }),
+      );
+    }),
+  );
+
+  it.effect("a start of one's own account refused for the role says so in its own words", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([grace]);
+      routes.ownStartRefused = true;
+      yield* run(world, (slack) =>
+        Effect.gen(function* () {
+          yield* slack.connect(grace.id, engine, "own");
+          assert.strictEqual((yield* slack.view).notice, slackNotices.notAllowedOwn);
         }),
       );
     }),

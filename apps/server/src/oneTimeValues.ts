@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { Base64Url } from "effect/encoding";
 
 /**
  * One-time values: invite codes (`Invites.ts`), and the state and finish
@@ -13,22 +14,13 @@ import { Effect } from "effect";
  * one indexed lookup.
  */
 
-/** Bytes as base64url without padding, as Web Crypto offers no encoder. */
-const toBase64Url = (bytes: Uint8Array) => {
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-};
-
 /** A new one-time value: 32 random bytes, base64url. */
 export const generateOneTimeValue = Effect.sync(() =>
-  toBase64Url(crypto.getRandomValues(new Uint8Array(32))),
+  Base64Url.encode(crypto.getRandomValues(new Uint8Array(32))),
 );
 
 /** The value stored for `value`: its SHA-256, base64url. */
 export const hashOneTimeValue = (value: string) =>
   Effect.promise(() => crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))).pipe(
-    Effect.map((digest) => toBase64Url(new Uint8Array(digest))),
+    Effect.map((digest) => Base64Url.encode(new Uint8Array(digest))),
   );

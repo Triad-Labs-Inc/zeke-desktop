@@ -2,7 +2,13 @@ import { avatarTint } from "../lib/avatarTint.ts";
 import { initialOf } from "../lib/initials.ts";
 import type { Presence } from "../lib/useLive.ts";
 import { cn } from "../lib/utils.ts";
-import { Avatar, AvatarBadge, AvatarFallback, type AvatarSize } from "./ui/avatar.tsx";
+import {
+  Avatar,
+  AvatarBadge,
+  AvatarFallback,
+  type AvatarShape,
+  type AvatarSize,
+} from "./ui/avatar.tsx";
 
 /** What each dot says to a screen reader. */
 const presenceLabel: Record<Presence, string> = {
@@ -21,20 +27,24 @@ const dotClass: Record<Presence, string> = {
 /**
  * A person's initial on their tint (`avatarTint.ts`), the one avatar every
  * screen draws for a person. `userId` and `name` are `null` for an author
- * whose account was deleted: a neutral circle with "?". It is decoration:
+ * whose account was deleted: a neutral circle with "?". `userId` alone is
+ * `null` for an app: its initial on the neutral colour. It is decoration:
  * the person's name is always written beside it.
  */
 export function InitialAvatar({
   userId,
   name,
   size,
+  shape,
 }: {
   userId: string | null;
   name: string | null;
   size?: AvatarSize;
+  /** `square` for an app, such as a Slack app in Settings › Slack › People. */
+  shape?: AvatarShape;
 }) {
   return (
-    <Avatar aria-hidden="true" size={size}>
+    <Avatar aria-hidden="true" size={size} shape={shape}>
       <AvatarFallback className={avatarTint(userId)}>
         {name === null ? "?" : initialOf(name)}
       </AvatarFallback>

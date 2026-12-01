@@ -73,6 +73,14 @@ const statusOf = (kind: SlackCallbackOutcome["kind"]) => {
   }
 };
 
+/** What a ready code connects, in words, with the workspace's name escaped. */
+const connectsWhat = (outcome: Extract<SlackCallbackOutcome, { readonly kind: "ready" }>) => {
+  const workspace = `<strong>${escapeHtml(outcome.workspaceName)}</strong>`;
+  return outcome.purpose === "own"
+    ? `<p>This connects your own Slack account to your Zeke account in the workspace ${workspace}. If you did not start this, close this page. Never share this code.</p>`
+    : `<p>This connects the Zeke workspace ${workspace} to Slack. If that is not a workspace of yours, close this page.</p>`;
+};
+
 /** The page for an outcome of `Slack.completeCallback`. */
 export const slackCallbackPage = (outcome: SlackCallbackOutcome) => {
   const body =
@@ -87,7 +95,7 @@ export const slackCallbackPage = (outcome: SlackCallbackOutcome) => {
       </div>
 
       <section class="group">
-        <p>This connects the Zeke workspace <strong>${escapeHtml(outcome.workspaceName)}</strong> to Slack. If that is not a workspace of yours, close this page.</p>
+        ${connectsWhat(outcome)}
         <button id="open-app" type="button" data-link="${escapeHtml(
           desktopSlackLink(
             desktopLinkScheme[outcome.desktopBuild],

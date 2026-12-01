@@ -1,0 +1,1 @@
+ALTER TABLE "slack_people_reads" ADD COLUMN "rematched_at" timestamp with time zone;

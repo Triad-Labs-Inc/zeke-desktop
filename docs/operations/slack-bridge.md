@@ -15,19 +15,51 @@ the Slack app and giving the server its secrets is
   the hourly sweep (the Worker's existing Cron Trigger, which runs it
   apart from the files sweep). A person can start again freely, but no
   more than five approved attempts of theirs may wait to finish at once.
+- **Your own account.** Once the workspace is connected, any member
+  (guests too) connects their own Slack account from "Your Slack
+  account", the same way, and can disconnect it there: its token leaves
+  Zeke at once and is revoked at Slack (see Revoking).
 - **Disconnecting.** Settings › Slack's ⋯ menu. It deletes the
   workspace's Slack tokens at once, ends every attempt still waiting to
   finish, and removes nothing else.
+- **People.** Right after the workspace connects, on "Refresh from
+  Slack" (the ⋯ menu), and once a day, the server reads the Slack
+  workspace's people with `users.list`, 200 at a time, a page every 3
+  seconds (Slack allows about 20 calls a minute), with a connected
+  member's token. A read gets 8 seconds after a request and 30 seconds a
+  workspace in the hourly sweep, saving its place after each page, so a
+  large Slack takes several runs: the People tab fills in over an hour
+  or so. A member who connected their own Slack account is matched to
+  that account's person ("Connected their Slack"); otherwise a person
+  with the same email as a member is matched to them, only when the
+  member's sign-in email is verified and Slack does not mark the
+  person's email unconfirmed. An owner or admin can change either by
+  hand ("Set by an admin" for "Not in Zeke"), and their choice stays
+  when the member connects again until they choose "Match
+  automatically". Connecting another Slack account ends the member's
+  match to the old one; disconnecting keeps it. Connecting the workspace
+  to a different Slack workspace than before deletes the old one's
+  people and matches.
 - **People leaving.** A member who leaves the workspace or is removed
-  takes their Slack token with them.
-- **Revoking.** Every token that leaves Zeke (a disconnect, a member
-  leaving, a refused or expired attempt, a token the callback did not
-  keep, an account whose token no longer decrypts) moves to the
-  `slack_tokens_to_revoke` table in the same transaction, still
-  encrypted. Each one Zeke can read is revoked at Slack right after,
-  apart from the others; one that no longer decrypts cannot be sent to
-  Slack, so it only waits there (see "Zeke can no longer read this
-  connection" below). Whatever Slack did not confirm stays there: the
+  takes their Slack token with them, and loses every match at once (an
+  admin's too); a guest whose access ended loses theirs at the next
+  rematch.
+- **Known limits of reading people.** A read moves about 2,000 people
+  per workspace per hour (30 seconds a run, a page of 200 every 3
+  seconds), so a Slack of tens of thousands takes many hours, and its
+  email matches are worked out again only once the read reaches the
+  end. The hourly sweep starts at most 10 reads a run, so with more than
+  a couple of hundred connected workspaces the daily re-reads fall
+  behind. People of another company who leave the shared channels stay
+  listed.
+- **Revoking.** Every token that leaves Zeke (a disconnect, one's own
+  account disconnected, a member leaving, a refused or expired attempt, a
+  token the callback did not keep, an account whose token no longer
+  decrypts) moves to the `slack_tokens_to_revoke` table in the same
+  transaction, still encrypted. Each one Zeke can read is revoked at
+  Slack right after, apart from the others; one that no longer decrypts
+  cannot be sent to Slack, so it only waits there (see "Zeke can no
+  longer read this connection" below). Whatever Slack did not confirm stays there: the
   hourly sweep tries again (at most 50 a run), after Slack's
   `Retry-After` or a backoff that grows to six hours, and gives up after
   seven days ("Zeke gave up revoking … Slack tokens after 7 days of
@@ -44,14 +76,18 @@ the Slack app and giving the server its secrets is
   key changed) is found the same way, and also each time the person opens
   Settings › Slack (the server decrypts their token to check, without
   calling Slack); that account shows "Zeke can no longer read this
-  connection" and its token moves to the revocation queue. An owner or
-  admin presses Connect again in Settings › Slack.
+  connection" and its token moves to the revocation queue. The person
+  presses Connect again on "Your Slack account" in Settings › Slack (an
+  owner or admin connects a disconnected workspace again from its card).
+  Reading the people goes through the same check, with each connected
+  member's token in turn.
 - **Events.** Slack posts to `/api/slack/events`. The server checks
   Slack's signature and timestamp (five minutes either way) before reading
-  anything, and answers at once. So far it acts only on `tokens_revoked`
-  (that person's account shows as disconnected by Slack) and
-  `app_uninstalled` (the workspace shows as disconnected by Slack); every
-  other event is answered and dropped.
+  anything, and answers at once. It acts on `tokens_revoked` (that
+  person's account shows as disconnected by Slack), `app_uninstalled`
+  (the workspace shows as disconnected by Slack), and `user_change` and
+  `team_join` (one person saved again); every other event is answered and
+  dropped.
 
 ## Without Slack
 
@@ -101,6 +137,21 @@ problem.
   uninstalled in Slack, which also happens by itself when the person who
   installed it leaves the Slack workspace or becomes a guest there. An
   owner or admin connects again.
+- **Nobody is matched by email.** The people were read with a token
+  whose person did not grant `users:read.email`, so Slack gave no
+  emails (such a read keeps any email an earlier read stored, and its
+  match), or the members' sign-in emails are not verified. Matching by
+  hand still works; the person reconnects their account to grant it,
+  then an owner or admin presses Refresh from Slack.
+- **The People tab stays short.** The read waits for Slack's rate limit
+  ("Reading Slack's people waits for Slack's rate limit." in the logs)
+  and goes on in the next hourly sweep. "No connected Slack account could
+  read the people." means every connected account's token was ended by
+  Slack or lacks `users:read`: someone connects their account again,
+  then Refresh from Slack.
+- **"That Slack account is in a different Slack workspace."** The person
+  signed in to another Slack workspace at Slack's page; they connect the
+  account they have in the connected one.
 - **Known windows.**
   - A disconnect that lands while another admin's callback is between
     exchanging the code with Slack and holding the result lets that
@@ -113,5 +164,5 @@ problem.
     request, so the revocation right after a queueing never happens: only
     the hourly sweep revokes queued tokens, at most 50 an hour.
 - The logs say what failed in fixed sentences only ("Connecting Slack
-  failed at Slack: rate limited."), never a token, a code, a name or an
-  id.
+  failed at Slack: rate limited."), never a token, a code, a name, an
+  email or an id.

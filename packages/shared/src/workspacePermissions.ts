@@ -23,7 +23,10 @@ import type { WorkspaceRole } from "./Workspaces.ts";
  *   create an admin invite link.
  * - Members and guests run nothing. Everyone can see the members list.
  * - Only the owner and admins connect the workspace to Slack or
- *   disconnect it; everyone sees whether it is connected.
+ *   disconnect it; everyone sees whether it is connected. Anyone, guests
+ *   included, connects their own Slack account once the workspace is
+ *   connected. Everyone but guests sees the people Zeke read from Slack;
+ *   only the owner and admins match them to members by hand.
  * - Anyone but the owner can leave. Nobody changes their own role or removes
  *   themselves through the member routes; leaving is its own action.
  *
@@ -107,6 +110,19 @@ export const canManageInvites = (role: WorkspaceRole) => runsWorkspace(role);
  * connected.
  */
 export const canManageSlack = (role: WorkspaceRole) => runsWorkspace(role);
+
+/**
+ * Seeing the people Zeke read from the connected Slack workspace, and who
+ * each is in Zeke: everyone but guests. A guest sees only the people of
+ * the channels they were invited to, never the whole directory.
+ */
+export const canSeeSlackPeople = (role: WorkspaceRole) => role !== "guest";
+
+/**
+ * Matching a Slack person to a member by hand, or undoing a match: the
+ * owner and admins, who also refresh the people from Slack.
+ */
+export const canMatchSlackPeople = (role: WorkspaceRole) => runsWorkspace(role);
 
 /**
  * Creating an invite link that gives `inviteRole`. Admin links are the

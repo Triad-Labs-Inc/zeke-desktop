@@ -57,7 +57,6 @@ import {
   type ListEditing,
   MessageEditBox,
   PendingEditText,
-  useAnnouncedLine,
 } from "./message-edit.tsx";
 import {
   BarReactions,
@@ -70,6 +69,7 @@ import { FileTileList } from "./file-tile.tsx";
 import { filesKeyOf, filesNotCarriedOverHeight, filesOfKey } from "../lib/messageFiles.ts";
 import { FilesNotCarriedOver, MessageFiles } from "./message-files.tsx";
 import { useFilesHeight } from "../lib/filesWidth.ts";
+import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { AvatarGroup } from "./ui/avatar.tsx";
 import { Button } from "./ui/button.tsx";

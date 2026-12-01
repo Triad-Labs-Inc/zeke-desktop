@@ -29,6 +29,10 @@ export const refusalStatuses = {
   SlackTeamTaken: 409,
   SlackAlreadyConnected: 409,
   SlackTooManyAttempts: 409,
+  SlackNotConnected: 409,
+  SlackOtherTeam: 409,
+  SlackPersonNotFound: 404,
+  SlackMatchTaken: 409,
 } as const;
 
 /** The tag of a refusal the server answers with (see {@link refusalStatuses}). */
