@@ -347,6 +347,18 @@ export const zekeTextWithPeople = (
 export const comparableText = (text: string) =>
   text.normalize("NFC").replaceAll("\uFE0F", "").replaceAll("\uFE0E", "").trim();
 
+/**
+ * A Slack text read back as Zeke would hold it, comparable with another:
+ * the one rule of "this Slack text is the one Zeke sent", for an event of
+ * a post (`ownPost`) and for the lost call's read (`slackOutbound.ts`).
+ * Both sides read through the converter with the same people, so Slack's
+ * own rewriting (a link as `<url>`, an emoji as `:name:`) does not count.
+ */
+export const comparableSlackText = (
+  slackText: string,
+  named: ReadonlyArray<SlackPersonNamed>,
+): string => comparableText(zekeTextWithPeople(slackText, named));
+
 /** How long an event waits for the answer of a post of the same Slack user whose call is out. */
 const echoWaitSeconds = 5;
 
@@ -809,7 +821,6 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
     linked: LinkedChannel,
     message: SlackMessage,
     threadTs: string | null,
-    text: string,
     attempts: number,
   ): Effect.Effect<"adopted" | "none", RetryLater | GiveUp> =>
     Effect.gen(function* () {
@@ -825,12 +836,19 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       if (mapped.some((row) => !row.skipped)) {
         return "none";
       }
-      const shown = comparableText(text);
+      const shownText = slackTextOf(message);
+      const shown = comparableSlackText(
+        shownText,
+        yield* query(findSlackPeopleNamed(linked, slackUserIdsIn(shownText)), attempts),
+      );
       for (const post of out) {
         if (post.threadTs !== threadTs) {
           continue;
         }
-        const sent = comparableText(yield* zekeTextOf(linked, post.sentText, attempts));
+        const sent = comparableSlackText(
+          post.sentText,
+          yield* query(findSlackPeopleNamed(linked, slackUserIdsIn(post.sentText)), attempts),
+        );
         if (
           sent === shown &&
           (yield* query(adoptSlackPost(linked, { jobId: post.id, slackTs: message.ts }), attempts))
@@ -895,7 +913,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         yield* query(recordSkippedSlackMessage(linked, { slackTs: message.ts }), attempts);
         return;
       }
-      if ((yield* ownPost(linked, message, threadTs, text, attempts)) === "adopted") {
+      if ((yield* ownPost(linked, message, threadTs, attempts)) === "adopted") {
         return;
       }
       const openInSlackUrl = hasInteractiveParts(message)

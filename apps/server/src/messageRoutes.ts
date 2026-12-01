@@ -141,9 +141,8 @@ import { Slack } from "./Slack.ts";
  *   the same command (`tellReactionChanged`).
  * - In a channel synced with Slack (`slackOutbound.ts` in `@zeke/db`), a
  *   send, an edit, a delete and a reaction need the person's own
- *   connected Slack account (403 `WorkspaceActionNotAllowed` with
- *   `slackAccountNeededRefusal`), a text at most `slackTextMaxLength`
- *   (400 `InvalidWorkspaceRequest`), and nobody deletes another's message
+ *   connected Slack account (403 `SlackAccountNeeded`), a text at most
+ *   `slackTextMaxLength` (400 `SlackTextTooLong`), and nobody deletes another's message
  *   there; each write's job to Slack is handed to the live queue after
  *   the commit (`Slack.sendToSlack`). `POST messages/<messageId>/slack-retry`,
  *   with no body but `content-type: application/json`: Try again for what

@@ -38,7 +38,9 @@ import {
   MessageNotFound,
   reactionRefusals,
   ReplyNotAllowed,
+  SlackAccountNeeded,
   slackAccountNeededRefusal,
+  SlackTextTooLong,
   slackMessageRefusal,
   slackModeratorRefusal,
   slackTextTooLongMessage,
@@ -118,13 +120,13 @@ const fromSlack = new WorkspaceActionNotAllowed({ message: slackMessageRefusal }
  * own Slack account is not connected: what they write goes to Slack as
  * them, so they connect it first.
  */
-const slackAccountNeeded = new WorkspaceActionNotAllowed({ message: slackAccountNeededRefusal });
+const slackAccountNeeded = new SlackAccountNeeded({ message: slackAccountNeededRefusal });
 
 /** The answer to an owner's or admin's delete of another's message in a channel synced with Slack. */
 const slackModerator = new WorkspaceActionNotAllowed({ message: slackModeratorRefusal });
 
 /** The answer to a message or an edit longer than Slack takes, in a channel synced with Slack. */
-const slackTextTooLong = new InvalidWorkspaceRequest({ message: slackTextTooLongMessage });
+const slackTextTooLong = new SlackTextTooLong({ message: slackTextTooLongMessage });
 
 /** The refusals every write in a channel synced with Slack may answer. */
 const slackWriteFailures = {
@@ -206,6 +208,8 @@ export class Messages extends Context.Service<
       | InvalidWorkspaceRequest
       | FileNotFound
       | FileNotReady
+      | SlackAccountNeeded
+      | SlackTextTooLong
     >;
 
     /**
@@ -233,7 +237,12 @@ export class Messages extends Context.Service<
       },
     ) => Effect.Effect<
       EditedMessage,
-      ChannelWriteFailure | ConversationPersonGone | MessageNotFound | InvalidWorkspaceRequest
+      | ChannelWriteFailure
+      | ConversationPersonGone
+      | MessageNotFound
+      | InvalidWorkspaceRequest
+      | SlackAccountNeeded
+      | SlackTextTooLong
     >;
 
     /**
@@ -246,7 +255,7 @@ export class Messages extends Context.Service<
     readonly remove: (
       access: ChannelAccess,
       input: { readonly messageId: string },
-    ) => Effect.Effect<DeletedMessage, ChannelWriteFailure | MessageNotFound>;
+    ) => Effect.Effect<DeletedMessage, ChannelWriteFailure | MessageNotFound | SlackAccountNeeded>;
 
     /**
      * Adds (`on`) or takes back the person's reaction `emoji` (already
@@ -262,20 +271,24 @@ export class Messages extends Context.Service<
       input: { readonly messageId: string; readonly emoji: string; readonly on: boolean },
     ) => Effect.Effect<
       ReactionSet,
-      ChannelWriteFailure | ConversationPersonGone | MessageNotFound | TooManyReactions
+      | ChannelWriteFailure
+      | ConversationPersonGone
+      | MessageNotFound
+      | TooManyReactions
+      | SlackAccountNeeded
     >;
 
     /**
      * Try again, for what the person wrote here that did not reach Slack
      * (their failed jobs of message `messageId`, `retrySlackJobs`): queued
      * again as their Slack user now. Only in a channel synced with Slack,
-     * with their own account connected (403 `WorkspaceActionNotAllowed`
+     * with their own account connected (403 `SlackAccountNeeded`
      * otherwise); nothing failed answers no ids.
      */
     readonly retrySlack: (
       access: ChannelAccess,
       input: { readonly messageId: string },
-    ) => Effect.Effect<SlackJobsRetried, ChannelWriteFailure>;
+    ) => Effect.Effect<SlackJobsRetried, ChannelWriteFailure | SlackAccountNeeded>;
 
     /** The messages changed after change `changedAfter`, at most `limit`. */
     readonly listChangedAfter: (
