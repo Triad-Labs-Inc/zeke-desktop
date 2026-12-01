@@ -308,11 +308,13 @@ A pnpm workspace run by Turborepo.
   Slack's request signatures; `slackTokens.ts`, the tokens' encryption;
   `slackOAuth.ts`, the scopes and the authorize address;
   `slackSetUp.ts`, its four optional secrets and `SLACK_READ_MARKS`;
-  `slackRoutes.ts`, the
-  routes; `callbackPage.ts`, the page Slack sends the browser back to);
-  `slack/manifest.yaml`, the Slack app's settings file;
-  `test/fakeSlack.ts`, the local stand-in for Slack the tests use. See
-  "Slack bridge on the server" below. `scripts/devTunnel.ts`,
+  `slackRoutes.ts`, the routes; `callbackPage.ts`, the page Slack sends
+  the browser back to; `peopleRead.ts`, reading Slack's people;
+  `slackUsers.ts`, a Slack user object read into what is kept;
+  `peopleCursor.ts`, the People tab's cursor); `slack/manifest.yaml`, the
+  Slack app's settings file; `test/fakeSlack.ts`, the local stand-in for
+  Slack the tests use, and `test/slackTestTeam.ts`, the Slack routes' test
+  harness. See "Slack bridge on the server" below. `scripts/devTunnel.ts`,
   `tunnelConfig.ts` (the config file and the redaction) and
   `tunnelChildren.ts` (the children, as process groups) are
   `pnpm dev:tunnel`.
@@ -352,7 +354,8 @@ A pnpm workspace run by Turborepo.
   strict Schema of the published `release-notes.json`. `Slack.ts` holds
   the Slack routes' Schemas, `DesktopSlack.ts` the window's view of them,
   and `desktopSlackLinks.ts` the app link that finishes a connection
-  (`<scheme>://slack#code=…`), with no Effect import.
+  (`<scheme>://slack#code=…`) and `slackPeopleLimits.ts` the People
+  tab's limits, with no Effect import.
 - `packages/db`: the only code that talks to Postgres. It holds the Drizzle
   schema, the committed migrations that drizzle-kit generates from it, and
   the database connection, and the routing notes of live delivery
@@ -360,7 +363,8 @@ A pnpm workspace run by Turborepo.
   (`threadReads.ts`), and message files' rows (`messageFiles.ts`, which
   says the rules and re-exports `messageFileUploads.ts`,
   `messageFileReads.ts` and `messageFileRemoval.ts`), and a workspace's
-  Slack connection (`slackConnections.ts`). It
+  Slack connection (`slackConnections.ts`) and the people read from its
+  Slack (`slackPeople.ts`). It
   exports operations and keeps its tables private, so the checks of design
   decision 1 live in one place. Better
   Auth's tables live here too, and reach Better Auth only through
@@ -466,6 +470,13 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    callback did not keep, sweeping expired attempts, and claiming and
    settling the revocation queue (`slack_tokens_to_revoke`, which acts
    for nobody and has no foreign key: a queued token outlives its row).
+   Reading a workspace's people from Slack acts for nobody
+   (`packages/db/src/slackPeople.ts` lists the steps): it takes a lease
+   on, and saves pages for, a workspace id read from a connected
+   `slack_workspaces` row, only while that row is still connected to the
+   same Slack team, and answers ids and encrypted tokens only; a
+   `user_change` or `team_join` event saves one person for the workspace
+   whose connected row has the event's team.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -2820,7 +2831,42 @@ the steps are the header of
   (`hourlySweeps.ts`): one failing never skips the other.
 - Every change tells the workspace's room `SlackChanged`, from our rows'
   workspace id only (`tellSlackChanged`, `tellSlackChangedAfter` for an
-  event's write). Nothing is added to sending or loading a channel.
+  event's write or a read of people). Nothing is added to sending or
+  loading a channel.
+- A member's own account (`purpose` `own`) is anyone's, guests
+  included, once the workspace is connected: a guest reads linked
+  channels within their limits and may write in them as themselves.
+  Slack's address names the connected team (`team=`, only a hint), so
+  the finish checks the team again (`SlackOtherTeam`). One Slack account
+  belongs to one member of a workspace (the partial unique index on
+  `slack_accounts`). Disconnecting it revokes its token by the rule
+  above (`noOtherConnectedAccount`).
+- Slack's people (`slack_people`; `slackPeople.ts` says the rules) are
+  read with `users.list` (Tier 2: a page of 200 every 3 seconds,
+  `peopleRead.ts`) with a connected account's token, after a workspace
+  connects, on Refresh, and a day after the last read, within a time
+  budget: 8 seconds after a request (inside `Rooms.inBackground`'s 10),
+  30 a workspace in the hourly sweep. Each page is saved with its next
+  cursor under the read's lease, so a read cut short goes on where it
+  stopped, and Slack's `Retry-After` pauses it in Postgres; never read
+  the whole list in one request. A token Slack ends turns that account
+  `revoked` and the next is tried.
+- Email matching (`email`) is for a person of the connected Slack
+  workspace with an active member's email, in any case; an admin's
+  match (`admin`) and "Not in Zeke" (`admin_unmatched`) win over it, and
+  apps and people of another company are never matched. Matches are
+  worked out again lazily: after a read, after an event for that person,
+  and before the People tab's first page. Joining or leaving a
+  workspace writes nothing here; keep it so. Every write of
+  `slack_people`, and of `slack_people_reads` from a member or a page,
+  takes the workspace's Slack lock (`lockSlackOf`, `slackLock.ts`) first.
+- An email is kept only for matching and never answered, logged or sent
+  to the window; nor is a Slack id (a person's id in the answers is
+  Zeke's own). `is_app_user` is no app (it says the person authorized
+  the calling app): an app is `is_bot`, `is_workflow_bot` or Slackbot.
+- A `user_change` (sent for status changes too) costs one upsert that
+  writes nothing unless something kept changed, and tells the room only
+  when the People tab would show something else (a new person, a match).
 
 ### Slack in the desktop app
 
@@ -2864,9 +2910,22 @@ the steps are the header of
   (`reloadSlack`, never through `act`: a failure shows nothing) only
   while Settings › Slack is on screen, which is also when the person
   comes back from the browser.
-- The person's own Slack account has no row in this layer; an owner or
-  admin whose own token stopped working sees the workspace's row say so,
-  with Connect again (the workspace connect).
+- The person's own Slack account is its own row, "Your Slack account",
+  for every member (`OwnAccountRow` in `slack-settings.tsx`): its connect
+  is `purpose` `own`, its code handling the same attempt-tied one
+  (`connectingPurpose` in the view says which row a connection under way
+  belongs to), and a revoked account says why (`revokedReason`) with
+  Connect again for the person's own account. The workspace's row no
+  longer offers it.
+- The People tab (`slack-people.tsx`) loads only once the window opens
+  it, one search at a time, page by page (`startPeopleLoad` in
+  `slackLists.ts`); a reload after `SlackChanged` loads the search shown
+  again from its first page, keeping what is on screen until its
+  answer. The window sends a search after a pause in typing, never per
+  key. The tabs (`components/ui/tabs.tsx`) hold only People for now;
+  Channels goes first once it exists.
+- A Slack person's picture is initials tinted by `avatarTint` of the
+  person's Zeke id, square for an app: the window fetches no picture.
 
 ### Guests
 
@@ -3373,6 +3432,16 @@ has run only against the stand-in), a person declining the optional
 scopes on Slack's real page, two developers' redirect URLs on one test
 Slack app (`slack-app.md`), and `pnpm dev:tunnel`'s process groups with a real `workerd`
 (only fake children in `test/tunnelConfig.test.ts`).
+
+The bridge's second layer (one's own Slack account, Slack's people and
+matching them) has run only in tests the same way: the stand-in answers
+`users.list`, `users.info` and `team.info` in the documented shapes. Not
+run against real Slack: `users.list` paging and its rate limit, emails
+with `users:read.email`, `team.info` for another company's team with a
+user token (not documented; a refusal leaves the name empty), the
+`team=` hint for a second person's install, and `user_change` and
+`team_join` as user events. The own-account row, the People tab, its
+tabs and the match dialog have run only in jsdom.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
