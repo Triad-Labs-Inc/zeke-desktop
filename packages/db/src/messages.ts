@@ -21,6 +21,7 @@ import {
 } from "./channels.ts";
 import { isListedFor } from "./conversationLists.ts";
 import { latestChangeOf, latestSequenceOf } from "./latestSequence.ts";
+import { checkedPosition, livePositionNow } from "./messagePositions.ts";
 import { attachFiles, type MessageFileNotFound, type MessageFileNotReady } from "./messageFiles.ts";
 import {
   checkMentionClaims,
@@ -365,6 +366,7 @@ export const sendMessage = (
           authorUserId: actor.userId,
           slackAuthorId: null,
           onlineUserIds: input.onlineUserIds ?? [],
+          positionsReady: channel.positionsReady,
         });
         if (fileIds.length > 0) {
           yield* attachFiles(tx, access, { messageId: inserted.messageId, fileIds });
@@ -410,6 +412,11 @@ export interface MessageToInsert {
   readonly slackAuthorId: string | null;
   /** Read only for a text with `<!here>`. */
   readonly onlineUserIds: ReadonlyArray<string>;
+  /**
+   * The channel's `positions_ready`, read in the statement that locked
+   * it: only then does the row take a position (`messagePositions.ts`).
+   */
+  readonly positionsReady: boolean;
 }
 
 /**
@@ -420,9 +427,15 @@ export interface MessageToInsert {
  * as a mention for (`null` for nobody). {@link sendMessage} and the Slack
  * writer (`slackMessages.ts`) both write through it, so a message from
  * Slack is the same row, counted and mentioned the same way.
+ *
+ * In a channel that is `positions_ready`, the insert also takes the next
+ * position of Zeke's rows (`livePositionSql`): one probe at the end of
+ * the `(channel_id, position)` unique index inside the insert, no
+ * statement more.
  */
 export const insertMessage = (tx: Transaction, scope: ChannelScope, input: MessageToInsert) =>
   Effect.gen(function* () {
+    const position = input.positionsReady ? yield* livePositionNow(scope) : null;
     const [inserted] = yield* tx
       .insert(messages)
       .values({
@@ -438,12 +451,16 @@ export const insertMessage = (tx: Transaction, scope: ChannelScope, input: Messa
         mentions: input.mentions,
         fileCount: input.fileCount,
         slackAuthorId: input.slackAuthorId,
+        position,
       })
-      .returning({ id: messages.id })
+      .returning({ id: messages.id, position: messages.position })
       .pipe(Effect.mapError(toDatabaseError));
     if (inserted === undefined) {
       // `insert ... returning` gives back the row it wrote.
       return yield* Effect.die(new Error("Saving a message returned no row."));
+    }
+    if (inserted.position !== null) {
+      yield* checkedPosition(inserted.position);
     }
     if (input.parentMessageId !== null) {
       // The people it names by name follow the thread from now on.

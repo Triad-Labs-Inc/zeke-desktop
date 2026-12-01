@@ -333,6 +333,11 @@ export {
 } from "./slackAuthors.ts";
 export { copyLowerTs, type SlackHistoryStatus } from "./historyBand.ts";
 export {
+  backfillMessagePositions,
+  type PositionBackfillRun,
+  positionBatchSize,
+} from "./messagePositions.ts";
+export {
   clearSlackLiveReadWaiting,
   type ClosedLinkFailure,
   failSlackHistoryCopy,

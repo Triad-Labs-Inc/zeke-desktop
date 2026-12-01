@@ -23,6 +23,7 @@ import { hasEntry, isListedFor } from "./conversationLists.ts";
 import { WorkspaceMemberNotFound } from "./members.ts";
 import { copyHistory } from "./historyCopy.ts";
 import { readLatestSequence } from "./messageRows.ts";
+import { checkedPosition, livePositionNow } from "./messagePositions.ts";
 import {
   channelMembers,
   channels,
@@ -576,7 +577,9 @@ const restoreReach = (tx: Transaction, workspaceId: string, channelId: string, u
  * to `readThrough`: 0 for a new conversation, whose every entry is
  * addressed to them, or the last sequence of a history about to be copied
  * into it, which is not new (`readPositions.ts`). Call it only after
- * locking their member rows and {@link checkPeople}.
+ * locking their member rows and {@link checkPeople}. `positionsReady` is
+ * true but for a copy of a history whose conversation is not ready yet,
+ * whose copied rows have no position either (`messagePositions.ts`).
  */
 const createConversation = (
   tx: Transaction,
@@ -584,6 +587,7 @@ const createConversation = (
   actorUserId: string,
   peopleIds: ReadonlyArray<string>,
   readThrough: number,
+  positionsReady: boolean,
 ) =>
   Effect.gen(function* () {
     const [created] = yield* tx
@@ -594,6 +598,7 @@ const createConversation = (
         visibility: "private",
         peopleKey: peopleKey(peopleIds),
         createdBy: actorUserId,
+        positionsReady,
       })
       .returning({ id: channels.id })
       .pipe(Effect.mapError(toDatabaseError));
@@ -740,6 +745,7 @@ export const startConversation = (
             member.userId,
             peopleIds,
             0,
+            true,
           );
         } else {
           channelId = existing.id;
@@ -764,10 +770,13 @@ const historyLine = (input: {
   readonly sequence: number;
   readonly authorUserId: string;
   readonly event: PeopleAddedEvent;
+  /** The next position of Zeke's rows (`livePositionSql`), or `null` in a channel not ready. */
+  readonly position: SQL | null;
 }) => ({
   workspaceId: input.workspaceId,
   channelId: input.channelId,
   sequence: input.sequence,
+  position: input.position,
   authorUserId: input.authorUserId,
   // Made here, not by a client: no request can write a history line.
   clientMessageId: crypto.randomUUID(),
@@ -853,7 +862,7 @@ export const addConversationPeople = (
     const key = peopleKey(peopleIds);
     const write = inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const { actor, memberRows } = yield* lockChannel(
+        const { actor, channel, memberRows } = yield* lockChannel(
           tx,
           access,
           peopleIds.filter((userId) => userId !== access.userId),
@@ -895,6 +904,9 @@ export const addConversationPeople = (
           actor.userId,
           peopleIds,
           history === "shared" ? originalLatest : 0,
+          // A copied history keeps its rows' positions, which the
+          // original may not have yet.
+          history === "shared" ? channel.positionsReady : true,
         );
         if (history === "shared") {
           yield* copyHistory(tx, access, channelId);
@@ -907,7 +919,13 @@ export const addConversationPeople = (
           original: originalLatest + 1,
           conversation: (history === "shared" ? originalLatest : 0) + 1,
         };
-        yield* tx
+        const conversationReady = history === "shared" ? channel.positionsReady : true;
+        // Each line reads its own channel's largest position in the insert.
+        const originalPosition = channel.positionsReady ? yield* livePositionNow(access) : null;
+        const conversationPosition = conversationReady
+          ? yield* livePositionNow({ workspaceId: access.workspaceId, channelId })
+          : null;
+        const written = yield* tx
           .insert(messages)
           .values([
             historyLine({
@@ -916,6 +934,7 @@ export const addConversationPeople = (
               sequence: lines.original,
               authorUserId: actor.userId,
               event,
+              position: originalPosition,
             }),
             historyLine({
               workspaceId: access.workspaceId,
@@ -923,9 +942,16 @@ export const addConversationPeople = (
               sequence: lines.conversation,
               authorUserId: actor.userId,
               event,
+              position: conversationPosition,
             }),
           ])
+          .returning({ position: messages.position })
           .pipe(Effect.mapError(toDatabaseError));
+        for (const line of written) {
+          if (line.position !== null) {
+            yield* checkedPosition(line.position);
+          }
+        }
         yield* openFor(tx, access.workspaceId, channelId, actor.userId);
         return {
           conversation: yield* readConversation(tx, access.workspaceId, actor.userId, channelId),

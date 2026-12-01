@@ -144,6 +144,7 @@ export const createWorkspace = (input: {
             visibility: "public",
             isGeneral: true,
             createdBy: input.userId,
+            positionsReady: true,
           })
           .returning({ id: channels.id })
           .pipe(Effect.mapError(toDatabaseError));
@@ -423,6 +424,7 @@ export const restoreConversations = (tx: Transaction, workspaceId: string, userI
           visibility: "private",
           peopleKey: peopleKey([userId]),
           createdBy: userId,
+          positionsReady: true,
         })
         // Their notes from an earlier membership, kept in `conversation_people`.
         .onConflictDoNothing({ target: [channels.workspaceId, channels.peopleKey] })

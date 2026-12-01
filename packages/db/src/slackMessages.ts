@@ -457,8 +457,9 @@ export const mappedIn = (
  * visibility moved since the link was found (else
  * {@link SlackLinkChanged}), moving the link's `last_seen_ts` forward to
  * `seenTs` when given (the newest Slack message synced, for copying what
- * was missed when the pair is linked again). Answers the channel's kind
- * and visibility, or `undefined` when the link is gone.
+ * was missed when the pair is linked again). Answers the channel's kind,
+ * visibility and `positions_ready` (read under the lock, for a write's
+ * positions: `messagePositions.ts`), or `undefined` when the link is gone.
  *
  * With `slackPersonId` (a message's author, a reaction's reactor), it also
  * answers the active member matched to that Slack person now
@@ -487,6 +488,7 @@ export const lockLinked = (
         : {
             kind: locked.kind,
             visibility: locked.visibility,
+            positionsReady: locked.positionsReady,
             authorUserId:
               slackPersonId === undefined ? null : (locked.authors.get(slackPersonId) ?? null),
           },
@@ -509,7 +511,12 @@ export const lockLinkedWithAuthors = (
 ) =>
   Effect.gen(function* () {
     const [channel] = yield* tx
-      .select({ kind: channels.kind, visibility: channels.visibility })
+      .select({
+        kind: channels.kind,
+        visibility: channels.visibility,
+        // Read under the lock, so it holds until the write commits.
+        positionsReady: channels.positionsReady,
+      })
       .from(channels)
       .where(and(eq(channels.id, linked.channelId), eq(channels.workspaceId, linked.workspaceId)))
       .for("update")
@@ -577,7 +584,12 @@ export const lockLinkedWithAuthors = (
       .pipe(Effect.mapError(toDatabaseError));
     return link === undefined
       ? undefined
-      : { kind: channel.kind, visibility: channel.visibility, authors };
+      : {
+          kind: channel.kind,
+          visibility: channel.visibility,
+          positionsReady: channel.positionsReady,
+          authors,
+        };
   });
 
 /**
@@ -692,6 +704,7 @@ export const sendSlackMessage = (
           authorUserId: channel.authorUserId,
           slackAuthorId: input.author.slackPersonId,
           onlineUserIds: input.onlineUserIds,
+          positionsReady: channel.positionsReady,
         });
         if (own === undefined) {
           yield* tx

@@ -12,7 +12,7 @@
 
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import { isAlwaysInGeneral } from "@zeke/shared/workspacePermissions";
-import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, or, type SQL, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import {
   Database,
@@ -26,6 +26,7 @@ import {
   channels,
   messageFiles,
   messageMentions,
+  messagePositionBackfills,
   messages,
   slackAccounts,
   slackChannelReads,
@@ -51,6 +52,20 @@ import {
   messageReactions,
 } from "./schema.ts";
 import { maxSlackHistoryHolds } from "./slackHistory.ts";
+
+/**
+ * For the bulk inserts below: the position of the `n`th row (from 1) of
+ * one insert into a channel, as `livePositionSql` gives one at a time, by
+ * Postgres' clock; null while the channel is not `positions_ready`.
+ */
+const testPositionOf = (channelId: string, n: SQL) =>
+  sql`(select case when channel.positions_ready then greatest(
+        2 * (extract(epoch from clock_timestamp()) * 1000000)::bigint + 1,
+        latest.m + 2 - mod(latest.m + 1, 2)) + 2 * (${n} - 1) end
+      from ${channels} as channel,
+        (select coalesce(max(position), 0) as m from ${messages}
+          where channel_id = ${channelId}::uuid) as latest
+      where channel.id = ${channelId}::uuid)`;
 import { lockSlackOf } from "./slackLock.ts";
 import { addToGeneralChannel, peopleKey, restoreConversations } from "./workspaces.ts";
 
@@ -245,10 +260,10 @@ export const insertMessagesForTests = (input: {
     const copiedFromSlack = input.copiedFromSlack ?? false;
     yield* drizzle
       .execute(
-        sql`insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, parent_message_id, copied_from_slack)
+        sql`insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, parent_message_id, copied_from_slack, position)
           select ${input.workspaceId}::uuid, ${input.channelId}::uuid, latest.sequence + n,
             ${input.authorUserId}, gen_random_uuid(), 'Message ' || n, ${parentMessageId}::uuid,
-            ${copiedFromSlack}::boolean
+            ${copiedFromSlack}::boolean, ${testPositionOf(input.channelId, sql`n`)}
           from generate_series(1, ${input.count}::int) as n,
             (select coalesce(max(sequence), 0) as sequence from ${messages}
               where channel_id = ${input.channelId}::uuid) as latest`,
@@ -790,11 +805,14 @@ export const channelRowsForTests = (channelId: string) =>
       .select({
         id: messages.id,
         sequence: messages.sequence,
+        position: messages.position,
         text: messages.text,
         parentMessageId: messages.parentMessageId,
         alsoInChannel: messages.alsoInChannel,
         deletedAt: messages.deletedAt,
         createdAt: messages.createdAt,
+        // In microseconds, which a Date cannot hold.
+        createdMicros: sql<string>`(extract(epoch from ${messages.createdAt}) * 1000000)::bigint::text`,
         slackHistory: messages.slackHistory,
         authorUserId: messages.authorUserId,
         replyCount: messages.replyCount,
@@ -823,6 +841,7 @@ export const slackHistoryCopiesForTests = (channelId: string) =>
         failure: slackHistoryCopies.failure,
         waiting: slackHistoryCopies.waiting,
         top: slackHistoryCopies.top,
+        topPosition: slackHistoryCopies.topPosition,
         boundaryTs: slackHistoryCopies.boundaryTs,
         fromTs: slackHistoryCopies.fromTs,
         walkTs: slackHistoryCopies.walkTs,
@@ -1282,9 +1301,10 @@ export const insertSlackMessagesForTests = (input: {
             )}]::text[]`}) with ordinality as given(ts, n)
           ),
           written as (
-            insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text)
+            insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, position)
             select ${input.workspaceId}::uuid, ${input.channelId}::uuid, latest.sequence + given.n,
-              ${input.authorUserId}, gen_random_uuid(), 'Note ' || given.ts
+              ${input.authorUserId}, gen_random_uuid(), 'Note ' || given.ts,
+              ${testPositionOf(input.channelId, sql`given.n`)}
             from given,
               (select coalesce(max(sequence), 0) as sequence from ${messages}
                 where channel_id = ${input.channelId}::uuid) as latest
@@ -1337,3 +1357,90 @@ const analyzeMessages: Effect.Effect<void, DatabaseError, Database> = Effect.gen
   const drizzle = drizzleOf(yield* Database);
   yield* drizzle.execute(sql`analyze ${messages}`).pipe(Effect.mapError(toDatabaseError));
 });
+
+/**
+ * Puts a channel back as it was before positions came: no message has a
+ * position, no copy a top position, and it is not `positions_ready`, so
+ * the backfill takes it. For tests only.
+ */
+export const forgetPositionsForTests = (channelId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        yield* tx
+          .update(messages)
+          .set({ position: null })
+          .where(eq(messages.channelId, channelId))
+          .pipe(Effect.mapError(toDatabaseError));
+        yield* tx
+          .update(slackHistoryCopies)
+          .set({ topPosition: null })
+          .where(eq(slackHistoryCopies.channelId, channelId))
+          .pipe(Effect.mapError(toDatabaseError));
+        yield* tx
+          .update(channels)
+          .set({ positionsReady: false })
+          .where(eq(channels.id, channelId))
+          .pipe(Effect.mapError(toDatabaseError));
+      }),
+    );
+  });
+
+/** Sets one message's `created_at`, as if it had been written then. For tests only. */
+export const setMessageTimeForTests = (messageId: string, createdAt: Date) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(messages)
+      .set({ createdAt })
+      .where(eq(messages.id, messageId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Gives one message a position, past whatever the channel's rules would
+ * give, for the tests of the integers JavaScript holds exactly. For tests
+ * only.
+ */
+export const setMessagePositionForTests = (messageId: string, position: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(messages)
+      .set({ position: sql`${position}::bigint` })
+      .where(eq(messages.id, messageId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** Whether a channel is `positions_ready`, and its backfill's progress row if any. For tests only. */
+export const positionStateForTests = (channelId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const [channel] = yield* drizzle
+      .select({ positionsReady: channels.positionsReady })
+      .from(channels)
+      .where(eq(channels.id, channelId))
+      .pipe(Effect.mapError(toDatabaseError));
+    const [progress] = yield* drizzle
+      .select({
+        phase: messagePositionBackfills.phase,
+        throughSequence: messagePositionBackfills.throughSequence,
+        rank: messagePositionBackfills.rank,
+      })
+      .from(messagePositionBackfills)
+      .where(eq(messagePositionBackfills.channelId, channelId))
+      .pipe(Effect.mapError(toDatabaseError));
+    return { positionsReady: channel?.positionsReady ?? false, progress: progress ?? null };
+  });
+
+/** Expires a channel's backfill lease, as if its runner had stopped. For tests only. */
+export const expirePositionLeaseForTests = (channelId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(messagePositionBackfills)
+      .set({ leaseUntil: sql`now() - interval '1 second'` })
+      .where(eq(messagePositionBackfills.channelId, channelId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });

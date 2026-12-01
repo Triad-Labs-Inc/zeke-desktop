@@ -371,6 +371,8 @@ const activateLink = (
     readonly channelId: string;
     readonly slackChannelId: string;
     readonly linkedBy: string;
+    /** The channel's `positions_ready`, read in the statement that locked it. */
+    readonly positionsReady: boolean;
   },
 ) =>
   Effect.gen(function* () {
@@ -387,7 +389,7 @@ const activateLink = (
     const historyCopyId = yield* reserveSlackHistory(
       tx,
       { workspaceId: input.workspaceId, channelId: input.channelId, userId: "" },
-      { linkId, fromTs },
+      { linkId, fromTs, positionsReady: input.positionsReady },
     );
     const historyCopyIds = [
       ...resumed.resumedIds,
@@ -631,6 +633,7 @@ const linkExisting = (member: WorkspaceMember, access: ChannelAccess, slackChann
           channelId: access.channelId,
           slackChannelId: slackChannel.slackChannelId,
           linkedBy: actor.userId,
+          positionsReady: channel.positionsReady,
         });
         return {
           linkId,
@@ -688,7 +691,13 @@ const linkNew = (member: WorkspaceMember, slackChannelRowId: string) =>
         }
         const [created] = yield* tx
           .insert(channels)
-          .values({ workspaceId: member.workspaceId, name, visibility, createdBy: actor.userId })
+          .values({
+            workspaceId: member.workspaceId,
+            name,
+            visibility,
+            createdBy: actor.userId,
+            positionsReady: true,
+          })
           .returning({ id: channels.id })
           .pipe(
             Effect.mapError(toDatabaseError),
@@ -723,6 +732,7 @@ const linkNew = (member: WorkspaceMember, slackChannelRowId: string) =>
           channelId: created.id,
           slackChannelId: slackChannel.slackChannelId,
           linkedBy: actor.userId,
+          positionsReady: true,
         });
         return {
           linkId,

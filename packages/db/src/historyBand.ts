@@ -18,6 +18,7 @@ import {
 } from "./Database.ts";
 import type { ChannelScope } from "./channels.ts";
 import { readLatestSequence } from "./messageRows.ts";
+import { nextLivePosition } from "./messagePositions.ts";
 import {
   channelMembers,
   messages,
@@ -223,6 +224,13 @@ export const stampRepliesUntil = (tx: Transaction, copyIds: ReadonlyArray<string
  * (an empty channel's `0.000000` among them) ends the copy with nothing
  * copied.
  *
+ * In a channel that is `positions_ready` (read under the link's lock of
+ * the channel), the hidden row takes the next position of Zeke's rows,
+ * the link's place by time, which the copy keeps as its `top_position`:
+ * every message it copies at or before the boundary sits below it
+ * (`messagePositions.ts`). One statement more, the channel's largest
+ * position.
+ *
  * Four statements, in the lock order (the copy row before the channel's
  * messages): the latest sequence, the copy, the hidden row, the read
  * positions.
@@ -233,12 +241,15 @@ export const reserveSlackHistory = (
   input: {
     readonly linkId: string;
     readonly fromTs: string | null;
+    /** The channel's `positions_ready`, read in the statement that locked it. */
+    readonly positionsReady: boolean;
   },
 ) =>
   Effect.gen(function* () {
     const latest = yield* readLatestSequence(tx, scope);
     const top = latest + historyBand;
     const noRoom = top > maxSequenceForBand;
+    const topPosition = input.positionsReady && !noRoom ? yield* nextLivePosition(tx, scope) : null;
     const [copy] = yield* tx
       .insert(slackHistoryCopies)
       .values({
@@ -248,6 +259,7 @@ export const reserveSlackHistory = (
         top: noRoom ? latest + 1 : top,
         fromTs: input.fromTs,
         repliesUntil: historyRepliesUntil,
+        topPosition,
         ...(noRoom ? { state: "failed" as const, failure: "no-room" as const } : {}),
       })
       .returning({ id: slackHistoryCopies.id })
@@ -269,6 +281,7 @@ export const reserveSlackHistory = (
         text: "",
         kind: "text",
         deletedAt: sql`now()`,
+        position: topPosition,
       })
       .pipe(Effect.mapError(toDatabaseError));
     yield* tx

@@ -465,8 +465,9 @@ export const findChannelAccess = (
  *    channel after `access` was read.
  *
  * It returns the actor with their role as it is now, the channel (with a
- * conversation's people key), the locked member rows and who of them is
- * in the channel. `messages.ts` and `conversations.ts` use it too;
+ * conversation's people key and whether it is `positions_ready`, which a
+ * write of a message reads here: `messagePositions.ts`), the locked member
+ * rows and who of them is in the channel. `messages.ts` and `conversations.ts` use it too;
  * `index.ts` does not export it.
  */
 export const lockChannel = (
@@ -490,6 +491,8 @@ export const lockChannel = (
         isGeneral: channels.isGeneral,
         createdBy: channels.createdBy,
         peopleKey: channels.peopleKey,
+        // Read under the lock, so it holds until the write commits.
+        positionsReady: channels.positionsReady,
       })
       .from(channels)
       .where(and(eq(channels.id, access.channelId), eq(channels.workspaceId, access.workspaceId)))
@@ -634,6 +637,8 @@ export const createChannel = (
             name: input.name,
             visibility: input.visibility,
             createdBy: actor.userId,
+            // A new channel writes positions from its first message.
+            positionsReady: true,
           })
           .returning({ id: channels.id })
           .pipe(Effect.mapError(toDatabaseError), Effect.mapError(nameInUseOr));
