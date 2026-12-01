@@ -315,7 +315,9 @@ A pnpm workspace run by Turborepo.
   `slackUsers.ts`, a Slack user object read into what is kept;
   `peopleCursor.ts` and `channelsCursor.ts`, the tabs' cursors in the
   format of `pageCursor.ts`; `slackChannelsRead.ts`, reading Slack's
-  channels; `slackInbound.ts`, the live queue's consumer;
+  channels; `slackInbound.ts`, the live queue's consumer of Slack's
+  events; `slackOutbound.ts`, its consumer of the jobs Zeke's writes
+  leave for Slack;
   `slackInbox.ts`, storing events, the inbox's sweep and the authors'
   rewrite's passes, spread into the service;
   `slackLiveQueue.ts`, the queue; `slackHistory.ts`, the history copy's
@@ -382,7 +384,8 @@ A pnpm workspace run by Turborepo.
   channels, the Slack events waiting (`slackInbox.ts`), Slack's messages
   (`slackMessages.ts`), their authors' rewrite (`slackAuthors.ts`) and
   each link's history copy (`slackHistory.ts`, with the band of sequences
-  it writes into in `historyBand.ts`). It
+  it writes into in `historyBand.ts`), and what Zeke writes to Slack as a
+  member (`slackOutbound.ts`). It
   exports operations and keeps its tables private, so the checks of design
   decision 1 live in one place. Better
   Auth's tables live here too, and reach Better Auth only through
@@ -519,7 +522,13 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    nobody, by the id of our own copy row its queue message carries, with
    a `LinkedChannel` built only from an active link of a connected
    workspace (`findLinkedChannelOfLink`), and holds and wakes stored
-   events by their row ids under that `LinkedChannel`.
+   events by their row ids under that `LinkedChannel`. What Zeke writes
+   to Slack (`slack_outbound`, `packages/db/src/slackOutbound.ts`): a
+   Zeke write inserts its job under its own `ChannelAccess`; the
+   consumer's steps act for nobody on the ids of our own job rows its
+   queue message carries, post only with the token of the job's author
+   as the job's Slack user (`findSlackJobToken`), and the echo checks
+   take a signed event's `LinkedChannel`.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -2351,6 +2360,9 @@ Each file's header has the details; the traps:
   Layout 15 adds `slack_history` and `copied_from_slack` (messages the
   Slack history copy wrote), keeping every run and the queue, on the
   same assumption.
+  Layout 16 adds `slack_not_sent` (1 on a message something the person
+  wrote about did not reach Slack), moving with `change`, keeping every
+  run and the queue, on the same assumption.
 - A run's span is on its channel row (`run_first`, `run_last`, layout
   5); reads stay inside it, and a stretch writes only its rows inside the
   span it claims. A run's gaps are legitimate, so a row deleted behind the
@@ -3667,6 +3679,58 @@ channel, newest first, through the history queue. Running it is
   every `<img>` asks again (`no-store`).
   The view carries only `hasPicture`; the initial shows meanwhile.
 
+### Writing to Slack from Zeke
+
+What a member writes in a channel synced with Slack goes to Slack as
+them, with their own token (layer 6). The steps are the header of
+`packages/db/src/slackOutbound.ts` and of
+`apps/server/src/slack/slackOutbound.ts`; the conversion is
+`zekeTextToSlack` in `packages/shared/src/slackText.ts`. The traps:
+
+- Synced means exactly what `findLinkedChannel` takes events for: an
+  active link of a connected workspace, its Slack channel open, and not
+  private with a public Zeke channel (`slackSyncOf`). There every write
+  (send, edit, delete, react, Try again) needs the writer's own
+  connected Slack account (`SlackAccountNeeded`, 403 with
+  `slackAccountNeededRefusal`), a text at most `slackTextMaxLength`
+  (4,000: `chat.update` refuses more and `chat.postMessage` splits more,
+  which one Zeke message cannot map to), and nobody deletes another's
+  message (`synced`, `slackModeratorRefusal`). A message from Slack is
+  edited or deleted from Zeke only by its own Slack author
+  (`isSlackAuthor`: the writer's connected Slack user is the message's),
+  never once the channel is not synced. Anyone who may write reacts.
+- The job is inserted in the write's own transaction (one index probe in
+  a channel not synced), and its id handed to the live queue after the
+  commit (`Slack.sendToSlack`); the hourly sweep sends a lost one again.
+  Only these four writes make jobs: Slack's writer (`slackMessages.ts`)
+  never does, so nothing from Slack goes back.
+- A job reads Zeke when it runs: the newest text, the reaction as Zeke
+  holds it now (a burst of presses is one add), a reply under its
+  parent's Slack `ts` (waiting while the parent's post is out). A
+  message's jobs run in order (`claimSlackJobs`). Never post with a
+  token other than the job's author's as the job's Slack user.
+- Echoes. Before a call the job is `posting` with its text. Slack's event
+  of a new message from that Slack user that the map lacks is taken for
+  the post whose text reads back the same (`adoptSlackPost`), or waits a
+  few seconds while one of theirs is out (60 s at most), so the answer
+  maps it first; an edit's or a reaction's event in the span of a job's
+  call from the same Slack user is ours (`isSlackEditEcho`, which moves
+  the map's version, `isSlackReactionEcho`). A member's reaction pressed
+  in Zeke and their Slack person's are one reaction: `setReaction` and
+  `setSlackReaction` each count the other's row as "theirs".
+- A post with no answer is `unknown`: its next try reads Slack since its
+  call for a message of that user with that text before posting again.
+- A failure (`slack_outbound.failure`) stamps its message, so the
+  author's read says `slackNotSent` and the window shows "Not sent to
+  Slack" with Try again (`POST …/slack-retry`); a deleted message shows
+  none (a failed delete is not seen). Slack's `Retry-After` pauses the
+  method for every consumer and counts no try; a dead token marks the
+  account (`withStoredToken`).
+- A message of files alone posts nothing, and one with files posts its
+  text only: layer 7 adds the files to the post job.
+
+### Guests
+
 ### Guests
 
 A guest sees only the channels they were invited to and can message only the
@@ -4230,6 +4294,20 @@ The Slack history copy has run only in tests, against the local
 Postgres, the stand-in for Slack, real SQLite files and jsdom: the
 history queue on Cloudflare, real Slack's history and its slow tier, and
 the line in a real window are for a maintainer to confirm.
+
+Writing to Slack from Zeke (layer 6) has run only in tests: the server
+against the local Postgres and the stand-in for Slack (`chat.postMessage`,
+`chat.update`, `chat.delete`, `reactions.add` and `reactions.remove` in
+the shapes of their pages, an answer lost, an event before the answer, a
+rate limit, a person not in the channel, a dead token, Try again), the
+desktop main process with the fake server, and the locked message box and
+"Not sent to Slack" only in jsdom. Nothing has posted to real Slack:
+whether a user-token post shows any app label, whether its event carries
+`client_msg_id` or the text Zeke sent unchanged (adoption reads both back
+through the converter, so Slack's own `<url>` and `:emoji:` rewriting is
+allowed for), the clock difference between Slack's `ts` and Postgres
+(the echo checks allow 15 seconds), real `Retry-After` on posts, and the
+box in a real window in both themes are for a maintainer to confirm.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

@@ -789,8 +789,7 @@ describe("Reacting to a message", () => {
 describe("Try again on what did not reach Slack", () => {
   it.effect("asks the server with the account's token, and says why when it refuses", () =>
     Effect.gen(function* () {
-      const ada_ = adaWorld();
-      const { world, liveWorld, engine, general, question, messageRoutes } = ada_;
+      const { world, liveWorld, engine, general, question, messageRoutes } = adaWorld();
       const retryPath = `${channelMessagesPath(engine, general.id)}/${question.id}/slack-retry`;
       yield* run(
         world,

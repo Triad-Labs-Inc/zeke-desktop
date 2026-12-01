@@ -588,7 +588,7 @@ class ZekeConverter {
           .split("\n")
           .map((line) => `> ${line}`)
           .join("\n");
-      case "paragraph":
+      default:
         return this.inlines(block.children);
     }
   }

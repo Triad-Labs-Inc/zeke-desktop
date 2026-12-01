@@ -359,9 +359,21 @@ export const claimSlackJobs = (
       .pipe(Effect.mapError(toDatabaseError));
     return rows
       .toSorted((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1))
-      .map(({ createdAt: _, state, ...row }) => ({
-        ...row,
-        state: state === "posting" || state === "unknown" ? state : ("queued" as const),
+      .map((row): SlackJob => ({
+        id: row.id,
+        workspaceId: row.workspaceId,
+        channelId: row.channelId,
+        linkId: row.linkId,
+        messageId: row.messageId,
+        userId: row.userId,
+        slackUserId: row.slackUserId,
+        kind: row.kind,
+        emoji: row.emoji,
+        state: row.state === "posting" || row.state === "unknown" ? row.state : "queued",
+        attempts: row.attempts,
+        postingAt: row.postingAt,
+        sentText: row.sentText,
+        threadTs: row.threadTs,
       }));
   }).pipe(Effect.withSpan("claimSlackJobs"));
 
@@ -1134,7 +1146,11 @@ export const retrySlackJobs = (access: ChannelAccess, input: { readonly messageI
         if (retried.length === 0) {
           return none;
         }
-        const change = yield* stampMessage(tx, { ...access, messageId: input.messageId });
+        const change = yield* stampMessage(tx, {
+          workspaceId: access.workspaceId,
+          channelId: access.channelId,
+          messageId: input.messageId,
+        });
         const done: SlackJobsRetried = { ids: retried.map((row) => row.id), change };
         return done;
       }),

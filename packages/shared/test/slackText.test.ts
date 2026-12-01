@@ -377,27 +377,27 @@ describe("zekeTextToSlack", () => {
   });
 });
 
-describe("zekeTextToSlack against crafted text", () => {
-  /** What the Zeke text counts, as the Slack mentions it may make. */
-  const countedAsSlack = (text: string) => {
-    const userIds = new Set<string>();
-    let channel = false;
-    let here = false;
-    for (const { token } of countedMentions(text)) {
-      if (token.kind === "person") {
-        const found = members[token.userId];
-        if (found?.kind === "slack") {
-          userIds.add(found.slackUserId);
-        }
-      } else if (token.kind === "channel") {
-        channel = true;
-      } else {
-        here = true;
+/** What the Zeke text counts, as the Slack mentions it may make. */
+const countedAsSlack = (text: string) => {
+  const userIds = new Set<string>();
+  let channel = false;
+  let here = false;
+  for (const { token } of countedMentions(text)) {
+    if (token.kind === "person") {
+      const found = members[token.userId];
+      if (found?.kind === "slack") {
+        userIds.add(found.slackUserId);
       }
+    } else if (token.kind === "channel") {
+      channel = true;
+    } else {
+      here = true;
     }
-    return { userIds, channel, here };
-  };
+  }
+  return { userIds, channel, here };
+};
 
+describe("zekeTextToSlack against crafted text", () => {
   const pieces = [
     "<@user-ada>",
     "<@user-linus>",

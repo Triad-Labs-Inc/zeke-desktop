@@ -1149,7 +1149,7 @@ export const setSlackReaction = (
         }
         // The common table expressions that write, ending with `written`
         // (Postgres takes data-modifying ones at the top level only).
-        const written = input.on
+        const writes = input.on
           ? sql`written as (
               insert into ${slackReactions}
                 (workspace_id, channel_id, message_id, emoji, slack_person_id, user_id,
@@ -1183,7 +1183,7 @@ export const setSlackReaction = (
               )`;
         const [stamped] = yield* tx
           .execute<{ readonly change: string | number }>(
-            sql`with ${written}
+            sql`with ${writes}
               update ${messages}
               set change = ${latestChangeOf(linked.workspaceId, linked.channelId)} + 1
               where ${messages.workspaceId} = ${linked.workspaceId}::uuid

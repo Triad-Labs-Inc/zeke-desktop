@@ -139,6 +139,16 @@ import { Slack } from "./Slack.ts";
  *   `MessagesChanged`, with the change the message took; a reaction added
  *   to someone else's message also tells its author `MessageReacted`, in
  *   the same command (`tellReactionChanged`).
+ * - In a channel synced with Slack (`slackOutbound.ts` in `@zeke/db`), a
+ *   send, an edit, a delete and a reaction need the person's own
+ *   connected Slack account (403 `WorkspaceActionNotAllowed` with
+ *   `slackAccountNeededRefusal`), a text at most `slackTextMaxLength`
+ *   (400 `InvalidWorkspaceRequest`), and nobody deletes another's message
+ *   there; each write's job to Slack is handed to the live queue after
+ *   the commit (`Slack.sendToSlack`). `POST messages/<messageId>/slack-retry`,
+ *   with no body but `content-type: application/json`: Try again for what
+ *   the person wrote about it that did not reach Slack; answers
+ *   `SlackSyncRetried`, and the room hears the message's new change.
  * - `GET messages/<messageId>/replies`, with an optional `before` and
  *   `limit` (no `after`): answers a `ThreadPage`, built by
  *   `threadRepliesPath`. A message id that is not a uuid, not a message of

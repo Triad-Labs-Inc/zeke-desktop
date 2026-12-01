@@ -16,6 +16,7 @@ import {
   listThreadReplies,
   MessageNotEditable,
   ReactionLimitReached,
+  SlackAccountNeeded,
   sendSlackMessage,
   setReaction,
   setSlackReaction,
@@ -1074,7 +1075,7 @@ describe("Slack's messages in a linked channel", () => {
             "reason" in outcomes.linusEdit ? outcomes.linusEdit.reason : null,
             "not-author",
           );
-          assert.strictEqual(outcomes.graceDelete._tag, "SlackAccountNeeded");
+          assert.instanceOf(outcomes.graceDelete, SlackAccountNeeded);
           assert.isDefined(outcomes.reaction.slackJobId);
           assert.isDefined(outcomes.edit.slackJobId);
           const after = only(yield* mainList(team, linked));

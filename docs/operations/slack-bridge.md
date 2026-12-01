@@ -312,6 +312,47 @@ What to look at:
   show: the server names such a person by their Slack id, and an app
   "Slack app".)
 
+## Writing to Slack
+
+What a member writes in a channel synced with Slack (a message, a reply,
+an edit, a delete, a reaction) is posted to Slack as them, with their own
+connected Slack account: Zeke Sync never posts as itself. Someone whose
+own account is not connected reads the channel but cannot write there:
+the app shows "Connect your Slack to write in this channel" in place of
+the message box. A message there is at most 4,000 characters (Slack's
+limit), and an owner or admin cannot delete someone else's message from
+Zeke (a Slack admin can, in Slack).
+
+Each write leaves a job (`slack_outbound`) that the live queue runs, in
+the order a message's jobs were made. Slack's `Retry-After` pauses that
+method for everyone and the job waits; a token Slack says is dead marks
+that person's account disconnected; Slack out of reach is tried again
+with the same backoff as events, at most 8 times. A job given up shows
+its author "Not sent to Slack" with Try again under the message. A
+message of files alone posts nothing yet, and one with files posts its
+text only.
+
+What to look at:
+
+- **A backlog.** `select state, count(*) from slack_outbound group by
+state`: many `queued` rows that stay means the consumer is not running
+  ("Zeke wrote N changes to Slack." in the Worker's logs when it is).
+  The hourly sweep sends again any job due for ten minutes that nothing
+  works on (up to 500 a run) and deletes jobs done with three days ago;
+  a failed job stays while its message does.
+- **Why jobs failed.** `select failure, count(*) from slack_outbound
+where state = 'failed' group by failure`: `account` (the author's own
+  Slack account is not connected, or is now another Slack user: they
+  connect it, then Try again), `not-in-channel` (they are not in the
+  Slack channel), `channel-closed` (it was archived), `too-long`,
+  `not-allowed` (Slack would not let them change that message, such as
+  an edit window that closed), `refused`, `unavailable` (Slack could not
+  be reached for every try).
+- **`unknown` jobs.** A post whose call got no answer. Its next try
+  first reads the channel for a message of that person with that text,
+  so it is not posted twice; Slack's own event of it usually settles it
+  first.
+
 ## The history copy
 
 Each link's copy is a row of `slack_history_copies` (a link made again

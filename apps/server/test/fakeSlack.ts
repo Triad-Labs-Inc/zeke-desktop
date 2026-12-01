@@ -256,6 +256,37 @@ const channelObject = (channel: FakeSlackChannel, userId: string, full: boolean)
     : {}),
 });
 
+/** A reaction on a message of the stand-in, as `conversations.history` gives it. */
+interface FakeReaction {
+  readonly name: string;
+  readonly users: ReadonlyArray<string>;
+  readonly count: number;
+}
+
+/** The reactions a stand-in message holds, those of the right shape only. */
+const fakeReactionsOf = (message: FakeSlackMessage): ReadonlyArray<FakeReaction> => {
+  const held: unknown = message["reactions"];
+  if (!Array.isArray(held)) {
+    return [];
+  }
+  return held.flatMap((entry: unknown) => {
+    if (typeof entry !== "object" || entry === null) {
+      return [];
+    }
+    const name: unknown = Reflect.get(entry, "name");
+    const users: unknown = Reflect.get(entry, "users");
+    return typeof name === "string" && Array.isArray(users)
+      ? [
+          {
+            name,
+            users: users.filter((user): user is string => typeof user === "string"),
+            count: users.length,
+          },
+        ]
+      : [];
+  });
+};
+
 /** A page of `items` from a stand-in cursor, or `undefined` for a cursor it never gave. */
 const pageOf = <T>(items: ReadonlyArray<T>, form: URLSearchParams) => {
   const cursor = form.get("cursor") ?? "";
@@ -752,23 +783,19 @@ export const makeFakeSlack = () => {
           return json({ ok: true, channel: channel.id, ts: target.ts });
         }
         const name = form.get("name") ?? "";
-        const reactions = (Array.isArray(target["reactions"]) ? target["reactions"] : []) as Array<{
-          name: string;
-          users: Array<string>;
-          count: number;
-        }>;
+        const reactions = fakeReactionsOf(target);
         const reaction = reactions.find((entry) => entry.name === name);
         const has = reaction?.users.includes(known.userId) === true;
         if (method === "reactions.add") {
           if (has) {
             return json({ ok: false, error: "already_reacted" });
           }
-          const users = [...(reaction?.users ?? []), known.userId];
+          const reactors = [...(reaction?.users ?? []), known.userId];
           full[index] = {
             ...target,
             reactions: [
               ...reactions.filter((entry) => entry.name !== name),
-              { name, users, count: users.length },
+              { name, users: reactors, count: reactors.length },
             ],
           };
           return json({ ok: true });
@@ -776,12 +803,12 @@ export const makeFakeSlack = () => {
         if (!has) {
           return json({ ok: false, error: "no_reaction" });
         }
-        const users = (reaction?.users ?? []).filter((user) => user !== known.userId);
+        const left = (reaction?.users ?? []).filter((user) => user !== known.userId);
         full[index] = {
           ...target,
           reactions: [
             ...reactions.filter((entry) => entry.name !== name),
-            ...(users.length === 0 ? [] : [{ name, users, count: users.length }]),
+            ...(left.length === 0 ? [] : [{ name, users: left, count: left.length }]),
           ],
         };
         return json({ ok: true });

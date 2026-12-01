@@ -349,7 +349,7 @@ export const setReaction = (
         if (input.on && !facts.emojiUsed && (facts.emojiCount ?? 0) >= maxReactionsPerMessage) {
           return yield* new ReactionLimitReached();
         }
-        const written = yield* writeReaction(tx, access, target);
+        const change = yield* writeReaction(tx, access, target);
         const reactsInSlack =
           sync !== undefined &&
           slackUserId !== null &&
@@ -362,7 +362,7 @@ export const setReaction = (
               emoji: input.emoji,
             })
           : undefined;
-        return { change: written, slackJobId };
+        return { change, slackJobId };
       }),
     );
     const [saved] = yield* selectMessages(drizzle, access, eq(messages.id, input.messageId)).pipe(
