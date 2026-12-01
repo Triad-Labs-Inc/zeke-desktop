@@ -18,11 +18,12 @@ import { Slack } from "./Slack.ts";
  *
  * The checks, in the channel routes' order: sign-in, `Workspaces.memberOf`,
  * `Channels.accessTo` (so a channel the person may not see is the one
- * `ChannelNotFound` before anything about a file); then a request a page
- * of another site made (`sec-fetch-site: cross-site`, which a browser
- * sends and the desktop app's main process never does) is refused, since a
- * cookie also signs a request in and a `GET` needs no preflight; then the
- * position, read as digits; then the file (the message id's shape and
+ * `ChannelNotFound` before anything about a file); then a request any
+ * other page made is refused (`isOwnRequest`: a `sec-fetch-site` other
+ * than `same-origin` or `none`, which a browser sends and the desktop
+ * app's main process never does), since a cookie also signs a request in
+ * and a `GET` needs no preflight; then the position, read as digits;
+ * then the file (the message id's shape and
  * the position's range are the database's checks). Every file
  * the person may not download is the one 404 `FileNotFound` body. Nobody
  * connected to Slack able to read it is 409 `SlackFileUnreachable`; Slack
@@ -42,10 +43,25 @@ import { Slack } from "./Slack.ts";
  * Nothing here logs a file's name, an id or an address.
  */
 
-/** A page of another site asked: the person's cookie is not reason enough to read Slack. */
+/** Another page asked: the person's cookie is not reason enough to read Slack. */
 const crossSiteRefused = new WorkspaceActionNotAllowed({
-  message: "A Slack file is downloaded from the Zeke app, not from another site's page.",
+  message: "A Slack file is downloaded from the Zeke app, not from another page.",
 });
+
+/**
+ * Whether a request came from no other page: without `sec-fetch-site`
+ * (the desktop app's main process, with its bearer token), or with
+ * `same-origin` or `none` (typed in or opened by the person). `same-site`
+ * is refused as well as `cross-site`: another host of the same site is
+ * still another page.
+ */
+const isOwnRequest = (secFetchSite: string | undefined) => {
+  if (secFetchSite === undefined) {
+    return true;
+  }
+  const site = secFetchSite.trim().toLowerCase();
+  return site === "same-origin" || site === "none";
+};
 
 /**
  * A file's place among a Slack message's files, as digits: the range,
@@ -63,7 +79,7 @@ const downloadSlackFile = (
   Effect.gen(function* () {
     const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
     const request = yield* HttpServerRequest.HttpServerRequest;
-    if ((request.headers["sec-fetch-site"] ?? "").trim().toLowerCase() === "cross-site") {
+    if (!isOwnRequest(request.headers["sec-fetch-site"])) {
       return yield* crossSiteRefused;
     }
     const position = positionOf(rawPosition);

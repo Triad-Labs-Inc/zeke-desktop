@@ -392,16 +392,25 @@ describe("downloading a Slack file left in Slack", () => {
             404,
             ChannelNotFound,
           );
-          // A page of another site is refused before Slack is asked.
+          // Another page, of another site or another host of this one, is
+          // refused before Slack is asked.
           const callsBefore = team.slack.calls.length;
-          yield* expectJson(
-            yield* download(team, linked, team.grace, messageId, 0, {
-              "sec-fetch-site": "cross-site",
-            }),
-            403,
-            WorkspaceActionNotAllowed,
-          );
+          for (const site of ["cross-site", "same-site", " Same-Site "]) {
+            yield* expectJson(
+              yield* download(team, linked, team.grace, messageId, 0, { "sec-fetch-site": site }),
+              403,
+              WorkspaceActionNotAllowed,
+            );
+          }
           assert.strictEqual(team.slack.calls.length, callsBefore);
+          // The person's own page, or no page at all, may download.
+          for (const site of ["same-origin", "none"]) {
+            const allowed = yield* download(team, linked, team.grace, messageId, 0, {
+              "sec-fetch-site": site,
+            });
+            assert.strictEqual(allowed.status, 200);
+            yield* bodyBytes(allowed);
+          }
           const bodies = new Set<string>();
           for (const [id, position] of [
             [messageId, "1"],
