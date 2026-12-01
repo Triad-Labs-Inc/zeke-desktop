@@ -2811,10 +2811,18 @@ the steps are the header of
   row (only a link to an existing channel, through `lockChannel`), the
   Slack lock, attempts (all a write needs in one statement, in `id`
   order, whatever they hold), `slack_workspaces`, `slack_accounts`,
-  `slack_people_reads`, `slack_people`, `slack_channel_reads`,
-  `slack_channels`, `slack_channel_members`, `slack_links`, the
-  revocation queue. A write skips steps, never goes back; no channel
-  write takes the Slack lock. A member's leaving takes the person's
+  `slack_people_reads`, `slack_people`, `slack_channel_reads`, then
+  `slack_channel_person_reads`, `slack_channels`,
+  `slack_channel_departures`, then `slack_channel_members`,
+  `slack_links`, the revocation queue. A write skips steps, never goes
+  back; no channel write takes the Slack lock. A channel event decides
+  everything first, then writes in that order; the header names the
+  writes that touch many of these (`mergeChannelIds`,
+  `endSlackChannelsRead`, `forgetSlackChannelsOf`, which locks the
+  channel rows before deleting the departures, since a cascade from
+  them would take memberships and links first). Every write that ends
+  accounts deletes their membership rows after them and before the links
+  (`forgetSlackMembershipsOf`), with or without the Slack lock. A member's leaving takes the person's
   attempts before their account too: a disconnect, an event or the sweep
   can hold them without the member row. The sweep locks the attempts
   with and without a token together: one statement per kind locked a
@@ -2979,19 +2987,36 @@ the steps are the header of
   it; before its first page, the newer read replaces it and the run
   moves on to that one (`replaced`). Its start is compared as a
   timestamp (`= $1::timestamptz`), never as text.
-- An event wins over a page fetched before it: a page whose read started
-  before a leave never puts the person back (`slack_channel_departures`,
-  pruned a day after and only before every person read under way), nor
-  does a join Slack dispatched (`event_time`) at or before the leave
-  (the joiner's own channels are read instead); a leave dispatched at or
-  before the join that put them back (`joined_event_time`), or one
-  already noted while they are back, changes nothing; a page never
-  undoes an archive, unarchive, delete, rename or share an event marked
-  after its read started (`archive_marked_at`, `deleted_marked_at`,
-  `renamed_marked_at`, `shared_marked_at`), nor makes public a row made
-  private since (`marked_private_at`). Membership rows carry `seen_at`,
-  not a read id. A link to a new channel
-  reads who to add again under the Slack lock.
+- One rule for every event and page (`applySlackChannelEvent`): when two
+  things tie, or their order cannot be known, take the safe side (not
+  in the channel, private, deleted, archived) and make a read due, which
+  says what is true. Never resolve a doubt towards "is in", "is public"
+  or "is linkable". Two clocks, never compared with each other: Slack's
+  `event_time` (whole seconds) against the `*_event_time` columns
+  (`joined_event_time`, `left_event_time`, `public_event_time`,
+  `unarchive_event_time`, `renamed_event_time`, `shared_event_time`),
+  and Zeke's (`*_marked_at`, `left_at`, `seen_at`) against a read's
+  start. A read an event makes due starts strictly after the event's
+  marks (`readStartsNow`, `now()` plus a microsecond), so its pages can
+  correct a wrong mark; a page whose read started at or before a mark
+  keeps it.
+- So: a page whose read started before a leave never puts the person
+  back (`slack_channel_departures`, pruned a day after and only before
+  every person read under way), nor does a join Slack dispatched at or
+  before the leave, or either undated (their own channels are read
+  instead); a leave dispatched strictly before the join that put them
+  back, or before a leave already noted while they are back, changes
+  nothing but reads their own channels; a leave in the same second as
+  their join, or against a membership a page added, wins and reads them.
+  A join notes `seen_at` too. A page never undoes an archive, delete,
+  rename or share an event marked after its read started, nor makes
+  public a row made private since (`marked_private_at`). An unarchive
+  and `channel_convert_to_public` only note their time and start a
+  fresh read: only Slack's own answer unarchives or makes public. An
+  archive, rename or share Slack dispatched strictly before the newest
+  of its kind changes nothing; a rename or share in the same second, or
+  undated, starts a fresh read, and a share's doubt keeps it shared. A
+  link to a new channel reads who to add again under the Slack lock.
 - A private Slack channel is for the people in it in Slack, admins
   included: the tab, its count and the link dialog list one only for
   someone whose own connected Slack account is in it (a
@@ -3018,12 +3043,14 @@ the steps are the header of
   it makes the row public. Any `group_*` event (and the `group_archive`
   and `group_unarchive` subtypes) about a row held as public takes the
   same path: a channel made private with nobody connected in it sends no
-  convert message; not one Slack dispatched before the row was last made
-  public (`marked_public_at`: the convert's `event_time`, or the start
-  of the read whose page found it public). `channel_id_changed` on a row
-  held as public takes it too: only a private channel's id changes.
-  `channel_convert_to_public` only starts a fresh read: only Slack's own
-  answer makes a row public.
+  convert message; not one Slack dispatched strictly before the newest
+  `channel_convert_to_public` (`public_event_time`); one in the same
+  second counts. Group events reach Zeke only through someone connected
+  who is in the channel: a private channel with none of them sends
+  nothing (the tab says `no-member`). `channel_id_changed` makes both
+  rows private ("only sent for private channels your app has access
+  to", https://docs.slack.dev/reference/events/channel_id_changed),
+  starts a fresh read and reads everyone in or once in either id.
 - "Needs attention" is worked out when the tab is read, never stored:
   deleted, archived, `gone`, its boundary not read (`not-read`), or
   nobody connected in it (membership rows join the connected
@@ -3073,8 +3100,11 @@ the steps are the header of
   `read_id`, saves nothing and gives the lease back, so the next run
   starts at once.
 - A channel id that changes onto an id that has a link (Slack Connect)
-  keeps the older active link and turns the other off with
-  `same-slack-channel`: one Slack channel never has two active links.
+  keeps the older active link and turns the other off, with no reason
+  (the tab shows the link that stayed on that row): one Slack channel
+  never has two active links. Its departures move to the new id, and a
+  membership no newer than a departure from either id goes
+  (`mergeChannelIds`).
 - The tab's count (`countSlackChannels`) is three indexed counts, the
   public channels read from `slack_channels_listed_public_idx` alone,
   never a check per row (a plan test holds it).

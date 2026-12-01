@@ -116,7 +116,12 @@ the Slack app and giving the server its secrets is
   connected joins it (their own channels are read then); meanwhile it
   receives nothing, since the read no longer sees it. A channel made public again in Slack
   (`channel_convert_to_public`) shows as public after the read that
-  message starts.
+  message starts, and an unarchived one becomes linkable again the same
+  way. When Slack's events cannot be put in order (two in the same
+  second, or one delivered late), Zeke takes the cautious reading
+  (private, archived, the person out of the channel) and reads Slack
+  again at once, so the tab may show that for a moment before it
+  corrects itself.
 - **Events.** Slack posts to `/api/slack/events`. The server checks
   Slack's signature and timestamp (five minutes either way) before reading
   anything, and answers at once. It acts on `tokens_revoked` (that
@@ -150,7 +155,7 @@ with one line. Each means Slack sends Zeke nothing from that channel:
   channel: it was deleted, or it is private and nobody connected is in it
   any more. Someone connected joins it in Slack, then Refresh from Slack.
 - **"It is archived in Slack."** Unarchive it in Slack, or turn the link
-  off.
+  off. The status clears after the read Slack's unarchive starts.
 - **"It was deleted in Slack."** Turn the link off; what was already
   copied stays in Zeke.
 - **"Zeke could not read this channel in Slack yet."** Right after the
