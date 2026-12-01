@@ -10,6 +10,11 @@ import {
 import { maxMentionedPeople } from "./mentionTokens.ts";
 import { isReactionEmoji, isShownEmoji } from "./reactionEmoji.ts";
 import { maxFilesPerMessage } from "./messageFileRules.ts";
+import {
+  slackFileLinkMaxLength,
+  slackFilesPerMessage,
+  slackFileStates,
+} from "./slackFiles.ts";
 import { FileId, MessageFile } from "./MessageFiles.ts";
 import { maxRecentRepliers } from "./threadSummaries.ts";
 import { ChannelNotify } from "./NotificationSettings.ts";
@@ -494,6 +499,27 @@ export const MessageReaction = Schema.Struct({
 export type MessageReaction = typeof MessageReaction.Type;
 
 /**
+ * A file of a message from Slack that is not one of its Zeke files
+ * (`slackFiles.ts`): copied into Zeke soon (`copying`), or left in Slack
+ * (`in-slack`), with its Slack address for "Open in Slack" when Slack gave
+ * one that opens Slack. `position` is its place among the Slack message's
+ * files, which a copied file keeps among the message's own. `size` is
+ * Slack's word for it, `null` when Slack gave none.
+ */
+export const SlackFile = Schema.Struct({
+  position: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(0),
+    Schema.isLessThan(slackFilesPerMessage),
+  ),
+  name: Schema.String,
+  size: Schema.NullOr(Schema.Number),
+  state: Schema.Literals(slackFileStates),
+  link: Schema.NullOr(Schema.String.check(Schema.isMaxLength(slackFileLinkMaxLength))),
+});
+
+export type SlackFile = typeof SlackFile.Type;
+
+/**
  * A message in a channel. Its author can edit its text; nothing keeps the
  * earlier text. A message stays when its author leaves the channel or the
  * workspace, still with their name.
@@ -668,6 +694,14 @@ export const Message = Schema.TaggedStruct("Message", {
    * carries neither this nor `slackNotSent`. Missing means none.
    */
   slackPending: Schema.optionalKey(Schema.Boolean),
+  /**
+   * For a message from Slack, its Slack files that are not among `files`
+   * ({@link SlackFile}): on their way, or left in Slack. Missing for none,
+   * and for a deleted message.
+   */
+  slackFiles: Schema.optionalKey(
+    Schema.Array(SlackFile).check(Schema.isMaxLength(slackFilesPerMessage)),
+  ),
   /**
    * A message the Slack history copy wrote, sent only as `true`: the
    * window draws "History from Slack" above the oldest one. Missing means

@@ -10,8 +10,8 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
+import { lockChannelRow, stampMessage } from "./channelRowLock.ts";
 import { type ChannelAccess, type ChannelScope, lockChannel } from "./channels.ts";
-import { latestChangeOf } from "./latestSequence.ts";
 import {
   type ChannelVisibility,
   channels,
@@ -49,8 +49,12 @@ const isSlackTs = (ts: string) => /^\d{1,12}\.\d{1,9}$/.test(ts);
  *   Slack's text ({@link SlackTextTooLong}), and the write's own
  *   transaction inserts its job.
  * - Every new message gets its post job, and the consumer decides what can
- *   go: a reply whose thread is not in Slack, and a message of files alone
- *   until layer 7, fail with their reason, so the author is told. An
+ *   go: a reply whose thread is not in Slack fails with its reason, so the
+ *   author is told. A message with files posts them with its text, one
+ *   upload a run ({@link recordSlackUpload}), then shares them all in one
+ *   message ({@link markSlackFilesShared}); Slack's answer names no
+ *   message, so the post is mapped by `files.info`'s shares or by Slack's
+ *   event of it, known by its files. An
  *   edit, a delete or a reaction gets one only for a message in Slack, or
  *   on its way ({@link isInSlack}).
  * - A job names the message and the author's Slack user at the write; the
@@ -111,6 +115,16 @@ const stuckAfterMinutes = 10;
 
 /** How long a job done with is kept: the echo checks look back minutes, Slack's retries hours. */
 export const slackJobKeepDays = 3;
+
+/**
+ * How long after Slack shared a post's files a reply waits for Slack's
+ * event of that message to name its `ts` (its answer names none), and the
+ * event may still be taken for it.
+ */
+const filesEchoWaitSeconds = 120;
+
+/** How long after Slack shared a post's files its event is still taken for it. */
+const filesEchoKeepHours = 24;
 
 /** A channel synced with Slack, as a Zeke write reads it under its channel's lock. */
 export interface SlackSync {
@@ -311,6 +325,10 @@ export interface SlackJob {
   /** For a post still out: how far the read for it got (`saveLostPostProgress`), or `null`. */
   readonly slackTs: string | null;
   readonly createdAt: Date;
+  /** For a post with files: the Slack ids of the files uploaded so far, in the message's order. */
+  readonly slackFileIds: ReadonlyArray<string>;
+  /** For a post with files: when Slack shared them (the post is in Slack), else `null`. */
+  readonly filesSharedAt: Date | null;
 }
 
 /** A job still to do, held by no consumer: one more of them may run. */
@@ -387,6 +405,8 @@ export const claimSlackJobs = (
         authorRetried: slackOutbound.authorRetried,
         retriedAt: slackOutbound.retriedAt,
         slackTs: slackOutbound.slackTs,
+        slackFileIds: slackOutbound.slackFileIds,
+        filesSharedAt: slackOutbound.filesSharedAt,
         createdAt: slackOutbound.createdAt,
       })
       .pipe(Effect.mapError(toDatabaseError));
@@ -411,6 +431,8 @@ export const claimSlackJobs = (
         retried: row.retriedAt !== null,
         slackTs: row.slackTs,
         createdAt: row.createdAt,
+        slackFileIds: row.slackFileIds,
+        filesSharedAt: row.filesSharedAt,
       }));
   }).pipe(Effect.withSpan("claimSlackJobs"));
 
@@ -553,6 +575,8 @@ export interface SlackJobFacts {
     readonly mentionedUserIds: ReadonlyArray<string>;
     /** How many files it was sent with (layer 7 sends them). */
     readonly fileCount: number;
+    /** Its files, in order, which a post uploads to Slack. */
+    readonly files: ReadonlyArray<SlackJobFile>;
   } | null;
   /** The message's Slack `ts`, if the map holds it. */
   readonly slackTs: string | null;
@@ -562,6 +586,13 @@ export interface SlackJobFacts {
   readonly parentPostOut: boolean;
   /** For a reaction job, whether the author has that reaction in Zeke now. */
   readonly reacted: boolean;
+}
+
+/** A file of a job's message, as the post uploads it. */
+export interface SlackJobFile {
+  readonly fileId: string;
+  readonly name: string;
+  readonly size: number;
 }
 
 /**
@@ -589,6 +620,7 @@ export const readSlackJobFacts = (
         readonly parent_ts: string | null;
         readonly parent_post_out: boolean;
         readonly reacted: boolean;
+        readonly files: unknown;
       }>(
         sql`select message.kind, message.text, message.deleted_at is not null as deleted,
             message.parent_message_id, message.also_in_channel, message.mentions,
@@ -600,7 +632,18 @@ export const readSlackJobFacts = (
             exists (select 1 from ${slackOutbound} as parent_job
               where parent_job.message_id = message.parent_message_id
                 and parent_job.kind = 'post'
-                and parent_job.state in ('queued', 'posting', 'unknown')) as parent_post_out,
+                and (parent_job.state in ('queued', 'posting', 'unknown')
+                  -- A post of files Slack shared, whose message Slack's
+                  -- event has still to name: a reply waits for it a while.
+                  or (parent_job.files_shared_at is not null and parent_job.slack_ts is null
+                    and parent_job.files_shared_at > now() - make_interval(secs => ${filesEchoWaitSeconds})))
+            ) as parent_post_out,
+            case when message.file_count > 0 then (
+              select json_agg(json_build_object('fileId', sent.id, 'name', sent.name,
+                  'size', sent.size) order by sent.position)
+              from message_files as sent
+              where sent.message_id = message.id and sent.status = 'ready'
+            ) end as files,
             (${job.emoji ?? ""} <> '' and (exists (
               select 1 from message_reactions as reaction
               where reaction.message_id = message.id and reaction.emoji = ${job.emoji ?? ""}
@@ -628,6 +671,7 @@ export const readSlackJobFacts = (
         alsoInChannel: row.also_in_channel === true,
         mentionedUserIds: mentionedUserIdsOf(row.mentions),
         fileCount: row.file_count ?? 0,
+        files: jobFilesOf(row.files),
       },
       slackTs: row.slack_ts,
       parentTs: row.parent_ts,
@@ -635,6 +679,23 @@ export const readSlackJobFacts = (
       reacted: row.reacted,
     };
   }).pipe(Effect.withSpan("readSlackJobFacts"));
+
+/** A message's files as the facts' statement reads them, loosely: nothing for anything else. */
+const jobFilesOf = (files: unknown): ReadonlyArray<SlackJobFile> =>
+  Array.isArray(files)
+    ? files.flatMap((file: unknown) =>
+        typeof file === "object" &&
+        file !== null &&
+        "fileId" in file &&
+        typeof file.fileId === "string" &&
+        "name" in file &&
+        typeof file.name === "string" &&
+        "size" in file &&
+        (typeof file.size === "number" || typeof file.size === "string")
+          ? [{ fileId: file.fileId, name: file.name, size: Number(file.size) }]
+          : [],
+      )
+    : [];
 
 /** The user ids a stored `mentions` names, read loosely: nothing for anything else. */
 const mentionedUserIdsOf = (mentions: unknown): ReadonlyArray<string> => {
@@ -742,6 +803,61 @@ export const startSlackPosting = (
       .pipe(Effect.mapError(toDatabaseError));
     return rows.length > 0;
   }).pipe(Effect.withSpan("startSlackPosting"));
+
+/**
+ * A post's upload of its next file went: Slack's id of it joins the
+ * job's, in order, only while this consumer's claim and lease hold
+ * (`claimedAs`) and only as the file after those it has. One statement by the primary key.
+ */
+export const recordSlackUpload = (
+  job: SlackJob,
+  slackFileId: string,
+): Effect.Effect<boolean, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!/^[A-Z0-9]{2,32}$/.test(slackFileId)) {
+      return false;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .update(slackOutbound)
+      .set({ slackFileIds: sql`array_append(${slackOutbound.slackFileIds}, ${slackFileId})` })
+      .where(
+        and(
+          claimedAs(job),
+          sql`${slackOutbound.leaseUntil} > now()`,
+          sql`cardinality(${slackOutbound.slackFileIds}) = ${job.slackFileIds.length}`,
+          sql`${slackOutbound.filesSharedAt} is null`,
+        ),
+      )
+      .returning({ id: slackOutbound.id })
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.length > 0;
+  }).pipe(Effect.withSpan("recordSlackUpload"));
+
+/**
+ * Slack shared the post's files (`files.completeUploadExternal` answered):
+ * the post is in Slack, whatever comes next, and never shared again. Its
+ * answer names no message, so the job is then mapped by `files.info` or by
+ * Slack's event of it ({@link listSlackPostsOut}). Not fenced by the
+ * claim: it records what Slack holds, so even a consumer that ran past
+ * its lease writes it, and the next claim never shares those files again.
+ * One statement by the primary key.
+ */
+export const markSlackFilesShared = (job: SlackJob): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackOutbound)
+      .set({ filesSharedAt: sql`now()` })
+      .where(
+        and(
+          eq(slackOutbound.id, job.id),
+          sql`cardinality(${slackOutbound.slackFileIds}) > 0`,
+          sql`${slackOutbound.filesSharedAt} is null`,
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  }).pipe(Effect.withSpan("markSlackFilesShared"));
 
 /** How a job's run ended. */
 export type SlackJobOutcome =
@@ -914,47 +1030,6 @@ export const settleSlackJob = (
   }).pipe(Effect.withSpan("settleSlackJob"));
 
 /**
- * Locks a channel's row (step 2) for a consumer's write, which no member
- * makes, and answers its visibility (`null` for none).
- */
-const lockChannelRow = (tx: Transaction, workspaceId: string, channelId: string) =>
-  tx
-    .select({ visibility: channels.visibility })
-    .from(channels)
-    .where(and(eq(channels.id, channelId), eq(channels.workspaceId, workspaceId)))
-    .for("update")
-    .pipe(
-      Effect.mapError(toDatabaseError),
-      Effect.map(([row]) => row?.visibility ?? null),
-    );
-
-/**
- * Gives the job's message the channel's next change, under the channel's
- * lock, and answers it (`null` for a message no longer there): the change
- * catch-up of every app reads it again, and the author's sees whether a
- * job of theirs failed.
- */
-const stampMessage = (
-  tx: Transaction,
-  place: { readonly workspaceId: string; readonly channelId: string; readonly messageId: string },
-) =>
-  tx
-    .update(messages)
-    .set({ change: sql`${latestChangeOf(place.workspaceId, place.channelId)} + 1` })
-    .where(
-      and(
-        eq(messages.workspaceId, place.workspaceId),
-        eq(messages.channelId, place.channelId),
-        eq(messages.id, place.messageId),
-      ),
-    )
-    .returning({ change: messages.change })
-    .pipe(
-      Effect.mapError(toDatabaseError),
-      Effect.map(([row]) => row?.change ?? null),
-    );
-
-/**
  * A post's answer, or its message found in Slack: maps Slack's `ts` to the
  * job's message (`origin` `zeke`, its version its own `ts`) and settles the
  * job `done` (its failure cleared), in one transaction after the channel's
@@ -1125,12 +1200,21 @@ const failedEchoHours = 3;
 export interface SlackPostOut {
   readonly id: string;
   readonly messageId: string;
-  readonly sentText: string;
+  /** The Slack text it sent; `null` for a post of files Slack shared, known by its files. */
+  readonly sentText: string | null;
   readonly threadTs: string | null;
   /** Seconds since its call started. */
   readonly ageSeconds: number;
-  /** `failed`: given up while a call may have gone; its event is adopted, never waited for. */
-  readonly state: "posting" | "unknown" | "failed";
+  /**
+   * `failed`: given up while a call may have gone; its event is adopted,
+   * never waited for. `done`: a post of files Slack shared whose message
+   * has no `ts` yet, known by its files.
+   */
+  readonly state: "posting" | "unknown" | "failed" | "done";
+  /** For a post with files, the Slack ids of its files: Slack's event of it carries them. */
+  readonly slackFileIds: ReadonlyArray<string>;
+  /** Whether Slack shared its files: the post is in Slack, its call long answered. */
+  readonly filesShared: boolean;
 }
 
 /**
@@ -1155,6 +1239,8 @@ export const listSlackPostsOut = (
           Number,
         ),
         state: slackOutbound.state,
+        slackFileIds: slackOutbound.slackFileIds,
+        filesShared: sql<boolean>`${slackOutbound.filesSharedAt} is not null`,
       })
       .from(slackOutbound)
       .where(
@@ -1166,19 +1252,26 @@ export const listSlackPostsOut = (
           sql`${slackOutbound.postingAt} is not null`,
           // A failed post only within the reach of Slack's retries of an
           // event: a message typed later with the same text is the
-          // person's own, never that post.
+          // person's own, never that post. A post of files Slack shared
+          // whose message has no `ts` yet (`slack_outbound_files_echo_idx`)
+          // is known by its files.
           sql`(${slackOutbound.state} in ('posting', 'unknown')
             or (${slackOutbound.state} = 'failed'
-              and ${slackOutbound.postingAt} > now() - make_interval(hours => ${failedEchoHours})))`,
+              and ${slackOutbound.postingAt} > now() - make_interval(hours => ${failedEchoHours}))
+            or (${slackOutbound.filesSharedAt} is not null and ${slackOutbound.slackTs} is null
+              and ${slackOutbound.filesSharedAt} > now() - make_interval(hours => ${filesEchoKeepHours})))`,
         ),
       )
       .orderBy(slackOutbound.postingAt)
       .pipe(Effect.mapError(toDatabaseError));
     return rows.flatMap((row) =>
-      row.sentText === null ||
-      (row.state !== "posting" && row.state !== "unknown" && row.state !== "failed")
+      (row.sentText === null && row.slackFileIds.length === 0) ||
+      (row.state !== "posting" &&
+        row.state !== "unknown" &&
+        row.state !== "failed" &&
+        row.state !== "done")
         ? []
-        : [{ ...row, sentText: row.sentText, state: row.state }],
+        : [{ ...row, state: row.state }],
     );
   }).pipe(Effect.withSpan("listSlackPostsOut"));
 
@@ -1219,7 +1312,8 @@ export const adoptSlackPost = (
                 eq(slackOutbound.linkId, linked.linkId),
                 sql`(${slackOutbound.state} in ('posting', 'unknown')
                   or (${slackOutbound.state} = 'failed'
-                    and ${slackOutbound.postingAt} > now() - make_interval(hours => ${failedEchoHours})))`,
+                    and ${slackOutbound.postingAt} > now() - make_interval(hours => ${failedEchoHours}))
+                  or (${slackOutbound.filesSharedAt} is not null and ${slackOutbound.slackTs} is null))`,
               ),
             )
             // Read, not locked: the lock order takes the map before the job.
@@ -1446,6 +1540,11 @@ export const retrySlackJobs = (access: ChannelAccess, input: { readonly messageI
             leaseUntil: null,
             authorRetried: true,
             retriedAt: sql`now()`,
+            // A post's uploads start afresh (Slack drops files never
+            // shared), unless its share's call may have gone: then
+            // `files.info` looks for those files first.
+            slackFileIds: sql`case when ${slackOutbound.postingAt} is null
+              then '{}'::text[] else ${slackOutbound.slackFileIds} end`,
             slackUserId,
             linkId: sync.linkId,
             // A post's read starts afresh over its whole window.

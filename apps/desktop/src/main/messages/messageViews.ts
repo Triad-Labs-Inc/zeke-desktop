@@ -8,9 +8,11 @@ import {
   type MessageViewEncoded,
   type SlackAuthor,
   type SlackAuthorView,
+  type SlackFile,
   ThreadSummaryView,
   type ThreadSummary,
 } from "@zeke/shared";
+import { slackFileLinkOf } from "@zeke/shared/slackFiles";
 import { threadHasNewReplies } from "@zeke/shared/threadSummaries";
 import { Schema } from "effect";
 import { summaryGoesWhole } from "../cache/messageRuns.ts";
@@ -259,10 +261,27 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
     ...(!deleted && message.slackNotSent === true && message.slackNotSentReason !== undefined
       ? { slackNotSentReason: message.slackNotSentReason }
       : {}),
+    // Missing for none, as the view says; a deleted message has none.
+    ...(deleted || message.slackFiles === undefined || message.slackFiles.length === 0
+      ? {}
+      : { slackFiles: message.slackFiles.map(slackFileViewOf) }),
     ...(message.slackHistory === true ? { slackHistory: true } : {}),
     ...(message.copiedFromSlack === true ? { copiedFromSlack: true } : {}),
   });
 };
+
+/**
+ * A Slack file as the window gets it: its Slack address only when it opens
+ * Slack (`slackFileLinkOf`), which `openSlackFile` checks again before
+ * opening it.
+ */
+const slackFileViewOf = (file: SlackFile) => ({
+  position: file.position,
+  name: file.name,
+  size: file.size,
+  state: file.state,
+  link: file.link === null ? null : slackFileLinkOf(file.link),
+});
 
 /**
  * The name a Slack author shows by: their Slack name, or, when Slack gave

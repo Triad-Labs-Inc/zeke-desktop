@@ -136,6 +136,7 @@ export const IpcChannel = {
   dismissReactionFailure: "messages:dismiss-reaction-failure",
   openMessageLink: "messages:open-link",
   openInSlack: "messages:open-in-slack",
+  openSlackFile: "messages:open-slack-file",
   retrySlackSync: "messages:retry-slack-sync",
   /** Main to window: the messages of the channel on screen, or the notice, changed. */
   messagesChanged: "messages:changed",
@@ -339,6 +340,7 @@ export const messagesChannels = [
   IpcChannel.dismissReactionFailure,
   IpcChannel.openMessageLink,
   IpcChannel.openInSlack,
+  IpcChannel.openSlackFile,
   IpcChannel.retrySlackSync,
 ] as const;
 
@@ -1027,6 +1029,19 @@ export interface ZekeApi {
     workspaceId: string,
     channelId: string,
     messageId: string,
+  ): Promise<MessagesViewEncoded>;
+  /**
+   * "Open in Slack" on the card of the Slack file at `position` (0 to 9)
+   * of `messageId` of the channel on screen: the main process opens the
+   * Slack address it holds for that file, and only a Slack one. The window
+   * never names the address.
+   */
+  openSlackFile(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+    position: number,
   ): Promise<MessagesViewEncoded>;
   /**
    * "Try again" on `messageId`, which the person wrote and which did not

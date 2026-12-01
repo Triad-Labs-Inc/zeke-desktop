@@ -176,6 +176,7 @@ describe("sendMessage", () => {
               slackNotSent: false,
               slackNotSentReason: null,
               slackPending: false,
+              slackFiles: [],
             },
           );
           assert.instanceOf(first.message.createdAt, Date);

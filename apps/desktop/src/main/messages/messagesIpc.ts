@@ -9,6 +9,7 @@ import {
   type MessagesViewEncoded,
   SendReplyRequest,
   ShownEmoji,
+  SlackFile,
   WorkspaceId,
 } from "@zeke/shared";
 import { isReactionEmoji } from "@zeke/shared/reactionEmoji";
@@ -64,6 +65,10 @@ const decodeEdited = Schema.decodeUnknownOption(
 
 /** A message of the channel on screen, named by its id alone (Open in Slack). */
 const decodeMessageRef = decodeEdited;
+/** A Slack file of a message, by its position among the Slack message's files (0 to 9). */
+const decodeSlackFileRef = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onChannel, messageId: MessageId, position: SlackFile.fields.position }),
+);
 /**
  * A press of a reaction on a message of the channel on screen; `Messages`
  * checks it may take one. The emoji is checked for its shape only
@@ -340,6 +345,18 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
           request.workspaceId,
           request.channelId,
           request.messageId,
+        ),
+    ),
+    [IpcChannel.openSlackFile]: withRequest(
+      decodeSlackFileRef,
+      "a file to open in Slack",
+      (request) =>
+        messages.openSlackFile(
+          request.accountId,
+          request.workspaceId,
+          request.channelId,
+          request.messageId,
+          request.position,
         ),
     ),
     [IpcChannel.retrySlackSync]: withRequest(

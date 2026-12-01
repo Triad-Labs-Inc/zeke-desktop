@@ -79,6 +79,7 @@ const smallSteps: HistorySettings = {
   authorsReadPerStep: 50,
   publicCheckSeconds: 0,
   boundaryWaitSeconds: 15 * 60,
+  pickupPerRun: 20,
 };
 
 const text = (n: number, words: string, fields: Partial<FakeSlackMessage> = {}) => ({
@@ -941,6 +942,7 @@ describe("copying a linked Slack channel's history", () => {
                       aboveBand: false,
                       hasReplies: false,
                       reactions: [{ emoji: "👍", reactor: claimed }],
+                      files: [],
                     },
                   ],
                   skipped: [],
@@ -1158,6 +1160,7 @@ describe("copying a linked Slack channel's history", () => {
                       aboveBand: false,
                       hasReplies: false,
                       reactions: [],
+                      files: [],
                     },
                   ],
                   skipped: [],
@@ -2264,6 +2267,7 @@ describe("copying a linked Slack channel's history", () => {
                         emoji: "👍",
                         reactor: { slackPersonId, matchedUserId: null },
                       })),
+                      files: [],
                     },
                   ],
                   skipped: [],

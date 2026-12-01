@@ -245,6 +245,7 @@ type MessagesCall =
   | "dismissReactionFailure"
   | "openMessageLink"
   | "openInSlack"
+  | "openSlackFile"
   | "retrySlackSync";
 
 type JoinCall = "pasteInviteCode" | "retryInvite" | "joinWorkspace" | "dismissInvite";
@@ -892,6 +893,8 @@ export function stubZeke(
     openMessageLink: (url) => respondMessages("openMessageLink", url),
     openInSlack: (accountId, workspaceId, channelId, messageId) =>
       respondMessages("openInSlack", accountId, workspaceId, channelId, messageId),
+    openSlackFile: (accountId, workspaceId, channelId, messageId, position) =>
+      respondMessages("openSlackFile", accountId, workspaceId, channelId, messageId, position),
     retrySlackSync: (accountId, workspaceId, channelId, messageId) =>
       respondMessages("retrySlackSync", accountId, workspaceId, channelId, messageId),
     onMessagesChanged: (listener) => {

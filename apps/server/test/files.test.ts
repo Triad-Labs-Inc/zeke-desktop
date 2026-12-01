@@ -1772,9 +1772,10 @@ describe("the sweep", () => {
             ...team.messageFiles,
             markUnsentRemoving: () => Effect.fail(workspacesUnavailable),
             markOfDeletedRemoving: () => Effect.fail(workspacesUnavailable),
+            markSlackCopiesRemoving: () => Effect.fail(workspacesUnavailable),
           };
           const run = yield* sweepFiles(team.memoryFiles.store, failing, scope);
-          assert.strictEqual(run.failedSteps, 2);
+          assert.strictEqual(run.failedSteps, 3);
           assert.strictEqual(run.forgotten, backlog.length);
           assert.isFalse(run.workLeft);
           const left = yield* onDatabase(team.database, messageFileStatusesForTests(backlog));

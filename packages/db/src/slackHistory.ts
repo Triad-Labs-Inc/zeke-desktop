@@ -67,6 +67,7 @@ import {
   type SlackWritePlace,
 } from "./slackMessages.ts";
 import { isSlackIdShape } from "./slackChannels.ts";
+import { insertSlackFiles, type SlackFileInput } from "./slackFiles.ts";
 import { activeMember, uuidShape } from "./workspaces.ts";
 
 /**
@@ -1229,6 +1230,8 @@ export interface SlackHistoryMessage {
   readonly hasReplies: boolean;
   /** Its standard emoji reactions, by who reacted. */
   readonly reactions: ReadonlyArray<{ readonly emoji: string; readonly reactor: SlackAuthorRef }>;
+  /** Its Slack files, for the file copy (`slackFiles.ts`); its text may be empty when it has some. */
+  readonly files: ReadonlyArray<SlackFileInput>;
 }
 
 /** What {@link saveSlackHistoryStep} did. */
@@ -1261,6 +1264,8 @@ export type SlackHistoryStepOutcome =
       /** Whether to tell the rooms now: at most once a minute, and when the copy is done. */
       readonly tell: boolean;
       readonly done: boolean;
+      /** The messages it wrote that have Slack files to copy, for the file copy. */
+      readonly filesQueued: ReadonlyArray<string>;
     }
   /** Another step saved first (a queue message delivered twice), or the copy ended. */
   | { readonly kind: "stale" }
@@ -1306,9 +1311,9 @@ export const saveSlackHistoryStep = (
     readonly version: number;
     readonly messages: ReadonlyArray<SlackHistoryMessage>;
     /**
-     * The `ts`es of the step's messages of files alone, which Zeke does not
-     * carry yet: recorded as skipped in the map, as live does, so a reply
-     * to one settles at once and the copy of files finds it.
+     * The `ts`es of the step's messages with nothing to show (no text and
+     * no file): recorded as skipped in the map (`empty`), as live does, so
+     * a reply to one settles at once.
      */
     readonly skipped: ReadonlyArray<string>;
     readonly walkTs: string | null;
@@ -1378,7 +1383,9 @@ export const saveSlackHistoryStep = (
             return sequence === undefined ? [] : [{ message, sequence }];
           },
         );
-        const written = yield* writeCopied(tx, linked, channel.kind, wanted, channel.authors);
+        const written = yield* writeCopied(tx, linked, channel.kind, wanted, channel.authors, {
+          fillSkipped: false,
+        });
         yield* recordSkipped(
           tx,
           linked,
@@ -1436,6 +1443,7 @@ export const saveSlackHistoryStep = (
           woken,
           tell,
           done: input.done,
+          filesQueued: written.filesQueued,
         };
         return outcome;
       }),
@@ -1443,9 +1451,9 @@ export const saveSlackHistoryStep = (
   }).pipe(Effect.withSpan("saveSlackHistoryStep"));
 
 /**
- * The map rows of messages Zeke does not carry (files alone): no message,
- * a `skipped_at`, unless the map knows the `ts` already (step 15). One
- * statement at most.
+ * The map rows of messages Zeke does not carry (nothing to show): no
+ * message, a `skipped_at` with the reason `empty`, unless the map knows
+ * the `ts` already (step 15). One statement at most.
  */
 const recordSkipped = (tx: Transaction, linked: LinkedChannel, tses: ReadonlyArray<string>) =>
   tses.length === 0
@@ -1461,6 +1469,7 @@ const recordSkipped = (tx: Transaction, linked: LinkedChannel, tses: ReadonlyArr
             messageId: null,
             origin: "slack" as const,
             skippedAt: sql`now()`,
+            skipReason: "empty" as const,
           })),
         )
         .onConflictDoNothing()
@@ -1490,6 +1499,14 @@ const writeCopied = (
     readonly sequence: number | "next";
   }>,
   authors: ReadonlyMap<string, string | null>,
+  options: {
+    /**
+     * Whether a `ts` the map holds as skipped is written (the pickup of
+     * messages a Worker from before files skipped); a history step leaves
+     * them.
+     */
+    readonly fillSkipped: boolean;
+  },
 ) =>
   Effect.gen(function* () {
     const none = {
@@ -1498,6 +1515,7 @@ const writeCopied = (
       lowestMainSequence: null,
       aboveBandSequence: null,
       writtenTses: [] as ReadonlyArray<string>,
+      filesQueued: [] as ReadonlyArray<string>,
     };
     if (wanted.length === 0) {
       return none;
@@ -1511,7 +1529,11 @@ const writeCopied = (
       }
     }
     const mappedRows = yield* mappedIn(tx, linked, [...tses]);
-    const mapped = new Map(mappedRows.map((row) => [row.slackTs, row.messageId]));
+    const mapped = new Map(
+      mappedRows
+        .filter((row) => !(options.fillSkipped && row.skipped))
+        .map((row) => [row.slackTs, row.messageId]),
+    );
     // A `ts` the map knows only as deleted (a live delete came first).
     const deletedFirst = new Set(
       mappedRows.filter((row) => row.messageId === null && !row.skipped).map((row) => row.slackTs),
@@ -1538,7 +1560,7 @@ const writeCopied = (
       const message = deletedFirst.has(entry.message.ts)
         ? { ...entry.message, deleted: true }
         : entry.message;
-      if (entry.sequence === "next" && !hasParent(message)) {
+      if (entry.sequence === "next" && message.threadTs !== null && !hasParent(message)) {
         continue;
       }
       if (entry.sequence === "next") {
@@ -1683,7 +1705,8 @@ const writeCopied = (
             versionTs: isSlackTs(message.versionTs) ? message.versionTs : null,
           })),
         )
-        // A parent the map knew only as deleted now has its tombstone.
+        // A parent the map knew only as deleted now has its tombstone, and
+        // a message it held as skipped (the pickup) its message.
         .onConflictDoUpdate({
           target: [
             slackMessages.workspaceId,
@@ -1691,12 +1714,22 @@ const writeCopied = (
             slackMessages.channelId,
             slackMessages.slackTs,
           ],
-          set: { messageId: sql`excluded.message_id` },
+          set: { messageId: sql`excluded.message_id`, skippedAt: null, skipReason: null },
           setWhere: sql`${slackMessages.messageId} is null`,
         })
         .pipe(Effect.mapError(toDatabaseError))
     );
     yield* writeReactions(tx, linked, writtenMessages, inserted, authors);
+    const filesQueued = yield* insertSlackFiles(
+      tx,
+      linked,
+      writtenMessages.flatMap(({ message }) => {
+        const messageId = inserted.get(message.ts)?.id;
+        return messageId === undefined || message.deleted || message.files.length === 0
+          ? []
+          : [{ messageId, files: message.files }];
+      }),
+    );
     const summaries = yield* countCopiedReplies(tx, linked, repliesWritten, () => {
       change += 1;
       return change;
@@ -1721,6 +1754,7 @@ const writeCopied = (
         null,
       ),
       writtenTses: writtenMessages.map(({ message }) => message.ts),
+      filesQueued,
     };
   });
 
@@ -1898,3 +1932,211 @@ export const listStuckSlackHistoryCopies = (input: {
       .pipe(Effect.mapError(toDatabaseError));
     return rows.map((row) => row.id);
   }).pipe(Effect.withSpan("listStuckSlackHistoryCopies"));
+
+/**
+ * The messages of files alone a Worker from before files skipped
+ * (`slack_messages` rows with a `skipped_at` and no `skip_reason`), of
+ * links that are active, by link, oldest looked at first, at most `limit`
+ * of them: the hourly sweep reads each again from Slack and writes it
+ * ({@link saveSlackPickedUp}), with its thread. Through
+ * `slack_messages_pickup_idx` and the active links' unique index; then one
+ * `findLinkedChannelOfLink` per link. `onlyWorkspaceIds` keeps it to those
+ * workspaces (tests share one Postgres).
+ */
+export const listSlackMessagesToPickUp = (input: {
+  readonly limit: number;
+  readonly onlyWorkspaceIds?: ReadonlyArray<string>;
+}): Effect.Effect<
+  ReadonlyArray<{ readonly linked: LinkedChannel; readonly tses: ReadonlyArray<string> }>,
+  DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const only =
+      input.onlyWorkspaceIds === undefined
+        ? sql`true`
+        : input.onlyWorkspaceIds.filter((id) => uuidShape.test(id)).length === 0
+          ? sql`false`
+          : sql`skipped.workspace_id in (${sql.join(
+              input.onlyWorkspaceIds
+                .filter((id) => uuidShape.test(id))
+                .map((id) => sql`${id}::uuid`),
+              sql`, `,
+            )})`;
+    const rows = yield* drizzle
+      .execute<{ readonly link_id: string; readonly slack_ts: string }>(
+        sql`select link.id as link_id, skipped.slack_ts
+          from ${slackMessages} as skipped
+          join ${slackLinks} as link
+            on link.workspace_id = skipped.workspace_id
+              and link.slack_channel_id = skipped.slack_channel_id
+              and link.channel_id = skipped.channel_id
+              and link.status = 'active'
+          where skipped.skipped_at is not null and skipped.skip_reason is null
+            and skipped.message_id is null and skipped.deleted_at is null
+            and ${only}
+          order by skipped.skipped_at
+          limit ${input.limit}`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    const byLink = new Map<string, Array<string>>();
+    for (const row of rows) {
+      byLink.set(row.link_id, [...(byLink.get(row.link_id) ?? []), row.slack_ts]);
+    }
+    const found: Array<{ readonly linked: LinkedChannel; readonly tses: ReadonlyArray<string> }> =
+      [];
+    for (const [linkId, tses] of byLink) {
+      const linked = yield* findLinkedChannelOfLink(linkId);
+      if (typeof linked !== "string") {
+        found.push({ linked, tses });
+      }
+    }
+    return found;
+  }).pipe(Effect.withSpan("listSlackMessagesToPickUp"));
+
+/** What {@link saveSlackPickedUp} did. */
+export type SlackPickupOutcome =
+  | {
+      readonly kind: "saved";
+      readonly place: SlackWritePlace;
+      readonly copied: number;
+      /** The channel's latest change after it, or `null` when it wrote nothing. */
+      readonly change: number | null;
+      /** The lowest main-list sequence it wrote, for the rooms' notice; `null` for none. */
+      readonly lowestMainSequence: number | null;
+      /** The highest sequence it wrote above every band (at the channel's end), or `null`. */
+      readonly aboveBandSequence: number | null;
+      /** The messages it wrote that have Slack files to copy. */
+      readonly filesQueued: ReadonlyArray<string>;
+    }
+  | { readonly kind: "unlinked" }
+  | { readonly kind: "changed" };
+
+/**
+ * Writes the messages the pickup read again (see
+ * {@link listSlackMessagesToPickUp}), with the replies of their threads,
+ * as the history copy writes messages (`writeCopied`): copied messages,
+ * which count and notify for nobody, each at the sequence its `ts` names
+ * in a band of one of the link's history copies, or else (a live message
+ * a Worker from before files skipped) at the channel's next sequence, in
+ * `ts` order, with its `created_at` its `ts`'s time. A `ts` the map holds
+ * as skipped is written on its row; one Slack no longer shows anything
+ * for (`empty`: no text and no file) is marked so and never picked up
+ * again; `tried`, every `ts` read whose row is still skipped after it,
+ * moves to the back of the pickup (`skipped_at` now), so one Slack will
+ * not answer never holds the others up. One transaction under the link's
+ * locks, as a history step's.
+ */
+export const saveSlackPickedUp = (
+  linked: LinkedChannel,
+  input: {
+    readonly messages: ReadonlyArray<SlackHistoryMessage>;
+    readonly empty: ReadonlyArray<string>;
+    readonly tried: ReadonlyArray<string>;
+  },
+): Effect.Effect<SlackPickupOutcome, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const people = input.messages.flatMap((message) => [
+      ...(message.author === null ? [] : [message.author.slackPersonId]),
+      ...message.reactions.map((reaction) => reaction.reactor.slackPersonId),
+    ]);
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const channel = yield* lockLinkedWithAuthors(tx, linked, null, people).pipe(
+          changedIfLinkMoved,
+        );
+        if (channel === "changed") {
+          return { kind: "changed" } as const;
+        }
+        if (channel === undefined) {
+          return { kind: "unlinked" } as const;
+        }
+        const copies = yield* tx
+          .select({
+            top: slackHistoryCopies.top,
+            boundaryTs: slackHistoryCopies.boundaryTs,
+            fromTs: slackHistoryCopies.fromTs,
+            oldestTs: slackHistoryCopies.oldestTs,
+          })
+          .from(slackHistoryCopies)
+          .where(eq(slackHistoryCopies.linkId, linked.linkId))
+          .pipe(Effect.mapError(toDatabaseError));
+        const bandOf = (ts: string) => {
+          for (const copy of copies) {
+            if (copy.boundaryTs === null || copy.oldestTs === null) {
+              continue;
+            }
+            const sequence = historySequenceOf(
+              { ...copy, boundaryTs: copy.boundaryTs, oldestTs: copy.oldestTs },
+              ts,
+            );
+            if (sequence !== undefined) {
+              return sequence;
+            }
+          }
+          return undefined;
+        };
+        // Parents first, then replies, each in `ts` order: the channel's
+        // next sequences are handed out in that order.
+        const ordered = input.messages.toSorted((left, right) =>
+          (left.threadTs === null) !== (right.threadTs === null)
+            ? left.threadTs === null
+              ? -1
+              : 1
+            : isSlackTsAfter(left.ts, right.ts)
+              ? 1
+              : isSlackTsAfter(right.ts, left.ts)
+                ? -1
+                : 0,
+        );
+        const wanted = ordered.map((message) => {
+          const band = bandOf(message.ts);
+          return band === undefined
+            ? { message: { ...message, aboveBand: true }, sequence: "next" as const }
+            : { message: { ...message, aboveBand: false }, sequence: band };
+        });
+        const written = yield* writeCopied(tx, linked, channel.kind, wanted, channel.authors, {
+          fillSkipped: true,
+        });
+        const keyOf = (tses: ReadonlyArray<string>) =>
+          and(
+            eq(slackMessages.workspaceId, linked.workspaceId),
+            eq(slackMessages.slackChannelId, linked.slackChannelId),
+            eq(slackMessages.channelId, linked.channelId),
+            inArray(slackMessages.slackTs, [...tses]),
+            sql`${slackMessages.messageId} is null`,
+            sql`${slackMessages.skippedAt} is not null`,
+            sql`${slackMessages.skipReason} is null`,
+          );
+        const empty = input.empty.filter(isSlackTs);
+        if (empty.length > 0) {
+          yield* tx
+            .update(slackMessages)
+            .set({ skipReason: "empty" })
+            .where(keyOf(empty))
+            .pipe(Effect.mapError(toDatabaseError));
+        }
+        const tried = input.tried.filter(isSlackTs);
+        if (tried.length > 0) {
+          yield* tx
+            .update(slackMessages)
+            .set({ skippedAt: sql`now()` })
+            .where(keyOf(tried))
+            .pipe(Effect.mapError(toDatabaseError));
+        }
+        const outcome: SlackPickupOutcome = {
+          kind: "saved",
+          place: placeOf(linked, channel.visibility),
+          copied: written.copied,
+          change: written.change,
+          lowestMainSequence: written.lowestMainSequence,
+          aboveBandSequence: written.aboveBandSequence,
+          filesQueued: written.filesQueued,
+        };
+        return outcome;
+      }),
+    );
+  }).pipe(Effect.withSpan("saveSlackPickedUp"));

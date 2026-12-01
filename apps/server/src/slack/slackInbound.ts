@@ -3,6 +3,7 @@ import {
   type Database,
   type DatabaseError,
   deleteSlackMessage,
+  dropSlackFiles,
   editSlackMessage,
   findLinkedChannel,
   findSlackAuthor,
@@ -32,6 +33,8 @@ import {
   settleSlackInboxRow,
   type SlackAuthorRef,
   type SlackChannelReader,
+  type SlackFileInput,
+  type FileObjects,
   type SlackInboxOutcome,
   type SlackReactionOutcome,
   type SlackLinkChanged,
@@ -40,6 +43,7 @@ import {
   slackPauseLeft,
 } from "@zeke/db";
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
+import { slackFileLinkOf } from "@zeke/shared/slackFiles";
 import { emojiOfSlackName, slackTextToZeke, slackUserIdsIn } from "@zeke/shared/slackText";
 import { Data, Effect, Option, Predicate, type Redacted, Result, Schema } from "effect";
 import type { TimeoutError } from "effect/Cause";
@@ -97,10 +101,14 @@ import { toPersonInput } from "./slackUsers.ts";
  *   since, saved after the copied replies. One whose parent no copy will
  *   write is dropped, with a fixed log line: its parent is older than the
  *   copy reaches.
- *   Files are not carried yet: a message of files alone is recorded as
- *   skipped in the map (`recordSkippedSlackMessage`), and a reply to it is
- *   settled at once, never tried again; the copy of files brings both. An
- *   app's message with buttons or menus keeps its Slack permalink.
+ *   A message's Slack files (`files`, also for `file_share`) are written
+ *   with it as rows for the file copy (`slackFilesOf`, `slackFiles.ts`),
+ *   which copies them on the history queue, so this queue never waits for
+ *   bytes; a message of files alone is written with an empty text. One
+ *   with nothing to show (no text and no file) is recorded as skipped in
+ *   the map (`recordSkippedSlackMessage`), and a reply to it is settled at
+ *   once. An app's message with buttons or menus keeps its Slack
+ *   permalink.
  * - `message_changed`: the edit, only when Slack's own text changed
  *   (`previous_message`; a reply added, a preview or the language
  *   detected is no edit), and only when its version (`edited.ts`) is later
@@ -112,8 +120,11 @@ import { toPersonInput } from "./slackUsers.ts";
  *   the message as it is now (a reply of a history thread waiting for the
  *   thread first). A change whose text reads as Zeke has it writes
  *   nothing.
- * - `message_deleted`: the delete; one Zeke never saw is recorded, so a
- *   late copy is skipped.
+ * - `message_changed` that leaves out a file the message had, or shows it
+ *   as a tombstone (a file deleted in Slack): the file leaves the Zeke
+ *   message (`dropSlackFiles`), its copy's bytes deleted.
+ * - `message_deleted`: the delete, with its files; one Zeke never saw is
+ *   recorded, so a late copy is skipped.
  * - `reaction_added` and `reaction_removed`: the reactor's reaction, a
  *   standard emoji only (a custom one is skipped), only when its
  *   `event_ts` is later than the last event applied to that reaction; one
@@ -308,9 +319,89 @@ export const SlackMessage = Schema.Struct({
   reactions: Schema.optional(Schema.NullOr(Schema.Array(SlackMessageReaction))),
   blocks: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
   attachments: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
+  /** Its files, each decoded on its own (`slackFilesOf`). */
+  files: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
 });
 
 export type SlackMessage = typeof SlackMessage.Type;
+
+/**
+ * A file of a message as Slack's events and reads give it, with what is
+ * read of it (https://docs.slack.dev/reference/objects/file-object). In a
+ * Slack Connect channel an event gives only `{ id, mode: "file_access",
+ * file_access: "check_file_info" }`
+ * (https://docs.slack.dev/reference/events/message/file_share): the copy
+ * asks `files.info` for every file anyway.
+ */
+const SlackMessageFile = Schema.Struct({
+  id: Schema.String,
+  name: optionalText,
+  title: optionalText,
+  size: Schema.optional(Schema.NullOr(Schema.Number)),
+  mode: optionalText,
+  is_external: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  is_hidden_by_limit: Schema.optional(Schema.NullOr(Schema.Union([Schema.Number, Schema.Boolean]))),
+  permalink: optionalText,
+  file_access: optionalText,
+});
+
+const decodeMessageFile = Schema.decodeUnknownOption(SlackMessageFile);
+
+/** The file modes whose bytes Slack holds (https://docs.slack.dev/reference/objects/file-object). */
+const hostedModes = new Set(["hosted", "snippet", "post"]);
+
+/** A file Slack shows as deleted: no file any more. */
+const isDeletedFile = (file: typeof SlackMessageFile.Type) => file.mode === "tombstone";
+
+/**
+ * `message`'s Slack files as the map writes them (`insertSlackFiles`), in
+ * order: each to copy, unless Slack does not hold its bytes for Zeke (a
+ * remote file, `external`; one hidden past a plan's limit), which stays
+ * in Slack. A file Slack shows as deleted is left out. The copy reads
+ * every file again with `files.info` before it copies one.
+ */
+export const slackFilesOf = (message: SlackMessage): ReadonlyArray<SlackFileInput> =>
+  (message.files ?? []).flatMap((raw): ReadonlyArray<SlackFileInput> => {
+    const decoded = decodeMessageFile(raw);
+    if (Option.isNone(decoded) || isDeletedFile(decoded.value)) {
+      return [];
+    }
+    const file = decoded.value;
+    const checkInfo = file.file_access === "check_file_info";
+    const hidden =
+      file.mode === "hidden_by_limit" ||
+      (file.is_hidden_by_limit !== undefined &&
+        file.is_hidden_by_limit !== null &&
+        file.is_hidden_by_limit !== 0 &&
+        file.is_hidden_by_limit !== false);
+    const hosted =
+      checkInfo ||
+      (file.is_external !== true &&
+        (file.mode === undefined || file.mode === null || hostedModes.has(file.mode)));
+    return [
+      {
+        slackFileId: file.id,
+        name: file.name ?? file.title ?? "file",
+        size: file.size ?? null,
+        link: file.permalink ?? null,
+        stays: hidden || !hosted ? "not-hosted" : null,
+      },
+    ];
+  });
+
+/** The ids of `message`'s files that are still there (not shown as deleted). */
+const keptSlackFileIds = (message: SlackMessage): ReadonlyArray<string> =>
+  (message.files ?? []).flatMap((raw) => {
+    const decoded = decodeMessageFile(raw);
+    return Option.isNone(decoded) || isDeletedFile(decoded.value) ? [] : [decoded.value.id];
+  });
+
+/** Every file id `message` names, deleted ones too: Slack's event of a post carries them. */
+const slackFileIdsOf = (message: SlackMessage): ReadonlyArray<string> =>
+  (message.files ?? []).flatMap((raw) => {
+    const decoded = decodeMessageFile(raw);
+    return Option.isNone(decoded) ? [] : [decoded.value.id];
+  });
 
 const decodeMessage = Schema.decodeUnknownOption(SlackMessage);
 
@@ -417,7 +508,7 @@ const decodeEnvelope = Schema.decodeUnknownOption(Envelope);
 const decodeMessageEvent = Schema.decodeUnknownOption(MessageEvent);
 const decodeReactionEvent = Schema.decodeUnknownOption(ReactionEvent);
 
-/** The message subtypes that are a new message (`file_share`: its text; its files come later). */
+/** The message subtypes that are a new message (`file_share`: its text and its files). */
 export const newMessageSubtypes = new Set([
   "thread_broadcast",
   "me_message",
@@ -487,9 +578,6 @@ const attachmentText = (attachment: unknown) => {
   return "";
 };
 
-/** The longest Open in Slack address kept (`slack_messages_url_check`). */
-const openInSlackUrlMaxLength = 2000;
-
 /**
  * `url` when it is a Slack address (`https:`, on `slack.com` or one of
  * its subdomains, as `chat.getPermalink` answers,
@@ -497,21 +585,7 @@ const openInSlackUrlMaxLength = 2000;
  * `null`: "Open in Slack" opens Slack and nothing else, whatever a
  * Slack answer held, and an address too long to keep is dropped.
  */
-export const slackPermalinkOf = (url: string): string | null => {
-  try {
-    const parsed = new URL(url);
-    const host = parsed.hostname.toLowerCase();
-    return parsed.protocol === "https:" &&
-      parsed.username === "" &&
-      parsed.password === "" &&
-      (host === "slack.com" || host.endsWith(".slack.com")) &&
-      parsed.href.length <= openInSlackUrlMaxLength
-      ? parsed.href
-      : null;
-  } catch {
-    return null;
-  }
-};
+export const slackPermalinkOf = (url: string): string | null => slackFileLinkOf(url);
 
 /** A message's Slack text: its `text`, else its first attachment's fallback. */
 export const slackTextOf = (message: SlackMessage) => {
@@ -547,6 +621,13 @@ export interface SlackInboundDeps {
     /** The stored event's `event_time`, in seconds. */
     eventTime: number,
   ) => Effect.Effect<void, unknown>;
+  /** Hands messages with Slack files to copy to the file copy (`SlackWork.enqueueSlackFiles`). */
+  readonly enqueueFiles: (messageIds: ReadonlyArray<string>) => Effect.Effect<void>;
+  /**
+   * Deletes the bytes of files a write marked `removing`, then their rows,
+   * in the background (`removeFilesInBackground`'s work). Never fails.
+   */
+  readonly removeFiles: (objects: ReadonlyArray<FileObjects>) => Effect.Effect<void>;
 }
 
 /**
@@ -843,16 +924,28 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         shownText,
         yield* query(findSlackPeopleNamed(linked, slackUserIdsIn(shownText)), attempts),
       );
+      const fileIds = slackFileIdsOf(message);
       for (const post of out) {
         if (post.threadTs !== threadTs) {
           continue;
         }
-        const sent = comparableSlackText(
-          post.sentText,
-          yield* query(findSlackPeopleNamed(linked, slackUserIdsIn(post.sentText)), attempts),
-        );
-        if (sent !== shown) {
-          continue;
+        // A post of files is known by its files, which Slack's event carries
+        // (its answer named no message); one of text alone by its text.
+        if (post.slackFileIds.length > 0) {
+          if (!fileIds.some((fileId) => post.slackFileIds.includes(fileId))) {
+            continue;
+          }
+        } else {
+          if (post.sentText === null) {
+            continue;
+          }
+          const sent = comparableSlackText(
+            post.sentText,
+            yield* query(findSlackPeopleNamed(linked, slackUserIdsIn(post.sentText)), attempts),
+          );
+          if (sent !== shown) {
+            continue;
+          }
         }
         const adopted = yield* query(
           adoptSlackPost(linked, { jobId: post.id, slackTs: message.ts }),
@@ -875,8 +968,17 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           return "adopted";
         }
       }
-      // Only a call that may still be out is waited for, never a failed post.
-      if (out.some((post) => post.state !== "failed" && post.ageSeconds <= echoWindowSeconds)) {
+      // Only a call that may still be out is waited for: never a failed
+      // post, nor a post of files Slack shared (its call was answered).
+      if (
+        out.some(
+          (post) =>
+            post.state !== "failed" &&
+            post.state !== "done" &&
+            !post.filesShared &&
+            post.ageSeconds <= echoWindowSeconds,
+        )
+      ) {
         return yield* new RetryLater({ seconds: echoWaitSeconds });
       }
       return "none";
@@ -926,10 +1028,10 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         return;
       }
       const text = yield* zekeTextOf(linked, slackTextOf(message), attempts);
-      if (text.trim() === "") {
-        // A message of files alone: files come in a later layer. The map
-        // remembers it, so a reply to it settles at once and the copy of
-        // files finds it.
+      const files = slackFilesOf(message);
+      if (text.trim() === "" && files.length === 0) {
+        // Nothing to show: the map remembers it, so a reply to it settles
+        // at once, and an edit that gives it text saves it.
         yield* query(recordSkippedSlackMessage(linked, { slackTs: message.ts }), attempts);
         return;
       }
@@ -954,23 +1056,66 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           alsoInChannel: message.subtype === "thread_broadcast",
           openInSlackUrl: openInSlackUrl === null ? null : slackPermalinkOf(openInSlackUrl),
           onlineUserIds: yield* onlineFor(linked, text),
+          files,
         }),
         attempts,
       );
       switch (outcome.kind) {
         case "sent":
           yield* tellOf(tellChannelMessage(outcome.place, outcome.sent));
+          if (outcome.filesQueued) {
+            yield* deps.enqueueFiles([outcome.sent.message.id]);
+          }
           return;
         case "parent-missing":
           yield* waitForParent(linked, message, threadTs, attempts, origin, parentFetched);
           return;
         case "parent-skipped":
-          yield* Effect.logInfo(
-            "A Slack reply to a message Zeke did not carry was left for the copy of files.",
-          );
+          yield* Effect.logInfo("A Slack reply to a message Zeke did not carry was skipped.");
           return;
         default:
           return;
+      }
+    });
+
+  /**
+   * A `message_changed` whose files changed (a file deleted in Slack: it
+   * is left out, or shown as a tombstone): the files the message no longer
+   * carries leave its Zeke message (`dropSlackFiles`), their copies' bytes
+   * deleted after. Nothing when the event does not show the message's
+   * files at all, or shows the same files as before (most changes).
+   */
+  const syncFiles = (
+    linked: LinkedChannel,
+    message: SlackMessage,
+    previous: Option.Option<SlackMessage>,
+    attempts: number,
+  ) =>
+    Effect.gen(function* () {
+      // Only an event that shows the message's files can say one left: a
+      // change without `files` (a text edit, a thread's count) drops nothing.
+      if (!isSlackTs(message.ts) || message.files === undefined || message.files === null) {
+        return;
+      }
+      const kept = keptSlackFileIds(message);
+      const before = Option.match(previous, {
+        onNone: () => undefined,
+        onSome: (value) => keptSlackFileIds(value),
+      });
+      if (
+        before !== undefined &&
+        before.length === kept.length &&
+        before.every((fileId, index) => kept[index] === fileId)
+      ) {
+        return;
+      }
+      const dropped = yield* query(
+        dropSlackFiles(linked, { slackTs: message.ts, keep: kept }),
+        attempts,
+      );
+      if (dropped.kind === "dropped") {
+        yield* deps.removeFiles(dropped.removed);
+        yield* tellOf(tellSlackSyncChanged(dropped.place, dropped.change));
       }
     });
 
@@ -978,6 +1123,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
     Effect.gen(function* () {
       const outcome = yield* query(deleteSlackMessage(linked, { slackTs: ts }), attempts);
       if (outcome.kind === "deleted") {
+        yield* deps.removeFiles(outcome.deleted.removedFiles);
         yield* tellOf(tellMessageDeleted(outcome.place, outcome.deleted));
       }
     });
@@ -1031,6 +1177,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         yield* remove(linked, message.ts, attempts);
         return;
       }
+      yield* syncFiles(linked, message, previous, attempts);
       if (Option.isSome(previous) && slackTextOf(previous.value) === slackTextOf(message)) {
         if (!isSlackTs(message.ts) || !isLiveMessage(linked, message)) {
           return;

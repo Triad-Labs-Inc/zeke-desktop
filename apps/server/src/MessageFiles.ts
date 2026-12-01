@@ -10,6 +10,7 @@ import {
   listFilesToForget,
   markFileReady,
   markFilesOfDeletedRemoving,
+  markSlackCopiesOfDeletedRemoving,
   markUnsentFilesRemoving,
   type MessageFileDetails,
   type OwnFileState,
@@ -286,6 +287,15 @@ export class MessageFiles extends Context.Service<
       WorkspacesUnavailable
     >;
 
+    /**
+     * The sweep's step for Slack's copies a Worker from before files left
+     * (`markSlackCopiesOfDeletedRemoving`); `scope` for tests only.
+     */
+    readonly markSlackCopiesRemoving: (
+      limit: number,
+      scope?: SweepScope,
+    ) => Effect.Effect<ReadonlyArray<FileObjects>, WorkspacesUnavailable>;
+
     /** The sweep's last step (`listFilesToForget`); `scope` for tests only. */
     readonly listToForget: (
       limit: number,
@@ -311,6 +321,7 @@ export class MessageFiles extends Context.Service<
     forgetUploadIds: () => Effect.fail(workspacesUnavailable),
     markUnsentRemoving: () => Effect.fail(workspacesUnavailable),
     markOfDeletedRemoving: () => Effect.fail(workspacesUnavailable),
+    markSlackCopiesRemoving: () => Effect.fail(workspacesUnavailable),
     listToForget: () => Effect.fail(workspacesUnavailable),
   });
 
@@ -373,6 +384,10 @@ export class MessageFiles extends Context.Service<
         run(markUnsentFilesRemoving(limit, scope)).pipe(Effect.catchTags(databaseFailures)),
       markOfDeletedRemoving: (limit, scope) =>
         run(markFilesOfDeletedRemoving(limit, scope)).pipe(Effect.catchTags(databaseFailures)),
+      markSlackCopiesRemoving: (limit, scope) =>
+        run(markSlackCopiesOfDeletedRemoving(limit, scope)).pipe(
+          Effect.catchTags(databaseFailures),
+        ),
       listToForget: (limit, scope) =>
         run(listFilesToForget(limit, scope)).pipe(Effect.catchTags(databaseFailures)),
     });

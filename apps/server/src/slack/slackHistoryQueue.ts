@@ -1,6 +1,7 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { RuntimeContext } from "alchemy";
 import { Effect, Option, Schema, Stream } from "effect";
+import type { FileStepResult } from "./slackFiles.ts";
 import type { HistoryStepResult } from "./slackHistory.ts";
 
 /**
@@ -25,6 +26,12 @@ import type { HistoryStepResult } from "./slackHistory.ts";
  *   sweep. A message dropped after the retries loses nothing: the copy's
  *   state is in Postgres, and the hourly sweep sends a copy that has not
  *   moved for a while again.
+ * - It also carries the file copy's steps (`slackFiles.ts`), by the id of
+ *   a message from Slack with files to copy (`{ slackFilesOf }`): one file
+ *   a step, the next sent as a new message, so a file's bytes never hold
+ *   up the live queue, and the files of a history copy's step come right
+ *   after it. A Worker from before files acks such a message unread; the
+ *   hourly sweep sends the files again (`listStuckSlackFiles`).
  */
 export const slackHistoryQueueName = "zeke-desktop-slack-history";
 
@@ -41,6 +48,8 @@ const nextStepRetrySeconds = 30;
 
 const HistoryStepMessage = Schema.Struct({ copyId: Schema.String });
 const decodeHistoryStepMessage = Schema.decodeUnknownOption(HistoryStepMessage);
+const FileStepMessage = Schema.Struct({ slackFilesOf: Schema.String });
+const decodeFileStepMessage = Schema.decodeUnknownOption(FileStepMessage);
 
 /** Declares the queue and answers it with the producer its steps send to. */
 export const connectSlackHistoryQueue = Effect.gen(function* () {
@@ -63,7 +72,20 @@ export const connectSlackHistoryQueue = Effect.gen(function* () {
         );
   const enqueueHistory = (copyIds: ReadonlyArray<string>) =>
     sendHistory(copyIds).pipe(Effect.asVoid);
-  return { queue, enqueueHistory, sendHistory };
+  const enqueueSlackFiles = (messageIds: ReadonlyArray<string>) =>
+    messageIds.length === 0
+      ? Effect.void
+      : writer
+          .sendBatch(messageIds.map((messageId) => ({ body: { slackFilesOf: messageId } })))
+          .pipe(
+            Effect.provide(RuntimeContext.phantom),
+            Effect.catch(() =>
+              Effect.logWarning(
+                "Slack files could not be sent to the queue; the sweep sends them.",
+              ),
+            ),
+          );
+  return { queue, enqueueHistory, sendHistory, enqueueSlackFiles };
 });
 
 /**
@@ -75,10 +97,25 @@ export const consumeSlackHistoryQueue = (
   queue: Cloudflare.Queues.Queue,
   step: (copyId: string) => Effect.Effect<HistoryStepResult>,
   sendHistory: (copyIds: ReadonlyArray<string>) => Effect.Effect<boolean>,
+  fileStep: (messageId: string) => Effect.Effect<FileStepResult>,
+  enqueueSlackFiles: (messageIds: ReadonlyArray<string>) => Effect.Effect<void>,
 ) =>
   Cloudflare.Queues.consumeQueueMessages(queue, historyQueueSettings, (stream) =>
     Stream.runForEach(stream, (message) =>
       Effect.gen(function* () {
+        const files = decodeFileStepMessage(message.body);
+        if (Option.isSome(files)) {
+          const result = yield* fileStep(files.value.slackFilesOf);
+          if (result.kind === "retry") {
+            message.retry({ delaySeconds: Math.ceil(result.seconds) + 1 });
+            return;
+          }
+          if (result.kind === "next") {
+            yield* enqueueSlackFiles([files.value.slackFilesOf]);
+          }
+          message.ack();
+          return;
+        }
         const decoded = decodeHistoryStepMessage(message.body);
         if (Option.isNone(decoded)) {
           message.ack();

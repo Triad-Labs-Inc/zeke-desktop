@@ -11,9 +11,11 @@ import {
   findSlackPeopleNamed,
   isSlackTs,
   isSlackTsAfter,
+  listSlackMessagesToPickUp,
   namedMaxPeople,
   type LinkedChannel,
   saveSlackHistoryStep,
+  saveSlackPickedUp,
   startSlackHistoryCopy,
   type SlackAuthorRef,
   type SlackHistoryCopy,
@@ -37,6 +39,7 @@ import {
   slackClientMessageId,
   SlackMessage,
   slackPermalinkOf,
+  slackFilesOf,
   slackTextOf,
   versionOf,
   zekeTextWithPeople,
@@ -164,6 +167,8 @@ export interface HistorySettings {
   readonly publicCheckSeconds: number;
   /** How long a copy's steps keep coming back for its link's boundary before the hourly sweep takes over. */
   readonly boundaryWaitSeconds: number;
+  /** How many skipped messages of files alone one hourly pickup reads again at most. */
+  readonly pickupPerRun: number;
 }
 
 /** How soon a copy waiting for its link's boundary looks again. */
@@ -178,6 +183,7 @@ export const defaultHistorySettings: HistorySettings = {
   authorsReadPerStep: 50,
   publicCheckSeconds: 60,
   boundaryWaitSeconds: 15 * 60,
+  pickupPerRun: 20,
 };
 
 const optionalText = Schema.optional(Schema.NullOr(Schema.String));
@@ -261,6 +267,8 @@ export interface SlackHistoryDeps {
   };
   /** Sends inbox rows to the live queue again (`SlackWork.enqueue`). */
   readonly enqueueLive: (rowIds: ReadonlyArray<string>) => Effect.Effect<void>;
+  /** Hands messages with Slack files to copy to the file copy (`SlackWork.enqueueSlackFiles`). */
+  readonly enqueueFiles: (messageIds: ReadonlyArray<string>) => Effect.Effect<void>;
   readonly settings: HistorySettings;
 }
 
@@ -519,7 +527,7 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
         );
       }
       const copied: Array<SlackHistoryMessage> = [];
-      const filesAlone: Array<string> = [];
+      const nothingShown: Array<string> = [];
       let permalinks = 0;
       let skipped = 0;
       for (const { message, threadTs, aboveBand } of planned) {
@@ -539,6 +547,7 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
             aboveBand: false,
             hasReplies,
             reactions: [],
+            files: [],
           });
           continue;
         }
@@ -555,10 +564,10 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
           continue;
         }
         const text = zekeTextWithPeople(slackTextOf(message), named);
-        if (text.trim() === "") {
-          // A message of files alone: recorded as skipped in the map, as
-          // live does, for the copy of files.
-          filesAlone.push(message.ts);
+        const files = slackFilesOf(message);
+        if (text.trim() === "" && files.length === 0) {
+          // Nothing to show: recorded as skipped in the map, as live does.
+          nothingShown.push(message.ts);
           continue;
         }
         let openInSlackUrl: string | null = null;
@@ -595,14 +604,15 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
           aboveBand,
           hasReplies,
           reactions,
+          files,
         });
       }
-      if (skipped + filesAlone.length > 0) {
+      if (skipped + nothingShown.length > 0) {
         yield* Effect.logInfo(
-          `The Slack history copy skipped ${skipped + filesAlone.length} messages it cannot show.`,
+          `The Slack history copy skipped ${skipped + nothingShown.length} messages it cannot show.`,
         );
       }
-      return { copied, filesAlone };
+      return { copied, nothingShown };
     });
 
   /**
@@ -825,13 +835,13 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
       if (!(yield* stillPublic(copyId, linked))) {
         return { kind: "ended" } as const;
       }
-      const { copied: messages, filesAlone } = yield* toCopied(linked, piece.value.planned);
+      const { copied: messages, nothingShown } = yield* toCopied(linked, piece.value.planned);
       const saved = yield* query(
         saveSlackHistoryStep(linked, {
           copyId,
           version: copy.version,
           messages,
-          skipped: filesAlone,
+          skipped: nothingShown,
           walkTs: piece.value.walkTs,
           walkDone: piece.value.walkDone,
           threads: piece.value.threads,
@@ -848,6 +858,8 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
         return { kind: "ended" } as const;
       }
       yield* sendWoken(saved.woken);
+      // Its files are copied a step at a time on this same queue, after it.
+      yield* deps.enqueueFiles(saved.filesQueued);
       if (saved.aboveBandSequence !== null) {
         // Replies above the band: apps read them as new messages, which
         // count for nobody and notify nobody (no facts in the notice).
@@ -907,5 +919,150 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
       ),
     );
 
-  return { step };
+  /**
+   * The pickup of messages of files alone a Worker from before files
+   * skipped (`listSlackMessagesToPickUp` in `@zeke/db`), from the hourly
+   * sweep: each is read again from Slack (`conversations.history`, then
+   * `conversations.replies` for a reply), with its thread's replies when
+   * it has some (one page of `conversations.replies`: the replies Zeke
+   * settled as replies to a message it did not carry come back with it),
+   * and written as the history copy writes, never notifying anyone
+   * (`saveSlackPickedUp`); its files then go to the file copy. At most
+   * {@link HistorySettings.pickupPerRun} a run, so at most twice that many
+   * Tier 3 reads, plus the authors Zeke has no row for; a link nobody can
+   * read waits for the next run. Never fails.
+   */
+  const pickUp = (onlyWorkspaceIds: ReadonlyArray<string> | undefined) =>
+    Effect.gen(function* () {
+      const groups = yield* query(
+        listSlackMessagesToPickUp({
+          limit: settings.pickupPerRun,
+          ...(onlyWorkspaceIds === undefined ? {} : { onlyWorkspaceIds }),
+        }),
+      );
+      let written = 0;
+      for (const { linked, tses } of groups) {
+        if (linked.slackChannelPrivate && linked.channelVisibility === "public") {
+          yield* reading.turnOffPublicLink(linked);
+          continue;
+        }
+        if (!(yield* reading.stillPublic(linked))) {
+          continue;
+        }
+        const planned: Array<Planned> = [];
+        const empty: Array<string> = [];
+        let readable = true;
+        for (const ts of tses) {
+          const found = yield* readOne(linked, ts);
+          if (found === "unreadable") {
+            readable = false;
+            break;
+          }
+          if (found === undefined) {
+            // Slack shows nothing at that `ts` any more: nothing to write.
+            empty.push(ts);
+            continue;
+          }
+          const threadTs =
+            found.thread_ts !== undefined && found.thread_ts !== null && found.thread_ts !== ts
+              ? found.thread_ts
+              : null;
+          planned.push({ message: found, threadTs, aboveBand: false });
+          if (threadTs === null && (found.reply_count ?? 0) > 0) {
+            const replies = yield* reading.readSlack(linked, "conversations.replies", 1, (token) =>
+              slackApi.repliesPage(token, {
+                slackChannelId: linked.slackChannelId,
+                threadTs: ts,
+                oldest: ts,
+                latest: null,
+                limit: settings.repliesPageSize,
+                cursor: null,
+              }),
+            );
+            for (const raw of Option.match(replies, {
+              onNone: () => [],
+              onSome: (page) => page.messages,
+            })) {
+              const reply = decodeHistoryMessage(raw);
+              if (
+                Option.isSome(reply) &&
+                reply.value.ts !== ts &&
+                isCopiedKind(reply.value) &&
+                reply.value.subtype !== "tombstone"
+              ) {
+                planned.push({ message: reply.value, threadTs: ts, aboveBand: false });
+              }
+            }
+          }
+        }
+        if (!readable && planned.length === 0 && empty.length === 0) {
+          continue;
+        }
+        const { copied, nothingShown } = yield* toCopied(linked, planned);
+        const saved = yield* query(
+          saveSlackPickedUp(linked, {
+            messages: copied,
+            empty: [...empty, ...nothingShown.filter((ts) => tses.includes(ts))],
+            tried: tses,
+          }),
+        );
+        if (saved.kind !== "saved") {
+          continue;
+        }
+        written += saved.copied;
+        yield* deps.enqueueFiles(saved.filesQueued);
+        if (saved.aboveBandSequence !== null) {
+          yield* tellHistoryRepliesWritten(saved.place, saved.aboveBandSequence).pipe(
+            Effect.provideService(Rooms, deps.rooms),
+          );
+        }
+        if (saved.change !== null) {
+          yield* tellHistoryCopied(saved.place, {
+            change: saved.change,
+            lowestSequence: saved.lowestMainSequence,
+          }).pipe(Effect.provideService(Rooms, deps.rooms));
+        }
+      }
+      if (written > 0) {
+        yield* Effect.logInfo(`The Slack pickup wrote ${written} skipped messages.`);
+      }
+    }).pipe(
+      Effect.catchTag("RetryLater", () =>
+        Effect.logInfo("The Slack pickup stopped; the next run goes on."),
+      ),
+      Effect.catchTag("CopyBroken", () =>
+        Effect.logWarning("The Slack pickup's write was refused; the next run tries again."),
+      ),
+      Effect.catchDefect(() =>
+        Effect.logError("The Slack pickup failed; the next run tries again."),
+      ),
+    );
+
+  /**
+   * One Slack message by its `ts`, a reply too (see `liveMessageAt` in
+   * `slackInbound.ts`): `undefined` when Slack shows none there,
+   * `unreadable` when nobody could read the channel.
+   */
+  const readOne = (linked: LinkedChannel, ts: string) =>
+    Effect.gen(function* () {
+      const inChannel = yield* reading.readSlack(linked, "conversations.history", 1, (token) =>
+        slackApi.messageAt(token, { slackChannelId: linked.slackChannelId, ts }),
+      );
+      if (Option.isNone(inChannel)) {
+        return "unreadable" as const;
+      }
+      const decoded = decodeHistoryMessage(inChannel.value);
+      if (Option.isSome(decoded)) {
+        return decoded.value;
+      }
+      const inThread = yield* reading.readSlack(linked, "conversations.replies", 1, (token) =>
+        slackApi.messageAt(token, { slackChannelId: linked.slackChannelId, ts, threadTs: ts }),
+      );
+      if (Option.isNone(inThread)) {
+        return "unreadable" as const;
+      }
+      return Option.getOrUndefined(decodeHistoryMessage(inThread.value));
+    });
+
+  return { step, pickUp };
 };

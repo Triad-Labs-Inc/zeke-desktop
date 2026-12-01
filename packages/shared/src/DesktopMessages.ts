@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { slackFileStates } from "./slackFiles.ts";
 import { FileKind } from "./MessageFiles.ts";
 import { MessageId, ShownEmoji } from "./Messages.ts";
 
@@ -182,6 +183,25 @@ export const SlackAuthorView = Schema.Struct({
 
 export type SlackAuthorView = typeof SlackAuthorView.Type;
 
+/**
+ * A file of a message from Slack that is not one of its Zeke files, as
+ * the window shows it (`Message.slackFiles`): a card with its name, size
+ * and state. `link` is its Slack address, only one that opens Slack
+ * (`slackFileLinkOf`), else `null`; the card offers "Open in Slack" only
+ * with one. The window never opens it itself: the card names the message
+ * and the file's `position` (`openSlackFile`), and the main process opens
+ * the address it holds, checked again.
+ */
+export const SlackFileView = Schema.Struct({
+  position: Schema.Int,
+  name: Schema.String,
+  size: Schema.NullOr(Schema.Number),
+  state: Schema.Literals(slackFileStates),
+  link: Schema.NullOr(Schema.String),
+});
+
+export type SlackFileView = typeof SlackFileView.Type;
+
 /** One message, as the window shows it. */
 export const MessageView = Schema.Struct({
   id: Schema.String,
@@ -305,6 +325,11 @@ export const MessageView = Schema.Struct({
   slackNotSent: Schema.optionalKey(Schema.Literal(true)),
   /** With `slackNotSent`: why (`slackNotSent.ts`'s reasons); missing for no reason known. */
   slackNotSentReason: Schema.optionalKey(Schema.String),
+  /**
+   * For a message from Slack, its Slack files that are not among `files`
+   * ({@link SlackFileView}), drawn after them as cards; missing for none.
+   */
+  slackFiles: Schema.optionalKey(Schema.Array(SlackFileView)),
   /** A message the Slack history copy wrote into its band; missing otherwise. */
   slackHistory: Schema.optionalKey(Schema.Literal(true)),
   /** Any message the Slack history copy wrote (never "NEW"); missing otherwise. */

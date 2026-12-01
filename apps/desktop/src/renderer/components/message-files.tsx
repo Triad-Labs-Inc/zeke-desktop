@@ -1,5 +1,5 @@
 import { messageFileUrl } from "@zeke/shared/messageFileUrls";
-import { ImageIcon } from "lucide-react";
+import { ExternalLinkIcon, ImageIcon } from "lucide-react";
 import {
   memo,
   type CSSProperties,
@@ -23,6 +23,9 @@ import {
   type MessageFileValues,
   type MessagePlace,
   singleImageBox,
+  slackFileDetail,
+  type SlackFileValues,
+  slackFilesOfKey,
   splitFiles,
   tileNotLoadedSentence,
   tileSourceOf,
@@ -43,32 +46,86 @@ import { Progress } from "./ui/progress.tsx";
 /**
  * The files of a saved message, under its text: its pictures first (one
  * in a box of its own shape up to 360 by 280, several as 150 by 110 tiles
- * in wrapping rows), then a card for every other file. Memoised on plain
- * values, like the row that draws it: the row passes its files as one
- * string (`filesKeyOf`). Only the tiles and cards read the main process's
- * files view (`useFileState`), so a download's progress renders them
- * alone, and opening a picture large renders none of them.
+ * in wrapping rows), then a card for every other file, then, for a
+ * message from Slack, a card for each Slack file not among its files
+ * ({@link SlackFileCard}). Memoised on plain values, like the row that
+ * draws it: the row passes its files as one string (`filesKeyOf`), and
+ * its Slack files as another (`slackFilesKeyOf`). Only the tiles and
+ * cards of its own files read the main process's files view
+ * (`useFileState`), so a download's progress renders them alone, and
+ * opening a picture large renders none of them.
  */
 export const MessageFiles = memo(function MessageFiles({
   filesKey,
+  slackFilesKey,
   messageId,
   authorName,
   sentAt,
+  onOpenSlackFile,
 }: {
   filesKey: string | null;
+  /** Its Slack files not among its files, as `slackFilesKeyOf` writes them; `null` for none. */
+  slackFilesKey: string | null;
   messageId: string;
   /** For the large view's line; `null` for an account that no longer exists. */
   authorName: string | null;
   sentAt: string;
+  /** "Open in Slack" on a Slack file's card: names the message and the file's position. */
+  onOpenSlackFile: (messageId: string, position: number) => void;
 }) {
   const place = useContext(MessagePlaceContext);
   const { images, others } = useMemo(() => splitFiles(filesOfKey(filesKey)), [filesKey]);
-  if (place === null || images.length + others.length === 0) {
+  const slackFiles = useMemo(() => slackFilesOfKey(slackFilesKey), [slackFilesKey]);
+  // Pictures and cards of the message's own files need the list's place;
+  // Slack's cards only name the message.
+  const ownShown = place !== null && images.length + others.length > 0;
+  if (!ownShown && slackFiles.length === 0) {
     return null;
   }
-  const picture = { place, messageId, images, authorName, sentAt };
   return (
     <div className="flex flex-col gap-1.5 pt-1.5">
+      {ownShown ? (
+        <OwnFiles
+          place={place}
+          messageId={messageId}
+          images={images}
+          others={others}
+          authorName={authorName}
+          sentAt={sentAt}
+        />
+      ) : null}
+      {slackFiles.length === 0 ? null : (
+        <ul aria-label="Files in Slack" className="flex flex-col gap-1.5">
+          {slackFiles.map((file) => (
+            <li key={file.position}>
+              <SlackFileCard messageId={messageId} file={file} onOpenSlackFile={onOpenSlackFile} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+});
+
+/** A message's own files: its pictures, then its cards, as {@link MessageFiles} lays them out. */
+function OwnFiles({
+  place,
+  messageId,
+  images,
+  others,
+  authorName,
+  sentAt,
+}: {
+  place: MessagePlace;
+  messageId: string;
+  images: ReadonlyArray<MessageFileValues>;
+  others: ReadonlyArray<MessageFileValues>;
+  authorName: string | null;
+  sentAt: string;
+}) {
+  const picture = { place, messageId, images, authorName, sentAt };
+  return (
+    <>
       {images.length === 1 ? (
         <MessageImage
           {...picture}
@@ -94,9 +151,47 @@ export const MessageFiles = memo(function MessageFiles({
           ))}
         </ul>
       )}
-    </div>
+    </>
   );
-});
+}
+
+/**
+ * A Slack file of a message from Slack that is not one of its files, as a
+ * {@link FileCard}: its name, and under it its size when Slack said one
+ * and where it is (`slackFileDetail`). One on its way into Zeke
+ * (`copying`) is quiet (dimmed) and offers nothing: it becomes one of the
+ * message's own files when its copy lands. One left in Slack offers "Open
+ * in Slack" as the card's own press when it has a Slack address
+ * (`opensInSlack`); the press names the message and the file's position,
+ * never an address.
+ */
+function SlackFileCard({
+  messageId,
+  file,
+  onOpenSlackFile,
+}: {
+  messageId: string;
+  file: SlackFileValues;
+  onOpenSlackFile: (messageId: string, position: number) => void;
+}) {
+  const opens = file.state === "in-slack" && file.opensInSlack;
+  return (
+    <FileCard
+      name={file.name}
+      detail={slackFileDetail(file)}
+      dimmed={file.state === "copying"}
+      {...(opens
+        ? {
+            pressLabel: `Open ${file.name} in Slack`,
+            onPress: () => onOpenSlackFile(messageId, file.position),
+            trailing: (
+              <ExternalLinkIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+            ),
+          }
+        : {})}
+    />
+  );
+}
 
 /**
  * One picture of a message, in `box` (reserved before it loads, so the

@@ -162,6 +162,14 @@ export interface FakeMessage {
   slackNotSentReason?: string;
   /** Whose Try again of it is still on its way (`Message.slackPending`, in their reads only). */
   slackPendingFor?: string | null;
+  /** For a message from Slack: its Slack files not among its files (`Message.slackFiles`). */
+  slackFiles?: ReadonlyArray<{
+    readonly position: number;
+    readonly name: string;
+    readonly size: number | null;
+    readonly state: "copying" | "in-slack";
+    readonly link: string | null;
+  }>;
 }
 
 /** A file of a message, as the server's reads answer it (`MessageFile`). */
@@ -575,6 +583,7 @@ export const installMessageRoutes = (
     ...(readerId !== undefined && message.slackPendingFor === readerId
       ? { slackPending: true }
       : {}),
+    ...(message.slackFiles === undefined ? {} : { slackFiles: message.slackFiles }),
     text: message.text,
     createdAt: message.createdAt,
     editedAt: message.editedAt,

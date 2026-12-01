@@ -606,6 +606,7 @@ function ThreadReplies({
                         reacting={listReacting}
                         onOpenLink={messages.openLink}
                         onOpenInSlack={actions.openInSlack}
+                        onOpenSlackFile={actions.openSlackFile}
                         onRetrySlack={actions.retrySlackSync}
                         slackRetrying={messages.view?.channel?.slackRetrying}
                         slackSent={messages.view?.channel?.slackSent}
@@ -649,6 +650,7 @@ function ThreadReplies({
                         reacting={listReacting}
                         onOpenLink={messages.openLink}
                         onOpenInSlack={actions.openInSlack}
+                        onOpenSlackFile={actions.openSlackFile}
                         onRetrySlack={actions.retrySlackSync}
                         slackRetrying={messages.view?.channel?.slackRetrying}
                         slackSent={messages.view?.channel?.slackSent}

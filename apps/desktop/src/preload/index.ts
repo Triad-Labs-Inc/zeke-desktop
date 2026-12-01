@@ -317,6 +317,14 @@ const api: ZekeApi = {
       channelId,
       messageId,
     }),
+  openSlackFile: (accountId, workspaceId, channelId, messageId, position) =>
+    ipcRenderer.invoke(IpcChannel.openSlackFile, {
+      accountId,
+      workspaceId,
+      channelId,
+      messageId,
+      position,
+    }),
   retrySlackSync: (accountId, workspaceId, channelId, messageId) =>
     ipcRenderer.invoke(IpcChannel.retrySlackSync, {
       accountId,

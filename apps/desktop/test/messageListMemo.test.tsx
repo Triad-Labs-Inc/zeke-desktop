@@ -312,6 +312,41 @@ const withSlack = (): MessageEncoded[] =>
       : message,
   );
 
+/**
+ * The loaded messages, every fourth from Slack with a Slack file left in
+ * Slack and one on its way, whose copy has landed on the fourth from last
+ * when `copied`.
+ */
+const withSlackFiles = (copied: boolean): MessageEncoded[] =>
+  manyMessages(loaded).map((message, index) =>
+    index % 4 === 0
+      ? {
+          ...message,
+          fromSlack: true,
+          slackFiles: [
+            {
+              position: 0,
+              name: `deck ${index}.key`,
+              size: 300_000_000,
+              state: "in-slack" as const,
+              link: "https://acme.slack.com/files/U1/F1/x",
+            },
+            ...(copied && index === loaded - 4
+              ? []
+              : [
+                  {
+                    position: 1,
+                    name: `photo ${index}.png`,
+                    size: null,
+                    state: "copying" as const,
+                    link: null,
+                  },
+                ]),
+          ],
+        }
+      : message,
+  );
+
 describe("Adding a message to the list", () => {
   it("renders only the new row when a push adds one message", async () => {
     const zeke = renderList(manyMessages(loaded));
@@ -501,6 +536,18 @@ describe("Adding a message to the list", () => {
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "Dana Okafor" })).toBeNull();
     expect(renders).not.toHaveBeenCalled();
+  });
+
+  it("renders no row for an equal view of messages with Slack files, and only the row whose Slack file changed", async () => {
+    const zeke = renderList(withSlackFiles(false));
+    await screen.findByRole("region", { name: "Messages in #general" });
+    const renders = vi.mocked(formatTime);
+    renders.mockClear();
+    act(() => zeke.pushMessages(messagesView(withSlackFiles(false))));
+    expect(renders).not.toHaveBeenCalled();
+    // One copy landed: that row alone renders.
+    act(() => zeke.pushMessages(messagesView(withSlackFiles(true))));
+    expect(renders).toHaveBeenCalledTimes(1);
   });
 
   it("renders no row when the emoji picker opens", async () => {

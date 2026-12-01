@@ -269,9 +269,9 @@ export const checkConversationPerson = (
  * ({@link SlackAccountNeeded}) and a text of at most `slackTextMaxLength`
  * characters written as Slack's ({@link SlackTextTooLong}), checked after
  * the one-to-one rule (a retry is answered before), and its job to Slack
- * is inserted after it: its text is posted as the sender. Every new
+ * is inserted after it: its text is posted as the sender, with its files. Every new
  * message gets its job, so whatever cannot go (a reply whose thread is
- * not in Slack, a message of files alone until layer 7 sends files) says
+ * not in Slack) says
  * so to its author, never silently. A channel not synced costs one index
  * probe.
  */
@@ -370,8 +370,8 @@ export const sendMessage = (
           yield* attachFiles(tx, access, { messageId: inserted.messageId, fileIds });
         }
         // The job decides when it runs what can go (`slackOutbound.ts` in
-        // `apps/server`): a reply needs its thread in Slack, and files go
-        // with layer 7.
+        // `apps/server`): a reply needs its thread in Slack; files go with
+        // the text.
         const postsToSlack = sync !== undefined && slackUserId !== null;
         const slackJobId = postsToSlack
           ? yield* queueSlackJob(tx, access, sync, {

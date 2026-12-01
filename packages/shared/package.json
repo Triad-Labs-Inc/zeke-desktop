@@ -30,6 +30,7 @@
     "./slackNotSent": "./src/slackNotSent.ts",
     "./slackHistoryFailures": "./src/slackHistoryFailures.ts",
     "./slackEmojiNames": "./src/slackEmojiNames.ts",
+    "./slackFiles": "./src/slackFiles.ts",
     "./slackPeopleLimits": "./src/slackPeopleLimits.ts",
     "./slackPictures": "./src/slackPictures.ts",
     "./slackText": "./src/slackText.ts",

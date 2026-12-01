@@ -17,6 +17,7 @@ import {
 } from "@zeke/shared";
 import { safeLinkUrl } from "@zeke/shared/messageLinks";
 import { savesEmptyText } from "@zeke/shared/messageText";
+import { slackFileLinkOf } from "@zeke/shared/slackFiles";
 import {
   Clock,
   Context,
@@ -144,6 +145,7 @@ import {
   type HeldFile,
   heldFileIn,
   heldOpenInSlackIn,
+  heldSlackFileLinkIn,
   heldSlackAuthorIn,
   isOnScreen,
   markOffline,
@@ -2788,6 +2790,43 @@ const makeMessages = Effect.gen(function* () {
     });
 
   /**
+   * "Open in Slack" on the Slack file at `position` of message `messageId`
+   * of the channel on screen: its Slack address as the state holds it
+   * (`heldSlackFileLinkIn`), opened only when it is Slack's
+   * (`slackFileLinkOf`) and a link `safeLinkUrl` allows. The window names
+   * the message and the position, never an address.
+   */
+  const openSlackFile = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+    position: number,
+  ) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const held = heldSlackFileLinkIn(
+        yield* Ref.get(state),
+        { accountId, workspaceId, channelId },
+        messageId,
+        position,
+      );
+      const slackUrl = held === undefined ? null : slackFileLinkOf(held);
+      const safeUrl = slackUrl === null ? undefined : safeLinkUrl(slackUrl);
+      if (safeUrl === undefined) {
+        yield* Effect.logWarning(
+          "The window asked to open in Slack a file with no Slack address; nothing was opened.",
+        );
+        return;
+      }
+      const opened = yield* browser.open(safeUrl).pipe(Effect.result);
+      if (Result.isFailure(opened)) {
+        yield* Effect.logWarning("Opening a file in Slack failed.");
+        yield* setNotice(notices.linkNotOpened);
+      }
+    });
+
+  /**
    * "Try again" on a message the person wrote that did not reach Slack
    * (`slackNotSent`): asks the server to send their writes about it again,
    * with the account's `signed-in` token. Only for a message the window
@@ -3092,6 +3131,7 @@ const makeMessages = Effect.gen(function* () {
     dismissReactionFailure,
     openLink,
     openInSlack,
+    openSlackFile,
     retrySlackSync,
   });
 });
@@ -3433,6 +3473,18 @@ export class Messages extends Context.Service<
       workspaceId: string,
       channelId: string,
       messageId: string,
+    ): Effect.Effect<void>;
+    /**
+     * "Open in Slack" on a file card: opens the Slack address of the Slack
+     * file at `position` of message `messageId` of the channel on screen,
+     * as the state holds it, only if it is Slack's.
+     */
+    openSlackFile(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+      position: number,
     ): Effect.Effect<void>;
     /**
      * "Try again" on message `messageId`, which the person wrote and which

@@ -32,13 +32,18 @@ export const slackNotSentReasons = [
   "link-off",
   /** A reply whose thread's first message is not in Slack. */
   "no-thread",
-  /** A message of files alone: files go to Slack with layer 7. */
+  /**
+   * A message of files alone, before files went to Slack: never given now
+   * (files go with layer 7), kept so a stored code keeps its meaning.
+   */
   "files-only",
   /**
    * A post that may have reached Slack under the Slack account the
    * author used before: Try again from another account could post it twice.
    */
   "other-account",
+  /** Slack refused one of the message's files (its type, its size, a workspace's rule). */
+  "file-refused",
 ] as const;
 
 export type SlackNotSentReason = (typeof slackNotSentReasons)[number];
@@ -60,6 +65,7 @@ const sentences: Readonly<Record<SlackNotSentReason, string>> = {
   "no-thread": "Its thread isn't in Slack.",
   "files-only": "Files aren't sent to Slack yet.",
   "other-account": "It may already be in Slack from the Slack account you used before.",
+  "file-refused": "Slack refused one of its files.",
 };
 
 /** The window's sentence for a reason; an unknown one (a newer server) gets the general one. */

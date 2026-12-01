@@ -263,3 +263,64 @@ export const forgetUploadIds = (
       .where(and(inArray(messageFiles.id, [...fileIds]), eq(messageFiles.status, "removing")))
       .pipe(Effect.mapError(toDatabaseError));
   }).pipe(Effect.withSpan("forgetUploadIds"));
+
+/** How far back the sweep looks for Slack copies a Worker from before files left: a rollback's window. */
+export const slackCopiesLookBackDays = 7;
+
+/**
+ * The sweep's step for Slack's copied files (no uploader) still `ready`
+ * on a message from Slack deleted in the last {@link slackCopiesLookBackDays}
+ * days with its count at 0: a Worker from before files (a rollback) deletes
+ * a message from Slack that way, marking nothing, so neither the delete
+ * nor {@link markFilesOfDeletedRemoving} finds them. It walks those
+ * deleted messages, newest first, through `messages_slack_deleted_idx`
+ * (deleted messages from Slack with no count, by `deleted_at`), and each
+ * one's files through `message_files_message_idx`, marks at most `limit`
+ * `ready` files with no uploader `removing`, and answers what the store
+ * holds for them. One statement of its own; rows another statement holds
+ * are skipped. Its cost is one range of the messages Slack deleted in the
+ * window and one probe of each one's files, whatever else the database
+ * holds.
+ */
+export const markSlackCopiesOfDeletedRemoving = (
+  limit: number,
+  scope?: SweepScope,
+): Effect.Effect<ReadonlyArray<FileObjects>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .execute<{ readonly files: unknown }>(slackCopiesOfDeletedStatement(limit, scope), "objects")
+      .pipe(Effect.mapError(toDatabaseError));
+    return decodeFileObjects(row?.files ?? []);
+  }).pipe(Effect.withSpan("markSlackCopiesOfDeletedRemoving"));
+
+/** The statement of {@link markSlackCopiesOfDeletedRemoving}, for a test to `EXPLAIN`. */
+export const slackCopiesOfDeletedStatement = (limit: number, scope?: SweepScope) =>
+  sql`with copies as materialized (
+    select copy.id from ${messages} as message
+    join ${messageFiles} as copy
+      on copy.message_id = message.id and copy.channel_id = message.channel_id
+    where message.deleted_at is not null and message.file_count = 0
+      and message.slack_author_id is not null
+      and message.deleted_at > now() - make_interval(days => ${slackCopiesLookBackDays})
+      and copy.status = 'ready'
+      -- No uploader, written as a coalesce so the uploader's index
+      -- (uploader_user_id, created_at) cannot serve it: a plain "is null"
+      -- lets the planner walk every copied file (all have no uploader)
+      -- instead of the week's deleted messages from Slack. User ids are
+      -- never empty, so '' stands for none. The plan test holds it.
+      and coalesce(copy.uploader_user_id, '') = ''
+      ${scope === undefined ? sql`` : sql`and message.workspace_id = ${scope.workspaceId}`}
+    order by message.deleted_at desc
+    limit ${limit}
+    for update of copy skip locked
+  ), marked as (
+    update ${messageFiles} set status = 'removing', removing_at = now()
+    from copies
+    where ${messageFiles.id} = copies.id
+    returning ${messageFiles.workspaceId} as workspace_id, ${messageFiles.id} as id,
+      ${messageFiles.uploadId} as upload_id
+  )
+  select coalesce((select json_agg(json_build_object(
+      'workspaceId', workspace_id, 'fileId', id, 'uploadId', upload_id)) from marked),
+    '[]'::json) as "files"`;

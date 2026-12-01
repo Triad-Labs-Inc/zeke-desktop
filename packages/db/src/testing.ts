@@ -30,6 +30,7 @@ import {
   slackAccounts,
   slackChannelReads,
   slackChannels,
+  slackFiles,
   slackHistoryCopies,
   slackHistoryHolds,
   slackInbox,
@@ -1057,6 +1058,68 @@ export const setSlackAccountTeamForTests = (input: {
   });
 
 /**
+ * Makes a workspace's skipped Slack messages look skipped by a Worker from
+ * before files (no `skip_reason`), for the pickup to find. For tests only.
+ */
+export const skipAsBeforeFilesForTests = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackMessages)
+      .set({ skipReason: null })
+      .where(and(eq(slackMessages.workspaceId, workspaceId), isNotNull(slackMessages.skippedAt)))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** A workspace's Slack files, as `[message, position, state, reason]` in order. For tests only. */
+export const slackFilesForTests = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .select({
+        messageId: slackFiles.messageId,
+        position: slackFiles.position,
+        state: slackFiles.state,
+        reason: slackFiles.reason,
+        attempts: slackFiles.attempts,
+      })
+      .from(slackFiles)
+      .where(eq(slackFiles.workspaceId, workspaceId))
+      .orderBy(slackFiles.createdAt, slackFiles.position)
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows;
+  });
+
+/** Makes a workspace's queued Slack files due now, their leases ended. For tests only. */
+export const makeSlackFilesDueForTests = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .update(slackFiles)
+      .set({ nextTryAt: sql`now() - interval '1 hour'`, leaseUntil: null })
+      .where(and(eq(slackFiles.workspaceId, workspaceId), eq(slackFiles.state, "queued")))
+      .returning({ messageId: slackFiles.messageId })
+      .pipe(Effect.mapError(toDatabaseError));
+    return [...new Set(rows.map((row) => row.messageId))];
+  });
+
+/** The statuses of a workspace's message files, as `[id, status, message]`. For tests only. */
+export const messageFilesOfWorkspaceForTests = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* drizzle
+      .select({
+        id: messageFiles.id,
+        status: messageFiles.status,
+        messageId: messageFiles.messageId,
+        uploaderUserId: messageFiles.uploaderUserId,
+      })
+      .from(messageFiles)
+      .where(eq(messageFiles.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
  * Inserts a second post of the message job `jobId` names, still to do, as
  * no shipped path does: the unique index allows at most one. For tests
  * only.
@@ -1071,5 +1134,35 @@ export const insertSecondSlackPostForTests = (jobId: string) =>
           select workspace_id, channel_id, link_id, message_id, user_id, slack_user_id, 'post'
           from ${slackOutbound} where id = ${jobId}::uuid`,
       )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Deletes message `messageId` as a Worker from before files deletes a
+ * message from Slack: a tombstone whose `file_count` is 0, its files left
+ * `ready`. For tests only.
+ */
+export const tombstoneAsBeforeFilesForTests = (messageId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(messages)
+      .set({ text: "", deletedAt: sql`now()`, fileCount: 0 })
+      .where(eq(messages.id, messageId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Marks a workspace's skipped Slack messages deleted as a Worker from
+ * before files does (`deleted_at` set, `skipped_at` cleared, whatever
+ * `skip_reason` says). For tests only.
+ */
+export const deleteSkippedAsBeforeFilesForTests = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackMessages)
+      .set({ deletedAt: sql`now()`, skippedAt: null })
+      .where(and(eq(slackMessages.workspaceId, workspaceId), isNotNull(slackMessages.skippedAt)))
       .pipe(Effect.mapError(toDatabaseError));
   });

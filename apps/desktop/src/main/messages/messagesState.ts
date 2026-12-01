@@ -20,6 +20,7 @@ import {
   type ReactionFailures,
   type ReactionWishes,
 } from "./messageReactions.ts";
+import { slackFileLinkOf } from "@zeke/shared/slackFiles";
 import type { OpenThread } from "./openThread.ts";
 import type { ThreadMark } from "./threadSeen.ts";
 
@@ -289,18 +290,31 @@ export const heldFileIn = (
  * server's `slackInbound.ts`); "Open in Slack" asks it again here, so it
  * opens Slack and nothing else, whatever a page held.
  */
-export const slackPermalinkOf = (url: string): string | undefined => {
-  if (!URL.canParse(url)) {
+export const slackPermalinkOf = (url: string): string | undefined =>
+  slackFileLinkOf(url) ?? undefined;
+
+/**
+ * The Slack address of the Slack file at `position` of message
+ * `messageId`, for its card's "Open in Slack", as the state holds it in
+ * the main list or the open thread of `key`, the channel on screen;
+ * `undefined` when the window cannot be showing it (another channel, a
+ * message not loaded, a deleted one, no Slack file there) or it has none.
+ * The window names the message and the position, never the address.
+ */
+export const heldSlackFileLinkIn = (
+  state: MessagesState,
+  key: ChannelKey,
+  messageId: string,
+  position: number,
+): string | undefined => {
+  if (state.channel === undefined || !isOnScreen(state, key)) {
     return undefined;
   }
-  const parsed = new URL(url);
-  const host = parsed.hostname.toLowerCase();
-  return parsed.protocol === "https:" &&
-    parsed.username === "" &&
-    parsed.password === "" &&
-    (host === "slack.com" || host.endsWith(".slack.com"))
-    ? parsed.href
-    : undefined;
+  const message = heldMessage(state, messageId);
+  if (message === undefined || message.deleted) {
+    return undefined;
+  }
+  return message.slackFiles?.find((file) => file.position === position)?.link ?? undefined;
 };
 
 /**

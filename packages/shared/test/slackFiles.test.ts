@@ -1,0 +1,52 @@
+import { describe, expect, it } from "vitest";
+import {
+  isSlackFileAddress,
+  slackFileLinkOf,
+  slackFileStateWords,
+} from "../src/slackFiles.ts";
+
+describe("Slack's file hosts", () => {
+  it("takes only https on files.slack.com, with no port or credentials", () => {
+    expect(isSlackFileAddress("https://files.slack.com/files-pri/T0000TEST1-F0000/a.png")).toBe(
+      true,
+    );
+    for (const address of [
+      "http://files.slack.com/files-pri/x",
+      "https://files.slack.com:8443/files-pri/x",
+      "https://user:pass@files.slack.com/files-pri/x",
+      "https://files.slack.com.example.invalid/x",
+      "https://example.invalid/files.slack.com/x",
+      "https://evil-files.slack.com/x",
+      "https://slack.com/x",
+      "not an address",
+    ]) {
+      expect(isSlackFileAddress(address)).toBe(false);
+    }
+  });
+});
+
+describe("a file's Slack address for Open in Slack", () => {
+  it("keeps https on slack.com or a subdomain, and nothing else", () => {
+    expect(slackFileLinkOf("https://example-team.slack.com/files/U0000ADA01/F0000/a.png")).toBe(
+      "https://example-team.slack.com/files/U0000ADA01/F0000/a.png",
+    );
+    expect(slackFileLinkOf("https://slack.com/x")).toBe("https://slack.com/x");
+    for (const address of [
+      "http://example-team.slack.com/files/x",
+      "https://slack.com.example.invalid/x",
+      "https://example.invalid/?slack.com",
+      "javascript:alert(1)",
+      "https://user@example-team.slack.com/x",
+      `https://example-team.slack.com/${"a".repeat(2000)}`,
+    ]) {
+      expect(slackFileLinkOf(address)).toBeNull();
+    }
+  });
+});
+
+describe("the words of Slack files", () => {
+  it("says where a card's file is", () => {
+    expect(slackFileStateWords("copying")).toBe("Copying from Slack…");
+    expect(slackFileStateWords("in-slack")).toBe("In Slack");
+  });
+});

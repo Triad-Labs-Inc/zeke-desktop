@@ -146,9 +146,8 @@ the Slack app and giving the server its secrets is
   deletes and reactions follow. Someone Zeke has not read yet is read
   once from Slack (`users.info`, `team.info` for another company's name,
   `bots.info` for an app). Nothing is ever written to Slack from this
-  path. Files in a message are not carried yet: a message of files
-  alone is recorded as skipped (and replies to it are left for the copy
-  of files), one with text keeps its text. Edits and reactions apply in
+  path. A message's files come into Zeke after its text (see "Files"
+  below); a message of files alone shows with its files. Edits and reactions apply in
   Slack's order: Slack's retry of an older one changes nothing, and
   where the order cannot be told Zeke reads the message from Slack
   again. A reply belongs to
@@ -332,8 +331,8 @@ method for everyone and the job waits; a token Slack says is dead marks
 that person's account disconnected; Slack out of reach is tried again
 with the same backoff as events, at most 8 times. A job given up shows
 its author "Not sent to Slack" and why under the message, with Try again
-when it can help. A message of files alone fails as `files-only` until
-files go to Slack (layer 7), and one with files posts its text only.
+when it can help. A message with files posts them with its text (see
+"Files" below).
 
 Editing a message written in Slack with blocks (a formatted message, an
 app's) replaces its blocks with Zeke's text, since `chat.update` removes
@@ -360,9 +359,12 @@ where state = 'failed' group by failure`: `account` (the author's own
   `refused`, `unavailable` (Slack could not be reached for every try, or
   the link's boundary was never read), `link-off` (the channel stopped
   syncing on the way), `no-thread` (a reply whose thread is not in
-  Slack), `files-only`, `other-account` (a post that may have gone under
-  the Slack account the author used before; Try again from another
-  account is refused, since it could post twice).
+  Slack), `files-only` (no longer given: files go now), `other-account`
+  (a post that may have gone under the Slack account the author used
+  before; Try again from another account is refused, since it could post
+  twice), `file-refused` (Slack would not take one of the message's
+  files: its type, its size, a workspace that takes no files or only
+  images, a Slack Connect rule).
 - **`unknown` jobs.** A post whose call may have reached Slack (no
   answer, or a failure after the call). It never posts again by itself:
   it reads the channel for a message of that person with that text about
@@ -450,8 +452,9 @@ copied_count, moved_at from slack_history_copies where state <> 'done'`.
   and no sequences are left to reserve for a copy. Live messages still
   arrive; nothing older is copied.
 - A copy skips messages Zeke cannot show ("The Slack history copy skipped
-  N messages it cannot show."): files alone (files are carried later),
-  or an author Slack would not describe.
+  N messages it cannot show."): a message with nothing to show (no text
+  and no file), or an author Slack would not describe. A copied
+  message's files are copied after it, as live messages' are.
 - **Held events.** `select kind, count(*) from slack_history_holds group
 by kind` per workspace stays under 1,000; past that a new event is tried
   again later ("A Slack event waits: too many events are held for the
@@ -484,6 +487,70 @@ by kind` per workspace stays under 1,000; past that a new event is tried
   written into the channel; what was copied stays, and the events held
   for the copy go to live sync at once. Linking the same pair again
   resumes the copy where it stopped.
+
+## Files
+
+Files go both ways, within Zeke's limit of 100 MB a file. Zeke Sync
+uses the scopes `files:read` (read a Slack file, and its events) and
+`files:write` (upload a member's file as them), both user scopes in the
+settings file since the first layer: nothing to approve again.
+
+**From Slack.** A message from Slack is written at once with its text;
+each of its files (ten at most) is then copied into Zeke's own file
+store as one of the message's files, one file at a time on the history
+queue (`zeke-desktop-slack-history`), so live messages never wait for a
+download. Until a file lands it shows as a card that says "Copying from
+Slack…". A file Zeke does not copy shows as a card that says "In Slack"
+with **Open in Slack**, which opens the file's Slack page: a file larger
+than 100 MB, a remote file (a document of another service shared in
+Slack), a file Slack hides past a plan's limit, a file Slack's file host
+would not give (after six tries, or when it sent other bytes than it
+said), and the files of a channel unlinked before they were copied. A
+copied file notifies nobody; the message did when it came. A file
+deleted in Slack leaves the Zeke message.
+
+Every copy asks Slack about the file first (`files.info`, Tier 4) with
+the token of someone connected who can read the channel, and copies it
+only when Slack says it is shared in that channel, Slack hosts it, and
+its bytes are on `files.slack.com`. The token is sent there and nowhere
+else.
+
+**From Zeke.** A message with files in a synced channel uploads them to
+Slack as its author, one file a run of the job
+(`files.getUploadURLExternal`, then the bytes), then shares them all in
+one message with its text (`files.completeUploadExternal`). A reply with
+files goes to its thread only (Slack's sharing has no "also send to the
+channel").
+
+**Messages of files alone from before.** A Worker from before files
+skipped them. The hourly sweep reads up to 20 a run again from Slack,
+with the replies of their threads, and writes them where they belong
+(in the history, or at the channel's end for a live one), notifying
+nobody ("The Slack pickup wrote N skipped messages.").
+
+What to look at:
+
+- **Files waiting.** `select state, reason, count(*) from slack_files
+group by state, reason`. Many `queued` rows that stay: the history
+  queue's consumer is not running ("A Slack file was copied." in the
+  Worker's logs when it is), or every file waits for a rate limit
+  (a `slack_pauses` row for `files.info`, or `files.download` for Slack's file host itself). The hourly sweep sends files
+  due for ten minutes again ("The Slack sweep sent N messages' files
+  again.", up to 100 messages a run).
+- **Files left in Slack.** `reason`: `too-large`, `not-hosted`,
+  `unreadable` (Slack's file host refused, redirected elsewhere, or sent
+  other bytes than it said), `unlinked`.
+- **One queue for every workspace.** The history queue carries every
+  workspace's history steps and file copies: one workspace's large files
+  (up to 100 MB a step) delay the others'. At most five steps run at
+  once. Live messages are never on it.
+- **After a rollback.** A Worker from before files that deletes a
+  message from Slack leaves its copied files stored. The files sweep
+  looks for those among the messages from Slack deleted in the last seven
+  days only: a rollback longer than seven days leaves those bytes in the
+  bucket.
+- **Storage.** A copied file is an ordinary message file (no uploader):
+  the files sweep and `docs/operations/message-files.md` apply to it.
 
 ## When something is wrong
 
