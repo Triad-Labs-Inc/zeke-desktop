@@ -82,13 +82,27 @@ export interface ChannelMessages {
   readonly dropped: ReadonlyMap<number, string>;
   /**
    * The person's messages of this channel deleted in Zeke whose delete did
-   * not reach Slack (a deleted message read with `slackNotSent`), by id:
-   * when each was sent. The window lists them ("Not deleted in Slack"),
-   * with Try again, since a deleted message shows nowhere else. Only for
-   * this stay of the channel on screen, from what was read meanwhile (the
-   * catch-up of changes reads the stamp of a failed delete).
+   * not reach Slack (a deleted message read with `slackNotSent`), by id.
+   * The window lists them ("Not deleted in Slack"), with Try again, since a
+   * deleted message shows nowhere else. Seeded from the cache's tombstones
+   * when the channel opens (`Cache.slackNotDeleted`), then from what is
+   * read (the catch-up of changes reads the stamp of a failed delete).
    */
-  readonly slackNotDeleted: ReadonlyMap<string, string>;
+  readonly slackNotDeleted: ReadonlyMap<string, SlackNotDeleted>;
+  /**
+   * The person's Try again presses of this stay whose outcome is not read
+   * yet, by message id: the message's `change` at the press. A press while
+   * one is out does nothing, and the window shows it pending, until a read
+   * of the message with a larger `change` says how it went (or the call
+   * failed at once).
+   */
+  readonly slackRetries: ReadonlyMap<string, number>;
+  /**
+   * Messages whose Try again went through this stay: read again with
+   * nothing left that did not reach Slack. The window says "Sent to Slack."
+   * where the line was, so the outcome is seen and heard.
+   */
+  readonly slackSent: ReadonlySet<string>;
   /**
    * What a notification's click asks the window to do once
    * (`revealMessage` in `messageLists.ts`); it goes with the channel.
@@ -444,30 +458,75 @@ export const markOffline = (
   return { ...state, offline: next };
 };
 
+/** A deleted message of the person's whose delete did not reach Slack. */
+export interface SlackNotDeleted {
+  /** When it was sent, for "sent yesterday at 14:05". */
+  readonly sentAt: string;
+  /** Why (`Message.slackNotSentReason`), `null` for no reason known. */
+  readonly reason: string | null;
+  /** Its Try again went through: the window says "Deleted in Slack." until the channel changes. */
+  readonly done: boolean;
+}
+
+/** What a channel's Slack lines hold (see `ChannelMessages`). */
+export type SlackLines = Pick<ChannelMessages, "slackNotDeleted" | "slackRetries" | "slackSent">;
+
+export const noSlackLines: SlackLines = {
+  slackNotDeleted: new Map(),
+  slackRetries: new Map(),
+  slackSent: new Set(),
+};
+
 /**
- * `held` (`ChannelMessages.slackNotDeleted`) after reading `messages`: a
- * deleted message read with `slackNotSent` joins it, any other read of
- * one of its messages (Try again took it back to the queue, or Slack took
- * the delete) leaves it. The same map when nothing changes.
+ * `lines` after reading `messages`: a deleted message read with
+ * `slackNotSent` joins "Not deleted in Slack" (or takes its new reason);
+ * a press of Try again whose message is read with a larger `change` ends,
+ * as sent ("Sent to Slack.", "Deleted in Slack.") when nothing is left
+ * that did not reach Slack; any other read of a listed message leaves the
+ * list. The same object when nothing changes.
  */
-export const withSlackNotDeleted = (
-  held: ReadonlyMap<string, string>,
-  messages: ReadonlyArray<Message>,
-): ReadonlyMap<string, string> => {
-  let next: Map<string, string> | undefined;
+export const withSlackReads = (lines: SlackLines, messages: ReadonlyArray<Message>): SlackLines => {
+  let notDeleted: Map<string, SlackNotDeleted> | undefined;
+  let retries: Map<string, number> | undefined;
+  let sent: Set<string> | undefined;
   for (const message of messages) {
-    const notDeleted =
-      message.deletedAt !== undefined &&
-      message.deletedAt !== null &&
-      message.slackNotSent === true;
-    const has = (next ?? held).has(message.id);
-    if (notDeleted && !has) {
-      next ??= new Map(held);
-      next.set(message.id, DateTime.formatIso(message.createdAt));
-    } else if (!notDeleted && has) {
-      next ??= new Map(held);
-      next.delete(message.id);
+    const deleted = message.deletedAt !== undefined && message.deletedAt !== null;
+    const notSent = message.slackNotSent === true;
+    const reason = message.slackNotSentReason ?? null;
+    const pressedAt = (retries ?? lines.slackRetries).get(message.id);
+    const settled = pressedAt !== undefined && (message.change ?? 0) > pressedAt;
+    if (settled) {
+      retries ??= new Map(lines.slackRetries);
+      retries.delete(message.id);
+      if (!notSent && !deleted) {
+        sent ??= new Set(lines.slackSent);
+        sent.add(message.id);
+      }
+    }
+    const held = (notDeleted ?? lines.slackNotDeleted).get(message.id);
+    if (deleted && notSent) {
+      if (held === undefined || held.reason !== reason || held.done) {
+        notDeleted ??= new Map(lines.slackNotDeleted);
+        notDeleted.set(message.id, {
+          sentAt: DateTime.formatIso(message.createdAt),
+          reason,
+          done: false,
+        });
+      }
+    } else if (held !== undefined && !held.done) {
+      notDeleted ??= new Map(lines.slackNotDeleted);
+      if (settled && deleted) {
+        notDeleted.set(message.id, { ...held, done: true });
+      } else {
+        notDeleted.delete(message.id);
+      }
     }
   }
-  return next ?? held;
+  return notDeleted === undefined && retries === undefined && sent === undefined
+    ? lines
+    : {
+        slackNotDeleted: notDeleted ?? lines.slackNotDeleted,
+        slackRetries: retries ?? lines.slackRetries,
+        slackSent: sent ?? lines.slackSent,
+      };
 };

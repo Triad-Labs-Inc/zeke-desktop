@@ -72,6 +72,7 @@ export const toLayout15 = (filePath: string) => {
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`
+      DROP INDEX messages_slack_not_sent_idx;
       ALTER TABLE messages DROP COLUMN slack_not_sent;
       PRAGMA user_version = 15;
     `);

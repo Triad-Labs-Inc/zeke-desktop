@@ -256,6 +256,9 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
       : { openInSlack: message.openInSlack }),
     ...(fromSlack ? { fromSlack: true } : {}),
     ...(!deleted && message.slackNotSent === true ? { slackNotSent: true as const } : {}),
+    ...(!deleted && message.slackNotSent === true && message.slackNotSentReason !== undefined
+      ? { slackNotSentReason: message.slackNotSentReason }
+      : {}),
     ...(message.slackHistory === true ? { slackHistory: true } : {}),
     ...(message.copiedFromSlack === true ? { copiedFromSlack: true } : {}),
   });

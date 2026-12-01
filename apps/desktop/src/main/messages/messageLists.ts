@@ -31,6 +31,8 @@ import {
   isTarget,
   markSending,
   type MessagesState,
+  noSlackLines,
+  withSlackReads,
 } from "./messagesState.ts";
 import {
   mergeBySequence,
@@ -242,7 +244,8 @@ export const startCheckForNewer = (state: MessagesState) => startLookingForNewer
 /**
  * Brings the state in line with the channel on screen. Another channel
  * starts from `cached`, its newest messages in the local cache, entered
- * through {@link addMessages}, and closes the open thread; the same
+ * through {@link addMessages}, and its saved deletes that did not reach
+ * Slack (`cachedNotDeleted`), and closes the open thread; the same
  * channel with a new token checks again for newer messages and keeps its
  * messages meanwhile. Returns the load to start, if any, and the very
  * same state when nothing changed, so `Messages` can skip telling the
@@ -252,6 +255,7 @@ export const followChannel = (
   state: MessagesState,
   target: ChannelOnScreen | undefined,
   cached: MessageStretch | undefined,
+  cachedNotDeleted: ReadonlyArray<Message> = [],
 ): readonly [CatchUpStep | undefined, MessagesState] => {
   if (target === undefined) {
     return [
@@ -287,7 +291,7 @@ export const followChannel = (
           changeLoad: undefined,
           lateAdded: 0,
           dropped: new Map(),
-          slackNotDeleted: new Map(),
+          ...withSlackReads(noSlackLines, cachedNotDeleted),
           reveal: undefined,
         },
       },
@@ -880,13 +884,19 @@ export const messagesForView = (
      * Slack author's `canEdit` is off ({@link withSlackEditsOff}).
      */
     readonly slackWritable: boolean;
+    /**
+     * Whether the person would delete others' messages here but for the
+     * channel's sync with Slack (`ChannelMessagesView.slackModerated`);
+     * missing counts as no.
+     */
+    readonly slackModerated?: boolean;
   },
 ): ChannelMessagesViewEncoded | null => {
   const { channel, thread } = state;
   if (channel === undefined) {
     return null;
   }
-  const { rows, moderates, slackWritable, ...queue } = sending;
+  const { rows, moderates, slackWritable, slackModerated, ...queue } = sending;
   const marked = withThreadMarksShown(state, channel.messages, thread?.parent);
   // The person's reactions not answered yet show at once (`messageReactions.ts`).
   const wished = withReactionWishesShown(state.reactionWishes, channel.target, {
@@ -925,12 +935,17 @@ export const messagesForView = (
     ...(channel.slackNotDeleted.size === 0
       ? {}
       : {
-          slackNotDeleted: [...channel.slackNotDeleted].map(([messageId, sentAt]) => ({
+          slackNotDeleted: [...channel.slackNotDeleted].map(([messageId, held]) => ({
             messageId,
-            sentAt,
+            sentAt: held.sentAt,
+            ...(held.reason === null ? {} : { reason: held.reason }),
+            ...(held.done ? { done: true as const } : {}),
           })),
         }),
+    ...(channel.slackRetries.size === 0 ? {} : { slackRetrying: [...channel.slackRetries.keys()] }),
+    ...(channel.slackSent.size === 0 ? {} : { slackSent: [...channel.slackSent] }),
     moderates,
+    ...(slackModerated === true ? { slackModerated: true as const } : {}),
     reactionFailures: reactionFailuresForView(state.reactionFailures, channel.target),
   };
 };

@@ -9,6 +9,7 @@ import {
   SlackAuthor,
   ThreadSummary,
 } from "@zeke/shared";
+import { slackNotSentCode, slackNotSentOfCode } from "@zeke/shared/slackNotSent";
 import { DateTime, Schema } from "effect";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import { jsonColumn, numberOf, type Row, textOf, unusableOnFailure } from "./cacheSql.ts";
@@ -116,8 +117,23 @@ const openInSlackOf = (message: Message) => message.openInSlack ?? null;
 /** Whether a message came from Slack, as its column holds it. */
 const fromSlackOf = (message: Message) => (message.fromSlack === true ? 1 : 0);
 
-/** Whether what the person wrote about a message did not reach Slack, as its column holds it. */
-const slackNotSentOf = (message: Message) => (message.slackNotSent === true ? 1 : 0);
+/**
+ * Whether what the person wrote about a message did not reach Slack, and
+ * why, as its column holds it (`slackNotSentCode`: 0 for not).
+ */
+const slackNotSentOf = (message: Message) =>
+  slackNotSentCode(message.slackNotSent === true, message.slackNotSentReason ?? null);
+
+/** The `slack_not_sent` column read back as the message's fields, none when not. */
+const slackNotSentFields = (column: SQLOutputValue | undefined) => {
+  const notSent = slackNotSentOfCode(column);
+  if (notSent === undefined) {
+    return {};
+  }
+  return notSent.reason === null
+    ? { slackNotSent: true as const }
+    : { slackNotSent: true as const, slackNotSentReason: notSent.reason };
+};
 
 /** A message's reactions as their column holds them: NULL with none. */
 const reactionsColumnOf = (message: Message) =>
@@ -170,6 +186,13 @@ export const messageRowStatements = {
     ORDER BY m.sequence DESC LIMIT ?`,
   mainListBefore: `SELECT ${messageColumns} ${fromMessages}
     WHERE m.run_id = ? AND ${mainListRow} AND m.sequence >= ? AND m.sequence < ? AND ${shownRow}
+    ORDER BY m.sequence DESC LIMIT ?`,
+  // The person's deleted messages whose delete did not reach Slack, newest
+  // first, for "Not deleted in Slack" when a channel opens: through
+  // `messages_slack_not_sent_idx`, whose `WHERE` it repeats, so only the
+  // few rows marked are looked at.
+  slackNotDeleted: `SELECT ${messageColumns} ${fromMessages}
+    WHERE m.run_id = ? AND m.slack_not_sent <> 0 AND m.deleted_at IS NOT NULL
     ORDER BY m.sequence DESC LIMIT ?`,
   // A deleted reply is never shown.
   threadReplies: `SELECT ${messageColumns} ${fromMessages}
@@ -399,7 +422,7 @@ const messageOfRow = (channelId: string, row: Row) => ({
     : { openInSlack: row["open_in_slack"] }),
   ...(row["from_slack"] === 1 ? { fromSlack: true } : {}),
   // Left out when not, as the server leaves it out.
-  ...(row["slack_not_sent"] === 1 ? { slackNotSent: true } : {}),
+  ...slackNotSentFields(row["slack_not_sent"]),
   // Left out when not, as the server leaves it out.
   ...(row["slack_history"] === 1 ? { slackHistory: true } : {}),
   ...(row["copied_from_slack"] === 1 ? { copiedFromSlack: true } : {}),
@@ -439,6 +462,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
   const statements = {
     newestMainList: database.prepare(messageRowStatements.newestMainList),
     mainListBefore: database.prepare(messageRowStatements.mainListBefore),
+    slackNotDeleted: database.prepare(messageRowStatements.slackNotDeleted),
     threadReplies: database.prepare(messageRowStatements.threadReplies),
     parent: database.prepare(messageRowStatements.parent),
     insert: database.prepare(messageRowStatements.insert),
@@ -956,6 +980,14 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       );
       return { span: claimOf(messages, limit, run.first, run.last), kind: "page", messages };
     },
+
+    /**
+     * The newest `limit` messages of the run `runId` deleted in Zeke whose
+     * delete did not reach Slack (`slack_not_sent` on a tombstone), for
+     * the window's "Not deleted in Slack" when the channel opens.
+     */
+    slackNotDeleted: (channelId: string, runId: string, limit: number) =>
+      toMessages(channelId, statements.slackNotDeleted.all(runId, limit)),
 
     /**
      * The `limit` main-list messages of the run just before `before`, as a

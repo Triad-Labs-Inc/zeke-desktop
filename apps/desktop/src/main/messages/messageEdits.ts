@@ -268,7 +268,10 @@ export type EditFailureOutcome =
 export const classifyMessageChangeFailure = (
   failure: EditMessageFailure | DeleteMessageFailure,
 ):
-  | { readonly kind: "failed"; readonly problem: "offline" | "not-allowed" | "not-done" }
+  | {
+      readonly kind: "failed";
+      readonly problem: "offline" | "not-allowed" | "slack-account" | "not-done";
+    }
   | { readonly kind: "sign-in" }
   | { readonly kind: "gone" }
   | { readonly kind: "place-gone" } => {
@@ -286,9 +289,11 @@ export const classifyMessageChangeFailure = (
     return { kind: "gone" };
   }
   // Their own Slack account is not connected in a channel synced with
-  // Slack: they may not change it now, and the window says why where Edit,
-  // Delete and reacting are.
-  if (failure instanceof WorkspaceActionNotAllowed || failure instanceof SlackAccountNeeded) {
+  // Slack: the window says so in the server's words.
+  if (failure instanceof SlackAccountNeeded) {
+    return { kind: "failed", problem: "slack-account" };
+  }
+  if (failure instanceof WorkspaceActionNotAllowed) {
     return { kind: "failed", problem: "not-allowed" };
   }
   if (failure instanceof ChannelNotFound || failure instanceof WorkspaceNotFound) {

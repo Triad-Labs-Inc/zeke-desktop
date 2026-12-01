@@ -728,6 +728,15 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     },
 
     /**
+     * The newest `limit` cached messages of the channel deleted in Zeke
+     * whose delete did not reach Slack; none when the channel has no run.
+     */
+    slackNotDeleted: (workspaceId: string, channelId: string, limit: number) => {
+      const run = runOf(workspaceId, channelId);
+      return run === undefined ? [] : rows.slackNotDeleted(channelId, run.runId, limit);
+    },
+
+    /**
      * The `limit` cached main-list messages just before sequence `before`,
      * as a stretch ending at `before - 1`; `undefined` when the cached run
      * does not hold `before - 1`, so they would not continue a list that

@@ -158,6 +158,8 @@ export interface FakeMessage {
   copiedFromSlack?: true;
   /** Whose write about it did not reach Slack (`Message.slackNotSent`, in their reads only). */
   slackNotSentFor?: string | null;
+  /** Why, with `slackNotSentFor` (`Message.slackNotSentReason`). */
+  slackNotSentReason?: string;
 }
 
 /** A file of a message, as the server's reads answer it (`MessageFile`). */
@@ -365,8 +367,13 @@ export const installMessageRoutes = (
    * did, after Try again), as the server marks it: the message takes the
    * channel's next change, a tombstone too.
    */
-  const markSlackNotSent = (message: FakeMessage, person: TestUser | null) => {
+  const markSlackNotSent = (message: FakeMessage, person: TestUser | null, reason?: string) => {
     message.slackNotSentFor = person?.id ?? null;
+    if (reason === undefined) {
+      delete message.slackNotSentReason;
+    } else {
+      message.slackNotSentReason = reason;
+    }
     message.change = latestChangeOf(message.channelId) + 1;
     return message.change;
   };
@@ -546,7 +553,12 @@ export const installMessageRoutes = (
     ...(message.slackAuthor === undefined ? {} : { slackAuthor: message.slackAuthor }),
     ...(message.openInSlack === undefined ? {} : { openInSlack: message.openInSlack }),
     ...(readerId !== undefined && message.slackNotSentFor === readerId
-      ? { slackNotSent: true }
+      ? {
+          slackNotSent: true,
+          ...(message.slackNotSentReason === undefined
+            ? {}
+            : { slackNotSentReason: message.slackNotSentReason }),
+        }
       : {}),
     text: message.text,
     createdAt: message.createdAt,
