@@ -756,7 +756,8 @@ describe("a dead token", () => {
             setUp: { ...fakeSlackSetUp, tokenKeyBytes: new Uint8Array(32).fill(0x2b) },
             fetch: team.slack.fetch,
             inBackground: team.rooms.inBackground,
-            tellChanged: (workspaceId) => team.rooms.tell(workspaceId, { kind: "SlackChanged" }),
+            tellChanged: (workspaceId, linksChanged) =>
+              team.rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }),
           });
           const member = yield* onDatabase(
             team.database,

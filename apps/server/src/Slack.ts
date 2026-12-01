@@ -232,7 +232,18 @@ const linkNotInChannel = new SlackLinkNotInChannel({
 });
 
 /** Nothing read: what a read that could not start answers. */
-const noRead = { ended: false } as const;
+const noRead = { ended: false, linksChanged: false } as const;
+
+/**
+ * A workspace whose room hears `SlackChanged`, and whether the change
+ * touched what the channel list says of a channel's link (a link made or
+ * turned off, a linked channel renamed or given a new id): only then do
+ * the apps load their channels again.
+ */
+export interface SlackChange {
+  readonly workspaceId: string;
+  readonly linksChanged: boolean;
+}
 
 /**
  * How long a read of Slack's people runs after a request (a connect, a
@@ -250,6 +261,13 @@ const sweepReadsPerRun = 10;
  * `conversations.history` call each (more only when a token fails).
  */
 const sweepLinksPerRun = 20;
+
+/**
+ * How many connected accounts one boundary read tries, inside the link's
+ * request or the sweep: each try is a call to Slack, and a link request
+ * should not wait on dozens. The sweep tries again the next hour.
+ */
+export const boundaryReadersAtMost = 3;
 
 /** How long a try to revoke a token waits before the next, after its `tries`-th failure. */
 export const revokeRetrySeconds = (tries: number) =>
@@ -535,7 +553,7 @@ export class Slack extends Context.Service<
     readonly channelChanged: (
       teamId: string,
       event: SlackChannelEvent,
-    ) => Effect.Effect<ReadonlyArray<string>, WorkspacesUnavailable>;
+    ) => Effect.Effect<ReadonlyArray<SlackChange>, WorkspacesUnavailable>;
 
     /**
      * Slack's `user_change` and `team_join`: saves the person for the
@@ -568,11 +586,14 @@ export class Slack extends Context.Service<
       readonly body: Uint8Array;
     }) => Effect.Effect<boolean>;
 
-    /** Slack's `tokens_revoked`: answers the Zeke workspaces it changed. */
+    /**
+     * Slack's `tokens_revoked`: answers the Zeke workspaces it changed (a
+     * workspace's last token takes every link with it).
+     */
     readonly tokensRevoked: (
       teamId: string,
       slackUserIds: ReadonlyArray<string>,
-    ) => Effect.Effect<ReadonlyArray<string>, WorkspacesUnavailable>;
+    ) => Effect.Effect<ReadonlyArray<SlackChange>, WorkspacesUnavailable>;
 
     /** Slack's `app_uninstalled`: answers the Zeke workspace it disconnected, if any. */
     readonly appUninstalled: (
@@ -585,10 +606,11 @@ export class Slack extends Context.Service<
      * holds that is due, at most `revokesPerClaim` a run, and gives up on
      * tokens queued `slackRevokeGiveUpDays` ago; then goes on with the
      * reads of Slack's people still due (each read a day after the last
-     * one too). Answers the workspaces whose people changed, for their
-     * rooms to be told. Logs a failure; never fails.
+     * one too), the reads of Slack's channels still due, and the links
+     * whose boundary is not read yet. Answers the workspaces that changed,
+     * for their rooms to be told. Logs a failure; never fails.
      */
-    readonly sweep: Effect.Effect<ReadonlyArray<string>>;
+    readonly sweep: Effect.Effect<ReadonlyArray<SlackChange>>;
   }
 >()("@zeke/server/Slack") {
   /** For a server without a database: nothing is set up, and nothing can be read. */
@@ -622,7 +644,7 @@ export class Slack extends Context.Service<
    * available), and nobody can connect. `fetch` reaches Slack.
    * `inBackground` runs work after the current request (`Rooms.inBackground`),
    * and `tellChanged` tells a workspace's room `SlackChanged` (for a change
-   * no route made: a token found dead). `peopleRead` paces reads of
+   * no route made: a token found dead), saying whether links changed. `peopleRead` paces reads of
    * Slack's people (tests make it instant).
    */
   static readonly fromDatabase = (
@@ -632,7 +654,7 @@ export class Slack extends Context.Service<
       readonly setUp: SlackSetUp | undefined;
       readonly fetch: typeof globalThis.fetch;
       readonly inBackground: (work: Effect.Effect<void>) => Effect.Effect<void>;
-      readonly tellChanged: (workspaceId: string) => Effect.Effect<void>;
+      readonly tellChanged: (workspaceId: string, linksChanged: boolean) => Effect.Effect<void>;
       readonly peopleRead?: PeopleReadSettings;
       /** Paces reads of Slack's channels (tests make it instant). */
       readonly channelsRead?: ChannelsReadSettings;
@@ -821,7 +843,10 @@ export class Slack extends Context.Service<
                   : changed.workspaceDisconnected
                     ? "Slack said a workspace's last Slack token is dead; the workspace is marked disconnected."
                     : "Slack said a stored Slack token is dead; its account is marked disconnected.",
-              ).pipe(Effect.andThen(tellChanged(owner.workspaceId))),
+              ).pipe(
+                // A workspace's last token: every link was turned off with it.
+                Effect.andThen(tellChanged(owner.workspaceId, changed.workspaceDisconnected)),
+              ),
         ),
         Effect.catchTags({
           DatabaseError: (error) =>
@@ -947,9 +972,10 @@ export class Slack extends Context.Service<
     /**
      * The `ts` of the Slack channel's newest message (`null` for an empty
      * channel), read with the first connected account that can: those Zeke
-     * knows are in it first, then, for a public channel, the others.
-     * `undefined` when none could: Slack asked to wait, could not be
-     * reached, or no token could read it.
+     * knows are in it first, then, for a public channel, the others, at
+     * most {@link boundaryReadersAtMost} of them. `undefined` when none
+     * could: Slack asked to wait, could not be reached, or no account tried
+     * could read it (the sweep tries again).
      */
     const boundaryOf = (link: SlackLinkToRead) =>
       Effect.gen(function* () {
@@ -959,9 +985,11 @@ export class Slack extends Context.Service<
         const inChannel = tokens.filter((entry) =>
           link.memberSlackUserIds.includes(entry.slackUserId),
         );
-        const readers = link.isPrivate
-          ? inChannel
-          : [...inChannel, ...tokens.filter((entry) => !inChannel.includes(entry))];
+        const readers = (
+          link.isPrivate
+            ? inChannel
+            : [...inChannel, ...tokens.filter((entry) => !inChannel.includes(entry))]
+        ).slice(0, boundaryReadersAtMost);
         for (const entry of readers) {
           const answer = yield* withReadToken(link.workspaceId, entry, (token) =>
             slackApi.newestMessageTs(token, link.slackChannelId),
@@ -987,7 +1015,11 @@ export class Slack extends Context.Service<
     const readBoundary = (link: SlackLinkToRead) =>
       Effect.gen(function* () {
         const read = yield* boundaryOf(link);
-        const ids = { workspaceId: link.workspaceId, linkId: link.linkId };
+        const ids = {
+          workspaceId: link.workspaceId,
+          linkId: link.linkId,
+          activation: link.activation,
+        };
         if (read === undefined) {
           yield* Effect.logWarning("Reading a linked Slack channel's newest message failed.");
           yield* run(markSlackLinkBoundaryFailed(ids));
@@ -1332,11 +1364,17 @@ export class Slack extends Context.Service<
           if (outcome === undefined) {
             return [];
           }
+          const { workspaceId } = outcome;
           if (outcome.readDue) {
-            const read = yield* readChannelsSoon(outcome.workspaceId);
-            return read.ended || outcome.changed ? [outcome.workspaceId] : [];
+            const read = yield* readChannelsSoon(workspaceId);
+            const linksChanged = read.linksChanged || outcome.linksChanged;
+            return read.ended || outcome.changed || linksChanged
+              ? [{ workspaceId, linksChanged }]
+              : [];
           }
-          return outcome.changed ? [outcome.workspaceId] : [];
+          return outcome.changed || outcome.linksChanged
+            ? [{ workspaceId, linksChanged: outcome.linksChanged }]
+            : [];
         }).pipe(Effect.catchTags(databaseFailures)),
 
       personChanged: (teamId, user) =>
@@ -1375,7 +1413,12 @@ export class Slack extends Context.Service<
                 )
               : Effect.void,
           ),
-          Effect.map((revoked) => revoked.workspaceIds),
+          Effect.map((revoked) =>
+            revoked.workspaceIds.map((workspaceId) => ({
+              workspaceId,
+              linksChanged: revoked.disconnected,
+            })),
+          ),
           Effect.catchTags(databaseFailures),
         ),
 
@@ -1412,11 +1455,14 @@ export class Slack extends Context.Service<
           Effect.catchTags(databaseFailures),
           Effect.orElseSucceed((): ReadonlyArray<string> => []),
         );
-        const changed = new Set<string>();
+        // Each workspace that changed, and whether its links did.
+        const changed = new Map<string, boolean>();
+        const note = (workspaceId: string, linksChanged: boolean) =>
+          changed.set(workspaceId, (changed.get(workspaceId) ?? false) || linksChanged);
         for (const workspaceId of due) {
           const outcome = yield* peopleReader.read(workspaceId, sweepReadBudget);
           if (outcome.ended) {
-            changed.add(workspaceId);
+            note(workspaceId, false);
           }
         }
         const channelsDue = yield* run(
@@ -1431,8 +1477,8 @@ export class Slack extends Context.Service<
         );
         for (const workspaceId of channelsDue) {
           const outcome = yield* channelsReader.read(workspaceId, sweepReadBudget);
-          if (outcome.ended) {
-            changed.add(workspaceId);
+          if (outcome.ended || outcome.linksChanged) {
+            note(workspaceId, outcome.linksChanged);
           }
         }
         // Links whose boundary a read could not save at the link.
@@ -1449,10 +1495,11 @@ export class Slack extends Context.Service<
         for (const link of linksToRead) {
           const saved = yield* readBoundary(link).pipe(Effect.orElseSucceed(() => false));
           if (saved) {
-            changed.add(link.workspaceId);
+            // A boundary changes only the tab's attention, never the channel list.
+            note(link.workspaceId, false);
           }
         }
-        return [...changed];
+        return [...changed].map(([workspaceId, linksChanged]) => ({ workspaceId, linksChanged }));
       }),
     });
   };

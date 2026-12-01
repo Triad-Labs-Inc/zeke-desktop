@@ -909,6 +909,27 @@ describe("a Slack connection change", () => {
       [],
     );
   });
+
+  it("passes on whether a link changed, and says nothing of it for an older Worker's command", () => {
+    const state = fullRoom();
+    const noticesOf = (command: Parameters<typeof applyCommand>[1]) => [
+      ...new Set(
+        applyCommand(state, command, now).deliveries.map((delivery) =>
+          JSON.stringify(delivery.notice),
+        ),
+      ),
+    ];
+    assert.deepStrictEqual(noticesOf({ kind: "SlackChanged", linksChanged: true }), [
+      JSON.stringify({ _tag: "SlackChanged", linksChanged: true }),
+    ]);
+    assert.deepStrictEqual(noticesOf({ kind: "SlackChanged", linksChanged: false }), [
+      JSON.stringify({ _tag: "SlackChanged", linksChanged: false }),
+    ]);
+    // A command from a Worker before the field: the apps reload as before.
+    assert.deepStrictEqual(noticesOf({ kind: "SlackChanged" }), [
+      JSON.stringify({ _tag: "SlackChanged" }),
+    ]);
+  });
 });
 
 describe("typing", () => {

@@ -1,6 +1,7 @@
+import type { SlackUnlinkReason } from "@zeke/shared/slackChannelLimits";
 import { canSeeSlackPeople } from "@zeke/shared/workspacePermissions";
-import { and, asc, eq, or, type SQL, sql } from "drizzle-orm";
-import type { PgSelect } from "drizzle-orm/pg-core";
+import { and, asc, eq, inArray, or, type SQL, sql } from "drizzle-orm";
+import { alias, type PgSelect } from "drizzle-orm/pg-core";
 import { Effect, Schema } from "effect";
 import {
   Database,
@@ -34,7 +35,14 @@ import { uuidShape, type WorkspaceMember, WorkspaceRoleNotAllowed } from "./work
  *
  * The events (`applySlackChannelEvent`) keep the rows in step between
  * reads: a rename, an archive, a delete, a share, a channel id that
- * changed, and connected people joining or leaving.
+ * changed, a channel made private, and connected people joining or
+ * leaving.
+ *
+ * A linked Slack channel that becomes private while its Zeke channel is
+ * public is unlinked in the same write that learns it, a read's page or
+ * the event ({@link unlinkNowPrivateLinks}): copying it on would show a
+ * private channel to everyone who can join the public one. The link
+ * keeps why (`unlinked_reason`), for the Channels tab to say.
  *
  * Who sees a private Slack channel: for everyone, owners and admins
  * included, the Channels tab, its count and the link dialog list a
@@ -98,6 +106,12 @@ export interface SlackChannelRow {
     } | null;
     readonly attention: SlackLinkAttention | null;
   } | null;
+  /**
+   * For a channel with no active link: why Zeke turned its link off
+   * (it became private in Slack while linked to a public channel), or
+   * `null` when nobody did.
+   */
+  readonly unlinkedReason: SlackUnlinkReason | null;
 }
 
 /** Where the Channels tab's next page starts: after this channel in its order. */
@@ -151,10 +165,27 @@ const toChannelRow = (
   };
 };
 
+/** What {@link upsertChannels} wrote, and what it means for the links. */
+export interface UpsertedChannels {
+  /** The Slack ids of the rows written. */
+  readonly written: ReadonlyArray<string>;
+  /** Whether a linked Slack channel's name changed: the channel list shows it. */
+  readonly linkedRenamed: boolean;
+  /**
+   * The linked Slack channels the page says are private now, for
+   * {@link unlinkNowPrivateLinks} once the write's other rows are saved
+   * (the lock order puts `slack_links` last).
+   */
+  readonly linkedPrivate: ReadonlyArray<string>;
+}
+
+const nothingUpserted: UpsertedChannels = { written: [], linkedRenamed: false, linkedPrivate: [] };
+
 /**
  * Inserts or updates the channels of one page (one row per Slack id),
  * stamping them with the read. A page without a member count keeps the
- * count a page with one read. One statement.
+ * count a page with one read. Two statements: the page's linked rows as
+ * they were, through the active links' index, then the upsert.
  */
 export const upsertChannels = (
   tx: Transaction,
@@ -162,7 +193,7 @@ export const upsertChannels = (
   teamId: string,
   readId: string,
   input: ReadonlyArray<SlackChannelInput>,
-) => {
+): Effect.Effect<UpsertedChannels, DatabaseError> => {
   const rows = new Map<string, NonNullable<ReturnType<typeof toChannelRow>>>();
   for (const channel of input) {
     const row = toChannelRow(workspaceId, teamId, readId, channel);
@@ -171,11 +202,45 @@ export const upsertChannels = (
     }
   }
   if (rows.size === 0) {
-    return Effect.succeed<ReadonlyArray<string>>([]);
+    return Effect.succeed(nothingUpserted);
   }
-  return tx
+  return Effect.gen(function* () {
+    const linked = yield* tx
+      .select({ slackChannelId: slackChannels.slackChannelId, name: slackChannels.name })
+      .from(slackLinks)
+      .innerJoin(
+        slackChannels,
+        and(
+          eq(slackChannels.workspaceId, slackLinks.workspaceId),
+          eq(slackChannels.slackChannelId, slackLinks.slackChannelId),
+        ),
+      )
+      .where(
+        and(
+          eq(slackLinks.workspaceId, workspaceId),
+          eq(slackLinks.status, "active"),
+          inArray(slackLinks.slackChannelId, [...rows.keys()]),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    const written = yield* writeChannelRows(tx, [...rows.values()]);
+    return {
+      written,
+      linkedRenamed: linked.some((row) => rows.get(row.slackChannelId)?.name !== row.name),
+      linkedPrivate: linked
+        .filter((row) => rows.get(row.slackChannelId)?.isPrivate === true)
+        .map((row) => row.slackChannelId),
+    };
+  });
+};
+
+const writeChannelRows = (
+  tx: Transaction,
+  rows: ReadonlyArray<NonNullable<ReturnType<typeof toChannelRow>>>,
+) =>
+  tx
     .insert(slackChannels)
-    .values([...rows.values()])
+    .values([...rows])
     .onConflictDoUpdate({
       target: [slackChannels.workspaceId, slackChannels.slackChannelId],
       set: {
@@ -196,7 +261,46 @@ export const upsertChannels = (
       Effect.mapError(toDatabaseError),
       Effect.map((written) => written.map((row) => row.slackChannelId)),
     );
-};
+
+/**
+ * Inside a write that holds the workspace's Slack lock and found the Slack
+ * channels `slackChannelIds` private: turns off each one's active link to
+ * a public Zeke channel, keeping the Zeke channel and its messages as an
+ * admin's unlink does, with `unlinked_reason` `now-private`. A private
+ * Slack channel is only for the people in it, and anyone could join the
+ * public channel. One statement through the active links' index. Answers
+ * the Zeke channels unlinked.
+ */
+export const unlinkNowPrivateLinks = (
+  tx: Transaction,
+  workspaceId: string,
+  slackChannelIds: ReadonlyArray<string>,
+): Effect.Effect<ReadonlyArray<string>, DatabaseError> =>
+  slackChannelIds.length === 0
+    ? Effect.succeed([])
+    : tx
+        .update(slackLinks)
+        .set({ status: "unlinked", unlinkedAt: sql`now()`, unlinkedReason: "now-private" })
+        .where(
+          and(
+            eq(slackLinks.workspaceId, workspaceId),
+            eq(slackLinks.status, "active"),
+            inArray(slackLinks.slackChannelId, [...slackChannelIds]),
+            sql`exists (select 1 from ${slackChannels}
+              where ${slackChannels.workspaceId} = ${slackLinks.workspaceId}
+                and ${slackChannels.slackChannelId} = ${slackLinks.slackChannelId}
+                and ${slackChannels.isPrivate})`,
+            sql`exists (select 1 from ${channels}
+              where ${channels.id} = ${slackLinks.channelId}
+                and ${channels.workspaceId} = ${slackLinks.workspaceId}
+                and ${channels.visibility} = 'public')`,
+          ),
+        )
+        .returning({ channelId: slackLinks.channelId })
+        .pipe(
+          Effect.mapError(toDatabaseError),
+          Effect.map((rows) => rows.map((row) => row.channelId)),
+        );
 
 /** A fresh read, from the first page of its first phase. */
 export const freshRead = {
@@ -241,6 +345,7 @@ export type SlackChannelEvent =
   | { readonly kind: "archived"; readonly slackChannelId: string; readonly archived: boolean }
   | { readonly kind: "deleted"; readonly slackChannelId: string }
   | { readonly kind: "shared"; readonly slackChannelId: string; readonly shared: boolean }
+  | { readonly kind: "madePrivate"; readonly slackChannelId: string }
   | { readonly kind: "idChanged"; readonly oldChannelId: string; readonly newChannelId: string }
   | {
       readonly kind: "memberJoined" | "memberLeft";
@@ -255,6 +360,11 @@ export interface SlackChannelEventOutcome {
   readonly changed: boolean;
   /** Whether the event named a channel Zeke does not know: a read is due. */
   readonly readDue: boolean;
+  /**
+   * Whether what the channel list says of a channel's link changed: a
+   * linked channel renamed or given a new id, or a link turned off.
+   */
+  readonly linksChanged: boolean;
 }
 
 const channelOf = (workspaceId: string, slackChannelId: string) =>
@@ -269,6 +379,8 @@ const channelOf = (workspaceId: string, slackChannelId: string) =>
  * - `renamed`, `archived`, `deleted`, `shared`: that row's field. An
  *   unknown channel makes a read due (a channel created since, or a
  *   private one someone connected was just added to).
+ * - `madePrivate`: the row turns private, and its active link to a public
+ *   Zeke channel is turned off ({@link unlinkNowPrivateLinks}).
  * - `idChanged` (Slack Connect gives a private channel a new id when its
  *   share starts): the row takes the new id, and its members and links
  *   follow through their foreign keys. If a read already stored the new
@@ -312,7 +424,28 @@ export const applySlackChannelEvent = (input: {
         }
         const { workspaceId } = connected;
         yield* lockSlackOf(tx, workspaceId);
-        const outcome = (changed: boolean, readDue = false) => ({ workspaceId, changed, readDue });
+        const outcome = (changed: boolean, readDue = false, linksChanged = false) => ({
+          workspaceId,
+          changed,
+          readDue,
+          linksChanged,
+        });
+        /** Whether the Slack channel has an active link: one read of the active links' index. */
+        const isLinked = (slackChannelId: string) =>
+          tx
+            .select({ id: slackLinks.id })
+            .from(slackLinks)
+            .where(
+              and(
+                eq(slackLinks.workspaceId, workspaceId),
+                eq(slackLinks.slackChannelId, slackChannelId),
+                eq(slackLinks.status, "active"),
+              ),
+            )
+            .pipe(
+              Effect.mapError(toDatabaseError),
+              Effect.map((rows) => rows.length > 0),
+            );
         const setField = (
           slackChannelId: string,
           set: Partial<typeof slackChannels.$inferInsert>,
@@ -336,7 +469,18 @@ export const applySlackChannelEvent = (input: {
             if (name === "") {
               return outcome(false);
             }
-            return yield* known(yield* setField(event.slackChannelId, { name }));
+            const renamed = yield* setField(event.slackChannelId, { name });
+            if (!renamed) {
+              return yield* known(false);
+            }
+            return outcome(true, false, yield* isLinked(event.slackChannelId));
+          }
+          case "madePrivate": {
+            if (!(yield* setField(event.slackChannelId, { isPrivate: true }))) {
+              return yield* known(false);
+            }
+            const unlinked = yield* unlinkNowPrivateLinks(tx, workspaceId, [event.slackChannelId]);
+            return outcome(true, false, unlinked.length > 0);
           }
           case "archived":
             return yield* known(
@@ -388,12 +532,11 @@ export const applySlackChannelEvent = (input: {
                 .pipe(Effect.mapError(toDatabaseError));
             }
             // Under the Slack lock the row read above is still there.
-            return outcome(
-              yield* setField(event.oldChannelId, {
-                slackChannelId: event.newChannelId,
-                isShared: true,
-              }),
-            );
+            const moved = yield* setField(event.oldChannelId, {
+              slackChannelId: event.newChannelId,
+              isShared: true,
+            });
+            return outcome(moved, false, moved);
           }
           default: {
             const [account] = yield* tx
@@ -525,8 +668,10 @@ const attentionOf = (row: {
  * workspace connected now, not deleted, archived or gone unless linked.
  * For everyone, owners and admins included, a private one only when the
  * person's own connected Slack account is in it in Slack, or it is linked
- * to a Zeke channel they are in: a private Slack channel's name, and what
- * it holds, are only for the people in it.
+ * to a private Zeke channel they are in: a private Slack channel's name,
+ * and what it holds, are only for the people in it. A public Zeke channel
+ * never counts: anyone may join it, and a link from a Slack channel made
+ * private since is turned off as soon as Zeke learns it.
  */
 const listedChannels = <T extends PgSelect>(
   query: T,
@@ -578,19 +723,23 @@ const listedChannels = <T extends PgSelect>(
         ),
         or(
           eq(slackChannels.isPrivate, false),
-          sql`${channelMembers.userId} is not null`,
+          and(sql`${channelMembers.userId} is not null`, eq(channels.visibility, "private")),
           ownAccountIn(member),
         ),
         filter,
       ),
     );
 
+/** The links of a listed channel Zeke turned off, through `slack_links_unlinked_reason_idx`. */
+const earlierLinks = alias(slackLinks, "earlier_links");
+
 /**
  * One page of the Channels tab, for everyone but guests
  * (`canSeeSlackPeople`, the People tab's rule): the channels
  * {@link listedChannels} lists, by name, after `after`, at most `limit`,
  * those whose name holds `query` when it is not empty, each with its
- * active link and why the link needs attention. The page walks
+ * active link and why the link needs attention, or why Zeke turned its
+ * link off. The page walks
  * `slack_channels_listed_idx` in order; each row adds its link's and Zeke
  * channel's primary-key reads and one membership check. Also answers the
  * next page's cursor.
@@ -632,6 +781,12 @@ export const listSlackChannels = (
           inChannel: sql<boolean>`${channelMembers.userId} is not null`,
           boundaryFailed: sql<boolean>`(${slackLinks.boundaryTs} is null and ${slackLinks.boundaryFailedAt} is not null)`,
           hasMember: hasConnectedMember,
+          // Said only while it is still private and linked nowhere.
+          unlinkedNowPrivate: sql<boolean>`(${slackLinks.id} is null and ${slackChannels.isPrivate} and exists (
+            select 1 from ${slackLinks} as "earlier_links"
+            where ${earlierLinks.workspaceId} = ${slackChannels.workspaceId}
+              and ${earlierLinks.slackChannelId} = ${slackChannels.slackChannelId}
+              and ${earlierLinks.unlinkedReason} = 'now-private'))`,
         })
         .from(slackChannels)
         .$dynamic(),
@@ -674,6 +829,7 @@ export const listSlackChannels = (
                     : null,
                 attention: attentionOf(row),
               },
+        unlinkedReason: row.unlinkedNowPrivate ? ("now-private" as const) : null,
       })),
       next:
         rows.length > input.limit && last !== undefined ? { name: last.name, id: last.id } : null,

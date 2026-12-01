@@ -124,9 +124,15 @@ const channelsOf = (answer: SlackChannelsAnswer) =>
 export interface ChannelsReadOutcome {
   /** The read went through every phase: the tab may show other channels. */
   readonly ended: boolean;
+  /**
+   * A page saved a change the channel list shows (a linked channel
+   * renamed, or unlinked because it became private), whether or not the
+   * read ended.
+   */
+  readonly linksChanged: boolean;
 }
 
-const nothingDone: ChannelsReadOutcome = { ended: false };
+const nothingDone: ChannelsReadOutcome = { ended: false, linksChanged: false };
 
 export interface ChannelsReader {
   /**
@@ -191,10 +197,16 @@ export const makeChannelsReader = (deps: {
   const release = (lease: SlackChannelsLease, stillDue: boolean) =>
     run(releaseSlackChannelsRead({ lease, stillDue })).pipe(Effect.ignore);
 
+  /**
+   * Reads under the lease. Whether a saved page changed a link is noted
+   * in `pages` as it is saved, so a run that stops later, or is cut short
+   * by the budget, still says so.
+   */
   const readLeased = (
     start: SlackChannelsLease,
     deadline: number,
-  ): Effect.Effect<ChannelsReadOutcome, DatabaseError | TimeoutError> =>
+    pages: { linksChanged: boolean },
+  ): Effect.Effect<{ readonly ended: boolean }, DatabaseError | TimeoutError> =>
     Effect.gen(function* () {
       const lease = start;
       const tokens = yield* run(listSlackReadTokens(lease.workspaceId));
@@ -271,7 +283,8 @@ export const makeChannelsReader = (deps: {
               nextCursor: answer.success.nextCursor,
             }),
           );
-          if (!saved) {
+          pages.linksChanged ||= saved.linksChanged;
+          if (!saved.saved) {
             // The lease or the read moved on: give back what this run may still hold.
             yield* release(lease, true);
             return nothingDone;
@@ -313,7 +326,7 @@ export const makeChannelsReader = (deps: {
               yield* run(skipSlackChannelsMember({ lease, slackUserId: entry.slackUserId }));
               return true;
             }
-            return yield* run(
+            const saved = yield* run(
               saveSlackChannelsMemberPage({
                 lease,
                 slackUserId: entry.slackUserId,
@@ -321,6 +334,7 @@ export const makeChannelsReader = (deps: {
                 nextCursor: null,
               }),
             );
+            return saved.saved;
           });
         const answer = yield* deps
           .withToken(lease.workspaceId, entry, (token) =>
@@ -363,7 +377,8 @@ export const makeChannelsReader = (deps: {
             nextCursor: answer.success.nextCursor,
           }),
         );
-        if (!saved) {
+        pages.linksChanged ||= saved.linksChanged;
+        if (!saved.saved) {
           yield* release(lease, true);
           return nothingDone;
         }
@@ -388,7 +403,8 @@ export const makeChannelsReader = (deps: {
         if (lease === undefined) {
           return nothingDone;
         }
-        return yield* readLeased(lease, deadline).pipe(
+        const pages = { linksChanged: false };
+        const outcome = yield* readLeased(lease, deadline, pages).pipe(
           Effect.timeoutOrElse({
             duration: budget,
             orElse: () =>
@@ -404,6 +420,7 @@ export const makeChannelsReader = (deps: {
             ),
           ),
         );
+        return { ended: outcome.ended, linksChanged: pages.linksChanged };
       }).pipe(
         Effect.catch(() =>
           Effect.logWarning("Reading Slack's channels failed: a query failed.").pipe(

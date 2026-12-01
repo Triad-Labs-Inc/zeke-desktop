@@ -70,6 +70,8 @@ export interface FakeSlackChannel {
     } | null;
     readonly attention: "deleted" | "archived" | "unreadable" | "no-member" | null;
   } | null;
+  /** Why Zeke turned its link off, for a channel with none. */
+  readonly unlinkedReason: "now-private" | null;
 }
 
 /** A field of a parsed JSON body, if it is an object with one. */

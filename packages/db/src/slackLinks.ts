@@ -59,7 +59,10 @@ import {
  *   the people in it (`slackChannels.ts` lists it for them alone).
  * - Unlinking keeps the Zeke channel and its messages: it becomes a
  *   normal channel. Disconnecting the workspace, by an admin or by Slack,
- *   unlinks every channel (`unlinkAllSlackLinks`).
+ *   unlinks every channel (`unlinkAllSlackLinks`). A Slack channel made
+ *   private while linked to a public channel is unlinked too, with its
+ *   reason (`unlinkNowPrivateLinks` in `slackChannels.ts`); linking that
+ *   Slack channel again forgets the reason.
  * - The boundary between history and live messages (`boundary_ts`, the
  *   Slack channel's newest `ts`) is read after the link commits, never
  *   before: a message posted between that read and the commit would
@@ -68,7 +71,10 @@ import {
  *   none). A read that fails marks the link
  *   ({@link markSlackLinkBoundaryFailed}), which then needs attention, and
  *   the hourly sweep reads it again ({@link listSlackLinksToRead}). An
- *   empty channel's boundary is `0.000000`. The message layer holds the
+ *   empty channel's boundary is `0.000000`. Each activation of a row has
+ *   its own `activation`, which both steps name, so a read that started
+ *   before an unlink is never saved on the same pair linked again: the
+ *   messages between the two would be lost. The message layer holds the
  *   live events of a link with no boundary, and a message with
  *   `ts <= boundary` is history's, one after it live's.
  *
@@ -323,6 +329,9 @@ const activateLink = (
           linkedBy: input.linkedBy,
           linkedAt: sql`now()`,
           unlinkedAt: null,
+          unlinkedReason: null,
+          // A read of the earlier activation's boundary can no longer save.
+          activation: sql`gen_random_uuid()`,
           // Read again after the commit: what was missed is copied up to it.
           boundaryTs: null,
           boundaryFailedAt: null,
@@ -341,6 +350,18 @@ const activateLink = (
     if (link === undefined) {
       return yield* Effect.die(new Error("Linking a Slack channel returned no row."));
     }
+    // Linked again: why Zeke turned its other links off no longer applies.
+    yield* tx
+      .update(slackLinks)
+      .set({ unlinkedReason: null })
+      .where(
+        and(
+          eq(slackLinks.workspaceId, input.workspaceId),
+          eq(slackLinks.slackChannelId, input.slackChannelId),
+          sql`${slackLinks.unlinkedReason} is not null`,
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
     return link.id;
   });
 
@@ -656,6 +677,8 @@ export const unlinkAllSlackLinks = (tx: Transaction, workspaceId: string) =>
 export interface SlackLinkToRead {
   readonly workspaceId: string;
   readonly linkId: string;
+  /** The link's activation the read is for: saved only while it is still that one. */
+  readonly activation: string;
   readonly slackChannelId: string;
   readonly isPrivate: boolean;
   readonly teamId: string;
@@ -719,6 +742,7 @@ const withChannelMembers = (rows: ReadonlyArray<Omit<SlackLinkToRead, "memberSla
 const linkToReadColumns = {
   workspaceId: slackLinks.workspaceId,
   linkId: slackLinks.id,
+  activation: slackLinks.activation,
   slackChannelId: slackLinks.slackChannelId,
   isPrivate: slackChannels.isPrivate,
   teamId: slackChannels.slackTeamId,
@@ -807,12 +831,14 @@ export const emptyChannelBoundary = "0.000000";
  * Saves the boundary the server read just after the link committed (or
  * the sweep read later): `boundaryTs`, the Slack channel's newest `ts`,
  * or `null` for an empty channel ({@link emptyChannelBoundary}). Only
- * while the link is active and has none: a boundary is never moved. One
- * statement on the link's row. Answers whether it was saved.
+ * while the link is active in the activation that was read, and has none:
+ * a boundary is never moved. One statement on the link's row. Answers
+ * whether it was saved.
  */
 export const saveSlackLinkBoundary = (input: {
   readonly workspaceId: string;
   readonly linkId: string;
+  readonly activation: string;
   readonly boundaryTs: string | null;
 }): Effect.Effect<boolean, DatabaseError, Database> =>
   Effect.gen(function* () {
@@ -820,6 +846,7 @@ export const saveSlackLinkBoundary = (input: {
     if (
       !uuidShape.test(input.workspaceId) ||
       !uuidShape.test(input.linkId) ||
+      !uuidShape.test(input.activation) ||
       !slackTsPattern.test(boundaryTs)
     ) {
       return false;
@@ -832,6 +859,7 @@ export const saveSlackLinkBoundary = (input: {
         and(
           eq(slackLinks.id, input.linkId),
           eq(slackLinks.workspaceId, input.workspaceId),
+          eq(slackLinks.activation, input.activation),
           eq(slackLinks.status, "active"),
           isNull(slackLinks.boundaryTs),
         ),
@@ -845,14 +873,20 @@ export const saveSlackLinkBoundary = (input: {
  * Reading the link's boundary failed (Slack could not be reached, asked to
  * wait, or no connected token could read the channel): the link needs
  * attention ("not-read") until the hourly sweep reads it. One statement
- * on the link's row, only while it is active and has none.
+ * on the link's row, only while it is active in the activation that was
+ * read, and has none.
  */
 export const markSlackLinkBoundaryFailed = (input: {
   readonly workspaceId: string;
   readonly linkId: string;
+  readonly activation: string;
 }): Effect.Effect<void, DatabaseError, Database> =>
   Effect.gen(function* () {
-    if (!uuidShape.test(input.workspaceId) || !uuidShape.test(input.linkId)) {
+    if (
+      !uuidShape.test(input.workspaceId) ||
+      !uuidShape.test(input.linkId) ||
+      !uuidShape.test(input.activation)
+    ) {
       return;
     }
     const drizzle = drizzleOf(yield* Database);
@@ -863,6 +897,7 @@ export const markSlackLinkBoundaryFailed = (input: {
         and(
           eq(slackLinks.id, input.linkId),
           eq(slackLinks.workspaceId, input.workspaceId),
+          eq(slackLinks.activation, input.activation),
           eq(slackLinks.status, "active"),
           isNull(slackLinks.boundaryTs),
         ),

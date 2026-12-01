@@ -15,6 +15,7 @@ import {
   maxPreviewWrites,
   previewKinds,
 } from "@zeke/shared/messageFileRules";
+import { slackUnlinkReasons } from "@zeke/shared/slackChannelLimits";
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import { grantableRoles } from "@zeke/shared/workspacePermissions";
 import { defineRelationsPart, sql } from "drizzle-orm";
@@ -1738,6 +1739,17 @@ export const slackLinks = pgTable(
     linkedAt: timestamp("linked_at", { withTimezone: true }).notNull(),
     unlinkedAt: timestamp("unlinked_at", { withTimezone: true }),
     /**
+     * Why the link was turned off by Zeke rather than by an admin, for the
+     * Channels tab to say; `null` for an admin's unlink, a disconnect, or
+     * an active link.
+     */
+    unlinkedReason: text("unlinked_reason", { enum: slackUnlinkReasons }),
+    /**
+     * A new value each time the link is made active: a boundary read
+     * before an unlink is never saved on the same pair linked again.
+     */
+    activation: uuid("activation").notNull().defaultRandom(),
+    /**
      * The newest Slack `ts` when it was linked: history copies up to it,
      * live messages are those after it. `0.000000` for a channel that was
      * empty; `null` until it is read, which happens just after the link
@@ -1777,7 +1789,15 @@ export const slackLinks = pgTable(
     index("slack_links_boundary_due_idx")
       .on(table.linkedAt)
       .where(sql`${table.status} = 'active' and ${table.boundaryTs} is null`),
+    // The Slack channels whose link Zeke turned off, for the Channels tab's reason.
+    index("slack_links_unlinked_reason_idx")
+      .on(table.workspaceId, table.slackChannelId)
+      .where(sql`${table.unlinkedReason} is not null`),
     check("slack_links_status_check", sql`${table.status} in ${valueList(slackLinkStatuses)}`),
+    check(
+      "slack_links_unlinked_reason_check",
+      sql`${table.unlinkedReason} is null or (${table.status} = 'unlinked' and ${table.unlinkedReason} in ${valueList(slackUnlinkReasons)})`,
+    ),
     check(
       "slack_links_unlinked_check",
       sql`(${table.status} = 'unlinked') = (${table.unlinkedAt} is not null)`,

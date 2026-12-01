@@ -1,6 +1,6 @@
 import type { SlackLinkRequest } from "@zeke/shared";
 import { spacedChannelName } from "@zeke/shared/channelNames";
-import { slackLinkAttentionLines } from "@zeke/shared/slackChannelLimits";
+import { slackLinkAttentionLines, slackUnlinkReasonLines } from "@zeke/shared/slackChannelLimits";
 import { useId, useLayoutEffect, useRef } from "react";
 import type { SlackWorkspace } from "../lib/useSlack.ts";
 import { ChannelMark } from "./channels.tsx";
@@ -204,7 +204,8 @@ function ChannelRows({
               <span className="sr-only">Not in Zeke</span>
             </span>
           ) : link.channel === null ? (
-            <span className="text-sm/5 text-muted-foreground">A private channel</span>
+            // A private channel the person is not in: not even that it is private.
+            <span className="text-sm/5 text-muted-foreground">Linked</span>
           ) : (
             <span className="flex min-w-0 items-center gap-2">
               <ChannelMark visibility={link.channel.visibility} />
@@ -215,7 +216,7 @@ function ChannelRows({
           )}
         </TableCell>
         <TableCell>
-          <LinkStatus link={link} />
+          <LinkStatus link={link} unlinkedReason={canManage ? row.unlinkedReason : null} />
         </TableCell>
         <TableCell className="text-right">
           <Switch
@@ -244,10 +245,29 @@ function ChannelRows({
   );
 }
 
-/** "Not linked", "Linked", or "Needs attention" with why and what to do. */
-function LinkStatus({ link }: { link: SlackChannelRow["link"] }) {
+/**
+ * "Not linked" (with why, for an owner or admin, when Zeke turned the link
+ * off), "Linked", or "Needs attention" with why and what to do.
+ */
+function LinkStatus({
+  link,
+  unlinkedReason,
+}: {
+  link: SlackChannelRow["link"];
+  unlinkedReason: SlackChannelRow["unlinkedReason"];
+}) {
   if (link === null) {
-    return <span className="text-[13px]/[18px] text-muted-foreground">Not linked</span>;
+    if (unlinkedReason === null) {
+      return <span className="text-[13px]/[18px] text-muted-foreground">Not linked</span>;
+    }
+    return (
+      <div className="flex flex-col">
+        <span className="text-[13px]/[18px] text-muted-foreground">Not linked</span>
+        <span className="text-xs/4 text-muted-foreground">
+          {slackUnlinkReasonLines[unlinkedReason]}
+        </span>
+      </div>
+    );
   }
   if (link.attention !== null) {
     return (

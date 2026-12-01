@@ -50,11 +50,14 @@ CREATE TABLE "slack_links" (
 	"linked_by" text,
 	"linked_at" timestamp with time zone NOT NULL,
 	"unlinked_at" timestamp with time zone,
+	"unlinked_reason" text,
+	"activation" uuid DEFAULT gen_random_uuid() NOT NULL,
 	"boundary_ts" text,
 	"boundary_failed_at" timestamp with time zone,
 	"last_seen_ts" text,
 	CONSTRAINT "slack_links_pair_key" UNIQUE("channel_id","slack_channel_id"),
 	CONSTRAINT "slack_links_status_check" CHECK ("status" in ('active', 'unlinked')),
+	CONSTRAINT "slack_links_unlinked_reason_check" CHECK ("unlinked_reason" is null or ("status" = 'unlinked' and "unlinked_reason" in ('now-private'))),
 	CONSTRAINT "slack_links_unlinked_check" CHECK (("status" = 'unlinked') = ("unlinked_at" is not null))
 );
 --> statement-breakpoint
@@ -64,6 +67,7 @@ CREATE INDEX "slack_channels_listed_idx" ON "slack_channels" ("workspace_id","sl
 CREATE UNIQUE INDEX "slack_links_active_channel_idx" ON "slack_links" ("channel_id") WHERE "status" = 'active';--> statement-breakpoint
 CREATE UNIQUE INDEX "slack_links_active_slack_channel_idx" ON "slack_links" ("workspace_id","slack_channel_id") WHERE "status" = 'active';--> statement-breakpoint
 CREATE INDEX "slack_links_boundary_due_idx" ON "slack_links" ("linked_at") WHERE "status" = 'active' and "boundary_ts" is null;--> statement-breakpoint
+CREATE INDEX "slack_links_unlinked_reason_idx" ON "slack_links" ("workspace_id","slack_channel_id") WHERE "unlinked_reason" is not null;--> statement-breakpoint
 ALTER TABLE "slack_channel_members" ADD CONSTRAINT "slack_channel_members_channel_fkey" FOREIGN KEY ("workspace_id","slack_channel_id") REFERENCES "slack_channels"("workspace_id","slack_channel_id") ON DELETE CASCADE ON UPDATE CASCADE;--> statement-breakpoint
 ALTER TABLE "slack_channel_reads" ADD CONSTRAINT "slack_channel_reads_workspace_id_workspaces_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "workspaces"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "slack_channels" ADD CONSTRAINT "slack_channels_workspace_id_workspaces_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "workspaces"("id") ON DELETE CASCADE;--> statement-breakpoint

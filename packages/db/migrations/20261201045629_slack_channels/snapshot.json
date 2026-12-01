@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "06e9c10b-41de-4207-a4e2-9c2b4486db70",
+  "id": "f2a0dd08-e291-4b56-bed9-8735d4f44989",
   "prevIds": [
     "840a7e40-70a7-4320-8325-0a51aaa08945"
   ],
@@ -208,6 +208,27 @@
         "n|tbl|public.slack_links",
         "n|sch|public",
         "n|col|public.slack_links.linked_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_links",
+        "slack_links_unlinked_reason_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_links_unlinked_reason_idx",
+        "n|idx|public.slack_links_unlinked_reason_idx",
+        "e|idx|public.slack_links_unlinked_reason_idx",
+        "n|rel|public.slack_links_unlinked_reason_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_links",
+        "n|sch|public",
+        "n|col|public.slack_links.workspace_id",
+        "n|col|public.slack_links.slack_channel_id"
       ]
     },
     {
@@ -989,6 +1010,38 @@
       "row": {
         "schema": "public",
         "table": "slack_links",
+        "name": "unlinked_reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_links",
+        "name": "activation",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_links",
         "name": "boundary_ts",
         "type": "text",
         "typeSchema": null,
@@ -1205,6 +1258,37 @@
         ],
         "isUnique": false,
         "where": "\"status\" = 'active' and \"boundary_ts\" is null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_links",
+        "name": "slack_links_unlinked_reason_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "slack_channel_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"unlinked_reason\" is not null",
         "with": "",
         "method": "btree",
         "concurrently": false,
@@ -1458,6 +1542,16 @@
         "table": "slack_links",
         "name": "slack_links_status_check",
         "value": "\"status\" in ('active', 'unlinked')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_links",
+        "name": "slack_links_unlinked_reason_check",
+        "value": "\"unlinked_reason\" is null or (\"status\" = 'unlinked' and \"unlinked_reason\" in ('now-private'))",
         "entityType": "checks"
       }
     },

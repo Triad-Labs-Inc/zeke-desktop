@@ -268,6 +268,7 @@ export {
   saveSlackChannelsMemberPage,
   skipSlackChannelsMember,
   type SlackChannelsLease,
+  type SlackChannelsPageSaved,
 } from "./slackChannelReads.ts";
 export {
   emptyChannelBoundary,

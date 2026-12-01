@@ -461,13 +461,21 @@ export const LiveChannelNotifyChanged = Schema.TaggedStruct("ChannelNotifyChange
 export type LiveChannelNotifyChanged = typeof LiveChannelNotifyChanged.Type;
 
 /**
- * The workspace's Slack connection changed (connected, disconnected, or a
- * token ended by Slack): read it again (`workspaceSlackPath`). Sent to
- * every connection in the workspace. It carries nothing: the connection is
- * read through the ordinary route, and an app that does not know it
- * ignores it.
+ * The workspace's Slack connection changed (connected, disconnected, a
+ * token ended by Slack, a channel linked or read): read it again
+ * (`workspaceSlackPath`). Sent to every connection in the workspace. The
+ * connection is read through the ordinary route, and an app that does not
+ * know it ignores it.
+ *
+ * `linksChanged` says whether what the channel list says of a channel's
+ * link changed too (a link made or turned off, a linked Slack channel
+ * renamed or given a new id): only then does the app load its channels
+ * again. Missing (an older room or Worker), it is not known, and the app
+ * loads them; an older app ignores the field.
  */
-export const LiveSlackChanged = Schema.TaggedStruct("SlackChanged", {});
+export const LiveSlackChanged = Schema.TaggedStruct("SlackChanged", {
+  linksChanged: Schema.optionalKey(Schema.Boolean),
+});
 
 export type LiveSlackChanged = typeof LiveSlackChanged.Type;
 

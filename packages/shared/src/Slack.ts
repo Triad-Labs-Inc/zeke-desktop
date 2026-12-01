@@ -12,7 +12,7 @@ export {
   slackChannelsQueryMaxLength,
   slackChannelsReloadMaxSize,
 } from "./slackChannelLimits.ts";
-import { slackLinkAttentions } from "./slackChannelLimits.ts";
+import { slackLinkAttentions, slackUnlinkReasons } from "./slackChannelLimits.ts";
 import { ChannelId, ChannelVisibility } from "./Channels.ts";
 import { WorkspaceId, workspacePath } from "./Workspaces.ts";
 
@@ -357,6 +357,9 @@ export type SlackPersonMatched = typeof SlackPersonMatched.Type;
 /** Why a linked channel needs attention (`slackChannelLimits.ts` has the words). */
 export const SlackLinkAttention = Schema.Literals(slackLinkAttentions);
 
+/** Why Zeke turned a channel's link off (`slackChannelLimits.ts` has the words). */
+export const SlackUnlinkReason = Schema.Literals(slackUnlinkReasons);
+
 /**
  * One Slack channel Zeke read, as the Channels tab shows it. No Slack id:
  * `id` is Zeke's own, and it is what a link names.
@@ -385,6 +388,11 @@ export const SlackChannel = Schema.Struct({
       attention: Schema.NullOr(SlackLinkAttention),
     }),
   ),
+  /**
+   * With no link: why Zeke turned its link off, or `null` when nobody did
+   * (never linked, or unlinked by an admin or a disconnect).
+   */
+  unlinkedReason: Schema.NullOr(SlackUnlinkReason),
 });
 
 export type SlackChannel = typeof SlackChannel.Type;

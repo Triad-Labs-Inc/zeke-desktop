@@ -30,6 +30,7 @@ import {
   workspaceSlackRefreshPath,
 } from "@zeke/shared";
 import { Effect, Option } from "effect";
+import { boundaryReadersAtMost } from "../src/Slack.ts";
 import { channelEventOf } from "../src/slack/slackRoutes.ts";
 import { toChannelInput } from "../src/slack/slackChannelsRead.ts";
 import { signedEventRequest, slackEvents } from "./fakeSlack.ts";
@@ -663,7 +664,7 @@ describe("linking", () => {
           );
           // The hourly sweep reads it again.
           const swept = yield* team.slackService.sweep;
-          assert.include(swept, team.workspaceId);
+          assert.deepInclude(swept, { workspaceId: team.workspaceId, linksChanged: false });
           assert.isNull(named(yield* tab(team, team.ada), "hiring").link?.attention);
           assert.strictEqual(
             (yield* onDatabase(
@@ -746,6 +747,145 @@ describe("unlinking", () => {
         }),
       ),
     timeout,
+  );
+});
+
+/** Whether the room's last `SlackChanged` said a link changed. */
+const lastLinksChanged = (team: SlackTeam) => {
+  const last = slackChangedFor(team).at(-1)?.command;
+  return last?.kind === "SlackChanged" ? last.linksChanged : undefined;
+};
+
+/** Ada and Linus connected; "design" (Linus's, public) linked to a new public channel. */
+const linkDesign = (team: SlackTeam) =>
+  Effect.gen(function* () {
+    yield* connectBoth(team);
+    const made = yield* expectJson(
+      yield* link(team, team.ada, named(yield* tab(team, team.ada), "design").id, {
+        kind: "new",
+      }),
+      200,
+      SlackChannelLinked,
+    );
+    assert.isTrue(lastLinksChanged(team));
+    assert.deepStrictEqual(
+      (yield* channelList(team, team.ada)).channels.find((channel) => channel.id === made.channelId)
+        ?.slack,
+      { channelName: "design" },
+    );
+    return made;
+  });
+
+/** The link is off, its channel kept unmarked, and only Linus, in it in Slack, sees why. */
+const assertUnlinked = (team: SlackTeam, channelId: string) =>
+  Effect.gen(function* () {
+    assert.isTrue(lastLinksChanged(team));
+    const kept = (yield* channelList(team, team.ada)).channels.find(
+      (channel) => channel.id === channelId,
+    );
+    assert.strictEqual(kept?.name, "design");
+    assert.isNull(kept?.slack);
+    assert.notInclude(
+      (yield* tab(team, team.ada)).map((row) => row.name),
+      "design",
+    );
+    const linus = named(yield* tab(team, team.linus), "design");
+    assert.isTrue(linus.isPrivate);
+    assert.isNull(linus.link);
+    assert.strictEqual(linus.unlinkedReason, "now-private");
+  });
+
+describe("a linked Slack channel made private", () => {
+  it.live("is unlinked by Slack's message that says so, and the apps reload their channels", () =>
+    withSlackTeam((team) =>
+      Effect.gen(function* () {
+        const made = yield* linkDesign(team);
+        // A member joining says nothing changed of the links.
+        yield* sendEvent(team, {
+          type: "member_joined_channel",
+          user: team.slack.people.ada.id,
+          channel: ids.design,
+          channel_type: "C",
+          team: team.slack.teams.test.id,
+        });
+        assert.isFalse(lastLinksChanged(team));
+        yield* sendEvent(team, {
+          type: "member_left_channel",
+          user: team.slack.people.ada.id,
+          channel: ids.design,
+          channel_type: "C",
+          team: team.slack.teams.test.id,
+        });
+        team.slack.changeChannel(ids.design, { isPrivate: true });
+        yield* sendEvent(
+          team,
+          {
+            type: "message",
+            subtype: "channel_convert_to_private",
+            channel: ids.design,
+            channel_type: "group",
+            user: team.slack.people.linus.id,
+            text: "made this channel *private*.",
+            ts: "1700000950.000100",
+          },
+          team.slack.people.linus.id,
+        );
+        yield* assertUnlinked(team, made.channelId);
+      }),
+    ),
+  );
+
+  it.live("is unlinked by the next read that finds it private", () =>
+    withSlackTeam((team) =>
+      Effect.gen(function* () {
+        const made = yield* linkDesign(team);
+        team.slack.changeChannel(ids.design, { isPrivate: true });
+        yield* refresh(team);
+        yield* assertUnlinked(team, made.channelId);
+      }),
+    ),
+  );
+});
+
+describe("the boundary's read", () => {
+  it.live("tries a few connected accounts at most, and leaves the rest to the sweep", () =>
+    withSlackTeam((team) =>
+      Effect.gen(function* () {
+        yield* connectBoth(team);
+        const teamId = team.slack.teams.test.id;
+        for (const [session, id] of [
+          [team.grace, "U0000GRB01"],
+          [team.mary, "U0000MAR01"],
+        ] as const) {
+          const own = yield* connectUntilCode(team, session, { id, teamId }, undefined, {
+            purpose: "own",
+          });
+          yield* expectJson(
+            yield* finish(team, session, own.finishCode),
+            200,
+            SlackConnectFinished,
+          );
+        }
+        // Four connected accounts, none in "northwind", and Slack refuses each.
+        team.slack.refuseCalls("conversations.history", "not_in_channel");
+        const before = team.slack.calls.filter((call) => call === "conversations.history").length;
+        yield* expectJson(
+          yield* link(team, team.ada, named(yield* tab(team, team.ada), "northwind").id, {
+            kind: "new",
+          }),
+          200,
+          SlackChannelLinked,
+        );
+        assert.strictEqual(
+          team.slack.calls.filter((call) => call === "conversations.history").length - before,
+          boundaryReadersAtMost,
+        );
+        assert.strictEqual(
+          named(yield* tab(team, team.ada), "northwind").link?.attention,
+          "not-read",
+        );
+      }),
+    ),
   );
 });
 
@@ -853,6 +993,21 @@ describe("Slack's channel events", () => {
       assert.isTrue(
         Option.isNone(channelEventOf(envelope({ type: "reaction_added", reaction: "thumbsup" }))),
       );
+      const converted = channelEventOf(
+        envelope({
+          type: "message",
+          subtype: "channel_convert_to_private",
+          channel: "C0000DES01",
+          channel_type: "group",
+          user: "U0000ADA01",
+          text: "made this channel *private*.",
+          ts: "1700000950.000100",
+        }),
+      );
+      assert.deepStrictEqual(Option.getOrUndefined(converted), {
+        kind: "madePrivate",
+        slackChannelId: "C0000DES01",
+      });
       assert.isTrue(
         Option.isNone(
           channelEventOf(envelope({ type: "message", text: "Hello", channel: "C0000GEN01" })),

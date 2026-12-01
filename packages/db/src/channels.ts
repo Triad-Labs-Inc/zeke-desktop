@@ -8,7 +8,7 @@ import {
   canRenameChannel,
   canSeeChannel,
 } from "@zeke/shared/workspacePermissions";
-import { and, asc, desc, eq, exists, inArray, isNotNull, type SQL, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, inArray, isNotNull, or, type SQL, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect, Schema } from "effect";
 import {
@@ -266,7 +266,9 @@ export const channelListQuery = (
       .leftJoin(memberCounts, eq(memberCounts.channelId, channels.id))
       // A channel's active link, through its partial unique index, and the
       // Slack channel's name through `slack_channels`' unique key: at most one
-      // row each per channel.
+      // row each per channel. Never a private Slack channel's name on a
+      // public channel: such a link is turned off as soon as Zeke learns
+      // it, and until then its name is only for the people in it.
       .leftJoin(
         slackLinks,
         and(eq(slackLinks.channelId, channels.id), eq(slackLinks.status, "active")),
@@ -276,6 +278,7 @@ export const channelListQuery = (
         and(
           eq(slackChannels.workspaceId, slackLinks.workspaceId),
           eq(slackChannels.slackChannelId, slackLinks.slackChannelId),
+          or(eq(channels.visibility, "private"), eq(slackChannels.isPrivate, false)),
         ),
       )
       .where(

@@ -21,6 +21,7 @@ import {
   isSlackIdShape,
   type SlackChannelInput,
   SlackChannelsNotConnected,
+  unlinkNowPrivateLinks,
   upsertChannels,
 } from "./slackChannels.ts";
 import { lockSlackOf } from "./slackLock.ts";
@@ -71,9 +72,15 @@ import {
  * read from a connected `slack_workspaces` row, and saves only while that
  * row is still connected to the lease's Slack team. They answer ids only.
  *
+ * A page that finds a linked Slack channel private while its Zeke channel
+ * is public unlinks it in the same transaction (`unlinkNowPrivateLinks`
+ * in `slackChannels.ts` says why), and says so (`linksChanged`), as it
+ * does when it renames a linked channel: the channel list shows both.
+ *
  * Lock order: the one list in the header of `slackConnections.ts`. A save
  * takes the workspace's Slack lock, then the `slack_channel_reads` row,
- * then `slack_channels` rows and `slack_channel_members` rows. The lease's
+ * then `slack_channels` rows, `slack_channel_members` rows and last the
+ * `slack_links` rows it unlinks. The lease's
  * one-statement steps (claim, pause, release, skip, the sweep's due reads)
  * take a `slack_channel_reads` row alone.
  */
@@ -249,26 +256,61 @@ const holdsLease = (tx: Transaction, lease: SlackChannelsLease) =>
     return held !== undefined;
   });
 
+/** What saving a page did. */
+export interface SlackChannelsPageSaved {
+  /** Whether the run still held its lease, so the page was saved. */
+  readonly saved: boolean;
+  /**
+   * Whether what the channel list says of a link changed: a linked Slack
+   * channel renamed, or unlinked because it became private.
+   */
+  readonly linksChanged: boolean;
+}
+
+const notSaved: SlackChannelsPageSaved = { saved: false, linksChanged: false };
+
+/**
+ * Inside a page's save, after its other rows: unlinks the linked channels
+ * the page found private ({@link unlinkNowPrivateLinks}), and answers the
+ * save.
+ */
+const savedPage = (
+  tx: Transaction,
+  workspaceId: string,
+  upserted: { readonly linkedRenamed: boolean; readonly linkedPrivate: ReadonlyArray<string> },
+) =>
+  unlinkNowPrivateLinks(tx, workspaceId, upserted.linkedPrivate).pipe(
+    Effect.map((unlinked): SlackChannelsPageSaved => ({
+      saved: true,
+      linksChanged: upserted.linkedRenamed || unlinked.length > 0,
+    })),
+  );
+
 /**
  * Saves one page of the `list` phase, in one transaction, while the run
  * holds its lease: the channels, and the next page's cursor. The last
  * page (`nextCursor` `null`) moves the read to the `members` phase.
- * Answers whether the page was saved.
  */
 export const saveSlackChannelsListPage = (input: {
   readonly lease: SlackChannelsLease;
   readonly channels: ReadonlyArray<SlackChannelInput>;
   readonly nextCursor: string | null;
-}): Effect.Effect<boolean, DatabaseError, Database> =>
+}): Effect.Effect<SlackChannelsPageSaved, DatabaseError, Database> =>
   Effect.gen(function* () {
     const { lease } = input;
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         if (!(yield* holdsLease(tx, lease))) {
-          return false;
+          return notSaved;
         }
-        yield* upsertChannels(tx, lease.workspaceId, lease.teamId, lease.readId, input.channels);
+        const upserted = yield* upsertChannels(
+          tx,
+          lease.workspaceId,
+          lease.teamId,
+          lease.readId,
+          input.channels,
+        );
         yield* tx
           .update(slackChannelReads)
           .set(
@@ -278,7 +320,7 @@ export const saveSlackChannelsListPage = (input: {
           )
           .where(eq(slackChannelReads.workspaceId, lease.workspaceId))
           .pipe(Effect.mapError(toDatabaseError));
-        return true;
+        return yield* savedPage(tx, lease.workspaceId, upserted);
       }),
     );
   }).pipe(Effect.withSpan("saveSlackChannelsListPage"));
@@ -288,32 +330,33 @@ export const saveSlackChannelsListPage = (input: {
  * one transaction, while the run holds its lease: the channels, that
  * person's membership of each, and the next page's cursor. Their last
  * page (`nextCursor` `null`) deletes their membership rows the read did
- * not see, and marks them done. Answers whether the page was saved.
+ * not see, and marks them done.
  */
 export const saveSlackChannelsMemberPage = (input: {
   readonly lease: SlackChannelsLease;
   readonly slackUserId: string;
   readonly channels: ReadonlyArray<SlackChannelInput>;
   readonly nextCursor: string | null;
-}): Effect.Effect<boolean, DatabaseError, Database> =>
+}): Effect.Effect<SlackChannelsPageSaved, DatabaseError, Database> =>
   Effect.gen(function* () {
     const { lease, slackUserId } = input;
     if (!isSlackIdShape(slackUserId)) {
-      return false;
+      return notSaved;
     }
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         if (!(yield* holdsLease(tx, lease))) {
-          return false;
+          return notSaved;
         }
-        const written = yield* upsertChannels(
+        const upserted = yield* upsertChannels(
           tx,
           lease.workspaceId,
           lease.teamId,
           lease.readId,
           input.channels,
         );
+        const { written } = upserted;
         if (written.length > 0) {
           yield* tx
             .insert(slackChannelMembers)
@@ -352,7 +395,7 @@ export const saveSlackChannelsMemberPage = (input: {
           .set({ memberSlackUserId: slackUserId, cursor: input.nextCursor })
           .where(eq(slackChannelReads.workspaceId, lease.workspaceId))
           .pipe(Effect.mapError(toDatabaseError));
-        return true;
+        return yield* savedPage(tx, lease.workspaceId, upserted);
       }),
     );
   }).pipe(Effect.withSpan("saveSlackChannelsMemberPage"));
@@ -531,7 +574,9 @@ export const listDueSlackChannelsReads = (input: {
           limit ${input.limit}
           on conflict (workspace_id) do update
             set due = true, read_id = gen_random_uuid(), phase = 'list', cursor = null,
-              member_slack_user_id = null, skipped = false, started_at = now()`,
+              member_slack_user_id = null, skipped = false, started_at = now()
+            -- A read made due since the select keeps its place.
+            where not ${slackChannelReads.due}`,
       )
       .pipe(Effect.mapError(toDatabaseError));
     const rows = yield* drizzle

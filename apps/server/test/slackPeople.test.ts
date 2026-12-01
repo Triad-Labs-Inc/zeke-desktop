@@ -426,7 +426,9 @@ describe("reading Slack's people", () => {
 
             yield* onDatabase(team.database, endSlackPeopleReadPauseForTests(team.workspaceId));
             const resumed = yield* team.slackService.sweep;
-            assert.deepStrictEqual(resumed, [team.workspaceId]);
+            assert.deepStrictEqual(resumed, [
+              { workspaceId: team.workspaceId, linksChanged: false },
+            ]);
             // It went on from the second page, not from the first.
             assert.strictEqual(calls(), pages + 2 + 2);
             assert.strictEqual((yield* allPeople(team, team.linus)).length, 7);

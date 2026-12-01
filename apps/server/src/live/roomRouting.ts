@@ -148,8 +148,10 @@ export type {
  *   viewing it, whose app shows its name and its people.
  * - `MembersChanged`: every connection.
  * - `SlackChanged` (the workspace's Slack connection changed): every
- *   connection. It says nothing but that; the app reads the connection
- *   through the ordinary route, which checks who may see what.
+ *   connection. It says nothing but that, and whether a link changed
+ *   (`linksChanged`, passed on only when the Worker said); the app reads
+ *   the connection through the ordinary route, which checks who may see
+ *   what.
  * - `Presence` and the presence in `Hello`: a non-guest hears about
  *   everyone, a guest only about people who share a channel with them (and
  *   themselves); a shared conversation does not count. A person's presence comes from all of their connections
@@ -1151,9 +1153,14 @@ export const applyCommand = (state: RoomState, command: RoomCommand, now: number
     return sessionEnded(state, command.sessionId, now);
   }
   if (command.kind === "SlackChanged") {
+    // An older Worker's command says nothing of links: neither does the notice.
+    const notice: LiveNotice =
+      typeof command.linksChanged === "boolean"
+        ? { _tag: "SlackChanged", linksChanged: command.linksChanged }
+        : { _tag: "SlackChanged" };
     return {
       state,
-      deliveries: deliverTo(state, now, { _tag: "SlackChanged" }, () => true),
+      deliveries: deliverTo(state, now, notice, () => true),
       closings: [],
     };
   }

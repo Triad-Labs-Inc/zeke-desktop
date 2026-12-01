@@ -2863,7 +2863,12 @@ the steps are the header of
 - Every change tells the workspace's room `SlackChanged`, from our rows'
   workspace id only (`tellSlackChanged`, `tellSlackChangedAfter` for an
   event's write or a read of people). Nothing is added to sending or
-  loading a channel.
+  loading a channel. Each telling says `linksChanged`: true only for what
+  changes the channel list's Slack mark (a link, an unlink, every unlink
+  of a disconnect, an uninstall or a last dead token, a now-private
+  unlink, a linked channel renamed or given a new id); the apps reload
+  `GET channels` only then. A notice without it (an older room or
+  Worker) reloads as before.
 - A member's own account (`purpose` `own`) is anyone's, guests
   included, once the workspace is connected: a guest reads linked
   channels within their limits and may write in them as themselves.
@@ -2972,6 +2977,17 @@ the steps are the header of
   Only someone in it in Slack links it: the write checks, under the Slack
   lock, and refuses with 403 `SlackLinkNotInChannel`. Never widen this for
   owners: a private channel's name and messages are not theirs by role.
+  Being in the linked Zeke channel counts only when that channel is
+  private: anyone may join a public one.
+- A linked Slack channel made private while its Zeke channel is public
+  is unlinked by the write that learns it, under the Slack lock (a read's
+  page, `unlinkNowPrivateLinks`, or the `channel_convert_to_private`
+  message subtype, which `message.channels` and `message.groups`
+  deliver; Slack has no event of its own for it), keeping the channel as
+  an admin's unlink does, with `unlinked_reason` `now-private` for the
+  tab's line. Until then `channelListQuery` never shows a private Slack
+  channel's name on a public channel. Linking that Slack channel again
+  clears the reason.
 - "Needs attention" is worked out when the tab is read, never stored:
   deleted, archived, `gone`, its boundary not read (`not-read`), or
   nobody connected in it (membership rows join the connected
@@ -2983,9 +2999,13 @@ the steps are the header of
   server read the Slack channel's newest `ts` (`conversations.history`,
   `limit=1`) with a connected token that can read it, through
   `withStoredToken` like every call with a stored token, and save it once
-  (`saveSlackLinkBoundary`, only while still none; `0.000000` for an empty
-  channel). Read before the commit, a message posted in between would
-  belong to neither history nor live. A read that fails marks the link
+  (`saveSlackLinkBoundary`, only while still none, and only for the
+  `activation` it read: linking the same pair again gives the row a new
+  one, so a read from before an unlink never saves on the relinked row;
+  `0.000000` for an empty channel). It tries at most
+  `boundaryReadersAtMost` connected accounts per read. Read before the
+  commit, a message posted in between would belong to neither history
+  nor live. A read that fails marks the link
   (`boundary_failed_at`, "not-read") and the hourly sweep reads it again
   (`listSlackLinksToRead`, `slack_links_boundary_due_idx`). For layer 4:
   live events of a link whose `boundary_ts` is still none are held (tried
@@ -3010,9 +3030,10 @@ the steps are the header of
 - `GET channels` reads each channel's active link and its Slack name in
   its one statement, both through indexes (`channelListQuery`, with a
   plan test), at most one link per channel.
-  A link or an unlink tells the workspace `SlackChanged`, which also
-  makes apps reload their channel list (the Slack mark); a new channel's
-  people get their notes (`tellNotesChanged`).
+  A link or an unlink tells the workspace `SlackChanged` with
+  `linksChanged`, which also makes apps reload their channel list (the
+  Slack mark); a new channel's people get their notes
+  (`tellNotesChanged`).
 - Channel events: `channel_rename`, `group_rename`, `channel_archive`,
   `channel_deleted`, `group_deleted`, `channel_shared`,
   `channel_unshared`, `channel_id_changed` (the row takes the new id, and
@@ -3020,7 +3041,8 @@ the steps are the header of
   `member_joined_channel`, `member_left_channel`, and `channel_left` and
   `group_left` (the leaver is the event's authorization). Slack documents
   `group_archive` and the unarchives for RTM only, so they are read from
-  `message` events of those subtypes (`channelEventOf` in `slackRoutes.ts`).
+  `message` events of those subtypes (`channelEventOf` in `slackRoutes.ts`),
+  as is `channel_convert_to_private`.
 
 ### Slack in the desktop app
 
@@ -3062,7 +3084,8 @@ the steps are the header of
 - The card takes a code from Slack's page whenever an owner or admin can
   connect, not only while a connection started here waits: the page's
   fallback must work after a restart.
-- `Live` reloads the connection on `SlackChanged` and after every live
+- `Live` reloads the connection on `SlackChanged` (and the channel list
+  unless the notice says `linksChanged: false`) and after every live
   open and passed check; the window reloads it quietly on focus
   (`reloadSlack`, never through `act`: a failure shows nothing) only
   while Settings › Slack is on screen, which is also when the person
@@ -3646,7 +3669,9 @@ tab, the link dialog and the Slack mark) has run only in tests: the
 server against the local Postgres and the stand-in for Slack, the main
 process with the fake server, and the screens in jsdom. Nothing has
 called real Slack: whether Slack accepts `channel_id_changed` and
-`group_deleted` under `user_events` in the settings file, the shapes of
+`group_deleted` under `user_events` in the settings file, whether a
+user token's `message.groups` delivers `channel_convert_to_private` (its
+page names only the history scopes), the shapes of
 real `users.conversations` answers for shared channels, a link's
 boundary read from real `conversations.history`, and the switch, the
 dialog, the tooltip and the grey mark in a real window in both themes

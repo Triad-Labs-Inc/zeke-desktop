@@ -554,6 +554,7 @@ export {
   SlackLinkNotPrivate,
   SlackLinkTaken,
   SlackLinkTarget,
+  SlackUnlinkReason,
   SlackAlreadyConnected,
   slackAuthorizeAddress,
   SlackConnection,

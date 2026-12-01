@@ -43,8 +43,9 @@ import type { SlackSetUp } from "../src/Slack.ts";
  *   (https://docs.slack.dev/reference/methods/conversations.history).
  * - Any method can be made to answer `429` with `Retry-After`
  *   ({@link FakeSlack.rateLimitNext}, or its n-th call with
- *   {@link FakeSlack.rateLimitCall}) or fail with a 500
- *   ({@link FakeSlack.failNext}).
+ *   {@link FakeSlack.rateLimitCall}), fail with a 500
+ *   ({@link FakeSlack.failNext}), or refuse every call with an error code
+ *   ({@link FakeSlack.refuseCalls}).
  */
 
 /** Invented values only: no real Slack team, person or secret. */
@@ -259,6 +260,7 @@ export const makeFakeSlack = () => {
   const users: Array<FakeSlackUser> = [];
   const channels: Array<FakeSlackChannel> = [];
   const failing = new Set<string>();
+  const refusing = new Map<string, string>();
   let omitTeamName = false;
   let enterpriseInstall = false;
   let grantedScopes: string = fakeGrantedScopes;
@@ -508,6 +510,10 @@ export const makeFakeSlack = () => {
     if (failing.delete(method)) {
       return new Response("upstream failure", { status: 500 });
     }
+    const refusal = refusing.get(method);
+    if (refusal !== undefined) {
+      return json({ ok: false, error: refusal });
+    }
     if (method === "users.list") {
       const token = bearerToken(request);
       listCallers.push(token === undefined ? null : (tokens.get(token)?.userId ?? null));
@@ -610,6 +616,9 @@ export const makeFakeSlack = () => {
     rateLimitNext: (method: string, seconds: number) => void rateLimited.set(method, seconds),
     /** The next call of `method` answers 500. */
     failNext: (method: string) => void failing.add(method),
+    /** Every call of `method` from now on answers `ok: false` with `error`; `null` stops. */
+    refuseCalls: (method: string, error: string | null) =>
+      void (error === null ? refusing.delete(method) : refusing.set(method, error)),
     /**
      * The next call of `method` is not answered until another call to
      * Slack arrives: one slow call that only a call made beside it ends.

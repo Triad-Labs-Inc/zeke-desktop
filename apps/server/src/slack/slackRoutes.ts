@@ -163,7 +163,8 @@ const disconnect = (rawWorkspaceId: string) =>
     yield* requireJsonContentType;
     const slack = yield* Slack;
     yield* slack.disconnect(member);
-    yield* tellSlackChanged(member.workspaceId);
+    // Disconnecting turns every link off.
+    yield* tellSlackChanged(member.workspaceId, true);
     return yield* encodeConnection(yield* slack.connection(member), privateResponse);
   });
 
@@ -174,16 +175,26 @@ const disconnectOwn = (rawWorkspaceId: string) =>
     yield* requireJsonContentType;
     const slack = yield* Slack;
     yield* slack.disconnectOwn(member);
-    yield* tellSlackChanged(member.workspaceId);
+    yield* tellSlackChanged(member.workspaceId, false);
     return yield* encodeConnection(yield* slack.connection(member), privateResponse);
   });
 
 /**
  * Runs a read of Slack's people or channels after the answer, and tells
- * the room if it changed anything.
+ * the room if it changed anything: the read ended, or (channels) a page
+ * changed a link.
  */
-const readInBackground = (workspaceId: string, read: Effect.Effect<{ readonly ended: boolean }>) =>
-  tellSlackChangedAfter(read.pipe(Effect.map((outcome) => (outcome.ended ? [workspaceId] : []))));
+const readInBackground = (
+  workspaceId: string,
+  read: Effect.Effect<{ readonly ended: boolean; readonly linksChanged?: boolean }>,
+) =>
+  tellSlackChangedAfter(
+    read.pipe(
+      Effect.map(({ ended, linksChanged = false }) =>
+        ended || linksChanged ? [{ workspaceId, linksChanged }] : [],
+      ),
+    ),
+  );
 
 /**
  * The people's read, then the channels', one after the other in the
@@ -244,7 +255,7 @@ const matchPerson = (rawWorkspaceId: string, personId: string) =>
       choice,
     });
     if (changed) {
-      yield* tellSlackChanged(member.workspaceId);
+      yield* tellSlackChanged(member.workspaceId, false);
     }
     return yield* encodePersonMatched(
       { _tag: "SlackPersonMatched", person, matchedUserIds },
@@ -288,7 +299,7 @@ const linkChannel = (rawWorkspaceId: string) =>
     if (made.created) {
       yield* tellNotesChanged(member, made.addedUserIds, { membersChanged: false });
     }
-    yield* tellSlackChanged(member.workspaceId);
+    yield* tellSlackChanged(member.workspaceId, true);
     return yield* encodeChannelLinked(
       {
         _tag: "SlackChannelLinked",
@@ -306,7 +317,7 @@ const unlinkChannel = (rawWorkspaceId: string, linkId: string) =>
     const member = yield* signedInMember(rawWorkspaceId);
     yield* requireJsonContentType;
     const ended = yield* (yield* Slack).unlink(member, linkId);
-    yield* tellSlackChanged(member.workspaceId);
+    yield* tellSlackChanged(member.workspaceId, true);
     return yield* encodeChannelUnlinked(
       // A private channel the person is not in is not theirs to name.
       { _tag: "SlackChannelUnlinked", channelId: ended.seenByActor ? ended.channelId : null },
@@ -382,7 +393,8 @@ const finishConnect = Effect.gen(function* () {
   const user = yield* (yield* Auth).currentUser;
   const body = yield* decodeJsonBody(FinishSlackConnectRequest, invalidFinishRequest);
   const finished = yield* (yield* Slack).finish(user, body.code);
-  yield* tellSlackChanged(finished.workspaceId);
+  // A workspace connects only while disconnected, so with no link on.
+  yield* tellSlackChanged(finished.workspaceId, false);
   yield* readBothInBackground(finished.workspaceId, finished);
   return yield* encodeFinished(
     {
@@ -454,7 +466,11 @@ const PersonEvent = Schema.Struct({
  * the RTM API only, so the archive of a private channel and every
  * unarchive come as `message` events of those subtypes, which the
  * subscribed `message.channels` and `message.groups` deliver; the events
- * themselves are read too, should Slack send them.
+ * themselves are read too, should Slack send them. A channel made private
+ * has no event of its own: it comes as a `message` of the subtype
+ * `channel_convert_to_private`
+ * (https://docs.slack.dev/reference/events/message/channel_convert_to_private),
+ * which the same subscriptions deliver.
  */
 const ChannelIdEvent = Schema.Struct({
   type: Schema.Literals([
@@ -501,9 +517,22 @@ const ArchiveMessage = Schema.Struct({
   channel: Schema.String,
 });
 
+const ConvertMessage = Schema.Struct({
+  type: Schema.Literal("message"),
+  subtype: Schema.Literal("channel_convert_to_private"),
+  channel: Schema.String,
+});
+
 const decodeChannelEvent = Schema.decodeUnknownOption(
   Schema.Struct({
-    event: Schema.Union([ChannelIdEvent, RenameEvent, MemberEvent, IdChangedEvent, ArchiveMessage]),
+    event: Schema.Union([
+      ChannelIdEvent,
+      RenameEvent,
+      MemberEvent,
+      IdChangedEvent,
+      ArchiveMessage,
+      ConvertMessage,
+    ]),
     authorizations: Schema.optional(
       Schema.Array(Schema.Struct({ user_id: Schema.optional(Schema.String) })),
     ),
@@ -520,6 +549,9 @@ export const channelEventOf = (json: unknown): Option.Option<SlackChannelEvent> 
   decodeChannelEvent(json).pipe(
     Option.flatMap(({ event, authorizations }): Option.Option<SlackChannelEvent> => {
       if (event.type === "message") {
+        if (event.subtype === "channel_convert_to_private") {
+          return Option.some({ kind: "madePrivate", slackChannelId: event.channel });
+        }
         return Option.some({
           kind: "archived",
           slackChannelId: event.channel,
@@ -668,7 +700,11 @@ const slackEvents = Effect.gen(function* () {
     yield* tellSlackChangedAfter(
       slack
         .appUninstalled(teamId)
-        .pipe(Effect.map((workspaceId) => (workspaceId === undefined ? [] : [workspaceId]))),
+        .pipe(
+          Effect.map((workspaceId) =>
+            workspaceId === undefined ? [] : [{ workspaceId, linksChanged: true }],
+          ),
+        ),
     );
   } else if (
     envelope.value.event.type === "user_change" ||
@@ -676,7 +712,15 @@ const slackEvents = Effect.gen(function* () {
   ) {
     const changed = decodePersonEvent(json);
     if (Option.isSome(changed)) {
-      yield* tellSlackChangedAfter(slack.personChanged(teamId, rawUserOf(json)));
+      yield* tellSlackChangedAfter(
+        slack
+          .personChanged(teamId, rawUserOf(json))
+          .pipe(
+            Effect.map((workspaceIds) =>
+              workspaceIds.map((workspaceId) => ({ workspaceId, linksChanged: false })),
+            ),
+          ),
+      );
     }
   } else {
     const channelEvent = channelEventOf(json);

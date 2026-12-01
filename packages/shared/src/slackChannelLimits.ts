@@ -48,3 +48,18 @@ export const slackLinkAttentionLines: Record<SlackLinkAttention, string> = {
   "no-member":
     "Nobody who connected their Slack is in it. Ask someone who has connected to join it in Slack.",
 };
+
+/**
+ * Why Zeke, not an admin, turned a channel's link off: the Slack channel
+ * became private while linked to a public Zeke channel, where anyone could
+ * have joined and read it. Stored on the link (`slack_links.unlinked_reason`).
+ */
+export const slackUnlinkReasons = ["now-private"] as const;
+
+export type SlackUnlinkReason = (typeof slackUnlinkReasons)[number];
+
+/** The one line the tab shows an owner or admin under a channel Zeke unlinked. */
+export const slackUnlinkReasonLines: Record<SlackUnlinkReason, string> = {
+  "now-private":
+    "This channel became private in Slack, so it stopped syncing. Link it to a private channel to sync it again.",
+};

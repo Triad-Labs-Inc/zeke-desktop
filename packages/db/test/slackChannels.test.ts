@@ -21,6 +21,7 @@ import {
   linkSlackChannel,
   listChannelsOf,
   listDueSlackChannelsReads,
+  listPublicChannels,
   listSlackChannels,
   listSlackLinksToRead,
   markSlackAccountDead,
@@ -51,6 +52,7 @@ import {
   channels,
   messages,
   slackChannelReads,
+  slackChannels,
   slackLinks,
   type WorkspaceRole,
 } from "../src/schema.ts";
@@ -148,13 +150,37 @@ const read = (
 ) =>
   Effect.gen(function* () {
     const lease = yield* claim(team);
-    assert.isTrue(yield* saveSlackChannelsListPage({ lease, channels: listed, nextCursor: null }));
+    let linksChanged = false;
+    const listPage = yield* saveSlackChannelsListPage({
+      lease,
+      channels: listed,
+      nextCursor: null,
+    });
+    assert.isTrue(listPage.saved);
+    linksChanged ||= listPage.linksChanged;
     for (const [slackUserId, own] of members) {
-      assert.isTrue(
-        yield* saveSlackChannelsMemberPage({ lease, slackUserId, channels: own, nextCursor: null }),
-      );
+      const page = yield* saveSlackChannelsMemberPage({
+        lease,
+        slackUserId,
+        channels: own,
+        nextCursor: null,
+      });
+      assert.isTrue(page.saved);
+      linksChanged ||= page.linksChanged;
     }
     assert.isTrue(yield* endSlackChannelsRead({ lease }));
+    return { linksChanged };
+  });
+
+/** The link `linkId`'s activation now, which a boundary read names. */
+const activationOf = (linkId: string) =>
+  Effect.gen(function* () {
+    const [row] = yield* drizzleOf(yield* Database)
+      .select({ activation: slackLinks.activation })
+      .from(slackLinks)
+      .where(eq(slackLinks.id, linkId));
+    assert.isDefined(row);
+    return row.activation;
   });
 
 /** `actor` adds `userId` to channel `channelId`. */
@@ -299,7 +325,7 @@ describe("reading the channels", () => {
           });
           yield* pauseSlackChannelsRead({ lease, seconds: 120 });
           assert.isFalse(
-            yield* saveSlackChannelsListPage({ lease, channels: [], nextCursor: null }),
+            (yield* saveSlackChannelsListPage({ lease, channels: [], nextCursor: null })).saved,
           );
           assert.isUndefined(
             yield* claimSlackChannelsRead({ workspaceId: team.workspaceId, seconds: 60 }),
@@ -412,6 +438,7 @@ describe("linking", () => {
             yield* saveSlackLinkBoundary({
               workspaceId: team.workspaceId,
               linkId: made.linkId,
+              activation: yield* activationOf(made.linkId),
               boundaryTs: "1700000000.000100",
             }),
           );
@@ -631,6 +658,7 @@ describe("unlinking", () => {
           yield* saveSlackLinkBoundary({
             workspaceId: team.workspaceId,
             linkId: again.linkId,
+            activation: yield* activationOf(again.linkId),
             boundaryTs: "1700000900.000100",
           });
           const [row] = yield* drizzle
@@ -759,6 +787,186 @@ describe("unlinking", () => {
   );
 });
 
+/** The usual team, with "design" linked to a new public channel the member joined. */
+const linkDesignPublicly = Effect.gen(function* () {
+  const team = yield* makeTeam;
+  yield* readUsual(team);
+  const owner = yield* team.memberOf(team.owner);
+  const made = yield* linkSlackChannel(owner, {
+    slackChannelRowId: rowNamed(yield* tabOf(team, team.owner), "design").id,
+    target: { kind: "new" },
+  });
+  assert.strictEqual(made.visibility, "public");
+  yield* addToChannel(team, team.owner, made.channelId, team.member);
+  assert.isNotNull(rowNamed(yield* tabOf(team, team.member), "design").link);
+  return { team, owner, made };
+});
+
+/** What the people who are not in the Slack channel see of it, and the link's row. */
+const assertUnlinkedAsPrivate = (
+  team: Team,
+  made: { readonly linkId: string; readonly channelId: string },
+) =>
+  Effect.gen(function* () {
+    const [row] = yield* drizzleOf(yield* Database)
+      .select({ status: slackLinks.status, unlinkedReason: slackLinks.unlinkedReason })
+      .from(slackLinks)
+      .where(eq(slackLinks.id, made.linkId));
+    assert.deepStrictEqual(row, { status: "unlinked", unlinkedReason: "now-private" });
+    assert.isUndefined(
+      yield* findLinkedChannel({ teamId: team.teamId, slackChannelId: "C0000DES01" }),
+    );
+    // The Zeke channel stays, as a normal public channel, for everyone.
+    const member = yield* team.memberOf(team.member);
+    const kept = (yield* listChannelsOf(member)).find((entry) => entry.id === made.channelId);
+    assert.strictEqual(kept?.visibility, "public");
+    assert.isNull(kept?.slack);
+    const browsed = (yield* listPublicChannels(yield* team.memberOf(team.admin))).find(
+      (entry) => entry.id === made.channelId,
+    );
+    assert.isNull(browsed?.slack);
+    // Only the people in it in Slack still see it in the tab, with why.
+    for (const userId of [team.member, team.admin]) {
+      assert.notInclude(
+        (yield* tabOf(team, userId)).map((entry) => entry.name),
+        "design",
+      );
+    }
+    const own = rowNamed(yield* tabOf(team, team.owner), "design");
+    assert.isTrue(own.isPrivate);
+    assert.isNull(own.link);
+    assert.strictEqual(own.unlinkedReason, "now-private");
+  });
+
+describe("a linked Slack channel made private", () => {
+  it.live(
+    "is unlinked by the read that finds it private, keeping its channel, and says why",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { team, owner, made } = yield* linkDesignPublicly;
+          yield* requestSlackChannelsRefresh(owner);
+          const again = yield* read(
+            team,
+            [channel("C0000GEN01", "general"), channel("C0000NOR01", "northwind")],
+            [
+              [
+                "U0000OWN01",
+                [
+                  channel("C0000GEN01", "general"),
+                  channel("C0000DES01", "design", { isPrivate: true }),
+                ],
+              ],
+            ],
+          );
+          assert.isTrue(again.linksChanged);
+          yield* assertUnlinkedAsPrivate(team, made);
+
+          // Linked again, to a private channel, it syncs and the reason goes.
+          const relinked = yield* linkSlackChannel(owner, {
+            slackChannelRowId: rowNamed(yield* tabOf(team, team.owner), "design").id,
+            target: { kind: "new" },
+          });
+          assert.strictEqual(relinked.visibility, "private");
+          const shown = rowNamed(yield* tabOf(team, team.owner), "design");
+          assert.isNotNull(shown.link);
+          assert.isNull(shown.unlinkedReason);
+          const [old] = yield* drizzleOf(yield* Database)
+            .select({ unlinkedReason: slackLinks.unlinkedReason })
+            .from(slackLinks)
+            .where(eq(slackLinks.id, made.linkId));
+          assert.isNull(old?.unlinkedReason);
+          // A later read that changes nothing of a link says so.
+          yield* requestSlackChannelsRefresh(owner);
+          const quiet = yield* read(
+            team,
+            [channel("C0000GEN01", "general")],
+            [["U0000OWN01", [channel("C0000DES01", "design", { isPrivate: true })]]],
+          );
+          assert.isFalse(quiet.linksChanged);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live("is unlinked by Slack's event, and a linked channel's rename says links changed", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const { team, owner, made } = yield* linkDesignPublicly;
+        const outcome = yield* applySlackChannelEvent({
+          teamId: team.teamId,
+          event: { kind: "madePrivate", slackChannelId: "C0000DES01" },
+        });
+        assert.deepStrictEqual(outcome, {
+          workspaceId: team.workspaceId,
+          changed: true,
+          readDue: false,
+          linksChanged: true,
+        });
+        yield* assertUnlinkedAsPrivate(team, made);
+        const unknown = yield* applySlackChannelEvent({
+          teamId: team.teamId,
+          event: { kind: "madePrivate", slackChannelId: "C0000NEW01" },
+        });
+        assert.deepStrictEqual(unknown, {
+          workspaceId: team.workspaceId,
+          changed: false,
+          readDue: true,
+          linksChanged: false,
+        });
+
+        yield* linkSlackChannel(owner, {
+          slackChannelRowId: rowNamed(yield* tabOf(team, team.owner), "northwind").id,
+          target: { kind: "new" },
+        });
+        const renamed = (slackChannelId: string) =>
+          applySlackChannelEvent({
+            teamId: team.teamId,
+            event: { kind: "renamed", slackChannelId, name: "renamed" },
+          }).pipe(Effect.map((result) => result?.linksChanged));
+        assert.isTrue(yield* renamed("C0000NOR01"));
+        assert.isFalse(yield* renamed("C0000GEN01"));
+      }),
+    ),
+  );
+
+  it.live(
+    "never shows its name on the public channel, nor in the tab through that channel, before it is unlinked",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { team, made } = yield* linkDesignPublicly;
+          // As if Zeke had stored the change without unlinking it.
+          yield* drizzleOf(yield* Database)
+            .update(slackChannels)
+            .set({ isPrivate: true })
+            .where(
+              and(
+                eq(slackChannels.workspaceId, team.workspaceId),
+                eq(slackChannels.slackChannelId, "C0000DES01"),
+              ),
+            );
+          const member = yield* team.memberOf(team.member);
+          const listed = (yield* listChannelsOf(member)).find(
+            (entry) => entry.id === made.channelId,
+          );
+          assert.isNull(listed?.slack);
+          const browsed = (yield* listPublicChannels(member)).find(
+            (entry) => entry.id === made.channelId,
+          );
+          assert.isNull(browsed?.slack);
+          assert.notInclude(
+            (yield* tabOf(team, team.member)).map((entry) => entry.name),
+            "design",
+          );
+          // The owner is in it in Slack: theirs to see.
+          assert.isNotNull(rowNamed(yield* tabOf(team, team.owner), "design").link);
+        }),
+      ),
+    timeout,
+  );
+});
+
 describe("needing attention", () => {
   it.live(
     "when nobody connected is in it, it is archived, deleted, or the last read did not see it",
@@ -794,6 +1002,7 @@ describe("needing attention", () => {
             workspaceId: team.workspaceId,
             changed: true,
             readDue: false,
+            linksChanged: false,
           });
           assert.strictEqual(yield* attentionOf("design"), "no-member");
           yield* applySlackChannelEvent({
@@ -884,6 +1093,7 @@ describe("channel events", () => {
             workspaceId: team.workspaceId,
             changed: false,
             readDue: true,
+            linksChanged: false,
           });
           const unknownId = yield* applySlackChannelEvent({
             teamId: team.teamId,
@@ -893,6 +1103,7 @@ describe("channel events", () => {
             workspaceId: team.workspaceId,
             changed: false,
             readDue: true,
+            linksChanged: false,
           });
           assert.isUndefined(
             yield* applySlackChannelEvent({
@@ -1047,8 +1258,10 @@ describe("the boundary between history and live messages", () => {
           });
           const ids = { workspaceId: team.workspaceId, linkId: made.linkId };
           const toRead = yield* findSlackLinkToRead(ids);
+          const activation = yield* activationOf(made.linkId);
           assert.deepStrictEqual(toRead, {
             ...ids,
+            activation,
             slackChannelId: "C0000DES01",
             isPrivate: false,
             teamId: team.teamId,
@@ -1061,7 +1274,7 @@ describe("the boundary between history and live messages", () => {
             );
           assert.isNull(yield* attention());
 
-          yield* markSlackLinkBoundaryFailed(ids);
+          yield* markSlackLinkBoundaryFailed({ ...ids, activation });
           assert.strictEqual(yield* attention(), "not-read");
           const due = yield* listSlackLinksToRead({
             limit: 10,
@@ -1072,10 +1285,14 @@ describe("the boundary between history and live messages", () => {
             [made.linkId],
           );
 
-          assert.isFalse(yield* saveSlackLinkBoundary({ ...ids, boundaryTs: "not a ts" }));
-          assert.isTrue(yield* saveSlackLinkBoundary({ ...ids, boundaryTs: null }));
+          assert.isFalse(
+            yield* saveSlackLinkBoundary({ ...ids, activation, boundaryTs: "not a ts" }),
+          );
+          assert.isTrue(yield* saveSlackLinkBoundary({ ...ids, activation, boundaryTs: null }));
           // A boundary is never moved.
-          assert.isFalse(yield* saveSlackLinkBoundary({ ...ids, boundaryTs: "1700000000.000100" }));
+          assert.isFalse(
+            yield* saveSlackLinkBoundary({ ...ids, activation, boundaryTs: "1700000000.000100" }),
+          );
           const linked = yield* findLinkedChannel({
             teamId: team.teamId,
             slackChannelId: "C0000DES01",
@@ -1098,7 +1315,37 @@ describe("the boundary between history and live messages", () => {
             (yield* findLinkedChannel({ teamId: team.teamId, slackChannelId: "C0000DES01" }))
               ?.boundaryTs,
           );
-          assert.isDefined(yield* findSlackLinkToRead(ids));
+          const relinked = yield* findSlackLinkToRead(ids);
+          assert.isDefined(relinked);
+          assert.notStrictEqual(relinked.activation, activation);
+          // A read made before the unlink saves nothing on the pair linked again.
+          yield* markSlackLinkBoundaryFailed({ ...ids, activation });
+          assert.isNull(yield* attention());
+          assert.isFalse(
+            yield* saveSlackLinkBoundary({ ...ids, activation, boundaryTs: "1700000500.000100" }),
+          );
+          assert.isNull(
+            (yield* findLinkedChannel({ teamId: team.teamId, slackChannelId: "C0000DES01" }))
+              ?.boundaryTs,
+          );
+          // The new activation's own read saves.
+          assert.isTrue(
+            yield* saveSlackLinkBoundary({
+              ...ids,
+              activation: relinked.activation,
+              boundaryTs: "1700000600.000100",
+            }),
+          );
+          assert.strictEqual(
+            (yield* findLinkedChannel({ teamId: team.teamId, slackChannelId: "C0000DES01" }))
+              ?.boundaryTs,
+            "1700000600.000100",
+          );
+          yield* unlinkSlackChannel(owner, made.linkId);
+          yield* linkSlackChannel(owner, {
+            slackChannelRowId: rowNamed(rows, "design").id,
+            target: { kind: "existing", channelId: made.channelId },
+          });
           // A disconnected workspace's links are not read.
           yield* disconnectSlackWorkspace(owner);
           yield* team.connect(team.owner, "U0000OWN01", "workspace");
@@ -1118,16 +1365,16 @@ describe("a read under way", () => {
           const team = yield* makeTeam;
           const lease = yield* claim(team);
           assert.isTrue(
-            yield* saveSlackChannelsListPage({
+            (yield* saveSlackChannelsListPage({
               lease,
               channels: [channel("C0000GEN01", "general")],
               nextCursor: "page-2",
-            }),
+            })).saved,
           );
           yield* team.connect(team.member, "U0000MEM01", "own");
           // The old run saves nothing more.
           assert.isFalse(
-            yield* saveSlackChannelsListPage({ lease, channels: [], nextCursor: null }),
+            (yield* saveSlackChannelsListPage({ lease, channels: [], nextCursor: null })).saved,
           );
           // And the next run claims at once, from the first page.
           const next = yield* claim(team);
@@ -1214,6 +1461,7 @@ describe("a channel id that changes onto one with a link", () => {
             workspaceId: team.workspaceId,
             changed: false,
             readDue: true,
+            linksChanged: false,
           });
           const [due] = yield* drizzleOf(yield* Database)
             .select({ due: slackChannelReads.due })

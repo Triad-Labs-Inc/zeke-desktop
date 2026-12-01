@@ -1406,6 +1406,7 @@ const slackChannel = (n: number, name: string, fields: Partial<FakeSlackChannel>
   isArchived: false,
   memberCount: 3,
   link: null,
+  unlinkedReason: null,
   ...fields,
 });
 

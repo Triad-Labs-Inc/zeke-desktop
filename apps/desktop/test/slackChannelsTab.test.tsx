@@ -109,6 +109,7 @@ const slackChannel = (
   isArchived: false,
   memberCount: 3,
   link: null,
+  unlinkedReason: null,
   ...extra,
 });
 
@@ -243,8 +244,10 @@ describe("Settings › Slack › Channels", () => {
     expect(rowNamed(table, "northwind").textContent).toContain("Shared with another company");
     const shared = within(rowNamed(table, "northwind")).getByText("Shared with another company");
     expect(shared.getAttribute("data-variant")).toBe("tag");
-    // A private Zeke channel the person is not in is not named.
-    expect(rowNamed(table, "board").textContent).toContain("A private channel");
+    // A private Zeke channel the person is not in is not named, nor said to be private.
+    const board = within(rowNamed(table, "board")).getAllByRole("cell");
+    expect(board[1]?.textContent).toBe("Linked");
+    expect(rowNamed(table, "board").textContent).not.toContain("A private channel");
     const switches = within(table).getAllByRole("switch");
     expect(switches.map((entry) => entry.getAttribute("aria-checked"))).toEqual([
       "true",
@@ -400,6 +403,47 @@ describe("Settings › Slack › Channels", () => {
     expect(saving.getAttribute("aria-disabled") ?? saving.getAttribute("data-disabled")).not.toBe(
       null,
     );
+  });
+});
+
+describe("Settings › Slack › Channels: a link Zeke turned off", () => {
+  const nowPrivate = slackChannel("s7", "budget", {
+    isPrivate: true,
+    unlinkedReason: "now-private",
+  });
+  const tabWith = (): NonNullable<SlackWorkspace["channels"]> => ({
+    ...loadedTab(),
+    channels: [nowPrivate],
+  });
+
+  it("says why to an owner or admin, and only Not linked to a member", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("admin"),
+      channels: channelsView(),
+      slack: slackView(tabWith()),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const table = await within(await openSlack(user)).findByRole("table");
+    expect(rowNamed(table, "budget").textContent).toContain(
+      "Not linkedThis channel became private in Slack, so it stopped syncing. Link it to a private channel to sync it again.",
+    );
+    expect(within(rowNamed(table, "budget")).getByRole("switch").getAttribute("aria-checked")).toBe(
+      "false",
+    );
+    cleanup();
+
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      slack: slackView(tabWith()),
+    });
+    render(<App />);
+    const memberTable = await within(await openSlack(user)).findByRole("table");
+    expect(rowNamed(memberTable, "budget").textContent).toContain("Not linked");
+    expect(rowNamed(memberTable, "budget").textContent).not.toContain("became private");
   });
 });
 

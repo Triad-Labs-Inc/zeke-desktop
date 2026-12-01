@@ -92,7 +92,7 @@ the Slack app and giving the server its secrets is
   Settings › Slack › Channels and picks a new or an existing Zeke
   channel. A private Slack channel shows, and can be linked, only for
   someone whose own connected Slack account is in it (or who is in the
-  Zeke channel it is linked to): an owner who is not in it in Slack
+  private Zeke channel it is linked to): an owner who is not in it in Slack
   connects their own account and joins it there first. Once the link is
   saved, the server reads the Slack channel's newest message
   (`conversations.history`) with the token of someone connected who can
@@ -101,7 +101,12 @@ the Slack app and giving the server its secrets is
   switch off keeps the Zeke channel and its messages. Disconnecting the
   workspace (by an admin, or by Slack: an uninstall, its last token found
   dead, or its last connected account's tokens revoked) turns every link
-  off.
+  off. A linked Slack channel made private in Slack while its Zeke
+  channel is public stops syncing at once (Slack's
+  `channel_convert_to_private` message, or the next read): the tab says
+  "This channel became private in Slack, so it stopped syncing." to owners
+  and admins in it, and linking it to a private Zeke channel syncs it
+  again.
 - **Events.** Slack posts to `/api/slack/events`. The server checks
   Slack's signature and timestamp (five minutes either way) before reading
   anything, and answers at once. It acts on `tokens_revoked` (that
@@ -109,8 +114,9 @@ the Slack app and giving the server its secrets is
   when it was the last connected account), `app_uninstalled`
   (the workspace shows as disconnected by Slack), `user_change` and
   `team_join` (one person saved again), and the channel events (a
-  rename, an archive, a delete, a share, a new channel id, connected
-  people joining or leaving); every other event is answered and dropped.
+  rename, an archive, a delete, a share, a new channel id, a channel made
+  private, connected people joining or leaving); every other event is
+  answered and dropped.
 
 ## Without Slack
 

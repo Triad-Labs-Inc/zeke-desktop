@@ -77,7 +77,8 @@ export const withSlackTeam = <A, E>(
           setUp: withSetUp,
           fetch: slack.fetch,
           inBackground: team.rooms.inBackground,
-          tellChanged: (workspaceId) => team.rooms.tell(workspaceId, { kind: "SlackChanged" }),
+          tellChanged: (workspaceId, linksChanged) =>
+            team.rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }),
           peopleRead: { pageGap: Duration.zero, pageSize: options.pageSize ?? 200 },
           channelsRead: {
             listGap: Duration.zero,
