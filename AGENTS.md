@@ -2866,7 +2866,8 @@ the steps are the header of
   (`slackReadMarkScopes` in `slackOAuth.ts`) are optional scopes, and one
   switch, `SLACK_READ_MARKS=off`, stops asking for them; the settings
   file and the guide name it, and a test holds the file's `user` and
-  `user_optional` lists to the code's. A person who declines them still
+  `user_optional` lists to the code's, and its `user_events` to
+  `slackUserEvents` in `slackRoutes.ts`. A person who declines them still
   connects (`grantsReadMarks`, in `@zeke/shared/slackReadMarks`, reads
   the scopes kept on the account). See "Read marks in Slack" below.
 - A token whose decryption fails, or that Slack answers is dead, must
@@ -3246,7 +3247,9 @@ the steps are the header of
   `group_left` (the leaver is the event's authorization). Slack documents
   `group_archive` and the unarchives for RTM only, so they are read from
   `message` events of those subtypes (`channelEventOf` in `slackRoutes.ts`),
-  as are `channel_convert_to_private` and `channel_convert_to_public`.
+  as are `channel_convert_to_private` and `channel_convert_to_public`
+  (Slack's pages of those three subtypes say RTM only too; the
+  `user_events` list and its doubts are `docs/operations/slack-app.md`).
 
 ### Slack's messages on the server
 

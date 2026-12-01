@@ -20,6 +20,7 @@ import {
   slackUserScopesToAsk,
 } from "../src/slack/slackOAuth.ts";
 import { SlackMessage, slackFilesOf } from "../src/slack/slackInbound.ts";
+import { slackUserEvents } from "../src/slack/slackRoutes.ts";
 import { askReadMarksOf, slackSetUpOf } from "../src/slack/slackSetUp.ts";
 import { isSlackSigned, slackSignatureOf } from "../src/slack/slackSignature.ts";
 import {
@@ -296,6 +297,13 @@ describe("the app's settings file", () => {
     assert.deepStrictEqual(scopesOf("user_optional"), [...slackReadMarkScopes]);
     assert.deepStrictEqual(slackUserScopesToAsk(false), [...slackRequiredUserScopes]);
     assert.include(manifest, "SLACK_READ_MARKS");
+  });
+
+  it("subscribes to exactly the user events the events route acts on", () => {
+    const block = /\n {4}user_events:\n((?: {6}- [a-z._]+\n)+)/.exec(manifest)?.[1] ?? "";
+    const events = [...block.matchAll(/- ([a-z._]+)/g)].map((match) => match[1]);
+    assert.deepStrictEqual(events, [...slackUserEvents]);
+    assert.notMatch(manifest, /\n {4}bot_events:/);
   });
 
   it("says to paste it into Slack and replace the placeholder there, never in the repository", () => {

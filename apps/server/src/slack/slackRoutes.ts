@@ -489,6 +489,39 @@ const EventCallback = Schema.Struct({
 });
 
 /**
+ * The user events the app subscribes to, exactly as the settings file
+ * (`slack/manifest.yaml`) lists them under `user_events` (a test holds
+ * them equal): each one Slack's Events API sends as a user event and this
+ * route acts on. `message.channels` and `message.groups` are how Slack
+ * names the `message` events of public and private channels; they also
+ * carry the archive and conversion subtypes `channelEventOf` reads.
+ * docs/operations/slack-app.md says why each is here, and why the RTM-only
+ * events this route also reads, and the `file_*` events, are not.
+ */
+export const slackUserEvents = [
+  "message.channels",
+  "message.groups",
+  "reaction_added",
+  "reaction_removed",
+  "channel_rename",
+  "group_rename",
+  "channel_archive",
+  "channel_deleted",
+  "channel_left",
+  "group_left",
+  "member_joined_channel",
+  "member_left_channel",
+  "channel_shared",
+  "channel_unshared",
+  "channel_id_changed",
+  "group_deleted",
+  "user_change",
+  "team_join",
+  "tokens_revoked",
+  "app_uninstalled",
+] as const;
+
+/**
  * The events the live queue works (`slack/slackInbound.ts`): stored in
  * `slack_inbox` and handed to the queue, never worked in the request.
  */

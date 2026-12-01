@@ -116,28 +116,39 @@ there, and how to drop the two broad, optional scopes of read marks
 
 ## Events
 
-All are user events, sent for what the connected people can see:
-`message.channels`, `message.groups`, `reaction_added`, `reaction_removed`,
-`channel_rename`, `group_rename`, `channel_archive`, `channel_deleted`,
-`channel_left`, `group_left`, `member_joined_channel`,
-`member_left_channel`, `channel_shared`, `channel_unshared`,
-`channel_id_changed`, `group_deleted`, `file_shared`, `file_change`, `file_deleted`, `user_change`, `team_join`,
-`tokens_revoked` and `app_uninstalled`.
+All are user events, sent for what the connected people can see, and the
+list is exactly `slackUserEvents` in `apps/server/src/slack/slackRoutes.ts`
+(a test holds the settings file to it). Each event's page is
+`https://docs.slack.dev/reference/events/<name>`.
+
+| Event                                          | Scope it needs                   | Why Zeke subscribes                                                                                          |
+| ---------------------------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `message.channels`                             | `channels:history`               | Messages, edits, deletes and files of linked public channels, and the archive and conversion messages below. |
+| `message.groups`                               | `groups:history`                 | The same for private channels.                                                                               |
+| `reaction_added`, `reaction_removed`           | `reactions:read`                 | Reactions of linked channels.                                                                                |
+| `channel_rename`                               | `channels:read`                  | A public channel's new name.                                                                                 |
+| `group_rename`                                 | `groups:read`                    | A private channel's new name; also says a channel held as public became private.                             |
+| `channel_archive`                              | none                             | A public channel archived.                                                                                   |
+| `channel_deleted`                              | `channels:read`                  | A public channel deleted.                                                                                    |
+| `group_deleted`                                | `groups:read`                    | A private channel deleted.                                                                                   |
+| `channel_left`, `group_left`                   | `channels:read`, `groups:read`   | The connected person left a channel; Slack sends it to that person alone.                                    |
+| `member_joined_channel`, `member_left_channel` | `channels:read`, `groups:read`   | Who is in a linked channel.                                                                                  |
+| `channel_shared`, `channel_unshared`           | `channels:read` or `groups:read` | A channel shared with, or unshared from, another company.                                                    |
+| `channel_id_changed`                           | none                             | A private channel shared with another company gets a new id.                                                 |
+| `user_change`, `team_join`                     | `users:read`                     | A Slack person's name, picture or email, for matching people.                                                |
+| `tokens_revoked`, `app_uninstalled`            | none                             | A connection that ended in Slack.                                                                            |
 
 `tokens_revoked` and `app_uninstalled` are app events, which need no scope
 ([events API](https://docs.slack.dev/apis/events-api#app-events)). With no
 bot, the user events are the only place to list them; Slack's documents
 do not say whether it accepts them there. If Slack refuses the manifest
 for them, delete those two lines: Zeke then learns of a revoked token at
-its next call to Slack instead. `channel_id_changed` (a private channel
-shared with another company gets a new id;
-[channel_id_changed](https://docs.slack.dev/reference/events/channel_id_changed))
-needs no scope either, and the same doubt applies: if Slack refuses it
-there, delete its line, and the next read of the channels finds the new
-id (the link then needs turning on again). Slack documents
-`group_archive`, `group_unarchive` and `channel_unarchive` for its old
-RTM API only; Zeke reads them from the `message` events of those
-subtypes, which `message.channels` and `message.groups` deliver.
+its next call to Slack instead. `channel_id_changed` and `channel_archive`
+need no scope either, and the same doubt applies: if Slack refuses
+`channel_id_changed` there, delete its line, and the next read of the
+channels finds the new id (the link then needs turning on again); if it
+refuses `channel_archive`, delete its line, and the `channel_archive`
+message that `message.channels` delivers still tells Zeke.
 `group_deleted` ([group_deleted](https://docs.slack.dev/reference/events/group_deleted))
 is a user event of `groups:read`; if Slack refuses it in the settings
 file all the same, delete its line. What is lost: a deleted private
@@ -146,6 +157,27 @@ day later, or at Refresh), which marks it gone, so its link says Zeke
 can't read it rather than that it was deleted. Every `group_*` event also
 tells Zeke that a channel it holds as public became private, so without
 `group_deleted` one more such sign is gone; the read still finds it.
+
+Not subscribed, on purpose:
+
+- `channel_unarchive`, `group_archive` and `group_unarchive`: Slack
+  documents these events for its old RTM API only, so the settings file
+  cannot list them. Zeke reads the `message` events of those subtypes,
+  which `message.channels` and `message.groups` deliver, and reads the
+  events too should Slack ever send them. Slack's pages of those three
+  message subtypes also list RTM only (the `channel_archive` subtype's
+  lists the Events API), so whether they arrive is for a real Slack to
+  show; if they do not, the next read of the channels (at most a day
+  later, or Refresh) finds the channel's state.
+- `channel_convert_to_private` and `channel_convert_to_public` are not
+  events at all: they are `message` subtypes, which the same two
+  subscriptions deliver
+  ([channel_convert_to_private](https://docs.slack.dev/reference/events/message/channel_convert_to_private)).
+- `file_shared`, `file_change` and `file_deleted`: a linked channel's
+  files come in the `message` events (a share's files, an edit's, and a
+  deleted file as a tombstone in `message_changed` or a `message_deleted`),
+  and these events carry only a file's id, for every file the person can
+  see. Nothing reads them, so they would only add requests.
 
 ## Known risks
 
