@@ -1541,6 +1541,9 @@ export const slackPeopleReads = pgTable(
     leaseId: uuid("lease_id"),
     leaseUntil: timestamp("lease_until", { withTimezone: true }),
     pausedUntil: timestamp("paused_until", { withTimezone: true }),
+    // When the People tab's first page last worked the matches out again,
+    // so a burst of loads does it once a minute at most.
+    rematchedAt: timestamp("rematched_at", { withTimezone: true }),
   },
   (table) => [
     // The sweep's reads still due.

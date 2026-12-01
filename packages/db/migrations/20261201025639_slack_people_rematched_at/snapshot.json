@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "a93f542c-b665-4b0c-b9c3-fce78813ed81",
+  "prevIds": [
+    "8fa177e0-c5cf-440e-8fa8-1060677befd3"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_people_reads",
+        "rematched_at"
+      ],
+      "writes": [
+        "s|col|public.slack_people_reads.rematched_at",
+        "n|col|public.slack_people_reads.rematched_at",
+        "e|col|public.slack_people_reads.rematched_at"
+      ],
+      "reads": [
+        "n|tbl|public.slack_people_reads",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_people_reads",
+        "name": "rematched_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

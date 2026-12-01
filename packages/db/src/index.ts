@@ -38,9 +38,10 @@
 // or the app uninstalled (a signed event's team), marking one account's
 // token dead (matched by that token), queueing the callback's token, the
 // attempts' sweep and the revocation queue. Its header lists them. So are
-// the people read from Slack (`slackPeople.ts`), except the steps of reading
-// them, which act for nobody on a connected workspace's own rows, and saving
-// a person from a signed Slack event; its header lists them.
+// the people read from Slack (`slackPeople.ts`), except saving a person from
+// a signed Slack event, and the steps of reading them (`slackPeopleReads.ts`),
+// which act for nobody on a connected workspace's own rows; each header
+// lists them.
 //
 // Who may do what is decided by the functions in
 // `@zeke/shared/workspacePermissions`, which every operation on members,
@@ -213,29 +214,31 @@ export {
   sweepSlackConnectAttempts,
 } from "./slackConnections.ts";
 export {
-  claimSlackPeopleRead,
   findSlackPeopleSummary,
-  knownSlackCompanyNames,
-  listDueSlackPeopleReads,
   listSlackPeople,
-  listSlackReadTokens,
   matchSlackPerson,
-  pauseSlackPeopleRead,
-  releaseSlackPeopleRead,
-  requestSlackPeopleRefresh,
-  saveSlackPeoplePage,
   saveSlackPersonFromEvent,
   SlackMatchMemberMissing,
   SlackMemberMatched,
   type SlackPeopleCursor,
-  type SlackPeopleLease,
   SlackPeopleNotConnected,
   type SlackPeopleSummary,
   type SlackPersonInput,
   SlackPersonMissing,
   type SlackPersonRow,
-  type SlackReadToken,
 } from "./slackPeople.ts";
+export {
+  claimSlackPeopleRead,
+  knownSlackCompanyNames,
+  listDueSlackPeopleReads,
+  listSlackReadTokens,
+  pauseSlackPeopleRead,
+  releaseSlackPeopleRead,
+  requestSlackPeopleRefresh,
+  saveSlackPeoplePage,
+  type SlackPeopleLease,
+  type SlackReadToken,
+} from "./slackPeopleReads.ts";
 export { markThreadRead, type ThreadSeen } from "./threadReads.ts";
 export {
   listThreadReplies,

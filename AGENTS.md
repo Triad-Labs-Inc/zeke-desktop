@@ -364,7 +364,8 @@ A pnpm workspace run by Turborepo.
   says the rules and re-exports `messageFileUploads.ts`,
   `messageFileReads.ts` and `messageFileRemoval.ts`), and a workspace's
   Slack connection (`slackConnections.ts`) and the people read from its
-  Slack (`slackPeople.ts`). It
+  Slack (`slackPeople.ts`, the rows and their matches; `slackPeopleReads.ts`,
+  reading them). It
   exports operations and keeps its tables private, so the checks of design
   decision 1 live in one place. Better
   Auth's tables live here too, and reach Better Auth only through
@@ -471,7 +472,7 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    settling the revocation queue (`slack_tokens_to_revoke`, which acts
    for nobody and has no foreign key: a queued token outlives its row).
    Reading a workspace's people from Slack acts for nobody
-   (`packages/db/src/slackPeople.ts` lists the steps): it takes a lease
+   (`packages/db/src/slackPeopleReads.ts` lists the steps): it takes a lease
    on, and saves pages for, a workspace id read from a connected
    `slack_workspaces` row, only while that row is still connected to the
    same Slack team, and answers ids and encrypted tokens only; a
@@ -2841,8 +2842,8 @@ the steps are the header of
   belongs to one member of a workspace (the partial unique index on
   `slack_accounts`). Disconnecting it revokes its token by the rule
   above (the revocation queue and its claim).
-- Slack's people (`slack_people`; `slackPeople.ts` says the rules) are
-  read with `users.list` (Tier 2: a page of 200 every 3 seconds,
+- Slack's people (`slack_people`; `slackPeople.ts` says the rules,
+  `slackPeopleReads.ts` the read's) are read with `users.list` (Tier 2: a page of 200 every 3 seconds,
   `peopleRead.ts`) with a connected account's token, after a workspace
   connects, on Refresh, and a day after the last read, within a time
   budget: 8 seconds after a request (inside `Rooms.inBackground`'s 10),
@@ -2850,11 +2851,16 @@ the steps are the header of
   cursor under the read's lease, so a read cut short goes on where it
   stopped, and Slack's `Retry-After` pauses it in Postgres; never read
   the whole list in one request. A token Slack ends turns that account
-  `revoked` and the next is tried.
+  `revoked` and the next is tried. Only active members' tokens read (an
+  expired guest keeps their row). Connecting the workspace to another
+  Slack workspace deletes the old one's people and read state in the
+  finish.
 - Email matching (`email`) is for a person of the connected Slack
   workspace with an active member's email, in any case; an admin's
   match (`admin`) and "Not in Zeke" (`admin_unmatched`) win over it, and
-  apps and people of another company are never matched. A member who
+  apps, people of another company and people Slack says are deleted
+  are never matched (a deleted person loses every match, an admin's
+  too). A member who
   connects their own Slack account (either purpose) is that account's
   person (`account`, "Connected their Slack"), over any email match on
   either side, but never over an admin's hand: made in the finish under
@@ -2862,10 +2868,16 @@ the steps are the header of
   already, else by the next rematch from the `slack_accounts` row. A
   disconnect keeps it; a member no longer active loses it, as an email
   match. Matches are worked out again lazily: after a read, after an
-  event for that person, and before the People tab's first page. Joining or leaving a
+  event for that person, and before the People tab's first page without
+  a search, once a minute at most (`rematched_at`, claimed in one
+  statement before the Slack lock). Joining or leaving a
   workspace writes nothing here; keep it so. Every write of
   `slack_people`, and of `slack_people_reads` from a member or a page,
   takes the workspace's Slack lock (`lockSlackOf`, `slackLock.ts`) first.
+- For the later layers: an email match will attribute that Slack
+  person's messages to the member, so it trusts the email as Slack stores
+  it, including one an identity provider set through SCIM; an owner or
+  admin who doubts one unmatches it by hand ("Not in Zeke").
 - An email is kept only for matching and never answered, logged or sent
   to the window; nor is a Slack id (a person's id in the answers is
   Zeke's own). `is_app_user` is no app (it says the person authorized

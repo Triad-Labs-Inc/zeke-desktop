@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { endSlackPeopleReadPauseForTests } from "@zeke/db/testing";
+import { allowSlackRematchForTests, endSlackPeopleReadPauseForTests } from "@zeke/db/testing";
 import {
   InvalidWorkspaceRequest,
   MemberNotFound,
@@ -676,6 +676,8 @@ describe("connecting one's own Slack account matches its person", () => {
             200,
             SlackConnectFinished,
           );
+          // The email match comes back at the tab's next rematch, a minute on.
+          yield* onDatabase(team.database, allowSlackRematchForTests(team.workspaceId));
           const kept = matchesByName(
             yield* expectJson(yield* peopleOf(team, team.grace), 200, SlackPeoplePage),
           );

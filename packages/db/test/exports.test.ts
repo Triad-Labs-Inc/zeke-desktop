@@ -159,6 +159,7 @@ describe("@zeke/db exports", () => {
     assert.deepStrictEqual(Object.keys(testingApi).toSorted(), [
       "addWorkspaceMemberForTests",
       "ageMessageFilesForTests",
+      "allowSlackRematchForTests",
       "deleteGeneralChannelForTests",
       "deleteMessageAsBeforeFilesForTests",
       "deleteNotesForTests",

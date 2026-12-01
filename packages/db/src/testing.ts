@@ -394,3 +394,20 @@ export const endSlackPeopleReadPauseForTests = (
       .where(eq(slackPeopleReads.workspaceId, workspaceId))
       .pipe(Effect.mapError(toDatabaseError));
   });
+
+/**
+ * Forgets when the People tab last worked the workspace's matches out
+ * again, so its next first page does it at once. For tests only: the
+ * minute ends on its own.
+ */
+export const allowSlackRematchForTests = (
+  workspaceId: string,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackPeopleReads)
+      .set({ rematchedAt: null })
+      .where(eq(slackPeopleReads.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });

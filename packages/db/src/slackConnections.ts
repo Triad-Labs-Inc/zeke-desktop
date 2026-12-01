@@ -28,13 +28,16 @@ import {
   slackAccounts,
   slackAttemptLifetimeMinutes,
   slackOAuthAttempts,
+  slackPeople,
+  slackPeopleReads,
   slackTokensToRevoke,
   slackWorkspaces,
   users,
   workspaces,
 } from "./schema.ts";
 import { lockSlackOf } from "./slackLock.ts";
-import { markSlackPeopleReadDue, matchSlackAccountOf } from "./slackPeople.ts";
+import { matchSlackAccountOf } from "./slackPeople.ts";
+import { markSlackPeopleReadDue } from "./slackPeopleReads.ts";
 import {
   lockActor,
   type NotAWorkspaceMember,
@@ -900,7 +903,22 @@ export const finishSlackConnect = (
             ),
           );
         if (!ownOnly) {
-          yield* markSlackPeopleReadDue(tx, member.workspaceId);
+          if (current !== undefined && current.slackTeamId !== teamId) {
+            // Another Slack workspace than before: its people, their
+            // matches and the read's state go (steps 6 and 7), so the old
+            // one's never mix into the tab or hold a member's match.
+            yield* tx
+              .delete(slackPeopleReads)
+              .where(eq(slackPeopleReads.workspaceId, member.workspaceId))
+              .pipe(Effect.mapError(toDatabaseError));
+            yield* markSlackPeopleReadDue(tx, member.workspaceId);
+            yield* tx
+              .delete(slackPeople)
+              .where(eq(slackPeople.workspaceId, member.workspaceId))
+              .pipe(Effect.mapError(toDatabaseError));
+          } else {
+            yield* markSlackPeopleReadDue(tx, member.workspaceId);
+          }
         }
         // The member is the Slack person whose account they connected
         // (`slackPeople.ts` says when an admin's hand wins).
