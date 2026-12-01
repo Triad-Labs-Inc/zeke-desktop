@@ -10,7 +10,7 @@ import {
   endSlackConnectAttempt,
   findSlackAccountToken,
   findSlackConnectFinish,
-  findSlackChannelForLink,
+  findSlackLinkToRead,
   findSlackConnection,
   findSlackPeopleSummary,
   findWorkspaceMember,
@@ -21,18 +21,22 @@ import {
   listDueSlackPeopleReads,
   listSlackChannels,
   listSlackPeople,
+  listSlackLinksToRead,
   listSlackReadTokens,
   markSlackAccountDead,
+  markSlackLinkBoundaryFailed,
   markSlackAppUninstalled,
   markSlackTokensRevoked,
   matchSlackPerson,
   queueSlackTokenRevoke,
   requestSlackChannelsRefresh,
   requestSlackPeopleRefresh,
+  saveSlackLinkBoundary,
   saveSlackPersonFromEvent,
   settleSlackTokenRevoke,
   type SlackChannelEvent,
   type SlackLinkMade,
+  type SlackLinkToRead,
   type SlackReadToken,
   type SlackConnectionDetails,
   type SlackPeopleSummary,
@@ -54,12 +58,11 @@ import {
   SlackAlreadyConnected,
   SlackChannelNotFound,
   type SlackChannelsPage,
-  slackChannelsPageSize,
-  SlackChannelUnreadable,
   type SlackConnection,
   SlackConnectNotFound,
   type SlackConnectStarted,
   SlackLinkNotFound,
+  SlackLinkNotInChannel,
   SlackLinkNotPrivate,
   SlackLinkTaken,
   SlackMatchTaken,
@@ -223,19 +226,10 @@ const channelNameTaken = new ChannelNameTaken({
   message: "Every name Zeke tried for the new channel is taken. Link an existing channel instead.",
 });
 
-/** Why the Slack channel could not be read to link it, in a sentence the window shows. */
-const unreadable = {
-  nobody: new SlackChannelUnreadable({
-    message:
-      "Nobody who connected their Slack can read this channel. Ask someone who has connected to join it in Slack, then link it.",
-  }),
-  busy: new SlackChannelUnreadable({
-    message: "Slack asked Zeke to wait. Try again in a minute.",
-  }),
-  unavailable: new SlackChannelUnreadable({
-    message: "Zeke could not reach Slack. Try again.",
-  }),
-};
+const linkNotInChannel = new SlackLinkNotInChannel({
+  message:
+    "Only someone in this private channel in Slack can link it. Connect your own Slack account if you are.",
+});
 
 /** Nothing read: what a read that could not start answers. */
 const noRead = { ended: false } as const;
@@ -250,6 +244,12 @@ const backgroundReadBudget = Duration.seconds(8);
 /** How long the sweep reads each workspace's people, and how many workspaces a run takes. */
 const sweepReadBudget = Duration.seconds(30);
 const sweepReadsPerRun = 10;
+
+/**
+ * How many links with no boundary yet one sweep reads, oldest first: one
+ * `conversations.history` call each (more only when a token fails).
+ */
+const sweepLinksPerRun = 20;
 
 /** How long a try to revoke a token waits before the next, after its `tries`-th failure. */
 export const revokeRetrySeconds = (tries: number) =>
@@ -480,7 +480,7 @@ export class Slack extends Context.Service<
     /** One page of the Slack channels Zeke read: everyone but guests. */
     readonly channels: (
       member: WorkspaceMember,
-      input: { readonly query: string; readonly cursor: string | null },
+      input: { readonly query: string; readonly cursor: string | null; readonly limit: number },
     ) => Effect.Effect<
       SlackChannelsPage,
       InvalidWorkspaceRequest | WorkspaceActionNotAllowed | WorkspacesUnavailable
@@ -488,9 +488,12 @@ export class Slack extends Context.Service<
 
     /**
      * Links a Slack channel to a new or an existing Zeke channel: owners
-     * and admins. Reads the Slack channel's newest message first, with the
-     * token of someone connected who can read it, for the link's boundary
-     * between history and live messages.
+     * and admins, and for a private Slack channel only one whose own
+     * connected account is in it. Once the link has committed, reads the
+     * Slack channel's newest message, with the token of someone connected
+     * who can read it, for the link's boundary between history and live
+     * messages; a read that fails leaves the link needing attention for
+     * the hourly sweep (`slackLinks.ts` says why the read comes after).
      */
     readonly link: (
       member: WorkspaceMember,
@@ -499,7 +502,7 @@ export class Slack extends Context.Service<
       SlackLinkMade,
       | SlackNotSetUp
       | SlackChannelNotFound
-      | SlackChannelUnreadable
+      | SlackLinkNotInChannel
       | SlackLinkTaken
       | SlackLinkNotPrivate
       | ChannelNotFound
@@ -514,7 +517,11 @@ export class Slack extends Context.Service<
       member: WorkspaceMember,
       linkId: string,
     ) => Effect.Effect<
-      { readonly channelId: string; readonly visibility: ChannelVisibility },
+      {
+        readonly channelId: string;
+        readonly visibility: ChannelVisibility;
+        readonly seenByActor: boolean;
+      },
       SlackLinkNotFound | WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
     >;
 
@@ -938,47 +945,55 @@ export class Slack extends Context.Service<
         : channelsReader.read(workspaceId, backgroundReadBudget);
 
     /**
-     * The `ts` of the Slack channel's newest message, read with the first
-     * connected account that can: those Zeke knows are in it first, then,
-     * for a public channel, the others. `null` for an empty channel.
+     * The `ts` of the Slack channel's newest message (`null` for an empty
+     * channel), read with the first connected account that can: those Zeke
+     * knows are in it first, then, for a public channel, the others.
+     * `undefined` when none could: Slack asked to wait, could not be
+     * reached, or no token could read it.
      */
-    const boundaryOf = (
-      member: WorkspaceMember,
-      found: {
-        readonly slackChannelId: string;
-        readonly isPrivate: boolean;
-        readonly teamId: string;
-        readonly memberSlackUserIds: ReadonlyArray<string>;
-      },
-    ) =>
+    const boundaryOf = (link: SlackLinkToRead) =>
       Effect.gen(function* () {
-        const tokens = yield* run(listSlackReadTokens(member.workspaceId)).pipe(
+        const tokens = yield* run(listSlackReadTokens(link.workspaceId)).pipe(
           Effect.catchTags(databaseFailures),
         );
         const inChannel = tokens.filter((entry) =>
-          found.memberSlackUserIds.includes(entry.slackUserId),
+          link.memberSlackUserIds.includes(entry.slackUserId),
         );
-        const readers = found.isPrivate
+        const readers = link.isPrivate
           ? inChannel
           : [...inChannel, ...tokens.filter((entry) => !inChannel.includes(entry))];
         for (const entry of readers) {
-          const answer = yield* withReadToken(member.workspaceId, entry, (token) =>
-            slackApi.newestMessageTs(token, found.slackChannelId),
+          const answer = yield* withReadToken(link.workspaceId, entry, (token) =>
+            slackApi.newestMessageTs(token, link.slackChannelId),
           ).pipe(Effect.result);
           if (Result.isSuccess(answer)) {
-            return answer.success;
+            return { ts: answer.success };
           }
           const failure = answer.failure;
-          if (failure instanceof SlackRateLimited) {
-            return yield* unreadable.busy;
-          }
-          if (failure instanceof SlackUnavailable) {
-            return yield* unreadable.unavailable;
+          if (failure instanceof SlackRateLimited || failure instanceof SlackUnavailable) {
+            return undefined;
           }
           // A dead or unreadable token was marked by `withStoredToken`;
           // the next account tries.
         }
-        return yield* unreadable.nobody;
+        return undefined;
+      });
+
+    /**
+     * Reads and saves the boundary of a link whose boundary is not read
+     * yet, or marks that the read failed, for the sweep to try again.
+     * Answers whether the link's attention changed.
+     */
+    const readBoundary = (link: SlackLinkToRead) =>
+      Effect.gen(function* () {
+        const read = yield* boundaryOf(link);
+        const ids = { workspaceId: link.workspaceId, linkId: link.linkId };
+        if (read === undefined) {
+          yield* Effect.logWarning("Reading a linked Slack channel's newest message failed.");
+          yield* run(markSlackLinkBoundaryFailed(ids));
+          return false;
+        }
+        return yield* run(saveSlackLinkBoundary({ ...ids, boundaryTs: read.ts }));
       });
 
     /** A read of the workspace's people after a request, within the background's time. */
@@ -1248,7 +1263,7 @@ export class Slack extends Context.Service<
         Effect.gen(function* () {
           const after = yield* decodeChannelsCursor(input.cursor);
           const page = yield* run(
-            listSlackChannels(member, { query: input.query, after, limit: slackChannelsPageSize }),
+            listSlackChannels(member, { query: input.query, after, limit: input.limit }),
           ).pipe(
             Effect.catchTags({
               ...databaseFailures,
@@ -1272,29 +1287,35 @@ export class Slack extends Context.Service<
           if (setUp === undefined) {
             return yield* notSetUp;
           }
-          const found = yield* run(findSlackChannelForLink(member, request.slackChannelId)).pipe(
-            Effect.catchTags(databaseFailures),
-          );
-          if (found === undefined) {
-            return yield* slackChannelNotFound;
-          }
-          const boundaryTs = yield* boundaryOf(member, found);
-          return yield* run(
+          const made = yield* run(
             linkSlackChannel(member, {
               slackChannelRowId: request.slackChannelId,
               target: request.target,
-              boundaryTs,
             }),
           ).pipe(
             Effect.catchTags({
               ...writeFailures,
               NoChannelAccess: () => Effect.fail(zekeChannelNotFound),
               SlackChannelMissing: () => Effect.fail(slackChannelNotFound),
+              SlackLinkNotInChannel: () => Effect.fail(linkNotInChannel),
               SlackLinkTaken: () => Effect.fail(linkTaken),
               SlackLinkNotPrivate: () => Effect.fail(linkNotPrivate),
               ChannelNameInUse: () => Effect.fail(channelNameTaken),
             }),
           );
+          // After the commit: a message posted from now on is after the
+          // boundary, so it is live's, never lost between the two.
+          const toRead = yield* run(
+            findSlackLinkToRead({ workspaceId: member.workspaceId, linkId: made.linkId }),
+          ).pipe(Effect.orElseSucceed(() => undefined));
+          if (toRead !== undefined) {
+            yield* readBoundary(toRead).pipe(
+              Effect.catch(() =>
+                Effect.logWarning("Saving a linked Slack channel's newest message failed."),
+              ),
+            );
+          }
+          return made;
         }),
 
       unlink: (member, linkId) =>
@@ -1347,6 +1368,14 @@ export class Slack extends Context.Service<
 
       tokensRevoked: (teamId, slackUserIds) =>
         run(markSlackTokensRevoked({ teamId, slackUserIds })).pipe(
+          Effect.tap((revoked) =>
+            revoked.disconnected
+              ? Effect.logWarning(
+                  "Slack revoked a workspace's last Slack token; the workspace is marked disconnected.",
+                )
+              : Effect.void,
+          ),
+          Effect.map((revoked) => revoked.workspaceIds),
           Effect.catchTags(databaseFailures),
         ),
 
@@ -1404,6 +1433,23 @@ export class Slack extends Context.Service<
           const outcome = yield* channelsReader.read(workspaceId, sweepReadBudget);
           if (outcome.ended) {
             changed.add(workspaceId);
+          }
+        }
+        // Links whose boundary a read could not save at the link.
+        const linksToRead = yield* run(
+          listSlackLinksToRead(
+            options.sweepOnly === undefined
+              ? { limit: sweepLinksPerRun }
+              : { limit: sweepLinksPerRun, onlyWorkspaceIds: options.sweepOnly },
+          ),
+        ).pipe(
+          Effect.catchTags(databaseFailures),
+          Effect.orElseSucceed((): ReadonlyArray<SlackLinkToRead> => []),
+        );
+        for (const link of linksToRead) {
+          const saved = yield* readBoundary(link).pipe(Effect.orElseSucceed(() => false));
+          if (saved) {
+            changed.add(link.workspaceId);
           }
         }
         return [...changed];

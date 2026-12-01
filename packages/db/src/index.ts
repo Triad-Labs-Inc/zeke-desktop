@@ -42,7 +42,8 @@
 // a signed Slack event, and the steps of reading them (`slackPeopleReads.ts`),
 // which act for nobody on a connected workspace's own rows; each header
 // lists them. So are the Slack channels (`slackChannels.ts`), except the
-// steps of reading them and the channel events, and the links
+// channel events, and the steps of reading them (`slackChannelReads.ts`),
+// and the links
 // (`slackLinks.ts`), except `findLinkedChannel`, the only way to a
 // `LinkedChannel`, built for a signed Slack event from an active link of a
 // workspace connected to its team.
@@ -246,31 +247,39 @@ export {
 } from "./slackPeopleReads.ts";
 export {
   applySlackChannelEvent,
-  claimSlackChannelsRead,
   countSlackChannels,
-  endSlackChannelsRead,
-  findSlackChannelForLink,
-  listDueSlackChannelsReads,
   listSlackChannels,
+  type SlackChannelEvent,
+  type SlackChannelEventOutcome,
+  type SlackChannelInput,
+  type SlackChannelRow,
+  type SlackChannelsCursor,
+  SlackChannelsNotConnected,
+  type SlackLinkAttention,
+} from "./slackChannels.ts";
+export {
+  claimSlackChannelsRead,
+  endSlackChannelsRead,
+  listDueSlackChannelsReads,
   pauseSlackChannelsRead,
   releaseSlackChannelsRead,
   requestSlackChannelsRefresh,
   saveSlackChannelsListPage,
   saveSlackChannelsMemberPage,
   skipSlackChannelsMember,
-  type SlackChannelEvent,
-  type SlackChannelEventOutcome,
-  type SlackChannelInput,
-  type SlackChannelRow,
-  type SlackChannelsCursor,
   type SlackChannelsLease,
-  SlackChannelsNotConnected,
-  type SlackLinkAttention,
-} from "./slackChannels.ts";
+} from "./slackChannelReads.ts";
 export {
+  emptyChannelBoundary,
   findLinkedChannel,
+  findSlackLinkToRead,
   type LinkedChannel,
   linkSlackChannel,
+  listSlackLinksToRead,
+  markSlackLinkBoundaryFailed,
+  saveSlackLinkBoundary,
+  SlackLinkNotInChannel,
+  type SlackLinkToRead,
   SlackChannelMissing,
   type SlackLinkMade,
   SlackLinkMissing,

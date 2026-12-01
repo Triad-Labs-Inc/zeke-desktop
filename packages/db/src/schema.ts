@@ -1737,7 +1737,15 @@ export const slackLinks = pgTable(
     linkedBy: text("linked_by").references(() => users.id, { onDelete: "set null" }),
     linkedAt: timestamp("linked_at", { withTimezone: true }).notNull(),
     unlinkedAt: timestamp("unlinked_at", { withTimezone: true }),
+    /**
+     * The newest Slack `ts` when it was linked: history copies up to it,
+     * live messages are those after it. `0.000000` for a channel that was
+     * empty; `null` until it is read, which happens just after the link
+     * commits (`setSlackLinkBoundary`).
+     */
     boundaryTs: text("boundary_ts"),
+    /** When reading the boundary last failed; the hourly sweep tries again. */
+    boundaryFailedAt: timestamp("boundary_failed_at", { withTimezone: true }),
     lastSeenTs: text("last_seen_ts"),
   },
   (table) => [
@@ -1765,6 +1773,10 @@ export const slackLinks = pgTable(
     uniqueIndex("slack_links_active_slack_channel_idx")
       .on(table.workspaceId, table.slackChannelId)
       .where(sql`${table.status} = 'active'`),
+    // The active links whose boundary is not read yet, for the hourly sweep.
+    index("slack_links_boundary_due_idx")
+      .on(table.linkedAt)
+      .where(sql`${table.status} = 'active' and ${table.boundaryTs} is null`),
     check("slack_links_status_check", sql`${table.status} in ${valueList(slackLinkStatuses)}`),
     check(
       "slack_links_unlinked_check",

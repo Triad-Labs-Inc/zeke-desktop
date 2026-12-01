@@ -429,3 +429,24 @@ export const endSlackChannelsReadPauseForTests = (
       .where(eq(slackChannelReads.workspaceId, workspaceId))
       .pipe(Effect.mapError(toDatabaseError));
   });
+
+/**
+ * Whether a run holds the lease of a workspace's read of its channels, and
+ * whether the read is due. For tests only: nothing in the server asks.
+ */
+export const slackChannelsReadStateForTests = (
+  workspaceId: string,
+): Effect.Effect<
+  { readonly leased: boolean; readonly due: boolean } | undefined,
+  DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .select({ leaseId: slackChannelReads.leaseId, due: slackChannelReads.due })
+      .from(slackChannelReads)
+      .where(eq(slackChannelReads.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+    return row === undefined ? undefined : { leased: row.leaseId !== null, due: row.due };
+  });

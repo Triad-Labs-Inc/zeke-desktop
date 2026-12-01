@@ -25,10 +25,17 @@ export const slackChannelsCursorMaxLength = 1024;
 /**
  * Why a linked channel needs attention, worked out by the server from its
  * rows: the Slack channel was deleted, it is archived, Zeke can no longer
- * see it in Slack, or nobody who connected their own Slack account is in
- * it (so Slack sends Zeke none of its messages).
+ * see it in Slack, Zeke could not read its newest message when it was
+ * linked (the hourly sweep tries again), or nobody who connected their
+ * own Slack account is in it (so Slack sends Zeke none of its messages).
  */
-export const slackLinkAttentions = ["deleted", "archived", "unreadable", "no-member"] as const;
+export const slackLinkAttentions = [
+  "deleted",
+  "archived",
+  "unreadable",
+  "not-read",
+  "no-member",
+] as const;
 
 export type SlackLinkAttention = (typeof slackLinkAttentions)[number];
 
@@ -37,6 +44,7 @@ export const slackLinkAttentionLines: Record<SlackLinkAttention, string> = {
   deleted: "It was deleted in Slack. Turn the link off; its messages stay in Zeke.",
   archived: "It is archived in Slack. Unarchive it there, or turn the link off.",
   unreadable: "Zeke can't read it in Slack. Ask someone who connected their Slack to join it.",
+  "not-read": "Zeke could not read this channel in Slack yet. It tries again every hour.",
   "no-member":
     "Nobody who connected their Slack is in it. Ask someone who has connected to join it in Slack.",
 };

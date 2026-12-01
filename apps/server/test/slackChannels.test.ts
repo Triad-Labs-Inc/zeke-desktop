@@ -1,5 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
-import { endSlackChannelsReadPauseForTests } from "@zeke/db/testing";
+import { disconnectSlackWorkspace, findLinkedChannel, findWorkspaceMember } from "@zeke/db";
+import {
+  endSlackChannelsReadPauseForTests,
+  slackChannelsReadStateForTests,
+} from "@zeke/db/testing";
 import {
   ChannelList,
   InvalidWorkspaceRequest,
@@ -8,11 +12,12 @@ import {
   SlackChannelNotFound,
   SlackChannelsPage,
   SlackChannelUnlinked,
-  SlackChannelUnreadable,
+  slackChannelsReloadMaxSize,
   SlackConnectFinished,
   SlackConnection,
   slackEventsPath,
   SlackLinkNotFound,
+  SlackLinkNotInChannel,
   SlackLinkNotPrivate,
   SlackLinkTaken,
   WorkspaceActionNotAllowed,
@@ -192,6 +197,8 @@ describe("reading Slack's channels", () => {
           );
           yield* finish(team, team.linus, linus.finishCode);
           const rows = yield* tab(team, team.ada);
+          // A private channel only for those in it in Slack: Ada's "hiring",
+          // not Linus's "secret", though Ada owns the workspace.
           assert.deepStrictEqual(
             rows.map((row) => [row.name, row.isPrivate, row.isShared, row.memberCount]),
             [
@@ -199,14 +206,19 @@ describe("reading Slack's channels", () => {
               ["general", false, false, 3],
               ["hiring", true, false, 1],
               ["northwind", false, true, 1],
-              ["secret", true, false, null],
             ],
           );
           assert.isTrue(rows.every((row) => row.link === null));
-          // A member sees the public channels only; a guest and an outsider nothing.
+          // A member sees the public channels and their own private ones; a
+          // guest and an outsider nothing.
           assert.deepStrictEqual(
-            (yield* tab(team, team.linus)).map((row) => row.name),
-            ["design", "general", "northwind"],
+            (yield* tab(team, team.linus)).map((row) => [row.name, row.memberCount]),
+            [
+              ["design", 1],
+              ["general", 3],
+              ["northwind", 1],
+              ["secret", null],
+            ],
           );
           yield* expectJson(yield* channelsOf(team, team.mary), 403, WorkspaceActionNotAllowed);
           yield* expectJson(yield* channelsOf(team, team.eve), 404, WorkspaceNotFound);
@@ -217,7 +229,7 @@ describe("reading Slack's channels", () => {
             200,
             SlackConnection,
           );
-          assert.deepStrictEqual(connection.channels, { count: 5 });
+          assert.deepStrictEqual(connection.channels, { count: 4 });
           const forGuest = yield* expectJson(
             yield* team.fetchSlack(workspaceSlackPath(team.workspaceId), {
               headers: bearer(team.mary.token),
@@ -257,6 +269,24 @@ describe("reading Slack's channels", () => {
               400,
               InvalidWorkspaceRequest,
             );
+            // A reload asks for every row shown (`limit`), within the reload's most.
+            const limited = (limit: string) =>
+              team.fetchSlack(
+                `${workspaceSlackChannelsPath(team.workspaceId)}?${new URLSearchParams({ query: "", limit }).toString()}`,
+                { headers: bearer(team.ada.token) },
+              );
+            const two = yield* expectJson(yield* limited("2"), 200, SlackChannelsPage);
+            assert.deepStrictEqual(
+              two.channels.map((row) => row.name),
+              ["design", "general"],
+            );
+            assert.isNotNull(two.nextCursor);
+            const all = yield* expectJson(yield* limited("4"), 200, SlackChannelsPage);
+            assert.strictEqual(all.channels.length, 4);
+            assert.isNull(all.nextCursor);
+            for (const bad of ["0", String(slackChannelsReloadMaxSize + 1), "1.5", "-3", "lots"]) {
+              yield* expectJson(yield* limited(bad), 400, InvalidWorkspaceRequest);
+            }
           }),
         undefined,
         { pageSize: 2 },
@@ -273,9 +303,11 @@ describe("reading Slack's channels", () => {
           // The first person's channels wait a minute for Slack.
           team.slack.rateLimitCall("users.conversations", 1, 60);
           yield* connectWorkspace(team, team.ada);
+          // Ada's own channels are not read yet: her private "hiring" is
+          // not hers to see until they are.
           assert.deepStrictEqual(
             (yield* tab(team, team.ada)).map((row) => row.name),
-            ["design", "general", "hiring", "northwind"],
+            ["design", "general", "northwind"],
           );
           // Paused: a Refresh meanwhile reads nothing.
           yield* refresh(team);
@@ -287,6 +319,10 @@ describe("reading Slack's channels", () => {
           const before = slackChangedFor(team).length;
           yield* refresh(team);
           assert.isAbove(slackChangedFor(team).length, before);
+          assert.include(
+            (yield* tab(team, team.ada)).map((row) => row.name),
+            "hiring",
+          );
           // The read went on from the person it had reached, not from the list.
           assert.strictEqual(
             team.slack.calls.filter((call) => call === "conversations.list").length,
@@ -310,6 +346,43 @@ describe("reading Slack's channels", () => {
             "launch",
           );
           assert.isAbove(slackChangedFor(team).length, told);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("a read whose save is refused", () => {
+  it.live(
+    "gives its lease back at once: the workspace was disconnected while it ran",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          addChannels(team);
+          // While Slack answers Ada's own channels, an admin disconnects.
+          team.slack.afterCall("users.conversations", 1, () =>
+            Effect.runPromise(
+              onDatabase(
+                team.database,
+                Effect.gen(function* () {
+                  const member = yield* findWorkspaceMember({
+                    workspaceId: team.workspaceId,
+                    userId: team.ada.user.id,
+                  });
+                  yield* disconnectSlackWorkspace(member);
+                }),
+              ),
+            ),
+          );
+          yield* connectWorkspace(team, team.ada);
+          assert.include(team.slack.calls, "users.conversations");
+          const state = yield* onDatabase(
+            team.database,
+            slackChannelsReadStateForTests(team.workspaceId),
+          );
+          // The save found the workspace disconnected, saved nothing, and
+          // left no lease behind for the next connect to wait out.
+          assert.deepStrictEqual(state, { leased: false, due: true });
         }),
       ),
     timeout,
@@ -389,7 +462,7 @@ describe("linking", () => {
           // Linus sees the private link's row nowhere, and the public one's channel.
           assert.deepStrictEqual(
             (yield* tab(team, team.linus)).map((row) => row.name),
-            ["design", "general", "northwind"],
+            ["design", "general", "northwind", "secret"],
           );
         }),
       ),
@@ -473,13 +546,32 @@ describe("linking", () => {
   );
 
   it.live(
-    "says so when nobody connected can read the channel, or Slack asks Zeke to wait",
+    "refuses a private Slack channel to an owner not in it in Slack, before calling Slack",
     () =>
       withSlackTeam((team) =>
         Effect.gen(function* () {
           yield* connectBoth(team);
-          const rows = yield* tab(team, team.ada);
-          // Ada, the only one connected in "hiring", leaves it in Slack.
+          // Linus's own "secret": Ada, the owner, is not in it in Slack.
+          const secret = named(yield* tab(team, team.linus), "secret");
+          const calls = team.slack.calls.length;
+          const refused = yield* expectJson(
+            yield* link(team, team.ada, secret.id, { kind: "new" }),
+            403,
+            SlackLinkNotInChannel,
+          );
+          assert.match(
+            refused.message,
+            /Only someone in this private channel in Slack can link it/,
+          );
+          assert.strictEqual(team.slack.calls.length, calls);
+          assert.isUndefined(
+            (yield* channelList(team, team.ada)).channels.find(
+              (channel) => channel.name === "secret",
+            ),
+          );
+
+          // Ada leaves "hiring" in Slack: it is no longer hers to link.
+          const hiring = named(yield* tab(team, team.ada), "hiring");
           team.slack.changeChannel(ids.hiring, { members: [] });
           yield* sendEvent(team, {
             type: "member_left_channel",
@@ -488,25 +580,97 @@ describe("linking", () => {
             channel_type: "G",
             team: team.slack.teams.test.id,
           });
-          const nobody = yield* expectJson(
-            yield* link(team, team.ada, named(rows, "hiring").id, { kind: "new" }),
-            409,
-            SlackChannelUnreadable,
+          assert.isUndefined((yield* tab(team, team.ada)).find((row) => row.name === "hiring"));
+          yield* expectJson(
+            yield* link(team, team.ada, hiring.id, { kind: "new" }),
+            403,
+            SlackLinkNotInChannel,
           );
-          assert.match(nobody.message, /Nobody who connected their Slack can read this channel/);
+        }),
+      ),
+    timeout,
+  );
 
-          team.slack.rateLimitNext("conversations.history", 30);
-          const busy = yield* expectJson(
-            yield* link(team, team.ada, named(rows, "design").id, { kind: "new" }),
-            409,
-            SlackChannelUnreadable,
+  it.live(
+    "reads the boundary after the link commits; a read Slack refuses needs attention until the sweep reads it",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          yield* connectBoth(team);
+          const rows = yield* tab(team, team.ada);
+          const teamId = team.slack.teams.test.id;
+          // When Slack answers the boundary's read, the link is already
+          // committed, with no boundary yet: a message posted meanwhile is
+          // held by the message layer, never lost between the two.
+          let seenAtRead: { readonly boundaryTs: string | null } | undefined;
+          team.slack.afterCall(
+            "conversations.history",
+            team.slack.calls.filter((method) => method === "conversations.history").length + 1,
+            () =>
+              Effect.runPromise(
+                onDatabase(
+                  team.database,
+                  findLinkedChannel({ teamId, slackChannelId: ids.general }),
+                ),
+              ).then((linked) => {
+                seenAtRead = linked;
+              }),
           );
-          assert.match(busy.message, /wait/);
-          // Nothing was made.
-          assert.isUndefined(
-            (yield* channelList(team, team.ada)).channels.find(
-              (channel) => channel.name === "design",
-            ),
+          yield* expectJson(
+            yield* link(team, team.ada, named(rows, "general").id, { kind: "new" }),
+            200,
+            SlackChannelLinked,
+          );
+          assert.deepStrictEqual(
+            seenAtRead === undefined ? undefined : { boundaryTs: seenAtRead.boundaryTs },
+            { boundaryTs: null },
+          );
+          const general = yield* onDatabase(
+            team.database,
+            findLinkedChannel({ teamId, slackChannelId: ids.general }),
+          );
+          assert.strictEqual(general?.boundaryTs, "1700000300.000200");
+
+          // An empty channel's boundary is zero: every message is live.
+          yield* expectJson(
+            yield* link(team, team.ada, named(rows, "design").id, { kind: "new" }),
+            200,
+            SlackChannelLinked,
+          );
+          const design = yield* onDatabase(
+            team.database,
+            findLinkedChannel({ teamId, slackChannelId: ids.design }),
+          );
+          assert.strictEqual(design?.boundaryTs, "0.000000");
+
+          // Slack asks Zeke to wait: the link stands, and says it needs attention.
+          team.slack.rateLimitNext("conversations.history", 30);
+          const hiring = yield* expectJson(
+            yield* link(team, team.ada, named(rows, "hiring").id, { kind: "new" }),
+            200,
+            SlackChannelLinked,
+          );
+          assert.isTrue(hiring.created);
+          assert.strictEqual(
+            named(yield* tab(team, team.ada), "hiring").link?.attention,
+            "not-read",
+          );
+          assert.isNull(
+            (yield* onDatabase(
+              team.database,
+              findLinkedChannel({ teamId, slackChannelId: ids.hiring }),
+            ))?.boundaryTs,
+          );
+          // The hourly sweep reads it again.
+          const swept = yield* team.slackService.sweep;
+          assert.include(swept, team.workspaceId);
+          assert.isNull(named(yield* tab(team, team.ada), "hiring").link?.attention);
+          assert.strictEqual(
+            (yield* onDatabase(
+              team.database,
+              findLinkedChannel({ teamId, slackChannelId: ids.hiring }),
+            ))?.boundaryTs,
+            "1700000500.000300",
           );
         }),
       ),
@@ -540,6 +704,18 @@ describe("unlinking", () => {
           );
           assert.strictEqual(ended.channelId, made.channelId);
           assert.strictEqual(slackChangedFor(team).length, told + 1);
+          // A private channel the admin who unlinks is not in is not named.
+          const hiring = yield* expectJson(
+            yield* link(team, team.ada, named(rows, "hiring").id, { kind: "new" }),
+            200,
+            SlackChannelLinked,
+          );
+          const hidden = yield* expectJson(
+            yield* unlink(team, team.grace, hiring.linkId),
+            200,
+            SlackChannelUnlinked,
+          );
+          assert.isNull(hidden.channelId);
           yield* expectJson(yield* unlink(team, team.ada, made.linkId), 404, SlackLinkNotFound);
           // Without the JSON content type, a page on another site could send it.
           const plain = yield* team.fetchSlack(

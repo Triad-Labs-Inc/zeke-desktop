@@ -124,7 +124,7 @@ import {
   type SlackChannelNotFound,
   SlackChannelsPage,
   SlackChannelUnlinked,
-  type SlackChannelUnreadable,
+  type SlackLinkNotInChannel,
   SlackConnection,
   SlackConnectFinished,
   slackConnectFinishPath,
@@ -178,7 +178,7 @@ import {
   refusalTagOf,
   slackAlreadyConnected,
   slackChannelNotFound,
-  slackChannelUnreadable,
+  slackLinkNotInChannel,
   slackConnectNotFound,
   slackLinkNotFound,
   slackLinkNotPrivate,
@@ -354,7 +354,7 @@ export type SlackCallFailure =
   | SlackPersonNotFound
   | SlackMatchTaken
   | SlackChannelNotFound
-  | SlackChannelUnreadable
+  | SlackLinkNotInChannel
   | SlackLinkTaken
   | SlackLinkNotPrivate
   | SlackLinkNotFound
@@ -1669,7 +1669,7 @@ const makeServerApi = ({
           nameTaken,
           slackNotSetUp,
           slackChannelNotFound,
-          slackChannelUnreadable,
+          slackLinkNotInChannel,
           slackLinkTaken,
           slackLinkNotPrivate,
         ],

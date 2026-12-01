@@ -18,7 +18,7 @@ import { refusalStatuses } from "../src/refusalStatuses.ts";
 import {
   SlackAlreadyConnected,
   SlackChannelNotFound,
-  SlackChannelUnreadable,
+  SlackLinkNotInChannel,
   SlackConnectNotFound,
   SlackLinkNotFound,
   SlackLinkNotPrivate,
@@ -71,7 +71,7 @@ describe("refusalStatuses", () => {
       new SlackLinkTaken({ message: "" }),
       new SlackLinkNotPrivate({ message: "" }),
       new SlackLinkNotFound({ message: "" }),
-      new SlackChannelUnreadable({ message: "" }),
+      new SlackLinkNotInChannel({ message: "" }),
     ].map(({ _tag: tag }) => tag);
     assert.deepStrictEqual(Object.keys(refusalStatuses).toSorted(), tags.toSorted());
   });

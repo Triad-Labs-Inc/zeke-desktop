@@ -430,9 +430,13 @@ export const SlackChannelLinked = Schema.TaggedStruct("SlackChannelLinked", {
 
 export type SlackChannelLinked = typeof SlackChannelLinked.Type;
 
-/** `DELETE workspaceSlackLinkPath`: the channel that is no longer synced, and stays. */
+/**
+ * `DELETE workspaceSlackLinkPath`: the channel that is no longer synced,
+ * and stays; `null` when the person who unlinked cannot see it (a private
+ * channel they are not in).
+ */
 export const SlackChannelUnlinked = Schema.TaggedStruct("SlackChannelUnlinked", {
-  channelId: ChannelId,
+  channelId: Schema.NullOr(ChannelId),
 });
 
 export type SlackChannelUnlinked = typeof SlackChannelUnlinked.Type;
@@ -542,12 +546,11 @@ export class SlackLinkNotFound extends Schema.TaggedError<
 >()("SlackLinkNotFound", { message: Schema.String }) {}
 
 /**
- * Zeke could not read the Slack channel to link it: nobody who connected
- * their own Slack account can read it (a private channel none of them is
- * in), or Slack could not be reached or asked Zeke to wait. The message
- * says which.
+ * A private Slack channel is linked only by someone whose own connected
+ * Slack account is in it in Slack, owners and admins alike: its name and
+ * messages are only for the people in it.
  */
-export class SlackChannelUnreadable extends Schema.TaggedError<
-  SlackChannelUnreadable,
+export class SlackLinkNotInChannel extends Schema.TaggedError<
+  SlackLinkNotInChannel,
   { readonly brand: unique symbol }
->()("SlackChannelUnreadable", { message: Schema.String }) {}
+>()("SlackLinkNotInChannel", { message: Schema.String }) {}

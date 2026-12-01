@@ -123,7 +123,8 @@
   /*
    * The small grey Slack mark after a linked channel's name, in the
    * sidebar and the channel's header (channels.tsx): the design's grey, a
-   * step lighter than --muted-foreground, so it reads as decoration.
+   * step closer to the background than --muted-foreground, so it reads
+   * as decoration.
    */
   --slack-mark: #9b9a97;
   /*
@@ -163,7 +164,7 @@
   --shadow-menu-sm: 0px 4px 16px #00000066;
   /* Lighter, so it stands out on the dark page. */
   --connected: #4cc47e;
-  /* A step darker than --muted-foreground, as in light. */
+  /* A step closer to the background than --muted-foreground, as in light. */
   --slack-mark: #85827d;
   color-scheme: dark;
 }

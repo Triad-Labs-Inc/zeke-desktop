@@ -7,7 +7,9 @@ import {
   MatchSlackPersonRequest,
   SlackChannelLinked,
   SlackChannelsPage,
+  slackChannelsPageSize,
   slackChannelsQueryMaxLength,
+  slackChannelsReloadMaxSize,
   SlackChannelUnlinked,
   SlackConnection,
   SlackConnectFinished,
@@ -58,7 +60,8 @@ import { slackEventsMaxBodySize } from "./slackSignature.ts";
  *   slack/people/<personId>/match` with `MatchSlackPersonRequest` and
  *   `POST slack/refresh`, an owner's or admin's; `GET
  *   slack/channels?query&cursor`, a `SlackChannelsPage` for everyone but
- *   guests; `POST slack/links` with `LinkSlackChannelRequest` and `DELETE
+ *   guests (`limit`, up to `slackChannelsReloadMaxSize`, as for people);
+ *   `POST slack/links` with `LinkSlackChannelRequest` and `DELETE
  *   slack/links/<linkId>`, an owner's or admin's. Sign-in, then
  *   membership, then the body, then the role (in `@zeke/db`), as every
  *   workspace route.
@@ -119,6 +122,18 @@ const peopleLimitOf = (raw: string | null) => {
   if (!/^[0-9]{1,4}$/.test(raw)) return undefined;
   const limit = Number(raw);
   return limit >= 1 && limit <= slackPeopleReloadMaxSize ? limit : undefined;
+};
+
+const invalidChannelsLimit = new InvalidWorkspaceRequest({
+  message: `Ask for 1 to ${slackChannelsReloadMaxSize} channels.`,
+});
+
+/** A `limit` of the channels' page: digits only, 1 to the reload's most. */
+const channelsLimitOf = (raw: string | null) => {
+  if (raw === null) return slackChannelsPageSize;
+  if (!/^[0-9]{1,4}$/.test(raw)) return undefined;
+  const limit = Number(raw);
+  return limit >= 1 && limit <= slackChannelsReloadMaxSize ? limit : undefined;
 };
 
 const invalidFinishRequest = new InvalidWorkspaceRequest({
@@ -237,7 +252,7 @@ const matchPerson = (rawWorkspaceId: string, personId: string) =>
     );
   });
 
-/** `GET /api/workspaces/<id>/slack/channels?query&cursor`. */
+/** `GET /api/workspaces/<id>/slack/channels?query&cursor&limit`. */
 const listChannels = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
     const member = yield* signedInMember(rawWorkspaceId);
@@ -247,7 +262,15 @@ const listChannels = (rawWorkspaceId: string) =>
     if (query.length > slackChannelsQueryMaxLength) {
       return yield* invalidChannelsQuery;
     }
-    const page = yield* (yield* Slack).channels(member, { query, cursor: search.get("cursor") });
+    const limit = channelsLimitOf(search.get("limit"));
+    if (limit === undefined) {
+      return yield* invalidChannelsLimit;
+    }
+    const page = yield* (yield* Slack).channels(member, {
+      query,
+      cursor: search.get("cursor"),
+      limit,
+    });
     return yield* encodeChannelsPage(page, privateResponse);
   });
 
@@ -285,7 +308,8 @@ const unlinkChannel = (rawWorkspaceId: string, linkId: string) =>
     const ended = yield* (yield* Slack).unlink(member, linkId);
     yield* tellSlackChanged(member.workspaceId);
     return yield* encodeChannelUnlinked(
-      { _tag: "SlackChannelUnlinked", channelId: ended.channelId },
+      // A private channel the person is not in is not theirs to name.
+      { _tag: "SlackChannelUnlinked", channelId: ended.seenByActor ? ended.channelId : null },
       privateResponse,
     );
   });

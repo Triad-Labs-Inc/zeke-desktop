@@ -36,7 +36,8 @@ import {
   workspaces,
 } from "./schema.ts";
 import { lockSlackOf } from "./slackLock.ts";
-import { forgetSlackChannelsOf, markSlackChannelsReadDue } from "./slackChannels.ts";
+import { markSlackChannelsReadDue } from "./slackChannelReads.ts";
+import { forgetSlackChannelsOf } from "./slackChannels.ts";
 import { unlinkAllSlackLinks } from "./slackLinks.ts";
 import { endSlackMatchesOf, matchSlackAccountOf } from "./slackPeople.ts";
 import { markSlackPeopleReadDue } from "./slackPeopleReads.ts";
@@ -110,7 +111,7 @@ import {
  *
  * Lock order, extending the one beside `lockMemberRows`, kept by every
  * Slack write (here, in `slackPeople.ts`, `slackPeopleReads.ts`,
- * `slackChannels.ts` and `slackLinks.ts`):
+ * `slackChannels.ts`, `slackChannelReads.ts` and `slackLinks.ts`):
  *
  * 1. member rows (`lockMemberRows`): the actor's (`lockActor`), plus
  *    for an admin's choice of a member in the People tab
@@ -817,6 +818,14 @@ export const finishSlackConnect = (
           return yield* new WorkspaceRoleNotAllowed();
         }
         const teamId = attempt.slackTeamId;
+        // The attempt is spent now, while its row is the one locked above
+        // (step 4), so the write never goes back to an earlier step; a
+        // refusal below rolls this back with the rest.
+        yield* tx
+          .update(slackOAuthAttempts)
+          .set({ finishedAt: sql`now()`, ...noToken })
+          .where(eq(slackOAuthAttempts.id, attempt.id))
+          .pipe(Effect.mapError(toDatabaseError));
 
         const [current] = yield* tx
           .select({ slackTeamId: slackWorkspaces.slackTeamId, status: slackWorkspaces.status })
@@ -930,7 +939,7 @@ export const finishSlackConnect = (
         if (!ownOnly) {
           if (current !== undefined && current.slackTeamId !== teamId) {
             // Another Slack workspace than before: its people, their
-            // matches and the read's state go (steps 6 and 7), so the old
+            // matches and the read's state go (steps 7 and 8), so the old
             // one's never mix into the tab or hold a member's match.
             yield* tx
               .delete(slackPeopleReads)
@@ -949,19 +958,16 @@ export const finishSlackConnect = (
         // (`slackPeople.ts` says when an admin's hand wins).
         yield* matchSlackAccountOf(tx, member.workspaceId, member.userId);
         if (!ownOnly && current !== undefined && current.slackTeamId !== teamId) {
-          // The old Slack workspace's channels go too (steps 8 and 9), with
-          // who is in them and their links (the foreign keys cascade, steps
-          // 10 and 11): a link to the old workspace's channel never syncs.
+          // The old Slack workspace's channels go too, the read starting
+          // afresh (steps 9 and 10), with who is in them and their links
+          // (the foreign keys cascade, steps 11 and 12): a link to the old
+          // workspace's channel never syncs.
           yield* forgetSlackChannelsOf(tx, member.workspaceId);
+        } else {
+          // Which channels this account is in (and its private ones) are
+          // read from Slack again (`slackChannelReads.ts`, step 9).
+          yield* markSlackChannelsReadDue(tx, member.workspaceId);
         }
-        // Which channels this account is in (and its private ones) are read
-        // from Slack again (`slackChannels.ts`).
-        yield* markSlackChannelsReadDue(tx, member.workspaceId);
-        yield* tx
-          .update(slackOAuthAttempts)
-          .set({ finishedAt: sql`now()`, ...noToken })
-          .where(eq(slackOAuthAttempts.id, attempt.id))
-          .pipe(Effect.mapError(toDatabaseError));
         const replaced =
           previous !== undefined && previous.slackUserId !== attempt.slackUserId ? [previous] : [];
         const revokeIds = yield* queueReleased(tx, [...leftOver, ...replaced]);
@@ -1147,20 +1153,31 @@ const revokedBy = (reason: "slack" | "unreadable") => ({
  * (`tokens_revoked`): every attempt holding a token of one of them, in any
  * workspace, ends (its token is dead, so it is dropped, not queued), and
  * each such account of the Zeke workspace connected to that Slack
- * workspace turns `revoked` and keeps no token. Answers the Zeke
- * workspace changed, or none. Two statements, through the attempts' held
- * index, the connected team's unique index and the accounts' one.
+ * workspace turns `revoked` and keeps no token. When that left the
+ * workspace no connected account, it turns `disconnected` (by Slack) and
+ * every linked channel stops syncing, as {@link markSlackAccountDead}
+ * does: nothing could sync any more, and a link would otherwise need
+ * attention for ever. Answers the Zeke workspace changed, or none, and
+ * whether it was disconnected. A few statements, through the attempts'
+ * held index, the connected team's unique index and the accounts' one,
+ * in the lock order: attempts, the workspace's row, its accounts, its
+ * links.
  */
 export const markSlackTokensRevoked = (input: {
   readonly teamId: string;
   readonly slackUserIds: ReadonlyArray<string>;
-}): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
+}): Effect.Effect<
+  { readonly workspaceIds: ReadonlyArray<string>; readonly disconnected: boolean },
+  DatabaseError,
+  Database
+> =>
   Effect.gen(function* () {
     const ids = input.slackUserIds
       .slice(0, revokedIdsPerEvent)
       .filter((id) => !id.includes("\u0000"));
+    const nothing = { workspaceIds: [], disconnected: false };
     if (ids.length === 0 || input.teamId.includes("\u0000")) {
-      return [];
+      return nothing;
     }
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
@@ -1172,7 +1189,8 @@ export const markSlackTokensRevoked = (input: {
             inArray(slackOAuthAttempts.slackUserId, ids),
           ),
         );
-        const connectedWorkspace = tx
+        // The lock order: the workspace's row before its accounts.
+        const [connected] = yield* tx
           .select({ workspaceId: slackWorkspaces.workspaceId })
           .from(slackWorkspaces)
           .where(
@@ -1180,20 +1198,46 @@ export const markSlackTokensRevoked = (input: {
               eq(slackWorkspaces.slackTeamId, input.teamId),
               eq(slackWorkspaces.status, "connected"),
             ),
-          );
+          )
+          .for("update")
+          .pipe(Effect.mapError(toDatabaseError));
+        if (connected === undefined) {
+          return nothing;
+        }
+        const { workspaceId } = connected;
         const rows = yield* tx
           .update(slackAccounts)
           .set(revokedBy("slack"))
           .where(
             and(
-              inArray(slackAccounts.workspaceId, connectedWorkspace),
+              eq(slackAccounts.workspaceId, workspaceId),
               inArray(slackAccounts.slackUserId, ids),
               eq(slackAccounts.status, "connected"),
             ),
           )
           .returning({ workspaceId: slackAccounts.workspaceId })
           .pipe(Effect.mapError(toDatabaseError));
-        return [...new Set(rows.map((row) => row.workspaceId))];
+        if (rows.length === 0) {
+          return nothing;
+        }
+        const [stillConnected] = yield* tx
+          .select({ userId: slackAccounts.userId })
+          .from(slackAccounts)
+          .where(
+            and(eq(slackAccounts.workspaceId, workspaceId), eq(slackAccounts.status, "connected")),
+          )
+          .limit(1)
+          .pipe(Effect.mapError(toDatabaseError));
+        if (stillConnected !== undefined) {
+          return { workspaceIds: [workspaceId], disconnected: false };
+        }
+        yield* tx
+          .update(slackWorkspaces)
+          .set({ status: "disconnected", disconnectedAt: sql`now()`, disconnectReason: "slack" })
+          .where(eq(slackWorkspaces.workspaceId, workspaceId))
+          .pipe(Effect.mapError(toDatabaseError));
+        yield* unlinkAllSlackLinks(tx, workspaceId);
+        return { workspaceIds: [workspaceId], disconnected: true };
       }),
     );
   }).pipe(Effect.withSpan("markSlackTokensRevoked"));

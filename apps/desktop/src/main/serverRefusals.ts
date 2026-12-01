@@ -13,7 +13,7 @@ import {
   ReplyNotAllowed,
   SlackAlreadyConnected,
   SlackChannelNotFound,
-  SlackChannelUnreadable,
+  SlackLinkNotInChannel,
   SlackConnectNotFound,
   SlackLinkNotFound,
   SlackLinkNotPrivate,
@@ -182,9 +182,9 @@ export const slackMatchTaken = new SlackMatchTaken({ message: "That member is ma
 /** Only linking answers it: no such Slack channel to link now. */
 export const slackChannelNotFound = new SlackChannelNotFound({ message: "No such Slack channel." });
 
-/** Only linking answers it: Zeke could not read the Slack channel at Slack. */
-export const slackChannelUnreadable = new SlackChannelUnreadable({
-  message: "The Slack channel could not be read.",
+/** Only linking answers it: a private Slack channel the person is not in, in Slack. */
+export const slackLinkNotInChannel = new SlackLinkNotInChannel({
+  message: "You are not in that private channel in Slack.",
 });
 
 /** Only linking answers it: either side is linked already. */

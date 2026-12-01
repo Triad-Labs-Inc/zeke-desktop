@@ -1,5 +1,5 @@
-import { canManageSlack, canSeeSlackPeople } from "@zeke/shared/workspacePermissions";
-import { and, asc, eq, inArray, isNull, lt, lte, or, type SQL, sql } from "drizzle-orm";
+import { canSeeSlackPeople } from "@zeke/shared/workspacePermissions";
+import { and, asc, eq, or, type SQL, sql } from "drizzle-orm";
 import type { PgSelect } from "drizzle-orm/pg-core";
 import { Effect, Schema } from "effect";
 import {
@@ -22,64 +22,37 @@ import {
   slackWorkspaces,
 } from "./schema.ts";
 import { lockSlackOf } from "./slackLock.ts";
-import {
-  lockActor,
-  type NotAWorkspaceMember,
-  uuidShape,
-  type WorkspaceMember,
-  WorkspaceRoleNotAllowed,
-} from "./workspaces.ts";
+import { uuidShape, type WorkspaceMember, WorkspaceRoleNotAllowed } from "./workspaces.ts";
 
 /**
  * The channels of a connected Slack workspace (`slack_channels`), which
  * people who connected their own Slack account are in each
- * (`slack_channel_members`), and reading them from Slack
- * (`slack_channel_reads`). The links between them and Zeke's channels are
- * `slackLinks.ts`.
- *
- * Reading the channels from Slack (the server pages Slack's methods): a
- * read is `due` once the workspace connects or someone connects their own
- * account ({@link markSlackChannelsReadDue}), on Refresh
- * ({@link requestSlackChannelsRefresh}), once a day for every connected
- * workspace ({@link listDueSlackChannelsReads}), and when an event names a
- * channel Zeke does not know. It has two phases:
- *
- * 1. `list`: `conversations.list` with one token, every public channel not
- *    archived (and that person's private ones), with Slack's member count
- *    ({@link saveSlackChannelsListPage}).
- * 2. `members`: `users.conversations` for each connected person in turn,
- *    by Slack user id: every channel they are in, private and archived
- *    ones included. That is both who of them is in which channel and the
- *    private channels nobody else can see ({@link saveSlackChannelsMemberPage}).
- *
- * One run at a time holds the lease ({@link claimSlackChannelsRead}) and
- * saves each page with its place in one transaction, so a run cut short
- * goes on where it stopped; Slack's `Retry-After` pauses it
- * ({@link pauseSlackChannelsRead}). Each read has its own `read_id`,
- * stamped on every row it sees: once a person's channels are read, their
- * membership rows the read did not see go, and at the end
- * ({@link endSlackChannelsRead}) every channel it did not see is `gone`,
- * unless a person's channels could not be read (`skipped`).
+ * (`slack_channel_members`), the events that keep them in step between
+ * reads, and the Channels tab. Reading them from Slack, and the read's
+ * state (`slack_channel_reads`), is `slackChannelReads.ts`; the links
+ * between them and Zeke's channels are `slackLinks.ts`.
  *
  * The events (`applySlackChannelEvent`) keep the rows in step between
  * reads: a rename, an archive, a delete, a share, a channel id that
  * changed, and connected people joining or leaving.
  *
- * Exceptions to design decision 1 (an operation on a workspace's data
- * takes a `WorkspaceMember`), each acting only on our own rows: the read's
- * steps act for nobody on a workspace id read from a connected
- * `slack_workspaces` row, and save only while that row is still connected
- * to the lease's Slack team; {@link applySlackChannelEvent} acts for a
- * signed Slack event, whose team only finds the connected row. They answer
- * ids only.
+ * Who sees a private Slack channel: for everyone, owners and admins
+ * included, the Channels tab, its count and the link dialog list a
+ * private Slack channel only when the person's own connected Slack account
+ * is in it in Slack (a `slack_channel_members` row of their Slack user),
+ * or when it is linked to a Zeke channel they are in. Only someone in it
+ * in Slack can link it (`slackLinks.ts`).
+ *
+ * Exception to design decision 1 (an operation on a workspace's data
+ * takes a `WorkspaceMember`), acting only on our own rows:
+ * {@link applySlackChannelEvent} acts for a signed Slack event, whose
+ * team only finds the connected row. It answers ids only.
  *
  * Every write that changes these rows takes the workspace's Slack lock
  * (`lockSlackOf`) first, after the actor's member row if any, then the
  * `slack_channel_reads` row, `slack_channels` rows and
  * `slack_channel_members` rows in that order (the one list in the header
- * of `slackConnections.ts`). The lease's one-statement steps (claim,
- * pause, release, the sweep's due reads) take a `slack_channel_reads` row
- * alone.
+ * of `slackConnections.ts`).
  */
 
 /** A channel as the server read it from Slack, before it is stored. */
@@ -97,10 +70,12 @@ export interface SlackChannelInput {
 /**
  * Why an active link needs attention, worked out from our rows when it is
  * read, in this order: the Slack channel was deleted, it is archived, the
- * last complete read did not see it, or nobody who connected their own
- * Slack account is in it (so Slack sends Zeke none of its events).
+ * last complete read did not see it, its newest message could not be read
+ * when it was linked (the hourly sweep tries again), or nobody who
+ * connected their own Slack account is in it (so Slack sends Zeke none of
+ * its events).
  */
-export type SlackLinkAttention = "deleted" | "archived" | "unreadable" | "no-member";
+export type SlackLinkAttention = "deleted" | "archived" | "unreadable" | "not-read" | "no-member";
 
 /** One row of the Channels tab. */
 export interface SlackChannelRow {
@@ -136,9 +111,6 @@ export class SlackChannelsNotConnected extends Schema.TaggedError<
   SlackChannelsNotConnected,
   { readonly brand: unique symbol }
 >()("SlackChannelsNotConnected", {}) {}
-
-/** How long after a read finished the hourly sweep reads the channels again. */
-const rereadAfterHours = 24;
 
 /** A Slack id as Zeke keeps it: Slack's are short uppercase words. */
 const slackIdPattern = /^[A-Za-z0-9_-]{1,64}$/;
@@ -184,7 +156,7 @@ const toChannelRow = (
  * stamping them with the read. A page without a member count keeps the
  * count a page with one read. One statement.
  */
-const upsertChannels = (
+export const upsertChannels = (
   tx: Transaction,
   workspaceId: string,
   teamId: string,
@@ -227,7 +199,7 @@ const upsertChannels = (
 };
 
 /** A fresh read, from the first page of its first phase. */
-const freshRead = {
+export const freshRead = {
   due: true,
   readId: sql`gen_random_uuid()`,
   phase: "list" as const,
@@ -238,488 +210,30 @@ const freshRead = {
 };
 
 /**
- * A read of the workspace's channels is due, from the first page: inside
- * the transaction that connects the workspace, or someone's own account
- * (`finishSlackConnect`), whose channels then need reading.
- */
-export const markSlackChannelsReadDue = (tx: Transaction, workspaceId: string) =>
-  tx
-    .insert(slackChannelReads)
-    .values({ workspaceId, due: true, phase: "list" })
-    .onConflictDoUpdate({ target: slackChannelReads.workspaceId, set: freshRead })
-    .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
-
-/**
  * Inside the transaction that connects the workspace to another Slack
- * workspace than before: the old one's channels go, with the read's
- * state, who is in each and their links (`slack_channel_members` and
- * `slack_links` cascade from `slack_channels`). Unlinking first would
- * change nothing: the rows go either way. The next read starts afresh.
+ * workspace than before: the read starts afresh from the first page, and
+ * the old one's channels go, with who is in each and their links
+ * (`slack_channel_members` and `slack_links` cascade from
+ * `slack_channels`). Unlinking first would change nothing: the rows go
+ * either way. The read's row before the channels, as the lock order says.
  */
 export const forgetSlackChannelsOf = (tx: Transaction, workspaceId: string) =>
   Effect.gen(function* () {
-    yield* tx.delete(slackChannelReads).where(eq(slackChannelReads.workspaceId, workspaceId));
+    yield* tx
+      .insert(slackChannelReads)
+      .values({ workspaceId, due: true, phase: "list" })
+      .onConflictDoUpdate({
+        target: slackChannelReads.workspaceId,
+        set: {
+          ...freshRead,
+          completedAt: null,
+          leaseId: null,
+          leaseUntil: null,
+          pausedUntil: null,
+        },
+      });
     yield* tx.delete(slackChannels).where(eq(slackChannels.workspaceId, workspaceId));
   }).pipe(Effect.mapError(toDatabaseError));
-
-/**
- * Refresh from Slack: an owner or admin (`canManageSlack`) makes a read of
- * the channels due. A read already under way goes on where it is;
- * otherwise the next one starts from the first page.
- */
-export const requestSlackChannelsRefresh = (
-  member: WorkspaceMember,
-): Effect.Effect<
-  void,
-  NotAWorkspaceMember | WorkspaceRoleNotAllowed | SlackChannelsNotConnected | DatabaseError,
-  Database
-> =>
-  Effect.gen(function* () {
-    const drizzle = drizzleOf(yield* Database);
-    yield* inTransaction(drizzle, (tx) =>
-      Effect.gen(function* () {
-        const actor = yield* lockActor(tx, member);
-        if (!canManageSlack(actor.role)) {
-          return yield* new WorkspaceRoleNotAllowed();
-        }
-        yield* lockSlackOf(tx, member.workspaceId);
-        if (!(yield* isConnected(tx, member.workspaceId))) {
-          return yield* new SlackChannelsNotConnected();
-        }
-        return yield* tx
-          .insert(slackChannelReads)
-          .values({ workspaceId: member.workspaceId, due: true, phase: "list" })
-          .onConflictDoUpdate({
-            target: slackChannelReads.workspaceId,
-            set: freshRead,
-            // A read still under way keeps its place.
-            setWhere: sql`not ${slackChannelReads.due}`,
-          })
-          .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
-      }),
-    );
-  }).pipe(Effect.withSpan("requestSlackChannelsRefresh"));
-
-/** Whether the workspace is connected to Slack now. */
-const isConnected = (tx: Transaction, workspaceId: string) =>
-  tx
-    .select({ workspaceId: slackWorkspaces.workspaceId })
-    .from(slackWorkspaces)
-    .where(
-      and(eq(slackWorkspaces.workspaceId, workspaceId), eq(slackWorkspaces.status, "connected")),
-    )
-    .pipe(
-      Effect.mapError(toDatabaseError),
-      Effect.map((rows) => rows.length > 0),
-    );
-
-/** A run's hold on a workspace's read of its channels, and where it starts. */
-export interface SlackChannelsLease {
-  readonly workspaceId: string;
-  readonly leaseId: string;
-  /** The connected Slack workspace, read with the lease. */
-  readonly teamId: string;
-  readonly readId: string;
-  readonly phase: "list" | "members";
-  /** The next page of the phase, or `null` for its first. */
-  readonly cursor: string | null;
-  /**
-   * In the `members` phase: the person whose channels are being read
-   * (with `cursor`), or the last one done (`cursor` `null`); `null`
-   * before the first.
-   */
-  readonly memberSlackUserId: string | null;
-}
-
-/**
- * Takes the lease of the workspace's read for `seconds`, if a read is due,
- * no other run holds it, Slack's pause is over and the workspace is still
- * connected. One statement. `undefined` otherwise.
- */
-export const claimSlackChannelsRead = (input: {
-  readonly workspaceId: string;
-  readonly seconds: number;
-}): Effect.Effect<SlackChannelsLease | undefined, DatabaseError, Database> =>
-  Effect.gen(function* () {
-    if (!uuidShape.test(input.workspaceId)) {
-      return undefined;
-    }
-    const drizzle = drizzleOf(yield* Database);
-    const [row] = yield* drizzle
-      .update(slackChannelReads)
-      .set({
-        leaseId: sql`gen_random_uuid()`,
-        leaseUntil: sql`now() + make_interval(secs => ${input.seconds})`,
-      })
-      .from(slackWorkspaces)
-      .where(
-        and(
-          eq(slackChannelReads.workspaceId, input.workspaceId),
-          eq(slackChannelReads.due, true),
-          or(isNull(slackChannelReads.leaseUntil), lt(slackChannelReads.leaseUntil, sql`now()`)),
-          or(isNull(slackChannelReads.pausedUntil), lte(slackChannelReads.pausedUntil, sql`now()`)),
-          eq(slackWorkspaces.workspaceId, slackChannelReads.workspaceId),
-          eq(slackWorkspaces.status, "connected"),
-        ),
-      )
-      .returning({
-        leaseId: slackChannelReads.leaseId,
-        readId: slackChannelReads.readId,
-        phase: slackChannelReads.phase,
-        cursor: slackChannelReads.cursor,
-        memberSlackUserId: slackChannelReads.memberSlackUserId,
-        teamId: slackWorkspaces.slackTeamId,
-      })
-      .pipe(Effect.mapError(toDatabaseError));
-    if (row === undefined || row.leaseId === null) {
-      return undefined;
-    }
-    return {
-      workspaceId: input.workspaceId,
-      leaseId: row.leaseId,
-      teamId: row.teamId,
-      readId: row.readId,
-      phase: row.phase,
-      cursor: row.cursor,
-      memberSlackUserId: row.memberSlackUserId,
-    };
-  }).pipe(Effect.withSpan("claimSlackChannelsRead"));
-
-/**
- * Inside a step's transaction: takes the Slack lock and checks that the
- * run still holds its lease and the workspace is still connected to the
- * lease's team, locking the read's row. `false` when it no longer may save.
- */
-const holdsLease = (tx: Transaction, lease: SlackChannelsLease) =>
-  Effect.gen(function* () {
-    yield* lockSlackOf(tx, lease.workspaceId);
-    const [held] = yield* tx
-      .select({ workspaceId: slackChannelReads.workspaceId })
-      .from(slackChannelReads)
-      .innerJoin(slackWorkspaces, eq(slackWorkspaces.workspaceId, slackChannelReads.workspaceId))
-      .where(
-        and(
-          eq(slackChannelReads.workspaceId, lease.workspaceId),
-          eq(slackChannelReads.leaseId, lease.leaseId),
-          eq(slackChannelReads.readId, lease.readId),
-          eq(slackChannelReads.due, true),
-          eq(slackWorkspaces.status, "connected"),
-          eq(slackWorkspaces.slackTeamId, lease.teamId),
-        ),
-      )
-      .for("update", { of: slackChannelReads })
-      .pipe(Effect.mapError(toDatabaseError));
-    return held !== undefined;
-  });
-
-/**
- * Saves one page of the `list` phase, in one transaction, while the run
- * holds its lease: the channels, and the next page's cursor. The last
- * page (`nextCursor` `null`) moves the read to the `members` phase.
- * Answers whether the page was saved.
- */
-export const saveSlackChannelsListPage = (input: {
-  readonly lease: SlackChannelsLease;
-  readonly channels: ReadonlyArray<SlackChannelInput>;
-  readonly nextCursor: string | null;
-}): Effect.Effect<boolean, DatabaseError, Database> =>
-  Effect.gen(function* () {
-    const { lease } = input;
-    const drizzle = drizzleOf(yield* Database);
-    return yield* inTransaction(drizzle, (tx) =>
-      Effect.gen(function* () {
-        if (!(yield* holdsLease(tx, lease))) {
-          return false;
-        }
-        yield* upsertChannels(tx, lease.workspaceId, lease.teamId, lease.readId, input.channels);
-        yield* tx
-          .update(slackChannelReads)
-          .set(
-            input.nextCursor === null
-              ? { phase: "members", cursor: null, memberSlackUserId: null }
-              : { cursor: input.nextCursor },
-          )
-          .where(eq(slackChannelReads.workspaceId, lease.workspaceId))
-          .pipe(Effect.mapError(toDatabaseError));
-        return true;
-      }),
-    );
-  }).pipe(Effect.withSpan("saveSlackChannelsListPage"));
-
-/**
- * Saves one page of `slackUserId`'s channels in the `members` phase, in
- * one transaction, while the run holds its lease: the channels, that
- * person's membership of each, and the next page's cursor. Their last
- * page (`nextCursor` `null`) deletes their membership rows the read did
- * not see, and marks them done. Answers whether the page was saved.
- */
-export const saveSlackChannelsMemberPage = (input: {
-  readonly lease: SlackChannelsLease;
-  readonly slackUserId: string;
-  readonly channels: ReadonlyArray<SlackChannelInput>;
-  readonly nextCursor: string | null;
-}): Effect.Effect<boolean, DatabaseError, Database> =>
-  Effect.gen(function* () {
-    const { lease, slackUserId } = input;
-    if (!isSlackIdShape(slackUserId)) {
-      return false;
-    }
-    const drizzle = drizzleOf(yield* Database);
-    return yield* inTransaction(drizzle, (tx) =>
-      Effect.gen(function* () {
-        if (!(yield* holdsLease(tx, lease))) {
-          return false;
-        }
-        const written = yield* upsertChannels(
-          tx,
-          lease.workspaceId,
-          lease.teamId,
-          lease.readId,
-          input.channels,
-        );
-        if (written.length > 0) {
-          yield* tx
-            .insert(slackChannelMembers)
-            .values(
-              written.map((slackChannelId) => ({
-                workspaceId: lease.workspaceId,
-                slackChannelId,
-                slackUserId,
-                readId: lease.readId,
-              })),
-            )
-            .onConflictDoUpdate({
-              target: [
-                slackChannelMembers.workspaceId,
-                slackChannelMembers.slackChannelId,
-                slackChannelMembers.slackUserId,
-              ],
-              set: { readId: sql`excluded.read_id` },
-            })
-            .pipe(Effect.mapError(toDatabaseError));
-        }
-        if (input.nextCursor === null) {
-          yield* tx
-            .delete(slackChannelMembers)
-            .where(
-              and(
-                eq(slackChannelMembers.workspaceId, lease.workspaceId),
-                eq(slackChannelMembers.slackUserId, slackUserId),
-                sql`${slackChannelMembers.readId} is distinct from ${lease.readId}::uuid`,
-              ),
-            )
-            .pipe(Effect.mapError(toDatabaseError));
-        }
-        yield* tx
-          .update(slackChannelReads)
-          .set({ memberSlackUserId: slackUserId, cursor: input.nextCursor })
-          .where(eq(slackChannelReads.workspaceId, lease.workspaceId))
-          .pipe(Effect.mapError(toDatabaseError));
-        return true;
-      }),
-    );
-  }).pipe(Effect.withSpan("saveSlackChannelsMemberPage"));
-
-/**
- * `slackUserId`'s channels could not be read (a scope they did not grant,
- * a token that does not decrypt): they count as done, and the read marks
- * nothing gone at its end. One statement, under the lease.
- */
-export const skipSlackChannelsMember = (input: {
-  readonly lease: SlackChannelsLease;
-  readonly slackUserId: string;
-}): Effect.Effect<void, DatabaseError, Database> =>
-  Effect.gen(function* () {
-    const drizzle = drizzleOf(yield* Database);
-    yield* drizzle
-      .update(slackChannelReads)
-      .set({ memberSlackUserId: input.slackUserId, cursor: null, skipped: true })
-      .where(
-        and(
-          eq(slackChannelReads.workspaceId, input.lease.workspaceId),
-          eq(slackChannelReads.leaseId, input.lease.leaseId),
-        ),
-      )
-      .pipe(Effect.mapError(toDatabaseError));
-  }).pipe(Effect.withSpan("skipSlackChannelsMember"));
-
-/**
- * Ends the read, in one transaction, while the run holds its lease:
- * unless a person was skipped, every channel of the team the read did not
- * see turns `gone`, and those it saw stop being so; membership rows of
- * people who are not connected now go. The read is no longer due, and
- * the lease is given back. Answers whether it ended.
- */
-export const endSlackChannelsRead = (input: {
-  readonly lease: SlackChannelsLease;
-}): Effect.Effect<boolean, DatabaseError, Database> =>
-  Effect.gen(function* () {
-    const { lease } = input;
-    const drizzle = drizzleOf(yield* Database);
-    return yield* inTransaction(drizzle, (tx) =>
-      Effect.gen(function* () {
-        if (!(yield* holdsLease(tx, lease))) {
-          return false;
-        }
-        const [read] = yield* tx
-          .select({ skipped: slackChannelReads.skipped })
-          .from(slackChannelReads)
-          .where(eq(slackChannelReads.workspaceId, lease.workspaceId))
-          .pipe(Effect.mapError(toDatabaseError));
-        if (read?.skipped !== true) {
-          yield* tx
-            .update(slackChannels)
-            .set({
-              gone: sql`${slackChannels.readId} is distinct from ${lease.readId}::uuid`,
-              updatedAt: sql`now()`,
-            })
-            .where(
-              and(
-                eq(slackChannels.workspaceId, lease.workspaceId),
-                eq(slackChannels.slackTeamId, lease.teamId),
-                sql`${slackChannels.gone} = (${slackChannels.readId} is not distinct from ${lease.readId}::uuid)`,
-              ),
-            )
-            .pipe(Effect.mapError(toDatabaseError));
-        }
-        yield* tx
-          .delete(slackChannelMembers)
-          .where(
-            and(
-              eq(slackChannelMembers.workspaceId, lease.workspaceId),
-              sql`not exists (select 1 from ${slackAccounts}
-                where ${slackAccounts.workspaceId} = ${slackChannelMembers.workspaceId}
-                  and ${slackAccounts.slackUserId} = ${slackChannelMembers.slackUserId}
-                  and ${slackAccounts.status} = 'connected')`,
-            ),
-          )
-          .pipe(Effect.mapError(toDatabaseError));
-        yield* tx
-          .update(slackChannelReads)
-          .set({
-            due: false,
-            cursor: null,
-            memberSlackUserId: null,
-            completedAt: sql`now()`,
-            leaseId: null,
-            leaseUntil: null,
-            pausedUntil: null,
-          })
-          .where(eq(slackChannelReads.workspaceId, lease.workspaceId))
-          .pipe(Effect.mapError(toDatabaseError));
-        return true;
-      }),
-    );
-  }).pipe(Effect.withSpan("endSlackChannelsRead"));
-
-/**
- * Slack's rate limit: the read waits `seconds` (Slack's `Retry-After`)
- * and gives its lease back, for the sweep or the next trigger to go on.
- */
-export const pauseSlackChannelsRead = (input: {
-  readonly lease: SlackChannelsLease;
-  readonly seconds: number;
-}): Effect.Effect<void, DatabaseError, Database> =>
-  Effect.gen(function* () {
-    const drizzle = drizzleOf(yield* Database);
-    yield* drizzle
-      .update(slackChannelReads)
-      .set({
-        pausedUntil: sql`now() + make_interval(secs => ${input.seconds})`,
-        leaseId: null,
-        leaseUntil: null,
-      })
-      .where(
-        and(
-          eq(slackChannelReads.workspaceId, input.lease.workspaceId),
-          eq(slackChannelReads.leaseId, input.lease.leaseId),
-        ),
-      )
-      .pipe(Effect.mapError(toDatabaseError));
-  }).pipe(Effect.withSpan("pauseSlackChannelsRead"));
-
-/**
- * Gives the lease back: the run's budget ran out, or Slack could not be
- * reached (the read stays due), or no token can list the channels
- * (`stillDue` false: it waits for the next connect or Refresh).
- */
-export const releaseSlackChannelsRead = (input: {
-  readonly lease: SlackChannelsLease;
-  readonly stillDue: boolean;
-}): Effect.Effect<void, DatabaseError, Database> =>
-  Effect.gen(function* () {
-    const drizzle = drizzleOf(yield* Database);
-    yield* drizzle
-      .update(slackChannelReads)
-      .set(
-        input.stillDue
-          ? { leaseId: null, leaseUntil: null }
-          : { leaseId: null, leaseUntil: null, due: false, cursor: null },
-      )
-      .where(
-        and(
-          eq(slackChannelReads.workspaceId, input.lease.workspaceId),
-          eq(slackChannelReads.leaseId, input.lease.leaseId),
-        ),
-      )
-      .pipe(Effect.mapError(toDatabaseError));
-  }).pipe(Effect.withSpan("releaseSlackChannelsRead"));
-
-/**
- * For the hourly sweep: first makes a read due, from the first page, for
- * connected workspaces whose last read finished more than a day ago (or
- * never ran), then answers the workspaces whose read is due and free to
- * take now, at most `limit` of each. `onlyWorkspaceIds` keeps the answer
- * to those workspaces: tests share one Postgres, and one test's sweep must
- * not read another's channels with its own stand-in for Slack.
- */
-export const listDueSlackChannelsReads = (input: {
-  readonly limit: number;
-  readonly onlyWorkspaceIds?: ReadonlyArray<string>;
-}): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
-  Effect.gen(function* () {
-    const drizzle = drizzleOf(yield* Database);
-    yield* drizzle
-      .execute(
-        sql`insert into ${slackChannelReads} (workspace_id, due, phase)
-          select ${slackWorkspaces.workspaceId}, true, 'list'
-          from ${slackWorkspaces}
-          left join ${slackChannelReads} on ${slackChannelReads.workspaceId} = ${slackWorkspaces.workspaceId}
-          where ${slackWorkspaces.status} = 'connected'
-            and (${slackChannelReads.workspaceId} is null or (
-              not ${slackChannelReads.due}
-              and (${slackChannelReads.completedAt} is null
-                or ${slackChannelReads.completedAt} < now() - make_interval(hours => ${rereadAfterHours}))
-            ))
-          limit ${input.limit}
-          on conflict (workspace_id) do update
-            set due = true, read_id = gen_random_uuid(), phase = 'list', cursor = null,
-              member_slack_user_id = null, skipped = false, started_at = now()`,
-      )
-      .pipe(Effect.mapError(toDatabaseError));
-    const rows = yield* drizzle
-      .select({ workspaceId: slackChannelReads.workspaceId })
-      .from(slackChannelReads)
-      .innerJoin(slackWorkspaces, eq(slackWorkspaces.workspaceId, slackChannelReads.workspaceId))
-      .where(
-        and(
-          eq(slackChannelReads.due, true),
-          or(isNull(slackChannelReads.leaseUntil), lt(slackChannelReads.leaseUntil, sql`now()`)),
-          or(isNull(slackChannelReads.pausedUntil), lte(slackChannelReads.pausedUntil, sql`now()`)),
-          eq(slackWorkspaces.status, "connected"),
-          input.onlyWorkspaceIds === undefined
-            ? undefined
-            : inArray(
-                slackChannelReads.workspaceId,
-                input.onlyWorkspaceIds.filter((id) => uuidShape.test(id)),
-              ),
-        ),
-      )
-      .orderBy(asc(slackChannelReads.startedAt))
-      .limit(input.limit)
-      .pipe(Effect.mapError(toDatabaseError));
-    return rows.map((row) => row.workspaceId);
-  }).pipe(Effect.withSpan("listDueSlackChannelsReads"));
 
 /** A channel event from Slack, as the server read it. Ids are lookup keys only. */
 export type SlackChannelEvent =
@@ -862,7 +376,10 @@ export const applySlackChannelEvent = (input: {
                 .limit(1)
                 .pipe(Effect.mapError(toDatabaseError));
               if (linked !== undefined) {
-                // Both ids have links: the next read sorts out which one Slack still knows.
+                // Both ids have links: the next read sorts out which one
+                // Slack still knows. Marked before any channel row is
+                // locked (the lock order).
+                yield* markDue(tx, workspaceId);
                 return outcome(false, true);
               }
               yield* tx
@@ -971,26 +488,45 @@ const hasConnectedMember = sql<boolean>`exists (
   where ${slackChannelMembers.workspaceId} = ${slackChannels.workspaceId}
     and ${slackChannelMembers.slackChannelId} = ${slackChannels.slackChannelId})`;
 
+/**
+ * Whether the person's own connected Slack account is in the Slack channel
+ * `slackChannels` names: the accounts' primary key (one row at most) and
+ * one primary-key read of `slack_channel_members`, per row.
+ */
+const ownAccountIn = (member: WorkspaceMember) => sql<boolean>`exists (
+  select 1 from ${slackAccounts}
+  join ${slackChannelMembers}
+    on ${slackChannelMembers.workspaceId} = ${slackAccounts.workspaceId}
+    and ${slackChannelMembers.slackChannelId} = ${slackChannels.slackChannelId}
+    and ${slackChannelMembers.slackUserId} = ${slackAccounts.slackUserId}
+  where ${slackAccounts.workspaceId} = ${slackChannels.workspaceId}
+    and ${slackAccounts.userId} = ${member.userId}
+    and ${slackAccounts.status} = 'connected'
+    and ${slackAccounts.slackTeamId} = ${slackChannels.slackTeamId})`;
+
 /** Why a link needs attention, from the row's facts; `null` for none. */
 const attentionOf = (row: {
   readonly isDeleted: boolean;
   readonly isArchived: boolean;
   readonly gone: boolean;
+  readonly boundaryFailed: boolean;
   readonly hasMember: boolean;
 }): SlackLinkAttention | null => {
   if (row.isDeleted) return "deleted";
   if (row.isArchived) return "archived";
   if (row.gone) return "unreadable";
+  if (row.boundaryFailed) return "not-read";
   if (!row.hasMember) return "no-member";
   return null;
 };
 
 /**
  * The channels the Channels tab lists for `member`: those of the Slack
- * workspace connected now, not deleted, archived or gone unless linked;
- * for anyone but an owner or admin, only the public ones and the private
- * ones linked to a Zeke channel they are in (a private Slack channel's
- * name is not every member's to know).
+ * workspace connected now, not deleted, archived or gone unless linked.
+ * For everyone, owners and admins included, a private one only when the
+ * person's own connected Slack account is in it in Slack, or it is linked
+ * to a Zeke channel they are in: a private Slack channel's name, and what
+ * it holds, are only for the people in it.
  */
 const listedChannels = <T extends PgSelect>(
   query: T,
@@ -1040,9 +576,11 @@ const listedChannels = <T extends PgSelect>(
             eq(slackChannels.isArchived, false),
           ),
         ),
-        canManageSlack(member.role)
-          ? undefined
-          : or(eq(slackChannels.isPrivate, false), sql`${channelMembers.userId} is not null`),
+        or(
+          eq(slackChannels.isPrivate, false),
+          sql`${channelMembers.userId} is not null`,
+          ownAccountIn(member),
+        ),
         filter,
       ),
     );
@@ -1092,6 +630,7 @@ export const listSlackChannels = (
           channelName: channels.name,
           channelVisibility: channels.visibility,
           inChannel: sql<boolean>`${channelMembers.userId} is not null`,
+          boundaryFailed: sql<boolean>`(${slackLinks.boundaryTs} is null and ${slackLinks.boundaryFailedAt} is not null)`,
           hasMember: hasConnectedMember,
         })
         .from(slackChannels)
@@ -1163,80 +702,3 @@ export const countSlackChannels = (
     ).pipe(Effect.mapError(toDatabaseError));
     return counted?.value ?? 0;
   }).pipe(Effect.withSpan("countSlackChannels"));
-
-/**
- * The connected people's Slack ids that are in the Slack channel, with
- * the read's view of it: for linking (whose tokens can read it, and who
- * of the workspace's members to put in a new channel). Answers nothing
- * for a channel of another team, deleted, archived or gone.
- */
-export const findSlackChannelForLink = (
-  member: WorkspaceMember,
-  slackChannelRowId: string,
-): Effect.Effect<
-  | {
-      readonly slackChannelId: string;
-      readonly name: string;
-      readonly isPrivate: boolean;
-      readonly teamId: string;
-      readonly memberSlackUserIds: ReadonlyArray<string>;
-    }
-  | undefined,
-  DatabaseError,
-  Database
-> =>
-  Effect.gen(function* () {
-    if (!uuidShape.test(slackChannelRowId)) {
-      return undefined;
-    }
-    const drizzle = drizzleOf(yield* Database);
-    const [row] = yield* drizzle
-      .select({
-        slackChannelId: slackChannels.slackChannelId,
-        name: slackChannels.name,
-        isPrivate: slackChannels.isPrivate,
-        teamId: slackChannels.slackTeamId,
-      })
-      .from(slackChannels)
-      .innerJoin(
-        slackWorkspaces,
-        and(
-          eq(slackWorkspaces.workspaceId, slackChannels.workspaceId),
-          eq(slackWorkspaces.status, "connected"),
-          eq(slackWorkspaces.slackTeamId, slackChannels.slackTeamId),
-        ),
-      )
-      .where(
-        and(
-          eq(slackChannels.id, slackChannelRowId),
-          eq(slackChannels.workspaceId, member.workspaceId),
-          eq(slackChannels.gone, false),
-          eq(slackChannels.isDeleted, false),
-          eq(slackChannels.isArchived, false),
-        ),
-      )
-      .pipe(Effect.mapError(toDatabaseError));
-    if (row === undefined) {
-      return undefined;
-    }
-    const members = yield* drizzle
-      .select({ slackUserId: slackChannelMembers.slackUserId })
-      .from(slackChannelMembers)
-      .innerJoin(
-        slackAccounts,
-        and(
-          eq(slackAccounts.workspaceId, slackChannelMembers.workspaceId),
-          eq(slackAccounts.slackUserId, slackChannelMembers.slackUserId),
-          eq(slackAccounts.status, "connected"),
-          eq(slackAccounts.slackTeamId, row.teamId),
-        ),
-      )
-      .where(
-        and(
-          eq(slackChannelMembers.workspaceId, member.workspaceId),
-          eq(slackChannelMembers.slackChannelId, row.slackChannelId),
-        ),
-      )
-      .pipe(Effect.mapError(toDatabaseError));
-    return { ...row, memberSlackUserIds: members.map((entry) => entry.slackUserId) };
-  }).pipe(Effect.withSpan("findSlackChannelForLink"));

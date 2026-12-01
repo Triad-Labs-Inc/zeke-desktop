@@ -287,23 +287,27 @@ describe("one's own Slack account", () => {
           assert.strictEqual(team.slack.liveTokens().length, 1);
           assert.strictEqual(slackChangedFor(team).length, told + 1);
 
-          // Ada removes the app's access in Slack: her account shows it.
+          // Ada removes the app's access in Slack: her account shows it, and
+          // since hers was the last connected one, the workspace is
+          // disconnected by Slack too, until an owner or admin connects it.
           yield* team.fetchSlack(
             slackEventsPath,
             yield* signedEventRequest(
               slackEvents.tokensRevoked(team.slack.teams.test.id, [team.slack.people.ada.id]),
             ),
           );
-          assert.strictEqual((yield* getConnection(team, team.ada)).account?.status, "revoked");
-          const again = yield* connectUntilCode(team, team.ada, team.slack.people.ada, undefined, {
-            purpose: "own",
-          });
+          const ended = yield* getConnection(team, team.ada);
+          assert.strictEqual(ended.account?.status, "revoked");
+          assert.strictEqual(ended.workspace?.status, "disconnected");
+          assert.strictEqual(ended.workspace?.disconnectedBy, "slack");
+          const again = yield* connectUntilCode(team, team.ada, team.slack.people.ada);
           const reconnected = yield* expectJson(
             yield* finish(team, team.ada, again.finishCode),
             200,
             SlackConnectFinished,
           );
           assert.strictEqual(reconnected.connection.account?.status, "connected");
+          assert.strictEqual(reconnected.connection.workspace?.status, "connected");
         }),
       ),
     timeout,

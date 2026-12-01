@@ -52,6 +52,9 @@ import {
  * - Slack's `Retry-After` is waited out within the budget, or saved as
  *   the read's pause for the hourly sweep. A cursor Slack no longer takes
  *   (`invalid_cursor`) starts the phase's pages again.
+ * - A save that answers `false` (the lease was taken, the read was made
+ *   due afresh, the workspace disconnected) ends the run and gives back
+ *   what lease it may still hold, so the next run never waits for it.
  *
  * Every failure is logged as a fixed sentence: never a token, a name or an id.
  */
@@ -269,6 +272,8 @@ export const makeChannelsReader = (deps: {
             }),
           );
           if (!saved) {
+            // The lease or the read moved on: give back what this run may still hold.
+            yield* release(lease, true);
             return nothingDone;
           }
           if (answer.success.nextCursor === null) {
@@ -297,6 +302,9 @@ export const makeChannelsReader = (deps: {
             continue;
           }
           const ended = yield* run(endSlackChannelsRead({ lease }));
+          if (!ended) {
+            yield* release(lease, true);
+          }
           return { ended };
         }
         const done = (skipped: boolean) =>
@@ -340,6 +348,7 @@ export const makeChannelsReader = (deps: {
           // A dead token (marked by `withToken`) counts as done: the
           // account is no longer connected, so its rows go at the end.
           if (!(yield* done(step.kind === "skip"))) {
+            yield* release(lease, true);
             return nothingDone;
           }
           member = entry.slackUserId;
@@ -355,6 +364,7 @@ export const makeChannelsReader = (deps: {
           }),
         );
         if (!saved) {
+          yield* release(lease, true);
           return nothingDone;
         }
         member = entry.slackUserId;
