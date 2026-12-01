@@ -945,7 +945,7 @@ describe("what members write in a channel synced with Slack", () => {
               ts: nowTs(-340 + index * 3),
             });
           }
-          team.slack.capHistoryPages(15);
+          team.slack.capMessagesPerCall(15);
           const historyCalls = () =>
             team.slack.calls.filter((call) => call === "conversations.history").length;
           team.slack.rateLimitCall("conversations.history", historyCalls() + 2, 60);
