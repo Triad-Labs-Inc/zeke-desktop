@@ -808,6 +808,7 @@ export const mapSlackPost = (
         yield* lockChannelRow(tx, job.workspaceId, job.channelId);
         const inserted = yield* insertMapRow(tx, {
           workspaceId: job.workspaceId,
+          channelId: job.channelId,
           slackChannelId: input.slackChannelId,
           slackTs: input.slackTs,
           messageId: job.messageId,
@@ -820,6 +821,7 @@ export const mapSlackPost = (
               sql`select message_id from slack_messages
                 where workspace_id = ${job.workspaceId}::uuid
                   and slack_channel_id = ${input.slackChannelId}
+                  and channel_id = ${job.channelId}::uuid
                   and slack_ts = ${input.slackTs}`,
               "objects",
             )
@@ -844,13 +846,15 @@ export const mapSlackPost = (
   }).pipe(Effect.withSpan("mapSlackPost"));
 
 /**
- * The map's row for a message posted from Zeke, unless the map holds the
- * `ts` or the message already (both unique): answers whether it wrote one.
+ * The map's row for a message posted from Zeke, keyed by the link's Zeke
+ * channel as every map row is, unless the map holds the `ts` there or the
+ * message already (both unique): answers whether it wrote one.
  */
 const insertMapRow = (
   tx: Transaction,
   row: {
     readonly workspaceId: string;
+    readonly channelId: string;
     readonly slackChannelId: string;
     readonly slackTs: string;
     readonly messageId: string;
@@ -859,9 +863,10 @@ const insertMapRow = (
   tx
     .execute<{ readonly slack_ts: string }>(
       sql`insert into slack_messages
-          (workspace_id, slack_channel_id, slack_ts, message_id, origin, version_ts)
-        select ${row.workspaceId}::uuid, ${row.slackChannelId}, ${row.slackTs},
-          ${row.messageId}::uuid, 'zeke', ${row.slackTs}
+          (workspace_id, slack_channel_id, channel_id, slack_ts, message_id, origin,
+            version_ts)
+        select ${row.workspaceId}::uuid, ${row.slackChannelId}, ${row.channelId}::uuid,
+          ${row.slackTs}, ${row.messageId}::uuid, 'zeke', ${row.slackTs}
         where exists (
           select 1 from slack_channels as slack_channel
           where slack_channel.workspace_id = ${row.workspaceId}::uuid
@@ -943,23 +948,26 @@ export const adoptSlackPost = (
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         yield* lockChannelRow(tx, linked.workspaceId, linked.channelId);
-        const [job] = yield* tx
-          .select({ messageId: slackOutbound.messageId })
-          .from(slackOutbound)
-          .where(
-            and(
-              eq(slackOutbound.id, input.jobId),
-              eq(slackOutbound.linkId, linked.linkId),
-              sql`${slackOutbound.state} in ('posting', 'unknown')`,
-            ),
-          )
-          // Read, not locked: the lock order takes the map before the job.
-          .pipe(Effect.mapError(toDatabaseError));
+        const [job] = yield* (
+          tx
+            .select({ messageId: slackOutbound.messageId })
+            .from(slackOutbound)
+            .where(
+              and(
+                eq(slackOutbound.id, input.jobId),
+                eq(slackOutbound.linkId, linked.linkId),
+                sql`${slackOutbound.state} in ('posting', 'unknown')`,
+              ),
+            )
+            // Read, not locked: the lock order takes the map before the job.
+            .pipe(Effect.mapError(toDatabaseError))
+        );
         if (job === undefined) {
           return false;
         }
         const mapped = yield* insertMapRow(tx, {
           workspaceId: linked.workspaceId,
+          channelId: linked.channelId,
           slackChannelId: linked.slackChannelId,
           slackTs: input.slackTs,
           messageId: job.messageId,
@@ -1027,6 +1035,7 @@ export const isSlackEditEcho = (
                 then ${input.editedTs} else mapped.version_ts end
               where mapped.workspace_id = ${linked.workspaceId}::uuid
                 and mapped.slack_channel_id = ${linked.slackChannelId}
+                and mapped.channel_id = ${linked.channelId}::uuid
                 and mapped.slack_ts = ${input.slackTs}
                 and mapped.message_id is not null
                 and exists (
@@ -1076,6 +1085,7 @@ export const isSlackReactionEcho = (
             join ${slackOutbound} as job on job.message_id = mapped.message_id
             where mapped.workspace_id = ${linked.workspaceId}::uuid
               and mapped.slack_channel_id = ${linked.slackChannelId}
+              and mapped.channel_id = ${linked.channelId}::uuid
               and mapped.slack_ts = ${input.slackTs}
               and job.kind = 'reaction'
               and job.emoji = ${input.emoji}
