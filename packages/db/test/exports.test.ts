@@ -90,7 +90,6 @@ describe("@zeke/db exports", () => {
       "findSlackAccountToken",
       "findSlackChannelRow",
       "findSlackAuthor",
-      "findSlackChannelForLink",
       "findSlackConnectFinish",
       "findSlackConnection",
       "findSlackLinkToRead",
