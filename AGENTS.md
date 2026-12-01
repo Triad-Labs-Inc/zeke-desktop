@@ -2996,10 +2996,12 @@ the steps are the header of
   (`joined_event_time`, `left_event_time`, `public_event_time`,
   `unarchive_event_time`, `renamed_event_time`, `shared_event_time`),
   and Zeke's (`*_marked_at`, `left_at`, `seen_at`) against a read's
-  start. A read an event makes due starts strictly after the event's
-  marks (`readStartsNow`, `now()` plus a microsecond), so its pages can
-  correct a wrong mark; a page whose read started at or before a mark
-  keeps it.
+  start. Marks take `now()`; a read made due starts at
+  `clock_timestamp()` plus a microsecond, after the Slack lock
+  (`readStartsNow`), so it starts after every mark made before it, even
+  one by a transaction that began later but took the lock first, and its
+  pages can correct a wrong mark; a page whose read started at or before
+  a mark keeps it. A page writes memberships only of a connected account.
 - So: a page whose read started before a leave never puts the person
   back (`slack_channel_departures`, pruned a day after and only before
   every person read under way), nor does a join Slack dispatched at or

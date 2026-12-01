@@ -148,15 +148,19 @@ import {
  * the memberships, the links, then the channel rows deleted, since a
  * cascade from them would take memberships and links before the
  * departures). Every write that ends accounts deletes their membership
- * rows after them and before the links (`forgetSlackMembershipsOf`), the
- * Slack lock held or not: it only deletes. No channel write (a send, a rename, a leave) takes the
- * Slack lock or a Slack row, so a link may hold a channel row while it
- * waits for the Slack lock. The Slack lock is there because the
- * first connection has no `slack_workspaces` row to lock: two admins
- * finishing at once for two Slack workspaces would each find none, and
- * the second would take the workspace over. Every write of steps 9 to 11
- * holds it, but for that deletion of memberships; the lease's one-statement steps (claim, pause, release, the
- * sweep's due reads) take a read's row alone. A write that makes someone
+ * rows after them and before the links (`forgetSlackMembershipsOf`),
+ * with the Slack lock or without it.
+ *
+ * No channel write (a send, a rename, a leave) takes the Slack lock or a
+ * Slack row, so a link may hold a channel row while it waits for the
+ * Slack lock. The Slack lock is there because the first connection has no
+ * `slack_workspaces` row to lock: two admins finishing at once for two
+ * Slack workspaces would each find none, and the second would take the
+ * workspace over. Every write of steps 9 to 11 holds it, except
+ * `forgetSlackMembershipsOf`, which only deletes (a page saved later puts
+ * nobody back: it writes memberships only of a connected account). The
+ * lease's one-statement steps (claim, pause, release, the sweep's due
+ * reads) take a read's row alone. A write that makes someone
  * with no active row active (an end date extended, a lapsed guest's new
  * role, an invite accepted) ends their `slack_people` matches after their
  * member row, skipping the Slack lock, as a removal does

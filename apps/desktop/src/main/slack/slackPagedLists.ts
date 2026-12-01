@@ -37,7 +37,7 @@ import { isOnScreen, type SlackState } from "./slackLists.ts";
  *   it, a refusal, an unreachable server) leaves the row `outdated`: it
  *   may show its old state, so its action is not offered until a page
  *   that started after brings the row (or shows it is gone). A reload
- *   that fails keeps it so, and its Try again ends it.
+ *   that fails keeps it so, and the tab's Try again (a reload) ends it.
  */
 
 /** One tab's pages for one search, with its rows' actions. */
@@ -301,6 +301,7 @@ export const finishTabLoad = <Row extends { readonly id: string }, Failure, Extr
   const page = kind.readPage(answer.page);
   const known = new Set(list.load.more ? list.rows.map((row) => row.id) : []);
   const inPage = new Set(page.rows.map((row) => row.id));
+  const more = list.load.more;
   return [
     reloadNow,
     withList(kind, state, {
@@ -308,7 +309,7 @@ export const finishTabLoad = <Row extends { readonly id: string }, Failure, Extr
       // A first page started after says every row as it is now (those left
       // out are gone); a next page only its own rows.
       outdated: list.outdated.filter(
-        (entry) => entry.after >= number || (list.load?.more === true && !inPage.has(entry.id)),
+        (entry) => entry.after >= number || (more && !inPage.has(entry.id)),
       ),
       status: "loaded",
       refused: false,

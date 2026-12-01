@@ -331,6 +331,22 @@ export const unlinkNowPrivateLinks = (
           Effect.map((rows) => rows.map((row) => row.channelId)),
         );
 
+/**
+ * When a read made due inside a write begins: the clock as the statement
+ * runs, after the write took the Slack lock, plus a microsecond. Marks use
+ * `now()`, their transaction's start, which is earlier still; and every
+ * mark another write made before this one took the lock is earlier too,
+ * whenever that write's transaction began. So the read's pages count over
+ * every mark made before it ({@link pageKeepsEvent} keeps an event's word
+ * only over a read that started at or before it). A read started at its
+ * own transaction's `now()` could start before a mark another
+ * transaction, begun later but locked first, made: its pages could never
+ * correct that mark, and a channel would stay private or archived, or a
+ * person out of it, until the next day's read. Only for writes that hold
+ * the Slack lock.
+ */
+export const readStartsNow = sql`clock_timestamp() + interval '1 microsecond'`;
+
 /** A fresh read, from the first page of its first phase. */
 export const freshRead = {
   due: true,
@@ -339,8 +355,7 @@ export const freshRead = {
   cursor: null,
   memberSlackUserId: null,
   skipped: false,
-  // After every mark the write that makes it due sets (`readStartsNow`).
-  startedAt: sql`now() + interval '1 microsecond'`,
+  startedAt: readStartsNow,
 };
 
 /**
@@ -351,7 +366,7 @@ export const freshRead = {
 export const restartChannelsRead = (tx: Transaction, workspaceId: string) =>
   tx
     .insert(slackChannelReads)
-    .values({ workspaceId, due: true, phase: "list" })
+    .values({ workspaceId, due: true, phase: "list", startedAt: readStartsNow })
     .onConflictDoUpdate({
       target: slackChannelReads.workspaceId,
       set: { ...freshRead, leaseId: null, leaseUntil: null },
@@ -371,7 +386,7 @@ export const forgetSlackChannelsOf = (tx: Transaction, workspaceId: string) =>
   Effect.gen(function* () {
     yield* tx
       .insert(slackChannelReads)
-      .values({ workspaceId, due: true, phase: "list" })
+      .values({ workspaceId, due: true, phase: "list", startedAt: readStartsNow })
       .onConflictDoUpdate({
         target: slackChannelReads.workspaceId,
         set: {
@@ -481,16 +496,6 @@ const newestTime = (column: SQLWrapper, eventTime: SQL | null) =>
 
 /** A number Postgres answered as float8, or `null`. */
 const asSeconds = (value: number | string | null) => (value === null ? null : Number(value));
-
-/**
- * When a read made due inside a write begins: strictly after every mark
- * that write sets at `now()` (its transaction's time), so the read's pages
- * count over those marks ({@link pageKeepsEvent} keeps an event's word
- * only over a read that started at or before it). A read whose pages
- * could never correct a wrong mark would leave a channel private or
- * archived, or a person out of it, until the next day's read.
- */
-export const readStartsNow = sql`now() + interval '1 microsecond'`;
 
 /**
  * What an event will write, gathered first so the writes run in the lock
@@ -677,8 +682,11 @@ export const applySlackChannelEvent = (input: {
          */
         const makePrivate = (slackChannelId: string, wasPublic: boolean) => {
           if (wasPublic) wantRead("restart");
+          // Shown changed only when it was public: a fresh mark alone shows nothing.
           plan.channelWrites.push(
-            setField(slackChannelId, { isPrivate: true, markedPrivateAt: sql`now()` }),
+            setField(slackChannelId, { isPrivate: true, markedPrivateAt: sql`now()` }).pipe(
+              Effect.as(false),
+            ),
           );
           plan.privateIds.push(slackChannelId);
           plan.changed ||= wasPublic;
@@ -728,11 +736,13 @@ export const applySlackChannelEvent = (input: {
             if (!event.archived) {
               // Only a read unarchives: Slack confirms it there.
               wantRead("restart");
-              plan.channelWrites.push(
-                setField(event.slackChannelId, {
-                  unarchiveEventTime: newest(slackChannels.unarchiveEventTime),
-                }).pipe(Effect.as(false)),
-              );
+              if (eventTime !== null) {
+                plan.channelWrites.push(
+                  setField(event.slackChannelId, {
+                    unarchiveEventTime: newest(slackChannels.unarchiveEventTime),
+                  }).pipe(Effect.as(false)),
+                );
+              }
               break;
             }
             if (orderOf(seconds, row.unarchiveEventTime) === "older") break;
@@ -793,24 +803,22 @@ export const applySlackChannelEvent = (input: {
             break;
           case "idChanged": {
             const bothIds = [event.oldChannelId, event.newChannelId];
+            const eitherId = sql.join(
+              bothIds.map((id) => sql`${id}`),
+              sql`, `,
+            );
             // Who is or was in either: their own channels say where they are now.
             const people = yield* tx
               .execute<{ slack_user_id: string }>(
                 sql`select ${slackChannelMembers.slackUserId} as slack_user_id
                   from ${slackChannelMembers}
                   where ${slackChannelMembers.workspaceId} = ${workspaceId}
-                    and ${slackChannelMembers.slackChannelId} in (${sql.join(
-                      bothIds.map((id) => sql`${id}`),
-                      sql`, `,
-                    )})
+                    and ${slackChannelMembers.slackChannelId} in (${eitherId})
                   union
                   select ${slackChannelDepartures.slackUserId}
                   from ${slackChannelDepartures}
                   where ${slackChannelDepartures.workspaceId} = ${workspaceId}
-                    and ${slackChannelDepartures.slackChannelId} in (${sql.join(
-                      bothIds.map((id) => sql`${id}`),
-                      sql`, `,
-                    )})`,
+                    and ${slackChannelDepartures.slackChannelId} in (${eitherId})`,
               )
               .pipe(Effect.mapError(toDatabaseError));
             for (const person of people.rows) {
@@ -818,6 +826,9 @@ export const applySlackChannelEvent = (input: {
             }
             wantRead("restart");
             plan.privateIds.push(...bothIds);
+            // It writes steps 10 to 12 itself (channels, departures and
+            // memberships, links): no member write may follow it, and none
+            // is planned for this kind.
             plan.channelWrites.push(
               mergeChannelIds(tx, workspaceId, event).pipe(
                 Effect.map((merged) => {
@@ -923,7 +934,7 @@ export const applySlackChannelEvent = (input: {
             // the leave wins, and Slack's own list of their channels says.
             if (
               departure !== undefined &&
-              (seconds === null || leftEventTime === null || leftEventTime >= seconds)
+              (leftEventTime === null || orderOf(seconds, leftEventTime) !== "newer")
             ) {
               plan.personReads.add(slackUserId);
               break;
@@ -1227,7 +1238,7 @@ const mergeDepartures = (
 const markDue = (tx: Transaction, workspaceId: string) =>
   tx
     .insert(slackChannelReads)
-    .values({ workspaceId, due: true, phase: "list" })
+    .values({ workspaceId, due: true, phase: "list", startedAt: readStartsNow })
     .onConflictDoUpdate({
       target: slackChannelReads.workspaceId,
       set: freshRead,

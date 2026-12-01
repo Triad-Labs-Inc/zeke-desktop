@@ -265,8 +265,9 @@ function ChannelRows({
             aria-label={`Link ${spacedChannelName(row.name)}`}
             aria-describedby={describedBy === "" ? undefined : describedBy}
             checked={link !== null}
-            // Off-limits for a member, and while its link saves, it stays
-            // focusable: the focus the dialog gave back to it stays.
+            // Off-limits for a member, and while its link saves or is
+            // outdated, it stays focusable: the focus the dialog gave back
+            // to it stays.
             unavailable={!canManage || saving || outdated}
             onCheckedChange={(on) => onSwitch(row, on, switchRef.current)}
           />

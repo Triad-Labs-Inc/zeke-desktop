@@ -19,6 +19,7 @@ import {
   slackWorkspaces,
 } from "./schema.ts";
 import {
+  forgetSlackMembershipsOf,
   freshRead,
   isSlackIdShape,
   markPersonReadDue,
@@ -152,7 +153,12 @@ export const requestSlackChannelsRefresh = (
         }
         return yield* tx
           .insert(slackChannelReads)
-          .values({ workspaceId: member.workspaceId, due: true, phase: "list" })
+          .values({
+            workspaceId: member.workspaceId,
+            due: true,
+            phase: "list",
+            startedAt: readStartsNow,
+          })
           .onConflictDoUpdate({
             target: slackChannelReads.workspaceId,
             set: freshRead,
@@ -413,7 +419,25 @@ const savePersonChannels = (
             .pipe(Effect.mapError(toDatabaseError));
     const leftIds = new Set(left.map((row) => row.slackChannelId));
     const stillIn = upserted.written.filter((slackChannelId) => !leftIds.has(slackChannelId));
-    if (stillIn.length > 0) {
+    // Only while their account is connected: a disconnect deletes their
+    // rows without the Slack lock (`forgetSlackMembershipsOf`), and a page
+    // fetched before it must not put them back.
+    const connected =
+      stillIn.length === 0
+        ? false
+        : (yield* tx
+            .select({ slackUserId: slackAccounts.slackUserId })
+            .from(slackAccounts)
+            .where(
+              and(
+                eq(slackAccounts.workspaceId, lease.workspaceId),
+                eq(slackAccounts.slackUserId, slackUserId),
+                eq(slackAccounts.status, "connected"),
+              ),
+            )
+            .limit(1)
+            .pipe(Effect.mapError(toDatabaseError))).length > 0;
+    if (connected) {
       yield* tx
         .insert(slackChannelMembers)
         .values(
@@ -709,18 +733,7 @@ export const endSlackChannelsRead = (input: {
             ),
           )
           .pipe(Effect.mapError(toDatabaseError));
-        yield* tx
-          .delete(slackChannelMembers)
-          .where(
-            and(
-              eq(slackChannelMembers.workspaceId, lease.workspaceId),
-              sql`not exists (select 1 from ${slackAccounts}
-                where ${slackAccounts.workspaceId} = ${slackChannelMembers.workspaceId}
-                  and ${slackAccounts.slackUserId} = ${slackChannelMembers.slackUserId}
-                  and ${slackAccounts.status} = 'connected')`,
-            ),
-          )
-          .pipe(Effect.mapError(toDatabaseError));
+        yield* forgetSlackMembershipsOf(tx, lease.workspaceId, "all");
         yield* tx
           .update(slackChannelReads)
           .set({
