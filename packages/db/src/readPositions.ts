@@ -1,6 +1,7 @@
 import { slackReadMarkScopes } from "@zeke/shared/slackReadMarks";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { and, type AnyColumn, eq, exists, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { Effect } from "effect";
 import { Database, type DatabaseError, drizzleOf, toDatabaseError } from "./Database.ts";
 import type { ChannelAccess } from "./channels.ts";
@@ -97,11 +98,15 @@ export const unreadCountOf = (row: {
  * first; another value is a defect here.
  *
  * The same statement answers `slackReadMark`: whether the channel may need
- * a read mark in Slack for the person (it has an active link of a
- * connected workspace, and their own connected account there granted the
- * scopes of read marks, `grantsReadMarks`, and Slack has not refused one).
- * It costs one probe of `slack_links_active_channel_idx`, which finds no
- * row for a channel not linked, and the account's primary key. The server
+ * a read mark in Slack for the person: the position moved (the row as the
+ * statement found it, `before`, joined by its primary key), the channel
+ * has an active link of a connected workspace, and their own connected
+ * account there granted the scopes of read marks (`grantsReadMarks`) and
+ * Slack has not refused one. It costs the row's primary key again, one
+ * probe of `slack_links_active_channel_idx`, which finds no row for a
+ * channel not linked, and the account's primary key. Under a concurrent
+ * mark `before` can be the older row, which can only say "moved" once
+ * more: an extra queue message the consumer drops, never a lost one. The server
  * then hands the queue a mark, and its consumer checks everything again
  * (`slackReadMarks.ts`); nothing here writes for Slack.
  */
@@ -138,17 +143,23 @@ export const markChannelRead = (
       .set({
         lastReadSequence: sql`greatest(${channelMembers.lastReadSequence}, least(${sequence}::bigint, ${latestSequenceOf(access.workspaceId, access.channelId)}))`,
       })
+      .from(before)
       .where(
         and(
           eq(channelMembers.workspaceId, access.workspaceId),
           eq(channelMembers.channelId, access.channelId),
           eq(channelMembers.userId, access.userId),
+          eq(before.channelId, channelMembers.channelId),
+          eq(before.userId, channelMembers.userId),
           isStillMember,
         ),
       )
       .returning({
         lastReadSequence: channelMembers.lastReadSequence,
-        slackReadMark: mayMarkInSlack(access),
+        slackReadMark:
+          sql<boolean>`(${channelMembers.lastReadSequence} > ${before.lastReadSequence} and ${mayMarkInSlack(access)})`.mapWith(
+            (value: unknown) => value === true,
+          ),
       })
       .pipe(Effect.mapError(toDatabaseError));
     if (row === undefined) {
@@ -163,6 +174,9 @@ export const markChannelRead = (
  * `grantsReadMarks` reads them: Slack's comma-separated list holding both
  * of `slackReadMarkScopes`.
  */
+/** The person's `channel_members` row as the mark found it, before its update. */
+const before = alias(channelMembers, "before");
+
 const mayMarkInSlack = (access: ChannelAccess) =>
   sql<boolean>`exists (
     select 1 from slack_links as link
@@ -181,4 +195,4 @@ const mayMarkInSlack = (access: ChannelAccess) =>
     where link.channel_id = ${access.channelId}::uuid
       and link.workspace_id = ${access.workspaceId}::uuid
       and link.status = 'active'
-  )`.mapWith((value: unknown) => value === true);
+  )`;
