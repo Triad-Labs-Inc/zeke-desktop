@@ -312,6 +312,8 @@ describe("@zeke/db exports", () => {
       "insertSlackMessagesForTests",
       "insertSlackPeopleForTests",
       "loseSlackReadMarksForTests",
+      "makeScopedAuthDatabaseForTests",
+      "makeScopedDatabaseForTests",
       "makeSlackEventsDueForTests",
       "makeSlackFilesDueAgoForTests",
       "makeSlackFilesDueForTests",
