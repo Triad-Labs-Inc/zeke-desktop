@@ -209,14 +209,16 @@ Files go both ways, within Zeke's limit of 100 MB a file.
 ### Read marks
 
 When a person reads a linked channel in Zeke, Zeke marks it read in
-Slack as them (`conversations.mark`), up to the newest Slack message they
-read in Zeke.
+Slack as them (`conversations.mark`), up to the newest top-level Slack
+message they read in Zeke (a reply also sent to the channel is never the
+mark itself: Slack documents a message's `ts` for it, not a reply's).
 
 - Only with their own connected account, only if it granted
   `channels:write` and `groups:write`, only while `SLACK_READ_MARKS` is
   not `off`, and only while they are still in the channel.
 - The mark route adds nothing but its one statement's answer and, when
-  that says a mark may be needed, one queue message of ids. The first mark
+  that says the position moved and a mark may be needed, one queue
+  message of ids; a read that moves nothing queues nothing. The first mark
   waits 5 seconds (Slack's advice); then at most one call goes per person
   and channel a minute (`slack_read_marks.due_at` keeps one queue message
   promised, the others are dropped, and the promised one reads the newest
@@ -230,7 +232,10 @@ read in Zeke.
   before it), and never back: nothing at or before what Zeke set, or
   found Slack already at, goes again (if Slack does not answer its
   cursor, Zeke goes only by what it set itself, and stops asking that
-  workspace until the Worker restarts).
+  workspace until the Worker restarts; someone Zeke never marked is then
+  not marked at all).
+- Someone not in the Slack channel (Slack's answer says so, or refuses
+  the mark) spends no mark: their marks in that channel wait an hour.
 - Nothing is marked while a Slack message of that channel at or before
   the target waits in `slack_inbox` (held for the link's boundary or a
   thread, or retried): Zeke has not stored it, so nobody read it. Nor
@@ -444,6 +449,14 @@ by kind` stays under 1,000 a workspace; past that new events wait.
   email, a text or an id.
 
 ### Known limits
+
+- **Read marks without Slack's cursor.** If Slack's `conversations.info`
+  stops answering `last_read` to members of a channel, that workspace's
+  marks (until the Worker restarts) go only by what Zeke set: a person
+  Zeke never marked there is not marked at all, and a person who read
+  further in Slack since Zeke's last mark can have their cursor moved
+  back to the newest message they read in Zeke. A `last_read` that is not
+  a Slack `ts` skips that mark.
 
 - **Another Slack workspace.** Disconnecting and connecting a different
   Slack workspace keeps every message; the old workspace's people leave

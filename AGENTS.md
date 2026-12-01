@@ -3875,17 +3875,18 @@ Reading a synced channel in Zeke marks it read in Slack as the reader
 `@zeke/shared/slackReadMarks`. The traps:
 
 - The mark route stays one statement: `markChannelRead`'s update answers
-  `slackReadMark` from a subquery (the active link's index, the
-  account's primary key), and only then does the route hand the live
-  queue one message of ids. Never add a statement or a Slack call to
+  `slackReadMark` from its `before` row (the position moved) and a
+  subquery (the active link's index, the account's primary key), and
+  only then does the route hand the live queue one message of ids. Never add a statement or a Slack call to
   it; the consumer checks everything again.
 - One call per person and channel per `slackReadMarkSpacingSeconds`:
   `claimSlackReadMark` keeps one queue message promised per row
   (`due_at`) and drops the others; the promised one reads the position
   when it runs. A message arriving up to two seconds early is still the
   promised one: dropping it would lose the mark until the sweep.
-- What is marked: the newest mapped, shown, main-list message at or below
-  the position, and before every mapped one past it (Zeke numbers a late
+- What is marked: the newest mapped, shown, top-level message at or below
+  the position (a reply also sent to the channel counts on both sides but
+  is never the target), and before every mapped one past it (Zeke numbers a late
   Slack message after newer ones; marking past it would mark it read for
   someone who did not read it). Both sides walk at most
   `slackReadMarkWindow` rows of `messages_main_list_idx`, and a full
@@ -3901,8 +3902,10 @@ Reading a synced channel in Zeke marks it read in Slack as the reader
   pause there skips the mark: never mark blind. An answer without
   `last_read` that says `is_member: true` stops those reads for that
   workspace in that Worker (`withoutLastRead`, memory only), and marks go
-  by `marked_ts` alone. A non-member's answer never does: Slack gives
-  `last_read` only to a member.
+  by `marked_ts` alone, and a person with no `marked_ts` is not marked;
+  a `last_read` that fails `isSlackTs` skips too. A non-member's answer
+  never sets it (Slack gives `last_read` only to a member); `is_member:
+false` or `not_in_channel` waits that person and channel an hour.
 - `missing_scope` sets `slack_accounts.read_marks_refused_at`, which
   only a finish clears; the view's `account.readMarks` says why marks
   are off (`readMarkStateOf` in `Slack.ts`).
