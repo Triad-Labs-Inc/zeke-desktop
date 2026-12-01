@@ -102,7 +102,8 @@ const downloadSlackFile = (
     const rooms = yield* Rooms;
     const lease = {
       userId: access.userId,
-      fileKey: `${access.channelId} ${messageId} ${position}`,
+      // The database reads the UUID in any case: one file, one key.
+      fileKey: `${access.channelId} ${messageId.toLowerCase()} ${position}`,
       leaseId: crypto.randomUUID(),
     };
     if (!(yield* rooms.admitSlackDownload(access.workspaceId, lease))) {
