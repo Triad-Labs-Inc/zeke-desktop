@@ -81,13 +81,28 @@ the Slack app and giving the server its secrets is
   owner or admin connects a disconnected workspace again from its card).
   Reading the people goes through the same check, with each connected
   member's token in turn.
+- **Channels.** Right after the workspace connects, after anyone
+  connects their own account, on Refresh from Slack and once a day, the
+  server reads the Slack workspace's channels: `conversations.list` with
+  one connected token (a page of 200 every 3 seconds), then
+  `users.conversations` with each connected person's own token, for
+  their private channels and which channels they are in. Like the
+  people's read it saves its place and goes on in the hourly sweep.
+- **Linking.** An owner or admin turns a channel's switch on in
+  Settings › Slack › Channels and picks a new or an existing Zeke
+  channel. The server reads the Slack channel's newest message first
+  (`conversations.history`) with the token of someone connected who can
+  read it. Turning the switch off keeps the Zeke channel and its
+  messages. Disconnecting the workspace (by an admin, or by Slack: an uninstall or
+  its last token found dead) turns every link off.
 - **Events.** Slack posts to `/api/slack/events`. The server checks
   Slack's signature and timestamp (five minutes either way) before reading
   anything, and answers at once. It acts on `tokens_revoked` (that
   person's account shows as disconnected by Slack), `app_uninstalled`
-  (the workspace shows as disconnected by Slack), and `user_change` and
-  `team_join` (one person saved again); every other event is answered and
-  dropped.
+  (the workspace shows as disconnected by Slack), `user_change` and
+  `team_join` (one person saved again), and the channel events (a
+  rename, an archive, a delete, a share, a new channel id, connected
+  people joining or leaving); every other event is answered and dropped.
 
 ## Without Slack
 
@@ -96,6 +111,27 @@ says "Slack is not set up on this server", and `/api/slack/events`
 answers 404. Some but not all of the secrets, or an encryption key that is
 not 32 bytes, stop the server at start-up with a message naming the
 problem.
+
+## What "Needs attention" means and what to do
+
+A linked channel in Settings › Slack › Channels shows "Needs attention"
+with one line. Each means Slack sends Zeke nothing from that channel:
+
+- **"Nobody who connected their Slack is in it."** Slack sends a user
+  token's events only for channels its person is in. Someone who
+  connected their Slack account in Zeke joins the channel in Slack; the
+  status clears with Slack's `member_joined_channel`, or at the next
+  Refresh from Slack.
+- **"Zeke can't read it in Slack."** The last full read did not see the
+  channel: it was deleted, or it is private and nobody connected is in it
+  any more. Someone connected joins it in Slack, then Refresh from Slack.
+- **"It is archived in Slack."** Unarchive it in Slack, or turn the link
+  off.
+- **"It was deleted in Slack."** Turn the link off; what was already
+  copied stays in Zeke.
+
+If every connected person's token was ended by Slack, every link shows
+the first line: people connect their own accounts again.
 
 ## When something is wrong
 

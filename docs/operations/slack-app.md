@@ -146,7 +146,7 @@ All are user events, sent for what the connected people can see:
 `channel_rename`, `group_rename`, `channel_archive`, `channel_deleted`,
 `channel_left`, `group_left`, `member_joined_channel`,
 `member_left_channel`, `channel_shared`, `channel_unshared`,
-`file_shared`, `file_change`, `file_deleted`, `user_change`, `team_join`,
+`channel_id_changed`, `group_deleted`, `file_shared`, `file_change`, `file_deleted`, `user_change`, `team_join`,
 `tokens_revoked` and `app_uninstalled`.
 
 `tokens_revoked` and `app_uninstalled` are app events, which need no scope
@@ -155,9 +155,14 @@ bot, the user events are the only place to list them; Slack's documents
 do not say whether it accepts them there. If Slack refuses the manifest
 for them, delete those two lines: Zeke then learns of a revoked token at
 its next call to Slack instead. `channel_id_changed` (a private channel
-shared with another company gets a new id) is not listed yet, for the
-same reason, until linking private channels needs it
-([channel_id_changed](https://docs.slack.dev/reference/events/channel_id_changed)).
+shared with another company gets a new id;
+[channel_id_changed](https://docs.slack.dev/reference/events/channel_id_changed))
+needs no scope either, and the same doubt applies: if Slack refuses it
+there, delete its line, and the next read of the channels finds the new
+id (the link then needs turning on again). Slack documents
+`group_archive`, `group_unarchive` and `channel_unarchive` for its old
+RTM API only; Zeke reads them from the `message` events of those
+subtypes, which `message.channels` and `message.groups` deliver.
 
 ## Known risks
 

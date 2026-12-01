@@ -311,13 +311,14 @@ A pnpm workspace run by Turborepo.
   `slackRoutes.ts`, the routes; `callbackPage.ts`, the page Slack sends
   the browser back to; `peopleRead.ts`, reading Slack's people;
   `slackUsers.ts`, a Slack user object read into what is kept;
-  `peopleCursor.ts`, the People tab's cursor); `slack/manifest.yaml`, the
-  Slack app's settings file; `test/fakeSlack.ts`, the local stand-in for
-  Slack the tests use, and `test/slackTestTeam.ts`, the Slack routes' test
-  harness. See "Slack bridge on the server" below. `scripts/devTunnel.ts`,
-  `tunnelConfig.ts` (the config file and the redaction) and
-  `tunnelChildren.ts` (the children, as process groups) are
-  `pnpm dev:tunnel`.
+  `peopleCursor.ts`, the People tab's cursor; `slackChannelsRead.ts`,
+  reading Slack's channels; `channelsCursor.ts`, the Channels tab's
+  cursor); `slack/manifest.yaml`, the Slack app's settings file;
+  `test/fakeSlack.ts`, the local stand-in for Slack the tests use, and
+  `test/slackTestTeam.ts`, the Slack routes' test harness. See "Slack
+  bridge on the server" below. `scripts/devTunnel.ts`, `tunnelConfig.ts`
+  (the config file and the redaction) and `tunnelChildren.ts` (the
+  children, as process groups) are `pnpm dev:tunnel`.
 - The server's database, in `apps/server/src`: `serverDatabase.ts`, which
   kind a Worker gets and how it connects in each phase;
   `DatabaseHyperdrive.ts`, the Hyperdrive connection;
@@ -354,8 +355,9 @@ A pnpm workspace run by Turborepo.
   strict Schema of the published `release-notes.json`. `Slack.ts` holds
   the Slack routes' Schemas, `DesktopSlack.ts` the window's view of them,
   and `desktopSlackLinks.ts` the app link that finishes a connection
-  (`<scheme>://slack#code=…`) and `slackPeopleLimits.ts` the People
-  tab's limits, with no Effect import.
+  (`<scheme>://slack#code=…`), `slackPeopleLimits.ts` the People
+  tab's limits and `slackChannelLimits.ts` the Channels tab's (with the
+  words of "Needs attention"), with no Effect import.
 - `packages/db`: the only code that talks to Postgres. It holds the Drizzle
   schema, the committed migrations that drizzle-kit generates from it, and
   the database connection, and the routing notes of live delivery
@@ -363,9 +365,10 @@ A pnpm workspace run by Turborepo.
   (`threadReads.ts`), and message files' rows (`messageFiles.ts`, which
   says the rules and re-exports `messageFileUploads.ts`,
   `messageFileReads.ts` and `messageFileRemoval.ts`), and a workspace's
-  Slack connection (`slackConnections.ts`) and the people read from its
+  Slack connection (`slackConnections.ts`), the people read from its
   Slack (`slackPeople.ts`, the rows and their matches; `slackPeopleReads.ts`,
-  reading them). It
+  reading them), its Slack channels (`slackChannels.ts`) and their links
+  to Zeke channels (`slackLinks.ts`). It
   exports operations and keeps its tables private, so the checks of design
   decision 1 live in one place. Better
   Auth's tables live here too, and reach Better Auth only through
@@ -478,7 +481,13 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    same Slack team, and answers ids and encrypted tokens only; a
    `user_change` or `team_join` event saves one person for the workspace
    whose connected row has the event's team, checked again under the
-   workspace's Slack lock.
+   workspace's Slack lock. Reading a workspace's Slack
+   channels acts the same way (`packages/db/src/slackChannels.ts` lists
+   its steps), and so does a channel event (`applySlackChannelEvent`). A
+   Slack message reaches a Zeke channel only through a `LinkedChannel`,
+   which only `findLinkedChannel` (`packages/db/src/slackLinks.ts`)
+   builds, from an active `slack_links` row of a workspace connected to
+   the event's team; the event's ids are lookup keys only.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -545,7 +554,8 @@ ui-sdk.dev) as the behaviour layer underneath.
   the dot of a link that works, such as Slack's "Connected"
   (`--connected`; `components/ui/status-dot.tsx` draws the three status
   dots, `connected`, `working` in clay and `attention` in
-  `--destructive`).
+  `--destructive`), and the small grey Slack mark after a linked
+  channel's name (`--slack-mark`).
 - **Dark mode is a `.dark` class on `<html>`** that follows the operating
   system. It is a class because theme exports put dark values under `.dark`.
   `public/appearance.js`, a classic script in `<head>`, sets it before the
@@ -2936,6 +2946,51 @@ the steps are the header of
 - A `user_change` (sent for status changes too) costs one upsert that
   writes nothing unless something kept changed, and tells the room only
   when the People tab would show something else (a new person, a match).
+- Slack's channels (`slack_channels`, `slack_channel_members`;
+  `slackChannels.ts` says the rules) are read in two phases:
+  `conversations.list` with one token (Tier 2, every public channel),
+  then `users.conversations` with each connected person's own token
+  (Tier 3: their private channels and which channels they are in, one
+  page per person, never a call per channel). The read is resumable like
+  the people's, runs after a connect (the workspace's or someone's own
+  account), on Refresh, when an event names a channel Zeke does not know,
+  and daily in the sweep. Each read stamps its `read_id` on what it sees;
+  its end marks the rest `gone`, unless a person was skipped.
+- "Needs attention" is worked out when the tab is read, never stored:
+  deleted, archived, `gone`, or nobody connected in it (membership rows
+  join the connected `slack_accounts`, so a disconnect needs no write
+  here). The window owns the words (`slackLinkAttentionLines`).
+- A link (`slackLinks.ts` says the rules) needs an owner or admin, by
+  the role read with the request before any Slack call and again, locked,
+  in the write. Before the write the server reads the Slack channel's
+  newest `ts` (`conversations.history`, `limit=1`) with a connected token
+  that can read it, as the link's `boundary_ts`. A link write locks
+  member rows, then the channel row (an existing channel, through
+  `lockChannel`), then the Slack lock, then `slack_workspaces` shared, so
+  an uninstall waits for it and then unlinks it. A Slack write that takes
+  a channel row takes it before the Slack lock.
+- Unlinking keeps the channel and its messages and the row (so linking
+  the same two again keeps `last_seen_ts`). Disconnecting the workspace,
+  by an admin or by Slack, unlinks every channel in the same transaction
+  (`unlinkAllSlackLinks`).
+- `GET channels` reads each channel's active link and its Slack name in
+  its one statement, through `slack_links_active_channel_idx` and
+  `slack_channels`' unique key (`channelListQuery`, with a plan test).
+  A link or an unlink tells the workspace `SlackChanged`, which also
+  makes apps reload their channel list (the Slack mark); a new channel's
+  people get their notes (`tellNotesChanged`).
+- Channel events: `channel_rename`, `group_rename`, `channel_archive`,
+  `channel_deleted`, `group_deleted`, `channel_shared`,
+  `channel_unshared`, `channel_id_changed` (the row takes the new id, and
+  members and links follow by `on update cascade`),
+  `member_joined_channel`, `member_left_channel`, and `channel_left` and
+  `group_left` (the leaver is the event's authorization). Slack documents
+  `group_archive` and the unarchives for RTM only, so they are read from
+  `message` events of those subtypes (`channelEventOf` in `slackRoutes.ts`).
+- The tests' sweep takes only the team's own workspaces
+  (`sweepsWorkspace` in `slackTestTeam.ts`): every test file shares one
+  database, and a read with another file's stand-in ends its tokens. A
+  test that needs a read to go on uses Refresh.
 
 ### Slack in the desktop app
 
@@ -2990,10 +3045,11 @@ the steps are the header of
   Connect again for the person's own account. The workspace's row no
   longer offers it. Its disconnect confirmation keeps the workspace it
   opened on (`slack-dialogs.tsx`).
-- A failed Refresh from Slack, own disconnect or match shows where it
-  was taken (the workspace's row, the own row, under the person's row),
-  with Try again (`refreshFailure`, `disconnectAccountFailure`,
-  `matchFailures` in the view); the page's notice is for the rest.
+- A failed Refresh from Slack, own disconnect, match, link or unlink
+  shows where it was taken (the workspace's row, the own row, under the
+  person's or the channel's row), with Try again (`refreshFailure`,
+  `disconnectAccountFailure`, `matchFailures`, `linkFailures` in the
+  view); the page's notice is for the rest.
 - The People tab (`slack-people.tsx`; the main process's side is
   `slackPeopleLists.ts` and `slackPeopleActions.ts`) is held only while
   the window shows it: the window reports it (`reportSlackPeopleShown`,
@@ -3010,12 +3066,25 @@ the steps are the header of
   again: the main process keeps it (`peopleWanted`) until the tab hides
   and starts it after a change of the target once it can
   (`startWantedPeopleLoad`); a failure is held with Try again, never
-  asked again by itself. The tabs (`components/ui/tabs.tsx`) hold only
-  People for now; Channels goes first once it exists
-  (`slack-connection-tabs.tsx`). The active tab's search box sits in the
-  tabs row (`components/ui/search-input.tsx`, one per tab), the tables
-  are `components/ui/table.tsx`, and the tabs are keyed by the
-  workspace, so another workspace starts them afresh.
+  asked again by itself. The Channels tab (`slack-channels.tsx`, its
+  rows `slack-channel-rows.tsx`, its dialogs `slack-link-dialog.tsx`;
+  the main process's side `slackChannelsLists.ts` and
+  `slackChannelsActions.ts`) goes first and follows the same rules
+  (`reportSlackChannelsShown`, `slackChannelsReloadMaxSize`). The active
+  tab's search box sits in the tabs row (`components/ui/search-input.tsx`,
+  one per tab, `slack-connection-tabs.tsx`), the tables are
+  `components/ui/table.tsx`, and the tabs are keyed by the workspace, so
+  another workspace starts them afresh.
+- A row's switch moves only with the server's answer: on opens the link
+  dialog, off the "Stop syncing" confirmation, and the row shows as being
+  saved (`linking`) meanwhile; the tab and the connection load again
+  after every answer. The dialog's existing channels are the person's own
+  channels from `Channels`, private ones only for a private Slack
+  channel, never one already linked; the server decides.
+- A linked channel's `ChannelView.slack` carries its Slack name for the
+  mark (`ChannelLabel`: at the row's end in the sidebar, after the name
+  with a tooltip in the header). The local cache does not keep it, so a
+  channel read from the cache shows no mark until the server answers.
 - A Slack person's picture is initials tinted by `avatarTint` of the
   person's Zeke id, square for an app: the window fetches no picture.
 
@@ -3541,6 +3610,16 @@ The own-account row, the People tab, its tabs, the table
 (`components/ui/search-input.tsx`), the match dialog and the "Have a
 code?" disclosure (`components/ui/collapsible.tsx`) have run only in
 jsdom.
+
+The Slack bridge's third layer (Slack's channels, links, the Channels
+tab, the link dialog and the Slack mark) has run only in tests: the
+server against the local Postgres and the stand-in for Slack, the main
+process with the fake server, and the screens in jsdom. Nothing has
+called real Slack: whether Slack accepts `channel_id_changed` and
+`group_deleted` under `user_events`, the shapes of real
+`users.conversations` answers for shared channels, and the switch, the
+dialog, the tooltip and the grey mark in a real window in both themes
+are for a maintainer to confirm.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
