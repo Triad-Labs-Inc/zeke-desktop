@@ -609,8 +609,9 @@ const ChannelInfoAnswer = Schema.Struct({
     id: Schema.String,
     is_private: Schema.optional(Schema.Boolean),
     is_archived: Schema.optional(Schema.Boolean),
-    // Read loosely: anything but a string reads as not said.
+    // Read loosely: anything but a string (a boolean) reads as not said.
     last_read: Schema.optional(Schema.Unknown),
+    is_member: Schema.optional(Schema.Unknown),
   }),
 });
 
@@ -871,6 +872,8 @@ export interface SlackApi {
       readonly isPrivate: boolean;
       readonly isArchived: boolean;
       readonly lastRead: string | null;
+      /** Whether the token's person is in the channel, or `null` when not said. */
+      readonly isMember: boolean | null;
     },
     SlackCallFailure
   >;
@@ -1246,6 +1249,7 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
         isPrivate: channel.is_private ?? false,
         isArchived: channel.is_archived ?? false,
         lastRead: typeof channel.last_read === "string" ? channel.last_read : null,
+        isMember: typeof channel.is_member === "boolean" ? channel.is_member : null,
       })),
     ),
   markRead: (token, input) =>

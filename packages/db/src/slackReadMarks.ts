@@ -50,9 +50,11 @@ import { activeMember, uuidShape } from "./workspaces.ts";
  * - Nothing is marked while a Slack message event of that channel at or
  *   before the target waits in `slack_inbox` (`queued`: held for the
  *   link's boundary or a thread, or retried): Zeke has not stored it, so
- *   the person has not read it. Read through `slack_inbox_workspace_id_idx`
- *   on the consumer only, never on the mark route; the next read after it
- *   lands marks.
+ *   the person has not read it. Read through the partial
+ *   `slack_inbox_due_idx` (the queued rows) on the consumer only, never
+ *   on the mark route; the next read after it lands marks. A queued
+ *   event whose `ts` does not read holds the channel's marks until it is
+ *   given up (`failed`).
  * - Never backwards: nothing at or before `marked_ts` (what Zeke set, or
  *   found Slack already at, as that Slack user) is ever sent again, and
  *   the consumer reads Slack's own cursor first.

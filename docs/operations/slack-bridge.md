@@ -228,7 +228,7 @@ read in Zeke.
 - Nothing is marked while a Slack message of that channel at or before
   the target waits in `slack_inbox` (held for the link's boundary or a
   thread, or retried): Zeke has not stored it, so nobody read it. Nor
-  while more than 200 main-list messages lie past the position, since an
+  while 200 or more main-list messages lie past the position, since an
   earlier unread one may lie beyond them.
 - Slack's cursor is one `ts`: every message at or before it counts as
   read in Slack, so messages Zeke skipped (files Zeke does not show, a

@@ -1222,3 +1222,43 @@ export const slackReadMarksForTests = (workspaceId: string) =>
       .where(eq(slackReadMarks.workspaceId, workspaceId))
       .pipe(Effect.mapError(toDatabaseError));
   });
+
+/**
+ * Writes one message per Slack `ts` into a linked channel at once, each
+ * with its map row, as live sync would have (`Note <ts>`, by
+ * `authorUserId`, the channel's next sequences in the order given). For
+ * tests only: it skips everything live sync checks.
+ */
+export const insertSlackMessagesForTests = (input: {
+  readonly workspaceId: string;
+  readonly channelId: string;
+  readonly slackChannelId: string;
+  readonly authorUserId: string;
+  readonly tses: ReadonlyArray<string>;
+}): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .execute(
+        sql`with given as (
+            select ts, n from unnest(${sql`array[${sql.join(
+              input.tses.map((ts) => sql`${ts}`),
+              sql`, `,
+            )}]::text[]`}) with ordinality as given(ts, n)
+          ),
+          written as (
+            insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text)
+            select ${input.workspaceId}::uuid, ${input.channelId}::uuid, latest.sequence + given.n,
+              ${input.authorUserId}, gen_random_uuid(), 'Note ' || given.ts
+            from given,
+              (select coalesce(max(sequence), 0) as sequence from ${messages}
+                where channel_id = ${input.channelId}::uuid) as latest
+            returning id, text
+          )
+          insert into ${slackMessages} (workspace_id, slack_channel_id, channel_id, slack_ts, message_id, origin)
+          select ${input.workspaceId}::uuid, ${input.slackChannelId}, ${input.channelId}::uuid,
+            substr(written.text, 6), written.id, 'slack'
+          from written`,
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  });

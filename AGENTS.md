@@ -3888,15 +3888,18 @@ Reading a synced channel in Zeke marks it read in Slack as the reader
   `slackReadMarkWindow` rows of `messages_main_list_idx`, and a full
   window past the position marks nothing. A queued `slack_inbox` message
   event of that Slack channel at or before the target marks nothing
-  either (Zeke has not stored it): read through
-  `slack_inbox_workspace_id_idx` on the consumer, never on the route.
+  either (Zeke has not stored it; one whose `ts` does not read holds
+  marks until it is given up): read through the partial
+  `slack_inbox_due_idx` on the consumer, never on the route.
 - Never back: nothing at or before `marked_ts` (per Slack user) goes
   again, and each mark reads Slack's `last_read` first
   (`conversations.info`, shared with live events' reads: Tier 3 counts
   the whole app per workspace, hence the minute's spacing). A 429 or a
   pause there skips the mark: never mark blind. An answer without
-  `last_read` stops those reads for that workspace in that Worker
-  (`withoutLastRead`, memory only), and marks go by `marked_ts` alone.
+  `last_read` that says `is_member: true` stops those reads for that
+  workspace in that Worker (`withoutLastRead`, memory only), and marks go
+  by `marked_ts` alone. A non-member's answer never does: Slack gives
+  `last_read` only to a member.
 - `missing_scope` sets `slack_accounts.read_marks_refused_at`, which
   only a finish clears; the view's `account.readMarks` says why marks
   are off (`readMarkStateOf` in `Slack.ts`).

@@ -79,8 +79,8 @@ import type { SlackSetUp } from "../src/Slack.ts";
  * - `conversations.mark`, as the token's person, in a channel they are in:
  *   `channels:write` (or `groups:write` for a private one), else
  *   `missing_scope`; it sets their read cursor, which `conversations.info`
- *   then answers as `last_read` (`0000000000.000000` before any, or left
- *   out after {@link FakeSlack.omitLastRead}), and is kept in
+ *   then answers as `last_read` to a member (`0000000000.000000` before
+ *   any, or left out after {@link FakeSlack.omitLastRead}), and is kept in
  *   {@link FakeSlack.written}
  *   (https://docs.slack.dev/reference/methods/conversations.mark).
  * - A call can be made to do its work and then lose its answer (a 500,
@@ -671,7 +671,8 @@ export const makeFakeSlack = () => {
               channel,
               known.userId,
               true,
-              lastReadOmitted.value
+              // Slack gives `last_read` only to a member of the channel.
+              lastReadOmitted.value || !channel.members.includes(known.userId)
                 ? undefined
                 : (readMarks.get(`${known.userId}:${channel.id}`) ?? "0000000000.000000"),
             ),

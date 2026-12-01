@@ -42,8 +42,8 @@ import type { SlackWork } from "./slackWork.ts";
  * 2. reads Slack's own cursor (`conversations.info`'s `last_read`): a
  *    person who read further in Slack keeps it, never moved back; a 429 or
  *    a pause there skips the mark, never marking blind; once an answer
- *    carries no `last_read`, that workspace's marks go only by what Zeke
- *    set (`withoutLastRead`);
+ *    to a member of the channel carries no `last_read`, that workspace's
+ *    marks go only by what Zeke set (`withoutLastRead`);
  * 3. marks (`conversations.mark`).
  *
  * Slack's `Retry-After` pauses the method for every consumer
@@ -101,8 +101,8 @@ export const readMarkKeyString = (key: SlackReadMarkKey) =>
 export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
   const { run, slackApi } = deps;
   /**
-   * The workspaces whose `conversations.info` answered without `last_read`
-   * for a user token: their marks stop reading Slack's cursor and go only
+   * The workspaces whose `conversations.info` answered a member of the
+   * channel (`is_member: true`) without `last_read`: their marks stop reading Slack's cursor and go only
    * by what Zeke set (`marked_ts`), saving a Tier 3 call each. Kept in
    * memory, per Worker: whether Slack answers it is the same for every
    * call, a fresh Worker (a deploy) asks once again and learns of a change
@@ -178,7 +178,11 @@ export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
         }
         const slackAt = info.success.lastRead;
         if (slackAt === null) {
-          withoutLastRead.add(key.workspaceId);
+          // Slack gives `last_read` only to a member: a non-member's answer
+          // says nothing about whether it answers at all.
+          if (info.success.isMember === true) {
+            withoutLastRead.add(key.workspaceId);
+          }
         } else if (isSlackTs(slackAt) && !isSlackTsAfter(targetTs, slackAt)) {
           // The person read this far in Slack already: Zeke never moves it back.
           yield* run(

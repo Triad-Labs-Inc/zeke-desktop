@@ -8,6 +8,7 @@ import {
   slackReadMarkWindow,
 } from "@zeke/db";
 import {
+  insertSlackMessagesForTests,
   loseSlackReadMarksForTests,
   makeSlackReadMarksDueForTests,
   slackReadMarksForTests,
@@ -476,20 +477,17 @@ describe("read marks, Zeke to Slack", () => {
             { length: slackReadMarkWindow + 2 },
             (_, index) => `1800000${String(index).padStart(3, "0")}.000100`,
           );
-          for (const ts of tses) {
-            const body = slackEvents.message(team.slack.teams.test.id, general, {
-              type: "message",
-              user: dana,
-              text: `Note ${ts}`,
-              ts,
-            });
-            const response = yield* team.fetchSlack(
-              slackEventsPath,
-              yield* signedEventRequest(body),
-            );
-            assert.strictEqual(response.status, 200);
-          }
-          yield* team.takeQueued();
+          // Written at once, as live sync would have, so the test stays fast.
+          yield* onDatabase(
+            team.database,
+            insertSlackMessagesForTests({
+              workspaceId: team.workspaceId,
+              channelId: linked.channelId,
+              slackChannelId: general,
+              authorUserId: team.ada.user.id,
+              tses,
+            }),
+          );
           // The newest page holds the last ones; live messages take sequences one by one.
           const shown = yield* mainList(team, linked);
           const last = sequenceOf(shown, tses.at(-1) ?? "");
@@ -538,6 +536,38 @@ describe("read marks, Zeke to Slack", () => {
           yield* team.takeReadMarks();
           yield* runDue(team);
           assert.lengthOf(marksOf(team), 2);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a non-member's answer without Slack's cursor never stops a member's marks from reading it",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const { ada, linus } = team.slack.people;
+          yield* danaWrites(team, tsA, tsB);
+          const shown = yield* mainList(team, linked);
+          // Ada leaves the Slack channel: Slack answers her without last_read.
+          team.slack.changeChannel(general, { members: [linus.id, dana] });
+          const infoCalls = () =>
+            team.slack.calls.filter((method) => method === "conversations.info").length;
+          const before = infoCalls();
+          yield* read(team, linked, team.ada, sequenceOf(shown, tsA));
+          yield* team.takeReadMarks();
+          yield* runDue(team);
+          assert.strictEqual(infoCalls(), before + 1);
+          assert.isUndefined(team.slack.readMarkOf(ada.id, general));
+          // Linus read further in Slack; his mark still reads his cursor and keeps it.
+          team.slack.readInSlack(linus.id, general, "1900000000.000100");
+          yield* read(team, linked, team.linus, sequenceOf(shown, tsB));
+          yield* team.takeReadMarks();
+          yield* runDue(team);
+          assert.strictEqual(infoCalls(), before + 2);
+          assert.strictEqual(team.slack.readMarkOf(linus.id, general), "1900000000.000100");
+          assert.lengthOf(marksOf(team), 0);
         }),
       ),
     timeout,
