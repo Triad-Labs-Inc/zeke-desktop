@@ -81,6 +81,7 @@ const slackView = (
 const connected = (
   account: "connected" | "revoked" | null = "connected",
   revokedReason: "slack" | "unreadable" = "slack",
+  readMarks?: SlackReadMarkState,
 ) =>
   slackView({
     connection: {
@@ -99,6 +100,7 @@ const connected = (
               status: account,
               revokedReason: account === "revoked" ? revokedReason : null,
               connectedAt: "2026-12-02T10:00:00.000Z",
+              ...(readMarks === undefined ? {} : { readMarks }),
             },
     },
   });
@@ -752,31 +754,11 @@ describe("Settings › Slack › your own account", () => {
 describe("Settings › Slack › read marks", () => {
   it("says in one's own row whether read marks are on, and why not", async () => {
     const user = userEvent.setup();
-    const withReadMarks = (readMarks: SlackReadMarkState | undefined) => {
-      const view = connected("connected");
-      const connection = view.workspace?.connection;
-      return slackView({
-        ...(connection === null || connection === undefined
-          ? {}
-          : {
-              connection: {
-                ...connection,
-                account:
-                  connection.account === null
-                    ? null
-                    : {
-                        ...connection.account,
-                        ...(readMarks === undefined ? {} : { readMarks }),
-                      },
-              },
-            }),
-      });
-    };
     for (const state of slackReadMarkStates) {
       stubZeke({
         view: oneAccount,
         workspaces: workspacesAs("member"),
-        slack: withReadMarks(state),
+        slack: connected("connected", "slack", state),
       });
       render(<App />);
       const page = await openSlack(user);
@@ -789,7 +771,7 @@ describe("Settings › Slack › read marks", () => {
     stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("member"),
-      slack: withReadMarks(undefined),
+      slack: connected("connected"),
     });
     render(<App />);
     const page = await openSlack(user);
