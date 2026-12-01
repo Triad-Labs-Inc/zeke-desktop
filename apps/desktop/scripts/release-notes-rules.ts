@@ -28,6 +28,9 @@ import { ReleaseRefused, type Upload, uploadOf } from "./release-rules.ts";
 /** The folder at the repository root that holds one notes file per version. */
 export const releaseNotesFolder = "release-notes";
 
+/** A word that marks a line still to write: notes holding it never ship. */
+export const placeholderWord = "PLACEHOLDER";
+
 /** One file of the notes folder: its name and its text. */
 export interface NotesFile {
   readonly name: string;
@@ -45,8 +48,9 @@ export const versionOfNotesFile = (name: string): string | undefined => {
 
 /**
  * Reads every file of the notes folder, by version, refusing a file whose
- * name is not `<release version>.md` or whose text does not read, with a
- * sentence naming the file and the line.
+ * name is not `<release version>.md`, whose text does not read, or that
+ * still holds a {@link placeholderWord} line, with a sentence naming the
+ * file and the line.
  */
 export const readNotesFolder = (
   files: ReadonlyArray<NotesFile>,
@@ -63,6 +67,11 @@ export const readNotesFolder = (
     if (!reading.ok) {
       throw new ReleaseRefused(
         `${releaseNotesFolder}/${name} does not read as release notes: ${reading.refusal} The format is described in packages/shared/src/releaseNotes.ts.`,
+      );
+    }
+    if (text.includes(placeholderWord)) {
+      throw new ReleaseRefused(
+        `${releaseNotesFolder}/${name} still holds a ${placeholderWord} line: replace it with what the release says, or remove it.`,
       );
     }
     notes.set(version, reading.notes);
