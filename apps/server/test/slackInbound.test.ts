@@ -2381,3 +2381,111 @@ describe("live sync's safe side: privacy, order and failures", () => {
     timeout,
   );
 });
+
+/** The change number of the message with `text`, 0 when none. */
+const changeOf = (entries: ReadonlyArray<ChannelMessage>, text: string) =>
+  entries.find((entry) => entry.text === text)?.change ?? 0;
+
+describe("a Slack person's name and their threads", () => {
+  it.live(
+    "a new name of someone only in Slack stamps their messages again in bounded passes, so apps read it; a matched person's messages are left alone",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const teamId = team.slack.teams.test.id;
+            const linked = yield* linkGeneral(team);
+            yield* deliverAndTake(
+              team,
+              message(team, { user: dana, text: "one", ts: live(1) }),
+              message(team, { user: dana, text: "two", ts: live(2) }),
+              message(team, { user: dana, text: "three", ts: live(3) }),
+              message(team, { user: team.slack.people.linus.id, text: "linus", ts: live(4) }),
+            );
+            const before = yield* mainList(team, linked);
+            team.queuedAuthors.splice(0);
+            team.recordedRooms.told.splice(0);
+            assert.strictEqual(
+              yield* deliver(
+                team,
+                slackEvents.userChange(teamId, { id: dana, teamId, realName: "Dana Renamed" }),
+              ),
+              200,
+            );
+            assert.deepStrictEqual(team.queuedAuthors, [team.workspaceId]);
+            assert.isAtLeast(yield* team.takeAuthors(), 2);
+            const after = yield* mainList(team, linked);
+            for (const text of ["one", "two", "three"]) {
+              assert.isAbove(changeOf(after, text), changeOf(before, text));
+              assert.strictEqual(
+                after.find((entry) => entry.text === text)?.slackAuthor?.name,
+                "Dana Renamed",
+              );
+            }
+            assert.strictEqual(changeOf(after, "linus"), changeOf(before, "linus"));
+            assert.isTrue(
+              team.recordedRooms.told.some((entry) => entry.command.kind === "MessagesChanged"),
+            );
+            assert.deepStrictEqual(
+              yield* onDatabase(team.database, slackAuthorsDueForTests(team.workspaceId)),
+              [],
+            );
+            // The same name again changes nothing.
+            team.recordedRooms.told.splice(0);
+            yield* deliver(
+              team,
+              slackEvents.userChange(teamId, { id: dana, teamId, realName: "Dana Renamed" }),
+            );
+            yield* team.takeAuthors();
+            assert.deepStrictEqual(
+              (yield* mainList(team, linked)).map((entry) => entry.change),
+              after.map((entry) => entry.change),
+            );
+          }),
+        undefined,
+        { authorsPassRows: 2 },
+      ),
+    timeout,
+  );
+
+  it.live(
+    "someone only in Slack is among a thread's recent repliers, as slack: and their Slack person's id with their Slack name, and leaves it when their reply is deleted",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const teamId = team.slack.teams.test.id;
+          const linked = yield* linkGeneral(team);
+          yield* deliverAndTake(
+            team,
+            message(team, { user: team.slack.people.linus.id, text: "Question", ts: live(1) }),
+            message(team, { user: dana, text: "Answer", ts: live(2), thread_ts: live(1) }),
+            message(team, {
+              user: team.slack.people.linus.id,
+              text: "Thanks",
+              ts: live(3),
+              thread_ts: live(1),
+            }),
+          );
+          const danaId = yield* slackPersonId(team, "Dana Okafor");
+          const [parent] = yield* mainList(team, linked);
+          assert.deepStrictEqual(
+            parent?.thread?.recentRepliers.map((replier) => [replier.userId, replier.name]),
+            [
+              [team.linus.user.id, team.linus.user.name],
+              [`slack:${danaId}`, "Dana Okafor"],
+            ],
+          );
+          yield* deliverAndTake(
+            team,
+            slackEvents.messageDeleted(teamId, general, live(2), live(4)),
+          );
+          const [afterDelete] = yield* mainList(team, linked);
+          assert.deepStrictEqual(
+            afterDelete?.thread?.recentRepliers.map((replier) => replier.userId),
+            [team.linus.user.id],
+          );
+        }),
+      ),
+    timeout,
+  );
+});

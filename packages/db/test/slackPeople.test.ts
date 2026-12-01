@@ -788,19 +788,22 @@ describe("Slack's people events", () => {
         assert.deepStrictEqual(yield* saveSlackPersonFromEvent({ teamId, person: ada }), {
           workspaceId: team.workspaceId,
           shownChanged: true,
+          authorsDue: true,
         });
         // The same person again writes nothing.
         assert.deepStrictEqual(yield* saveSlackPersonFromEvent({ teamId, person: ada }), {
           workspaceId: team.workspaceId,
           shownChanged: false,
+          authorsDue: false,
         });
-        // A new name changes the row but not what makes the apps reload.
+        // A new name changes the row but not what makes the apps reload; their
+        // messages are stamped again by the authors' pass.
         assert.deepStrictEqual(
           yield* saveSlackPersonFromEvent({
             teamId,
             person: { ...ada, displayName: "Ada" },
           }),
-          { workspaceId: team.workspaceId, shownChanged: false },
+          { workspaceId: team.workspaceId, shownChanged: false, authorsDue: true },
         );
         const rows = yield* listAll(team, team.owner);
         assert.deepStrictEqual(
@@ -813,7 +816,7 @@ describe("Slack's people events", () => {
             teamId,
             person: { ...ada, displayName: "Ada", email: "elsewhere@test.invalid" },
           }),
-          { workspaceId: team.workspaceId, shownChanged: true },
+          { workspaceId: team.workspaceId, shownChanged: true, authorsDue: true },
         );
         assert.isNull((yield* listAll(team, team.owner))[0]?.match);
       }),

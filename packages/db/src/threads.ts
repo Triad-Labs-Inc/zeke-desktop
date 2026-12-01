@@ -1,4 +1,4 @@
-import { and, eq, lt, lte, sql } from "drizzle-orm";
+import { and, eq, lt, lte, sql, type SQL } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import { Effect, Schema } from "effect";
@@ -106,6 +106,16 @@ export const findReplyParent = (tx: Transaction, access: ChannelScope, parentMes
   });
 
 /**
+ * How a reply's author is named among a thread's recent repliers, as SQL
+ * over the reply's row `reply`: its member's user id, else `slack:` and
+ * its Slack person's id (someone only in Slack), else `null` (an account
+ * deleted since). Reads name a `slack:` replier by their Slack name
+ * (`recentRepliersOf` in `messageRows.ts`).
+ */
+export const replierKeyOf = (reply: SQL) =>
+  sql`coalesce(${reply}.author_user_id, 'slack:' || ${reply}.slack_author_id::text)`;
+
+/**
  * Counts the reply `replyId`, just inserted, on its parent, and keeps who
  * follows the thread, in one statement:
  *
@@ -116,8 +126,10 @@ export const findReplyParent = (tx: Transaction, access: ChannelScope, parentMes
  * - the author's `thread_reads` row set to the reply's sequence, or moved
  *   forward to it, so their own reply is never new to them;
  * - a reply from Slack whose author is matched to no member
- *   (`author_user_id` null) changes neither: only members are repliers
- *   and followers;
+ *   (`author_user_id` null) is named among the recent repliers as
+ *   `slack:` and its Slack person's id ({@link replierKeyOf}, the form
+ *   reactions use, which no user id takes), and follows nothing: only
+ *   members follow;
  * - with `namedUserIds` (the people the reply mentions by name, as the
  *   send resolved them, at most `maxMentionedPeople`), a row at 0 for
  *   each of them who is in the channel and has none yet, so they follow
@@ -149,11 +161,11 @@ export const countReply = (
         set reply_count = parent.reply_count + 1,
           last_reply_at = reply.created_at,
           last_reply_sequence = reply.sequence,
-          recent_replier_ids = case when reply.author_user_id is null
+          recent_replier_ids = case when ${replierKeyOf(sql`reply`)} is null
             then parent.recent_replier_ids
             else (array_prepend(
-              reply.author_user_id,
-              array_remove(parent.recent_replier_ids, reply.author_user_id)
+              ${replierKeyOf(sql`reply`)},
+              array_remove(parent.recent_replier_ids, ${replierKeyOf(sql`reply`)})
             ))[1:${sql.raw(String(maxRecentRepliers))}] end
         from ${messages} as reply
         where reply.id = ${replyId}::uuid

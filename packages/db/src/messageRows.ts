@@ -219,16 +219,24 @@ const readerMentions = alias(messageMentions, "reader_mentions");
 /**
  * The repliers a summary names (`recent_replier_ids`, newest first), each
  * with the name its account has now, as JSON: `[{ userId, name }]`, with a
- * `null` name for an account deleted since. One lookup in `users` by its
- * primary key per id, `maxRecentRepliers` at most.
+ * `null` name for an account deleted since. Someone only in Slack is
+ * `slack:` and their Slack person's id (`replierKeyOf` in `threads.ts`, as
+ * reactions name them), named by their Slack name: an app that does not
+ * know the form shows a name with no member behind it. One lookup in
+ * `users`, or in `slack_people`, by its primary key per id,
+ * `maxRecentRepliers` at most.
  */
 const recentRepliersOf = (replierIds: SQLWrapper) => sql<unknown>`(
   select coalesce(
-    json_agg(json_build_object('userId', named.user_id, 'name', replier.name)
+    json_agg(json_build_object('userId', named.user_id,
+        'name', coalesce(replier.name, slack_replier.name))
       order by named.position),
     '[]'::json)
   from unnest(${replierIds}) with ordinality as named(user_id, position)
   left join ${users} as replier on replier.id = named.user_id
+  left join ${slackPeople} as slack_replier
+    on slack_replier.id = case when named.user_id like 'slack:%'
+      then substr(named.user_id, 7)::uuid end
 )`;
 
 /**

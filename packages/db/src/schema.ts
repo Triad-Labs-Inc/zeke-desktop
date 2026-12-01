@@ -842,9 +842,11 @@ export const messages = pgTable(
     // The messages that came from Slack, by their Slack author: the
     // foreign key's lookup, and a person's messages whose author is not
     // their match yet (`slackAuthors.ts`), found among the index's
-    // entries without reading the rows. Only rows from Slack are in it.
+    // entries without reading the rows; and, by id, the messages of
+    // someone only in Slack to stamp after a rename. Only rows from Slack
+    // are in it.
     index("messages_slack_author_idx")
-      .on(table.slackAuthorId, table.authorUserId)
+      .on(table.slackAuthorId, table.authorUserId, table.id)
       .where(sql`${table.slackAuthorId} is not null`),
     check("messages_sequence_check", sql`${table.sequence} >= 1`),
     check("messages_change_check", sql`${table.change} >= 1`),
@@ -1512,6 +1514,16 @@ export const slackPeople = pgTable(
      * (`slackAuthors.ts`) clears it once none is left behind.
      */
     authorsDue: boolean("authors_due").default(false).notNull(),
+    /**
+     * Their name, display name or picture changed since the messages they
+     * wrote from Slack were last stamped for it: a fresh token on every
+     * such change (with `authors_due`), so the authors' pass stamps those
+     * messages with new change numbers and apps read the new name. `null`
+     * when nothing waits. `names_stamped_through` is how far, by message
+     * id, the pass has stamped for that token.
+     */
+    namesDue: uuid("names_due"),
+    namesStampedThrough: uuid("names_stamped_through"),
     /**
      * When the workspace was connected to another Slack workspace while
      * messages or reactions still named this person: they are kept,

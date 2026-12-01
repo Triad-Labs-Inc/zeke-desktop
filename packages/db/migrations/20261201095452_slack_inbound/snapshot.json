@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "d6dbfcb2-2304-47f0-a0b9-e028eff5ac77",
+  "id": "a9abd95b-73e9-4a75-83ab-5a127f33bafc",
   "prevIds": [
     "80486c90-ca8f-4005-b48c-d3542f7d6dac"
   ],
@@ -125,6 +125,42 @@
         "column",
         "public",
         "slack_people",
+        "names_due"
+      ],
+      "writes": [
+        "s|col|public.slack_people.names_due",
+        "n|col|public.slack_people.names_due",
+        "e|col|public.slack_people.names_due"
+      ],
+      "reads": [
+        "n|tbl|public.slack_people",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_people",
+        "names_stamped_through"
+      ],
+      "writes": [
+        "s|col|public.slack_people.names_stamped_through",
+        "n|col|public.slack_people.names_stamped_through",
+        "e|col|public.slack_people.names_stamped_through"
+      ],
+      "reads": [
+        "n|tbl|public.slack_people",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_people",
         "forgotten_at"
       ],
       "writes": [
@@ -155,7 +191,8 @@
         "n|tbl|public.messages",
         "n|sch|public",
         "n|col|public.messages.slack_author_id",
-        "n|col|public.messages.author_user_id"
+        "n|col|public.messages.author_user_id",
+        "n|col|public.messages.id"
       ]
     },
     {
@@ -983,6 +1020,38 @@
       "row": {
         "schema": "public",
         "table": "slack_people",
+        "name": "names_due",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_people",
+        "name": "names_stamped_through",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_people",
         "name": "forgotten_at",
         "type": "timestamp with time zone",
         "typeSchema": null,
@@ -1155,6 +1224,13 @@
           },
           {
             "value": "author_user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
             "isExpression": false,
             "asc": true,
             "nullsFirst": false,

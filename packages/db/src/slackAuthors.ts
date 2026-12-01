@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import {
   Database,
@@ -54,6 +54,14 @@ import { activeMember, uuidShape } from "./workspaces.ts";
  *   `slack_reactions_slack_person_idx`, each message stamped. A reaction
  *   stays the Slack person's row throughout, so taking it back in Slack
  *   finds it whatever the match did.
+ * - A new name, display name or picture of someone only in Slack shows
+ *   on their messages through a read, but an app keeps the messages it
+ *   read: every such change gives the person a fresh `names_due` token
+ *   and `authors_due` (`upsertPeople` in `slackPeople.ts`), and the pass
+ *   stamps their messages with no member author with new change numbers,
+ *   in the same bounded batches, by message id. Their reactions and the
+ *   repliers of threads they replied in are not stamped: those names
+ *   refresh with the next change of the message.
  * - What stays as it was written: the text (a `<@U…>` was written as a
  *   member's mention or a plain name; an edit from Slack writes it again),
  *   who a message mentions, who follows a thread, and a thread's recent
@@ -134,6 +142,10 @@ interface DuePerson {
   readonly author: string | null;
   /** Forgotten at a switch to another Slack workspace: detached, then deleted. */
   readonly forgotten: boolean;
+  /** The token of a rename whose messages wait to be stamped, or `null`. */
+  readonly namesDue: string | null;
+  /** How far, by message id, they were stamped for that token. */
+  readonly namesStampedThrough: string | null;
 }
 
 /**
@@ -405,6 +417,105 @@ const rewriteReactions = (workspaceId: string, person: DuePerson, limit: number)
     return { changed, found: found.length, stale: false };
   });
 
+/** A rename's messages waiting to be stamped: its token, and how far they were. */
+interface NamesDue {
+  readonly due: string | null;
+  readonly through: string | null;
+}
+
+/**
+ * After a rename (`names_due`): stamps at most `limit` of the person's
+ * messages that show them as someone only in Slack (no member author),
+ * past `through` in id order, through `messages_slack_author_idx`, one
+ * channel at a time, each with one more change, so apps read the new
+ * name or picture. Then, under the Slack lock, moves `through` forward,
+ * or ends the rename when that was the last batch, only while the token is
+ * still `due`: a rename meanwhile starts again from the first message
+ * (`stale`, read afresh by the next pass). A member's messages show the
+ * member, so they are left alone.
+ */
+const stampNames = (workspaceId: string, personId: string, names: NamesDue, limit: number) =>
+  Effect.gen(function* () {
+    const due = names.due;
+    const drizzle = drizzleOf(yield* Database);
+    const found = yield* drizzle
+      .select({ id: messages.id, channelId: messages.channelId })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.slackAuthorId, personId),
+          isNull(messages.authorUserId),
+          names.through === null ? undefined : gt(messages.id, names.through),
+          eq(messages.workspaceId, workspaceId),
+        ),
+      )
+      .orderBy(asc(messages.id))
+      .limit(limit)
+      .pipe(Effect.mapError(toDatabaseError));
+    const changed: Array<SlackAuthorsChannel> = [];
+    for (const [channelId, rows] of byChannel(found)) {
+      const ids = rows.map((row) => row.id);
+      const written = yield* inTransaction(drizzle, (tx) =>
+        Effect.gen(function* () {
+          const channel = yield* lockChannelRow(tx, workspaceId, channelId);
+          if (channel === undefined) {
+            return undefined;
+          }
+          const stamped = yield* tx
+            .execute<{ readonly change: string | number }>(
+              sql`with picked as (
+                  select ${messages.id} as id, row_number() over (order by ${messages.sequence}) as n
+                  from ${messages}
+                  where ${messages.workspaceId} = ${workspaceId}::uuid
+                    and ${messages.channelId} = ${channelId}::uuid
+                    and ${inArray(messages.id, ids)}
+                    and ${messages.slackAuthorId} = ${personId}::uuid
+                ), base as (
+                  select ${latestChangeOf(workspaceId, channelId)} as latest
+                )
+                update ${messages}
+                set change = base.latest + picked.n
+                from picked, base
+                where ${messages.id} = picked.id
+                returning ${messages.change} as change`,
+              "objects",
+            )
+            .pipe(Effect.mapError(toDatabaseError));
+          return { visibility: channel.visibility, stamped };
+        }),
+      );
+      if (written !== undefined && written.stamped.length > 0) {
+        changed.push({
+          workspaceId,
+          channelId,
+          visibility: written.visibility,
+          change: Math.max(...written.stamped.map((row) => Number(row.change))),
+        });
+      }
+    }
+    const last = found.at(-1)?.id ?? null;
+    const next: NamesDue =
+      found.length < limit ? { due: null, through: null } : { due, through: last };
+    const moved = yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        yield* lockSlackOf(tx, workspaceId);
+        return yield* tx
+          .update(slackPeople)
+          .set({ namesDue: next.due, namesStampedThrough: next.through })
+          .where(
+            and(
+              eq(slackPeople.id, personId),
+              eq(slackPeople.workspaceId, workspaceId),
+              due === null ? isNull(slackPeople.namesDue) : eq(slackPeople.namesDue, due),
+            ),
+          )
+          .returning({ id: slackPeople.id })
+          .pipe(Effect.mapError(toDatabaseError));
+      }),
+    );
+    return { changed, found: found.length, stale: moved.length === 0, names: next };
+  });
+
 /**
  * For a forgotten person: takes at most `limit` of their messages off
  * them (`slack_author_id` null), one channel at a time, each stamped with
@@ -576,6 +687,7 @@ const clearDue = (workspaceId: string, person: DuePerson) =>
               eq(slackPeople.workspaceId, workspaceId),
               eq(slackPeople.authorsDue, true),
               sql`${slackPeople.matchedUserId} is not distinct from ${person.matchedUserId}`,
+              isNull(slackPeople.namesDue),
             ),
           )
           .pipe(Effect.mapError(toDatabaseError));
@@ -606,6 +718,8 @@ export const rewriteSlackAuthors = (
         matchedUserId: slackPeople.matchedUserId,
         author: workspaceMembers.userId,
         forgotten: sql<boolean>`(${slackPeople.forgottenAt} is not null)`,
+        namesDue: slackPeople.namesDue,
+        namesStampedThrough: slackPeople.namesStampedThrough,
       })
       .from(slackPeople)
       .leftJoin(
@@ -634,6 +748,7 @@ export const rewriteSlackAuthors = (
     let more = people.length === peoplePerPass;
     for (const person of people) {
       let done = false;
+      let names: NamesDue = { due: person.namesDue, through: person.namesStampedThrough };
       while (budget > 0) {
         const batch = Math.min(slackAuthorsBatchRows, budget);
         const rewritten = yield* (person.forgotten ? detachMessages : rewriteMessages)(
@@ -659,7 +774,21 @@ export const rewriteSlackAuthors = (
         if (reactions.stale) {
           break;
         }
-        if (reactions.found === 0) {
+        if (reactions.found > 0) {
+          continue;
+        }
+        if (person.forgotten || names.due === null) {
+          done = true;
+          break;
+        }
+        const stamped = yield* stampNames(workspaceId, person.id, names, batch);
+        note(stamped.changed);
+        budget -= stamped.found;
+        if (stamped.stale) {
+          break;
+        }
+        names = stamped.names;
+        if (names.due === null) {
           done = true;
           break;
         }

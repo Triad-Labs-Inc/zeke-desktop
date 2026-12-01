@@ -26,6 +26,7 @@ import {
   messages,
   slackReactions,
 } from "./schema.ts";
+import { replierKeyOf } from "./threads.ts";
 import { type NotAWorkspaceMember, uuidShape } from "./workspaces.ts";
 
 /**
@@ -243,7 +244,7 @@ export const deleteMessage = (
 const uncountReply = (
   tx: Transaction,
   access: ChannelScope,
-  input: { readonly parentMessageId: string; readonly authorUserId: string | null },
+  input: { readonly parentMessageId: string; readonly replyId: string },
 ) =>
   tx
     .execute<{ readonly change: string | number }>(
@@ -261,7 +262,8 @@ const uncountReply = (
         last_reply_sequence = (select sequence from last_reply),
         recent_replier_ids = case
           when parent.reply_count = 1 then '{}'::text[]
-          when ${input.authorUserId}::text = any(parent.recent_replier_ids)
+          when (select ${replierKeyOf(sql`deleted_reply`)} from ${messages} as deleted_reply
+            where deleted_reply.id = ${input.replyId}::uuid) = any(parent.recent_replier_ids)
             then ${recentRepliersLeft(input.parentMessageId, access.channelId)}
           else parent.recent_replier_ids
         end,
@@ -291,15 +293,15 @@ const recentRepliersLeft = (parentMessageId: string, channelId: string) => sql`(
   with recursive walk (found, ids, below) as (
     select 0, '{}'::text[], 9223372036854775807::bigint
     union all
-    select walk.found + 1, walk.ids || next.author_user_id, next.sequence
+    select walk.found + 1, walk.ids || next.replier, next.sequence
     from walk
     cross join lateral (
-      select reply.author_user_id, reply.sequence from ${messages} as reply
+      select ${replierKeyOf(sql`reply`)} as replier, reply.sequence from ${messages} as reply
       where reply.parent_message_id = ${parentMessageId}::uuid
         and reply.channel_id = ${channelId}::uuid
         and reply.deleted_at is null
-        and reply.author_user_id is not null
-        and reply.author_user_id <> all(walk.ids)
+        and ${replierKeyOf(sql`reply`)} is not null
+        and ${replierKeyOf(sql`reply`)} <> all(walk.ids)
         and reply.sequence < walk.below
       order by reply.sequence desc
       limit 1
@@ -380,7 +382,7 @@ export const tombstoneMessage = (tx: Transaction, scope: ChannelScope, row: Mess
     if (row.parentMessageId !== null) {
       change = yield* uncountReply(tx, scope, {
         parentMessageId: row.parentMessageId,
-        authorUserId: row.authorUserId,
+        replyId: row.id,
       });
     }
     const changedIds = row.parentMessageId === null ? [row.id] : [row.id, row.parentMessageId];

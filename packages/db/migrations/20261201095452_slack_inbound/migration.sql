@@ -60,8 +60,10 @@ CREATE TABLE "slack_reactions" (
 --> statement-breakpoint
 ALTER TABLE "messages" ADD COLUMN "slack_author_id" uuid;--> statement-breakpoint
 ALTER TABLE "slack_people" ADD COLUMN "authors_due" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "slack_people" ADD COLUMN "names_due" uuid;--> statement-breakpoint
+ALTER TABLE "slack_people" ADD COLUMN "names_stamped_through" uuid;--> statement-breakpoint
 ALTER TABLE "slack_people" ADD COLUMN "forgotten_at" timestamp with time zone;--> statement-breakpoint
-CREATE INDEX "messages_slack_author_idx" ON "messages" ("slack_author_id","author_user_id") WHERE "slack_author_id" is not null;--> statement-breakpoint
+CREATE INDEX "messages_slack_author_idx" ON "messages" ("slack_author_id","author_user_id","id") WHERE "slack_author_id" is not null;--> statement-breakpoint
 CREATE UNIQUE INDEX "slack_inbox_event_id_idx" ON "slack_inbox" ("event_id");--> statement-breakpoint
 CREATE INDEX "slack_inbox_due_idx" ON "slack_inbox" ("next_try_at") WHERE "state" = 'queued';--> statement-breakpoint
 CREATE INDEX "slack_inbox_done_idx" ON "slack_inbox" ("done_at") WHERE "state" <> 'queued';--> statement-breakpoint

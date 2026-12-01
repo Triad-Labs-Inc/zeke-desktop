@@ -1615,7 +1615,8 @@ export class Slack extends Context.Service<
             return [];
           }
           const saved = yield* run(saveSlackPersonFromEvent({ teamId, person: person.value }));
-          if (saved?.shownChanged === true) {
+          // A match or a name changed: their messages are rewritten or stamped.
+          if (saved?.authorsDue === true) {
             yield* authorsSoon(saved.workspaceId);
           }
           return saved?.shownChanged === true ? [saved.workspaceId] : [];

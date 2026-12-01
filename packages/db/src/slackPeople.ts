@@ -249,7 +249,12 @@ const toRow = (workspaceId: string, person: SlackPersonInput) => {
 
 type PersonRow = NonNullable<ReturnType<typeof toRow>>;
 
-type Written = ReadonlyArray<{ readonly slackUserId: string | null; readonly isNew: boolean }>;
+type Written = ReadonlyArray<{
+  readonly slackUserId: string | null;
+  readonly isNew: boolean;
+  /** Whether their messages wait for the authors' pass (a match or a name changed). */
+  readonly authorsDue: boolean;
+}>;
 
 /**
  * Inserts or updates `rows` (one per Slack id), changing a row only when
@@ -275,6 +280,10 @@ export const upsertPeople = (tx: Transaction, rows: ReadonlyArray<PersonRow>) =>
     }
     return written;
   });
+
+/** Whether an upsert changes what a person's messages show of them: a name or the picture. */
+const renamed = sql`((${slackPeople.name}, ${slackPeople.displayName}, ${slackPeople.imageUrl})
+  is distinct from (excluded.name, excluded.display_name, excluded.image_url))`;
 
 const upsertRows = (tx: Transaction, rows: ReadonlyArray<PersonRow>, emailTold: boolean) => {
   const emailMatchKept = emailTold
@@ -306,9 +315,12 @@ const upsertRows = (tx: Transaction, rows: ReadonlyArray<PersonRow>, emailTold: 
         // A told email other than the stored one (or none now) ends an email
         // match at once, not at the next rematch.
         matchedUserId: sql`case when excluded.kind = 'person' and not excluded.is_external and not excluded.deleted ${emailMatchKept} then ${slackPeople.matchedUserId} end`,
-        authorsDue: authorsDueIf(
+        authorsDue: sql`(${authorsDueIf(
           sql`case when excluded.kind = 'person' and not excluded.is_external and not excluded.deleted ${emailMatchKept} then ${slackPeople.matchedUserId} end`,
-        ),
+        )}) or ${renamed}`,
+        // A new name or picture: their messages are stamped again (`slackAuthors.ts`).
+        namesDue: sql`case when ${renamed} then gen_random_uuid() else ${slackPeople.namesDue} end`,
+        namesStampedThrough: sql`case when ${renamed} then null else ${slackPeople.namesStampedThrough} end`,
         match: sql`case when excluded.kind = 'person' and not excluded.is_external and not excluded.deleted ${emailMatchKept} then ${slackPeople.match} else 'none' end`,
         updatedAt: sql`now()`,
       },
@@ -322,6 +334,7 @@ const upsertRows = (tx: Transaction, rows: ReadonlyArray<PersonRow>, emailTold: 
       slackUserId: slackPeople.slackUserId,
       // A row the insert made has no `xmax`; one the update changed has.
       isNew: sql<boolean>`(xmax = 0)`,
+      authorsDue: slackPeople.authorsDue,
     })
     .pipe(Effect.mapError(toDatabaseError));
 };
@@ -638,15 +651,18 @@ const rematchMember = (tx: Transaction, workspaceId: string, userId: string) =>
  * Slack's `user_change` or `team_join`: saves the person for the Zeke
  * workspace connected to Slack workspace `teamId` (the event's team only
  * finds the connected row), then works out that person's email match
- * again. Answers that workspace's id and whether the People tab would
- * show something else (a new person, or a match changed), or `undefined`
- * when no workspace is connected to that team.
+ * again. Answers that workspace's id, whether the People tab would
+ * show something else (a new person, or a match changed), and whether the
+ * person's messages wait for the authors' pass (`authorsDue`: a match or
+ * a name changed), or `undefined` when no workspace is connected to that
+ * team.
  */
 export const saveSlackPersonFromEvent = (input: {
   readonly teamId: string;
   readonly person: SlackPersonInput;
 }): Effect.Effect<
-  { readonly workspaceId: string; readonly shownChanged: boolean } | undefined,
+  | { readonly workspaceId: string; readonly shownChanged: boolean; readonly authorsDue: boolean }
+  | undefined,
   DatabaseError,
   Database
 > =>
@@ -672,7 +688,7 @@ export const saveSlackPersonFromEvent = (input: {
         }
         const row = toRow(connected.workspaceId, input.person);
         if (row === undefined) {
-          return { workspaceId: connected.workspaceId, shownChanged: false };
+          return { workspaceId: connected.workspaceId, shownChanged: false, authorsDue: false };
         }
         yield* lockSlackOf(tx, connected.workspaceId);
         // The workspace may have moved to another Slack workspace (or
@@ -711,7 +727,7 @@ export const saveSlackPersonFromEvent = (input: {
         const before = yield* storedMatch;
         const written = yield* upsertPeople(tx, [row]);
         if (written.length === 0) {
-          return { workspaceId: connected.workspaceId, shownChanged: false };
+          return { workspaceId: connected.workspaceId, shownChanged: false, authorsDue: false };
         }
         yield* rematch(tx, connected.workspaceId, row.slackUserId);
         const after = yield* storedMatch;
@@ -720,6 +736,7 @@ export const saveSlackPersonFromEvent = (input: {
         return {
           workspaceId: connected.workspaceId,
           shownChanged: matchChanged || written.some((entry) => entry.isNew),
+          authorsDue: matchChanged || written.some((entry) => entry.authorsDue),
         };
       }),
     );
