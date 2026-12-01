@@ -14,6 +14,14 @@
  */
 export const maxRecentRepliers = 3;
 
+/**
+ * The Slack person's id of a thread's recent replier named
+ * `slack:<slackPersonId>` (someone only in Slack, as reactions name them
+ * too, `replierKeyOf` in `@zeke/db`), or `null` for a member's user id.
+ */
+export const slackReplierPersonId = (userId: string): string | null =>
+  userId.startsWith("slack:") ? userId.slice("slack:".length) : null;
+
 /** What {@link threadHasNewReplies} reads of a summary. */
 export interface ThreadSeenFacts {
   /** Whether the person follows the thread: they wrote its parent, or replied in or opened it. */

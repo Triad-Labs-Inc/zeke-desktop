@@ -61,6 +61,9 @@ const decodeEdit = Schema.decodeUnknownOption(
 const decodeEdited = Schema.decodeUnknownOption(
   Schema.Struct({ ...onChannel, messageId: MessageId }),
 );
+
+/** A message of the channel on screen, named by its id alone (Open in Slack). */
+const decodeMessageRef = decodeEdited;
 /**
  * A press of a reaction on a message of the channel on screen; `Messages`
  * checks it may take one. The emoji is checked for its shape only
@@ -328,13 +331,16 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
     [IpcChannel.openMessageLink]: withRequest(decodeLinkUrl, "a link to open", (url) =>
       messages.openLink(url),
     ),
-    [IpcChannel.openInSlack]: withRequest(decodeEdited, "a message to open in Slack", (request) =>
-      messages.openInSlack(
-        request.accountId,
-        request.workspaceId,
-        request.channelId,
-        request.messageId,
-      ),
+    [IpcChannel.openInSlack]: withRequest(
+      decodeMessageRef,
+      "a message to open in Slack",
+      (request) =>
+        messages.openInSlack(
+          request.accountId,
+          request.workspaceId,
+          request.channelId,
+          request.messageId,
+        ),
     ),
   };
   return handlers;

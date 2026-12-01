@@ -1054,6 +1054,7 @@ function RowBar({
             )}
           </DropdownMenuItem>
         ) : null}
+        {/* A message from Slack never has `canEdit`; the check keeps the two items apart regardless. */}
         {!canEdit && editInSlack ? (
           <DropdownMenuItem disabled>
             Edit message

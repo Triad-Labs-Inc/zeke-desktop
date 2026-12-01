@@ -1,5 +1,6 @@
 import type { SlackAuthorView } from "@zeke/shared";
-import { slackPictureUrl, slackReplierPersonId } from "@zeke/shared/slackPictures";
+import { slackPictureUrl } from "@zeke/shared/slackPictures";
+import { slackReplierPersonId } from "@zeke/shared/threadSummaries";
 import {
   createContext,
   type ReactNode,
@@ -95,6 +96,23 @@ export function SlackTag({ kind }: { kind: SlackAuthorView["kind"] }) {
 }
 
 /**
+ * The app's address of Slack person `slackPersonId`'s picture in the list
+ * it is drawn in (`MessagePlaceContext`), by ids only (`slackPictureUrl`),
+ * or `null` when they have none, there is no person, or no list: the one
+ * rule of whether the window asks for a Slack picture.
+ */
+function useSlackPicture(slackPersonId: string | null, hasPicture: boolean | undefined) {
+  const place = use(MessagePlaceContext);
+  return place === null || slackPersonId === null || hasPicture !== true
+    ? null
+    : slackPictureUrl({
+        accountId: place.accountId,
+        workspaceId: place.workspaceId,
+        slackPersonId,
+      });
+}
+
+/**
  * Their Slack picture, round for a person, square for an app, with their
  * initial on their tint until it loads, or when there is none. The picture
  * comes through the app's scheme by ids only (`slackPictureUrl`): the
@@ -109,15 +127,7 @@ function SlackAvatar({
   size?: "default" | "profile";
 }) {
   const isApp = author.kind === "app";
-  const place = use(MessagePlaceContext);
-  const picture =
-    place === null || !author.hasPicture
-      ? null
-      : slackPictureUrl({
-          accountId: place.accountId,
-          workspaceId: place.workspaceId,
-          slackPersonId: author.slackPersonId,
-        });
+  const picture = useSlackPicture(author.slackPersonId, author.hasPicture);
   // Tinted from their Slack person's id, as the People tab tints them,
   // and on the neutral colour for an app, as there.
   return (
@@ -144,8 +154,8 @@ export function ReplierAvatar({
 }: {
   replier: { readonly userId: string; readonly name: string | null; readonly hasPicture?: boolean };
 }) {
-  const place = use(MessagePlaceContext);
   const slackPersonId = slackReplierPersonId(replier.userId);
+  const picture = useSlackPicture(slackPersonId, replier.hasPicture);
   if (slackPersonId === null) {
     // A deleted account has no name left: the neutral "?".
     return (
@@ -156,14 +166,6 @@ export function ReplierAvatar({
       />
     );
   }
-  const picture =
-    place === null || replier.hasPicture !== true
-      ? null
-      : slackPictureUrl({
-          accountId: place.accountId,
-          workspaceId: place.workspaceId,
-          slackPersonId,
-        });
   return <InitialAvatar userId={slackPersonId} name={replier.name} size="xs" picture={picture} />;
 }
 

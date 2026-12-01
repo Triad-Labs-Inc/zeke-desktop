@@ -5,7 +5,7 @@ import type {
   OlderMessagesStatus,
   RevealMessageView,
 } from "@zeke/shared";
-import { slackReplierPersonId } from "@zeke/shared/slackPictures";
+import { slackReplierPersonId } from "@zeke/shared/threadSummaries";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import type { ChannelOnScreen } from "../channels/channelLists.ts";
 import type { SequenceSpan } from "../cache/messageRuns.ts";
@@ -287,11 +287,7 @@ export const heldOpenInSlackIn = (
   if (state.channel === undefined || !isOnScreen(state, key)) {
     return undefined;
   }
-  const thread = state.thread;
-  const message =
-    state.channel.messages.find((candidate) => candidate.id === messageId) ??
-    (thread?.parent?.id === messageId ? thread.parent : undefined) ??
-    thread?.replies.find((candidate) => candidate.id === messageId);
+  const message = heldMessage(state, messageId);
   return message === undefined || message.deleted ? undefined : message.openInSlack;
 };
 
@@ -302,8 +298,11 @@ export const heldOpenInSlackIn = (
  */
 const picturedAuthorsByList = new WeakMap<ReadonlyArray<MessageViewEncoded>, ReadonlySet<string>>();
 
-const hasSlackPicture = (message: MessageViewEncoded) =>
-  !message.deleted && message.slackAuthor !== undefined && message.slackAuthor.hasPicture;
+const hasSlackPicture = (
+  message: MessageViewEncoded,
+): message is MessageViewEncoded & {
+  readonly slackAuthor: NonNullable<MessageViewEncoded["slackAuthor"]>;
+} => !message.deleted && message.slackAuthor !== undefined && message.slackAuthor.hasPicture;
 
 /**
  * The Slack people among `message`'s thread's recent repliers
@@ -323,7 +322,7 @@ const picturedAuthorsOf = (messages: ReadonlyArray<MessageViewEncoded>): Readonl
   }
   const authors = new Set<string>();
   for (const message of messages) {
-    if (hasSlackPicture(message) && message.slackAuthor !== undefined) {
+    if (hasSlackPicture(message)) {
       authors.add(message.slackAuthor.slackPersonId);
     }
     for (const replier of slackRepliersWithPictures(message)) {
@@ -361,13 +360,18 @@ export const heldSlackAuthorIn = (
   return (
     picturedAuthorsOf(channel.messages).has(slackPersonId) ||
     (thread !== undefined &&
-      ((thread.parent !== undefined &&
-        ((hasSlackPicture(thread.parent) &&
-          thread.parent.slackAuthor?.slackPersonId === slackPersonId) ||
-          slackRepliersWithPictures(thread.parent).includes(slackPersonId))) ||
+      ((thread.parent !== undefined && namesWithPicture(thread.parent, slackPersonId)) ||
         picturedAuthorsOf(thread.replies).has(slackPersonId)))
   );
 };
+
+/**
+ * Whether the open thread's parent shows `slackPersonId` with a picture:
+ * as its author, or among its thread's recent repliers.
+ */
+const namesWithPicture = (parent: MessageViewEncoded, slackPersonId: string) =>
+  (hasSlackPicture(parent) && parent.slackAuthor.slackPersonId === slackPersonId) ||
+  slackRepliersWithPictures(parent).includes(slackPersonId);
 
 /**
  * The sequences of `key`'s messages the state found deleted (`dropped`),

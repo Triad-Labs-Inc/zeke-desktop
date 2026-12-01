@@ -342,7 +342,7 @@ export { excerptOf, threadExcerptLength };
  * unknown person.
  *
  * Someone only in Slack is `slack:` and their Slack person's id
- * (`slackReplierPersonId` in `slackPictures.ts`), as reactions name them, with their Slack
+ * (`slackReplierPersonId` in `threadSummaries.ts`), as reactions name them, with their Slack
  * name and `hasPicture`, whether they have a Slack picture. A server from
  * before them sends neither, and an app from before them shows the name
  * with no member behind it (an excess key is ignored on decode).
