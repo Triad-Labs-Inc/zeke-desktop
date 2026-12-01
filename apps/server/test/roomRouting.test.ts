@@ -890,6 +890,27 @@ describe("notification settings", () => {
   });
 });
 
+describe("a Slack connection change", () => {
+  it("reaches every live connection in the workspace, guests included, and changes nothing", () => {
+    const state = fullRoom();
+    const outcome = applyCommand(state, { kind: "SlackChanged" }, now);
+    assert.strictEqual(outcome.state, state);
+    assert.deepStrictEqual(outcome.closings, []);
+    const everyone = [...state.connections.keys()].toSorted();
+    assert.deepStrictEqual(
+      outcome.deliveries.map((delivery) => delivery.connectionId).toSorted(),
+      everyone,
+    );
+    for (const delivery of outcome.deliveries) {
+      assert.deepStrictEqual(delivery.notice, { _tag: "SlackChanged" });
+    }
+    assert.deepStrictEqual(
+      applyCommand(state, { kind: "SlackChanged" }, now + day * 2).deliveries,
+      [],
+    );
+  });
+});
+
 describe("typing", () => {
   it("reaches the other people in the channel, and not a viewer who is not in it", () => {
     let state = fullRoom();

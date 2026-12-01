@@ -1,0 +1,399 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "1943d0e0-cb92-484f-a75c-411f0de53199",
+  "prevIds": [
+    "0a24baab-7ef6-4608-b085-a92022e01cb9"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_tokens_to_revoke"
+      ],
+      "writes": [
+        "s|tbl|public.slack_tokens_to_revoke",
+        "n|tbl|public.slack_tokens_to_revoke",
+        "e|tbl|public.slack_tokens_to_revoke",
+        "n|rel|public.slack_tokens_to_revoke",
+        "n|type|public.slack_tokens_to_revoke",
+        "n|rel|public.slack_tokens_to_revoke_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_accounts",
+        "revoked_reason"
+      ],
+      "writes": [
+        "s|col|public.slack_accounts.revoked_reason",
+        "n|col|public.slack_accounts.revoked_reason",
+        "e|col|public.slack_accounts.revoked_reason"
+      ],
+      "reads": [
+        "n|tbl|public.slack_accounts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_oauth_attempts",
+        "slack_oauth_attempts_held_team_user_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_oauth_attempts_held_team_user_idx",
+        "n|idx|public.slack_oauth_attempts_held_team_user_idx",
+        "e|idx|public.slack_oauth_attempts_held_team_user_idx",
+        "n|rel|public.slack_oauth_attempts_held_team_user_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_oauth_attempts",
+        "n|sch|public",
+        "n|col|public.slack_oauth_attempts.slack_team_id",
+        "n|col|public.slack_oauth_attempts.slack_user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_tokens_to_revoke",
+        "slack_tokens_to_revoke_next_try_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_tokens_to_revoke_next_try_idx",
+        "n|idx|public.slack_tokens_to_revoke_next_try_idx",
+        "e|idx|public.slack_tokens_to_revoke_next_try_idx",
+        "n|rel|public.slack_tokens_to_revoke_next_try_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_tokens_to_revoke",
+        "n|sch|public",
+        "n|col|public.slack_tokens_to_revoke.next_try_at"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_accounts"
+      ],
+      "writes": [
+        "s|ck|public.slack_accounts.slack_accounts_revoked_reason_check",
+        "n|ck|public.slack_accounts.slack_accounts_revoked_reason_check",
+        "e|ck|public.slack_accounts.slack_accounts_revoked_reason_check",
+        "n|con|public.slack_accounts.slack_accounts_revoked_reason_check"
+      ],
+      "reads": [
+        "n|tbl|public.slack_accounts",
+        "n|sch|public",
+        "n|col|public.slack_accounts.revoked_reason"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "slack_tokens_to_revoke",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_accounts",
+        "name": "revoked_reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_tokens_to_revoke",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_tokens_to_revoke",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_tokens_to_revoke",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_tokens_to_revoke",
+        "name": "slack_team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_tokens_to_revoke",
+        "name": "slack_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_tokens_to_revoke",
+        "name": "token_ciphertext",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_tokens_to_revoke",
+        "name": "token_iv",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_tokens_to_revoke",
+        "name": "token_key_version",
+        "type": "smallint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_tokens_to_revoke",
+        "name": "queued_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_tokens_to_revoke",
+        "name": "next_try_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_tokens_to_revoke",
+        "name": "tries",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "slack_oauth_attempts_held_team_user_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "slack_team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "slack_user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"token_ciphertext\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_tokens_to_revoke",
+        "name": "slack_tokens_to_revoke_next_try_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "next_try_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_tokens_to_revoke",
+        "name": "slack_tokens_to_revoke_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_accounts",
+        "name": "slack_accounts_revoked_reason_check",
+        "value": "\"revoked_reason\" is null or \"revoked_reason\" in ('slack', 'unreadable')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_tokens_to_revoke",
+        "name": "slack_tokens_to_revoke_tries_check",
+        "value": "\"tries\" >= 0",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

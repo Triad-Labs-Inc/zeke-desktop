@@ -73,16 +73,23 @@ export class Members extends Context.Service<
       endsAt: Date | null,
     ) => Effect.Effect<WorkspaceMemberDetails, ChangeFailure | InvalidWorkspaceRequest>;
 
-    /** Removes another person from the workspace. */
+    /**
+     * Removes another person from the workspace. Answers the revocation
+     * queue's rows of the Slack tokens that left with them, for
+     * `Slack.revokeQueuedSoon`.
+     */
     readonly remove: (
       member: WorkspaceMember,
       targetUserId: string,
-    ) => Effect.Effect<void, ChangeFailure>;
+    ) => Effect.Effect<ReadonlyArray<string>, ChangeFailure>;
 
-    /** The member leaves the workspace. The owner cannot. */
+    /** The member leaves the workspace. The owner cannot. Answers as {@link remove} does. */
     readonly leave: (
       member: WorkspaceMember,
-    ) => Effect.Effect<void, WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable>;
+    ) => Effect.Effect<
+      ReadonlyArray<string>,
+      WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
+    >;
   }
 >()("@zeke/server/Members") {
   /**

@@ -27,6 +27,7 @@ import { Accounts } from "../accounts/Accounts.ts";
 import type { ChannelKey } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
 import { Members } from "../members/Members.ts";
+import { Slack } from "../slack/Slack.ts";
 import { Messages } from "../messages/Messages.ts";
 import { NotificationSettings } from "../notificationSettings/NotificationSettings.ts";
 import { Notifications } from "../notifications/Notifications.ts";
@@ -122,6 +123,8 @@ import { makeOwnSignals } from "./ownSignals.ts";
  *   rail shows every workspace), and, for the selected workspace,
  *   `Members.refreshQuietly`, `Channels.refreshPeopleQuietly` and
  *   `Channels.refresh` (a person of a conversation left or came back).
+ * - `SlackChanged` → `Slack.refreshQuietly`, for the selected workspace
+ *   only; others load again when selected.
  * - `Hello`, `Presence`, `Typing` and `ThreadTyping` are kept here, for
  *   the window: typing in a thread apart from typing in the channel.
  *
@@ -184,6 +187,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
     const workspaces = yield* Workspaces;
     const channels = yield* Channels;
     const members = yield* Members;
+    const slack = yield* Slack;
     const messages = yield* Messages;
     const unread = yield* Unread;
     const notifications = yield* Notifications;
@@ -324,6 +328,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
       });
     const reloadChannelPeople = coalesced("channel people", channels.refreshPeopleQuietly);
     const reloadMembers = coalesced("members", members.refreshQuietly);
+    const reloadSlack = coalesced("slack", slack.refreshQuietly);
     const reloadWorkspaces = (accountId: string) =>
       coalesced(`workspaces ${accountId}`, workspaces.reload(accountId));
     // A channel the server listed that the person's list lacks is a
@@ -369,7 +374,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         yield* notificationSettings.reload(running.accountId);
         yield* catchUpMessages(running);
         if (yield* isSelected(running)) {
-          yield* Effect.all([reloadChannels, reloadChannelPeople, reloadMembers], {
+          yield* Effect.all([reloadChannels, reloadChannelPeople, reloadMembers, reloadSlack], {
             discard: true,
           });
         }
@@ -626,6 +631,12 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
           if (yield* isSelected(running)) {
             yield* reloadChannels;
             yield* reloadChannelPeople;
+          }
+          return;
+        }
+        if (Predicate.isTagged(notice, "SlackChanged")) {
+          if (yield* isSelected(running)) {
+            yield* reloadSlack;
           }
           return;
         }

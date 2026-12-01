@@ -27,6 +27,7 @@ import { Messages } from "../src/Messages.ts";
 import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
+import { Slack } from "../src/Slack.ts";
 import { Workspaces } from "../src/Workspaces.ts";
 
 const version = "1.2.3";
@@ -139,6 +140,7 @@ const fetchWith = (downloads: Downloads["Service"], path: string, init?: Request
         Effect.provideService(RoutingNotes, RoutingNotes.unavailable),
         Effect.provideService(Rooms, Rooms.unavailable),
         Effect.provideService(Downloads, downloads),
+        Effect.provideService(Slack, Slack.unavailable),
       ),
     )(new Request(`https://server.example${path}`, init)),
   );

@@ -1,0 +1,84 @@
+# The Slack app "Zeke Sync": its settings file (an app manifest), to paste
+# into "Create an app → From a manifest" at https://api.slack.com/apps.
+# docs/operations/slack-app.md says how, and why each scope and event is
+# here. Paste it as it is, then replace both <your public address> in
+# Slack's editor, never in this file: with your own tunnel's address for
+# development (docs/operations/dev-tunnel.md), or https://work.zeke.so for
+# production. A development copy may be renamed "Zeke Sync (dev)" there.
+#
+# There is no `features` block, so the app has no bot user: it asks only
+# for user scopes, acts only as the people who connect it, and never joins
+# a channel or posts as itself.
+_metadata:
+  major_version: 2
+  minor_version: 1
+display_information:
+  name: Zeke Sync
+  # At most 140 characters.
+  description: "Keeps chosen Slack channels in step with a Zeke workspace, as the people who connect it. Not an AI agent: no bot, never posts as itself."
+  # 175 to 4000 characters.
+  long_description: >-
+    Zeke Sync keeps the Slack channels a workspace admin chooses in step with
+    a Zeke workspace, both ways: messages, thread replies, edits, deletions,
+    reactions and files. It is not an AI agent. It has no bot user, never
+    joins a channel and never posts as itself: it reads and writes only as
+    the people who connect their own Slack accounts, with their own
+    permissions, and stops for anyone who disconnects. Nothing is copied
+    until an admin links a channel.
+oauth_config:
+  redirect_urls:
+    - <your public address>/api/slack/oauth/callback
+  scopes:
+    user:
+      - channels:read
+      - groups:read
+      - channels:history
+      - groups:history
+      - chat:write
+      - reactions:read
+      - reactions:write
+      - files:read
+      - files:write
+      - users:read
+      - users:read.email
+      - team:read
+      # Only for read marks (conversations.mark), and broad: they also
+      # allow archiving, renaming, inviting and removing people. Optional
+      # (user_optional below), so each person may decline them on Slack's
+      # page and still connect; read marks then stay off for them. A server
+      # that never wants them sets SLACK_READ_MARKS=off and deletes these
+      # two lines and the user_optional block from its pasted copy.
+      - channels:write
+      - groups:write
+    user_optional:
+      - channels:write
+      - groups:write
+  pkce_enabled: false
+settings:
+  event_subscriptions:
+    request_url: <your public address>/api/slack/events
+    user_events:
+      - message.channels
+      - message.groups
+      - reaction_added
+      - reaction_removed
+      - channel_rename
+      - group_rename
+      - channel_archive
+      - channel_deleted
+      - channel_left
+      - group_left
+      - member_joined_channel
+      - member_left_channel
+      - channel_shared
+      - channel_unshared
+      - file_shared
+      - file_change
+      - file_deleted
+      - user_change
+      - team_join
+      - tokens_revoked
+      - app_uninstalled
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

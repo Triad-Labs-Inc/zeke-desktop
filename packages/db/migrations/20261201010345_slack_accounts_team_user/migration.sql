@@ -1,0 +1,1 @@
+CREATE INDEX "slack_accounts_connected_team_user_idx" ON "slack_accounts" ("slack_team_id","slack_user_id") WHERE "status" = 'connected';

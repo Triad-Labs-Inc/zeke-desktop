@@ -1,0 +1,221 @@
+import { canManageSlack, type SlackView } from "@zeke/shared";
+import { Effect, Layer } from "effect";
+import { ServerApi } from "../src/main/ServerApi.ts";
+import { Slack, SlackListener } from "../src/main/slack/Slack.ts";
+import {
+  type FakeServer,
+  isActiveMember,
+  json,
+  requestUrl,
+  scheme,
+  settle,
+  type TestWorld,
+} from "./accountsFakes.ts";
+import {
+  type AccountsOptions,
+  serverAddressOf,
+  type WorkspacesWorld,
+  workspacesLayer,
+} from "./workspacesFakes.ts";
+
+/**
+ * The Slack routes of the fake server, as the real server behaves: the
+ * workspace's connection for any member, connecting and disconnecting for
+ * owners and admins, and finishing with a code only by the person who
+ * started. Slack itself is not here: {@link SlackRoutes.approve} stands for
+ * the person approving at Slack and the server's page showing the code.
+ */
+
+interface FakeAttempt {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly userId: string;
+  readonly code: string;
+  used: boolean;
+}
+
+const connectedAt = "2026-12-02T10:00:00.000Z";
+
+export const installSlackRoutes = (server: FakeServer) => {
+  const connections = new Map<
+    string,
+    {
+      teamName: string;
+      status: "connected" | "disconnected";
+      connectedByName: string | null;
+      disconnectedBy: "admin" | "slack" | null;
+    }
+  >();
+  const accounts = new Map<string, "connected" | "revoked">();
+  const attempts: Array<FakeAttempt> = [];
+  const routes = { available: true, connections, accounts, attempts };
+
+  const connectionOf = (workspaceId: string, userId: string) => {
+    const workspace = connections.get(workspaceId);
+    const account = accounts.get(`${workspaceId}/${userId}`);
+    return {
+      _tag: "SlackConnection",
+      available: routes.available,
+      workspace: workspace === undefined ? null : { ...workspace, connectedAt },
+      account:
+        account === undefined
+          ? null
+          : {
+              status: account,
+              revokedReason: account === "revoked" ? "slack" : null,
+              connectedAt,
+            },
+    };
+  };
+
+  const answering = server.answer;
+  server.answer = async (input, init) => {
+    const url = requestUrl(input);
+    const workspaceMatch = /^\/api\/workspaces\/([^/]+)\/slack(?:\/(connect|disconnect))?$/.exec(
+      url.pathname,
+    );
+    if (workspaceMatch === null && url.pathname !== "/api/slack/connect/finish") {
+      return answering(input, init);
+    }
+    const method = init?.method ?? "GET";
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    server.requests.push({ method, path: url.pathname, headers, body });
+    if (server.mode === "down") {
+      throw new TypeError("fetch failed");
+    }
+    if (server.mode === "unavailable") {
+      return json(503, { _tag: "WorkspacesUnavailable", message: "Not now." });
+    }
+    const bearer = headers["authorization"]?.replace(/^Bearer /, "");
+    const user = bearer === undefined ? undefined : server.sessions.get(bearer);
+    if (user === undefined) return json(401, { _tag: "NotSignedIn", message: "Sign in." });
+
+    if (workspaceMatch === null) {
+      if (method !== "POST") return new Response("Not found", { status: 404 });
+      const parsed: unknown = JSON.parse(body ?? "{}");
+      const code =
+        typeof parsed === "object" && parsed !== null && "code" in parsed ? parsed.code : undefined;
+      const attempt = attempts.find(
+        (candidate) => candidate.code === code && !candidate.used && candidate.userId === user.id,
+      );
+      if (attempt === undefined) {
+        return json(404, { _tag: "SlackConnectNotFound", message: "No." });
+      }
+      attempt.used = true;
+      connections.set(attempt.workspaceId, {
+        teamName: "Example Team",
+        status: "connected",
+        connectedByName: user.name,
+        disconnectedBy: null,
+      });
+      accounts.set(`${attempt.workspaceId}/${user.id}`, "connected");
+      return json(200, {
+        _tag: "SlackConnectFinished",
+        workspaceId: attempt.workspaceId,
+        connection: connectionOf(attempt.workspaceId, user.id),
+      });
+    }
+
+    const [, workspaceId = "", action] = workspaceMatch;
+    const workspace = server.workspaces.find(
+      (candidate) => candidate.id === workspaceId && isActiveMember(candidate, user.id),
+    );
+    if (workspace === undefined) {
+      return json(404, { _tag: "WorkspaceNotFound", message: "No such workspace." });
+    }
+    const role = workspace.roles.get(user.id) ?? "guest";
+    if (action === undefined) {
+      return method === "GET"
+        ? json(200, connectionOf(workspaceId, user.id))
+        : new Response("Not found", { status: 404 });
+    }
+    if (method !== "POST" || headers["content-type"] !== "application/json") {
+      return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+    }
+    if (!canManageSlack(role)) {
+      return json(403, { _tag: "WorkspaceActionNotAllowed", message: "" });
+    }
+    if (action === "connect") {
+      if (!routes.available) {
+        return json(409, { _tag: "SlackNotSetUp", message: "Not set up." });
+      }
+      const number = attempts.length + 1;
+      const code = `FakeFinishCode${String(number).padStart(29, "0")}`;
+      const id = `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
+      attempts.push({ id, workspaceId, userId: user.id, code, used: false });
+      return json(200, {
+        _tag: "SlackConnectStarted",
+        authorizeUrl: `https://slack.com/oauth/v2/authorize?client_id=0000.0001&state=fake-state-${number}`,
+        attemptId: id,
+      });
+    }
+    const current = connections.get(workspaceId);
+    if (current !== undefined && current.status === "connected") {
+      connections.set(workspaceId, { ...current, status: "disconnected", disconnectedBy: "admin" });
+    }
+    for (const key of accounts.keys()) {
+      if (key.startsWith(`${workspaceId}/`)) accounts.delete(key);
+    }
+    return json(200, connectionOf(workspaceId, user.id));
+  };
+
+  return Object.assign(routes, {
+    /** The person approves at Slack: answers the finish code the server's page would show. */
+    approve: () => attempts.at(-1)?.code ?? "",
+    /** The same, with the attempt's id, as the page's link carries them. */
+    approveLink: (index = attempts.length - 1) => ({
+      code: attempts[index]?.code ?? "",
+      attemptId: attempts[index]?.id,
+    }),
+  });
+};
+
+export type SlackRoutes = ReturnType<typeof installSlackRoutes>;
+
+/** Collects every Slack view the window would have been sent. */
+export const makeSlackListener = () => {
+  const views: Array<SlackView> = [];
+  const layer = Layer.succeed(
+    SlackListener,
+    SlackListener.of({ changed: (view) => Effect.sync(() => views.push(view)) }),
+  );
+  return Object.assign(views, { layer });
+};
+
+/**
+ * `Slack` on top of `Workspaces` and `Accounts`, as the app builds them;
+ * the browser is the world's.
+ */
+export const slackLayer = (
+  world: TestWorld,
+  workspacesWorld: WorkspacesWorld,
+  slackViews: ReturnType<typeof makeSlackListener>,
+  options: { accounts?: AccountsOptions; build?: "development" | "installed" } = {},
+) => {
+  const server = ServerApi.layer({
+    serverAddress: serverAddressOf(options.accounts),
+    scheme,
+    fetch: world.server.fetch,
+  });
+  return Slack.layer({ build: options.build ?? "development" }).pipe(
+    Layer.provide([server, world.browser.layer, slackViews.layer]),
+    Layer.provideMerge(workspacesLayer(world, workspacesWorld, options.accounts)),
+  );
+};
+
+/** Waits until the Slack view satisfies `done`, letting background work run. */
+export const waitForSlack = (done: (view: SlackView) => boolean) =>
+  Effect.gen(function* () {
+    const slack = yield* Slack;
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const view = yield* slack.view;
+      if (done(view)) return view;
+      yield* settle;
+    }
+    return yield* Effect.die(
+      new Error(
+        `The Slack view never reached the expected state: ${JSON.stringify(yield* slack.view)}`,
+      ),
+    );
+  });

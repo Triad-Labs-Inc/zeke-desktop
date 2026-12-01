@@ -29,6 +29,7 @@ import {
 import type { NotificationContent } from "../src/main/notifications/notificationRules.ts";
 import { Notifications, Notifier } from "../src/main/notifications/Notifications.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
+import { Slack } from "../src/main/slack/Slack.ts";
 import { UnreadListener } from "../src/main/unread/Unread.ts";
 import {
   type FakeServer,
@@ -40,6 +41,7 @@ import {
   settle,
   type TestWorld,
 } from "./accountsFakes.ts";
+import { installSlackRoutes, makeSlackListener, type SlackRoutes } from "./slackFakes.ts";
 import type { ChannelsWorld } from "./channelsFakes.ts";
 import type { MembersWorld } from "./membersFakes.ts";
 import { messagesLayer, type MessagesWorld } from "./messagesFakes.ts";
@@ -321,12 +323,15 @@ export interface LiveWorld {
   /** What each person saved as their notification settings on the fake server. */
   readonly savedSettings: Map<string, NotificationSettingsValues>;
   readonly notifier: FakeNotifier;
+  readonly slackRoutes: SlackRoutes;
+  readonly slackViews: ReturnType<typeof makeSlackListener>;
 }
 
-/** The live world over `world`'s server; installs the check and notification settings routes on it. */
+/** The live world over `world`'s server; installs the check, notification settings and Slack routes on it. */
 export const makeLiveWorld = (world: TestWorld): LiveWorld => {
   installLiveCheckRoute(world.server);
   const { settings } = installNotificationSettingsRoutes(world.server);
+  const slackRoutes = installSlackRoutes(world.server);
   return {
     room: makeFakeRoom(world.server),
     liveViews: makeLiveListener(),
@@ -334,6 +339,8 @@ export const makeLiveWorld = (world: TestWorld): LiveWorld => {
     settingsViews: makeNotificationSettingsListener(),
     savedSettings: settings,
     notifier: makeFakeNotifier(),
+    slackRoutes,
+    slackViews: makeSlackListener(),
   };
 };
 
@@ -372,9 +379,13 @@ export const liveLayer = (
     Layer.provide([server, liveWorld.notifier.layer]),
     Layer.provideMerge(notificationSettings),
   );
+  const slack = Slack.layer({ build: "development" }).pipe(
+    Layer.provide([server, world.browser.layer, liveWorld.slackViews.layer]),
+    Layer.provideMerge(notifications),
+  );
   return Live.layer({ serverAddress: address }).pipe(
     Layer.provide([server, liveWorld.room.layer, liveWorld.liveViews.layer]),
-    Layer.provideMerge(notifications),
+    Layer.provideMerge(slack),
   );
 };
 

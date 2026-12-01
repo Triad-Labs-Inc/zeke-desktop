@@ -6,7 +6,9 @@ first computer runs the local Postgres and `alchemy dev`; a Cloudflare quick
 tunnel gives it a public `https` address that the second computer can reach.
 
 A quick tunnel needs no Cloudflare account and creates no resource. Its
-address is random and changes every time the tunnel starts.
+address is random and changes every time the tunnel starts. For an address
+that stays the same, which Slack needs, make a named tunnel of your own and
+use `pnpm dev:tunnel`: see [dev-tunnel.md](dev-tunnel.md).
 
 ## On the computer that runs the server
 

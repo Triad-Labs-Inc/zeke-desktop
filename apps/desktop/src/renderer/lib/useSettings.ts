@@ -4,6 +4,7 @@ import { modalDialogIsOpen } from "./modalDialog.ts";
 import {
   isSettingsSection,
   type SettingsSection,
+  settingsSectionOf,
   type SettingsSubpage,
 } from "./settingsSections.ts";
 import { findSelectedEntry } from "./workspaces.ts";
@@ -117,8 +118,16 @@ export function useSettings(
     }
   }
   // A render that sets the state above is thrown away and run again, so
-  // it never reaches the screen with a stale section.
-  const section = opened?.section;
+  // it never reaches the screen with a stale section. A section of the
+  // selected workspace's, with no workspace selected (the first answer
+  // named none, or the selection went on Accounts), shows General: it has
+  // nothing to show.
+  const section =
+    opened !== undefined &&
+    settingsSectionOf(opened.section).group === "workspace" &&
+    selectedKey === null
+      ? "general"
+      : opened?.section;
   const isOpen = section !== undefined;
   const returnFocusTo = useRef<Element | null>(null);
 

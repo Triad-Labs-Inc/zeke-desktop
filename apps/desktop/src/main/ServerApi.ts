@@ -119,6 +119,19 @@ import {
   WorkspaceNotFound,
   workspacePath,
   workspacesPath,
+  SlackAlreadyConnected,
+  SlackConnection,
+  SlackConnectFinished,
+  slackConnectFinishPath,
+  type SlackConnectNotFound,
+  SlackConnectStarted,
+  type SlackNotSetUp,
+  type SlackTeamTaken,
+  type SlackTooManyAttempts,
+  StartSlackConnectRequest,
+  workspaceSlackConnectPath,
+  workspaceSlackDisconnectPath,
+  workspaceSlackPath,
 } from "@zeke/shared";
 import { Context, type DateTime, type Duration, Effect, Layer, Schema } from "effect";
 import { fileKinds, type FileKind } from "@zeke/shared/messageFileRules";
@@ -139,6 +152,11 @@ import {
   personGone,
   reactingTooFast,
   refusalTagOf,
+  slackAlreadyConnected,
+  slackConnectNotFound,
+  slackNotSetUp,
+  slackTeamTaken,
+  slackTooManyAttempts,
   tooManyFileWrites,
   tooManyOpenUploads,
   tooManyReactions,
@@ -248,6 +266,10 @@ const decodeFileUploadCompleted = Schema.decodeUnknownEffect(FileUploadCompleted
 const decodeFileUploadRemoved = Schema.decodeUnknownEffect(FileUploadRemoved);
 const encodeRemoveUnsentUploads = Schema.encodeEffect(RemoveUnsentUploadsRequest);
 const decodeUnsentUploadsRemoved = Schema.decodeUnknownEffect(UnsentUploadsRemoved);
+const decodeSlackConnection = Schema.decodeUnknownEffect(SlackConnection);
+const decodeSlackConnectStarted = Schema.decodeUnknownEffect(SlackConnectStarted);
+const decodeSlackConnectFinished = Schema.decodeUnknownEffect(SlackConnectFinished);
+const encodeStartSlackConnect = Schema.encodeEffect(StartSlackConnectRequest);
 
 /** Every way a workspace call can fail. None of them holds a token or a body. */
 export type WorkspaceCallFailure =
@@ -274,6 +296,21 @@ export class RequestNotEncoded extends Schema.TaggedError<
  */
 export type MembersCallFailure =
   WorkspaceCallFailure | MemberNotFound | InviteNotFound | RequestNotEncoded;
+
+/**
+ * Every way a Slack call can fail: a workspace call's failures, Slack not
+ * set up on the server, a finish code that does not work, a Slack
+ * workspace connected elsewhere or this one connected to another, too many
+ * attempts waiting to finish, and a request the app could not encode.
+ */
+export type SlackCallFailure =
+  | WorkspaceCallFailure
+  | SlackNotSetUp
+  | SlackConnectNotFound
+  | SlackTeamTaken
+  | SlackAlreadyConnected
+  | SlackTooManyAttempts
+  | RequestNotEncoded;
 
 /**
  * Every way a call on a workspace's channels can fail: a workspace call's
@@ -897,6 +934,37 @@ export class ServerApi extends Context.Service<
       part: "file" | "preview",
     ): Effect.Effect<FileBody, FileReadFailure>;
 
+    /** The workspace's Slack connection, from `GET /api/workspaces/<id>/slack`. */
+    getSlackConnection(
+      token: string,
+      workspaceId: string,
+    ): Effect.Effect<SlackConnection, SlackCallFailure>;
+
+    /**
+     * Starts connecting the workspace to Slack, at `POST …/slack/connect`:
+     * answers Slack's address, for the system browser. Owners and admins.
+     */
+    startSlackConnect(
+      token: string,
+      workspaceId: string,
+      desktopBuild: "installed" | "development",
+    ): Effect.Effect<SlackConnectStarted, SlackCallFailure>;
+
+    /**
+     * Finishes a connection with the code Slack's page showed, at
+     * `POST /api/slack/connect/finish`, with the token of whoever started it.
+     */
+    finishSlackConnect(
+      token: string,
+      code: string,
+    ): Effect.Effect<SlackConnectFinished, SlackCallFailure>;
+
+    /** Disconnects the workspace from Slack, at `POST …/slack/disconnect`. Owners and admins. */
+    disconnectSlack(
+      token: string,
+      workspaceId: string,
+    ): Effect.Effect<SlackConnection, SlackCallFailure>;
+
     /** What an invite code is for, from `POST /api/invites/preview`. No token. */
     previewInvite(code: string): Effect.Effect<InvitePreview, InvitePreviewFailure>;
 
@@ -1370,6 +1438,43 @@ const makeServerApi = ({
         jsonRequest("PATCH", JSON.stringify({ name }), bearer(token)),
         [noSuchWorkspace],
         decodeWorkspace,
+      ),
+
+    getSlackConnection: (token, workspaceId) =>
+      sendReadingRefusals(
+        workspaceSlackPath(workspaceId),
+        { method: "GET", headers: bearer(token) },
+        [noSuchWorkspace],
+        decodeSlackConnection,
+      ),
+
+    startSlackConnect: (token, workspaceId, desktopBuild) =>
+      Effect.gen(function* () {
+        const body = yield* encodeBody(
+          encodeStartSlackConnect({ purpose: "workspace", desktopBuild }),
+        );
+        return yield* sendReadingRefusals(
+          workspaceSlackConnectPath(workspaceId),
+          jsonRequest("POST", body, bearer(token)),
+          [noSuchWorkspace, slackNotSetUp, slackTooManyAttempts],
+          decodeSlackConnectStarted,
+        );
+      }),
+
+    finishSlackConnect: (token, code) =>
+      sendReadingRefusals(
+        slackConnectFinishPath,
+        jsonRequest("POST", JSON.stringify({ code }), bearer(token)),
+        [slackNotSetUp, slackConnectNotFound, slackTeamTaken, slackAlreadyConnected],
+        decodeSlackConnectFinished,
+      ),
+
+    disconnectSlack: (token, workspaceId) =>
+      sendReadingRefusals(
+        workspaceSlackDisconnectPath(workspaceId),
+        bodylessJsonRequest("POST", bearer(token)),
+        [noSuchWorkspace],
+        decodeSlackConnection,
       ),
 
     listMembers: (token, workspaceId) =>

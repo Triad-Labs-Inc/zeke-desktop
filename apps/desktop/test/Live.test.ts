@@ -30,11 +30,13 @@ import {
   waitForLive,
   waitUntil,
 } from "./liveFakes.ts";
+import { Slack } from "../src/main/slack/Slack.ts";
+import { waitForSlack } from "./slackFakes.ts";
 import { installMemberRoutes, makeMembersWorld } from "./membersFakes.ts";
 import { installMessageRoutes, makeMessagesWorld, waitForMessages } from "./messagesFakes.ts";
 import { type AccountsOptions, makeWorkspacesWorld, waitForWorkspaces } from "./workspacesFakes.ts";
 
-type Services = Live | Messages | Channels | Members | Workspaces | Accounts;
+type Services = Live | Messages | Channels | Members | Slack | Workspaces | Accounts;
 
 /** Signs `users` in on this computer, each with a session the fake server knows. */
 const signedIn = (world: TestWorld, users: ReadonlyArray<TestUser>) => {
@@ -1070,6 +1072,35 @@ describe("What the room says", () => {
       );
       assert.strictEqual((after[0] ?? 0) - (before[0] ?? 0), 1);
       assert.strictEqual((after[1] ?? 0) - (before[1] ?? 0), 1);
+    }),
+  );
+
+  it.effect("loads the Slack connection again when the room says it changed", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine } = adaWorld();
+      const slackPath = `/api/workspaces/${engine}/slack`;
+      const count = () =>
+        world.server.requests.filter(
+          (request) => request.method === "GET" && request.path === slackPath,
+        ).length;
+      const view = yield* run(world, liveWorld, () =>
+        Effect.gen(function* () {
+          yield* settleALot;
+          const before = count();
+          liveWorld.slackRoutes.connections.set(engine, {
+            teamName: "Example Team",
+            status: "connected",
+            connectedByName: "Grace",
+            disconnectedBy: null,
+          });
+          room.openSockets(engine)[0]?.notify({ _tag: "SlackChanged" });
+          yield* waitUntil("reloaded", () => count() > before);
+          return yield* waitForSlack(
+            (current) => current.workspace?.connection?.workspace?.status === "connected",
+          );
+        }),
+      );
+      assert.strictEqual(view.workspace?.connection?.workspace?.connectedByName, "Grace");
     }),
   );
 

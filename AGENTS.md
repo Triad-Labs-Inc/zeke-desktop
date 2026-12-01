@@ -70,6 +70,10 @@ The build order is the `desktop` issues on the
   newest release. Every installed app reads it to find updates.
 - **release notes**: `release-notes/<version>.md`, what a release changed,
   in words for people; published beside the feed as `release-notes.json`.
+- **Zeke Sync**: the Slack app that keeps chosen Slack channels in step
+  with a workspace. It has no bot and acts only as the people who connect
+  their own Slack accounts. Never call it "Zeke". See "Slack bridge on the
+  server" below.
 
 ## How it works
 
@@ -298,7 +302,20 @@ A pnpm workspace run by Turborepo.
   `src/MessageFiles.ts`, their rows; `src/FileStore.ts`, the bytes'
   service; `src/files` its R2 bucket (`messageFilesBucket.ts`), the
   removal and the sweep (`fileRemoval.ts`) and the bodies' limits
-  (`fileBodies.ts`). See "Message files on the server" below.
+  (`fileBodies.ts`). See "Message files on the server" below. The Slack
+  bridge: `src/Slack.ts`, the service; `src/slack` its parts
+  (`slackApi.ts`, the one Slack Web API module; `slackSignature.ts`,
+  Slack's request signatures; `slackTokens.ts`, the tokens' encryption;
+  `slackOAuth.ts`, the scopes and the authorize address;
+  `slackSetUp.ts`, its four optional secrets and `SLACK_READ_MARKS`;
+  `slackRoutes.ts`, the
+  routes; `callbackPage.ts`, the page Slack sends the browser back to);
+  `slack/manifest.yaml`, the Slack app's settings file;
+  `test/fakeSlack.ts`, the local stand-in for Slack the tests use. See
+  "Slack bridge on the server" below. `scripts/devTunnel.ts`,
+  `tunnelConfig.ts` (the config file and the redaction) and
+  `tunnelChildren.ts` (the children, as process groups) are
+  `pnpm dev:tunnel`.
 - The server's database, in `apps/server/src`: `serverDatabase.ts`, which
   kind a Worker gets and how it connects in each phase;
   `DatabaseHyperdrive.ts`, the Hyperdrive connection;
@@ -332,14 +349,18 @@ A pnpm workspace run by Turborepo.
   without bundling Effect. `desktopDownloads.ts` holds the feed's address
   and every release file's name, which the server, the packager, the app
   and the release scripts all read. `PublishedReleaseNotes.ts` is the
-  strict Schema of the published `release-notes.json`.
+  strict Schema of the published `release-notes.json`. `Slack.ts` holds
+  the Slack routes' Schemas, `DesktopSlack.ts` the window's view of them,
+  and `desktopSlackLinks.ts` the app link that finishes a connection
+  (`<scheme>://slack#code=…`), with no Effect import.
 - `packages/db`: the only code that talks to Postgres. It holds the Drizzle
   schema, the committed migrations that drizzle-kit generates from it, and
   the database connection, and the routing notes of live delivery
   (`routingNotes.ts`), and what each person has seen of a thread
   (`threadReads.ts`), and message files' rows (`messageFiles.ts`, which
   says the rules and re-exports `messageFileUploads.ts`,
-  `messageFileReads.ts` and `messageFileRemoval.ts`). It
+  `messageFileReads.ts` and `messageFileRemoval.ts`), and a workspace's
+  Slack connection (`slackConnections.ts`). It
   exports operations and keeps its tables private, so the checks of design
   decision 1 live in one place. Better
   Auth's tables live here too, and reach Better Auth only through
@@ -372,6 +393,11 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
 - `pnpm alchemy dev`: run the Worker locally at `http://localhost:1337`. The
   port is fixed; if it is taken, the command fails. It needs the local
   Postgres, and an Alchemy profile signed in to Cloudflare and Infisical.
+- `pnpm dev:tunnel`: the same at the developer's own named Cloudflare
+  tunnel, read from `~/.cloudflared/zeke-desktop-dev.yml` (or
+  `ZEKE_TUNNEL_CONFIG`), with the tunnel beside it; `pnpm dev:tunnel:app`
+  runs the desktop app against it. Opt-in, and it never prints the
+  address. See `docs/operations/dev-tunnel.md`.
 - `pnpm check`: format check, lint, type-check, tests and build, as CI runs
   them. The database tests need `pnpm db:up` and `pnpm db:migrate` first.
 - `pnpm format`: rewrite files with Prettier.
@@ -427,7 +453,19 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    files sweep (`markUnsentFilesRemoving`, `markFilesOfDeletedRemoving`,
    `listFilesToForget`, `forgetFiles` in `packages/db/src/messageFileRemoval.ts`):
    it acts for nobody, only on rows past a fixed age or of deleted
-   messages, and answers ids only.
+   messages, and answers ids only. The Slack connection's steps that start
+   from a capability or a signed Slack event act only on our own rows
+   (`packages/db/src/slackConnections.ts` lists them): spending an OAuth
+   state and holding Slack's answer on that one attempt (the state is the
+   capability), finding a finish code's workspace by its hash and the
+   session's user id (the finish itself then takes the `WorkspaceMember`),
+   marking tokens revoked or the app uninstalled for the workspace whose
+   connected row has the event's Slack team (the event's ids are lookup
+   keys only), marking one account's token dead for Slack's answer to a
+   call made with it (matched by that token's IV), queueing a token the
+   callback did not keep, sweeping expired attempts, and claiming and
+   settling the revocation queue (`slack_tokens_to_revoke`, which acts
+   for nobody and has no foreign key: a queued token outlives its row).
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -490,7 +528,11 @@ ui-sdk.dev) as the behaviour layer underneath.
   dot, the "NEW" line), and a mention in a message's text with the
   highlight behind a mention of the person and behind `@channel` and
   `@here` (`--mention`, `--mention-highlight`), and the More menu's
-  lighter shadow (`--shadow-menu-sm`, a `size="sm"` dropdown menu).
+  lighter shadow (`--shadow-menu-sm`, a `size="sm"` dropdown menu), and
+  the dot of a link that works, such as Slack's "Connected"
+  (`--connected`; `components/ui/status-dot.tsx` draws the three status
+  dots, `connected`, `working` in clay and `attention` in
+  `--destructive`).
 - **Dark mode is a `.dark` class on `<html>`** that follows the operating
   system. It is a class because theme exports put dark values under `.dark`.
   `public/appearance.js`, a classic script in `<head>`, sets it before the
@@ -704,7 +746,7 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   an owner or admin can extend or remove them.
 - `findInviteByCodeHash` and `acceptInvite` are the only operations that do
   not take a `WorkspaceMember`: the code is the capability. Only its SHA-256
-  is stored (`src/inviteCodes.ts`).
+  is stored (`src/oneTimeValues.ts`).
 - An unknown, expired, revoked or used-up code gets one answer, 404
   `InviteNotFound` with the same body (`inviteNotFound` in `src/Invites.ts`).
   Never tell them apart. The one exception: an active member of the
@@ -1328,7 +1370,7 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   Finder) and `notifications`
   (which brings the window forward through `appWindows.ts`); those of
   `workspaces`, `channels`, `messages`, `live`, `unread`,
-  `notificationSettings`, `composer` and `invites` reach it through `appWindows.ts`;
+  `notificationSettings`, `composer`, `slack` and `invites` reach it through `appWindows.ts`;
   `appMenu.ts` imports only its
   types. The rest of the main process code runs in tests with fakes, so
   keep Electron calls there.
@@ -2061,8 +2103,8 @@ In the window (`message-files.tsx`, `image-viewer.tsx`,
 `Live` (`src/main/live`) holds one WebSocket per confirmed account (see
 the first trap) per workspace in the rail; each file's header says its
 part. It follows `Workspaces` and `Channels` and calls `Channels`,
-`Members`, `Messages`, `Notifications`, `Unread` and `Workspaces`; none
-of them depends on it. The traps:
+`Members`, `Messages`, `Notifications`, `Slack`, `Unread` and
+`Workspaces`; none of them depends on it. The traps:
 
 - An account checked again after the server confirmed it this run keeps
   its connections until the check answers (`Accounts.liveSessions`,
@@ -2672,6 +2714,160 @@ state, and calls `setReaction` with the canonical emoji. The traps:
   emoji, announced only when it appears on a row already drawn
   (`useAnnouncedLines`, `useAnnouncedLine` per key).
 
+### Slack bridge on the server
+
+Connecting a workspace's Slack through Zeke Sync, its events address and
+its tokens. How to create the app and where its secrets go is
+`docs/operations/slack-app.md`, running it `docs/operations/slack-bridge.md`;
+the steps are the header of
+`packages/shared/src/Slack.ts`, their rules the header of
+`packages/db/src/slackConnections.ts`. The traps:
+
+- Slack is called only through `slack/slackApi.ts` (plain `fetch`, one
+  `callSlack` that maps every failure to a tagged error, 429 with
+  `Retry-After` included). Tests hand it `test/fakeSlack.ts` as its
+  `fetch`; no test calls Slack. Slack's types come from `@slack/types`,
+  pinned exactly.
+- A user token is encrypted before it reaches Postgres
+  (`slackTokens.ts`: AES-256-GCM, the row's workspace and person as
+  additional data, the key's version stored beside it). Never log,
+  answer or put in an error a token, a code, a state, a Slack id or a
+  name; `test/slack.test.ts` checks the captured logs. Keep
+  `SLACK_TOKEN_ENCRYPTION_KEY` once tokens exist: another key reads none.
+- The four Slack secrets are optional together (`slackSetUp.ts`):
+  without them the server runs and says Slack is not set up; some of
+  them, or a key that is not 32 bytes, stop the start with a sentence
+  that quotes no value. The scopes of read marks
+  (`slackReadMarkScopes` in `slackOAuth.ts`) are optional scopes, and one
+  switch, `SLACK_READ_MARKS=off`, stops asking for them; the settings
+  file and the guide name it, and a test holds the file's `user` and
+  `user_optional` lists to the code's. A person who declines them still
+  connects (`grantsReadMarks` reads the scopes kept on the account).
+- A token whose decryption fails, or that Slack answers is dead, must
+  surface: every call as a person goes through `Slack.withAccountToken`,
+  which marks the account `revoked` with `revoked_reason`
+  (`markSlackAccountDead`; the workspace too for its last token) and
+  tells the room. The connection's view (`GET …/slack`) decrypts the
+  person's own token too (Web Crypto, no Slack call, one decrypt per
+  load), so a changed key never shows "Connected". The page says "Zeke
+  can no longer read this connection. Connect again." for `unreadable`.
+  An unreadable token is never deleted at once: the account's moves to
+  the revocation queue, and a queued token that does not decrypt waits
+  its backoff, so the old key put back within `slackRevokeGiveUpDays`
+  revokes them (it never reconnects an account).
+- The OAuth callback never finishes a connection: the browser proves
+  nothing about who is asking. It spends the state, holds Slack's answer
+  on the attempt, and shows a finish code (with the Zeke workspace's
+  name, escaped, and the attempt's id in the app link); only
+  `POST /api/slack/connect/finish` with the starter's own session
+  connects. The redirect address comes from the public origin alone,
+  never from the request, and the authorize address asks `user_scope`
+  only, never `scope=`, so the app gets no bot.
+- The events address (`POST /api/slack/events`) is matched before
+  anything asks `Auth`, caps the body, and checks the signature and the
+  timestamp on the raw bytes before anything parses them. It answers 200
+  at once and does any work after, in the background
+  (`Rooms.inBackground`); layer 1 acts only on `tokens_revoked` and
+  `app_uninstalled` and stores no other event.
+- A Slack workspace connects to one Zeke workspace at a time (the partial
+  unique index on `slack_workspaces`), since events are routed by team.
+- A Slack write takes the workspace's Slack lock (`lockSlackOf`, an
+  advisory lock) after the actor's member row and before any Slack row:
+  the first connection has no `slack_workspaces` row to lock, and two
+  admins finishing at once for two Slack workspaces would each find none.
+  Its place in the lock order is beside `lockMemberRows` in
+  `packages/db/src/workspaces.ts`; after it, every Slack write takes
+  attempts (all it needs in one statement, in `id` order, whatever they
+  hold), then the `slack_workspaces` row, then `slack_accounts`, then the
+  revocation queue (the header of `slackConnections.ts`). A member's
+  leaving takes the person's attempts before their account too: a
+  disconnect, an event or the sweep can hold them without the member
+  row. The sweep locks the attempts with and without a token together:
+  one statement per kind locked a person's attempts out of `id` order
+  and deadlocked with that person's removal.
+- A token that leaves our rows moves to `slack_tokens_to_revoke` in the
+  same transaction, still encrypted for its row: a disconnect's, a
+  refused finish's (`endSlackConnectAttempt`), a finish replacing another
+  Slack user's token, an attempt approved and never finished (the
+  sweep), a member's who leaves or is removed (`takeSlackTokensOf` inside
+  that write; the route hands the ids to `Slack.revokeQueuedSoon`), and
+  every token the callback does not keep (`queueSlackTokenRevoke`: an
+  Enterprise install, `auth.test` failing, an attempt that could not hold
+  it). Never call `auth.revoke` anywhere else. The server revokes the
+  queued rows right after, each apart from the others (parallel, each
+  call with its own timeout); the hourly sweep retries what is left, at
+  most `revokesPerClaim` a run, after `Retry-After` or a backoff, and
+  gives up after `slackRevokeGiveUpDays`. Slack hands back the same grant
+  on every authorization (the header of `slackConnections.ts` links
+  Slack's page), so connecting again as the same Slack user replaces the
+  token and queues nothing, and the claim (`claimSlackTokensToRevoke`),
+  just before Slack is called, forgets a token whose Slack user is
+  connected anywhere or held by an attempt whose finish code works. One
+  window is accepted: that Slack user connecting again while the revoke
+  is out gets the same grant, which the revoke ends; the next call with
+  it (`Slack.withAccountToken`) marks it dead and the card asks to
+  connect again. So is a second: a disconnect that lands while another
+  admin's callback is between exchanging the code and holding the
+  result lets that attempt finish with a token the disconnect revoked;
+  it heals the same way. The revocation right after a queueing runs
+  through `Rooms.inBackground`, which a server without rooms skips: there
+  only the hourly sweep revokes, `revokesPerClaim` an hour.
+- A disconnect, `tokens_revoked` and `app_uninstalled` end the attempts
+  holding a token (a dead token never finishes); a start replaces the
+  member's attempts holding none and refuses while five wait
+  (`SlackTooManyAttempts`).
+- The hourly cron runs the files sweep and the Slack sweep apart
+  (`hourlySweeps.ts`): one failing never skips the other.
+- Every change tells the workspace's room `SlackChanged`, from our rows'
+  workspace id only (`tellSlackChanged`, `tellSlackChangedAfter` for an
+  event's write). Nothing is added to sending or loading a channel.
+
+### Slack in the desktop app
+
+`Slack` (`src/main/slack`) follows the selected workspace like `Members`
+(`slackLists.ts` holds its rules), and the window draws Settings › Slack
+(`slack-settings.tsx`), listed under the workspace's name. The traps:
+
+- Connecting opens Slack's address with the accounts' `SystemBrowser`;
+  the server's page opens the app with `<scheme>://slack#code=…&attempt=…`
+  (`appLinks.ts`, read strictly by `slackCode.ts`) or the person pastes
+  the code. A code affects only its own attempt (`slackLists.ts`): a
+  link of an attempt this run started goes once, with the account that
+  started it; any other code (pasted, or a link of an attempt this run
+  does not know) goes with each signed-in account in turn, the one whose
+  workspace is on screen first, then the waiting connection's, then the
+  others, stopping at the first answer that is not "not found" (the
+  server finishes a code only for its own person, the others change
+  nothing and learn nothing, and every account of a run is on one
+  server: the header of `Slack.ts` says why that is safe). Only the
+  answer, which names the workspace, ends a waiting connection. A code
+  waits in memory (`pendingCode`, retried on `Accounts.follow`) while an
+  account it may need is unconfirmed: its attempt's account, or for any
+  other code any stored account `checking` or `unreachable`; it is read
+  and cleared under the finish lock, so it goes once. The code that just
+  finished is remembered, so its repeat says nothing. A link the server
+  does not find says nothing while the workspace on screen is connected
+  (Slack's page opening the app again after a restart); a pasted code
+  always says it does not work (`isQuietNotFound`).
+- The code, Slack's address and every token stay in the main process:
+  the view carries none, and a finish that could not reach the server
+  keeps its code in memory only, for Try again on that workspace's page
+  (`heldCodes`, one per workspace), which the window offers only from the
+  view's `canRetryFinish`. The main process opens only
+  Slack's authorize address (`isSlackAuthorizeUrl`, also the Schema's
+  check), and only while the workspace that asked is still on screen.
+- The card takes a code from Slack's page whenever an owner or admin can
+  connect, not only while a connection started here waits: the page's
+  fallback must work after a restart.
+- `Live` reloads the connection on `SlackChanged` and after every live
+  open and passed check; the window reloads it quietly on focus
+  (`reloadSlack`, never through `act`: a failure shows nothing) only
+  while Settings › Slack is on screen, which is also when the person
+  comes back from the browser.
+- The person's own Slack account has no row in this layer; an owner or
+  admin whose own token stopped working sees the workspace's row say so,
+  with Connect again (the workspace connect).
+
 ### Guests
 
 A guest sees only the channels they were invited to and can message only the
@@ -3160,6 +3356,23 @@ on a tile's whole image, the referrer check removed, and a dropped
 `<img>` aborting the server's read (proven only by cancelling the
 answer's body in a test: that Electron cancels the scheme's stream when
 the page drops an `<img>` or the view closes is for a real window).
+
+The Slack bridge's first layer has run only in tests: the server against
+the local Postgres and the local stand-in for Slack (`test/fakeSlack.ts`,
+in the shapes of Slack's documented examples), the desktop main process
+with the fake server, and Settings › Slack only in jsdom. Nothing has
+called real Slack: the manifest has not been pasted into Slack (whether
+it accepts `tokens_revoked` and `app_uninstalled` under `user_events` is
+not documented), no real install, `oauth.v2.access` answer for user
+scopes only, signed event or `url_verification` from Slack, and no
+`pnpm dev:tunnel` run against a real tunnel. The page in a real window
+and the `<scheme>://slack` link opening the app are for a maintainer to
+confirm on a Mac, following `docs/operations/slack-app.md`. Also untried:
+`auth.revoke` and its `Retry-After` from real Slack (the revocation queue
+has run only against the stand-in), a person declining the optional
+scopes on Slack's real page, two developers' redirect URLs on one test
+Slack app (`slack-app.md`), and `pnpm dev:tunnel`'s process groups with a real `workerd`
+(only fake children in `test/tunnelConfig.test.ts`).
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

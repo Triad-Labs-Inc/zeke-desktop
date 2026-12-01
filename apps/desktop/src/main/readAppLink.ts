@@ -1,18 +1,21 @@
 import { readSignInLink, type SignInCodeContents } from "./accounts/signInCode.ts";
 import { readInviteLink } from "./invites/inviteCode.ts";
+import { readSlackLink, type SlackFinishCode } from "./slack/slackCode.ts";
 
 /**
- * The two kinds of link the operating system hands the app, for
+ * The three kinds of link the operating system hands the app, for
  * `appLinks.ts`, as plain functions that tests can call:
  *
  * - `<scheme>://auth/callback#token=<code>`, from the sign-in page;
- * - `<scheme>://invite#code=<code>`, from the invite page.
+ * - `<scheme>://invite#code=<code>`, from the invite page;
+ * - `<scheme>://slack#code=<code>&attempt=<id>`, from the server's Slack page.
  *
  * Anything else is not ours and is ignored.
  */
 export type AppLink =
   | { readonly kind: "sign-in"; readonly code: SignInCodeContents }
-  | { readonly kind: "invite"; readonly code: string };
+  | { readonly kind: "invite"; readonly code: string }
+  | { readonly kind: "slack"; readonly code: SlackFinishCode };
 
 /** What a link for `scheme` carries, or `undefined` when it is not one of ours. */
 export const readAppLink = (link: string, scheme: string): AppLink | undefined => {
@@ -23,6 +26,10 @@ export const readAppLink = (link: string, scheme: string): AppLink | undefined =
   const inviteCode = readInviteLink(link, scheme);
   if (inviteCode !== undefined) {
     return { kind: "invite", code: inviteCode };
+  }
+  const slackCode = readSlackLink(link, scheme);
+  if (slackCode !== undefined) {
+    return { kind: "slack", code: slackCode };
   }
   return undefined;
 };

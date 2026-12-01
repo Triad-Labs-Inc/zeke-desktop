@@ -1,0 +1,1217 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "fdcdf33c-5674-48af-84d1-f827e3bb3608",
+  "prevIds": [
+    "b7d32727-b2ac-420f-8350-d9d6e1b5d651"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_accounts"
+      ],
+      "writes": [
+        "s|tbl|public.slack_accounts",
+        "n|tbl|public.slack_accounts",
+        "e|tbl|public.slack_accounts",
+        "n|rel|public.slack_accounts",
+        "n|type|public.slack_accounts",
+        "n|rel|public.slack_accounts_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_oauth_attempts"
+      ],
+      "writes": [
+        "s|tbl|public.slack_oauth_attempts",
+        "n|tbl|public.slack_oauth_attempts",
+        "e|tbl|public.slack_oauth_attempts",
+        "n|rel|public.slack_oauth_attempts",
+        "n|type|public.slack_oauth_attempts",
+        "n|rel|public.slack_oauth_attempts_pkey",
+        "n|rel|public.slack_oauth_attempts_state_hash_key",
+        "n|rel|public.slack_oauth_attempts_finish_code_hash_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_workspaces"
+      ],
+      "writes": [
+        "s|tbl|public.slack_workspaces",
+        "n|tbl|public.slack_workspaces",
+        "e|tbl|public.slack_workspaces",
+        "n|rel|public.slack_workspaces",
+        "n|type|public.slack_workspaces",
+        "n|rel|public.slack_workspaces_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_accounts",
+        "slack_accounts_connected_slack_user_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_accounts_connected_slack_user_idx",
+        "n|idx|public.slack_accounts_connected_slack_user_idx",
+        "e|idx|public.slack_accounts_connected_slack_user_idx",
+        "n|rel|public.slack_accounts_connected_slack_user_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_accounts",
+        "n|sch|public",
+        "n|col|public.slack_accounts.workspace_id",
+        "n|col|public.slack_accounts.slack_user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_oauth_attempts",
+        "slack_oauth_attempts_member_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_oauth_attempts_member_idx",
+        "n|idx|public.slack_oauth_attempts_member_idx",
+        "e|idx|public.slack_oauth_attempts_member_idx",
+        "n|rel|public.slack_oauth_attempts_member_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_oauth_attempts",
+        "n|sch|public",
+        "n|col|public.slack_oauth_attempts.workspace_id",
+        "n|col|public.slack_oauth_attempts.user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_oauth_attempts",
+        "slack_oauth_attempts_expires_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_oauth_attempts_expires_idx",
+        "n|idx|public.slack_oauth_attempts_expires_idx",
+        "e|idx|public.slack_oauth_attempts_expires_idx",
+        "n|rel|public.slack_oauth_attempts_expires_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_oauth_attempts",
+        "n|sch|public",
+        "n|col|public.slack_oauth_attempts.expires_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_workspaces",
+        "slack_workspaces_connected_team_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_workspaces_connected_team_idx",
+        "n|idx|public.slack_workspaces_connected_team_idx",
+        "e|idx|public.slack_workspaces_connected_team_idx",
+        "n|rel|public.slack_workspaces_connected_team_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_workspaces",
+        "n|sch|public",
+        "n|col|public.slack_workspaces.slack_team_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_accounts"
+      ],
+      "writes": [
+        "s|fk|public.slack_accounts.slack_accounts_workspace_member_fkey",
+        "n|fk|public.slack_accounts.slack_accounts_workspace_member_fkey",
+        "e|fk|public.slack_accounts.slack_accounts_workspace_member_fkey",
+        "n|con|public.slack_accounts.slack_accounts_workspace_member_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.slack_accounts",
+        "n|sch|public",
+        "n|tbl|public.workspace_members",
+        "n|sch|public",
+        "n|col|public.slack_accounts.workspace_id",
+        "n|col|public.slack_accounts.user_id",
+        "n|col|public.workspace_members.workspace_id",
+        "n|col|public.workspace_members.user_id",
+        "e|uniqueness|public.workspace_members.user_id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_oauth_attempts"
+      ],
+      "writes": [
+        "s|fk|public.slack_oauth_attempts.slack_oauth_attempts_workspace_member_fkey",
+        "n|fk|public.slack_oauth_attempts.slack_oauth_attempts_workspace_member_fkey",
+        "e|fk|public.slack_oauth_attempts.slack_oauth_attempts_workspace_member_fkey",
+        "n|con|public.slack_oauth_attempts.slack_oauth_attempts_workspace_member_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.slack_oauth_attempts",
+        "n|sch|public",
+        "n|tbl|public.workspace_members",
+        "n|sch|public",
+        "n|col|public.slack_oauth_attempts.workspace_id",
+        "n|col|public.slack_oauth_attempts.user_id",
+        "n|col|public.workspace_members.workspace_id",
+        "n|col|public.workspace_members.user_id",
+        "e|uniqueness|public.workspace_members.user_id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_workspaces"
+      ],
+      "writes": [
+        "s|fk|public.slack_workspaces.slack_workspaces_workspace_id_workspaces_id_fkey",
+        "n|fk|public.slack_workspaces.slack_workspaces_workspace_id_workspaces_id_fkey",
+        "e|fk|public.slack_workspaces.slack_workspaces_workspace_id_workspaces_id_fkey",
+        "n|con|public.slack_workspaces.slack_workspaces_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.slack_workspaces",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.slack_workspaces.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_workspaces"
+      ],
+      "writes": [
+        "s|fk|public.slack_workspaces.slack_workspaces_connected_by_users_id_fkey",
+        "n|fk|public.slack_workspaces.slack_workspaces_connected_by_users_id_fkey",
+        "e|fk|public.slack_workspaces.slack_workspaces_connected_by_users_id_fkey",
+        "n|con|public.slack_workspaces.slack_workspaces_connected_by_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.slack_workspaces",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.slack_workspaces.connected_by",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "slack_accounts",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "slack_oauth_attempts",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "slack_workspaces",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_accounts",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_accounts",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_accounts",
+        "name": "slack_team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_accounts",
+        "name": "slack_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_accounts",
+        "name": "token_ciphertext",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_accounts",
+        "name": "token_iv",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_accounts",
+        "name": "token_key_version",
+        "type": "smallint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_accounts",
+        "name": "scopes",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_accounts",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_accounts",
+        "name": "connected_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_accounts",
+        "name": "revoked_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "purpose",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "desktop_build",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "state_hash",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "expires_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now() + interval '10 minutes'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "state_used_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "slack_team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "slack_team_name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "slack_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "scopes",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "token_ciphertext",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "token_iv",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "token_key_version",
+        "type": "smallint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "finish_code_hash",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "finish_expires_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "finished_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_workspaces",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_workspaces",
+        "name": "slack_team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_workspaces",
+        "name": "slack_team_name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_workspaces",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_workspaces",
+        "name": "connected_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_workspaces",
+        "name": "connected_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_workspaces",
+        "name": "disconnected_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_workspaces",
+        "name": "disconnect_reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_accounts",
+        "name": "slack_accounts_connected_slack_user_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "slack_user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"status\" = 'connected'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "slack_oauth_attempts_member_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "slack_oauth_attempts_expires_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "expires_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_workspaces",
+        "name": "slack_workspaces_connected_team_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "slack_team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"status\" = 'connected'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_accounts",
+        "name": "slack_accounts_workspace_member_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "workspace_id",
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspace_members",
+        "columnsTo": [
+          "workspace_id",
+          "user_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "slack_oauth_attempts_workspace_member_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "workspace_id",
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspace_members",
+        "columnsTo": [
+          "workspace_id",
+          "user_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_workspaces",
+        "name": "slack_workspaces_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_workspaces",
+        "name": "slack_workspaces_connected_by_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "connected_by"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_accounts",
+        "name": "slack_accounts_pkey",
+        "columns": [
+          "workspace_id",
+          "user_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "slack_oauth_attempts_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_workspaces",
+        "name": "slack_workspaces_pkey",
+        "columns": [
+          "workspace_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "slack_oauth_attempts_state_hash_key",
+        "nameExplicit": false,
+        "columns": [
+          "state_hash"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "slack_oauth_attempts_finish_code_hash_key",
+        "nameExplicit": false,
+        "columns": [
+          "finish_code_hash"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_accounts",
+        "name": "slack_accounts_status_check",
+        "value": "\"status\" in ('connected', 'revoked')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_accounts",
+        "name": "slack_accounts_token_check",
+        "value": "(\"status\" = 'connected') = (\"token_ciphertext\" is not null) and (\"token_ciphertext\" is null) = (\"token_iv\" is null) and (\"token_ciphertext\" is null) = (\"token_key_version\" is null) and (\"status\" = 'revoked') = (\"revoked_at\" is not null)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "slack_oauth_attempts_purpose_check",
+        "value": "\"purpose\" in ('workspace', 'own')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "slack_oauth_attempts_desktop_build_check",
+        "value": "\"desktop_build\" in ('installed', 'development')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_oauth_attempts",
+        "name": "slack_oauth_attempts_result_check",
+        "value": "(\"finish_code_hash\" is null) = (\"slack_team_id\" is null) and (\"finish_code_hash\" is null) = (\"slack_team_name\" is null) and (\"finish_code_hash\" is null) = (\"slack_user_id\" is null) and (\"finish_code_hash\" is null) = (\"scopes\" is null) and (\"finish_code_hash\" is null) = (\"finish_expires_at\" is null) and (\"finish_code_hash\" is null or \"state_used_at\" is not null) and (\"finished_at\" is null or \"finish_code_hash\" is not null) and (\"token_ciphertext\" is null) = (\"token_iv\" is null) and (\"token_ciphertext\" is null) = (\"token_key_version\" is null) and (\"token_ciphertext\" is not null) = (\"finish_code_hash\" is not null and \"finished_at\" is null)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_workspaces",
+        "name": "slack_workspaces_status_check",
+        "value": "\"status\" in ('connected', 'disconnected')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_workspaces",
+        "name": "slack_workspaces_disconnected_check",
+        "value": "(\"status\" = 'disconnected') = (\"disconnected_at\" is not null) and (\"disconnected_at\" is null) = (\"disconnect_reason\" is null) and (\"disconnect_reason\" is null or \"disconnect_reason\" in ('admin', 'slack'))",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

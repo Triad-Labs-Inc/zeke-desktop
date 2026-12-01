@@ -1,0 +1,280 @@
+import { Duration, Effect, Option, Redacted, Schema } from "effect";
+
+/**
+ * The one module that calls Slack's Web API (design decision 7): plain
+ * `fetch`, no Slack client package, every answer decoded with a Schema.
+ * Each method is one {@link callSlack}, which maps Slack's failures to the
+ * tagged errors below; later layers add methods the same way. Tests hand
+ * it the local stand-in for Slack (`test/fakeSlack.ts`) as `fetch`, never
+ * the real one.
+ *
+ * Never log a token, a code, a name or an id from here: failures carry
+ * Slack's error code at most, a fixed word from Slack's documents.
+ */
+
+/** Slack's Web API. */
+export const slackApiBase = "https://slack.com/api/";
+
+/** How long one call may take. */
+const callTimeout = Duration.seconds(10);
+
+/** Slack says the token no longer works: revoked, or its person or workspace is gone. */
+export class SlackTokenRevoked extends Schema.TaggedError<
+  SlackTokenRevoked,
+  { readonly brand: unique symbol }
+>()("SlackTokenRevoked", {}) {}
+
+/** The token lacks a scope the method needs (an optional scope not granted). */
+export class SlackMissingScope extends Schema.TaggedError<
+  SlackMissingScope,
+  { readonly brand: unique symbol }
+>()("SlackMissingScope", {}) {}
+
+/** The token's person cannot reach the channel: not in it, or it is gone. */
+export class SlackNotInChannel extends Schema.TaggedError<
+  SlackNotInChannel,
+  { readonly brand: unique symbol }
+>()("SlackNotInChannel", {}) {}
+
+/**
+ * Slack's rate limit for this method in this workspace: wait
+ * `retryAfterSeconds` (Slack's `Retry-After`) before calling it again with
+ * any token of the workspace (https://docs.slack.dev/apis/web-api/rate-limits).
+ */
+export class SlackRateLimited extends Schema.TaggedError<
+  SlackRateLimited,
+  { readonly brand: unique symbol }
+>()("SlackRateLimited", { retryAfterSeconds: Schema.Int }) {}
+
+/** Slack could not be reached or answered something unusable: no connection, a timeout, a 5xx. */
+export class SlackUnavailable extends Schema.TaggedError<
+  SlackUnavailable,
+  { readonly brand: unique symbol }
+>()("SlackUnavailable", {}) {}
+
+/** Slack refused the call for another reason: `code` is Slack's error code. */
+export class SlackRefused extends Schema.TaggedError<
+  SlackRefused,
+  { readonly brand: unique symbol }
+>()("SlackRefused", { code: Schema.String }) {}
+
+export type SlackCallFailure =
+  | SlackTokenRevoked
+  | SlackMissingScope
+  | SlackNotInChannel
+  | SlackRateLimited
+  | SlackUnavailable
+  | SlackRefused;
+
+/** A failure in a fixed word, for a log line: never its details. */
+export const slackFailureName = (failure: SlackCallFailure) => {
+  if (failure instanceof SlackTokenRevoked) return "token revoked";
+  if (failure instanceof SlackMissingScope) return "missing scope";
+  if (failure instanceof SlackNotInChannel) return "not in channel";
+  if (failure instanceof SlackRateLimited) return "rate limited";
+  if (failure instanceof SlackUnavailable) return "unavailable";
+  return "refused";
+};
+
+const revokedCodes = new Set([
+  "invalid_auth",
+  "token_revoked",
+  "account_inactive",
+  "not_authed",
+  "token_expired",
+]);
+
+const notInChannelCodes = new Set(["not_in_channel", "channel_not_found"]);
+
+/** Slack's `Retry-After`, in seconds, kept between 1 and an hour; a minute when missing. */
+export const retryAfterOf = (header: string | null) => {
+  const seconds = header === null ? Number.NaN : Number(header.trim());
+  return Number.isInteger(seconds) ? Math.min(Math.max(seconds, 1), 3600) : 60;
+};
+
+/** The failure an `ok: false` answer's `error` code stands for. */
+const failureOfCode = (code: string, retryAfter: string | null): SlackCallFailure => {
+  if (revokedCodes.has(code)) return new SlackTokenRevoked();
+  if (code === "missing_scope") return new SlackMissingScope();
+  if (notInChannelCodes.has(code)) return new SlackNotInChannel();
+  if (code === "ratelimited")
+    return new SlackRateLimited({ retryAfterSeconds: retryAfterOf(retryAfter) });
+  // Slack's codes are short lowercase words; anything else is not one.
+  return new SlackRefused({ code: /^[a-z0-9_.]{1,64}$/.test(code) ? code : "unknown" });
+};
+
+const SlackFailureAnswer = Schema.Struct({ ok: Schema.Literal(false), error: Schema.String });
+const decodeFailureAnswer = Schema.decodeUnknownOption(SlackFailureAnswer);
+
+/** How a call proves who is calling: a user token, or the app's client id and secret. */
+export type SlackCredentials =
+  | { readonly kind: "token"; readonly token: Redacted.Redacted }
+  | {
+      readonly kind: "client";
+      readonly clientId: Redacted.Redacted;
+      readonly clientSecret: Redacted.Redacted;
+    };
+
+const authorizationOf = (credentials: SlackCredentials) =>
+  credentials.kind === "token"
+    ? `Bearer ${Redacted.value(credentials.token)}`
+    : `Basic ${btoa(`${Redacted.value(credentials.clientId)}:${Redacted.value(credentials.clientSecret)}`)}`;
+
+/**
+ * Calls `method` with a form body, as every method layer 1 uses takes
+ * one, and decodes an `ok: true` answer with `answer`. The token (or the
+ * app's credentials, for `oauth.v2.access`, as Slack recommends) goes in
+ * the `Authorization` header, never in the body or the address.
+ *
+ * - HTTP 429: {@link SlackRateLimited} with Slack's `Retry-After`.
+ * - No answer, a timeout, a redirect, a 5xx, any other status or a body
+ *   that is not JSON: {@link SlackUnavailable}.
+ * - `ok: false`: the tagged error of its `error` code.
+ * - `ok: true` that does not decode: {@link SlackUnavailable}.
+ */
+export const callSlack = <A>(
+  fetch: typeof globalThis.fetch,
+  method: string,
+  credentials: SlackCredentials,
+  form: Readonly<Record<string, string>>,
+  answer: Schema.Decoder<A>,
+): Effect.Effect<A, SlackCallFailure> =>
+  Effect.gen(function* () {
+    const response = yield* Effect.tryPromise({
+      try: async (signal) => {
+        const reply = await fetch(`${slackApiBase}${method}`, {
+          method: "POST",
+          headers: {
+            authorization: authorizationOf(credentials),
+            "content-type": "application/x-www-form-urlencoded",
+          },
+          body: new URLSearchParams(form).toString(),
+          // A redirect could carry the token elsewhere. Workers refuse
+          // `redirect: "error"`, so a redirect is answered as unavailable.
+          redirect: "manual",
+          signal,
+        });
+        const body: unknown =
+          reply.status === 200 ? await reply.json().catch(() => undefined) : undefined;
+        if (reply.status !== 200) {
+          await reply.body?.cancel().catch(() => {});
+        }
+        return { status: reply.status, retryAfter: reply.headers.get("retry-after"), body };
+      },
+      catch: () => new SlackUnavailable(),
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: callTimeout,
+        orElse: () => Effect.fail(new SlackUnavailable()),
+      }),
+    );
+    if (response.status === 429) {
+      return yield* new SlackRateLimited({ retryAfterSeconds: retryAfterOf(response.retryAfter) });
+    }
+    if (response.status !== 200 || response.body === undefined) {
+      return yield* new SlackUnavailable();
+    }
+    const failed = decodeFailureAnswer(response.body);
+    if (Option.isSome(failed)) {
+      return yield* failureOfCode(failed.value.error, response.retryAfter);
+    }
+    return yield* Schema.decodeUnknownEffect(answer)(response.body).pipe(
+      Effect.mapError(() => new SlackUnavailable()),
+    );
+  });
+
+const OAuthAccessAnswer = Schema.Struct({
+  ok: Schema.Literal(true),
+  // `null` for an install on a whole Enterprise organisation
+  // (`is_enterprise_install`), which the manifest does not allow.
+  team: Schema.NullOr(
+    Schema.Struct({ id: Schema.String, name: Schema.optional(Schema.NullOr(Schema.String)) }),
+  ),
+  authed_user: Schema.Struct({
+    id: Schema.String,
+    scope: Schema.optional(Schema.String),
+    access_token: Schema.String,
+    token_type: Schema.optional(Schema.String),
+  }),
+});
+
+const AuthTestAnswer = Schema.Struct({
+  ok: Schema.Literal(true),
+  team: Schema.optional(Schema.String),
+  team_id: Schema.String,
+  user_id: Schema.String,
+});
+
+const RevokeAnswer = Schema.Struct({ ok: Schema.Literal(true) });
+
+/** What `oauth.v2.access` gave for a user-scope-only install. */
+export interface SlackUserGrant {
+  /**
+   * `null` for an install on a whole Enterprise organisation, which names
+   * no workspace (https://docs.slack.dev/authentication/installing-with-oauth):
+   * Zeke refuses it and revokes the token.
+   */
+  readonly teamId: string | null;
+  /** Not every answer names the team; `auth.test` does. */
+  readonly teamName: string | null;
+  readonly slackUserId: string;
+  readonly scopes: string;
+  readonly token: Redacted.Redacted;
+}
+
+/** The methods of Slack's Web API that Zeke calls, over one `fetch`. */
+export interface SlackApi {
+  /**
+   * `oauth.v2.access`: exchanges the code Slack sent the browser back with
+   * for the person's user token, with the same `redirect_uri` the
+   * authorize address named (https://docs.slack.dev/reference/methods/oauth.v2.access).
+   */
+  readonly exchangeCode: (input: {
+    readonly code: string;
+    readonly redirectUri: string;
+    readonly clientId: Redacted.Redacted;
+    readonly clientSecret: Redacted.Redacted;
+  }) => Effect.Effect<SlackUserGrant, SlackCallFailure>;
+  /**
+   * `auth.test`: whose token it is, and the Slack workspace's name
+   * (https://docs.slack.dev/reference/methods/auth.test).
+   */
+  readonly testAuth: (
+    token: Redacted.Redacted,
+  ) => Effect.Effect<
+    { readonly teamId: string; readonly teamName: string | null; readonly slackUserId: string },
+    SlackCallFailure
+  >;
+  /** `auth.revoke`: ends the token at Slack (https://docs.slack.dev/reference/methods/auth.revoke). */
+  readonly revoke: (token: Redacted.Redacted) => Effect.Effect<void, SlackCallFailure>;
+}
+
+/** Slack's Web API over `fetch`: `globalThis.fetch` in the Worker, the stand-in in tests. */
+export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
+  exchangeCode: ({ code, redirectUri, clientId, clientSecret }) =>
+    callSlack(
+      fetch,
+      "oauth.v2.access",
+      { kind: "client", clientId, clientSecret },
+      { code, redirect_uri: redirectUri },
+      OAuthAccessAnswer,
+    ).pipe(
+      Effect.map((answer) => ({
+        teamId: answer.team?.id ?? null,
+        teamName: answer.team?.name ?? null,
+        slackUserId: answer.authed_user.id,
+        scopes: answer.authed_user.scope ?? "",
+        token: Redacted.make(answer.authed_user.access_token),
+      })),
+    ),
+  testAuth: (token) =>
+    callSlack(fetch, "auth.test", { kind: "token", token }, {}, AuthTestAnswer).pipe(
+      Effect.map((answer) => ({
+        teamId: answer.team_id,
+        teamName: answer.team ?? null,
+        slackUserId: answer.user_id,
+      })),
+    ),
+  revoke: (token) =>
+    callSlack(fetch, "auth.revoke", { kind: "token", token }, {}, RevokeAnswer).pipe(Effect.asVoid),
+});

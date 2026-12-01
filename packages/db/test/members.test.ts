@@ -377,9 +377,9 @@ describe("the member operations across workspaces", () => {
 
 /** Every change to another person, by `actor` to `target`. */
 const everyChange = (actor: WorkspaceMember, target: string) => [
-  changeMemberRole(actor, target, "guest"),
-  setGuestAccessEnd(actor, target, null),
-  removeWorkspaceMember(actor, target),
+  changeMemberRole(actor, target, "guest").pipe(Effect.asVoid),
+  setGuestAccessEnd(actor, target, null).pipe(Effect.asVoid),
+  removeWorkspaceMember(actor, target).pipe(Effect.asVoid),
 ];
 
 describe("a target user id Postgres cannot hold", () => {

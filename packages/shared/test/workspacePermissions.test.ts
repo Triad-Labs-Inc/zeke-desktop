@@ -17,6 +17,7 @@ import {
   canEditMessage,
   canLeaveWorkspace,
   canManageInvites,
+  canManageSlack,
   canManageMembers,
   canPostInChannel,
   canPostInConversation,
@@ -81,6 +82,15 @@ describe("the one-role permissions", () => {
     const expected = { owner: true, admin: true, member: false, guest: false };
     assert.deepStrictEqual(answers(canManageMembers), expected);
     assert.deepStrictEqual(answers(canManageInvites), expected);
+  });
+
+  it("connect and disconnect Slack: the owner and admins", () => {
+    assert.deepStrictEqual(answers(canManageSlack), {
+      owner: true,
+      admin: true,
+      member: false,
+      guest: false,
+    });
   });
 
   it("leave: anyone but the owner", () => {

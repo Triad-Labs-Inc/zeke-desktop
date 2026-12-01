@@ -13,6 +13,11 @@ import {
   refusalStatuses,
   ReplyNotAllowed,
   SignInUnavailable,
+  SlackAlreadyConnected,
+  SlackConnectNotFound,
+  SlackNotSetUp,
+  SlackTeamTaken,
+  SlackTooManyAttempts,
   ReactingTooFast,
   TooManyFileWrites,
   TooManyOpenUploads,
@@ -28,7 +33,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 /**
- * What the JSON routes under `/api/workspaces` and `/api/invites` share:
+ * What the JSON routes under `/api/workspaces`, `/api/invites` and `/api/slack` share:
  * reading a body, the CSRF rule, reading a path segment, and turning every
  * failure into its answer.
  */
@@ -160,6 +165,11 @@ const routeFailures = [
   routeFailure(TooManyUploads, refusalStatuses.TooManyUploads),
   routeFailure(TooManyOpenUploads, refusalStatuses.TooManyOpenUploads),
   routeFailure(TooManyFileWrites, refusalStatuses.TooManyFileWrites),
+  routeFailure(SlackNotSetUp, refusalStatuses.SlackNotSetUp),
+  routeFailure(SlackConnectNotFound, refusalStatuses.SlackConnectNotFound),
+  routeFailure(SlackTeamTaken, refusalStatuses.SlackTeamTaken),
+  routeFailure(SlackAlreadyConnected, refusalStatuses.SlackAlreadyConnected),
+  routeFailure(SlackTooManyAttempts, refusalStatuses.SlackTooManyAttempts),
 ];
 
 type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;

@@ -563,3 +563,39 @@ export const tellInviteAccepted = (user: SignedInUser, workspaceId: string) =>
  */
 export const tellSessionEnded = (user: SignedInUser, sessionId: string) =>
   tellEveryRoomOf(user, { kind: "SessionEnded", sessionId });
+
+/**
+ * The workspace's Slack connection changed (connected, disconnected, or a
+ * token ended by Slack): every connection in the workspace hears
+ * `SlackChanged` and reads it again. `workspaceId` comes from our rows (a
+ * `WorkspaceMember`, or the row a signed Slack event changed), never from
+ * a request. In the background, like every telling.
+ */
+export const tellSlackChanged = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const rooms = yield* Rooms;
+    yield* rooms.inBackground(rooms.tell(workspaceId, { kind: "SlackChanged" }));
+  });
+
+/**
+ * {@link tellSlackChanged} for each workspace `work` answers, after it, in
+ * the background: for a signed Slack event, whose write runs after the
+ * answer to Slack. A failure of `work` is the service's to log; Slack's
+ * later events, and the apps' next reload, heal what it missed.
+ */
+export const tellSlackChangedAfter = (work: Effect.Effect<ReadonlyArray<string>, unknown>) =>
+  Effect.gen(function* () {
+    const rooms = yield* Rooms;
+    yield* rooms.inBackground(
+      work.pipe(
+        Effect.flatMap((workspaceIds) =>
+          Effect.forEach(
+            workspaceIds,
+            (workspaceId) => rooms.tell(workspaceId, { kind: "SlackChanged" }),
+            { discard: true },
+          ),
+        ),
+        Effect.ignore,
+      ),
+    );
+  });

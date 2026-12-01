@@ -13,6 +13,7 @@ import type {
   MacOptionsViewEncoded,
   ComposerChoicesViewEncoded,
   MembersViewEncoded,
+  SlackViewEncoded,
   MessageSendOutcome,
   MessageFilePlaceView,
   MessageFilesViewEncoded,
@@ -150,6 +151,17 @@ export const emptyMembers: MembersViewEncoded = {
   workspace: null,
   notice: null,
 };
+
+export const emptySlack: SlackViewEncoded = { _tag: "SlackView", workspace: null, notice: null };
+
+type SlackCall =
+  | "refreshSlack"
+  | "reloadSlack"
+  | "connectSlack"
+  | "pasteSlackCode"
+  | "retrySlackConnect"
+  | "cancelSlackConnect"
+  | "disconnectSlack";
 
 export const emptyJoin: JoinViewEncoded = { _tag: "JoinView", invite: null, notice: null };
 
@@ -348,6 +360,9 @@ export function stubZeke(
     getWorkspaces?: ZekeApi["getWorkspaces"];
     /** The workspaces view each call answers with; defaults to the current one. */
     answerWorkspaces?: Partial<Record<WorkspacesCall, WorkspacesViewEncoded>>;
+    slack?: SlackViewEncoded;
+    /** The Slack view each call answers with; defaults to the current one. */
+    answerSlack?: Partial<Record<SlackCall, SlackViewEncoded>>;
     members?: MembersViewEncoded;
     /** Answers the first ask for the members; defaults to the current view. */
     getMembers?: ZekeApi["getMembers"];
@@ -436,6 +451,15 @@ export function stubZeke(
     memberCalls.push({ name, arguments: args });
     currentMembers = options.answerMembers?.[name] ?? currentMembers;
     return Promise.resolve(currentMembers);
+  };
+
+  let currentSlack = options.slack ?? emptySlack;
+  const slackListeners = new Set<(view: SlackViewEncoded) => void>();
+  const slackCalls: Array<{ name: SlackCall; arguments: Array<CallArgument> }> = [];
+  const respondSlack = (name: SlackCall, ...args: Array<CallArgument>) => {
+    slackCalls.push({ name, arguments: args });
+    currentSlack = options.answerSlack?.[name] ?? currentSlack;
+    return Promise.resolve(currentSlack);
   };
 
   let currentChannels = options.channels ?? emptyChannels;
@@ -629,6 +653,19 @@ export function stubZeke(
     onMembersChanged: (listener) => {
       memberListeners.add(listener);
       return () => memberListeners.delete(listener);
+    },
+    getSlack: () => Promise.resolve(currentSlack),
+    refreshSlack: () => respondSlack("refreshSlack"),
+    reloadSlack: () => respondSlack("reloadSlack"),
+    connectSlack: (accountId, workspaceId) => respondSlack("connectSlack", accountId, workspaceId),
+    pasteSlackCode: (text) => respondSlack("pasteSlackCode", text),
+    retrySlackConnect: () => respondSlack("retrySlackConnect"),
+    cancelSlackConnect: () => respondSlack("cancelSlackConnect"),
+    disconnectSlack: (accountId, workspaceId) =>
+      respondSlack("disconnectSlack", accountId, workspaceId),
+    onSlackChanged: (listener) => {
+      slackListeners.add(listener);
+      return () => slackListeners.delete(listener);
     },
     getJoin: options.getJoin ?? (() => Promise.resolve(currentJoin)),
     pasteInviteCode: (text) => respondJoin("pasteInviteCode", text),
@@ -980,6 +1017,11 @@ export function stubZeke(
     pushWorkspaces(view: WorkspacesViewEncoded) {
       currentWorkspaces = view;
       for (const listener of workspaceListeners) listener(view);
+    },
+    slackCalls,
+    pushSlack(view: SlackViewEncoded) {
+      currentSlack = view;
+      for (const listener of slackListeners) listener(view);
     },
     memberCalls,
     pushMembers(view: MembersViewEncoded) {

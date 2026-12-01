@@ -19,6 +19,7 @@ import {
   toDatabaseError,
 } from "./Database.ts";
 import { users, type WorkspaceRole, workspaceMembers } from "./schema.ts";
+import { takeSlackTokensOf } from "./slackConnections.ts";
 import {
   addToGeneralChannel,
   InvalidGuestAccessEnd,
@@ -252,25 +253,28 @@ export const setGuestAccessEnd = (
 /**
  * Removes `targetUserId` from the member's workspace, if `canRemoveMember`
  * allows it. The foreign key from `channel_members` deletes their channel
- * rows with their member row.
+ * rows with their member row. Their Slack tokens leave with them for the
+ * revocation queue (`takeSlackTokensOf`), whose row ids it answers, for
+ * the server to revoke at Slack.
  */
 export const removeWorkspaceMember = (
   member: WorkspaceMember,
   targetUserId: string,
 ): Effect.Effect<
-  void,
+  ReadonlyArray<string>,
   NotAWorkspaceMember | WorkspaceRoleNotAllowed | WorkspaceMemberNotFound | DatabaseError,
   Database
 > =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
-    yield* inTransaction(drizzle, (tx) =>
+    return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         const { actor, target } = yield* lockActorAndTarget(tx, member, targetUserId);
         if (!canRemoveMember({ actor, target })) {
           return yield* new WorkspaceRoleNotAllowed();
         }
-        return yield* tx
+        const slackTokens = yield* takeSlackTokensOf(tx, member.workspaceId, target.userId);
+        yield* tx
           .delete(workspaceMembers)
           .where(
             and(
@@ -278,7 +282,8 @@ export const removeWorkspaceMember = (
               eq(workspaceMembers.userId, target.userId),
             ),
           )
-          .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+          .pipe(Effect.mapError(toDatabaseError));
+        return slackTokens;
       }),
     );
   }).pipe(Effect.withSpan("removeWorkspaceMember"));
@@ -286,20 +291,26 @@ export const removeWorkspaceMember = (
 /**
  * The member leaves their workspace. Anyone but the owner may
  * (`canLeaveWorkspace`); a workspace always keeps its owner. Their channel
- * rows go with their member row, as in {@link removeWorkspaceMember}.
+ * rows go with their member row, and their Slack tokens are queued for
+ * revocation, as in {@link removeWorkspaceMember}.
  */
 export const leaveWorkspace = (
   member: WorkspaceMember,
-): Effect.Effect<void, NotAWorkspaceMember | WorkspaceRoleNotAllowed | DatabaseError, Database> =>
+): Effect.Effect<
+  ReadonlyArray<string>,
+  NotAWorkspaceMember | WorkspaceRoleNotAllowed | DatabaseError,
+  Database
+> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
-    yield* inTransaction(drizzle, (tx) =>
+    return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         const actor = yield* lockActor(tx, member);
         if (!canLeaveWorkspace(actor.role)) {
           return yield* new WorkspaceRoleNotAllowed();
         }
-        return yield* tx
+        const slackTokens = yield* takeSlackTokensOf(tx, member.workspaceId, actor.userId);
+        yield* tx
           .delete(workspaceMembers)
           .where(
             and(
@@ -307,7 +318,8 @@ export const leaveWorkspace = (
               eq(workspaceMembers.userId, actor.userId),
             ),
           )
-          .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+          .pipe(Effect.mapError(toDatabaseError));
+        return slackTokens;
       }),
     );
   }).pipe(Effect.withSpan("leaveWorkspace"));

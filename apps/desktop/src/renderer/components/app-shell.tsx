@@ -10,6 +10,7 @@ import { useMessages } from "../lib/useMessages.ts";
 import { useNotificationSettings } from "../lib/useNotificationSettings.ts";
 import { useReleaseNotes } from "../lib/useReleaseNotes.ts";
 import { useSettings } from "../lib/useSettings.ts";
+import { useSlack } from "../lib/useSlack.ts";
 import { useUnread } from "../lib/useUnread.ts";
 import { useUpdates } from "../lib/useUpdates.ts";
 import { useWorkspacePage } from "../lib/useWorkspacePage.ts";
@@ -56,6 +57,7 @@ export function AppShell() {
   const settings = useSettings(workspaces.view, workspaceSidebar);
   // Narrowed through `settingsOpen` below, so the open section has its type.
   const settingsSection = settings.section;
+  const slack = useSlack(settingsSection === "slack");
   const settingsOpen = settingsSection !== undefined;
   const [pastingInvite, setPastingInvite] = useState(false);
   const pasteInvite = () => setPastingInvite(true);
@@ -144,6 +146,8 @@ export function AppShell() {
           updates={updates}
           releaseNotes={releaseNotes}
           notificationSettings={notificationSettings}
+          slack={slack}
+          workspaces={workspaces}
         />
       ) : null}
       <JoinDialog

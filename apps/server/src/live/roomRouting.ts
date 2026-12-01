@@ -147,6 +147,9 @@ export type {
  *   was added or was removed); for a public channel also of non-guests
  *   viewing it, whose app shows its name and its people.
  * - `MembersChanged`: every connection.
+ * - `SlackChanged` (the workspace's Slack connection changed): every
+ *   connection. It says nothing but that; the app reads the connection
+ *   through the ordinary route, which checks who may see what.
  * - `Presence` and the presence in `Hello`: a non-guest hears about
  *   everyone, a guest only about people who share a channel with them (and
  *   themselves); a shared conversation does not count. A person's presence comes from all of their connections
@@ -1146,6 +1149,13 @@ export const applyCommand = (state: RoomState, command: RoomCommand, now: number
   }
   if (command.kind === "SessionEnded") {
     return sessionEnded(state, command.sessionId, now);
+  }
+  if (command.kind === "SlackChanged") {
+    return {
+      state,
+      deliveries: deliverTo(state, now, { _tag: "SlackChanged" }, () => true),
+      closings: [],
+    };
   }
   // A kind this room does not know, from a Worker newer than it during a
   // deploy: ignored, so it can never be taken for another kind. Its notice

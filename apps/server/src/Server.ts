@@ -9,6 +9,7 @@ import { DatabaseHealth } from "./DatabaseHealth.ts";
 import { Downloads } from "./Downloads.ts";
 import { connectReleaseDownloads } from "./downloads/releasesBucket.ts";
 import { sweepFiles, sweepSchedule } from "./files/fileRemoval.ts";
+import { runSweepsApart } from "./hourlySweeps.ts";
 import { connectMessageFiles } from "./files/messageFilesBucket.ts";
 import { FileStore } from "./FileStore.ts";
 import { handleRequest } from "./handleRequest.ts";
@@ -28,6 +29,8 @@ import {
   planDatabaseKind,
   productionWorkerPlacement,
 } from "./serverDatabase.ts";
+import { Slack } from "./Slack.ts";
+import { readSlackSetUp } from "./slack/slackSetUp.ts";
 import { Workspaces } from "./Workspaces.ts";
 
 /**
@@ -48,17 +51,22 @@ const readSignInSecrets = Effect.gen(function* () {
 /**
  * The services that need a database, reached through Hyperdrive: the
  * health check, sign-in, workspaces, members, invites, channels,
- * conversations, messages, message files, notification settings and the
- * routing notes of live delivery.
+ * conversations, messages, message files, notification settings, the
+ * routing notes of live delivery and the Slack bridge (whose secrets are
+ * optional: `slack/slackSetUp.ts`).
  *
  * The public origin (see `publicOrigin.ts`) is read here only, so a stage
  * without a database never binds it.
  */
-const makeDatabaseServices = ({ kind, connectionString }: ConnectedServerDatabase) =>
+const makeDatabaseServices = (
+  { kind, connectionString }: ConnectedServerDatabase,
+  rooms: Rooms["Service"],
+) =>
   Effect.gen(function* () {
     const database = yield* makeDatabase(connectionString);
     const secrets = yield* readSignInSecrets;
     const publicOrigin = yield* readPublicOrigin(kind);
+    const slackSetUp = yield* readSlackSetUp;
     const betterAuth = yield* makeBetterAuth(
       makeAuthDatabase(connectionString),
       secrets,
@@ -76,6 +84,15 @@ const makeDatabaseServices = ({ kind, connectionString }: ConnectedServerDatabas
       messageFiles: MessageFiles.fromDatabase(database),
       notificationSettings: NotificationSettings.fromDatabase(database),
       routingNotes: RoutingNotes.fromDatabase(database),
+      slack: Slack.fromDatabase(database, {
+        publicOrigin,
+        setUp: slackSetUp,
+        // Called as a plain function, never as a method of another object.
+        fetch: (input, init) => fetch(input, init),
+        inBackground: rooms.inBackground,
+        tellChanged: (workspaceId) =>
+          rooms.inBackground(rooms.tell(workspaceId, { kind: "SlackChanged" })),
+      }),
     };
   });
 
@@ -92,6 +109,7 @@ const servicesWithoutDatabase = {
   messageFiles: MessageFiles.unavailable,
   notificationSettings: NotificationSettings.unavailable,
   routingNotes: RoutingNotes.unavailable,
+  slack: Slack.unavailable,
 };
 
 /**
@@ -146,10 +164,11 @@ export default class Server extends Cloudflare.Worker<Server>()(
       messageFiles,
       notificationSettings,
       routingNotes,
+      slack,
     } =
       serverDatabase.kind === "none"
         ? servicesWithoutDatabase
-        : yield* makeDatabaseServices(serverDatabase);
+        : yield* makeDatabaseServices(serverDatabase, rooms);
 
     // Message files: their private bucket (`files/messageFilesBucket.ts`)
     // and the hourly sweep (`files/fileRemoval.ts`), for exactly a Worker
@@ -161,8 +180,10 @@ export default class Server extends Cloudflare.Worker<Server>()(
     if (serverDatabase.kind !== "none") {
       fileStore = yield* connectMessageFiles(serverDatabase.kind);
       const store = fileStore;
+      // The same hourly run sweeps expired Slack connection attempts, on
+      // its own: a failure of one sweep never skips the other.
       yield* Cloudflare.Workers.cron(sweepSchedule, () =>
-        sweepFiles(store, messageFiles).pipe(Effect.asVoid),
+        runSweepsApart([sweepFiles(store, messageFiles), slack.sweep]),
       );
     }
 
@@ -191,6 +212,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
         Effect.provideService(RoutingNotes, routingNotes),
         Effect.provideService(Rooms, rooms),
         Effect.provideService(Downloads, downloads),
+        Effect.provideService(Slack, slack),
       ),
     };
   }).pipe(

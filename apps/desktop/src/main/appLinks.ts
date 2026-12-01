@@ -2,11 +2,13 @@ import { app } from "electron";
 import path from "node:path";
 import type { SignInCodeContents } from "./accounts/signInCode.ts";
 import { type AppLink, findAppLink, readAppLink } from "./readAppLink.ts";
+import type { SlackFinishCode } from "./slack/slackCode.ts";
 
 /**
  * Makes the operating system hand this app's links to it: sign-in links
- * (`<scheme>://auth/callback#token=<code>`) and invite links
- * (`<scheme>://invite#code=<code>`); `readAppLink.ts` reads them. Call it
+ * (`<scheme>://auth/callback#token=<code>`), invite links
+ * (`<scheme>://invite#code=<code>`) and Slack finish links
+ * (`<scheme>://slack#code=<code>&attempt=<id>`); `readAppLink.ts` reads them. Call it
  * before the app is ready: macOS can send `open-url` while the app is
  * still starting. Links that arrive before {@link AppLinks.deliverTo} is
  * called wait for it.
@@ -40,13 +42,16 @@ export interface AppLinks {
 export interface LinkReceivers {
   readonly signIn: (code: SignInCodeContents) => void;
   readonly invite: (code: string) => void;
+  readonly slack: (code: SlackFinishCode) => void;
 }
 
 const deliver = (link: AppLink, receivers: LinkReceivers) => {
   if (link.kind === "sign-in") {
     receivers.signIn(link.code);
-  } else {
+  } else if (link.kind === "invite") {
     receivers.invite(link.code);
+  } else {
+    receivers.slack(link.code);
   }
 };
 

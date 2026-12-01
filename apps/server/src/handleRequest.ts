@@ -20,6 +20,7 @@ import { pageIconPath, pageIconResponse } from "./pageIcon.ts";
 import { pageStylePath, pageStyleResponse, pageThemeResponse } from "./pages.ts";
 import { pageThemePath } from "./pageTheme.ts";
 import { signInPageResponse } from "./signInPage/signInPage.ts";
+import { handleSlackRequest, isSlackPath } from "./slack/slackRoutes.ts";
 import { tellSessionEnded } from "./tellRooms.ts";
 import { handleWorkspacesRequest, isWorkspacesPath } from "./workspaceRoutes.ts";
 
@@ -90,6 +91,12 @@ export const handleRequest = Effect.gen(function* () {
 
   if (isGet && pathname === "/health") {
     return yield* health;
+  }
+
+  // Slack's events address checks Slack's signature, never a session: it
+  // is matched before anything asks `Auth`.
+  if (isSlackPath(pathname)) {
+    return yield* handleSlackRequest;
   }
 
   if (request.method === "POST" && pathname === signOutPath) {
