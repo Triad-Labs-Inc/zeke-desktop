@@ -417,6 +417,10 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
   address. See `docs/operations/dev-tunnel.md`.
 - `pnpm check`: format check, lint, type-check, tests and build, as CI runs
   them. The database tests need `pnpm db:up` and `pnpm db:migrate` first.
+  Turborepo runs the database tests beside the desktop tests, whose jsdom
+  workers fill every core: a database test of many serial round trips
+  (a race run for twenty rounds, a loop up to a limit) takes several
+  times longer there than alone, so give it `timeout * 3`.
 - `pnpm format`: rewrite files with Prettier.
 - `pnpm typecheck`: TypeScript 7 through `effect-tsgo tsc`, which adds
   Effect's diagnostics (a floating Effect is an error). Settings live in the

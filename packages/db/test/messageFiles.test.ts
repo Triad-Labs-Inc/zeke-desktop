@@ -308,7 +308,9 @@ describe("starting an upload", () => {
           }
         }),
       ),
-    timeout,
+    // Every start up to the limits, one after another: under a second alone,
+    // several times that under `pnpm check` beside the desktop tests (AGENTS.md).
+    timeout * 3,
   );
 });
 
