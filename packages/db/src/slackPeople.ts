@@ -37,14 +37,24 @@ import {
  *
  * - An admin's hand wins: `match` `admin` (an owner or admin matched them
  *   with {@link matchSlackPerson}), or `admin_unmatched` (they said "Not
- *   in Zeke"), which no email match ever overrides.
+ *   in Zeke"), which no other match ever overrides.
+ * - Then a member's own connected Slack account (`account`): the person
+ *   whose Slack id the member's connected `slack_accounts` row holds is
+ *   that member, even when another member's email matched them, and a
+ *   member matched by email to someone else moves to that person
+ *   ({@link matchSlackAccountOf}). Disconnecting the account keeps the
+ *   match; it ends once the member is no longer active, as an email match
+ *   does, and comes back from the account row if they are active again.
  * - Otherwise a person of the connected Slack workspace whose email (lower
  *   case) is an active member's is matched to that member (`email`), and
  *   an email match ends once the emails differ or the member is no longer
  *   active. Apps and people of another company are never matched.
  * - A member is matched to one person at most.
  *
- * Email matches are worked out again ({@link rematch}) after every read
+ * The account match is made in the finish of a connection, under its
+ * Slack lock, when Zeke already read that person; otherwise the account
+ * row waits, and the next {@link rematch} makes it once the person is
+ * read. All matches are worked out again ({@link rematch}) after every read
  * that went through every page, after an event changed a person (for that
  * person only), and before the first page of the People tab
  * ({@link listSlackPeople} with no cursor): joining or leaving a workspace
@@ -261,13 +271,102 @@ const distinctRows = (workspaceId: string, people: ReadonlyArray<SlackPersonInpu
 };
 
 /**
- * Works the email matches of the workspace out again, for one person
- * (`slackUserId`) or all of them, under the workspace's people lock:
- * ends email matches that no longer hold, then matches each active member
- * not matched yet to the person of the connected Slack workspace with
- * their email, unless an admin said "Not in Zeke" for that person. Each
- * statement walks the workspace's members and its people's email index.
- * Answers whether it changed anything.
+ * Matches each active member's connected Slack account to the person
+ * with its Slack id (`account`), for one member (`userId`), one person
+ * (`slackUserId`) or the whole workspace, under the workspace's Slack
+ * lock, unless an admin's hand says otherwise (see the header). A person
+ * matched to someone else by email or by an older account moves; a
+ * member matched to someone else by email or by an older account moves
+ * too. One select through the accounts' primary key and the people's
+ * Slack id index, and two updates per match it changes (none in the
+ * usual case). Answers whether it changed anything.
+ */
+const matchAccounts = (
+  tx: Transaction,
+  workspaceId: string,
+  scope: { readonly userId?: string; readonly slackUserId?: string },
+) =>
+  Effect.gen(function* () {
+    const oneMember =
+      scope.userId === undefined ? sql`` : sql`and ${slackAccounts.userId} = ${scope.userId}`;
+    const onePerson =
+      scope.slackUserId === undefined
+        ? sql``
+        : sql`and person.slack_user_id = ${scope.slackUserId}`;
+    const wanted = yield* tx
+      .execute<{ readonly person_id: string; readonly user_id: string }>(
+        sql`select person.id as person_id, ${slackAccounts.userId} as user_id
+          from ${slackAccounts}
+          join ${slackWorkspaces}
+            on ${slackWorkspaces.workspaceId} = ${slackAccounts.workspaceId}
+            and ${slackWorkspaces.status} = 'connected'
+            and ${slackWorkspaces.slackTeamId} = ${slackAccounts.slackTeamId}
+          join ${workspaceMembers}
+            on ${workspaceMembers.workspaceId} = ${slackAccounts.workspaceId}
+            and ${workspaceMembers.userId} = ${slackAccounts.userId}
+          join ${slackPeople} as person
+            on person.workspace_id = ${slackAccounts.workspaceId}
+            and person.slack_user_id = ${slackAccounts.slackUserId}
+          where ${slackAccounts.workspaceId} = ${workspaceId}::uuid
+            and ${slackAccounts.status} = 'connected'
+            ${oneMember}
+            ${onePerson}
+            and ${activeMember}
+            and person.kind = 'person'
+            and not person.is_external
+            and not person.deleted
+            and not person.admin_unmatched
+            and not (person.match = 'admin' and person.matched_user_id is not null)
+            and not (person.match = 'account' and person.matched_user_id = ${slackAccounts.userId})
+            and not exists (
+              select 1 from ${slackPeople} as other
+              where other.workspace_id = ${slackAccounts.workspaceId}
+                and other.matched_user_id = ${slackAccounts.userId}
+                and other.match = 'admin'
+            )`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    for (const { person_id: personId, user_id: userId } of wanted) {
+      // The member's match elsewhere first: a member has one person at most.
+      yield* tx
+        .update(slackPeople)
+        .set({ matchedUserId: null, match: "none", updatedAt: sql`now()` })
+        .where(
+          and(
+            eq(slackPeople.matchedUserId, userId),
+            eq(slackPeople.workspaceId, workspaceId),
+            ne(slackPeople.id, personId),
+          ),
+        )
+        .pipe(Effect.mapError(toDatabaseError));
+      yield* tx
+        .update(slackPeople)
+        .set({ matchedUserId: userId, match: "account", updatedAt: sql`now()` })
+        .where(eq(slackPeople.id, personId))
+        .pipe(Effect.mapError(toDatabaseError));
+    }
+    return wanted.length > 0;
+  });
+
+/**
+ * For a write that connects `userId`'s own Slack account (the finish of a
+ * connection, `finishSlackConnect`), inside its transaction and under the
+ * workspace's Slack lock: matches the member to the person of that
+ * account, if Zeke read them already (see the header).
+ */
+export const matchSlackAccountOf = (tx: Transaction, workspaceId: string, userId: string) =>
+  matchAccounts(tx, workspaceId, { userId });
+
+/**
+ * Works the matches of the workspace out again, for one person
+ * (`slackUserId`) or all of them, under the workspace's Slack lock: ends
+ * email matches that no longer hold and account matches of members no
+ * longer active, makes the account matches ({@link matchAccounts}), then
+ * matches each active member not matched yet to the person of the
+ * connected Slack workspace with their email, unless an admin said "Not
+ * in Zeke" for that person. Each statement walks the workspace's members
+ * and its people's email index. Answers whether it changed anything.
  */
 const rematch = (tx: Transaction, workspaceId: string, slackUserId?: string) =>
   Effect.gen(function* () {
@@ -292,11 +391,22 @@ const rematch = (tx: Transaction, workspaceId: string, slackUserId?: string) =>
                     and lower(${users.email}) = person.email
                 )
               ))
+              or (person.match = 'account' and not exists (
+                select 1 from ${workspaceMembers}
+                where ${workspaceMembers.workspaceId} = person.workspace_id
+                  and ${workspaceMembers.userId} = person.matched_user_id
+                  and ${activeMember}
+              ))
             )
           returning person.id`,
         "objects",
       )
       .pipe(Effect.mapError(toDatabaseError));
+    const byAccount = yield* matchAccounts(
+      tx,
+      workspaceId,
+      slackUserId === undefined ? {} : { slackUserId },
+    );
     const matched = yield* tx
       .execute<{ readonly id: string }>(
         sql`with candidates as (
@@ -329,7 +439,7 @@ const rematch = (tx: Transaction, workspaceId: string, slackUserId?: string) =>
         "objects",
       )
       .pipe(Effect.mapError(toDatabaseError));
-    return ended.length > 0 || matched.length > 0;
+    return ended.length > 0 || byAccount || matched.length > 0;
   });
 
 /**

@@ -34,7 +34,7 @@ import {
   workspaces,
 } from "./schema.ts";
 import { lockSlackOf } from "./slackLock.ts";
-import { markSlackPeopleReadDue } from "./slackPeople.ts";
+import { markSlackPeopleReadDue, matchSlackAccountOf } from "./slackPeople.ts";
 import {
   lockActor,
   type NotAWorkspaceMember,
@@ -725,7 +725,8 @@ export const findSlackConnectFinish = (
  * again as the same Slack user replaces the token (see the header on why
  * nothing is revoked), and as another Slack user queues the earlier
  * user's token. Accounts of another Slack workspace left from an earlier
- * connection are deleted, their tokens queued.
+ * connection are deleted, their tokens queued. Either purpose matches the
+ * member to the Slack person of the account (`matchSlackAccountOf`).
  */
 export const finishSlackConnect = (
   member: WorkspaceMember,
@@ -901,6 +902,9 @@ export const finishSlackConnect = (
         if (!ownOnly) {
           yield* markSlackPeopleReadDue(tx, member.workspaceId);
         }
+        // The member is the Slack person whose account they connected
+        // (`slackPeople.ts` says when an admin's hand wins).
+        yield* matchSlackAccountOf(tx, member.workspaceId, member.userId);
         yield* tx
           .update(slackOAuthAttempts)
           .set({ finishedAt: sql`now()`, ...noToken })

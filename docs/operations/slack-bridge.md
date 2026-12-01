@@ -29,8 +29,11 @@ the Slack app and giving the server its secrets is
   member's token. A read gets 8 seconds after a request and 30 seconds a
   workspace in the hourly sweep, saving its place after each page, so a
   large Slack takes several runs: the People tab fills in over an hour
-  or so. A person with the same email as a member is matched to them;
-  an owner or admin can change that by hand.
+  or so. A member who connected their own Slack account is matched to
+  that account's person ("Connected their Slack"); otherwise a person
+  with the same email as a member is matched to them. An owner or admin
+  can change either by hand, and their choice stays when the member
+  connects again.
 - **People leaving.** A member who leaves the workspace or is removed
   takes their Slack token with them.
 - **Revoking.** Every token that leaves Zeke (a disconnect, one's own

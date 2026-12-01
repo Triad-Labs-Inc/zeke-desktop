@@ -326,12 +326,17 @@ describe("reading Slack's people", () => {
                 "Partner Example",
               ],
             );
+            // Ada connected the workspace with her own Slack account.
             assert.deepStrictEqual(byName.get("Ada Example")?.match, {
               userId: team.ada.user.id,
               name: "Ada",
+              how: "account",
+            });
+            assert.deepStrictEqual(byName.get("linus")?.match, {
+              userId: team.linus.user.id,
+              name: "Linus",
               how: "email",
             });
-            assert.strictEqual(byName.get("linus")?.match?.userId, team.linus.user.id);
             assert.strictEqual(byName.get("Mary Example")?.match?.userId, team.mary.user.id);
             assert.isNull(byName.get("Eve Example")?.match);
             assert.isNull(byName.get("Alerts Example")?.match);
@@ -598,6 +603,88 @@ describe("matching by hand and the People tab's routes", () => {
         );
       }),
     ),
+  );
+});
+
+/** Each person's match on a page, by name. */
+const matchesByName = (page: SlackPeoplePage) =>
+  new Map(page.people.map((person) => [person.name, person.match]));
+
+describe("connecting one's own Slack account matches its person", () => {
+  it.live(
+    "on the finish, over the member's email match elsewhere, unless an admin said otherwise",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          fillDirectory(team);
+          // Linus's work account in Slack has another email than his Zeke one.
+          const work = { id: "U0000LIN02", teamId: team.slack.teams.test.id };
+          team.slack.addUser({
+            id: work.id,
+            teamId: work.teamId,
+            realName: "Linus Work",
+            email: "linus-work@test.invalid",
+          });
+          yield* connectWorkspace(team, team.ada);
+          const first = yield* expectJson(yield* peopleOf(team, team.grace), 200, SlackPeoplePage);
+          const id = (name: string) =>
+            first.people.find((person) => person.name === name)?.id ?? "";
+          assert.strictEqual(matchesByName(first).get("linus")?.how, "email");
+          assert.isNull(matchesByName(first).get("Linus Work"));
+
+          const told = slackChangedFor(team).length;
+          const { finishCode } = yield* connectUntilCode(team, team.linus, work, undefined, {
+            purpose: "own",
+          });
+          const finished = yield* expectJson(
+            yield* finish(team, team.linus, finishCode),
+            200,
+            SlackConnectFinished,
+          );
+          assert.isTrue(finished.connection.people?.ownPersonFound);
+          assert.isAbove(slackChangedFor(team).length, told);
+          const matched = matchesByName(
+            yield* expectJson(yield* peopleOf(team, team.grace), 200, SlackPeoplePage),
+          );
+          assert.deepStrictEqual(matched.get("Linus Work"), {
+            userId: team.linus.user.id,
+            name: "Linus",
+            how: "account",
+          });
+          assert.isNull(matched.get("linus"));
+
+          // Grace says the work account is not in Zeke; connecting it again
+          // leaves that, and Linus's email matches him again.
+          yield* expectJson(
+            yield* match(team, team.grace, id("Linus Work"), null),
+            200,
+            SlackPersonMatched,
+          );
+          yield* expectJson(
+            yield* team.fetchSlack(workspaceSlackAccountDisconnectPath(team.workspaceId), {
+              method: "POST",
+              headers: jsonHeaders(team.linus.token),
+            }),
+            200,
+            SlackConnection,
+          );
+          const again = yield* connectUntilCode(team, team.linus, work, undefined, {
+            purpose: "own",
+          });
+          yield* expectJson(
+            yield* finish(team, team.linus, again.finishCode),
+            200,
+            SlackConnectFinished,
+          );
+          const kept = matchesByName(
+            yield* expectJson(yield* peopleOf(team, team.grace), 200, SlackPeoplePage),
+          );
+          assert.isNull(kept.get("Linus Work"));
+          assert.strictEqual(kept.get("linus")?.how, "email");
+          assert.strictEqual(kept.get("linus")?.userId, team.linus.user.id);
+        }),
+      ),
+    timeout,
   );
 });
 

@@ -565,6 +565,9 @@ const examplePeople: ReadonlyArray<SlackPersonRow> = [
     external: true,
     company: "Example Partner",
   }),
+  person("00000000-0000-4000-8000-0000000000a6", "Linus Work", {
+    match: { userId: "user-linus", name: "Linus Example", how: "account" },
+  }),
 ];
 
 /** Slack connected, with the person's account as given, the People tab's summary and its pages. */
@@ -749,7 +752,7 @@ describe("Settings › Slack › People", () => {
     const page = await openSlack(user);
     const tab = within(page).getByRole("tab", { name: /^People/ });
     expect(tab.getAttribute("aria-selected")).toBe("true");
-    expect(tab.textContent).toContain("5");
+    expect(tab.textContent).toContain("6");
     expect(saidIn(page).join(" ")).toContain("Loading people…");
     await waitFor(() =>
       expect(zeke.slackCalls).toContainEqual({
@@ -767,6 +770,7 @@ describe("Settings › Slack › People", () => {
       "DDana ExampleNot in Zeke",
       "AAlerts ExampleSlack appNot in Zeke",
       "PPartner ExampleExample PartnerNot in Zeke",
+      "LLinus WorkLinus ExampleConnected their Slack",
     ]);
     // A member sees no Match or Change.
     expect(within(table).queryByRole("button")).toBeNull();

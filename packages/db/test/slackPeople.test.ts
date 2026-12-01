@@ -524,6 +524,138 @@ describe("matching Slack people to members", () => {
   );
 });
 
+describe("matching people to the members who connected their Slack", () => {
+  it.live(
+    "matches on the finish or the next read, over email, and keeps the match after a disconnect",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const member = yield* team.add("Member", "member");
+          const other = yield* team.add("Other", "member");
+          const teamId = newTeamId();
+          // The owner connects before Zeke read anyone: the read matches them.
+          yield* connect(team, team.owner, {
+            purpose: "workspace",
+            teamId,
+            slackUserId: "U0000OWN01",
+          });
+          const people = [
+            person("U0000OWN01", { name: "Owner Slack", email: "owner-slack@test.invalid" }),
+            // Other's email, but Member's Slack account.
+            person("U0000MEM01", { name: "Member Slack", email: yield* emailOf(other) }),
+            person("U0000MEM02", { name: "Member Email", email: yield* emailOf(member) }),
+          ];
+          yield* readPages(team.workspaceId, [people]);
+          const before = new Map((yield* listAll(team, team.owner)).map((row) => [row.name, row]));
+          assert.deepStrictEqual(before.get("Owner Slack")?.match, {
+            userId: team.owner,
+            name: "Owner",
+            how: "account",
+          });
+          assert.strictEqual(before.get("Member Slack")?.match?.userId, other);
+          assert.strictEqual(before.get("Member Email")?.match?.userId, member);
+
+          // The finish matches Member to their account's person: over Other's
+          // email match, and away from Member's own email match.
+          yield* connect(team, member, { purpose: "own", teamId, slackUserId: "U0000MEM01" });
+          const after = new Map((yield* listAll(team, team.owner)).map((row) => [row.name, row]));
+          assert.deepStrictEqual(after.get("Member Slack")?.match, {
+            userId: member,
+            name: "Member",
+            how: "account",
+          });
+          assert.isNull(after.get("Member Email")?.match);
+
+          // A read and a disconnect keep it.
+          yield* requestSlackPeopleRefresh(yield* team.memberOf(team.owner));
+          yield* readPages(team.workspaceId, [people]);
+          yield* disconnectOwnSlackAccount(yield* team.memberOf(member));
+          const kept = new Map((yield* listAll(team, team.owner)).map((row) => [row.name, row]));
+          assert.strictEqual(kept.get("Member Slack")?.match?.how, "account");
+          assert.strictEqual(kept.get("Member Slack")?.match?.userId, member);
+          assert.isNull(kept.get("Member Email")?.match);
+          assert.isTrue(
+            (yield* findSlackPeopleSummary(yield* team.memberOf(member))).ownPersonFound,
+          );
+
+          // Leaving ends it, as it ends an email match: Other's email
+          // matches the person again.
+          yield* removeWorkspaceMember(yield* team.memberOf(team.owner), member);
+          const gone = new Map((yield* listAll(team, team.owner)).map((row) => [row.name, row]));
+          assert.deepStrictEqual(gone.get("Member Slack")?.match, {
+            userId: other,
+            name: "Other",
+            how: "email",
+          });
+        }),
+      ),
+    timeout,
+  );
+
+  it.live("leaves an admin's unmatch and an admin's match to someone else in place", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam;
+        const admin = yield* team.add("Admin", "admin");
+        const member = yield* team.add("Member", "member");
+        const other = yield* team.add("Other", "member");
+        const handMatched = yield* team.add("Hand", "member");
+        const teamId = newTeamId();
+        yield* connect(team, team.owner, {
+          purpose: "workspace",
+          teamId,
+          slackUserId: "U0000OWN01",
+        });
+        yield* readPages(team.workspaceId, [
+          [
+            person("U0000MEM01", { name: "Member Slack" }),
+            person("U0000OTH01", { name: "Other Slack" }),
+            person("U0000HND01", { name: "Hand Slack" }),
+            person("U0000HND02", { name: "Hand Account" }),
+          ],
+        ]);
+        const ids = new Map((yield* listAll(team, admin)).map((row) => [row.name, row.id]));
+        const adminOf = yield* team.memberOf(admin);
+        // "Not in Zeke" for Member's person, Other's person matched to Member,
+        // and Hand matched by hand to one person.
+        yield* matchSlackPerson(adminOf, { personId: ids.get("Member Slack") ?? "", userId: null });
+        yield* matchSlackPerson(adminOf, {
+          personId: ids.get("Other Slack") ?? "",
+          userId: member,
+        });
+        yield* matchSlackPerson(adminOf, {
+          personId: ids.get("Hand Slack") ?? "",
+          userId: handMatched,
+        });
+
+        yield* connect(team, member, { purpose: "own", teamId, slackUserId: "U0000MEM01" });
+        yield* connect(team, other, { purpose: "own", teamId, slackUserId: "U0000OTH01" });
+        yield* connect(team, handMatched, { purpose: "own", teamId, slackUserId: "U0000HND02" });
+        const rows = new Map((yield* listAll(team, admin)).map((row) => [row.name, row]));
+        assert.isNull(rows.get("Member Slack")?.match);
+        assert.deepStrictEqual(rows.get("Other Slack")?.match, {
+          userId: member,
+          name: "Member",
+          how: "admin",
+        });
+        assert.strictEqual(rows.get("Hand Slack")?.match?.how, "admin");
+        assert.isNull(rows.get("Hand Account")?.match);
+
+        // The admin can still correct it: undoing the hand match lets the
+        // account match in at the next first page.
+        yield* matchSlackPerson(adminOf, { personId: ids.get("Hand Slack") ?? "", userId: null });
+        const corrected = new Map((yield* listAll(team, admin)).map((row) => [row.name, row]));
+        assert.deepStrictEqual(corrected.get("Hand Account")?.match, {
+          userId: handMatched,
+          name: "Hand",
+          how: "account",
+        });
+      }),
+    ),
+  );
+});
+
 describe("the People tab's pages", () => {
   it.live("pages by name, searches names, and refuses guests", () =>
     atLocalDatabase(

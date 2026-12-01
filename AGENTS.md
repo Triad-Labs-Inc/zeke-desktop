@@ -2854,9 +2854,15 @@ the steps are the header of
 - Email matching (`email`) is for a person of the connected Slack
   workspace with an active member's email, in any case; an admin's
   match (`admin`) and "Not in Zeke" (`admin_unmatched`) win over it, and
-  apps and people of another company are never matched. Matches are
-  worked out again lazily: after a read, after an event for that person,
-  and before the People tab's first page. Joining or leaving a
+  apps and people of another company are never matched. A member who
+  connects their own Slack account (either purpose) is that account's
+  person (`account`, "Connected their Slack"), over any email match on
+  either side, but never over an admin's hand: made in the finish under
+  the Slack lock (`matchSlackAccountOf`) when the person was read
+  already, else by the next rematch from the `slack_accounts` row. A
+  disconnect keeps it; a member no longer active loses it, as an email
+  match. Matches are worked out again lazily: after a read, after an
+  event for that person, and before the People tab's first page. Joining or leaving a
   workspace writes nothing here; keep it so. Every write of
   `slack_people`, and of `slack_people_reads` from a member or a page,
   takes the workspace's Slack lock (`lockSlackOf`, `slackLock.ts`) first.

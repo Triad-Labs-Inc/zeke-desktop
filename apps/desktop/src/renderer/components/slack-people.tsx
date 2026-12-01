@@ -1,3 +1,4 @@
+import type { SlackMatchKind } from "@zeke/shared";
 import { slackPeopleQueryMaxLength } from "@zeke/shared/slackPeopleLimits";
 import { SearchIcon } from "lucide-react";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
@@ -29,6 +30,13 @@ const searchPauseMillis = 250;
 
 /** The value of "Not in Zeke" in the match picker; never a user id. */
 const notInZeke = "not-in-zeke";
+
+/** How a match was made, under the member's name. */
+const matchWords: Record<SlackMatchKind, string> = {
+  email: "Matched by email",
+  account: "Connected their Slack",
+  admin: "Matched by an admin",
+};
 
 /**
  * Settings › Slack › People: the people Zeke read from Slack and who each
@@ -264,9 +272,7 @@ function PersonRow({
         ) : (
           <span className="flex flex-col">
             <span className="truncate text-[13px]/[18px]">{person.match.name}</span>
-            <span className="text-xs/4 text-muted-foreground">
-              {person.match.how === "email" ? "Matched by email" : "Matched by an admin"}
-            </span>
+            <span className="text-xs/4 text-muted-foreground">{matchWords[person.match.how]}</span>
           </span>
         )}
       </td>
