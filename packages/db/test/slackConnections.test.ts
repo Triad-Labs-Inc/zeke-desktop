@@ -317,7 +317,7 @@ const sweepRemovalRace = Effect.gen(function* () {
     people.push(admin);
   }
   const ownerMember = yield* team.memberOf(team.owner);
-  const exits = yield* Effect.all(
+  const exits: ReadonlyArray<Exit.Exit<unknown, unknown>> = yield* Effect.all(
     [
       Effect.exit(sweepSlackConnectAttempts()),
       ...people.map((person) => Effect.exit(removeWorkspaceMember(ownerMember, person))),

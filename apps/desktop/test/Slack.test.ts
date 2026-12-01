@@ -552,7 +552,7 @@ describe("Which accounts a code is sent with", () => {
         const { world, routes, tokens } = adaWorld([ada, grace]);
         const graces = world.server.addWorkspace("Difference Engine", [[grace, "owner"]]);
         // Grace's check is slow; Ada's answers at once.
-        const gracesCheck = holdRequests(world, "/api/me", { token: tokens[1] });
+        const gracesCheck = holdRequests(world, "/api/me", { token: tokens[1] ?? "" });
         routes.attempts.push({
           id: "00000000-0000-4000-8000-0000000000b1",
           workspaceId: graces,
@@ -621,7 +621,7 @@ describe("Which accounts a code is sent with", () => {
             const adasLink = routes.approveLink(1);
 
             // Grace's account is checked again, slowly: her link waits.
-            const gracesCheck = holdRequests(world, "/api/me", { token: tokens[1] });
+            const gracesCheck = holdRequests(world, "/api/me", { token: tokens[1] ?? "" });
             yield* Effect.forkChild(accounts.checkAccounts);
             yield* waitForView(
               (view) =>
