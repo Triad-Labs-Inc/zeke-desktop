@@ -953,7 +953,7 @@ export const adoptSlackPost = (
               sql`${slackOutbound.state} in ('posting', 'unknown')`,
             ),
           )
-          .for("update")
+          // Read, not locked: the lock order takes the map before the job.
           .pipe(Effect.mapError(toDatabaseError));
         if (job === undefined) {
           return false;
