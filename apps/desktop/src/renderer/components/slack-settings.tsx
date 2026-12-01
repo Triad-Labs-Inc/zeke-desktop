@@ -71,10 +71,24 @@ export function SlackSettings({
   // Set while a connection started here is on its way: the rows that
   // replace the card when it finishes take the focus.
   const focusRowsOnMountRef = useRef(false);
+  const view =
+    selected === undefined
+      ? undefined
+      : slackOf(slack.view, selected.accountId, selected.workspace.id);
+  const connecting = view?.connecting ?? "idle";
+  const isConnected = view?.connection?.workspace?.status === "connected";
+  // Children's effects run first: the rows that mount when a connection
+  // finishes still find the mark this effect set on an earlier render.
+  useEffect(() => {
+    if (connecting !== "idle") {
+      focusRowsOnMountRef.current = true;
+    } else if (!isConnected) {
+      focusRowsOnMountRef.current = false;
+    }
+  }, [connecting, isConnected]);
   if (selected === undefined) {
     return null;
   }
-  const view = slackOf(slack.view, selected.accountId, selected.workspace.id);
   const canManage = canManageSlack(selected.workspace.role);
   // The polite region is drawn before anything is said in it, so the
   // sentence is announced when it appears.
@@ -90,11 +104,6 @@ export function SlackSettings({
         Loading…
       </p>
     );
-  }
-  if (view.connecting !== "idle") {
-    focusRowsOnMountRef.current = true;
-  } else if (view.connection?.workspace?.status !== "connected") {
-    focusRowsOnMountRef.current = false;
   }
   const connection = view.connection;
   if (connection === null) {

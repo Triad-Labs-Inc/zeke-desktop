@@ -16,7 +16,6 @@ import {
   markSlackAccountDead,
   markSlackAppUninstalled,
   markSlackTokensRevoked,
-  maxWaitingSlackAttempts,
   queueSlackTokenRevoke,
   removeWorkspaceMember,
   settleSlackTokenRevoke,
@@ -37,6 +36,7 @@ import {
   type WorkspaceRole,
 } from "../src/schema.ts";
 import { addWorkspaceMemberForTests } from "../src/testing.ts";
+import { maxWaitingSlackAttempts } from "../src/slackConnections.ts";
 import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 
 /**
@@ -447,6 +447,19 @@ describe("connecting a workspace to Slack", () => {
   );
 });
 
+/** Orders `[id, first byte, …]` rows by their byte. */
+const byByte = (left: readonly unknown[], right: readonly unknown[]) =>
+  Number(left[1]) - Number(right[1]);
+
+/** The state hashes of a person's attempts. */
+const attemptsOf = (userId: string) =>
+  Effect.gen(function* () {
+    return yield* drizzleOf(yield* Database)
+      .select({ stateHash: slackOAuthAttempts.stateHash })
+      .from(slackOAuthAttempts)
+      .where(eq(slackOAuthAttempts.userId, userId));
+  });
+
 describe("starting again", () => {
   it.live(
     "a start replaces the member's attempts holding no token, and refuses while too many wait to finish",
@@ -465,14 +478,6 @@ describe("starting again", () => {
               });
               return stateHash;
             });
-          const attemptsOf = (userId: string) =>
-            Effect.gen(function* () {
-              return yield* drizzleOf(yield* Database)
-                .select({ stateHash: slackOAuthAttempts.stateHash })
-                .from(slackOAuthAttempts)
-                .where(eq(slackOAuthAttempts.userId, userId));
-            });
-
           const first = yield* start(admin);
           const second = yield* start(admin);
           const ownersOwn = yield* start(team.owner);
@@ -693,11 +698,13 @@ describe("the revocation queue", () => {
           const claim = yield* claimSlackTokensToRevoke({ ids });
           assert.strictEqual(claim.forgotten, 2);
           assert.deepStrictEqual(
-            claim.claimed.map((row) => [row.id, row.token.ciphertext[0], row.tries]).toSorted(),
+            claim.claimed
+              .map((row) => [row.id, row.token.ciphertext[0], row.tries] as const)
+              .toSorted(byByte),
             [
               [free, 7, 1],
               [enterprise, 8, 1],
-            ].toSorted(),
+            ],
           );
           // Forgotten rows are gone; claimed ones are held for a while.
           assert.deepStrictEqual(yield* queuedTokens([connectedElsewhere ?? "", waitingGrant]), []);

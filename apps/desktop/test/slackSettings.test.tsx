@@ -347,7 +347,7 @@ describe("Settings › Slack", () => {
       .map((region) => region.textContent);
     expect(said).toContain("Slack is connected.");
     // A later view of the same connection moves nothing.
-    (within(page).getByRole("button", { name: "More Slack actions" }) as HTMLElement).focus();
+    within(page).getByRole("button", { name: "More Slack actions" }).focus();
     act(() => zeke.pushSlack(connected()));
     expect(document.activeElement).toBe(
       within(page).getByRole("button", { name: "More Slack actions" }),
