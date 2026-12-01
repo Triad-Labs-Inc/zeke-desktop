@@ -1,9 +1,7 @@
 import * as Drizzle from "@alchemy.run/drizzle/Postgres";
-import * as PgClient from "@effect/sql-pg/PgClient";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
-import * as PgDrizzle from "drizzle-orm/effect-postgres";
-import { Cause, Context, Effect, Predicate, Redacted, Schema } from "effect";
-import * as Reactivity from "effect/reactivity/Reactivity";
+import { Cause, Context, Effect, Predicate, Schema } from "effect";
+import type { Redacted } from "effect";
 
 /**
  * The value behind a {@link Database}: an empty, frozen object. It has no
@@ -185,36 +183,16 @@ export const inTransaction = <A, E>(
  * prepared them.
  */
 export const makeDatabase = <E, R>(connectionString: Effect.Effect<Redacted.Redacted, E, R>) =>
-  Drizzle.Postgres(connectionString, { client: { prepare: false } }).pipe(
-    Effect.map((drizzle) => {
-      const handle = Database.of(new DatabaseHandle());
-      Object.freeze(handle);
-      drizzleClients.set(handle, drizzle);
-      return handle;
-    }),
-  );
+  Drizzle.Postgres(connectionString, { client: { prepare: false } }).pipe(Effect.map(databaseOver));
 
 /**
- * A {@link Database} over one pool that stays open for the caller's scope.
- * For tests only: exported through `@zeke/db/testing`.
- *
- * {@link makeDatabase}'s client opens its pool once per scope, which is once
- * per request in the Worker, as it must be. A route test runs every request
- * of the test through it, so each request opened a new Postgres connection:
- * a backend fork and a SCRAM handshake, thousands of times per run, which
- * cost Postgres as much CPU as the tests themselves. This one keeps the
- * same Drizzle client and settings over a single `@effect/sql-pg` pool.
+ * The handle for `drizzle`. For this package only: `index.ts` does not
+ * export it, so outside code builds a handle only through
+ * {@link makeDatabase} (and tests through `@zeke/db/testing`).
  */
-export const makeScopedDatabaseForTests = (url: string) =>
-  Effect.gen(function* () {
-    const client = yield* PgClient.make({ url: Redacted.make(url), prepare: false }).pipe(
-      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
-    );
-    const drizzle = yield* PgDrizzle.makeWithDefaults().pipe(
-      Effect.provideService(PgClient.PgClient, client),
-    );
-    const handle = Database.of(new DatabaseHandle());
-    Object.freeze(handle);
-    drizzleClients.set(handle, drizzle);
-    return handle;
-  });
+export const databaseOver = (drizzle: EffectPgDatabase): Database["Service"] => {
+  const handle = Database.of(new DatabaseHandle());
+  Object.freeze(handle);
+  drizzleClients.set(handle, drizzle);
+  return handle;
+};
