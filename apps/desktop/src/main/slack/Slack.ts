@@ -237,6 +237,8 @@ const makeSlack = ({ build }: SlackSettings) =>
       if (started !== undefined) {
         yield* Effect.forkIn(runLoad(started), scope);
       }
+      // The People tab's first page, if the window asked while it could not start.
+      yield* Effect.forkIn(people.loadWanted, scope);
     }).pipe(Semaphore.withPermit(followLock));
 
     /** The account's session for an action on the workspace on screen, or `undefined`. */

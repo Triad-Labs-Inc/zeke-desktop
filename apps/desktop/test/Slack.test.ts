@@ -1121,6 +1121,79 @@ describe("The People tab, while it is shown", () => {
     }),
   );
 
+  it.effect(
+    "an ask that could start nothing goes once the account is confirmed, not again after a failure",
+    () =>
+      Effect.gen(function* () {
+        const { world, routes, engine } = connectedWorld([grace]);
+        routes.people.set(engine, fivePeople());
+        const check = holdRequests(world, "/api/me");
+        yield* run(
+          world,
+          (slack) =>
+            Effect.gen(function* () {
+              yield* waitForView((view) => view.accounts.some((a) => a.status === "checking"));
+              // The window shows the tab and asks, as on mount: no session yet.
+              yield* slack.setPeopleShown(grace.id, engine, true);
+              yield* slack.searchPeople(grace.id, engine, "lin");
+              assert.deepStrictEqual(requestsTo(world, "GET", peoplePath(engine)), []);
+              assert.isNull((yield* slack.view).workspace?.people ?? null);
+
+              check.release();
+              const loaded = yield* waitForSlack(
+                (view) => view.workspace?.people?.status === "loaded",
+              );
+              assert.strictEqual(loaded.workspace?.people?.query, "lin");
+              assert.deepStrictEqual(
+                loaded.workspace?.people?.people.map((person) => person.name),
+                ["Linus Example"],
+              );
+              assert.strictEqual(requestsTo(world, "GET", peoplePath(engine)).length, 1);
+
+              // A failure is held with Try again: no change asks again by itself.
+              world.server.mode = "down";
+              yield* slack.setPeopleShown(grace.id, engine, false);
+              yield* slack.setPeopleShown(grace.id, engine, true);
+              yield* slack.searchPeople(grace.id, engine, "lin");
+              assert.strictEqual((yield* slack.view).workspace?.people?.status, "unreachable");
+              assert.strictEqual(requestsTo(world, "GET", peoplePath(engine)).length, 2);
+              // A change of the selection runs the kept ask's check: it starts nothing.
+              yield* (yield* Workspaces).select(grace.id, engine);
+              yield* settle;
+              assert.strictEqual(requestsTo(world, "GET", peoplePath(engine)).length, 2);
+              assert.strictEqual((yield* slack.view).workspace?.people?.status, "unreachable");
+            }),
+          makeSlackListener(),
+          { midCheck: true },
+        );
+      }),
+  );
+
+  it.effect("an ask kept for a hidden tab starts nothing once the account is confirmed", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([grace]);
+      routes.people.set(engine, fivePeople());
+      const check = holdRequests(world, "/api/me");
+      yield* run(
+        world,
+        (slack) =>
+          Effect.gen(function* () {
+            yield* waitForView((view) => view.accounts.some((a) => a.status === "checking"));
+            yield* slack.setPeopleShown(grace.id, engine, true);
+            yield* slack.searchPeople(grace.id, engine, "");
+            yield* slack.setPeopleShown(grace.id, engine, false);
+            check.release();
+            yield* waitForSlack((view) => view.workspace?.status === "loaded");
+            yield* settle;
+            assert.deepStrictEqual(requestsTo(world, "GET", peoplePath(engine)), []);
+            assert.isNull((yield* slack.view).workspace?.people ?? null);
+          }),
+        makeSlackListener(),
+        { midCheck: true },
+      );
+    }),
+  );
+
   it.effect("a reload during Show more waits for its page, then runs, keeping both pages", () =>
     Effect.gen(function* () {
       const { world, routes, engine } = connectedWorld([grace]);

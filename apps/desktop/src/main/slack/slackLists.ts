@@ -6,7 +6,7 @@ import type {
   SlackWorkspaceView,
 } from "@zeke/shared";
 import type { SlackFinishCode } from "./slackCode.ts";
-import { type PeopleState, peopleForView } from "./slackPeopleLists.ts";
+import { type PeopleState, type PeopleWish, peopleForView } from "./slackPeopleLists.ts";
 
 /**
  * What the app knows about the selected workspace's Slack connection, and
@@ -144,6 +144,12 @@ export interface SlackState {
   readonly lastLoad: number;
   /** Whether the window shows the target's People tab. */
   readonly peopleShown: boolean;
+  /**
+   * The People tab the window shows and the search in its box, as it last
+   * asked (`slackPeopleLists.ts`), whether or not that workspace was on
+   * screen with a session then.
+   */
+  readonly peopleWanted: PeopleWish | undefined;
   readonly people: PeopleState | undefined;
   readonly lastPeopleLoad: number;
   readonly notice: string | null;
@@ -176,6 +182,7 @@ export const noSlack: SlackState = {
   load: undefined,
   lastLoad: 0,
   peopleShown: false,
+  peopleWanted: undefined,
   people: undefined,
   lastPeopleLoad: 0,
   notice: null,
@@ -195,6 +202,8 @@ const keptAcrossTargets = (state: SlackState) => ({
   failures: state.failures,
   lastLoad: state.lastLoad,
   lastPeopleLoad: state.lastPeopleLoad,
+  // It names its own workspace, which may be the new target.
+  peopleWanted: state.peopleWanted,
 });
 
 /** One key per workspace through one account. */

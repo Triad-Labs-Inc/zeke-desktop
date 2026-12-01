@@ -3005,7 +3005,12 @@ the steps are the header of
   keeping what is on screen until its answer, and never cancels a Show
   more that is out: it runs after that page (`reloadWanted`). The window
   asks whenever no people are held, and sends a search after a pause in
-  typing, never per key. The tabs (`components/ui/tabs.tsx`) hold only
+  typing, never per key. An ask can start nothing (its workspace not on
+  screen yet, its account not confirmed), and the window would not ask
+  again: the main process keeps it (`peopleWanted`) until the tab hides
+  and starts it after a change of the target once it can
+  (`startWantedPeopleLoad`); a failure is held with Try again, never
+  asked again by itself. The tabs (`components/ui/tabs.tsx`) hold only
   People for now; Channels goes first once it exists
   (`slack-connection-tabs.tsx`). The active tab's search box sits in the
   tabs row (`components/ui/search-input.tsx`, one per tab), the tables

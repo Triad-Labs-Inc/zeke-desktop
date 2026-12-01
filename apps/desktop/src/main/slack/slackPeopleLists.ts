@@ -19,6 +19,14 @@ import { isOnScreen, type SlackState } from "./slackLists.ts";
  * - People are held only while the window shows the People tab
  *   (`peopleShown`, which the window reports): hidden, they are dropped,
  *   and nothing reloads them. Another workspace starts without them.
+ * - The window asks for the first page when it holds none, but that ask
+ *   can start nothing (the workspace not on screen yet, its account not
+ *   confirmed yet), and the window has no reason to ask again. So the ask
+ *   is kept (`peopleWanted`) until the tab hides, and while it names the
+ *   target, which has a token and holds no people (no page, no load out,
+ *   no failure), its search starts ({@link startWantedPeopleLoad}, after
+ *   every change of the target). A failure is held as `unreachable`, with
+ *   Try again, so it never starts again by itself.
  * - One search at a time, page after page; a new search starts again from
  *   the first page, and only the latest load counts.
  * - A reload of the search shown (after `SlackChanged`, a live open or a
@@ -54,6 +62,13 @@ export interface MatchFailure {
   readonly choice: MatchSlackPersonRequest;
 }
 
+/** The People tab the window shows, and the search in its box, as it last asked. */
+export interface PeopleWish {
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly query: string;
+}
+
 /** A load of the People tab to run. */
 export interface StartedPeopleLoad {
   readonly accountId: string;
@@ -73,7 +88,8 @@ export type PeopleRequest =
 
 /**
  * The window shows the People tab of the target (`shown`), or no longer
- * does: then its people are dropped, and a load out is forgotten.
+ * does: then its people are dropped, a load out is forgotten, and so is
+ * its ask (`peopleWanted`), on screen or not.
  */
 export const withPeopleShown = (
   state: SlackState,
@@ -81,12 +97,45 @@ export const withPeopleShown = (
   workspaceId: string,
   shown: boolean,
 ): SlackState => {
-  if (!isOnScreen(state, accountId, workspaceId)) {
-    return state;
+  const wish = state.peopleWanted;
+  const forgotten =
+    !shown && wish?.accountId === accountId && wish.workspaceId === workspaceId
+      ? { ...state, peopleWanted: undefined }
+      : state;
+  if (!isOnScreen(forgotten, accountId, workspaceId)) {
+    return forgotten;
   }
   return shown
-    ? { ...state, peopleShown: true }
-    : { ...state, peopleShown: false, people: undefined };
+    ? { ...forgotten, peopleShown: true }
+    : { ...forgotten, peopleShown: false, people: undefined };
+};
+
+/** The window asks for the first page of `query` in the People tab of `workspaceId` through `accountId`. */
+export const withPeopleWanted = (
+  state: SlackState,
+  accountId: string,
+  workspaceId: string,
+  query: string,
+): SlackState => ({ ...state, peopleWanted: { accountId, workspaceId, query } });
+
+/**
+ * Starts the search the window asked for (`peopleWanted`), if it names the
+ * target, which has a token, and nothing is held for the tab (no page, no
+ * load out, no failure): see the rules at the top.
+ */
+export const startWantedPeopleLoad = (
+  state: SlackState,
+): readonly [StartedPeopleLoad | undefined, SlackState] => {
+  const wish = state.peopleWanted;
+  if (
+    wish === undefined ||
+    state.people !== undefined ||
+    state.target?.token === undefined ||
+    !isOnScreen(state, wish.accountId, wish.workspaceId)
+  ) {
+    return [undefined, state];
+  }
+  return startPeopleLoad({ ...state, peopleShown: true }, { kind: "search", query: wish.query });
 };
 
 /**

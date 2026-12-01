@@ -18,7 +18,9 @@ import {
   startPeopleLoad,
   withMatchFailed,
   withMatching,
+  startWantedPeopleLoad,
   withPeopleShown,
+  withPeopleWanted,
   withPersonMatched,
 } from "./slackPeopleLists.ts";
 
@@ -164,12 +166,33 @@ export const makePeopleActions = (deps: {
     searchPeople: (accountId: string, workspaceId: string, query: string) =>
       // A search comes from the tab on screen, whatever order its report
       // and the search reached this process in.
-      updateState((current) => withPeopleShown(current, accountId, workspaceId, true)).pipe(
-        Effect.andThen(onScreen(accountId, workspaceId, { kind: "search", query })),
-      ),
+      // The ask is kept, so it starts once it can if it cannot now.
+      updateState((current) =>
+        withPeopleShown(
+          withPeopleWanted(current, accountId, workspaceId, query),
+          accountId,
+          workspaceId,
+          true,
+        ),
+      ).pipe(Effect.andThen(onScreen(accountId, workspaceId, { kind: "search", query }))),
     /** Loads the People tab's next page. */
     morePeople: (accountId: string, workspaceId: string) =>
       onScreen(accountId, workspaceId, { kind: "more" }),
+    /**
+     * Starts the search the window asked for, if it could not start then
+     * and can now: after every change of the target (its workspace on
+     * screen, its token).
+     */
+    loadWanted: Effect.gen(function* () {
+      // Most changes start nothing: no write, so the window is told nothing.
+      if (startWantedPeopleLoad(yield* getState)[0] === undefined) {
+        return;
+      }
+      const started = yield* modifyState(startWantedPeopleLoad);
+      if (started !== undefined) {
+        yield* runPeopleLoad(started);
+      }
+    }),
     /** Loads the search shown again, if the window shows the tab: for `Live`. */
     reloadPeople: loadPeople({ kind: "reload" }),
     /** The window shows the People tab of the workspace on screen, or no longer does. */

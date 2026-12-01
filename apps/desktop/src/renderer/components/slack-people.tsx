@@ -68,6 +68,9 @@ export function SlackPeople({
 
   // No people held and no request out (the tab opened, or the main process
   // dropped them): ask at once for the search in the box, read when asked.
+  // An ask that cannot start yet (no session, the workspace not on screen)
+  // is kept by the main process, which starts it once it can
+  // (`startWantedPeopleLoad`); a failure shows with Try again instead.
   const askNow = useEffectEvent(() => {
     lastAsked.current = query;
     void act(() => window.zeke.searchSlackPeople(accountId, workspaceId, query));
