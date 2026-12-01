@@ -164,7 +164,8 @@ the Slack app and giving the server its secrets is
   people leave the People tab at once; the messages and reactions they
   wrote are then detached from them by the same hourly-swept passes as a
   match change (below): a member's message stays theirs, someone only in
-  Slack shows as an unknown author, and their Slack reactions go. The
+  Slack shows as "Deleted account", like a message whose account was
+  deleted, and their Slack reactions go. The
   old channels leave the Channels tab and their links are turned off;
   `select count(*) from slack_people where forgotten_at is not null`
   shows the old people still waiting.
@@ -262,9 +263,14 @@ What to look at:
   in the database: many `queued` rows that stay means the consumer is not
   running (check the queue's consumer in Cloudflare's dashboard, and the
   Worker's logs for "The Slack inbox took N events.").
-- **Rows stuck in `queued`.** `select attempts, next_try_at from
-slack_inbox where state = 'queued' order by next_try_at limit 20`. A
-  high attempt count with a `slack_pauses` row is Slack's rate limit; a
+- **Rows stuck in `queued`.** This lists them:
+
+  ```sql
+  select attempts, next_try_at from slack_inbox
+  where state = 'queued' order by next_try_at limit 20
+  ```
+
+  A high attempt count with a `slack_pauses` row is Slack's rate limit; a
   reply waiting for history waits, without counting tries, until the
   history copy brings its thread, and fails a day after it arrived if it
   never does. The history copy is layer 5 of the Slack bridge: until it
@@ -276,7 +282,8 @@ slack_inbox where state = 'queued' order by next_try_at limit 20`. A
   happen again). The logs say why in fixed sentences ("A Slack read was
   rate limited; the event waits.", "A Slack event could not be handled;
   it is tried again later.").
-- **Messages from someone with no name.** Their author could not be read
+- **Messages from "Slack user" or "Slack app".** The app shows that when
+  Slack gave the author no name: their author could not be read
   from Slack: nobody connected could read the channel ("Needs
   attention" in Settings › Slack › Channels), or `users:read` is missing.
 

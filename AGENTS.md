@@ -3344,7 +3344,8 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   flagged), the rest deleted; the authors' pass then detaches each
   forgotten person in the same bounded, stamped batches (their messages
   lose their Slack person: a member's stays the member's, an ordinary
-  Zeke message; one by someone only in Slack shows an unknown author;
+  Zeke message; one by someone only in Slack shows as "Deleted account",
+  as a message whose account was deleted;
   their Slack reactions are removed) and deletes them. The old
   workspace's channels stay, unseen, with their `slack_messages` rows
   and their links turned off (`forgetSlackChannelsOf`): deleting them
@@ -3383,7 +3384,8 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
 - On the wire, someone only in Slack is `Message.slackAuthor` with
   `author: null`, never a new member of `MessageAuthor`'s union: an
   installed app from before refuses a page with an unknown tag but
-  ignores an unknown key, and shows an unknown author. The page's one
+  ignores an unknown key, and shows the author as "Deleted account".
+  The page's one
   statement joins `slack_people` by `slack_author_id` and `slack_messages`
   by message id (only for a row from Slack) for `openInSlack`, an app's
   permalink when its message has buttons or menus, kept only over
@@ -3508,10 +3510,11 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   `SlackSyncedMark`, after the heading and outside it, so the heading's
   name stays the channel's). The local cache does not keep it, so a
   channel read from the cache shows no mark until the server answers.
-- A Slack person's picture is initials tinted by `avatarTint` of the
-  Slack person's id (`slackPersonId`, the People tab's `id`), on the
-  neutral colour and square for an app, in the People tab and in
-  messages alike.
+- A Slack person is drawn by the one `InitialAvatar`: their initial
+  tinted by `avatarTint` of the Slack person's id (`slackPersonId`, the
+  People tab's `id`), on the neutral colour and square for an app, in the
+  People tab and in messages alike; in a message, their Slack picture
+  over it once it loads, when the view says `hasPicture`.
 - A message from someone only in Slack carries `slackAuthor` in its view
   (kept by the cache, layout 14; a rename in Slack moves no `change`, so
   a copy of the same `change` brings the new name, in the state and the
