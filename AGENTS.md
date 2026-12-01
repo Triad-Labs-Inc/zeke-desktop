@@ -966,10 +966,12 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
 - Unread is worked out when listed, never kept on a send: the send path
   writes nothing for read positions. `channel-sequences` is the one
   source of read state (`lastReadSequence`, and `unreadCount`, counted
-  in its one query through `messages_main_list_idx`, capped at
-  `unreadCountCap` by a `limit`); `GET channels` carries none. Only
-  written main-list messages someone else wrote count (a deleted author
-  counts as someone else). `POST …/read` (`markChannelRead`) moves a
+  in its one query through `messages_unread_idx`, the main list without
+  the Slack history copy's rows, whose condition it repeats through
+  `isUnreadCandidateRow`, capped at `unreadCountCap` by a `limit`);
+  `GET channels` carries none. Only written main-list messages someone
+  else wrote count (a deleted author counts as someone else, and a copied
+  message never counts). `POST …/read` (`markChannelRead`) moves a
   position forward only, never past the channel's latest sequence, in one
   statement, for someone in the channel only. The count's `limit` bounds
   the rows that match, not those it walks past (the person's own, history
@@ -3488,9 +3490,10 @@ channel, newest first, through the history queue. Running it is
   writes it (`wakeHeld`), at most `maxSlackHistoryHolds` a workspace.
   Every way a copy stops (an unlink, a deleted channel, `bad-data`)
   deletes its holds and makes their events due at once.
-- How a copy stands is `status`, `failure` or `waiting`: it waits
-  (`rate-limited`, `no-reader`, `channel-closed` for a Slack channel
-  archived or gone) and goes on by itself; it fails for good on
+- How a copy stands is its `state`, `failure` and `waiting`: it waits
+  (`rate-limited`, `no-reader`, `archived` for a Slack channel archived
+  or gone, `starting` before its boundary is read) and goes on by
+  itself, and the window always says why it is not moving; it fails for good on
   `now-private`, `no-room` and `bad-data` (a database refusal of a
   deterministic class, `copyQueryFailure`), and `unlinked` and
   `slack-channel-closed` (deleted) resume when the pair is linked again
@@ -3630,10 +3633,11 @@ channel, newest first, through the history queue. Running it is
   reads the copy's progress. The Channels tab says how a copy stands
   (copying, paused and why, stopped and why), taking the channel list's
   answer, a `null` included, over its own.
-- A copied notice (`copied`) whose lowest sequence is below the run on
-  screen only sets `hasOlder`, with no read of changes (`messagesChanged`):
-  a long copy must never end in a newest page that moves a reader who
-  scrolled up.
+- A page of changes whose rows are all the copy's (`copiedFromSlack`),
+  below the run on screen (`pageBelowRun`), does not count toward
+  `maxChangeCatchUpPages`: a long
+  copy below the run is read through, and never ends in a newest page
+  that moves a reader who scrolled up.
 - A message from someone only in Slack carries `slackAuthor` in its view
   (kept by the cache, layout 14; a new name, picture or company in Slack
   moves the `change` of their messages, stamped by the server's authors'
