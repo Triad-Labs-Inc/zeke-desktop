@@ -69,7 +69,8 @@ const sentences: Readonly<Record<SlackNotSentReason, string>> = {
   "no-thread": "Its thread isn't in Slack.",
   "files-only": "Its files weren't sent to Slack.",
   "other-account": "It may already be in Slack from the Slack account you used before.",
-  "file-refused": "Slack refused a file in this message. Remove it and send again.",
+  "file-refused":
+    "Slack refused a file in this message. Delete the message and send it again without that file.",
 };
 
 /** The window's sentence for a reason; an unknown one (a newer server) gets the general one. */

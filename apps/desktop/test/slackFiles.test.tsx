@@ -246,7 +246,7 @@ describe("what did not reach Slack because of a file", () => {
     expect(row.textContent).toContain("contract.pdf");
     expect(row.textContent).toContain("setup.exe");
     expect(row.textContent).toContain(
-      "Not sent to Slack. Slack refused a file in this message. Remove it and send again.",
+      "Not sent to Slack. Slack refused a file in this message. Delete the message and send it again without that file.",
     );
     expect(within(row).queryByRole("button", { name: "Try again" })).toBeNull();
   });

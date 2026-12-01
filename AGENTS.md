@@ -3794,7 +3794,7 @@ running it is `docs/operations/slack-bridge.md`. The traps:
   and size come from the bytes (`detectFileKind`, `imageSizeOf`), never
   from Slack's words; an image's preview is Slack's `thumb_480` (or
   `thumb_360`) when it is a preview kind within `filePreviewMaxSize`.
-- A copy has ten minutes in all (`copyDeadline`), inside the claim's
+- A copy has ten minutes in all (`defaultFileCopyTiming.deadline`), inside the claim's
   15-minute lease, and every step after the claim is fenced by the row's
   `claim_seq`, as jobs to Slack are: a copy that ran past its lease
   attaches nothing. `content-length` only refuses an answer that says
