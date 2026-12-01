@@ -4437,7 +4437,8 @@ maintainer to confirm, following `docs/operations/slack-app.md` and
   whether a real `message_changed` shows a deleted file as a tombstone or
   leaves it out (both are handled), whether `files.info`'s `shares` names
   the share's message right after `files.completeUploadExternal` (else
-  Slack's event maps it), what `initial_comment` does with mrkdwn and
+  Slack's event maps it, and a lost share's lookup finds nothing, fails
+  `unavailable` and waits for Try again), what `initial_comment` does with mrkdwn and
   mention tokens, a Slack Connect file through `check_file_info`, and a
   100 MiB copy through a real Worker into R2 (`FixedLengthStream` for the
   upload's body is used only on Workers).

@@ -195,7 +195,13 @@ Files go both ways, within Zeke's limit of 100 MB a file.
 - **From Zeke.** A message with files uploads them to Slack as its author
   (`files.getUploadURLExternal`, then the bytes), then shares them in one
   message with its text (`files.completeUploadExternal`). A reply with
-  files goes to its thread only.
+  files goes to its thread only. A share with no answer may have gone: it
+  is looked for in Slack (`files.info`) about one and five minutes after
+  the call and, found in neither, fails as `unavailable`; it is never
+  shared again by itself. Try again looks once more, then shares the same
+  uploads; Try again after Slack refused the share uploads the files
+  afresh. A share Slack only rate-limited is shared again when the pause
+  ends, never looked for as lost.
 - **Skipped before files.** A Worker from before files skipped messages
   of files alone. The hourly sweep reads up to 20 a run again from Slack
   and writes them where they belong, notifying nobody.
