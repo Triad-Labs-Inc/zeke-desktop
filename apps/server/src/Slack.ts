@@ -37,7 +37,7 @@ import {
   slackRedirectUri,
 } from "./slack/slackOAuth.ts";
 import { isSlackSigned } from "./slack/slackSignature.ts";
-import { decryptToken, encryptToken, importTokenKey } from "./slack/slackTokens.ts";
+import { decryptToken, encryptToken, importTokenKey, type TokenKey } from "./slack/slackTokens.ts";
 import { databaseFailures, runOn, workspacesUnavailable, writeFailures } from "./Workspaces.ts";
 
 /**
@@ -236,7 +236,7 @@ export class Slack extends Context.Service<
     const { setUp } = options;
     const slackApi = makeSlackApi(options.fetch);
     const redirectUri = slackRedirectUri(options.publicOrigin);
-    let tokenKey: Promise<CryptoKey> | undefined;
+    let tokenKey: Promise<TokenKey> | undefined;
     // Imported once, on first use: Web Crypto keys are made asynchronously.
     const keyOf = (bytes: Uint8Array) => Effect.promise(() => (tokenKey ??= importTokenKey(bytes)));
 
@@ -465,7 +465,7 @@ export class Slack extends Context.Service<
             : Effect.logInfo(`The Slack sweep removed ${count} expired attempts.`),
         ),
         Effect.catchTags(databaseFailures),
-        Effect.catch(() => Effect.void),
+        Effect.ignore,
       ),
     });
   };

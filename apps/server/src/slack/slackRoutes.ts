@@ -252,7 +252,7 @@ const slackEvents = Effect.gen(function* () {
           ),
         ),
         // The service logged the failure; Slack's later calls heal it.
-        Effect.catch(() => Effect.void),
+        Effect.ignore,
       ),
     );
   if (envelope.value.event.type === "tokens_revoked") {

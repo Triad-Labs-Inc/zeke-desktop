@@ -74,8 +74,15 @@ export const readTokenKeyBytes = (
     : Effect.fail(keyInvalid);
 };
 
+/**
+ * The key as Web Crypto holds it. Written from `importKey`'s own type, so
+ * it reads the same with or without the DOM's types (the Stack's
+ * type-check has only Node's).
+ */
+export type TokenKey = Awaited<ReturnType<typeof crypto.subtle.importKey>>;
+
 /** The key as Web Crypto takes it: AES-GCM, for encrypting and decrypting only. */
-export const importTokenKey = (bytes: Uint8Array): Promise<CryptoKey> =>
+export const importTokenKey = (bytes: Uint8Array): Promise<TokenKey> =>
   crypto.subtle.importKey("raw", new Uint8Array(bytes), "AES-GCM", false, ["encrypt", "decrypt"]);
 
 /** Whose token it is: the row it may be stored in. */
@@ -90,7 +97,7 @@ export const tokenAdditionalData = ({ workspaceId, userId }: TokenOwner) =>
 
 /** Encrypts `token` for the row of `owner`, with a fresh IV. */
 export const encryptToken = (
-  key: CryptoKey,
+  key: TokenKey,
   token: string,
   owner: TokenOwner,
 ): Effect.Effect<EncryptedSlackToken> =>
@@ -112,7 +119,7 @@ export const encryptToken = (
  * ciphertext, or damaged bytes.
  */
 export const decryptToken = (
-  key: CryptoKey,
+  key: TokenKey,
   stored: EncryptedSlackToken,
   owner: TokenOwner,
 ): Effect.Effect<string, SlackTokenUnreadable> =>
