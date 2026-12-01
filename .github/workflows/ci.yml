@@ -58,7 +58,12 @@ jobs:
       - run: pnpm typecheck
       # Creates the tables the database tests use.
       - run: pnpm db:migrate
+      # Temporary files on tmpfs: the desktop cache's tests sync their SQLite
+      # files to disk on every queue write and checkpoint, as the app must,
+      # and a sync to the runner's disk is slow for no gain in a test.
       - run: pnpm test
+        env:
+          TMPDIR: /dev/shm
       # Builds the desktop app's JavaScript; the Electron binary is not downloaded.
       - run: pnpm build
 
