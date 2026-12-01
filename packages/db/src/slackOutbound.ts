@@ -1248,7 +1248,8 @@ export const listSlackPostsOut = (
           eq(slackOutbound.linkId, linked.linkId),
           eq(slackOutbound.slackUserId, slackUserId),
           eq(slackOutbound.kind, "post"),
-          sql`${slackOutbound.sentText} is not null`,
+          // Known by its text, or for a post of files by its files.
+          sql`(${slackOutbound.sentText} is not null or cardinality(${slackOutbound.slackFileIds}) > 0)`,
           sql`${slackOutbound.postingAt} is not null`,
           // A failed post only within the reach of Slack's retries of an
           // event: a message typed later with the same text is the
