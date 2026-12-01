@@ -566,8 +566,17 @@ const makeMessageFiles = Effect.gen(function* () {
       }),
     );
 
-  /** Sends one download's progress to the window, at most every `downloadProgressInterval`. */
-  const progressOf = (place: MessageFilePlace, size: number) => {
+  /**
+   * Sends one download's progress to the window, at most every
+   * `downloadProgressInterval`: a message file's or a Slack file's, read
+   * from the state by `read` and written back by `write`. Progress only
+   * moves forward, and only while the download is on its way.
+   */
+  const progressOf = <D extends { readonly status: string; readonly received: number }>(
+    size: number,
+    read: (current: FilesState) => D | undefined,
+    write: (current: FilesState, download: D) => FilesState,
+  ) => {
     // When the window was last sent this download's progress.
     let lastPush = 0;
     return (received: number) => {
@@ -578,10 +587,12 @@ const makeMessageFiles = Effect.gen(function* () {
       lastPush = now;
       runForkHere(
         update((current) => {
-          const download = current.downloads.get(fileKeyOf(place.accountId, place.fileId));
-          return download?.status !== "downloading" || download.received >= received
+          const download = read(current);
+          return download === undefined ||
+            download.status !== "downloading" ||
+            download.received >= received
             ? current
-            : withDownload(current, { ...download, received });
+            : write(current, { ...download, received });
         }),
       );
     };
@@ -687,7 +698,11 @@ const makeMessageFiles = Effect.gen(function* () {
         name: held.file.name,
         size,
         body,
-        progress: progressOf(place, size),
+        progress: progressOf(
+          size,
+          (current) => current.downloads.get(fileKeyOf(place.accountId, place.fileId)),
+          withDownload,
+        ),
       });
       if (!outcome.ok) {
         yield* Effect.logWarning(`A file could not be downloaded (${outcome.problem}).`);
@@ -708,7 +723,8 @@ const makeMessageFiles = Effect.gen(function* () {
     size: number,
     status: SlackFileDownloadStatus,
     received: number,
-    savedName?: string,
+    /** For `done`, the copy's name; for `later`, the wait the server answered. */
+    extra: { readonly savedName?: string; readonly retryAfterSeconds?: number } = {},
   ) =>
     update((current) =>
       withSlackDownload(current, {
@@ -718,30 +734,12 @@ const makeMessageFiles = Effect.gen(function* () {
         size,
         status,
         received,
-        ...(savedName === undefined ? {} : { savedName }),
+        ...(extra.savedName === undefined ? {} : { savedName: extra.savedName }),
+        ...(extra.retryAfterSeconds === undefined
+          ? {}
+          : { retryAfterSeconds: extra.retryAfterSeconds }),
       }),
     );
-
-  /** A Slack file's download progress to the window, at most every `downloadProgressInterval`. */
-  const slackProgressOf = (place: SlackFilePlaceView, size: number) => {
-    let lastPush = 0;
-    const key = slackDownloadKeyOf(place.accountId, place.messageId, place.position);
-    return (received: number) => {
-      const now = Date.now();
-      if (now - lastPush < downloadProgressInterval && received < size) {
-        return;
-      }
-      lastPush = now;
-      runForkHere(
-        update((current) => {
-          const download = current.slackDownloads.get(key);
-          return download?.status !== "downloading" || download.received >= received
-            ? current
-            : withSlackDownload(current, { ...download, received });
-        }),
-      );
-    };
-  };
 
   const runSlackDownload = (
     place: SlackFilePlaceView,
@@ -779,6 +777,9 @@ const makeMessageFiles = Effect.gen(function* () {
           heldSize,
           status === "refused" ? "failed" : status,
           0,
+          opened.failure instanceof SlackFileTryLater
+            ? { retryAfterSeconds: opened.failure.retryAfterSeconds }
+            : {},
         );
       }
       yield* worked(session);
@@ -798,7 +799,14 @@ const makeMessageFiles = Effect.gen(function* () {
         name: held.name,
         size,
         body,
-        progress: slackProgressOf(place, size),
+        progress: progressOf(
+          size,
+          (current) =>
+            current.slackDownloads.get(
+              slackDownloadKeyOf(place.accountId, place.messageId, place.position),
+            ),
+          withSlackDownload,
+        ),
       });
       if (!outcome.ok) {
         yield* Effect.logWarning(`A Slack file could not be downloaded (${outcome.problem}).`);
@@ -808,7 +816,9 @@ const makeMessageFiles = Effect.gen(function* () {
         slackFiberKeyOf(place.accountId, place.messageId, place.position),
         outcome.path,
       );
-      yield* setSlackDownload(place, size, "done", size, path.basename(outcome.path));
+      yield* setSlackDownload(place, size, "done", size, {
+        savedName: path.basename(outcome.path),
+      });
       return yield* downloadsFolder.showInFolder(outcome.path);
     });
 

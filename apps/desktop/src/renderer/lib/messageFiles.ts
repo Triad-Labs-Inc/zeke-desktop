@@ -429,29 +429,26 @@ export const fileStateOf = (
   };
 };
 
-const sameDownload = (
-  left: FileDownloadEncoded | undefined,
-  right: FileDownloadEncoded | undefined,
-) =>
-  left === right ||
-  (left !== undefined &&
-    right !== undefined &&
-    left.status === right.status &&
-    left.received === right.received &&
-    left.size === right.size &&
-    left.savedName === right.savedName);
+/** How far a download has got, as a message file's and a Slack file's both say it. */
+type DownloadProgress = {
+  readonly status: string;
+  readonly received: number;
+  readonly size: number;
+  readonly savedName?: string | undefined;
+  /** A Slack file's alone: the wait Slack asked for. */
+  readonly retryAfterSeconds?: number | undefined;
+};
 
-const sameSlackDownload = (
-  left: SlackFileDownloadEncoded | undefined,
-  right: SlackFileDownloadEncoded | undefined,
-) =>
+/** Whether two states of one download, of a message file or a Slack file, say the same. */
+const sameDownload = (left: DownloadProgress | undefined, right: DownloadProgress | undefined) =>
   left === right ||
   (left !== undefined &&
     right !== undefined &&
     left.status === right.status &&
     left.received === right.received &&
     left.size === right.size &&
-    left.savedName === right.savedName);
+    left.savedName === right.savedName &&
+    left.retryAfterSeconds === right.retryAfterSeconds);
 
 /** Whether two states of one file say the same. */
 export const sameFileState = (left: FileState, right: FileState): boolean =>
@@ -461,7 +458,7 @@ export const sameFileState = (left: FileState, right: FileState): boolean =>
   left.tileRefused === right.tileRefused &&
   left.wholeRefused === right.wholeRefused &&
   sameDownload(left.download, right.download) &&
-  sameSlackDownload(left.slackDownload, right.slackDownload);
+  sameDownload(left.slackDownload, right.slackDownload);
 
 /** The ids `messageFileUrl` and `downloadMessageFile` take for a file of a message. */
 export const filePlaceOf = (

@@ -31,7 +31,7 @@ import {
   fileContentTypes,
   FileNotFound,
   FileNotReady,
-  type SlackFileTryLater,
+  SlackFileTryLater,
   type SlackFileUnreachable,
   FilePieceStored,
   filePiecePath,
@@ -206,6 +206,7 @@ import {
   tooManyOpenUploads,
   tooManyReactions,
   tooManyUploads,
+  withRetryAfter,
   withSentence,
 } from "./serverRefusals.ts";
 
@@ -1431,6 +1432,11 @@ const makeServerApi = ({
     token: string,
     refusals: ReadonlyArray<Refusal>,
     headersTimeout: Duration.Input = requestTimeout,
+    /** What more a refusal's body says, read into the refusal (a Slack file's wait). */
+    readRefusalDetails: (
+      failure: NotSignedIn | ServerUnreachable | Refusal,
+      body: unknown,
+    ) => NotSignedIn | ServerUnreachable | Refusal = (failure) => failure,
   ): Effect.Effect<FileBody, NotSignedIn | ServerUnreachable | Refusal> =>
     Effect.gen(function* () {
       if (serverAddress === undefined) {
@@ -1471,7 +1477,9 @@ const makeServerApi = ({
       const response = answer.response;
       const body = response?.body ?? null;
       if (response === undefined || body === null) {
-        return yield* Effect.fail(failureFor(answer.status, answer.body, refusals));
+        return yield* Effect.fail(
+          readRefusalDetails(failureFor(answer.status, answer.body, refusals), answer.body),
+        );
       }
       const kind = kindOfContentType(response.headers.get("content-type"));
       const length = response.headers.get("content-length");
@@ -2023,6 +2031,8 @@ const makeServerApi = ({
           slackFileTryLater,
         ],
         slackFileHeadersTimeout,
+        (failure, body) =>
+          failure instanceof SlackFileTryLater ? withRetryAfter(failure, body) : failure,
       ),
 
     readSlackPicture: (token, workspaceId, slackPersonId) =>

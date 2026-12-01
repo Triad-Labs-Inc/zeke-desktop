@@ -130,8 +130,26 @@ export const isSlackFileDownloadReason = (reason: SlackFileReason | null): boole
 export const slackFileUnreachableSentence =
   "Nobody connected to Slack can reach this file any more.";
 
-/** What they say when Slack asked Zeke to wait before reading the file again. */
-export const slackFileTryLaterSentence = "Slack asked Zeke to wait. Try again in a minute.";
+/** What the server says when Slack asked Zeke to wait before reading the file again. */
+export const slackFileTryLaterSentence = "Slack asked Zeke to wait.";
+
+/**
+ * What the window says then, with the wait the server answered
+ * (`retryAfterSeconds`), rounded up to whole minutes, or hours past one:
+ * "Slack asked Zeke to wait. Try again in 3 minutes." With no wait known,
+ * "Try again later."
+ */
+export const slackFileTryLaterWords = (retryAfterSeconds: number | undefined): string => {
+  if (retryAfterSeconds === undefined || !Number.isFinite(retryAfterSeconds)) {
+    return `${slackFileTryLaterSentence} Try again later.`;
+  }
+  const minutes = Math.max(1, Math.ceil(retryAfterSeconds / 60));
+  if (minutes < 60) {
+    return `${slackFileTryLaterSentence} Try again in ${minutes === 1 ? "a minute" : `${minutes} minutes`}.`;
+  }
+  const hours = Math.ceil(minutes / 60);
+  return `${slackFileTryLaterSentence} Try again in ${hours === 1 ? "an hour" : `${hours} hours`}.`;
+};
 
 /**
  * The server path of the download of the Slack file at `position` of a

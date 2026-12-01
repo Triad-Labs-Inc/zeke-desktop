@@ -4,6 +4,7 @@ import { AccountId } from "./DesktopAccounts.ts";
 import { FileId } from "./MessageFiles.ts";
 import { MessageId } from "./Messages.ts";
 import { fileRenditions } from "./messageFileUrls.ts";
+import { slackFilesPerMessage } from "./slackFiles.ts";
 import { WorkspaceId } from "./Workspaces.ts";
 
 /**
@@ -84,7 +85,10 @@ export const SlackFilePlaceView = Schema.Struct({
   workspaceId: WorkspaceId,
   channelId: ChannelId,
   messageId: MessageId,
-  position: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(9)),
+  position: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(0),
+    Schema.isLessThanOrEqualTo(slackFilesPerMessage - 1),
+  ),
 });
 
 export type SlackFilePlaceView = typeof SlackFilePlaceView.Type;
@@ -95,7 +99,8 @@ export type SlackFilePlaceView = typeof SlackFilePlaceView.Type;
  *
  * - `unreachable`: nobody connected to Slack can reach it any more; the
  *   card says so and offers nothing.
- * - `later`: Slack asked Zeke to wait; another press tries again.
+ * - `later`: Slack asked Zeke to wait (`retryAfterSeconds`, how long);
+ *   another press tries again.
  */
 export const SlackFileDownloadStatus = Schema.Literals([
   "downloading",
@@ -120,6 +125,8 @@ export const SlackFileDownloadView = Schema.Struct({
   size: Schema.Int,
   /** For `done`: the name the latest copy was saved under, as for a file's. */
   savedName: Schema.optionalKey(Schema.String),
+  /** For `later`: the seconds the server said to wait, for the card's words. */
+  retryAfterSeconds: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 
 export type SlackFileDownloadView = typeof SlackFileDownloadView.Type;

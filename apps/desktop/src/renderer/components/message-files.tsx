@@ -31,7 +31,7 @@ import {
   tileNotLoadedSentence,
   tileSourceOf,
 } from "../lib/messageFiles.ts";
-import { slackFileTryLaterSentence, slackFileUnreachableSentence } from "@zeke/shared/slackFiles";
+import { slackFileTryLaterWords, slackFileUnreachableSentence } from "@zeke/shared/slackFiles";
 import { useReducedMotion } from "../lib/useReducedMotion.ts";
 import {
   createDownloadAnnouncer,
@@ -217,7 +217,8 @@ function SlackFileCard({
  * process saves it to the Downloads folder and shows it in Finder. While
  * it downloads, the card says how far with a thin bar; once done, it
  * offers Show in Finder and a press saves another copy; once failed, or
- * when Slack asked to wait, it says so and a press tries again. When
+ * when Slack asked to wait (with how long the server said), it says so
+ * and a press tries again. When
  * nobody connected to Slack can reach it the card says so, dimmed, and
  * its press does nothing; a file gone says so and offers nothing. "Open in
  * Slack", when the file has a Slack address, is a small button of its own
@@ -237,27 +238,10 @@ function DownloadableSlackFileCard({
 }) {
   const download = useSlackFileDownload(place.accountId, messageId, file.position);
   const actions = useMessageFileActions();
-  const announcer = useContext(DownloadAnnouncerContext);
   const status = download?.status;
-  // Whether this card's press started the download now on its way: only
-  // then does its list say how it ended.
-  const asked = useRef(false);
-  const shownStatus = useRef(status);
-  useEffect(() => {
-    const before = shownStatus.current;
-    shownStatus.current = status;
-    if (!asked.current || before === status || status === "downloading") {
-      return;
-    }
-    asked.current = false;
-    if (status === "done") {
-      announcer?.announce(downloadDoneWords(file.name));
-    } else if (status !== undefined) {
-      announcer?.announce(downloadFailedWords(file.name, status === "gone"));
-    }
-  }, [status, announcer, file.name]);
+  const markAsked = useDownloadAnnouncement(status, file.name);
   const save = () => {
-    asked.current = true;
+    markAsked();
     return actions.downloadSlackFile(slackFilePlaceOf(place, messageId, file.position));
   };
   const openInSlack = file.opensInSlack ? (
@@ -288,71 +272,198 @@ function DownloadableSlackFileCard({
     );
   }
   if (status === "downloading") {
-    const percent = percentOf(download?.received ?? 0, download?.size ?? 0);
     return (
-      <FileCard
+      <DownloadingFileCard
         name={file.name}
-        detail={`Downloading… ${percent}%`}
-        pressLabel={`Downloading ${file.name}`}
+        received={download?.received ?? 0}
+        size={download?.size ?? 0}
         onPress={save}
-        pressDisabled
-        trailing={openInSlack ?? undefined}
-        footer={
-          // Hidden from screen readers: the card's button names it, and
-          // its words say how far.
-          <Progress
-            aria-hidden="true"
-            value={percent}
-            max={100}
-            getValueLabel={() => `${percent}%`}
-            className="absolute right-3 bottom-1.5 left-3 w-auto"
-          />
-        }
+        trailing={openInSlack}
       />
     );
   }
-  if (status === "failed" || status === "later") {
+  if (status === "failed") {
+    return <FailedDownloadCard name={file.name} onPress={save} trailing={openInSlack} />;
+  }
+  if (status === "later") {
     return (
-      <FileCard
+      <FailedDownloadCard
         name={file.name}
-        problem={status === "failed"}
-        detail={status === "failed" ? "Download failed. Try again" : slackFileTryLaterSentence}
-        pressLabel={`Try again: download ${file.name}`}
+        detail={slackFileTryLaterWords(download?.retryAfterSeconds)}
+        problem={false}
         onPress={save}
-        trailing={
-          <>
-            <DownloadMark />
-            {openInSlack}
-          </>
-        }
+        trailing={openInSlack}
       />
     );
   }
   return (
-    <FileCard
+    <DownloadableFileCard
       name={file.name}
       detail={slackFileDetail(file)}
-      pressLabel={status === "done" ? `Download ${file.name} again` : `Download ${file.name}`}
+      savedName={status === "done" ? (download?.savedName ?? file.name) : undefined}
       onPress={save}
+      onShowInFinder={() =>
+        actions.showSlackFileInFinder(place.accountId, messageId, file.position)
+      }
+      trailing={openInSlack}
+    />
+  );
+}
+
+/**
+ * Says once, in its list's polite region ({@link DownloadAnnouncements}),
+ * how a download a card started ended: saved, or failed (gone, Slack
+ * unreachable or asking to wait included). Answers `markAsked`, which the
+ * card calls on its press: only a download its own press started is
+ * announced (the same file can show in both lists, and the large view has
+ * its own line).
+ */
+function useDownloadAnnouncement(status: string | undefined, name: string): () => void {
+  const announcer = useContext(DownloadAnnouncerContext);
+  const asked = useRef(false);
+  const shownStatus = useRef(status);
+  useEffect(() => {
+    const before = shownStatus.current;
+    shownStatus.current = status;
+    if (!asked.current || before === status || status === "downloading") {
+      return;
+    }
+    asked.current = false;
+    if (status === "done") {
+      announcer?.announce(downloadDoneWords(name));
+    } else if (status !== undefined) {
+      announcer?.announce(downloadFailedWords(name, status === "gone"));
+    }
+  }, [status, announcer, name]);
+  return () => {
+    asked.current = true;
+  };
+}
+
+/**
+ * A file card while its download is on its way: how far in words and a
+ * thin bar along its bottom; its press is there but does nothing.
+ * `trailing` sits at its right (a Slack file's "Open in Slack").
+ */
+function DownloadingFileCard({
+  name,
+  received,
+  size,
+  onPress,
+  trailing,
+}: {
+  name: string;
+  received: number;
+  size: number;
+  onPress: () => unknown;
+  trailing: ReactNode;
+}) {
+  const percent = percentOf(received, size);
+  return (
+    <FileCard
+      name={name}
+      detail={`Downloading… ${percent}%`}
+      pressLabel={`Downloading ${name}`}
+      onPress={onPress}
+      pressDisabled
+      trailing={trailing ?? undefined}
+      footer={
+        // Hidden from screen readers: the card's button names it, and
+        // its words say how far.
+        <Progress
+          aria-hidden="true"
+          value={percent}
+          max={100}
+          getValueLabel={() => `${percent}%`}
+          className="absolute right-3 bottom-1.5 left-3 w-auto"
+        />
+      }
+    />
+  );
+}
+
+/**
+ * A file card whose download failed (or, for a Slack file, waits on
+ * Slack): it says so, and its press tries again, with the download icon
+ * at its right as a card that can be downloaded shows, then `trailing`.
+ */
+function FailedDownloadCard({
+  name,
+  detail = "Download failed. Try again",
+  problem = true,
+  onPress,
+  trailing = null,
+}: {
+  name: string;
+  detail?: string;
+  /** Drawn as a problem; Slack asking to wait is not one. */
+  problem?: boolean;
+  onPress: () => unknown;
+  trailing?: ReactNode;
+}) {
+  return (
+    <FileCard
+      name={name}
+      problem={problem}
+      detail={detail}
+      pressLabel={`Try again: download ${name}`}
+      onPress={onPress}
       trailing={
         <>
-          {status === "done" ? (
+          <DownloadMark />
+          {trailing}
+        </>
+      }
+    />
+  );
+}
+
+/**
+ * A file card that can be downloaded: a press saves it. Once a copy was
+ * saved (`savedName`, the latest copy's name), it offers Show in Finder in
+ * place of the download icon, and a press saves another copy. `trailing`
+ * follows at its right.
+ */
+function DownloadableFileCard({
+  name,
+  detail,
+  savedName,
+  onPress,
+  onShowInFinder,
+  trailing = null,
+}: {
+  name: string;
+  detail: string;
+  savedName: string | undefined;
+  onPress: () => unknown;
+  onShowInFinder: () => unknown;
+  trailing?: ReactNode;
+}) {
+  return (
+    <FileCard
+      name={name}
+      detail={detail}
+      pressLabel={savedName !== undefined ? `Download ${name} again` : `Download ${name}`}
+      onPress={onPress}
+      trailing={
+        <>
+          {savedName !== undefined ? (
             <Button
               variant="ghost"
               size="md"
               // Above the card's own button, which lies under the card's content.
               className="relative shrink-0"
-              aria-label={`Show in Finder: ${download?.savedName ?? file.name}`}
-              onClick={() =>
-                actions.showSlackFileInFinder(place.accountId, messageId, file.position)
-              }
+              // Names the copy it shows: the latest saved, "report (1).pdf"
+              // once "report.pdf" was taken.
+              aria-label={`Show in Finder: ${savedName}`}
+              onClick={onShowInFinder}
             >
               Show in Finder
             </Button>
           ) : (
             <DownloadMark />
           )}
-          {openInSlack}
+          {trailing}
         </>
       }
     />
@@ -506,92 +617,36 @@ function MessageFileCard({
 }) {
   const state = useFileState(place.accountId, file.id);
   const actions = useMessageFileActions();
-  const announcer = useContext(DownloadAnnouncerContext);
   const download = state.download;
-  const status = download?.status;
-  // Whether this card's press started the download now on its way: only
-  // then does its list say how it ended (the same file can show in both
-  // lists, and the large view has its own line).
-  const asked = useRef(false);
-  const shownStatus = useRef(status);
-  useEffect(() => {
-    const before = shownStatus.current;
-    shownStatus.current = status;
-    if (!asked.current || before === status || status === "downloading") {
-      return;
-    }
-    asked.current = false;
-    if (status === "done") {
-      announcer?.announce(downloadDoneWords(file.name));
-    } else if (status === "failed" || status === "gone") {
-      announcer?.announce(downloadFailedWords(file.name, status === "gone"));
-    }
-  }, [status, announcer, file.name]);
+  const markAsked = useDownloadAnnouncement(download?.status, file.name);
   const save = () => {
-    asked.current = true;
+    markAsked();
     return actions.download(filePlaceOf(place, messageId, file.id));
   };
   if (state.unavailable || download?.status === "gone") {
     return <FileCard name={file.name} detail={fileGoneSentence} dimmed />;
   }
   if (download?.status === "downloading") {
-    const percent = percentOf(download.received, download.size);
     return (
-      <FileCard
+      <DownloadingFileCard
         name={file.name}
-        detail={`Downloading… ${percent}%`}
-        pressLabel={`Downloading ${file.name}`}
+        received={download.received}
+        size={download.size}
         onPress={save}
-        pressDisabled
-        footer={
-          // Hidden from screen readers: the card's button names it, and
-          // its words say how far.
-          <Progress
-            aria-hidden="true"
-            value={percent}
-            max={100}
-            getValueLabel={() => `${percent}%`}
-            className="absolute right-3 bottom-1.5 left-3 w-auto"
-          />
-        }
+        trailing={null}
       />
     );
   }
   if (download?.status === "failed") {
-    return (
-      <FileCard
-        name={file.name}
-        problem
-        detail="Download failed. Try again"
-        pressLabel={`Try again: download ${file.name}`}
-        onPress={save}
-      />
-    );
+    return <FailedDownloadCard name={file.name} onPress={save} />;
   }
   return (
-    <FileCard
+    <DownloadableFileCard
       name={file.name}
       detail={fileDetail(file.name, file.size)}
-      pressLabel={
-        download?.status === "done" ? `Download ${file.name} again` : `Download ${file.name}`
-      }
+      savedName={download?.status === "done" ? (download.savedName ?? file.name) : undefined}
       onPress={save}
-      trailing={
-        download?.status === "done" ? (
-          <Button
-            variant="ghost"
-            size="md"
-            // Above the card's own button, which lies under the card's content.
-            className="relative shrink-0"
-            // Names the copy it shows: the latest saved, "report (1).pdf"
-            // once "report.pdf" was taken.
-            aria-label={`Show in Finder: ${download.savedName ?? file.name}`}
-            onClick={() => actions.showInFinder(place.accountId, file.id)}
-          >
-            Show in Finder
-          </Button>
-        ) : undefined
-      }
+      onShowInFinder={() => actions.showInFinder(place.accountId, file.id)}
     />
   );
 }

@@ -1949,10 +1949,10 @@ describe("Downloads of Slack files left in Slack", () => {
         }),
       );
       for (const { status, message } of placed) {
-        assert.strictEqual(
-          view.slackDownloads.find((download) => download.messageId === message.id)?.status,
-          status,
-        );
+        const download = view.slackDownloads.find((each) => each.messageId === message.id);
+        assert.strictEqual(download?.status, status);
+        // Slack's wait reaches the window, for the card's words.
+        assert.strictEqual(download?.retryAfterSeconds, status === "later" ? 30 : undefined);
       }
       assert.deepStrictEqual(readdirSync(setup.downloads.folder), []);
     }),

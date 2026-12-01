@@ -97,6 +97,25 @@ export const withSentence = <Failure>(refusal: Failure, body: unknown) => {
     : refusal;
 };
 
+const RetryAfterBody = Schema.Struct({
+  retryAfterSeconds: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+
+/**
+ * The `SlackFileTryLater` our server sent, with the wait of its body
+ * (`retryAfterSeconds`), so the window can say how long; `refusal`, the
+ * shared value, when the body has none it reads.
+ */
+export const withRetryAfter = (refusal: SlackFileTryLater, body: unknown): SlackFileTryLater => {
+  const wait = Schema.decodeUnknownOption(RetryAfterBody)(body);
+  return Option.isSome(wait)
+    ? new SlackFileTryLater({
+        message: refusal.message,
+        retryAfterSeconds: wait.value.retryAfterSeconds,
+      })
+    : refusal;
+};
+
 /**
  * Our server's refusals, one value each. A call lists the ones its route
  * can answer, and a refusal fails with the one whose tag is in its body

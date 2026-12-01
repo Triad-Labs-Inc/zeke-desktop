@@ -231,6 +231,7 @@ const slackDownload = (
   status: "downloading" | "done" | "failed" | "unreachable" | "later" | "gone",
   received = 0,
   savedName?: string,
+  retryAfterSeconds?: number,
 ) => ({
   ...noMessageFilesView,
   slackDownloads: [
@@ -242,6 +243,7 @@ const slackDownload = (
       received,
       size: 1000,
       ...(savedName === undefined ? {} : { savedName }),
+      ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
     },
   ],
 });
@@ -305,8 +307,8 @@ describe("downloading a Slack file left in Slack", () => {
       within(card()).getByRole("button", { name: "Try again: download recording.mov" }),
     );
 
-    act(() => zeke.pushMessageFiles(slackDownload("later")));
-    expect(card().textContent).toContain("Slack asked Zeke to wait. Try again in a minute.");
+    act(() => zeke.pushMessageFiles(slackDownload("later", 0, undefined, 150)));
+    expect(card().textContent).toContain("Slack asked Zeke to wait. Try again in 3 minutes.");
     await user.click(
       within(card()).getByRole("button", { name: "Try again: download recording.mov" }),
     );

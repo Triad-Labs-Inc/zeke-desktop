@@ -105,6 +105,8 @@ export interface SlackDownload {
   /** The bytes the server said it sends; 0 until known. */
   readonly size: number;
   readonly savedName?: string;
+  /** For `later`: the seconds the server said to wait. */
+  readonly retryAfterSeconds?: number;
 }
 
 /** A picture of a file refused for what its own header says, for one rendition. */
