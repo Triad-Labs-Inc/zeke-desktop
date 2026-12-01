@@ -70,7 +70,10 @@ import { toPersonInput } from "./slackUsers.ts";
  * - `message_deleted`: the delete; one Zeke never saw is recorded, so a
  *   late copy is skipped.
  * - `reaction_added` and `reaction_removed`: the reactor's reaction, a
- *   standard emoji only (a custom one is skipped). A new emoji on a
+ *   standard emoji only (a custom one is skipped). An added reaction on a
+ *   message Zeke does not have, after the boundary, saves the message
+ *   first, a reply too (`liveMessageAt`); a reaction taken back from one
+ *   Zeke does not have changes nothing. A new emoji on a
  *   message that carries `maxReactionsPerMessage` different ones already
  *   is not kept: Slack allows more, Zeke shows that many at most, and
  *   Zeke's own reactions count Slack's toward the same limit.
@@ -543,6 +546,32 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       }
     });
 
+  /**
+   * The Slack message `ts` of the linked channel, read from Slack, for an
+   * event about a message Zeke never saw (a reaction carries only the
+   * message's `ts`, https://docs.slack.dev/reference/events/reaction_added).
+   * `conversations.history` holds the channel's messages, not the replies
+   * of threads; a `ts` it does not answer is read with
+   * `conversations.replies`, whose `ts` may be "a message in the thread"
+   * (https://docs.slack.dev/reference/methods/conversations.replies): the
+   * answer is that thread, from `ts` on, and the message is found in it by
+   * its `ts`, with its `thread_ts`. At most two reads.
+   */
+  const liveMessageAt = (linked: LinkedChannel, ts: string, attempts: number) =>
+    Effect.gen(function* () {
+      const inChannel = yield* readSlack(linked, "conversations.history", attempts, (token) =>
+        slackApi.messageAt(token, { slackChannelId: linked.slackChannelId, ts }),
+      );
+      const decoded = Option.flatMap(inChannel, decodeMessage);
+      if (Option.isSome(decoded) || Option.isNone(inChannel)) {
+        return decoded;
+      }
+      const inThread = yield* readSlack(linked, "conversations.replies", attempts, (token) =>
+        slackApi.messageAt(token, { slackChannelId: linked.slackChannelId, ts, threadTs: ts }),
+      );
+      return Option.flatMap(inThread, decodeMessage);
+    });
+
   const linkedOf = (teamId: string, slackChannelId: string, attempts: number) =>
     query(findLinkedChannel({ teamId, slackChannelId }), attempts);
 
@@ -612,12 +641,9 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       const react = query(setSlackReaction(linked, { slackTs: ts, emoji, on, reactor }), attempts);
       let outcome = yield* react;
       if (outcome.kind === "unmapped" && on && isLive(linked, ts)) {
-        const message = yield* readSlack(linked, "conversations.history", attempts, (token) =>
-          slackApi.messageAt(token, { slackChannelId: linked.slackChannelId, ts }),
-        );
-        const decodedMessage = Option.flatMap(message, decodeMessage);
-        if (Option.isSome(decodedMessage)) {
-          yield* create(linked, decodedMessage.value, attempts);
+        const found = yield* liveMessageAt(linked, ts, attempts);
+        if (Option.isSome(found)) {
+          yield* create(linked, found.value, attempts);
           outcome = yield* react;
         }
       }

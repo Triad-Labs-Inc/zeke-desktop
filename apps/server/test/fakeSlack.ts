@@ -493,7 +493,9 @@ export const makeFakeSlack = () => {
             const oldest = form.get("oldest");
             const inclusive = form.get("inclusive") === "true";
             const limit = Math.max(1, Number(form.get("limit") ?? "100"));
-            const thread = form.get("ts");
+            // `ts` may name any message of the thread: the thread is its parent's.
+            const named = full.find((message) => message.ts === form.get("ts"));
+            const thread = named?.["thread_ts"] ?? form.get("ts");
             const chosen = full
               .filter((message) =>
                 method === "conversations.replies"

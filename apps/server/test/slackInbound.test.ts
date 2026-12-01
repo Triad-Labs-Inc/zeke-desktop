@@ -615,6 +615,98 @@ describe("Slack's messages in a linked channel", () => {
     timeout,
   );
   it.live(
+    "a reaction on a live reply Zeke never saw reads the reply from its thread, and its parent too when missing",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const teamId = team.slack.teams.test.id;
+          const react = (ts: string) =>
+            slackEvents.reaction(teamId, {
+              type: "reaction_added",
+              user: dana,
+              reaction: "eyes",
+              channel: general,
+              ts,
+            });
+          // The parent is in Zeke; its reply's event never came.
+          yield* deliverAndTake(team, message(team, { user: dana, text: "Parent", ts: live(1) }));
+          team.slack.addMessage(general, {
+            type: "message",
+            user: dana,
+            text: "Parent",
+            ts: live(1),
+          });
+          team.slack.addMessage(general, {
+            type: "message",
+            user: team.slack.people.ada.id,
+            text: "A reply never delivered",
+            ts: live(2),
+            thread_ts: live(1),
+          });
+          // Neither the parent nor its reply came.
+          team.slack.addMessage(general, {
+            type: "message",
+            user: dana,
+            text: "Lost parent",
+            ts: live(3),
+          });
+          team.slack.addMessage(general, {
+            type: "message",
+            user: dana,
+            text: "Lost reply",
+            ts: live(4),
+            thread_ts: live(3),
+          });
+          // A reply to a message from before the link: its thread waits for the history copy.
+          team.slack.addMessage(general, {
+            type: "message",
+            user: dana,
+            text: "Reply to history",
+            ts: live(5),
+            thread_ts: boundary,
+          });
+          const results = yield* deliverAndTake(
+            team,
+            react(live(2)),
+            react(live(4)),
+            react(live(5)),
+          );
+          assert.deepStrictEqual(
+            results.slice(0, 2).map((result) => result.retryInSeconds),
+            [null, null],
+          );
+          assert.isNumber(results[2]?.retryInSeconds);
+          const parents = yield* mainList(team, linked);
+          assert.deepStrictEqual(
+            parents.map((entry) => entry.text),
+            ["Parent", "Lost parent"],
+          );
+          for (const [parent, text] of [
+            [parents[0], "A reply never delivered"],
+            [parents[1], "Lost reply"],
+          ] as const) {
+            const [reply] = yield* repliesOf(team, linked, parent?.id ?? "");
+            assert.strictEqual(reply?.text, text);
+            assert.deepStrictEqual(
+              reply?.reactions.map((reaction) => reaction.emoji),
+              ["👀"],
+            );
+          }
+          // A reaction on a history message changes nothing and reads nothing.
+          const before = team.slack.calls.length;
+          const historic = yield* deliverAndTake(team, react(boundary));
+          assert.deepStrictEqual(
+            historic.map((result) => result.retryInSeconds),
+            [null],
+          );
+          assert.strictEqual(team.slack.calls.length, before);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
     "the limit of different emoji counts Slack's reactions and Zeke's alike, and one from Slack past it is not kept",
     () =>
       withSlackTeam((team) =>
