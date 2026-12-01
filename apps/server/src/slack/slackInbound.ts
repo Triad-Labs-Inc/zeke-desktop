@@ -31,6 +31,7 @@ import {
   tellMessageDeleted,
   tellMessageEdited,
   tellReactionChanged,
+  tellSlackChanged,
 } from "../tellRooms.ts";
 import {
   type SlackApi,
@@ -38,6 +39,7 @@ import {
   SlackRateLimited,
   SlackUnavailable,
 } from "./slackApi.ts";
+import { grantsEmails } from "./slackOAuth.ts";
 import { toPersonInput } from "./slackUsers.ts";
 
 /**
@@ -54,6 +56,12 @@ import { toPersonInput } from "./slackUsers.ts";
  *
  * What each event becomes, for an active link (`findLinkedChannel`):
  *
+ * - Any event, while the link's boundary is not read yet (the link
+ *   commits first, then the server reads Slack's newest message): held,
+ *   tried again later without counting an attempt, never dropped and
+ *   never written, until the boundary says whether it is history's (at or
+ *   before it) or live sync's (after it); `failed` once a day old
+ *   (`slackInboxHoldHours`).
  * - `message` (none, `thread_broadcast`, `me_message`, `file_share`'s
  *   text, `bot_message`): a new message, unless its `ts` is at or before
  *   the link's boundary (the history copy's) or the map knows it. Its
@@ -98,6 +106,21 @@ export interface InboxResult {
 class RetryLater extends Schema.TaggedError<RetryLater>()("RetryLater", {
   seconds: Schema.Number,
 }) {}
+
+/**
+ * The link's boundary is not read yet (it is read after the link commits):
+ * the row is held, its attempt not counted, until the boundary says
+ * whether its message is history's or live sync's.
+ */
+class HeldForBoundary extends Schema.TaggedError<HeldForBoundary>()("HeldForBoundary", {}) {}
+
+/**
+ * How long until a held row is tried again: soon while the boundary's
+ * first read may still be under way, then every quarter of an hour (the
+ * hourly sweep reads a failed boundary again).
+ */
+export const holdSeconds = (receivedAt: Date, now: Date) =>
+  now.getTime() - receivedAt.getTime() < 10 * 60 * 1000 ? 60 : 15 * 60;
 
 /** The backoff of a row's `attempts`-th try: 30 seconds, doubling, at most an hour. */
 const backoffSeconds = (attempts: number) => Math.min(30 * 2 ** Math.max(attempts - 1, 0), 3600);
@@ -146,9 +169,13 @@ export const isTsAfter = (a: string, b: string) => {
   return aFraction.padEnd(width, "0") > bFraction.padEnd(width, "0");
 };
 
-/** Whether `ts` is live sync's: after the link's boundary (all of it for an empty channel). */
+/**
+ * Whether `ts` is live sync's: after the link's boundary (all of it for an
+ * empty channel, whose boundary is `0.000000`). A link with no boundary yet
+ * never reaches here: its events are held (`linkedOf`).
+ */
 const isLive = (linked: LinkedChannel, ts: string) =>
-  linked.boundaryTs === null || isTsAfter(ts, linked.boundaryTs);
+  linked.boundaryTs !== null && isTsAfter(ts, linked.boundaryTs);
 
 const optionalText = Schema.optional(Schema.NullOr(Schema.String));
 
@@ -298,7 +325,10 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
     linked: LinkedChannel,
     method: string,
     attempts: number,
-    call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
+    call: (
+      token: Redacted.Redacted,
+      reader: SlackChannelReader,
+    ) => Effect.Effect<A, SlackCallFailure>,
   ): Effect.Effect<Option.Option<A>, RetryLater> =>
     Effect.gen(function* () {
       const paused = yield* query(slackPauseLeft(linked.workspaceId, method), attempts);
@@ -308,7 +338,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       const readers = yield* query(listSlackChannelReaders(linked), attempts);
       for (const reader of readers) {
         const answer = yield* deps
-          .withReaderToken(linked.workspaceId, reader, call)
+          .withReaderToken(linked.workspaceId, reader, (token) => call(token, reader))
           .pipe(Effect.result);
         if (Result.isSuccess(answer)) {
           return Option.some(answer.success);
@@ -371,10 +401,15 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       if (found !== undefined) {
         return found;
       }
-      const user = yield* readSlack(linked, "users.info", attempts, (token) =>
-        slackApi.userInfo(token, slackUserId),
+      // Its email counts only when the token that read it may see emails.
+      const user = yield* readSlack(linked, "users.info", attempts, (token, reader) =>
+        slackApi
+          .userInfo(token, slackUserId)
+          .pipe(Effect.map((value) => ({ value, emailsReadable: grantsEmails(reader.scopes) }))),
       );
-      const person = Option.flatMap(user, (value) => toPersonInput(value, linked.teamId));
+      const person = Option.flatMap(user, ({ value, emailsReadable }) =>
+        toPersonInput(value, linked.teamId, emailsReadable),
+      );
       if (Option.isNone(person)) {
         return undefined;
       }
@@ -386,7 +421,15 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         );
         input = { ...input, companyName: Option.getOrNull(company) };
       }
-      yield* query(saveSlackPersonFromEvent({ teamId: linked.teamId, person: input }), attempts);
+      const saved = yield* query(
+        saveSlackPersonFromEvent({ teamId: linked.teamId, person: input }),
+        attempts,
+      );
+      // A person new to the People tab, or matched now: the apps reload it.
+      // No link changed.
+      if (saved?.shownChanged === true) {
+        yield* tellOf(tellSlackChanged(saved.workspaceId, false));
+      }
       return yield* query(findSlackAuthor(linked, { slackUserId }), attempts);
     });
 
@@ -572,8 +615,19 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       return Option.flatMap(inThread, decodeMessage);
     });
 
-  const linkedOf = (teamId: string, slackChannelId: string, attempts: number) =>
-    query(findLinkedChannel({ teamId, slackChannelId }), attempts);
+  /** The active link of the Slack channel, or none; held while its boundary is not read. */
+  const linkedOf = (
+    teamId: string,
+    slackChannelId: string,
+    attempts: number,
+  ): Effect.Effect<LinkedChannel | undefined, RetryLater | HeldForBoundary> =>
+    Effect.gen(function* () {
+      const linked = yield* query(findLinkedChannel({ teamId, slackChannelId }), attempts);
+      if (linked !== undefined && linked.boundaryTs === null) {
+        return yield* new HeldForBoundary();
+      }
+      return linked;
+    });
 
   const onMessage = (teamId: string, event: unknown, attempts: number) =>
     Effect.gen(function* () {
@@ -707,6 +761,12 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           Effect.catchTag("RetryLater", (later) =>
             Effect.succeed<SlackInboxOutcome>({ kind: "retry", delaySeconds: later.seconds }),
           ),
+          Effect.catchTag("HeldForBoundary", () =>
+            Effect.sync((): SlackInboxOutcome => ({
+              kind: "hold",
+              delaySeconds: holdSeconds(row.receivedAt, new Date()),
+            })),
+          ),
           Effect.catchDefect(() =>
             Effect.logError("A Slack event could not be handled; it is tried again later.").pipe(
               Effect.as<SlackInboxOutcome>({
@@ -725,7 +785,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
               ),
             ),
           );
-        due.set(row.id, dueAgain && outcome.kind === "retry" ? outcome.delaySeconds : null);
+        due.set(row.id, dueAgain && outcome.kind !== "done" ? outcome.delaySeconds : null);
       }
       if (claimed.length > 0) {
         yield* Effect.logInfo(`The Slack inbox took ${claimed.length} events.`);

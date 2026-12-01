@@ -20,8 +20,11 @@ import { uuidShape } from "./workspaces.ts";
  *    held by no other consumer's lease, so a row sent to the queue twice
  *    is worked on once.
  * 3. It settles each ({@link settleSlackInboxRow}): `done`, tried again
- *    later, or `failed` after {@link slackInboxMaxAttempts}. A row done
- *    with keeps no payload: the event's text leaves the table at once.
+ *    later, or `failed` after {@link slackInboxMaxAttempts}; or held (an
+ *    event of a link whose boundary is not read yet), which gives the
+ *    claim's attempt back and is `failed` only once the row is
+ *    {@link slackInboxHoldHours} old. A row done with keeps no payload:
+ *    the event's text leaves the table at once.
  * 4. The hourly sweep sends the queue again the rows that have not moved
  *    for a while ({@link listStuckSlackInboxRows}: a queue message lost
  *    to a deploy), and deletes the rows done with three days ago
@@ -39,6 +42,15 @@ import { uuidShape } from "./workspaces.ts";
 
 /** How often a row is tried before it is `failed`. */
 export const slackInboxMaxAttempts = 12;
+
+/**
+ * How long an event of a link whose boundary is not read yet is held. The
+ * boundary is read right after the link commits, and the hourly sweep
+ * reads it again after a failure (`listSlackLinksToRead`); an event held
+ * past a day is `failed`. Most held events end as history's anyway: a
+ * boundary read after them is at or after their message.
+ */
+export const slackInboxHoldHours = 24;
 
 /** How long a consumer holds the rows it claimed: far longer than a batch takes. */
 const leaseMinutes = 5;
@@ -159,12 +171,19 @@ export const claimSlackInboxRows = (
 export type SlackInboxOutcome =
   | { readonly kind: "done" }
   /** Try again in `delaySeconds`, or give up once the row took its last attempt. */
-  | { readonly kind: "retry"; readonly delaySeconds: number };
+  | { readonly kind: "retry"; readonly delaySeconds: number }
+  /**
+   * Try again in `delaySeconds` without counting this attempt: the link's
+   * boundary is not read yet. Given up once the row is
+   * {@link slackInboxHoldHours} old.
+   */
+  | { readonly kind: "hold"; readonly delaySeconds: number };
 
 /**
  * Settles a row this consumer claimed: `done` (its payload emptied), or
  * due again in `delaySeconds`, or `failed` (payload emptied too) when that
- * was its last attempt. Answers whether it is due again.
+ * was its last attempt, or held (its attempt given back) until it is too
+ * old. Answers whether it is due again.
  */
 export const settleSlackInboxRow = (
   id: string,
@@ -184,6 +203,23 @@ export const settleSlackInboxRow = (
       return false;
     }
     const delay = Math.min(Math.max(Math.ceil(outcome.delaySeconds), 1), 24 * 60 * 60);
+    if (outcome.kind === "hold") {
+      const tooOld = sql`${slackInbox.receivedAt} < now() - make_interval(hours => ${slackInboxHoldHours})`;
+      const [held] = yield* drizzle
+        .update(slackInbox)
+        .set({
+          attempts: sql`greatest(${slackInbox.attempts} - 1, 0)`,
+          state: sql`case when ${tooOld} then 'failed' else 'queued' end`,
+          doneAt: sql`case when ${tooOld} then now() end`,
+          payload: sql`case when ${tooOld} then '{}'::jsonb else ${slackInbox.payload} end`,
+          nextTryAt: sql`now() + make_interval(secs => ${delay})`,
+          leaseUntil: null,
+        })
+        .where(and(eq(slackInbox.id, id), eq(slackInbox.state, "queued")))
+        .returning({ state: slackInbox.state })
+        .pipe(Effect.mapError(toDatabaseError));
+      return held?.state === "queued";
+    }
     const [row] = yield* drizzle
       .update(slackInbox)
       .set({
