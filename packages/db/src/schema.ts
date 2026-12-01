@@ -2527,6 +2527,8 @@ export const slackOutbound = pgTable(
       .default(sql`'{}'::text[]`)
       .notNull(),
     filesSharedAt: timestamp("files_shared_at", { withTimezone: true }),
+    shareMayHaveGone: boolean("share_may_have_gone").default(false).notNull(),
+    claimSeq: bigint("claim_seq", { mode: "number" }).default(0).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     doneAt: timestamp("done_at", { withTimezone: true }),
   },

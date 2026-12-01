@@ -3732,8 +3732,9 @@ not reach Slack, and the window's words for it, are
   (`other-account`). Slack's passing trouble answered as `ok: false`
   (`fatal_error` and the like) counts as out of reach, never a refusal.
 - Every step of a consumer after its claim is fenced by the job's
-  `attempts` (`claimedAs`): a consumer that ran past its lease writes
-  nothing. A message holds one post still to do, and an author's posts
+  `claim_seq` (`claimedAs`), which every claim moves up and nothing moves
+  down (`attempts` goes back down when a wait gives its try back, so it
+  cannot fence): a consumer that ran past its lease writes nothing. A message holds one post still to do, and an author's posts
   in a link go in order (`waitsForEarlier`).
 - Nothing goes while the link's boundary is not read, so the history copy
   never copies a post back.
@@ -3822,9 +3823,13 @@ running it is `docs/operations/slack-bridge.md`. The traps:
   is done unmapped (`files_shared_at` and no `slack_ts`), and Slack's
   event of it is taken for it by its files (`slack_outbound_files_echo_idx`,
   `adoptSlackPost`), never by its text. A reply waits two minutes for
-  such a parent. A share whose call went before is looked for again
-  with `files.info` before it is shared again (`posting_at`); a share
-  whose message `files.info` does not show yet can still post twice.
+  such a parent. A share with no answer (`share_may_have_gone`, kept on a
+  failure only while it may have gone, as a text post's sent text is) is
+  looked for with `files.info` at about one and five minutes, then fails
+  `unavailable` and is left to Try again, which looks once more, then
+  shares the same uploads; it never shares again by itself. Try again
+  after Slack answered (a refused share) uploads afresh. The
+  `other-account` rule covers a share with no text the same way.
 - Slack refusing a file (`fileRefusedCodes`: its type, its size, a
   workspace taking no files, a Slack Connect rule, the bytes' upload
   refused) fails the job as `file-refused` (`slackNotSent.ts`): "Slack

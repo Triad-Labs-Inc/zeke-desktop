@@ -6,12 +6,16 @@ import {
   listMessagesBefore,
   recordSkippedSlackMessage,
   findLinkedChannel,
+  claimSlackJobs,
+  recordSlackUpload,
+  settleSlackJob,
 } from "@zeke/db";
 import {
   deleteSkippedAsBeforeFilesForTests,
   makeSlackFilesDueForTests,
   tombstoneAsBeforeFilesForTests,
   makeSlackJobsDueForTests,
+  ageSlackJobsForTests,
   messageFilesOfWorkspaceForTests,
   skipAsBeforeFilesForTests,
   slackFilesForTests,
@@ -29,6 +33,7 @@ import {
   FileUploadStarted,
   MessagePage,
   MessageSent,
+  messageSlackRetryPath,
   SlackChannelLinked,
   SlackChannelsPage,
   slackEventsPath,
@@ -1030,6 +1035,135 @@ describe("files from Zeke to Slack", () => {
         assert.isUndefined(others.messages.find((entry) => entry.id === saved.id)?.slackNotSent);
       }),
     ),
+  );
+
+  it.live("Try again after a refused share uploads the files afresh", () =>
+    withSlackTeam((team) =>
+      Effect.gen(function* () {
+        const linked = yield* linkGeneral(team);
+        const fileId = yield* uploadFile(team, linked, team.linus, plainBytes(80), "tool.exe");
+        team.slack.refuseCalls("files.completeUploadExternal", "file_type_not_allowed");
+        const saved = yield* sendWithFiles(team, linked, team.linus, "", [fileId]);
+        yield* runJobs(team, 5);
+        assert.strictEqual(writesOf(team, "files.getUploadURLExternal").length, 1);
+        // The workspace takes the file now; the author tries again.
+        team.slack.refuseCalls("files.completeUploadExternal", null);
+        const retried = yield* team.fetchSlack(
+          messageSlackRetryPath(team.workspaceId, linked.channelId, saved.id),
+          jsonRequest("POST", team.linus.token, {}),
+        );
+        assert.strictEqual(retried.status, 200);
+        yield* runJobs(team, 5);
+        // Slack answered the refused share: its uploads were never shared,
+        // so they are uploaded afresh, never reused.
+        const uploads = writesOf(team, "files.getUploadURLExternal");
+        assert.strictEqual(uploads.length, 2);
+        const shares = writesOf(team, "files.completeUploadExternal");
+        assert.strictEqual(shares.length, 1);
+        assert.notInclude(shares[0]?.form["files"] ?? "", "F0UP000001");
+        const jobs = yield* onDatabase(team.database, slackJobsForTests(team.workspaceId));
+        assert.deepStrictEqual(
+          jobs.map((job) => job.state),
+          ["done"],
+        );
+      }),
+    ),
+  );
+
+  it.live(
+    "a share with no answer is looked for, never shared again by itself, and shared on Try again",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const fileId = yield* uploadFile(team, linked, team.linus, plainBytes(80), "a.txt");
+          const saved = yield* sendWithFiles(team, linked, team.linus, "", [fileId]);
+          yield* runJobs(team, 1);
+          // The share's call gets no answer, and Slack did not share them.
+          team.slack.failNext("files.completeUploadExternal");
+          yield* runJobs(team, 4);
+          let jobs = yield* onDatabase(team.database, slackJobsForTests(team.workspaceId));
+          assert.deepStrictEqual(
+            jobs.map((job) => job.state),
+            ["unknown"],
+          );
+          // Five minutes on, still not found: it fails and waits for its author.
+          yield* onDatabase(team.database, ageSlackJobsForTests(team.workspaceId, 400));
+          yield* runJobs(team, 2);
+          jobs = yield* onDatabase(team.database, slackJobsForTests(team.workspaceId));
+          assert.deepStrictEqual(
+            jobs.map((job) => [job.state, job.failure]),
+            [["failed", "unavailable"]],
+          );
+          // Shared only once by itself: the call that got no answer.
+          assert.strictEqual(
+            team.slack.calls.filter((call) => call === "files.completeUploadExternal").length,
+            1,
+          );
+          assert.strictEqual(writesOf(team, "files.completeUploadExternal").length, 0);
+          const retried = yield* team.fetchSlack(
+            messageSlackRetryPath(team.workspaceId, linked.channelId, saved.id),
+            jsonRequest("POST", team.linus.token, {}),
+          );
+          assert.strictEqual(retried.status, 200);
+          yield* runJobs(team, 3);
+          // Try again looks once more, then shares the same uploads.
+          assert.strictEqual(writesOf(team, "files.getUploadURLExternal").length, 1);
+          assert.strictEqual(writesOf(team, "files.completeUploadExternal").length, 1);
+          jobs = yield* onDatabase(team.database, slackJobsForTests(team.workspaceId));
+          assert.deepStrictEqual(
+            jobs.map((job) => job.state),
+            ["done"],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a consumer that ran past its claim writes nothing after a give-back and a new claim",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const fileId = yield* uploadFile(team, linked, team.linus, plainBytes(80), "b.txt");
+          yield* sendWithFiles(team, linked, team.linus, "", [fileId]);
+          const [jobId] = team.outbound.splice(0);
+          const [stale] = yield* onDatabase(team.database, claimSlackJobs([jobId ?? ""]));
+          assert.isDefined(stale);
+          if (stale === undefined) {
+            return;
+          }
+          // Its wait gives the try back: `attempts` goes back down.
+          yield* onDatabase(
+            team.database,
+            settleSlackJob(stale, {
+              kind: "retry",
+              delaySeconds: 1,
+              counted: false,
+              nothingWent: true,
+            }),
+          );
+          yield* onDatabase(team.database, makeSlackJobsDueForTests(team.workspaceId));
+          const [fresh] = yield* onDatabase(team.database, claimSlackJobs([jobId ?? ""]));
+          assert.strictEqual(fresh?.attempts, stale.attempts);
+          // The stale consumer's step and settle find the claim not theirs.
+          assert.isFalse(yield* onDatabase(team.database, recordSlackUpload(stale, "F0STALE001")));
+          yield* onDatabase(
+            team.database,
+            settleSlackJob(stale, { kind: "failed", reason: "refused" }),
+          );
+          const jobs = yield* onDatabase(team.database, slackJobsForTests(team.workspaceId));
+          assert.deepStrictEqual(
+            jobs.map((job) => [job.state, job.failure]),
+            [["queued", null]],
+          );
+          // The fresh claim's step goes.
+          if (fresh !== undefined) {
+            assert.isTrue(yield* onDatabase(team.database, recordSlackUpload(fresh, "F0FRESH001")));
+          }
+        }),
+      ),
   );
 
   it.live("bytes Slack's upload address refuses fail the job as a refused file", () =>

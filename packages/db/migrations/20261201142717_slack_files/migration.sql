@@ -31,6 +31,8 @@ CREATE TABLE "slack_files" (
 ALTER TABLE "slack_messages" ADD COLUMN "skip_reason" text;--> statement-breakpoint
 ALTER TABLE "slack_outbound" ADD COLUMN "slack_file_ids" text[] DEFAULT '{}'::text[] NOT NULL;--> statement-breakpoint
 ALTER TABLE "slack_outbound" ADD COLUMN "files_shared_at" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "slack_outbound" ADD COLUMN "share_may_have_gone" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "slack_outbound" ADD COLUMN "claim_seq" bigint DEFAULT 0 NOT NULL;--> statement-breakpoint
 CREATE INDEX "messages_slack_deleted_idx" ON "messages" ("deleted_at") WHERE "deleted_at" is not null and "file_count" = 0 and "slack_author_id" is not null;--> statement-breakpoint
 CREATE INDEX "slack_files_due_idx" ON "slack_files" ("next_try_at") WHERE "state" = 'queued';--> statement-breakpoint
 CREATE INDEX "slack_files_link_idx" ON "slack_files" ("link_id");--> statement-breakpoint

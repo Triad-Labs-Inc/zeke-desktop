@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "33c1ebda-31d3-4895-874f-1068497e3d18",
+  "id": "0a7d1f76-636a-4c39-905e-26232185cad1",
   "prevIds": [
     "e2c52978-40c8-4026-81d4-d2c0fd9c3d32"
   ],
@@ -74,6 +74,42 @@
         "s|col|public.slack_outbound.files_shared_at",
         "n|col|public.slack_outbound.files_shared_at",
         "e|col|public.slack_outbound.files_shared_at"
+      ],
+      "reads": [
+        "n|tbl|public.slack_outbound",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_outbound",
+        "share_may_have_gone"
+      ],
+      "writes": [
+        "s|col|public.slack_outbound.share_may_have_gone",
+        "n|col|public.slack_outbound.share_may_have_gone",
+        "e|col|public.slack_outbound.share_may_have_gone"
+      ],
+      "reads": [
+        "n|tbl|public.slack_outbound",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_outbound",
+        "claim_seq"
+      ],
+      "writes": [
+        "s|col|public.slack_outbound.claim_seq",
+        "n|col|public.slack_outbound.claim_seq",
+        "e|col|public.slack_outbound.claim_seq"
       ],
       "reads": [
         "n|tbl|public.slack_outbound",
@@ -598,6 +634,38 @@
         "notNull": false,
         "dimensions": 0,
         "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_outbound",
+        "name": "share_may_have_gone",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_outbound",
+        "name": "claim_seq",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
         "generated": null,
         "identity": null,
         "entityType": "columns"

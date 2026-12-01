@@ -72,10 +72,13 @@ import { backoffSeconds, comparableSlackText } from "./slackInbound.ts";
  *   no "also send to the channel"). Its answer names no message: the job
  *   asks `files.info` for the message that shares the first file, and
  *   otherwise is done unmapped, and Slack's event of the message, known by
- *   its files, maps it (`slackInbound.ts`). Slack refusing a file (its
- *   type, its size, a workspace's or a Slack Connect rule) fails the job
- *   as `file-refused`, which the author sees as "Not sent to Slack: Slack
- *   refused a file."
+ *   its files, maps it (`slackInbound.ts`). A share with no answer
+ *   (`share_may_have_gone`) is looked for with `files.info` at about one
+ *   and five minutes, then fails `unavailable` and waits for its author's
+ *   Try again, which looks once more and shares again: never by itself.
+ *   Slack refusing a file (its type, its size, a workspace's or a Slack
+ *   Connect rule) fails the job as `file-refused` ("Slack refused one of
+ *   its files."); Try again then uploads them afresh.
  * - `edit`: `chat.update` of the message's Slack `ts` with its text now.
  * - `delete`: `chat.delete`; a message Slack no longer has is done.
  * - `reaction`: the author's reaction as Zeke holds it now, added or taken
@@ -100,8 +103,9 @@ import { backoffSeconds, comparableSlackText } from "./slackInbound.ts";
  * `ok: false` included, is tried again after a backoff, at most
  * `slackJobMaxAttempts` times. What cannot go fails with its reason too:
  * the link turned off on the way (`link-off`), a reply whose thread is not
- * in Slack (`no-thread`), a message of files alone (`files-only`, until
- * layer 7), a boundary not read in five minutes (`unavailable`). A failed
+ * in Slack (`no-thread`), a boundary not read in five minutes
+ * (`unavailable`). A message with files posts them (see `post` of files
+ * below); `files-only` is never given now. A failed
  * job stamps its message, and the room hears it, so the author's app shows
  * "Not sent to Slack" and why, with Try again where it can help.
  *
@@ -595,9 +599,12 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
         // nothing is shared that does not match them.
         return { kind: "failed", reason: "refused" } as const;
       }
-      if (job.postingAt !== null) {
-        // A share's call went before (its answer lost, or the job stopped
-        // before it was noted): it may be in Slack already.
+      if (job.shareMayHaveGone) {
+        // A share's call may have gone (no answer of Slack's to it): it may
+        // be in Slack already. As for a text post (`findLostPost`), it is
+        // looked for (`files.info`) about a minute after the call and again
+        // at five minutes, then left to its author's Try again, which looks
+        // once more and shares again: it never shares again by itself.
         const ts = yield* sharedTs(job, linked, firstFileId);
         if (ts !== undefined) {
           yield* deps.run(markSlackFilesShared(job));
@@ -606,11 +613,29 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
           );
           return { kind: "done" } as const;
         }
+        if (!job.authorRetried) {
+          const age =
+            job.postingAt === null
+              ? lostCallGiveUpSeconds
+              : (Date.now() - job.postingAt.getTime()) / 1000;
+          return age < lostCallGiveUpSeconds
+            ? ({
+                kind: "unknown",
+                delaySeconds: Math.max(lostCallGiveUpSeconds - age, lostCallReadGapSeconds),
+              } as const)
+            : ({ kind: "failed", reason: "unavailable" } as const);
+        }
       }
       const shared = yield* callAs(
         job,
         "files.completeUploadExternal",
-        { sentText: text === "" ? null : text, threadTs, slackTs: null, reactionOn: null },
+        {
+          sentText: text === "" ? null : text,
+          threadTs,
+          slackTs: null,
+          reactionOn: null,
+          sharesFiles: true,
+        },
         (token) =>
           slackApi.completeUpload(token, {
             files: files.map((file, index) => ({

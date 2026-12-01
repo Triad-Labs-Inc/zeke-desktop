@@ -66,8 +66,10 @@ const isSlackTs = (ts: string) => /^\d{1,12}\.\d{1,9}$/.test(ts);
  *   most {@link slackJobMaxAttempts} times. A message holds at most one
  *   post still to do (`slack_outbound_open_post_idx`).
  * - Every step of a consumer after its claim checks that the claim is
- *   still its own (`claimedAs`, by the job's `attempts`, which every claim
- *   moves), so a consumer that ran past its lease writes nothing.
+ *   still its own (`claimedAs`, by the job's `claim_seq`, which every
+ *   claim moves up and nothing moves down: `attempts` goes back down when
+ *   a wait gives its try back), so a consumer that ran past its lease
+ *   writes nothing.
  * - Echoes. Slack sends the events of the person's own posts back:
  *   {@link listSlackPostsOut} finds the posts whose call may be out, for
  *   the event of one to wait for the answer or be adopted
@@ -329,6 +331,10 @@ export interface SlackJob {
   readonly slackFileIds: ReadonlyArray<string>;
   /** For a post with files: when Slack shared them (the post is in Slack), else `null`. */
   readonly filesSharedAt: Date | null;
+  /** For a post with files: whether a call sharing them may have gone (no answer of Slack's to it). */
+  readonly shareMayHaveGone: boolean;
+  /** The job's claim counter when this consumer claimed it (`claim_seq`): the fence of its steps. */
+  readonly claimSeq: number;
 }
 
 /** A job still to do, held by no consumer: one more of them may run. */
@@ -376,6 +382,7 @@ export const claimSlackJobs = (
       .update(slackOutbound)
       .set({
         attempts: sql`${slackOutbound.attempts} + 1`,
+        claimSeq: sql`${slackOutbound.claimSeq} + 1`,
         leaseUntil: sql`now() + make_interval(mins => ${leaseMinutes})`,
       })
       .where(
@@ -407,6 +414,8 @@ export const claimSlackJobs = (
         slackTs: slackOutbound.slackTs,
         slackFileIds: slackOutbound.slackFileIds,
         filesSharedAt: slackOutbound.filesSharedAt,
+        claimSeq: slackOutbound.claimSeq,
+        shareMayHaveGone: slackOutbound.shareMayHaveGone,
         createdAt: slackOutbound.createdAt,
       })
       .pipe(Effect.mapError(toDatabaseError));
@@ -433,6 +442,8 @@ export const claimSlackJobs = (
         createdAt: row.createdAt,
         slackFileIds: row.slackFileIds,
         filesSharedAt: row.filesSharedAt,
+        claimSeq: row.claimSeq,
+        shareMayHaveGone: row.shareMayHaveGone,
       }));
   }).pipe(Effect.withSpan("claimSlackJobs"));
 
@@ -763,13 +774,14 @@ export const findSlackMentionPeople = (
 
 /**
  * Whether `job` is still this consumer's claim: still to do, and claimed
- * by it last (`attempts` moves at every claim; a lease that ran out and a
- * claim since by another consumer moved it). Every step of a consumer
+ * by it last (`claim_seq` moves up at every claim and never down, unlike
+ * `attempts`, which a give-back lowers; a lease that ran out and a claim
+ * since by another consumer moved it). Every step of a consumer
  * after its claim checks it, so a consumer that ran past its lease writes
  * nothing.
  */
 const claimedAs = (job: SlackJob) =>
-  and(eq(slackOutbound.id, job.id), isOpen, eq(slackOutbound.attempts, job.attempts));
+  and(eq(slackOutbound.id, job.id), isOpen, eq(slackOutbound.claimSeq, job.claimSeq));
 
 /**
  * The job's call is about to go: `posting` from now, with what it sends
@@ -784,6 +796,8 @@ export const startSlackPosting = (
     readonly threadTs: string | null;
     readonly slackTs: string | null;
     readonly reactionOn: boolean | null;
+    /** The call shares the post's uploaded files (`files.completeUploadExternal`). */
+    readonly sharesFiles?: boolean;
   },
 ): Effect.Effect<boolean, DatabaseError, Database> =>
   Effect.gen(function* () {
@@ -793,6 +807,7 @@ export const startSlackPosting = (
       .set({
         state: "posting",
         postingAt: sql`now()`,
+        shareMayHaveGone: input.sharesFiles === true,
         sentText: input.sentText,
         threadTs: input.threadTs !== null && isSlackTs(input.threadTs) ? input.threadTs : null,
         slackTs: input.slackTs !== null && isSlackTs(input.slackTs) ? input.slackTs : null,
@@ -1015,6 +1030,8 @@ export const settleSlackJob = (
               ? sql`case when ${slackOutbound.postingAt} is not null
                   then ${slackOutbound.sentText} end`
               : null,
+            // Likewise for a share of files: kept only while it may have gone.
+            shareMayHaveGone: mayHaveGone ? sql`${slackOutbound.shareMayHaveGone}` : false,
           })
           .where(mine)
           .returning({ id: slackOutbound.id })
@@ -1515,9 +1532,12 @@ export const retrySlackJobs = (access: ChannelAccess, input: { readonly messageI
           eq(slackOutbound.userId, access.userId),
           eq(slackOutbound.state, "failed"),
         );
-        const mayHaveGoneAsAnother = sql`(${slackOutbound.kind} = 'post'
+        // A call that may have gone: a text post's (its sent text kept) or
+        // a share of files (`share_may_have_gone`, kept the same way).
+        const mayHaveGone = sql`(${slackOutbound.kind} = 'post'
           and ${slackOutbound.postingAt} is not null
-          and ${slackOutbound.sentText} is not null
+          and (${slackOutbound.sentText} is not null or ${slackOutbound.shareMayHaveGone}))`;
+        const mayHaveGoneAsAnother = sql`(${mayHaveGone}
           and ${slackOutbound.slackUserId} <> ${slackUserId})`;
         const heldBack = yield* tx
           .update(slackOutbound)
@@ -1531,9 +1551,7 @@ export const retrySlackJobs = (access: ChannelAccess, input: { readonly messageI
             // A post one of whose calls may have gone looks in Slack first
             // (its `posting_at` and `sent_text` kept), then posts, since its
             // author asked.
-            state: sql`case when ${slackOutbound.kind} = 'post'
-              and ${slackOutbound.postingAt} is not null
-              and ${slackOutbound.sentText} is not null then 'unknown' else 'queued' end`,
+            state: sql`case when ${mayHaveGone} then 'unknown' else 'queued' end`,
             failure: null,
             attempts: 0,
             nextTryAt: sql`now()`,
@@ -1542,10 +1560,10 @@ export const retrySlackJobs = (access: ChannelAccess, input: { readonly messageI
             authorRetried: true,
             retriedAt: sql`now()`,
             // A post's uploads start afresh (Slack drops files never
-            // shared), unless its share's call may have gone: then
-            // `files.info` looks for those files first.
-            slackFileIds: sql`case when ${slackOutbound.postingAt} is null
-              then '{}'::text[] else ${slackOutbound.slackFileIds} end`,
+            // shared), unless its share's call may have gone (no answer of
+            // Slack to it): then `files.info` looks for those files first.
+            slackFileIds: sql`case when ${slackOutbound.shareMayHaveGone}
+              then ${slackOutbound.slackFileIds} else '{}'::text[] end`,
             slackUserId,
             linkId: sync.linkId,
             // A post's read starts afresh over its whole window.
