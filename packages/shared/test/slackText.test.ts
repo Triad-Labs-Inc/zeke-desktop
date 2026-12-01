@@ -15,6 +15,10 @@ import {
   zekeTextToSlack,
 } from "../src/slackText.ts";
 
+// The two fuzz tests run 20,000 cases each: about a second here, several
+// on CI's two CPUs while the other packages' tests run beside them.
+const fuzzTimeout = 30_000;
+
 /** Ada is matched to a member; Dana is only in Slack; anyone else is unknown. */
 const people: Record<string, SlackMentioned> = {
   U0000ADA01: { kind: "member", userId: "user-ada" },
@@ -219,29 +223,33 @@ describe("slackTextToZeke against crafted text", () => {
     ":tada:",
   ];
 
-  it("never claims more than Slack's text mentioned, for any mix of the awkward pieces", () => {
-    const next = random(20_261_201);
-    for (let round = 0; round < 20_000; round += 1) {
-      const length = 1 + Math.floor(next() * 12);
-      let text = "";
-      for (let index = 0; index < length; index += 1) {
-        text += pieces[Math.floor(next() * pieces.length)];
+  it(
+    "never claims more than Slack's text mentioned, for any mix of the awkward pieces",
+    () => {
+      const next = random(20_261_201);
+      for (let round = 0; round < 20_000; round += 1) {
+        const length = 1 + Math.floor(next() * 12);
+        let text = "";
+        for (let index = 0; index < length; index += 1) {
+          text += pieces[Math.floor(next() * pieces.length)];
+        }
+        const result = convertSlackText(text, { person: (slackUserId) => people[slackUserId] });
+        const claims = mentionClaimsOf(result.text);
+        const context = JSON.stringify(text);
+        assert.strictEqual(result.reading, "code", context);
+        assert.isTrue(
+          claims.userIds.every((userId) => userId === "user-ada" && text.includes("<@U0000ADA01>")),
+          context,
+        );
+        assert.isTrue(
+          !claims.channel || text.includes("<!channel>") || text.includes("<!everyone>"),
+          context,
+        );
+        assert.isTrue(!claims.here || text.includes("<!here>"), context);
       }
-      const result = convertSlackText(text, { person: (slackUserId) => people[slackUserId] });
-      const claims = mentionClaimsOf(result.text);
-      const context = JSON.stringify(text);
-      assert.strictEqual(result.reading, "code", context);
-      assert.isTrue(
-        claims.userIds.every((userId) => userId === "user-ada" && text.includes("<@U0000ADA01>")),
-        context,
-      );
-      assert.isTrue(
-        !claims.channel || text.includes("<!channel>") || text.includes("<!everyone>"),
-        context,
-      );
-      assert.isTrue(!claims.here || text.includes("<!here>"), context);
-    }
-  });
+    },
+    fuzzTimeout,
+  );
 });
 
 describe("slackTextToZeke's edges", () => {
@@ -455,38 +463,42 @@ describe("zekeTextToSlack against crafted text", () => {
     "🎉",
   ];
 
-  it("never makes a Slack mention, nor any other token, that Zeke does not count", () => {
-    const next = random(20_261_201);
-    for (let round = 0; round < 20_000; round += 1) {
-      let text = "";
-      const length = 1 + Math.floor(next() * 14);
-      for (let index = 0; index < length; index += 1) {
-        text += pieces[Math.floor(next() * pieces.length)];
+  it(
+    "never makes a Slack mention, nor any other token, that Zeke does not count",
+    () => {
+      const next = random(20_261_201);
+      for (let round = 0; round < 20_000; round += 1) {
+        let text = "";
+        const length = 1 + Math.floor(next() * 14);
+        for (let index = 0; index < length; index += 1) {
+          text += pieces[Math.floor(next() * pieces.length)];
+        }
+        const converted = convertZekeText(text, { person: (userId) => members[userId] });
+        // The usual reading holds for every text tried: the fallback is never needed.
+        assert(!converted.fallback, `the fallback: ${JSON.stringify(text)}`);
+        const slack = converted.text;
+        const counted = countedAsSlack(text);
+        const made = slackMentionsIn(slack);
+        for (const userId of made.userIds) {
+          assert(counted.userIds.has(userId), `a person nobody counted: ${JSON.stringify(text)}`);
+        }
+        assert(!made.channel || counted.channel, `@channel not counted: ${JSON.stringify(text)}`);
+        assert(!made.here || counted.here, `@here not counted: ${JSON.stringify(text)}`);
+        for (const token of slack.matchAll(/<([^<>]*)>/g)) {
+          const inside = token[1] ?? "";
+          assert(
+            /^@U0000ADA01$/.test(inside) ||
+              inside === "!channel" ||
+              inside === "!here" ||
+              /^(https?|mailto):/.test(inside),
+            `an unexpected token: ${JSON.stringify(text)}`,
+          );
+        }
+        assert(!/<!(everyone|subteam)/.test(slack), `a broadcast token: ${JSON.stringify(text)}`);
       }
-      const converted = convertZekeText(text, { person: (userId) => members[userId] });
-      // The usual reading holds for every text tried: the fallback is never needed.
-      assert(!converted.fallback, `the fallback: ${JSON.stringify(text)}`);
-      const slack = converted.text;
-      const counted = countedAsSlack(text);
-      const made = slackMentionsIn(slack);
-      for (const userId of made.userIds) {
-        assert(counted.userIds.has(userId), `a person nobody counted: ${JSON.stringify(text)}`);
-      }
-      assert(!made.channel || counted.channel, `@channel not counted: ${JSON.stringify(text)}`);
-      assert(!made.here || counted.here, `@here not counted: ${JSON.stringify(text)}`);
-      for (const token of slack.matchAll(/<([^<>]*)>/g)) {
-        const inside = token[1] ?? "";
-        assert(
-          /^@U0000ADA01$/.test(inside) ||
-            inside === "!channel" ||
-            inside === "!here" ||
-            /^(https?|mailto):/.test(inside),
-          `an unexpected token: ${JSON.stringify(text)}`,
-        );
-      }
-      assert(!/<!(everyone|subteam)/.test(slack), `a broadcast token: ${JSON.stringify(text)}`);
-    }
-  });
+    },
+    fuzzTimeout,
+  );
 });
 
 describe("slackNameOfEmoji", () => {
