@@ -179,14 +179,14 @@ the Slack app and giving the server its secrets is
 - **History.** Linking a channel starts a copy of its last 180 days in
   Slack, newest first, through a second Cloudflare Queue,
   `zeke-desktop-slack-history`, so a long copy never holds up live
-  messages. Each step reads one page of Slack's history (200 messages)
-  and the replies of its threads, and writes them in one transaction.
-  Copied messages sit below every live message, in Slack's order; they
-  notify nobody and are never unread for someone who had read the
-  channel to its end. Turning a link off (or disconnecting, or the Slack
-  channel being archived or deleted) stops its copy at once; linking the
-  same pair again resumes it and copies what was missed while it was
-  off. Older than 180 days stays in Slack.
+  messages. Each step reads one page of Slack's history (as many
+  messages as Slack returns) and the replies of its threads, and writes
+  them in one transaction. Copied messages sit below every live message,
+  in Slack's order; they notify nobody and are never unread. Turning a
+  link off (or disconnecting, or the Slack channel being deleted) stops
+  its copy at once; linking the same pair again resumes it and copies
+  what was missed while it was off. An archived channel pauses its copy
+  until it is unarchived. Older than 180 days stays in Slack.
 
 ## Without Slack
 
@@ -325,20 +325,56 @@ has), not of the messages.
 copied_count, moved_at from slack_history_copies where state <> 'done'`.
   `walk_ts` is the Slack time of the oldest message read so far; once
   `walk_done`, only threads' replies are left.
+- **Slack's slow tier.** Since 29 May 2025 for new installs, and 3 March
+  2026 for existing ones, a commercially distributed app that is not in
+  the Slack Marketplace (unlisted) may call `conversations.history` and
+  `conversations.replies` once a minute, for at most 15 messages a call;
+  internal and Marketplace apps keep Tier 3 (50+ calls a minute, up to
+  999 messages a call)
+  ([Slack's changelog](https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps)).
+  Zeke Sync is unlisted unless Slack approves it, so on that tier a copy
+  reads about 15 messages a minute, and a busy channel's 180 days take
+  days. Its percentage stays honest: it measures time copied, not pages.
+  The limit is per method and Slack workspace, so these share it through
+  `slack_pauses`: the copy, the link's read of the channel's newest
+  message (its boundary), and live sync's reads (a message Zeke never
+  saw, a reply's parent, an edit read again). None of them fails for it;
+  each waits for Slack's `Retry-After` and goes on.
+- **Live reads win.** A live read that finds one of those methods paused
+  notes it (`select * from slack_live_reads_waiting`), and while that
+  note is under 15 minutes old a history step for the same workspace and
+  method steps aside for a minute without calling Slack, so live
+  messages stay current and the copy slows down. A live read that
+  succeeds clears the note.
+- **A paused copy.** `waiting` on the copy row says why it is not moving,
+  and the Channels tab and the line's panel say "Paused" with the reason;
+  each goes on by itself:
+  - `rate-limited`: Slack asked to wait (a `slack_pauses` row for
+    `conversations.history` or `conversations.replies`), or a live read
+    is waiting for the same method. What a step had read is saved first.
+  - `no-reader`: "A Slack history copy waits: nobody connected can read
+    its channel." in the logs, and the link shows "Needs attention".
+    Someone connected joins the channel in Slack (or connects their
+    account); the next sweep goes on.
+  - `channel-closed`: "A Slack history copy waits: its Slack channel is
+    archived or cannot be seen." Unarchive it in Slack; the copy goes on
+    at the next sweep after the read Slack's unarchive starts.
 - **A copy that does not move.** `moved_at` stays old. The hourly sweep
   sends a copy that has not moved for ten minutes to the queue again, up
-  to 50 a run, so a lost queue message or a deploy costs at most an hour.
-  If it still does not move:
-  - "A Slack history copy waits: nobody connected can read its channel."
-    in the logs: the link shows "Needs attention". Someone connected
-    joins the channel in Slack (or connects their account); the next
-    sweep goes on.
-  - A `slack_pauses` row for `conversations.history` or
-    `conversations.replies`: Slack's rate limit (Tier 3, 50+ calls a
-    minute per method and Slack workspace for an internal app). The step
-    comes back after Slack's `Retry-After`.
-  - "A Slack history step failed; it is tried again later.": a database
-    or code failure; the queue retries it with a backoff.
+  to 50 a run, so a lost queue message or a deploy costs at most an hour;
+  a step whose next message the queue refused ("A Slack history step
+  could not be sent to the queue; it is tried again.") is retried after
+  30 seconds. "A Slack history step failed; it is tried again later." is
+  a passing database or code failure; the queue retries it with a
+  backoff.
+- **`failed` with `bad-data`.** "A Slack history copy was given up: the
+  database refused what Slack sent." Postgres refused a write for a
+  reason a retry cannot change (a value it cannot store). What was
+  copied stays, held events are freed, and live messages still arrive.
+  Turn the link off and on to try again.
+- "The Slack history copy could not read N messages of a page; it went
+  past them.": messages whose shape Zeke does not know are skipped, so a
+  page that does not decode never repeats.
 - **`failed` with `no-room`.** The channel was linked about 500 times,
   and no sequences are left to reserve for a copy. Live messages still
   arrive; nothing older is copied.
@@ -372,12 +408,11 @@ by kind` per workspace stays under 1,000; past that a new event is tried
   private channel to sync it again.
 - **`failed` with `unlinked` or `slack-channel-closed`.** The link was
   turned off (an unlink, a disconnect, or another link took the Slack
-  channel), or its Slack channel was archived, deleted or could no longer
-  be seen ("A Slack history copy stopped: its link no longer receives."
-  in the logs). Nothing more is written into the channel; what was copied
-  stays. Linking the same pair again resumes the copy where it stopped
-  (an archived channel: unarchive it in Slack, then turn the link off and
-  on).
+  channel), or its Slack channel was deleted ("A Slack history copy
+  stopped: its link no longer receives." in the logs). Nothing more is
+  written into the channel; what was copied stays, and the events held
+  for the copy go to live sync at once. Linking the same pair again
+  resumes the copy where it stopped.
 
 ## When something is wrong
 
