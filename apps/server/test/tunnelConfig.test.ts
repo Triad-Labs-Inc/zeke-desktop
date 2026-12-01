@@ -247,6 +247,32 @@ describe("the command's children", () => {
     expect(missing.lines).toEqual(["[tunnel] could not start."]);
   });
 
+  it("at the command's exit kills every group at once, unless the grace time already did", () => {
+    const early = makeFakeChildren();
+    const server = early.supervisor.start("[server]", "pnpm", ["alchemy", "dev"], {});
+    const tunnel = early.supervisor.start("[tunnel]", "cloudflared", ["tunnel"], {});
+    // The terminal closed (SIGHUP is wired to the interrupt), and the
+    // command exits before the grace time is over.
+    early.supervisor.interrupt();
+    early.supervisor.exiting();
+    expect(early.signals).toEqual([
+      [server.pid, "SIGINT"],
+      [tunnel.pid, "SIGINT"],
+      [server.pid, "SIGKILL"],
+      [tunnel.pid, "SIGKILL"],
+    ]);
+    // The grace time's kill, should it still run, sends nothing more.
+    for (const run of early.timers) run();
+    expect(early.signals).toHaveLength(4);
+
+    const late = makeFakeChildren();
+    late.supervisor.start("[server]", "pnpm", ["alchemy", "dev"], {});
+    late.supervisor.interrupt();
+    for (const run of late.timers) run();
+    late.supervisor.exiting();
+    expect(late.signals.map(([, name]) => name)).toEqual(["SIGINT", "SIGKILL"]);
+  });
+
   it("a group already gone is not an error", () => {
     const supervisor = makeSupervisor<FakeChild>({
       spawn: () => new FakeChild(7),

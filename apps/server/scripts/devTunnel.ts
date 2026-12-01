@@ -141,6 +141,10 @@ const start = (
 
 process.on("SIGINT", supervisor.interrupt);
 process.on("SIGTERM", supervisor.interrupt);
+// The terminal closed: its SIGHUP never reaches the children's own groups.
+process.on("SIGHUP", supervisor.interrupt);
+// `process.kill` is synchronous, so the kill goes out before the exit.
+process.on("exit", supervisor.exiting);
 
 if (mode === "server") {
   say(`Starting the local server at the address in ${configName}, and the tunnel to it.`);

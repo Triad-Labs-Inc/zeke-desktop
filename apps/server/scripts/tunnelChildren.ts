@@ -15,6 +15,12 @@
  *   stopped.
  * - Ten seconds after the interrupt every group is killed, whatever is
  *   left in it.
+ * - Closing the terminal sends the command SIGHUP, which a group of its
+ *   own keeps from the children: it stops them as Ctrl-C does. And when
+ *   the command exits before those ten seconds are over (the timer does
+ *   not keep it alive), every group is killed at once, synchronously, in
+ *   its `exit` handler ({@link makeSupervisor}'s `exiting`), so nothing
+ *   it started outlives it.
  */
 
 /** What the supervisor needs of a child process. */
@@ -47,6 +53,8 @@ export const stopGraceMilliseconds = 10_000;
 export const makeSupervisor = <Child extends ChildLike>(deps: SupervisorDependencies<Child>) => {
   const children: Array<Child> = [];
   let stopping = false;
+  /** Whether every group was killed already: after the grace time, or at the exit. */
+  let killed = false;
 
   /**
    * Signals a child's group, even when the child itself has stopped: what
@@ -64,6 +72,17 @@ export const makeSupervisor = <Child extends ChildLike>(deps: SupervisorDependen
     }
   };
 
+  /** Kills every group, once: what is left after the grace time, or at the exit. */
+  const killAll = () => {
+    if (killed) {
+      return;
+    }
+    killed = true;
+    for (const child of children) {
+      signal(child, "SIGKILL");
+    }
+  };
+
   /** Stops every child still running, once, and fails with `code` unless it is 0. */
   const stopAll = (code: number) => {
     if (stopping) {
@@ -74,11 +93,7 @@ export const makeSupervisor = <Child extends ChildLike>(deps: SupervisorDependen
     for (const child of children) {
       signal(child, "SIGINT");
     }
-    deps.later(() => {
-      for (const child of children) {
-        signal(child, "SIGKILL");
-      }
-    }, stopGraceMilliseconds);
+    deps.later(killAll, stopGraceMilliseconds);
   };
 
   return {
@@ -106,7 +121,13 @@ export const makeSupervisor = <Child extends ChildLike>(deps: SupervisorDependen
       });
       return child;
     },
-    /** Ctrl-C or a termination signal: every child is signalled once. */
+    /** Ctrl-C, a termination signal or the terminal closing: every child is signalled once. */
     interrupt: () => stopAll(0),
+    /**
+     * The command is exiting (Node's `exit` event, so only synchronous
+     * work counts): every group not killed yet is killed now, since the
+     * grace time's kill would never run.
+     */
+    exiting: killAll,
   };
 };

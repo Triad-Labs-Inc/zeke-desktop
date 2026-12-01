@@ -84,9 +84,9 @@ pnpm dev:tunnel
 
 `pnpm dev:tunnel` starts `pnpm alchemy dev` with `ZEKE_PUBLIC_URL` set to
 your tunnel's address, and the tunnel beside it, with each one's output
-prefixed (`[server]`, `[tunnel]`). Ctrl-C stops both, and so does either
-one stopping by itself, which also makes the command fail, whatever that
-one's exit code. Each runs in a process group of its own, which the
+prefixed (`[server]`, `[tunnel]`). Ctrl-C stops both, and so does
+closing the terminal. Either one stopping by itself stops the other and
+makes the command fail, whatever that one's exit code. Each runs in a process group of its own, which the
 command signals as a whole, so `workerd` never keeps port 1337 after a
 stop.
 
