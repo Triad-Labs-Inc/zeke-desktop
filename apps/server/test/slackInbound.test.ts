@@ -14,9 +14,8 @@ import {
   findWorkspaceMember,
   listMessagesBefore,
   listThreadReplies,
-  MessageNotDeletable,
   MessageNotEditable,
-  MessageNotReactable,
+  ReactionLimitReached,
   sendSlackMessage,
   setReaction,
   setSlackReaction,
@@ -1031,7 +1030,7 @@ describe("Slack's messages in a linked channel", () => {
   );
 
   it.live(
-    "a message from Slack is edited, deleted and reacted to only in Slack: Zeke refuses its matched author and a moderator alike",
+    "a message from Slack: its own Slack author edits and deletes it from Zeke, a moderator does not, and a connected member reacts",
     () =>
       withSlackTeam((team) =>
         Effect.gen(function* () {
@@ -1043,38 +1042,47 @@ describe("Slack's messages in a linked channel", () => {
           const saved = only(yield* mainList(team, linked));
           assert.strictEqual(saved.author?.userId, team.ada.user.id);
           assert.isTrue(saved.fromSlack);
-          const refusals = yield* onDatabase(
+          const outcomes = yield* onDatabase(
             team.database,
             Effect.gen(function* () {
               const asAda = yield* accessOf(team, linked, team.ada);
               const asGrace = yield* accessOf(team, linked, team.grace);
               const asLinus = yield* accessOf(team, linked, team.linus);
-              return [
-                yield* editMessage(asAda, { messageId: saved.id, text: "Edited in Zeke" }).pipe(
-                  Effect.flip,
-                ),
-                yield* deleteMessage(asAda, { messageId: saved.id }).pipe(Effect.flip),
-                yield* deleteMessage(asGrace, { messageId: saved.id }).pipe(Effect.flip),
-                yield* setReaction(asLinus, {
-                  messageId: saved.id,
-                  emoji: emojiOfSlackName("eyes") ?? "",
-                  on: true,
-                }).pipe(Effect.flip),
-              ];
+              // Linus wrote none of it: an edit of it is not his.
+              const linusEdit = yield* editMessage(asLinus, {
+                messageId: saved.id,
+                text: "Edited by Linus",
+              }).pipe(Effect.flip);
+              // Grace has no Slack account here: no write in a synced channel.
+              const graceDelete = yield* deleteMessage(asGrace, { messageId: saved.id }).pipe(
+                Effect.flip,
+              );
+              const reaction = yield* setReaction(asLinus, {
+                messageId: saved.id,
+                emoji: emojiOfSlackName("eyes") ?? "",
+                on: true,
+              });
+              const edit = yield* editMessage(asAda, {
+                messageId: saved.id,
+                text: "Edited in Zeke",
+              });
+              return { linusEdit, graceDelete, reaction, edit };
             }),
           );
-          const [edit, ownDelete, moderatorDelete, reaction] = refusals;
-          assert.instanceOf(edit, MessageNotEditable);
-          assert.instanceOf(ownDelete, MessageNotDeletable);
-          assert.instanceOf(moderatorDelete, MessageNotDeletable);
-          assert.instanceOf(reaction, MessageNotReactable);
-          assert.deepStrictEqual(
-            refusals.map((refusal) => ("reason" in refusal ? refusal.reason : null)),
-            ["from-slack", "from-slack", "from-slack", "from-slack"],
+          assert.instanceOf(outcomes.linusEdit, MessageNotEditable);
+          assert.strictEqual(
+            "reason" in outcomes.linusEdit ? outcomes.linusEdit.reason : null,
+            "not-author",
           );
+          assert.strictEqual(outcomes.graceDelete._tag, "SlackAccountNeeded");
+          assert.isDefined(outcomes.reaction.slackJobId);
+          assert.isDefined(outcomes.edit.slackJobId);
           const after = only(yield* mainList(team, linked));
-          assert.strictEqual(after.text, "From Slack");
-          assert.deepStrictEqual(after.reactions, []);
+          assert.strictEqual(after.text, "Edited in Zeke");
+          assert.deepStrictEqual(
+            after.reactions.map((reaction) => reaction.emoji),
+            [emojiOfSlackName("eyes")],
+          );
         }),
       ),
     timeout,
@@ -1240,7 +1248,7 @@ describe("Slack's messages in a linked channel", () => {
   );
 
   it.live(
-    "the limit of different emoji keeps one from Slack past it out, and a member's reaction on a message from Slack is refused",
+    "the limit of different emoji keeps one from Slack past it out, and counts toward a member's new emoji",
     () =>
       withSlackTeam((team) =>
         Effect.gen(function* () {
@@ -1294,19 +1302,18 @@ describe("Slack's messages in a linked channel", () => {
           assert.isFalse(
             saved.reactions.some((reaction) => reaction.emoji === emojiOfSlackName("cactus")),
           );
-          // Until Zeke sends reactions to Slack, a member's reaction on a
-          // message from Slack is refused outright; the limit then counts
-          // Slack's rows too (`reactionFacts` in `messageReactions.ts`).
+          // A member's new emoji on it counts Slack's rows toward the
+          // limit (`reactionFacts` in `messageReactions.ts`).
           const access = yield* onDatabase(team.database, accessOf(team, linked, team.linus));
           const refused = yield* onDatabase(
             team.database,
             setReaction(access, {
               messageId: saved.id,
-              emoji: emojiOfSlackName("eyes") ?? "",
+              emoji: emojiOfSlackName("cactus") ?? "",
               on: true,
             }).pipe(Effect.flip),
           );
-          assert.instanceOf(refused, MessageNotReactable);
+          assert.instanceOf(refused, ReactionLimitReached);
         }),
       ),
     timeout,

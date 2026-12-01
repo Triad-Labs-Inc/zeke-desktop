@@ -9,6 +9,7 @@ import {
   type SlackMentioned,
   slackTextToZeke,
   slackMentionsIn,
+  slackNameOfEmoji,
   slackUserIdsIn,
   type ZekeMentioned,
   zekeTextToSlack,
@@ -464,5 +465,25 @@ describe("zekeTextToSlack against crafted text", () => {
       }
       assert(!/<!(everyone|subteam)/.test(slack), `a broadcast token: ${JSON.stringify(text)}`);
     }
+  });
+});
+
+describe("slackNameOfEmoji", () => {
+  it("names an emoji as Slack's reactions take it, the way back of emojiOfSlackName", () => {
+    for (const name of [
+      "thumbsup",
+      "eyes",
+      "tada",
+      "heart",
+      "wave::skin-tone-3",
+      "+1::skin-tone-6",
+    ]) {
+      const emoji = emojiOfSlackName(name);
+      assert(emoji !== null, name);
+      const back = slackNameOfEmoji(emoji);
+      assert(back !== null, name);
+      expect(emojiOfSlackName(back)).toBe(emoji);
+    }
+    expect(slackNameOfEmoji("x")).toBeNull();
   });
 });

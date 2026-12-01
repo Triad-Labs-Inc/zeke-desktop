@@ -17,7 +17,9 @@ import {
   markThreadRead,
   type ReactionSet,
   type ReplyTo,
+  retrySlackJobs,
   setReaction,
+  type SlackJobsRetried,
   type ThreadSeen,
   sendMessage,
   type SentMessage,
@@ -36,7 +38,10 @@ import {
   MessageNotFound,
   reactionRefusals,
   ReplyNotAllowed,
+  slackAccountNeededRefusal,
   slackMessageRefusal,
+  slackModeratorRefusal,
+  slackTextTooLongMessage,
   TooManyReactions,
   tooManyMentionsMessage,
   WorkspaceActionNotAllowed,
@@ -107,6 +112,25 @@ const notEditable = new WorkspaceActionNotAllowed({ message: editRefusals.notTex
  * Slack, whoever asks: until Zeke sends changes to Slack, they happen there.
  */
 const fromSlack = new WorkspaceActionNotAllowed({ message: slackMessageRefusal });
+
+/**
+ * The answer to a write in a channel synced with Slack by someone whose
+ * own Slack account is not connected: what they write goes to Slack as
+ * them, so they connect it first.
+ */
+const slackAccountNeeded = new WorkspaceActionNotAllowed({ message: slackAccountNeededRefusal });
+
+/** The answer to an owner's or admin's delete of another's message in a channel synced with Slack. */
+const slackModerator = new WorkspaceActionNotAllowed({ message: slackModeratorRefusal });
+
+/** The answer to a message or an edit longer than Slack takes, in a channel synced with Slack. */
+const slackTextTooLong = new InvalidWorkspaceRequest({ message: slackTextTooLongMessage });
+
+/** The refusals every write in a channel synced with Slack may answer. */
+const slackWriteFailures = {
+  SlackAccountNeeded: () => Effect.fail(slackAccountNeeded),
+  SlackTextTooLong: () => Effect.fail(slackTextTooLong),
+} as const;
 
 /**
  * The answers to deleting a message one may not delete: someone else's
@@ -241,6 +265,18 @@ export class Messages extends Context.Service<
       ChannelWriteFailure | ConversationPersonGone | MessageNotFound | TooManyReactions
     >;
 
+    /**
+     * Try again, for what the person wrote here that did not reach Slack
+     * (their failed jobs of message `messageId`, `retrySlackJobs`): queued
+     * again as their Slack user now. Only in a channel synced with Slack,
+     * with their own account connected (403 `WorkspaceActionNotAllowed`
+     * otherwise); nothing failed answers no ids.
+     */
+    readonly retrySlack: (
+      access: ChannelAccess,
+      input: { readonly messageId: string },
+    ) => Effect.Effect<SlackJobsRetried, ChannelWriteFailure>;
+
     /** The messages changed after change `changedAfter`, at most `limit`. */
     readonly listChangedAfter: (
       access: ChannelAccess,
@@ -320,6 +356,7 @@ export class Messages extends Context.Service<
     edit: () => Effect.fail(workspacesUnavailable),
     remove: () => Effect.fail(workspacesUnavailable),
     react: () => Effect.fail(workspacesUnavailable),
+    retrySlack: () => Effect.fail(workspacesUnavailable),
     listChangedAfter: () => Effect.fail(workspacesUnavailable),
     listBefore: () => Effect.fail(workspacesUnavailable),
     listAfter: () => Effect.fail(workspacesUnavailable),
@@ -349,6 +386,7 @@ export class Messages extends Context.Service<
             TooManyMentions: () => Effect.fail(tooManyMentions),
             MessageFileNotFound: () => Effect.fail(fileNotFound),
             MessageFileNotReady: () => Effect.fail(fileStillUploading),
+            ...slackWriteFailures,
           }),
         ),
 
@@ -369,6 +407,7 @@ export class Messages extends Context.Service<
               ),
             EditEmptiesMessage: () => Effect.fail(editEmptiesMessage),
             TooManyMentions: () => Effect.fail(tooManyMentions),
+            ...slackWriteFailures,
           }),
         ),
 
@@ -385,8 +424,11 @@ export class Messages extends Context.Service<
                   ? notYoursToDelete
                   : refusal.reason === "from-slack"
                     ? fromSlack
-                    : notDeletable,
+                    : refusal.reason === "synced"
+                      ? slackModerator
+                      : notDeletable,
               ),
+            SlackAccountNeeded: () => Effect.fail(slackAccountNeeded),
           }),
         ),
 
@@ -397,9 +439,19 @@ export class Messages extends Context.Service<
             WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelFirst),
             ConversationPersonGone: () => Effect.fail(personGone),
             ReactedMessageNotFound: () => Effect.fail(messageNotFound),
-            MessageNotReactable: (refusal) =>
-              Effect.fail(refusal.reason === "from-slack" ? fromSlack : notReactable),
+            MessageNotReactable: () => Effect.fail(notReactable),
             ReactionLimitReached: () => Effect.fail(tooManyReactions),
+            SlackAccountNeeded: () => Effect.fail(slackAccountNeeded),
+          }),
+        ),
+
+      retrySlack: (access, input) =>
+        run(retrySlackJobs(access, input)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            NotAWorkspaceMember: channelFailures.NotAWorkspaceMember,
+            NoChannelAccess: channelFailures.NoChannelAccess,
+            SlackAccountNeeded: () => Effect.fail(slackAccountNeeded),
           }),
         ),
 

@@ -93,6 +93,8 @@ export {
   MessageReactionChanged,
   MessageReactionPerson,
   messageReactionPath,
+  messageSlackRetryPath,
+  SlackSyncRetried,
   ReactionEmoji,
   ShownEmoji,
   SlackAuthor,
@@ -504,7 +506,10 @@ export {
   type PersonForConversation,
   type PersonInChannel,
   type PersonInWorkspace,
+  slackAccountNeededRefusal,
   slackMessageRefusal,
+  slackModeratorRefusal,
+  slackTextTooLongMessage,
 } from "./workspacePermissions.ts";
 export { type RefusalTag, refusalStatuses } from "./refusalStatuses.ts";
 export { localServerOrigin, productionServerOrigin, serverOriginProblem } from "./serverOrigins.ts";

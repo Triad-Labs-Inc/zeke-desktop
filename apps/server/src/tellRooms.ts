@@ -371,6 +371,28 @@ export const tellHistoryRepliesWritten = (place: MessagePlace, sequence: number)
   });
 
 /**
+ * Whether what someone wrote reached Slack changed for a message (a job
+ * to Slack failed, or Try again queued it again, `slack/slackOutbound.ts`):
+ * the channel's latest change is now `change`, routed as an edit's notice
+ * is, never an id. Only the writer's own read shows anything different
+ * ("Not sent to Slack"); nothing counts differently.
+ */
+export const tellSlackSyncChanged = (place: MessagePlace, change: number) =>
+  Effect.gen(function* () {
+    yield* (yield* Rooms).tell(place.workspaceId, {
+      kind: "MessagesChanged",
+      channelId: place.channelId,
+      change,
+      isPublic: place.visibility === "public",
+      mentioned: null,
+      mentionsRemoved: false,
+      countsChanged: false,
+      deletedSequence: null,
+      reacted: null,
+    });
+  });
+
+/**
  * The Slack history copy wrote messages into a linked channel
  * (`slack/slackHistory.ts`): the channel's latest change is now `change`,
  * routed as an edit's notice is, with `copied` (apps holding a span the

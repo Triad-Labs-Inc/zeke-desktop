@@ -127,6 +127,14 @@ export const messageReactionPath = (
   emoji: string,
 ) => `${messagePath(workspaceId, channelId, messageId)}/reactions/${encodeURIComponent(emoji)}`;
 
+/**
+ * `POST` it, with no body but `content-type: application/json`: Try again
+ * for what the person wrote about the message that did not reach Slack
+ * (`Message.slackNotSent`). Answers {@link SlackSyncRetried}.
+ */
+export const messageSlackRetryPath = (workspaceId: string, channelId: string, messageId: string) =>
+  `${messagePath(workspaceId, channelId, messageId)}/slack-retry`;
+
 /** A message id: a UUID the server gives each message it saves. */
 export const MessageId = Schema.String.check(Schema.isUUID());
 
@@ -837,6 +845,18 @@ export const MessageReactionChanged = Schema.TaggedStruct("MessageReactionChange
 });
 
 export type MessageReactionChanged = typeof MessageReactionChanged.Type;
+
+/**
+ * The answer to Try again of what did not reach Slack: how many of the
+ * person's writes about the message go to Slack again (0 when none had
+ * failed). The message itself comes through the change catch-up, as for
+ * any change.
+ */
+export const SlackSyncRetried = Schema.TaggedStruct("SlackSyncRetried", {
+  queued: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+
+export type SlackSyncRetried = typeof SlackSyncRetried.Type;
 
 /**
  * Reacting to a history line: nobody does. The server answers 403

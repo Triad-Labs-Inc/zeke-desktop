@@ -2,12 +2,13 @@ import { Effect } from "effect";
 
 /**
  * Where the Slack bridge hands its background work: the live queue on
- * Cloudflare (`slackLiveQueue.ts`) for stored events and the rewrite of
- * Slack people's messages whose match changed (`slackAuthors.ts` in
+ * Cloudflare (`slackLiveQueue.ts`) for stored events, the jobs Zeke's
+ * writes leave for Slack (`slackOutbound.ts`) and the rewrite of Slack
+ * people's messages whose match changed (`slackAuthors.ts` in
  * `@zeke/db`), and the history queue (`slackHistoryQueue.ts`) for the steps
  * of history copies, all consumed by this same Worker. A queue message
- * carries one id (a `slack_inbox` row, a workspace whose authors wait, a
- * `slack_history_copies` row), never text.
+ * carries one id (a `slack_inbox` row, a `slack_outbound` job, a workspace
+ * whose authors wait, a `slack_history_copies` row), never text.
  *
  * Tests give their own, which keeps the ids for the test to hand the
  * consumers when it chooses.
@@ -20,6 +21,11 @@ export interface SlackWork {
    * one not sent waits for the next change or the hourly sweep.
    */
   readonly enqueueAuthors: (workspaceIds: ReadonlyArray<string>) => Effect.Effect<void>;
+  /**
+   * Sends jobs to Slack to the live queue. Never fails: a job not sent
+   * waits for the hourly sweep.
+   */
+  readonly enqueueOutbound: (jobIds: ReadonlyArray<string>) => Effect.Effect<void>;
   /** Sends history copies' next steps to the history queue. Never fails, as {@link enqueue}. */
   readonly enqueueHistory: (copyIds: ReadonlyArray<string>) => Effect.Effect<void>;
 }
@@ -28,5 +34,6 @@ export interface SlackWork {
 export const noSlackWork: SlackWork = {
   enqueue: () => Effect.void,
   enqueueAuthors: () => Effect.void,
+  enqueueOutbound: () => Effect.void,
   enqueueHistory: () => Effect.void,
 };

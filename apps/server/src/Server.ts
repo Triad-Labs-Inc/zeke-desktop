@@ -186,7 +186,12 @@ export default class Server extends Cloudflare.Worker<Server>()(
         ? servicesWithoutDatabase
         : yield* makeDatabaseServices(serverDatabase, rooms, slackWork);
     if (slackLive !== undefined) {
-      yield* consumeSlackLiveQueue(slackLive.queue, slack.takeEvents, slack.rewriteAuthors);
+      yield* consumeSlackLiveQueue(
+        slackLive.queue,
+        slack.takeEvents,
+        slack.rewriteAuthors,
+        slack.takeOutbound,
+      );
     }
     if (slackHistory !== undefined) {
       yield* consumeSlackHistoryQueue(

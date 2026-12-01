@@ -648,3 +648,47 @@ export const slackMentionsIn = (slackText: string) => ({
   channel: /<!(channel|everyone)(\|[^>]*)?>/.test(slackText),
   here: /<!here(\|[^>]*)?>/.test(slackText),
 });
+
+/** An emoji's code points in hex, joined by `-`, without variation selectors: as `slackEmojiNames` keys them. */
+const emojiCodesOf = (emoji: string) =>
+  Array.from(emoji.replaceAll("️", "").replaceAll("︎", ""), (character) =>
+    (character.codePointAt(0) ?? 0).toString(16).toUpperCase(),
+  ).join("-");
+
+let slackNamesByCodes: ReadonlyMap<string, string> | undefined;
+
+/** Each emoji's first standard Slack name, built once on first use. */
+const slackNamesByCodesOf = () => {
+  if (slackNamesByCodes === undefined) {
+    const byCodes = new Map<string, string>();
+    for (const [name, hexcode] of Object.entries(slackEmojiNames)) {
+      if (!byCodes.has(hexcode)) {
+        byCodes.set(hexcode, name);
+      }
+    }
+    slackNamesByCodes = byCodes;
+  }
+  return slackNamesByCodes;
+};
+
+/**
+ * The standard Slack name of an emoji in Zeke's form, as `reactions.add`
+ * and `reactions.remove` take it (`thumbsup`, `wave::skin-tone-3`,
+ * https://docs.slack.dev/reference/methods/reactions.add), or `null` for
+ * an emoji Slack has no standard name for (newer than its list): the
+ * reverse of {@link emojiOfSlackName}.
+ */
+export const slackNameOfEmoji = (emoji: string): string | null => {
+  const byCodes = slackNamesByCodesOf();
+  const direct = byCodes.get(emojiCodesOf(emoji));
+  if (direct !== undefined) {
+    return direct;
+  }
+  for (const [tone, modifier] of Object.entries(skinTones)) {
+    if (emoji.includes(modifier)) {
+      const base = byCodes.get(emojiCodesOf(emoji.replace(modifier, "")));
+      return base === undefined ? null : `${base}::${tone}`;
+    }
+  }
+  return null;
+};

@@ -2,7 +2,9 @@ import {
   type Database,
   listSlackAuthorsDue,
   listStuckSlackInboxRows,
+  listStuckSlackJobs,
   pruneSlackInbox,
+  pruneSlackJobs,
   rewriteSlackAuthors,
   storeSlackEvent,
 } from "@zeke/db";
@@ -99,6 +101,17 @@ export const makeSlackInbox = (deps: SlackInboxDeps) => {
         listSlackAuthorsDue({ limit: authorsSweepWorkspaces, ...only }),
       );
       yield* work.enqueueAuthors(authorsDue);
+      const stuckJobs = yield* run(listStuckSlackJobs({ limit: inboxSweepRows, ...only }));
+      if (stuckJobs.length > 0) {
+        yield* work.enqueueOutbound(stuckJobs);
+        yield* Effect.logInfo(
+          `The Slack sweep sent ${stuckJobs.length} waiting jobs to Slack again.`,
+        );
+      }
+      const prunedJobs = yield* run(pruneSlackJobs({ limit: inboxPruneRows, ...only }));
+      if (prunedJobs > 0) {
+        yield* Effect.logInfo(`The Slack sweep removed ${prunedJobs} jobs to Slack done with.`);
+      }
     }).pipe(Effect.catchTags(databaseFailures), Effect.ignore),
 
     /**
