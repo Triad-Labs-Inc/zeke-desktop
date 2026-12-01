@@ -16,6 +16,7 @@ import { Channels } from "../channels/Channels.ts";
 import { makeCoalesced } from "../coalesced.ts";
 import type { NotificationSettingsValues } from "@zeke/shared/notifySettings";
 import { Messages } from "../messages/Messages.ts";
+import { slackAuthorNameOf } from "../messages/messageViews.ts";
 import { NotificationSettings } from "../notificationSettings/NotificationSettings.ts";
 import { ServerApi } from "../ServerApi.ts";
 import { Unread } from "../unread/Unread.ts";
@@ -481,7 +482,12 @@ const makeNotifications = Effect.gen(function* () {
         notificationContent({
           place,
           workspaceName,
-          authorName: message.author?.name ?? null,
+          // Someone only in Slack has no member: their Slack name.
+          authorName:
+            message.author?.name ??
+            (message.slackAuthor === undefined || message.slackAuthor === null
+              ? null
+              : slackAuthorNameOf(message.slackAuthor)),
           text: message.text,
           mentions: message.mentions,
           showMessage,

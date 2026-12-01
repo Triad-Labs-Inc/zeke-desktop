@@ -373,6 +373,53 @@ describe("Desktop notifications", () => {
     }),
   );
 
+  it.effect("title a message from someone only in Slack with their Slack name", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, notifier, engine, plans, messageRoutes } = setup;
+      // Written in Slack: no member, the Slack person beside it, and no
+      // author in the notice, as the server tells it.
+      const fromSlack = (name: string, kind: "person" | "app", text: string) => {
+        const message = messageRoutes.post(plans, grace, text);
+        message.slackAuthor = {
+          slackPersonId: crypto.randomUUID(),
+          name,
+          kind,
+          company: null,
+          hasPicture: false,
+        };
+        for (const socket of setup.room.openSockets(engine)) {
+          socket.notify({
+            _tag: "ChannelMessage",
+            channelId: message.channelId,
+            sequence: message.sequence,
+            authorUserId: null,
+            inMainList: true,
+            mentions: namesAda,
+          });
+        }
+      };
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* settleALot;
+          fromSlack("Dana Okafor", "person", `Hi ${personToken(ada.id)}`);
+          yield* waitUntil("shown", () => notifier.shown.length === 1);
+          // Slack gave no name: never "Deleted account", never empty.
+          fromSlack("  ", "person", `Again ${personToken(ada.id)}`);
+          yield* waitUntil("shown", () => notifier.shown.length === 2);
+          fromSlack("", "app", `Deployed ${personToken(ada.id)}`);
+          yield* waitUntil("shown", () => notifier.shown.length === 3);
+          assert.deepStrictEqual(
+            notifier.shown.map(({ title }) => title),
+            ["Dana Okafor in # plans", "Slack user in # plans", "Slack app in # plans"],
+          );
+        }),
+      );
+    }),
+  );
+
   it.effect("show a mention an edit added, once and only as a mention, and recount it", () =>
     Effect.gen(function* () {
       const setup = adaWorld();
