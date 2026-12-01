@@ -30,6 +30,7 @@ import {
   productionWorkerPlacement,
 } from "./serverDatabase.ts";
 import { Slack } from "./Slack.ts";
+import { connectSlackHistoryQueue, consumeSlackHistoryQueue } from "./slack/slackHistoryQueue.ts";
 import { connectSlackLiveQueue, consumeSlackLiveQueue } from "./slack/slackLiveQueue.ts";
 import { readSlackSetUp } from "./slack/slackSetUp.ts";
 import { noSlackWork, type SlackWork } from "./slack/slackWork.ts";
@@ -159,6 +160,14 @@ export default class Server extends Cloudflare.Worker<Server>()(
     // events address sends stored Slack events to it, and this Worker
     // consumes it.
     const slackLive = serverDatabase.kind === "none" ? undefined : yield* connectSlackLiveQueue;
+    // And its history queue (`slack/slackHistoryQueue.ts`), decided the
+    // same way: the steps of history copies, apart from live messages.
+    const slackHistory =
+      serverDatabase.kind === "none" ? undefined : yield* connectSlackHistoryQueue;
+    const slackWork: SlackWork =
+      slackLive === undefined || slackHistory === undefined
+        ? noSlackWork
+        : { ...slackLive.work, enqueueHistory: slackHistory.enqueueHistory };
     const {
       databaseHealth,
       auth,
@@ -175,9 +184,16 @@ export default class Server extends Cloudflare.Worker<Server>()(
     } =
       serverDatabase.kind === "none"
         ? servicesWithoutDatabase
-        : yield* makeDatabaseServices(serverDatabase, rooms, slackLive?.work ?? noSlackWork);
+        : yield* makeDatabaseServices(serverDatabase, rooms, slackWork);
     if (slackLive !== undefined) {
       yield* consumeSlackLiveQueue(slackLive.queue, slack.takeEvents, slack.rewriteAuthors);
+    }
+    if (slackHistory !== undefined) {
+      yield* consumeSlackHistoryQueue(
+        slackHistory.queue,
+        slack.takeHistoryStep,
+        slackHistory.sendHistory,
+      );
     }
 
     // Message files: their private bucket (`files/messageFilesBucket.ts`)
@@ -208,6 +224,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
             ),
           ),
           slack.sweepInbox,
+          slack.sweepHistory,
         ]),
       );
     }

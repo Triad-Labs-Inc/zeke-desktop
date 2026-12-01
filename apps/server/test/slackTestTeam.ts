@@ -25,6 +25,7 @@ import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { Slack, type SlackSetUp } from "../src/Slack.ts";
+import type { HistorySettings, HistoryStepResult } from "../src/slack/slackHistory.ts";
 import type { InboxResult } from "../src/slack/slackInbound.ts";
 import { slackReadMarkScopes, slackRequiredUserScopes } from "../src/slack/slackOAuth.ts";
 import { Workspaces } from "../src/Workspaces.ts";
@@ -60,6 +61,14 @@ export interface SlackTeam extends Team {
   readonly queuedAuthors: Array<string>;
   /** Runs every queued pass of the authors' rewrite, and the passes they send; answers how many ran. */
   readonly takeAuthors: () => Effect.Effect<number>;
+  /** The history copies whose next step was sent to the history queue and not taken yet. */
+  readonly historyQueued: Array<string>;
+  /**
+   * Takes the history queue's steps one at a time, as its consumer does
+   * (each step done sends the next), until none is queued or `limit`
+   * steps ran: answers each step's result.
+   */
+  readonly takeHistory: (limit?: number) => Effect.Effect<ReadonlyArray<HistoryStepResult>>;
 }
 
 /**
@@ -71,13 +80,18 @@ export const withSlackTeam = <A, E>(
   use: (team: SlackTeam) => Effect.Effect<A, E>,
   /** `null` for a server without the Slack app's secrets. */
   setUp: SlackSetUp | null = fakeSlackSetUp,
-  options: { readonly pageSize?: number; readonly authorsPassRows?: number } = {},
+  options: {
+    readonly pageSize?: number;
+    readonly authorsPassRows?: number;
+    readonly history?: HistorySettings;
+  } = {},
 ) =>
   withTeam((team) =>
     Effect.gen(function* () {
       const slack = makeFakeSlack();
       const queued: Array<string> = [];
       const queuedAuthors: Array<string> = [];
+      const historyQueued: Array<string> = [];
       const logLines: Array<string> = [];
       const collectLogs = Logger.make((logOptions) => {
         logLines.push(JSON.stringify(Logger.formatStructured.log(logOptions)));
@@ -92,7 +106,9 @@ export const withSlackTeam = <A, E>(
             enqueue: (rowIds) => Effect.sync(() => void queued.push(...rowIds)),
             enqueueAuthors: (workspaceIds) =>
               Effect.sync(() => void queuedAuthors.push(...workspaceIds)),
+            enqueueHistory: (copyIds) => Effect.sync(() => void historyQueued.push(...copyIds)),
           },
+          ...(options.history === undefined ? {} : { history: options.history }),
           peopleRead: { pageGap: Duration.zero, pageSize: options.pageSize ?? 200 },
           ...(options.authorsPassRows === undefined
             ? {}
@@ -148,6 +164,22 @@ export const withSlackTeam = <A, E>(
           }
           return passes;
         });
+      const takeHistory = (limit = 100) =>
+        Effect.gen(function* () {
+          const results: Array<HistoryStepResult> = [];
+          while (results.length < limit) {
+            const copyId = historyQueued.shift();
+            if (copyId === undefined) {
+              break;
+            }
+            const result = yield* slackService.takeHistoryStep(copyId);
+            results.push(result);
+            if (result.kind === "next") {
+              historyQueued.push(copyId);
+            }
+          }
+          return results;
+        });
       return yield* use({
         ...team,
         slack,
@@ -159,6 +191,8 @@ export const withSlackTeam = <A, E>(
         takeQueued,
         queuedAuthors,
         takeAuthors,
+        historyQueued,
+        takeHistory,
       }).pipe(Effect.provide(Logger.layer([collectLogs])));
     }),
   );

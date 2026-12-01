@@ -6,7 +6,12 @@ import {
   NotSignedIn,
   WorkspaceNotFound,
 } from "@zeke/shared";
-import { changesKnownAfterFeed } from "../cache/messageRuns.ts";
+import {
+  changesKnownAfterFeed,
+  isMainListMessage,
+  lateMessagePlace,
+  type SequenceSpan,
+} from "../cache/messageRuns.ts";
 import type { ChannelKey } from "../channelKey.ts";
 import { isSameChannel } from "../channelKey.ts";
 import { latestChangeOf, raiseLatestChange } from "./latestKnown.ts";
@@ -17,6 +22,7 @@ import { type StartedMessagesLoad, startNewestLoad, withSummariesFrom } from "./
 import { heldMessage, type MessagesState } from "./messagesState.ts";
 import {
   type DroppedMessages,
+  mergeBySequence,
   newerMessage,
   toMessageView,
   withChangedMessages,
@@ -51,8 +57,19 @@ import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
  *   edit's or a delete's notice still reads at once (and covers the
  *   reactions before it). Each changed
  *   message the app holds takes the newer copy by `change`; one it does
- *   not hold is left out, but the number moves all the same
- *   ({@link finishChangeCatchUp}). Another channel is caught up when it
+ *   not hold is added when it lies inside the run (a late insert, such as
+ *   a message the Slack history copy wrote: `lateMessagePlace` in
+ *   `messageRuns.ts`, the cache's rule too), says older messages exist
+ *   when it lies below it, and is left out otherwise; the number moves
+ *   all the same ({@link finishChangeCatchUp}). After
+ *   {@link maxLateMessagesAdded} late inserts, the newest page replaces
+ *   the run instead, so a long copy never piles its history into the
+ *   window: the older pages bring it as the person scrolls up. A page
+ *   whose rows are all the copy's, below the run, does not count toward
+ *   {@link maxChangeCatchUpPages} ({@link pageBelowRun}): a long copy
+ *   below the run is read through, never answered with a newest page
+ *   that would move a reader who scrolled up. Another
+ *   channel is caught up when it
  *   is opened, from what it knows in the cache against what the app heard
  *   since.
  * - A channel not on screen whose cached run is behind the latest change
@@ -72,8 +89,9 @@ import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
  *   ended, or one that moved none, does not: the next notice or live check
  *   starts one), and each pass starts after the last channel the one
  *   before handled; when {@link maxChangeCatchUpPages} pages in a row
- *   each said more follow, its cached run is dropped with no further
- *   request, and the next open loads it ({@link cachedChangeStep}). A
+ *   each said more follow (but for pages of the Slack history copy's rows
+ *   below its run, {@link pageBelowRun}), its cached run is dropped with no
+ *   further request, and the next open loads it ({@link cachedChangeStep}). A
  *   workspace's pass is coalesced (`makeCoalesced`): a storm of notices
  *   starts at most one more.
  * - When {@link maxChangeCatchUpPages} pages in a row each said more follow
@@ -109,6 +127,12 @@ import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
  * `messageChangesMaxLimit` changed messages each.
  */
 export const maxChangeCatchUpPages = 5;
+
+/**
+ * How many late inserts (see the top) the run on screen takes before the
+ * newest page replaces it: a page's worth.
+ */
+export const maxLateMessagesAdded = 100;
 
 /** How many channels not on screen one pass catches up at most; the rest wait for the next. */
 export const maxCachedChannelsPerPass = 10;
@@ -272,10 +296,11 @@ export const startChangeCatchUp = (
   }
   const known = channel.changesKnown;
   const heard = latestChangeOf(state, channel.target);
-  if (heard <= known) {
+  const tooManyLate = channel.lateAdded >= maxLateMessagesAdded;
+  if (heard <= known && !tooManyLate) {
     return [undefined, state];
   }
-  if (pagesWithMore >= maxChangeCatchUpPages) {
+  if (pagesWithMore >= maxChangeCatchUpPages || tooManyLate) {
     const [load, next] = startNewestLoad(state);
     return [load === undefined ? undefined : { kind: "newest", ...load, fresh: true }, next];
   }
@@ -285,6 +310,29 @@ export const startChangeCatchUp = (
     { kind: "changes", accountId, workspaceId, channelId, token, load, from: known },
     { ...state, lastLoad: load, channel: { ...channel, changeLoad: load } },
   ];
+};
+
+/**
+ * Whether every row of a page of changes of `channelId` is one the Slack
+ * history copy wrote (`copiedFromSlack`) below `run`: rows under what the
+ * window holds, which only say older messages exist (`lateMessagePlace`).
+ * Such a page does not count toward {@link maxChangeCatchUpPages}, so a
+ * long copy below the run never makes the newest page replace it under a
+ * reader who scrolled up. Any other row counts as before (edits of old
+ * messages after a long sleep are still cut short by a newest page). An
+ * empty page, or one with a row of another channel only, is not below.
+ */
+export const pageBelowRun = (
+  run: SequenceSpan | undefined,
+  channelId: string,
+  messages: ReadonlyArray<Message>,
+): boolean => {
+  const ofChannel = messages.filter((message) => message.channelId === channelId);
+  return (
+    run !== undefined &&
+    ofChannel.length > 0 &&
+    ofChannel.every((message) => message.copiedFromSlack === true && message.sequence < run.first)
+  );
 };
 
 /**
@@ -345,18 +393,33 @@ const withChangedCopies = (
       .filter((message) => !droppedIds.has(message.id))
       .map((message) => [message.id, toMessageView(message, key.accountId)] as const),
   );
+  const late = lateCopies(heard, key.accountId, messages, droppedIds);
   const listed = withoutMessages(
-    withChangedMessages(channel.messages, changed, key.accountId, dropped),
+    mergeBySequence(
+      withChangedMessages(channel.messages, changed, key.accountId, dropped),
+      late.listed,
+      key.accountId,
+      dropped,
+    ),
     droppedIds,
   );
   const changesKnown =
     covered === undefined || channel.changesKnown === undefined
       ? channel.changesKnown
       : changesKnownAfterFeed(channel.changesKnown, covered.from, covered.reached);
+  const copiedThread =
+    thread === undefined ? undefined : threadWithCopies(thread, changed, key.accountId, dropped);
   const nextThread = threadWithout(
-    thread === undefined ? undefined : threadWithCopies(thread, changed, key.accountId, dropped),
+    copiedThread === undefined || late.replies.length === 0
+      ? copiedThread
+      : {
+          ...copiedThread,
+          replies: mergeBySequence(copiedThread.replies, late.replies, key.accountId, dropped),
+        },
     droppedIds,
   );
+  const hasOlder = channel.hasOlder || late.older;
+  const lateAdded = channel.lateAdded + late.listed.length;
   const gone = withoutMessagesGone(heard, key, droppedIds);
   const reactionFailures = withoutFailuresOf(heard.reactionFailures, key, droppedIds);
   if (
@@ -366,7 +429,8 @@ const withChangedCopies = (
     nextThread === thread &&
     gone.edits === heard.edits &&
     gone.deletes === heard.deletes &&
-    reactionFailures === heard.reactionFailures
+    reactionFailures === heard.reactionFailures &&
+    hasOlder === channel.hasOlder
   ) {
     return heard;
   }
@@ -375,9 +439,59 @@ const withChangedCopies = (
     edits: gone.edits,
     deletes: gone.deletes,
     reactionFailures,
-    channel: { ...channel, messages: listed, changesKnown, dropped },
+    channel: { ...channel, messages: listed, changesKnown, dropped, hasOlder, lateAdded },
     thread: nextThread,
   };
+};
+
+/**
+ * The late inserts among `messages` (see the top): those the run on
+ * screen does not hold and takes (`lateMessagePlace`), for the main list
+ * and the open thread, each as the window gets it, and whether one says
+ * older messages exist below the run.
+ */
+const lateCopies = (
+  state: MessagesState,
+  accountId: string,
+  messages: ReadonlyArray<Message>,
+  droppedIds: ReadonlySet<string>,
+) => {
+  const { channel, thread } = state;
+  const listed: Array<MessageViewEncoded> = [];
+  const replies: Array<MessageViewEncoded> = [];
+  let older = false;
+  if (channel === undefined) {
+    return { listed, replies, older };
+  }
+  const held = new Set(channel.messages.map((message) => message.id));
+  const heldReplies = new Set(thread?.replies.map((message) => message.id) ?? []);
+  for (const message of messages
+    .filter((entry) => !droppedIds.has(entry.id))
+    .toSorted((left, right) => left.sequence - right.sequence)) {
+    const ofOpenThread =
+      thread !== undefined && message.reply?.parentMessageId === thread.parentMessageId;
+    const threadKnownFrom = ofOpenThread ? thread.knownFrom : undefined;
+    const place = lateMessagePlace(channel.run, message, threadKnownFrom);
+    if (place === "older") {
+      older = true;
+    }
+    if (place !== "add") {
+      continue;
+    }
+    const view = toMessageView(message, accountId);
+    if (isMainListMessage(message) && !held.has(message.id)) {
+      listed.push(view);
+    }
+    if (
+      ofOpenThread &&
+      threadKnownFrom !== undefined &&
+      message.sequence >= threadKnownFrom &&
+      !heldReplies.has(message.id)
+    ) {
+      replies.push(view);
+    }
+  }
+  return { listed, replies, older };
 };
 
 /**

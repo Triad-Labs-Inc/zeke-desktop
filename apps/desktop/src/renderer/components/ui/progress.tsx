@@ -15,17 +15,29 @@ import { cn } from "../../lib/utils.ts";
 /**
  * The track. `tone: "overlay"` for a bar drawn over a picture, such as an
  * upload's along the bottom of a file tile: its track is the surface
- * colour, so it stays visible on any image.
+ * colour, so it stays visible on any image. `tone: "clay"` for a copy of
+ * Slack's history: a muted track filled with the logo's clay.
  */
 const progressTrackVariants = cva("relative h-1 w-full overflow-hidden rounded-full", {
   variants: {
     tone: {
       default: "bg-primary/15",
       overlay: "bg-background",
+      clay: "bg-muted",
     },
   },
   defaultVariants: { tone: "default" },
 });
+
+const progressIndicatorVariants = cva(
+  "absolute inset-y-0 rounded-full transition-[width] motion-reduce:transition-none",
+  {
+    variants: {
+      tone: { default: "bg-primary", overlay: "bg-primary", clay: "bg-clay" },
+    },
+    defaultVariants: { tone: "default" },
+  },
+);
 
 type ProgressProps = Omit<ComponentProps<typeof ProgressPrimitive>, "className" | "children"> &
   VariantProps<typeof progressTrackVariants> & {
@@ -41,7 +53,7 @@ function Progress({ className, tone, ...props }: ProgressProps) {
   return (
     <ProgressPrimitive className={cn("w-full", className)} {...props}>
       <ProgressTrackPrimitive className={progressTrackVariants({ tone })}>
-        <ProgressIndicatorPrimitive className="absolute inset-y-0 rounded-full bg-primary transition-[width] motion-reduce:transition-none" />
+        <ProgressIndicatorPrimitive className={progressIndicatorVariants({ tone })} />
       </ProgressTrackPrimitive>
     </ProgressPrimitive>
   );

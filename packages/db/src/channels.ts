@@ -32,6 +32,7 @@ import {
   type WorkspaceRole,
   workspaceMembers,
 } from "./schema.ts";
+import { historyStatusOf, latestHistoryOf, type SlackHistoryStatus } from "./historyBand.ts";
 import { latestSequenceOf } from "./latestSequence.ts";
 import {
   activeMember,
@@ -189,7 +190,11 @@ export interface ChannelOfMember {
    * The Slack channel it is synced with (`slackLinks.ts`), or `null` for
    * none: the sidebar and the header show Slack's mark.
    */
-  readonly slack: { readonly channelName: string } | null;
+  readonly slack: {
+    readonly channelName: string;
+    /** How its history copy stands (`historyBand.ts`), or `null` for none. */
+    readonly history: SlackHistoryStatus | null;
+  } | null;
 }
 
 /** A person in a channel, as the channel's member list shows them. */
@@ -269,6 +274,8 @@ export const channelListQuery = (
         isCreator: sql<boolean>`coalesce(${channels.createdBy} = ${userId}, false)`,
         memberCount: sql<number>`coalesce(${memberCounts.memberCount}, 0)`,
         slackChannelName: slackChannels.name,
+        // Only for a linked channel: one row from the end of its copies' index.
+        slackHistory: sql<unknown>`case when ${slackLinks.id} is null then null else ${latestHistoryOf(slackLinks.id)} end`,
       })
       .from(channels)
       .leftJoin(
@@ -322,9 +329,12 @@ const selectChannels = (
   channelListQuery(db, workspaceId, userId, filter).pipe(
     Effect.mapError(toDatabaseError),
     Effect.map((rows) =>
-      rows.map(({ slackChannelName, ...row }): ChannelOfMember => ({
+      rows.map(({ slackChannelName, slackHistory, ...row }): ChannelOfMember => ({
         ...row,
-        slack: slackChannelName === null ? null : { channelName: slackChannelName },
+        slack:
+          slackChannelName === null
+            ? null
+            : { channelName: slackChannelName, history: historyStatusOf(slackHistory) },
       })),
     ),
   );

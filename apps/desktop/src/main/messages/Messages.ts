@@ -60,6 +60,7 @@ import {
   type ChangeCatchUpStep,
   endsCachedPass,
   finishChangeCatchUp,
+  pageBelowRun,
   reachedBy,
   type StartedChangeLoad,
   startChangeCatchUp,
@@ -295,10 +296,12 @@ const reactedWith = (
 ) => message.reactions.some((reaction) => reaction.emoji === emoji && reaction.reacted);
 
 /**
- * What one step of the catch-up of changes found: a failure, an answer,
- * or an answer that said more changes follow (`hasMore`).
+ * What a step of catching up the changes did: `more` when more follow,
+ * `more-below` when more follow but every row of the page was the Slack
+ * history copy's, below the run on screen (`pageBelowRun`), which does not count toward
+ * `maxChangeCatchUpPages`.
  */
-type ChangeStepResult = "failed" | "answered" | "more";
+type ChangeStepResult = "failed" | "answered" | "more" | "more-below";
 
 /** The state after a step of the reaction rules, and the request it sends, if any. */
 const applyReactionStep = (
@@ -763,6 +766,11 @@ const makeMessages = Effect.gen(function* () {
         })
         .pipe(Effect.result);
       if (Result.isSuccess(answer)) {
+        const below = pageBelowRun(
+          (yield* Ref.get(state)).channel?.run,
+          load.channelId,
+          answer.success.messages,
+        );
         // What the pages before found deleted counts in the cache too: a
         // page can end between a deleted reply and its parent's copy.
         yield* cache.saveChanges(
@@ -776,7 +784,7 @@ const makeMessages = Effect.gen(function* () {
         );
         yield* noteSuccess(load.accountId, load.token);
         yield* serverAnswered(load.accountId);
-        return answer.success.hasMore ? "more" : "answered";
+        return answer.success.hasMore ? (below ? "more-below" : "more") : "answered";
       }
       yield* loadFailed(
         "Catching up changes to messages",
@@ -807,7 +815,9 @@ const makeMessages = Effect.gen(function* () {
    * it. It stops as `catchUpMessages` does: nothing missing, a load out, a
    * failure, or a load that took what is known no further. It counts the
    * pages in a row that said more follow, so the sixth such step is the
-   * newest page in place of the run (`maxChangeCatchUpPages`).
+   * newest page in place of the run (`maxChangeCatchUpPages`); a page of
+   * the Slack history copy's rows all below the run does not count,
+   * nor break the row: it only says older messages exist.
    */
   const catchUpChanges: Effect.Effect<void> = Effect.gen(function* () {
     let progressed = true;
@@ -825,7 +835,11 @@ const makeMessages = Effect.gen(function* () {
       if (result === "failed") {
         return;
       }
-      pagesWithMore = step.kind === "changes" && result === "more" ? pagesWithMore + 1 : 0;
+      if (step.kind !== "changes" || result === "answered") {
+        pagesWithMore = 0;
+      } else if (result === "more") {
+        pagesWithMore += 1;
+      }
       const knownAfter = (yield* Ref.get(state)).channel?.changesKnown;
       progressed =
         knownAfter !== undefined && (knownBefore === undefined || knownAfter > knownBefore);
@@ -888,12 +902,18 @@ const makeMessages = Effect.gen(function* () {
       yield* catchUp;
     });
 
-  const messagesChanged = (key: ChannelKey, change: number, reactionOnly = false) =>
+  const messagesChanged = (key: ChannelKey, change: number, reactionOnly = false, copied = false) =>
     Effect.gen(function* () {
       // Not told to the window: the number is not in the view.
       const current = yield* Ref.updateAndGet(state, (latest) =>
         raiseLatestChange(latest, key, change),
       );
+      if (isOnScreen(current, key) && copied && current.channel?.run === undefined) {
+        // Messages the Slack history copy wrote into a channel shown with
+        // none: its newest page brings them (no run takes late inserts).
+        yield* checkForNewer;
+        return;
+      }
       if (isOnScreen(current, key) && reactionOnly) {
         // A reaction alone: one read a moment later for every reaction
         // heard meanwhile, at a random time so apps do not read together
@@ -983,7 +1003,8 @@ const makeMessages = Effect.gen(function* () {
   const catchUpCachedChannel = (key: ChannelKey, known: number): Effect.Effect<boolean> =>
     Effect.gen(function* () {
       let from = known;
-      // The pages in a row that said more follow (`maxChangeCatchUpPages`).
+      // The pages in a row that said more follow (`maxChangeCatchUpPages`),
+      // but for pages of the Slack history copy's rows below the run.
       let pagesWithMore = 0;
       // The sequences the pages so far read deleted (`Cache.saveChanges`).
       const deleted = new Set<number>();
@@ -1027,6 +1048,13 @@ const makeMessages = Effect.gen(function* () {
           return !endsCachedPass(answer.failure);
         }
         const reached = reachedBy(answer.success);
+        // Read before the save, which may add the rows: the copy's rows below
+        // the saved run do not count toward dropping it (`pageBelowRun`).
+        const below = pageBelowRun(
+          yield* cache.runSpanOf(key),
+          key.channelId,
+          answer.success.messages,
+        );
         yield* cache.saveChanges(key, answer.success.messages, { from, reached }, deleted);
         // A page can end between a deleted reply and its parent's copy.
         for (const message of answer.success.messages) {
@@ -1042,7 +1070,11 @@ const makeMessages = Effect.gen(function* () {
         if (reached <= from) {
           return true;
         }
-        pagesWithMore = answer.success.hasMore ? pagesWithMore + 1 : 0;
+        if (!answer.success.hasMore) {
+          pagesWithMore = 0;
+        } else if (!below) {
+          pagesWithMore += 1;
+        }
         from = reached;
       }
     });
@@ -2943,9 +2975,16 @@ export class Messages extends Context.Service<
      * (`changeCatchUp.ts`), and this waits for it, unless the notice said
      * `reactionOnly`: then the read starts a moment later
      * (`reactionReadDelayMillis`) and this does not wait. A number already
-     * reached does nothing.
+     * reached does nothing. With `copied` (messages the Slack history copy
+     * wrote) for a channel on screen with no run yet, its newest page is
+     * loaded instead, as nothing could take them as late inserts.
      */
-    messagesChanged(key: ChannelKey, change: number, reactionOnly?: boolean): Effect.Effect<void>;
+    messagesChanged(
+      key: ChannelKey,
+      change: number,
+      reactionOnly?: boolean,
+      copied?: boolean,
+    ): Effect.Effect<void>;
     /**
      * A live connection to `workspaceId` with `session` opened, or passed a
      * check: once the server answers, the account's waiting messages go;

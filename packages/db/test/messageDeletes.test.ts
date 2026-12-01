@@ -774,7 +774,7 @@ describe("a copied history with tombstones", () => {
 
 describe("the reads that pass over tombstones", () => {
   it.live(
-    "still use messages_main_list_idx and messages_thread_idx",
+    "still use messages_main_list_idx, messages_thread_idx and (for the unread count) messages_unread_idx",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -838,7 +838,7 @@ describe("the reads that pass over tombstones", () => {
           assert.include(plans.main, `"Index Name":"messages_main_list_idx"`);
           assert.notInclude(plans.main, `"Index Name":"messages_channel_id_sequence_key"`);
           assert.include(plans.thread, `"Index Name":"messages_thread_idx"`);
-          assert.include(plans.sequences, `"Index Name":"messages_main_list_idx"`);
+          assert.include(plans.sequences, `"Index Name":"messages_unread_idx"`);
           // And they leave the tombstones out.
           const page = yield* listMessagesBefore(access, { before: 2_000, limit: 50 });
           assert.lengthOf(page.messages, 50);

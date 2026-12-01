@@ -25,21 +25,29 @@ import {
   channelMembers,
   channels,
   messageFiles,
+  messageMentions,
   messages,
   slackChannelReads,
   slackChannels,
+  slackHistoryCopies,
+  slackHistoryHolds,
   slackInbox,
   slackMessages,
+  slackLinks,
   slackOAuthAttempts,
   slackPauses,
   slackPeople,
+  slackReactions,
   slackPeopleReads,
   slackTokensToRevoke,
   type WorkspaceRole,
   workspaceInvites,
   workspaceMembers,
   workspaces,
+  messageReactions,
 } from "./schema.ts";
+import { maxSlackHistoryHolds } from "./slackHistory.ts";
+import { lockSlackOf } from "./slackLock.ts";
 import { addToGeneralChannel, peopleKey, restoreConversations } from "./workspaces.ts";
 
 /**
@@ -221,15 +229,19 @@ export const insertMessagesForTests = (input: {
   readonly authorUserId: string;
   readonly count: number;
   readonly parentMessageId?: string;
+  /** Marks them as the Slack history copy's rows (`copied_from_slack`). */
+  readonly copiedFromSlack?: boolean;
 }): Effect.Effect<void, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     const parentMessageId = input.parentMessageId ?? null;
+    const copiedFromSlack = input.copiedFromSlack ?? false;
     yield* drizzle
       .execute(
-        sql`insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, parent_message_id)
+        sql`insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, parent_message_id, copied_from_slack)
           select ${input.workspaceId}::uuid, ${input.channelId}::uuid, latest.sequence + n,
-            ${input.authorUserId}, gen_random_uuid(), 'Message ' || n, ${parentMessageId}::uuid
+            ${input.authorUserId}, gen_random_uuid(), 'Message ' || n, ${parentMessageId}::uuid,
+            ${copiedFromSlack}::boolean
           from generate_series(1, ${input.count}::int) as n,
             (select coalesce(max(sequence), 0) as sequence from ${messages}
               where channel_id = ${input.channelId}::uuid) as latest`,
@@ -490,6 +502,7 @@ export const slackInboxRowsForTests = (workspaceId: string) =>
         state: slackInbox.state,
         attempts: slackInbox.attempts,
         payload: slackInbox.payload,
+        nextTryAt: slackInbox.nextTryAt,
       })
       .from(slackInbox)
       .where(eq(slackInbox.workspaceId, workspaceId))
@@ -754,5 +767,180 @@ export const detachSlackAuthorForTests = (
       .update(messages)
       .set({ slackAuthorId: null })
       .where(eq(messages.id, messageId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Every row of a channel, by sequence, as the Slack history tests check
+ * them: hidden rows included, with whether the history copy wrote each,
+ * and how many `message_mentions` and `message_reactions` rows it has.
+ * For tests only.
+ */
+export const channelRowsForTests = (channelId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* drizzle
+      .select({
+        id: messages.id,
+        sequence: messages.sequence,
+        text: messages.text,
+        parentMessageId: messages.parentMessageId,
+        alsoInChannel: messages.alsoInChannel,
+        deletedAt: messages.deletedAt,
+        createdAt: messages.createdAt,
+        slackHistory: messages.slackHistory,
+        authorUserId: messages.authorUserId,
+        replyCount: messages.replyCount,
+        change: messages.change,
+        mentionRows: sql<number>`(select count(*)::int from ${messageMentions} as mention
+          where mention.message_id = ${messages.id})`,
+        memberReactions: sql<number>`(select count(*)::int from ${messageReactions} as reaction
+          where reaction.message_id = ${messages.id})`,
+        slackReactions: sql<number>`(select count(*)::int from ${slackReactions} as reaction
+          where reaction.message_id = ${messages.id} and not reaction.removed)`,
+      })
+      .from(messages)
+      .where(eq(messages.channelId, channelId))
+      .orderBy(messages.sequence)
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** A link's history copies, oldest first, as the tests check them. For tests only. */
+export const slackHistoryCopiesForTests = (channelId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* drizzle
+      .select({
+        id: slackHistoryCopies.id,
+        state: slackHistoryCopies.state,
+        failure: slackHistoryCopies.failure,
+        waiting: slackHistoryCopies.waiting,
+        top: slackHistoryCopies.top,
+        boundaryTs: slackHistoryCopies.boundaryTs,
+        fromTs: slackHistoryCopies.fromTs,
+        walkTs: slackHistoryCopies.walkTs,
+        walkDone: slackHistoryCopies.walkDone,
+        copiedCount: slackHistoryCopies.copiedCount,
+        version: slackHistoryCopies.version,
+      })
+      .from(slackHistoryCopies)
+      .where(eq(slackHistoryCopies.channelId, channelId))
+      .orderBy(slackHistoryCopies.createdAt)
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Adds `count` Slack people to the workspace, only in Slack, matched to
+ * nobody, for tests of pages with many people. Answers their row ids.
+ * For tests only.
+ */
+export const insertSlackPeopleForTests = (workspaceId: string, count: number) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .execute<{ readonly id: string }>(
+        sql`insert into ${slackPeople}
+            (workspace_id, slack_user_id, name, sort_key, kind, is_external, deleted, match,
+              admin_unmatched)
+          select ${workspaceId}::uuid, 'UMANY' || lpad(n::text, 6, '0'), 'Person ' || n,
+            'person ' || n, 'person', false, false, 'none', false
+          from generate_series(1, ${count}) as n
+          returning id`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.map((row) => row.id);
+  });
+
+/**
+ * Holds the workspace's Slack lock, in a transaction of its own, until
+ * `until` ends: a write that needs the lock meanwhile (a link) waits for
+ * it. For tests only.
+ */
+export const holdSlackLockForTests = (input: {
+  readonly workspaceId: string;
+  readonly until: Effect.Effect<void>;
+}) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        yield* lockSlackOf(tx, input.workspaceId);
+        yield* input.until;
+      }),
+    );
+  });
+
+/**
+ * Fills a workspace's history holds to `maxSlackHistoryHolds` with events
+ * of a channel no link names, due far ahead, so the next hold finds them
+ * full. For tests only.
+ */
+export const fillSlackHistoryHoldsForTests = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .execute(
+        sql`with filler as (
+          insert into ${slackInbox} (workspace_id, event_id, event_type, event_time, payload, next_try_at)
+          select ${workspaceId}::uuid, 'EvFILLER' || md5(random()::text || n::text), 'message', n, '{}'::jsonb,
+            now() + interval '1 day'
+          from generate_series(1, ${maxSlackHistoryHolds}) as n
+          returning id
+        )
+        insert into ${slackHistoryHolds} (inbox_id, workspace_id, slack_channel_id, held_ts, kind)
+        select id, ${workspaceId}::uuid, 'C0000NONE1', '1.000001', 'message' from filler`,
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Makes a channel's history copies look stuck (not moved for an hour) and
+ * ends its workspace's Slack pauses, for the hourly sweep. For tests only.
+ */
+export const ageSlackHistoryCopiesForTests = (input: {
+  readonly workspaceId: string;
+  readonly channelId: string;
+}) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .delete(slackPauses)
+      .where(eq(slackPauses.workspaceId, input.workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+    yield* drizzle
+      .update(slackHistoryCopies)
+      .set({ movedAt: sql`now() - interval '1 hour'` })
+      .where(eq(slackHistoryCopies.channelId, input.channelId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** The live Slack events of a workspace waiting for a history copy, as the tests check them. For tests only. */
+export const slackHistoryHoldsForTests = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* drizzle
+      .select({
+        inboxId: slackHistoryHolds.inboxId,
+        heldTs: slackHistoryHolds.heldTs,
+        kind: slackHistoryHolds.kind,
+      })
+      .from(slackHistoryHolds)
+      .where(eq(slackHistoryHolds.workspaceId, workspaceId))
+      .orderBy(slackHistoryHolds.createdAt)
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Sets a link's boundary, as the link does once it has read the Slack
+ * channel's newest message after its transaction. For tests only.
+ */
+export const setSlackLinkBoundaryForTests = (linkId: string, boundaryTs: string | null) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackLinks)
+      .set({ boundaryTs })
+      .where(eq(slackLinks.id, linkId))
       .pipe(Effect.mapError(toDatabaseError));
   });

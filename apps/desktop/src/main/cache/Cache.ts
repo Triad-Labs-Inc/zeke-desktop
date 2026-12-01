@@ -29,7 +29,7 @@ import {
   previewsFolderNamesIn,
   settleStagedQueue,
 } from "./cacheFiles.ts";
-import type { MessageStretch, ThreadStretch } from "./messageRuns.ts";
+import type { MessageStretch, SequenceSpan, ThreadStretch } from "./messageRuns.ts";
 import { maxKeptFileTries, reduceToQueue } from "./queueFiles.ts";
 import { makePendingRemovals } from "./pendingRemovals.ts";
 import { makePreviewStore, previewCacheMaxBytes } from "./previewFiles.ts";
@@ -1465,6 +1465,15 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
             );
           },
         ),
+      runSpanOf: (key) =>
+        withFile(
+          key.accountId,
+          { ...read, fallback: undefined },
+          (database): SequenceSpan | undefined =>
+            pending.isHidden(key.accountId, key.workspaceId, key.channelId)
+              ? undefined
+              : database.runSpanOf(key.workspaceId, key.channelId),
+        ),
       emptyRun: (key) =>
         Effect.gen(function* () {
           yield* write(key.accountId, false, (database) => {
@@ -1927,6 +1936,12 @@ export class Cache extends Context.Service<
       workspaceId: string,
     ): Effect.Effect<ReadonlyMap<string, number>>;
     /**
+     * The span of channel `key`'s saved run, `undefined` with none (or when
+     * the file cannot be read): the catch-up of changes of a channel not on
+     * screen tells the Slack history copy's rows below it (`pageBelowRun`).
+     */
+    runSpanOf(key: ChannelKey): Effect.Effect<SequenceSpan | undefined>;
+    /**
      * Drops the saved run of channel `key` for an empty one, its rows
      * deleted in the background with the write-ahead log truncated after:
      * its changes are too far behind to catch up, so the next open loads it
@@ -2109,6 +2124,7 @@ export class Cache extends Context.Service<
         saveSummaries: () => Effect.void,
         saveChanges: () => Effect.void,
         changesKnownOfRuns: () => Effect.succeed(new Map<string, number>()),
+        runSpanOf: () => Effect.succeed(undefined),
         emptyRun: () => Effect.void,
         parentGone: (key, parentMessageId) =>
           change(key.accountId, (queue) =>

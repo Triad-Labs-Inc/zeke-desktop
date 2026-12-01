@@ -31,7 +31,14 @@ import {
   slackWorkspaces,
   workspaceMembers,
 } from "./schema.ts";
+import {
+  reserveSlackHistory,
+  resumeSlackHistoryCopies,
+  stampRepliesUntil,
+  stopSlackHistoryCopies,
+} from "./historyBand.ts";
 import { findSlackChannelRow, isSlackIdShape } from "./slackChannels.ts";
+import { isSlackTsAfter } from "./slackMessages.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import {
   activeMember,
@@ -88,8 +95,10 @@ import {
  *   the link would be neither history nor live by its own `ts`. A reply's
  *   own `ts` is never compared with the boundary; its parent's is. The
  *   history copy takes every reply of every thread it copies, whatever
- *   the reply's time; a live reply whose parent is not in Zeke yet is held
- *   (or its parent fetched), never dropped.
+ *   the reply's time (those after the boundary above its band);
+ *   a live reply whose parent is not in Zeke yet is held (or its parent
+ *   fetched), never dropped, unless its parent is older than any history
+ *   copy reaches.
  * - Reading the boundary honours Slack's `Retry-After` for the whole
  *   workspace ({@link pauseSlackLinkBoundaryReads}): no boundary read of
  *   it, the link's or the sweep's, until it is over.
@@ -219,6 +228,12 @@ export interface SlackLinkMade {
   readonly created: boolean;
   /** Who was put in the new channel, its creator included; none for an existing one. */
   readonly addedUserIds: ReadonlyArray<string>;
+  /**
+   * The history copies to queue (`historyBand.ts`): the one the link
+   * started, unless its band does not fit, and, for a pair linked again,
+   * its earlier copies that the unlink stopped, which go on.
+   */
+  readonly historyCopyIds: ReadonlyArray<string>;
 }
 
 /** The names a new channel tries, in order: the name, then `name-2` to `name-20`. */
@@ -338,12 +353,83 @@ const lockedSlackChannel = (
   });
 
 /**
- * Inside the link's transaction: the link row for the pair, made active
- * (a new row, or the pair's earlier one, which keeps `last_seen_ts`),
- * after checking that neither side is in another active link. Its
- * boundary is read after the commit.
+ * Inside the link's transaction, after the channel row's lock: the link
+ * row for the pair, made active (a new row, or the pair's earlier one,
+ * which keeps `last_seen_ts`), after checking that neither side is in
+ * another active link; then the history copy's band (`historyBand.ts`).
+ * A new link copies everything up to its boundary; the same pair linked
+ * again copies what came after the later of its earlier boundary and
+ * `last_seen_ts`, what was missed meanwhile, and an earlier copy the
+ * unlink stopped goes on in its own band (`resumeSlackHistoryCopies`; one
+ * that never started hands the new copy where it would have started).
+ * Answers the link and the copies to queue.
  */
 const activateLink = (
+  tx: Transaction,
+  input: {
+    readonly workspaceId: string;
+    readonly channelId: string;
+    readonly slackChannelId: string;
+    readonly linkedBy: string;
+  },
+) =>
+  Effect.gen(function* () {
+    const earlier = yield* earlierLinkOf(tx, input);
+    const linkId = yield* activateLinkRow(tx, input);
+    const resumed = yield* resumeSlackHistoryCopies(tx, linkId);
+    const fromTs =
+      resumed.fromTs !== undefined
+        ? resumed.fromTs
+        : earlier === undefined
+          ? null
+          : laterTs(earlier.boundaryTs, earlier.lastSeenTs);
+    // A pair linked before with an empty Slack channel copies everything now.
+    const historyCopyId = yield* reserveSlackHistory(
+      tx,
+      { workspaceId: input.workspaceId, channelId: input.channelId, userId: "" },
+      { linkId, fromTs },
+    );
+    const historyCopyIds = [
+      ...resumed.resumedIds,
+      ...(historyCopyId === null ? [] : [historyCopyId]),
+    ];
+    // The link's last statement (every caller commits right after): where
+    // the copies' replies stop is read as close to the commit as can be.
+    yield* stampRepliesUntil(tx, historyCopyIds);
+    return { linkId, historyCopyIds };
+  });
+
+/** The later of two Slack `ts`es, either of which may be missing. */
+const laterTs = (a: string | null, b: string | null) => {
+  if (a === null) {
+    return b;
+  }
+  if (b === null) {
+    return a;
+  }
+  return isSlackTsAfter(b, a) ? b : a;
+};
+
+/** The pair's earlier boundary and last `ts` seen, read before {@link activateLinkRow} writes over them. */
+const earlierLinkOf = (
+  tx: Transaction,
+  input: { readonly channelId: string; readonly slackChannelId: string },
+) =>
+  tx
+    .select({ boundaryTs: slackLinks.boundaryTs, lastSeenTs: slackLinks.lastSeenTs })
+    .from(slackLinks)
+    .where(
+      and(
+        eq(slackLinks.channelId, input.channelId),
+        eq(slackLinks.slackChannelId, input.slackChannelId),
+      ),
+    )
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map((rows) => rows[0]),
+    );
+
+const activateLinkRow = (
   tx: Transaction,
   input: {
     readonly workspaceId: string;
@@ -540,7 +626,7 @@ const linkExisting = (member: WorkspaceMember, access: ChannelAccess, slackChann
         if (slackChannel.isPrivate && channel.visibility !== "private") {
           return yield* new SlackLinkNotPrivate();
         }
-        const linkId = yield* activateLink(tx, {
+        const { linkId, historyCopyIds } = yield* activateLink(tx, {
           workspaceId: member.workspaceId,
           channelId: access.channelId,
           slackChannelId: slackChannel.slackChannelId,
@@ -552,6 +638,7 @@ const linkExisting = (member: WorkspaceMember, access: ChannelAccess, slackChann
           visibility: channel.visibility,
           created: false,
           addedUserIds: [],
+          historyCopyIds,
         } satisfies SlackLinkMade;
       }),
     );
@@ -631,7 +718,7 @@ const linkNew = (member: WorkspaceMember, slackChannelRowId: string) =>
             })),
           )
           .pipe(Effect.mapError(toDatabaseError));
-        const linkId = yield* activateLink(tx, {
+        const { linkId, historyCopyIds } = yield* activateLink(tx, {
           workspaceId: member.workspaceId,
           channelId: created.id,
           slackChannelId: slackChannel.slackChannelId,
@@ -643,6 +730,7 @@ const linkNew = (member: WorkspaceMember, slackChannelRowId: string) =>
           visibility,
           created: true,
           addedUserIds,
+          historyCopyIds,
         } satisfies SlackLinkMade;
       }),
     );
@@ -771,6 +859,7 @@ export const unlinkSlackChannel = (
         if (ended === undefined) {
           return yield* new SlackLinkMissing();
         }
+        yield* stopSlackHistoryCopies(tx, [linkId], "unlinked");
         const [slackChannel] = yield* tx
           .select({ id: slackChannels.id })
           .from(slackChannels)
@@ -814,19 +903,25 @@ export const unlinkSlackChannel = (
 /**
  * Inside the transaction that disconnects the workspace from Slack (an
  * admin's, or Slack's uninstall): every active link is turned off, each
- * keeping its row. One statement through the links' workspace index.
+ * keeping its row, and their history copies stop (`unlinked`). Two
+ * statements: the links through their workspace index, then their copies.
  * Answers the channels that were linked.
  */
 export const unlinkAllSlackLinks = (tx: Transaction, workspaceId: string) =>
-  tx
-    .update(slackLinks)
-    .set({ status: "unlinked", unlinkedAt: sql`now()` })
-    .where(and(eq(slackLinks.workspaceId, workspaceId), eq(slackLinks.status, "active")))
-    .returning({ channelId: slackLinks.channelId })
-    .pipe(
-      Effect.mapError(toDatabaseError),
-      Effect.map((rows) => rows.map((row) => row.channelId)),
+  Effect.gen(function* () {
+    const rows = yield* tx
+      .update(slackLinks)
+      .set({ status: "unlinked", unlinkedAt: sql`now()` })
+      .where(and(eq(slackLinks.workspaceId, workspaceId), eq(slackLinks.status, "active")))
+      .returning({ id: slackLinks.id, channelId: slackLinks.channelId })
+      .pipe(Effect.mapError(toDatabaseError));
+    yield* stopSlackHistoryCopies(
+      tx,
+      rows.map((row) => row.id),
+      "unlinked",
     );
+    return rows.map((row) => row.channelId);
+  });
 
 /** An active link whose boundary is not read yet, with whose tokens can read its channel. */
 export interface SlackLinkToRead {
@@ -1178,3 +1273,78 @@ export const findLinkedChannel = (input: {
       slackChannelId: input.slackChannelId,
     });
   }).pipe(Effect.withSpan("findLinkedChannel"));
+
+/**
+ * The {@link LinkedChannel} of link `linkId`, for the history copy's
+ * steps (`slackHistory.ts`), which act for nobody on the id of our own row
+ * that our own queue message carried. The same rules as
+ * {@link findLinkedChannel}: when the link no longer receives messages,
+ * answers why instead, `unlinked` (the link is not active, or its
+ * workspace is not connected), `slack-channel-closed` (its Slack channel
+ * is deleted) or `slack-channel-archived` (archived, or `gone`: it may come
+ * back), so a copy never writes into it. One
+ * statement through the primary keys and the connected team's row. Never
+ * exported from the package.
+ */
+export const findLinkedChannelOfLink = (
+  linkId: string,
+): Effect.Effect<
+  LinkedChannel | "unlinked" | "slack-channel-closed" | "slack-channel-archived",
+  DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    if (!uuidShape.test(linkId)) {
+      return "unlinked";
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .select({
+        workspaceId: slackLinks.workspaceId,
+        channelId: slackLinks.channelId,
+        linkId: slackLinks.id,
+        slackChannelId: slackLinks.slackChannelId,
+        boundaryTs: slackLinks.boundaryTs,
+        lastSeenTs: slackLinks.lastSeenTs,
+        teamId: slackWorkspaces.slackTeamId,
+        channelVisibility: channels.visibility,
+        slackChannelPrivate: sql<boolean>`coalesce(${slackChannels.isPrivate}, false)`,
+        receives: sql<boolean>`coalesce(not (${slackChannels.gone} or ${slackChannels.isDeleted}
+          or ${slackChannels.isArchived}), false)`,
+        deleted: sql<boolean>`coalesce(${slackChannels.isDeleted}, false)`,
+      })
+      .from(slackLinks)
+      .innerJoin(
+        slackWorkspaces,
+        and(
+          eq(slackWorkspaces.workspaceId, slackLinks.workspaceId),
+          eq(slackWorkspaces.status, "connected"),
+        ),
+      )
+      .innerJoin(
+        channels,
+        and(
+          eq(channels.id, slackLinks.channelId),
+          eq(channels.workspaceId, slackLinks.workspaceId),
+        ),
+      )
+      .leftJoin(
+        slackChannels,
+        and(
+          eq(slackChannels.workspaceId, slackLinks.workspaceId),
+          eq(slackChannels.slackChannelId, slackLinks.slackChannelId),
+        ),
+      )
+      .where(and(eq(slackLinks.id, linkId), eq(slackLinks.status, "active")))
+      .pipe(Effect.mapError(toDatabaseError));
+    if (row === undefined) {
+      return "unlinked";
+    }
+    const { receives, deleted, ...fields } = row;
+    if (receives) {
+      return new LinkedChannel(fields);
+    }
+    // A deleted Slack channel is for good; an archived one, or one the last
+    // read did not see, may come back.
+    return deleted ? "slack-channel-closed" : "slack-channel-archived";
+  }).pipe(Effect.withSpan("findLinkedChannelOfLink"));

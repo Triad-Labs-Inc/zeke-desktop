@@ -529,7 +529,12 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
           [
             unread.messagesChanged(key, notice),
             notifications.messagesChanged(key, notice),
-            messages.messagesChanged(key, notice.change, notice.reactionOnly === true),
+            messages.messagesChanged(
+              key,
+              notice.change,
+              notice.reactionOnly === true,
+              notice.copied === true,
+            ),
           ],
           { concurrency: "unbounded", discard: true },
         ),

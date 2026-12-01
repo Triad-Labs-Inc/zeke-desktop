@@ -12,11 +12,17 @@ import {
   isSlackTs,
   isSlackTsAfter,
   type LinkedChannel,
+  type SlackPersonNamed,
   listSlackChannelReaders,
+  holdSlackEventForHistory,
   pauseSlackMethod,
   recordSkippedSlackMessage,
   saveSlackApp,
   saveSlackPersonFromEvent,
+  slackHistoryReadsThread,
+  slackLiveReadWaiting,
+  noteSlackLiveReadWaiting,
+  clearSlackLiveReadWaiting,
   sendSlackMessage,
   setSlackReaction,
   settleSlackInboxRow,
@@ -31,7 +37,7 @@ import {
 } from "@zeke/db";
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
 import { emojiOfSlackName, slackTextToZeke, slackUserIdsIn } from "@zeke/shared/slackText";
-import { Effect, Option, Predicate, type Redacted, Result, Schema } from "effect";
+import { Data, Effect, Option, Predicate, type Redacted, Result, Schema } from "effect";
 import type { TimeoutError } from "effect/Cause";
 import { Rooms } from "../Rooms.ts";
 import {
@@ -67,17 +73,25 @@ import { toPersonInput } from "./slackUsers.ts";
  *   tried again later without counting an attempt, never dropped and
  *   never written, until the boundary says whether it is history's (at or
  *   before it) or live sync's (after it); `failed` once a day old
- *   (`slackInboxHoldHours`).
+ *   (`slackInboxHoldHours`). This hold (`HeldForBoundary`) is a different
+ *   mechanism from the history copy's (`HeldForHistory`, below): it keeps
+ *   no hold row, only a later try.
  * - `message` (none, `thread_broadcast`, `me_message`, `file_share`'s
  *   text, `bot_message`): a new message, unless its `ts` is at or before
  *   the link's boundary (the history copy's) or the map knows it. Its
  *   author is found in `slack_people`, or read once from Slack
  *   (`users.info`, with `team.info` for another company's name;
- *   `bots.info` for an app) and saved. A reply is judged by its parent's
- *   `ts`, never its own: a parent after the boundary that Zeke lacks is
- *   read from Slack and saved first; one at or before it is history's,
- *   and the reply is held (like an event waiting for its boundary) until
- *   the history copy brings the parent.
+ *   `bots.info` for an app) and saved. Whether a reply is history's or
+ *   live sync's is judged by its parent's `ts`, never its own: a parent
+ *   after the boundary that Zeke lacks is read from Slack and saved
+ *   first; one at or before it is history's. The history copy takes every
+ *   reply of a history thread, whatever its time (those after the
+ *   boundary above the band, in order), so while a running
+ *   copy has still to read the thread, the reply waits for it
+ *   (`HeldForHistory`, `thread`) and is then found in the map or, posted
+ *   since, saved after the copied replies. One whose parent no copy will
+ *   write is dropped, with a fixed log line: its parent is older than the
+ *   copy reaches.
  *   Files are not carried yet: a message of files alone is recorded as
  *   skipped in the map (`recordSkippedSlackMessage`), and a reply to it is
  *   settled at once, never tried again; the copy of files brings both. An
@@ -87,8 +101,11 @@ import { toPersonInput } from "./slackUsers.ts";
  *   detected is no edit), and only when its version (`edited.ts`) is later
  *   than the one Zeke holds, so a retried older edit never writes over a
  *   newer one; an edit with no version is read again from Slack. An edit
- *   of a message Zeke does not have, after the boundary, saves the
- *   message as it is now. A change whose text reads as Zeke has it writes
+ *   of a top-level message Zeke does not have, at or before the boundary,
+ *   waits for the copy to write it (`message`: the copy may have read it
+ *   before the edit), and is dropped once no copy will; any other saves
+ *   the message as it is now (a reply of a history thread waiting for the
+ *   thread first). A change whose text reads as Zeke has it writes
  *   nothing.
  * - `message_deleted`: the delete; one Zeke never saw is recorded, so a
  *   late copy is skipped.
@@ -96,17 +113,19 @@ import { toPersonInput } from "./slackUsers.ts";
  *   standard emoji only (a custom one is skipped), only when its
  *   `event_ts` is later than the last event applied to that reaction; one
  *   whose order cannot be known (no `event_ts`, or the same one the other
- *   way) takes what Slack holds now, read again. An added reaction on a
- *   message Zeke does not have, after the boundary, saves the message
- *   first, a reply too (`liveMessageAt`), with every reaction Slack
- *   shows on it now, each keyed by its Slack person (`reactionsShown`).
- *   Any message read from Slack, not delivered by its own event (a
- *   reaction's, a reply's parent, an edit read again), goes into a public
- *   Zeke channel only once Slack says the channel is public
+ *   way) takes what Slack holds now, read again. A reaction, added or
+ *   taken back, on a message Zeke does not have: at or before the
+ *   boundary it waits for the copy to write it, as an edit does; after
+ *   it, the message is read (`liveMessageAt`) and saved as it is now, a
+ *   reply too (which may first wait for its thread, taking the reaction
+ *   with it, so an add and a removal keep their order), with every
+ *   reaction Slack shows on it now, each keyed by its Slack person
+ *   (`reactionsShown`). Any message read from Slack, not delivered by its
+ *   own event (a reaction's, a reply's parent, an edit read again), goes
+ *   into a public Zeke channel only once Slack says the channel is public
  *   (`conversations.info`, asked once per event in `create`: a read does
  *   not say, and a missed `channel_convert_to_private` must never copy a
- *   private channel's text). A reaction taken back from one Zeke does not have
- *   changes nothing. A new emoji on a
+ *   private channel's text). A new emoji on a
  *   message that carries `maxReactionsPerMessage` different ones already
  *   is not kept: Slack allows more, Zeke shows that many at most, and
  *   Zeke's own reactions count Slack's toward the same limit.
@@ -137,10 +156,21 @@ export interface InboxResult {
   readonly retryInSeconds: number | null;
 }
 
-/** Try the row again in `seconds`. */
-class RetryLater extends Schema.TaggedError<RetryLater>()("RetryLater", {
+/** Try the row (or the history step) again in `seconds`. */
+export class RetryLater extends Schema.TaggedError<RetryLater>()("RetryLater", {
   seconds: Schema.Number,
+  /** Slack asked to wait (`Retry-After`, or the method's pause): the history copy says so. */
+  rateLimited: Schema.optional(Schema.Boolean),
 }) {}
+
+/**
+ * The methods a live read and the history copy share on Slack's slow tier
+ * (1 call a minute for a non-Marketplace app,
+ * https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps):
+ * a live read waiting on one is noted (`noteSlackLiveReadWaiting`), and
+ * the copy steps aside for it.
+ */
+const sharedReadMethods = new Set(["conversations.history", "conversations.replies"]);
 
 /**
  * The link's boundary is not read yet (it is read after the link commits):
@@ -150,15 +180,6 @@ class RetryLater extends Schema.TaggedError<RetryLater>()("RetryLater", {
 class HeldForBoundary extends Schema.TaggedError<HeldForBoundary>()("HeldForBoundary", {}) {}
 
 /**
- * A reply whose thread is history's (its parent is at or before the
- * boundary) and whose parent is not in Zeke yet: held like an event
- * waiting for its boundary (its attempts not counted, `failed` once a day
- * old), until the history copy brings the parent. This is the hook the
- * history copy uses: it copies every reply of the threads it copies, so a
- * held reply it copied is found in the map and writes nothing.
- */
-class HeldForHistory extends Schema.TaggedError<HeldForHistory>()("HeldForHistory", {}) {}
-
 /** The row's work would fail the same way every time: it is `failed` now. */
 class GiveUp extends Schema.TaggedError<GiveUp>()("GiveUp", {}) {}
 
@@ -170,8 +191,32 @@ class GiveUp extends Schema.TaggedError<GiveUp>()("GiveUp", {}) {}
 export const holdSeconds = (receivedAt: Date, now: Date) =>
   now.getTime() - receivedAt.getTime() < 10 * 60 * 1000 ? 60 : 15 * 60;
 
+/**
+ * The event waits for the history copy (`holdSlackEventForHistory`), in
+ * one of two ways (`kind`): `message`, the copy is to write Slack message
+ * `heldTs` and has not yet (an edit or a reaction of a message at or
+ * before the boundary: the copy may read it before the change); `thread`,
+ * the copy has still to read every reply of the thread of parent
+ * `heldTs` (a history thread: its parent is at or before the boundary),
+ * and every event about a reply of it (the reply, its edit, a reaction)
+ * waits until it has. The copy takes every reply of every thread it
+ * copies, those after the boundary above the band in their order, so a
+ * reply it took is found in the map and writes nothing; one
+ * posted after it read the thread is written then, after them.
+ */
+class HeldForHistory extends Data.TaggedError("HeldForHistory")<{
+  readonly linked: LinkedChannel;
+  readonly heldTs: string;
+  readonly kind: "message" | "thread";
+}> {}
+
+/** Fails with `hold` when `held`: the event waits for the history copy. */
+const holdWhen = (held: boolean, hold: HeldForHistory): Effect.Effect<void, HeldForHistory> =>
+  held ? Effect.fail(hold) : Effect.void;
+
 /** The backoff of a row's `attempts`-th try: 30 seconds, doubling, at most an hour. */
-const backoffSeconds = (attempts: number) => Math.min(30 * 2 ** Math.max(attempts - 1, 0), 3600);
+export const backoffSeconds = (attempts: number) =>
+  Math.min(30 * 2 ** Math.max(attempts - 1, 0), 3600);
 
 /** The namespace of the names `client_message_id` takes for messages from Slack. */
 const slackMessageNamespace = "c32acdb5-2379-4a93-9bfc-dd929d64d9a5";
@@ -245,7 +290,7 @@ const SlackMessageReaction = Schema.Struct({
 });
 
 /** A message object, with what is read of it (https://docs.slack.dev/reference/events/message). */
-const SlackMessage = Schema.Struct({
+export const SlackMessage = Schema.Struct({
   type: Schema.optional(Schema.String),
   subtype: optionalText,
   ts: Schema.String,
@@ -260,9 +305,34 @@ const SlackMessage = Schema.Struct({
   attachments: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
 });
 
-type SlackMessage = typeof SlackMessage.Type;
+export type SlackMessage = typeof SlackMessage.Type;
 
 const decodeMessage = Schema.decodeUnknownOption(SlackMessage);
+
+/**
+ * A Slack text read into Zeke's Markdown (`slackText.ts`), each person it
+ * names written as a mention of the member matched to them, else by
+ * their name, from `named` (the people it names, read from our rows).
+ * Live messages and the history copy read texts the same way.
+ */
+export const zekeTextWithPeople = (
+  slackText: string,
+  named: ReadonlyArray<SlackPersonNamed>,
+): string => {
+  const people = new Map(named.map((person) => [person.slackUserId, person]));
+  // Postgres refuses a NUL in a text: Slack's text never keeps one, nor a lone surrogate.
+  return slackTextToZeke(slackText.replaceAll("\u0000", "").toWellFormed(), {
+    person: (slackUserId) => {
+      const person = people.get(slackUserId);
+      if (person === undefined) {
+        return undefined;
+      }
+      return person.matchedUserId === null
+        ? { kind: "name", name: person.name }
+        : { kind: "member", userId: person.matchedUserId };
+    },
+  });
+};
 
 /** The Slack version of `message`'s text: when it was edited last, else its own `ts`. */
 const editedTsOf = (message: SlackMessage) => {
@@ -270,7 +340,8 @@ const editedTsOf = (message: SlackMessage) => {
   return edited !== undefined && edited !== null && isSlackTs(edited) ? edited : null;
 };
 
-const versionOf = (message: SlackMessage) => editedTsOf(message) ?? message.ts;
+/** A message's text version, for the order of edits: `edited.ts`, else its `ts`. */
+export const versionOf = (message: SlackMessage) => editedTsOf(message) ?? message.ts;
 
 /**
  * Whether Slack's `message` shows `slackUserId`'s reaction `name` now, as
@@ -315,7 +386,12 @@ const decodeMessageEvent = Schema.decodeUnknownOption(MessageEvent);
 const decodeReactionEvent = Schema.decodeUnknownOption(ReactionEvent);
 
 /** The message subtypes that are a new message (`file_share`: its text; its files come later). */
-const newMessageSubtypes = new Set(["thread_broadcast", "me_message", "file_share", "bot_message"]);
+export const newMessageSubtypes = new Set([
+  "thread_broadcast",
+  "me_message",
+  "file_share",
+  "bot_message",
+]);
 
 const hasActions = (value: unknown) =>
   typeof value === "object" &&
@@ -406,7 +482,7 @@ export const slackPermalinkOf = (url: string): string | null => {
 };
 
 /** A message's Slack text: its `text`, else its first attachment's fallback. */
-const slackTextOf = (message: SlackMessage) => {
+export const slackTextOf = (message: SlackMessage) => {
   const text = message.text ?? "";
   if (text.trim() !== "") {
     return text;
@@ -463,6 +539,17 @@ const fromEvent = (eventTime: number): Origin => ({
 /** The same event's origin, for a message read from Slack. */
 const readOf = (origin: Origin): Origin => ({ ...origin, readFromSlack: true });
 
+/** How long the copy steps aside for a live read waiting on the same method. */
+const liveReadYieldSeconds = 60;
+
+/**
+ * For the history copy (`slackHistory.ts`), whose step is tried again
+ * whole: work that would fail the same way every time (`GiveUp`) waits an
+ * hour instead of failing a row.
+ */
+const forCopy = <A>(effect: Effect.Effect<A, RetryLater | GiveUp>) =>
+  effect.pipe(Effect.catchTag("GiveUp", () => Effect.fail(new RetryLater({ seconds: 3600 }))));
+
 export const makeSlackInbound = (deps: SlackInboundDeps) => {
   const { slackApi, rooms } = deps;
 
@@ -497,11 +584,26 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       token: Redacted.Redacted,
       reader: SlackChannelReader,
     ) => Effect.Effect<A, SlackCallFailure>,
+    byCopy = false,
   ): Effect.Effect<Option.Option<A>, RetryLater | GiveUp> =>
     Effect.gen(function* () {
+      // Live reads win the slow tier: a live read that has to wait notes
+      // it, and the copy does not spend the method's call while one does.
+      const shared = sharedReadMethods.has(method);
+      const liveWaits = shared && !byCopy;
+      if (
+        shared &&
+        byCopy &&
+        (yield* query(slackLiveReadWaiting(linked.workspaceId, method), attempts))
+      ) {
+        return yield* new RetryLater({ seconds: liveReadYieldSeconds, rateLimited: true });
+      }
       const paused = yield* query(slackPauseLeft(linked.workspaceId, method), attempts);
       if (paused > 0) {
-        return yield* new RetryLater({ seconds: paused });
+        if (liveWaits) {
+          yield* query(noteSlackLiveReadWaiting(linked.workspaceId, method), attempts);
+        }
+        return yield* new RetryLater({ seconds: paused, rateLimited: true });
       }
       const readers = yield* query(listSlackChannelReaders(linked), attempts);
       for (const reader of readers) {
@@ -509,6 +611,9 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           .withReaderToken(linked.workspaceId, reader, (token) => call(token, reader))
           .pipe(Effect.result);
         if (Result.isSuccess(answer)) {
+          if (liveWaits) {
+            yield* query(clearSlackLiveReadWaiting(linked.workspaceId, method), attempts);
+          }
           return Option.some(answer.success);
         }
         const failure = answer.failure;
@@ -517,8 +622,11 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
             pauseSlackMethod(linked.workspaceId, method, failure.retryAfterSeconds),
             attempts,
           );
+          if (liveWaits) {
+            yield* query(noteSlackLiveReadWaiting(linked.workspaceId, method), attempts);
+          }
           yield* Effect.logWarning("A Slack read was rate limited; the event waits.");
-          return yield* new RetryLater({ seconds: failure.retryAfterSeconds });
+          return yield* new RetryLater({ seconds: failure.retryAfterSeconds, rateLimited: true });
         }
         if (Predicate.isTagged(failure, "SlackUnavailable")) {
           return yield* new RetryLater({ seconds: backoffSeconds(attempts) });
@@ -603,19 +711,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
   const zekeTextOf = (linked: LinkedChannel, slackText: string, attempts: number) =>
     Effect.gen(function* () {
       const named = yield* query(findSlackPeopleNamed(linked, slackUserIdsIn(slackText)), attempts);
-      const people = new Map(named.map((person) => [person.slackUserId, person]));
-      // Postgres refuses a NUL in a text: Slack's text never keeps one, nor a lone surrogate.
-      return slackTextToZeke(slackText.replaceAll("\u0000", "").toWellFormed(), {
-        person: (slackUserId) => {
-          const person = people.get(slackUserId);
-          if (person === undefined) {
-            return undefined;
-          }
-          return person.matchedUserId === null
-            ? { kind: "name", name: person.name }
-            : { kind: "member", userId: person.matchedUserId };
-        },
-      });
+      return zekeTextWithPeople(slackText, named);
     });
 
   /** Who the room says is online, only for a text with `<!here>`. */
@@ -626,10 +722,26 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
     effect.pipe(Effect.provideService(Rooms, rooms));
 
   /**
+   * A reply in a history thread (its parent at or before the boundary)
+   * waits while a running copy has still to read every reply of that
+   * thread ({@link HeldForHistory}, `thread`); otherwise it goes on.
+   */
+  const holdForThread = (
+    linked: LinkedChannel,
+    threadTs: string,
+    attempts: number,
+  ): Effect.Effect<void, RetryLater | HeldForHistory | GiveUp> =>
+    Effect.gen(function* () {
+      const reads = yield* query(slackHistoryReadsThread(linked, threadTs), attempts);
+      yield* holdWhen(reads, new HeldForHistory({ linked, heldTs: threadTs, kind: "thread" }));
+    });
+
+  /**
    * A reply whose parent is not in Zeke: a live parent is read from Slack
    * and saved, then the reply (a parent read already is tried again
-   * later); a parent at or before the boundary is history's, and the
-   * reply is held for the history copy ({@link HeldForHistory}).
+   * later); a parent at or before the boundary is history's, and no
+   * copy will bring it any more (`create` held the reply while one would):
+   * the reply is dropped.
    */
   const waitForParent = (
     linked: LinkedChannel,
@@ -640,8 +752,10 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
     parentFetched: boolean,
   ): Effect.Effect<void, RetryLater | HeldForHistory | GiveUp> =>
     Effect.gen(function* () {
-      if (threadTs !== null && !isLive(linked, threadTs)) {
-        return yield* new HeldForHistory();
+      if (threadTs !== null && !parentFetched && !isLive(linked, threadTs)) {
+        return yield* Effect.logInfo(
+          "A Slack reply whose thread is older than the copied history was skipped.",
+        );
       }
       if (threadTs === null || parentFetched) {
         return yield* new RetryLater({ seconds: backoffSeconds(attempts) });
@@ -680,11 +794,15 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       }
       const threadTs = threadOf(message);
       // A message of the channel at or before the boundary is the history
-      // copy's. A reply is never judged by its own `ts`: one in an older
-      // thread is saved now when its parent is in Zeke, else held for the
-      // history copy (`waitForParent`).
+      // copy's. A reply at or before it is the copy's while a copy that
+      // reads its thread runs: it waits for the copy to write it. Any
+      // other reply is saved once its parent is in Zeke, judged by the
+      // parent's `ts` (`waitForParent`).
       if (threadTs === null && !isLive(linked, message.ts)) {
         return;
+      }
+      if (threadTs !== null && !isLive(linked, threadTs)) {
+        yield* holdForThread(linked, threadTs, attempts);
       }
       if (origin.readFromSlack && !(yield* stillPublic(linked, attempts, origin))) {
         return;
@@ -839,7 +957,14 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       );
       if (outcome.kind === "edited") {
         yield* tellOf(tellMessageEdited(outcome.place, outcome.edited));
-      } else if (outcome.kind === "unmapped" && isLiveMessage(linked, message)) {
+      } else if (outcome.kind === "unmapped") {
+        // A message of the channel at or before the boundary is the copy's
+        // to write; a reply goes through `create`, which holds it for its
+        // thread while the copy reads it.
+        yield* holdWhen(
+          threadOf(message) === null && !isLive(linked, message.ts),
+          new HeldForHistory({ linked, heldTs: message.ts, kind: "message" }),
+        );
         yield* create(linked, message, attempts, origin);
       }
     });
@@ -1029,11 +1154,19 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       if (outcome.kind === "unknown-order") {
         outcome = yield* reactAsSlackHolds;
       }
-      // A reaction carries only the message's own `ts`. One at or before the
-      // boundary is history's whatever it is (a reply's parent is older
-      // still); a later one is read, and `create` judges a reply by its parent.
       let othersChanged: SlackReactionChanged | undefined;
-      if (outcome.kind === "unmapped" && on && isLive(linked, ts)) {
+      // A reaction carries only the message's own `ts`: a message at or
+      // before the boundary is the copy's to write (a reply's parent is
+      // older still), and the reaction waits for it. A later one is read
+      // and saved as it is now, whether the reaction was added or taken
+      // back, and `create` judges a reply by its parent (a reply that
+      // waits for its thread takes this event with it, so an add and a
+      // removal keep their order).
+      yield* holdWhen(
+        outcome.kind === "unmapped" && !isLive(linked, ts),
+        new HeldForHistory({ linked, heldTs: ts, kind: "message" }),
+      );
+      if (outcome.kind === "unmapped") {
         const found = yield* liveMessageAt(linked, ts, attempts);
         if (Option.isSome(found)) {
           // `create` asks Slack whether the channel is private first.
@@ -1146,6 +1279,56 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
     });
 
   /**
+   * Holds a row for the history copy (`HeldForHistory`), or settles it as
+   * what the hold found: nothing left to wait for (the row is worked again
+   * in a second), no copy that will write its message (the event is
+   * dropped), or too many held already (tried again later, as an event
+   * waiting for its boundary is: its tries not counted, `failed` a day
+   * old; never dropped).
+   */
+  const holdRow = (
+    row: { readonly id: string; readonly attempts: number; readonly receivedAt: Date },
+    hold: HeldForHistory,
+  ) =>
+    query(
+      holdSlackEventForHistory(hold.linked, {
+        inboxId: row.id,
+        heldTs: hold.heldTs,
+        kind: hold.kind,
+      }),
+      row.attempts,
+    ).pipe(
+      Effect.flatMap((held): Effect.Effect<SlackInboxOutcome | "held"> => {
+        if (held === "held") {
+          return Effect.succeed("held");
+        }
+        if (held === "ready") {
+          return Effect.succeed({ kind: "retry", delaySeconds: 1 });
+        }
+        if (held === "full") {
+          return Effect.logWarning(
+            "A Slack event waits: too many events are held for the history copy.",
+          ).pipe(
+            Effect.as<SlackInboxOutcome>({
+              kind: "hold",
+              delaySeconds: holdSeconds(row.receivedAt, new Date()),
+            }),
+          );
+        }
+        // `not-copying`: no copy will write its message; the event is dropped.
+        return Effect.logInfo(
+          "A Slack event waited for a message no history copy will write; it was dropped.",
+        ).pipe(Effect.as<SlackInboxOutcome>({ kind: "done" }));
+      }),
+      Effect.catchTag("RetryLater", (later) =>
+        Effect.succeed<SlackInboxOutcome | "held">({
+          kind: "retry",
+          delaySeconds: later.seconds,
+        }),
+      ),
+    );
+
+  /**
    * Works the stored events `rowIds` (one queue batch): claims those still
    * to do, works them in order, settles each, and answers when each queue
    * message should come back. Never fails: a failure tries the row again
@@ -1167,18 +1350,14 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       }
       const due = new Map<string, number | null>();
       for (const row of claimed) {
-        const outcome: SlackInboxOutcome = yield* handle(row).pipe(
-          Effect.as<SlackInboxOutcome>({ kind: "done" }),
+        const handled = yield* handle(row).pipe(
+          Effect.as<SlackInboxOutcome | "held">({ kind: "done" }),
+          Effect.catchTag("HeldForHistory", (hold) => holdRow(row, hold)),
           Effect.catchTag("RetryLater", (later) =>
             Effect.succeed<SlackInboxOutcome>({ kind: "retry", delaySeconds: later.seconds }),
           ),
           Effect.catchTags({
             HeldForBoundary: () =>
-              Effect.sync((): SlackInboxOutcome => ({
-                kind: "hold",
-                delaySeconds: holdSeconds(row.receivedAt, new Date()),
-              })),
-            HeldForHistory: () =>
               Effect.sync((): SlackInboxOutcome => ({
                 kind: "hold",
                 delaySeconds: holdSeconds(row.receivedAt, new Date()),
@@ -1194,6 +1373,12 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
             ),
           ),
         );
+        if (handled === "held") {
+          // The row waits for the history copy, which sends it again.
+          due.set(row.id, null);
+          continue;
+        }
+        const outcome = handled;
         const settled = yield* deps
           .run(settleSlackInboxRow(row.id, outcome))
           .pipe(
@@ -1236,5 +1421,37 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       return rowIds.map((rowId) => ({ rowId, retryInSeconds: due.get(rowId) ?? null }));
     });
 
-  return { take };
+  /**
+   * The history copy reads Slack and Slack's people the same way as live
+   * events: the first token of the channel that answers, Slack's pauses, a
+   * revoked token marked and the next tried.
+   */
+  const reading = {
+    readSlack: <A>(
+      linked: LinkedChannel,
+      method: string,
+      attempts: number,
+      call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
+    ) => forCopy(readSlack(linked, method, attempts, call, true)),
+    authorOf: (
+      linked: LinkedChannel,
+      who: { readonly user: string | null; readonly botId: string | null },
+      attempts: number,
+    ) => forCopy(authorOf(linked, who, attempts)),
+    /**
+     * Before the copy writes into a public Zeke channel: whether Slack
+     * says the channel is private now (`stillPublic`, which turns the link
+     * off when it is). The copy reads Slack with a token, not from an
+     * event that says the channel's kind.
+     */
+    stillPublic: (linked: LinkedChannel) =>
+      forCopy(stillPublic(linked, 1, readOf(fromEvent(Math.floor(Date.now() / 1000))))),
+    /** A link Zeke last read as private to a public Zeke channel: turned off, as live does. */
+    turnOffPublicLink: (linked: LinkedChannel) =>
+      forCopy(
+        turnOffPublicLink(linked.teamId, linked.slackChannelId, 1, Math.floor(Date.now() / 1000)),
+      ),
+  };
+
+  return { take, reading };
 };

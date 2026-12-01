@@ -292,6 +292,16 @@ export type LiveChangedMessage = typeof LiveChangedMessage.Type;
  * an app may wait a moment before reading it, and read a burst of
  * reactions at once. An edit's or a delete's notice never carries it, and
  * an app that does not know it reads at once, as before.
+ *
+ * `copied` is `true` when the change is messages the Slack history copy
+ * wrote into the channel: new rows, below every live message, each
+ * stamped with a change of its own, so the read of changes brings them.
+ * An app holding a span of sequences they fall in takes them as late
+ * inserts (`messageRuns.ts` in the desktop app), and one holding nothing
+ * of the channel loads its newest page. It goes with `countsChanged` and,
+ * as `deletedSequence`, the lowest sequence written, since someone whose
+ * read position is behind it now has more unread; never a mention. An
+ * app that does not know it reads the changes as for an edit.
  */
 export const LiveMessagesChanged = Schema.TaggedStruct("MessagesChanged", {
   channelId: ChannelId,
@@ -302,6 +312,7 @@ export const LiveMessagesChanged = Schema.TaggedStruct("MessagesChanged", {
   countsChanged: Schema.optionalKey(Schema.Boolean),
   deletedSequence: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   reactionOnly: Schema.optionalKey(Schema.Boolean),
+  copied: Schema.optionalKey(Schema.Boolean),
 });
 
 export type LiveMessagesChanged = typeof LiveMessagesChanged.Type;

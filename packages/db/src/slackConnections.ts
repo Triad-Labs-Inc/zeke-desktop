@@ -112,7 +112,8 @@ import {
  * Lock order, extending the one beside `lockMemberRows`, kept by every
  * Slack write (here, in `slackPeople.ts`, `slackPeopleReads.ts`,
  * `slackChannels.ts`, `slackChannelReads.ts`, `slackLinks.ts`,
- * `slackMessages.ts` and `slackAuthors.ts`):
+ * `historyBand.ts`, `slackMessages.ts`, `slackAuthors.ts` and
+ * `slackHistory.ts`):
  *
  * 1. member rows (`lockMemberRows`): the actor's (`lockActor`), plus
  *    for an admin's choice of a member in the People tab
@@ -134,10 +135,13 @@ import {
  * 10. `slack_channels` rows;
  * 11. `slack_channel_departures` rows, then `slack_channel_members` rows;
  * 12. `slack_links` rows;
- * 13. the revocation queue's rows;
- * 14. `slack_messages` rows (the map of a linked channel's messages);
- * 15. that channel's `messages`, `message_reactions` and `slack_reactions`
- *     rows (whose "channel lock" is the channel row of step 2).
+ * 13. `slack_history_copies` rows (a link's history copies);
+ * 14. the revocation queue's rows;
+ * 15. `slack_messages` rows (the map of a linked channel's messages);
+ * 16. that channel's `messages`, `message_reactions` and `slack_reactions`
+ *     rows (whose "channel lock" is the channel row of step 2);
+ * 17. `slack_history_holds` rows, then the `slack_inbox` rows they name
+ *     (live events held for a history copy).
  *
  * A write skips the steps it does not need and never goes back to an
  * earlier one. The channel writes that touch many of these, in that
@@ -145,7 +149,8 @@ import {
  * writes the read's row, the person reads, the channels, departures and
  * memberships, the links); a channel id that changes (`mergeChannelIds`,
  * inside that event: the channel rows, then the departures moved, the
- * memberships, the links; the id update or delete cascades into
+ * memberships, the links, then the map and the history holds moved; the
+ * id update or delete cascades into
  * memberships and links ahead of the departures, which cannot deadlock:
  * every writer of departures or channel rows holds the Slack lock, and
  * the writes without it, an account ending, touch neither and take
@@ -200,16 +205,38 @@ import {
  * share lock, then takes nothing the order has passed, where a
  * `channel_id_changed` that holds the row and updates the link would
  * otherwise wait on the link this write holds), then updates its link row
- * (12), then reads and writes the map (14) and the channel's messages
- * and reactions (15), as a send does after its member row. The
+ * (12), then reads and writes the map (15) and the channel's messages
+ * and reactions (16), as a send does after its member row. The
  * author rewrite locks one channel row per batch (2) and clears a
  * person's flag in its own transaction (3, 8). A write of a Slack person for an event (an app, a person read with
  * `users.info`) is its own transaction (3, 8) before it, holding no
  * channel row. The rewrite of a person's messages after their match
  * changed (`slackAuthors.ts`) locks one channel row at a time, then that
- * channel's messages and reactions (2, 15), and clears the person's flag
- * in a transaction of its own (3, 8). The inbox (`slack_inbox`) and the pauses (`slack_pauses`) are written one
- * statement at a time, never inside another write.
+ * channel's messages and reactions (2, 16), and clears the person's flag
+ * in a transaction of its own (3, 8).
+ *
+ * Slack's history (`historyBand.ts`, `slackHistory.ts`) holds the channel
+ * row as an event's write does and never takes the Slack lock or a member
+ * row after it. A link reserves the copy's band inside its own
+ * transaction, after the link row: the pair's stopped copies (13,
+ * `resumeSlackHistoryCopies`), the new copy row (13), then the band's
+ * hidden row and the read positions (16). A copy's step, its start and an
+ * event held for it lock the channel row, (a step) its authors' and
+ * reactors' `slack_people` rows for share in `id` order, the Slack
+ * channel's row for share and the link row (`lockLinkedWithAuthors`, 2,
+ * 8, 10 and 12), then the copy row (13), then
+ * the map (15) and the channel's messages and reactions (16), then the
+ * holds and their inbox rows (17); a step that finds the link turned off
+ * or its Slack channel closed (read without a lock) ends the copy row
+ * instead (13). Every write that turns a link off (an unlink, a
+ * disconnect, `now-private`, another link taking the Slack channel, a
+ * connection to another Slack workspace) fails its copies after the link
+ * rows (12, 13; `stopSlackHistoryCopies`). {@link failSlackHistoryCopy}
+ * locks one copy row alone.
+ * Otherwise the inbox (`slack_inbox`) and the pauses (`slack_pauses`) are
+ * written one statement at a time, never inside another write: a
+ * consumer settling its row holds nothing else, so it never waits in a
+ * circle with a step.
  *
  * Revoking. Every path that drops a token moves it to
  * `slack_tokens_to_revoke` in its own transaction, encrypted as it was:

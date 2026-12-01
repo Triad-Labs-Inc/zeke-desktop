@@ -18,6 +18,7 @@ import {
   removeCacheFolders,
   toLayout10,
   toLayout13,
+  toLayout14,
 } from "./cacheFakes.ts";
 
 /**
@@ -707,6 +708,8 @@ describe("edits in the cache", () => {
       ALTER TABLE messages DROP COLUMN files;
       ALTER TABLE messages DROP COLUMN files_not_copied;
       ALTER TABLE unsent_messages DROP COLUMN files;
+      ALTER TABLE messages DROP COLUMN slack_history;
+      ALTER TABLE messages DROP COLUMN copied_from_slack;
       ALTER TABLE messages DROP COLUMN slack_author;
       ALTER TABLE messages DROP COLUMN open_in_slack;
       ALTER TABLE messages DROP COLUMN from_slack;
@@ -1309,5 +1312,91 @@ describe("messages from Slack in the cache", () => {
     database.saveMessages(engine, generalId, pageAt([renamed("Old name", 0)], 1, 0));
     assert.strictEqual(nameRead(), "Dana Okafor-Reyes");
     database.close();
+  });
+});
+
+/** A message the history copy wrote, read in the catch-up of changes with change `change`. */
+const copied = (message: Message, change: number): Message => ({
+  ...message,
+  change,
+  slackHistory: true,
+});
+
+describe("late inserts in the cache (the Slack history copy)", () => {
+  it("add a changed message the run does not hold inside its span, leave one below it, and keep it a copy", () => {
+    const { database } = openFile();
+    database.saveMessages(engine, generalId, pageAt([written(10), written(100)], 100, 0));
+    database.saveChanges(
+      engine,
+      generalId,
+      [copied(written(60), 1), copied(written(40), 2), copied(written(5), 3)],
+      { from: 0, reached: 3 },
+    );
+    const read = cachedMessages(database.newestMessages(engine, generalId, 50));
+    assert.deepStrictEqual(
+      read.map((message) => [message.sequence, message.slackHistory === true]),
+      [
+        [10, false],
+        [40, true],
+        [60, true],
+        [100, false],
+      ],
+    );
+    // A stale page read before them brings nothing back over them.
+    database.saveMessages(engine, generalId, pageAt([written(10), written(100)], 100, 0));
+    assert.strictEqual(cachedMessages(database.newestMessages(engine, generalId, 50)).length, 4);
+    database.close();
+  });
+
+  it("add a plain reply only to a thread the run knows", () => {
+    const { database } = openFile();
+    const parent = { ...written(20), thread: threadOf(1, 21) };
+    const other = { ...written(30), thread: threadOf(1, 31) };
+    // The feed carries the first thread's reply, so the run knows that thread.
+    database.saveMessages(
+      engine,
+      generalId,
+      feed([parent, replyTo(parent, 21, 1), other, written(40)], 19),
+    );
+    database.saveMessages(engine, generalId, pageAt([written(19), written(40)], 40, 0));
+    database.saveChanges(
+      engine,
+      generalId,
+      [copied(replyTo(parent, 25, 2), 1), copied(replyTo(other, 35, 2), 2)],
+      { from: 0, reached: 2 },
+    );
+    assert.deepStrictEqual(
+      database
+        .threadPage(engine, generalId, parent, undefined, 50)
+        ?.replies.map((entry) => entry.sequence),
+      [21, 25],
+    );
+    assert.deepStrictEqual(
+      database
+        .threadPage(engine, generalId, other, undefined, 50)
+        ?.replies.map((entry) => entry.sequence) ?? [],
+      [],
+    );
+    database.close();
+  });
+
+  it("keep the runs of a file of layout 14: its rows were no copies", () => {
+    const { filePath, database } = openFile();
+    database.saveMessages(engine, generalId, pageAt([copied(written(1), 1), written(2)], 2, 1));
+    assert.isTrue(cachedMessages(database.newestMessages(engine, generalId, 50))[0]?.slackHistory);
+    database.close();
+    toLayout14(filePath);
+    const reopened = openCacheDatabase(filePath);
+    assert.deepStrictEqual(
+      cachedMessages(reopened.newestMessages(engine, generalId, 50)).map((message) => [
+        message.sequence,
+        message.slackHistory,
+      ]),
+      [
+        [1, undefined],
+        [2, undefined],
+      ],
+    );
+    reopened.close();
   });
 });

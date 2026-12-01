@@ -837,6 +837,60 @@ describe("Changes in a saved channel not on screen", () => {
       }),
   );
 
+  it.effect("read a long Slack history copy below the saved run through, and keep the run", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, messageRoutes, plans } = setup;
+      // A band in #plans, copied rows just under its top, then live ones:
+      // the saved run starts inside the band.
+      const top = messageRoutes.reserveBand(plans, 5_000);
+      for (let index = 60; index >= 1; index -= 1) {
+        messageRoutes.copyIntoBand(plans, top - 2 * index, `Copied ${index}`);
+      }
+      for (let index = 0; index < 5; index += 1) {
+        messageRoutes.post(plans, grace, `Live ${index}`);
+      }
+      /** The saved run's first sequence of #plans in Ada's cache file, `null` for none. */
+      const savedRunFirst = () => {
+        const raw = new DatabaseSync(path.join(setup.folder, cacheFileName(ada.id)), {
+          readOnly: true,
+        });
+        try {
+          const [row] = raw
+            .prepare("SELECT run_first FROM channels WHERE channel_id = ?")
+            .all(plans.id);
+          return row?.["run_first"] ?? null;
+        } finally {
+          raw.close();
+        }
+      };
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* showChannel(setup, plans.id);
+          yield* showChannel(setup, setup.general.id);
+          const first = savedRunFirst();
+          assert.isNotNull(first);
+          const readsBefore = changeReads(world).length;
+          // More pages of changes than drop a run, all the copy's, below it.
+          for (
+            let index = 0;
+            index < (maxChangeCatchUpPages + 2) * messageChangesMaxLimit;
+            index += 1
+          ) {
+            messageRoutes.copyIntoBand(plans, top - 1_000 - index, `Older ${index}`);
+          }
+          tellChanged(setup, plans.id, messageRoutes.latestChangeOf(plans.id));
+          yield* waitOutPassDelay;
+          yield* settleALot;
+          assert.isAbove(changeReads(world).length - readsBefore, maxChangeCatchUpPages);
+          assert.strictEqual(savedRunFirst(), first);
+        }),
+      );
+    }),
+  );
+
   it.effect(
     "take a parent's summary back when a page ends between its deleted reply, past the run, and the parent",
     () =>

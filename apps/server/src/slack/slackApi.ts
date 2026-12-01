@@ -409,6 +409,16 @@ const OneMessageAnswer = Schema.Struct({
   messages: Schema.Array(Schema.Unknown),
 });
 
+/** A page of messages with Slack's `has_more` and next cursor. */
+const MessagesPageAnswer = Schema.Struct({
+  ok: Schema.Literal(true),
+  messages: Schema.Array(Schema.Unknown),
+  has_more: Schema.optional(Schema.Boolean),
+  response_metadata: Schema.optional(
+    Schema.Struct({ next_cursor: Schema.optional(Schema.String) }),
+  ),
+});
+
 const PermalinkAnswer = Schema.Struct({ ok: Schema.Literal(true), permalink: Schema.String });
 
 const ChannelInfoAnswer = Schema.Struct({
@@ -562,6 +572,48 @@ export interface SlackApi {
     input: { readonly slackChannelId: string; readonly ts: string; readonly threadTs?: string },
   ) => Effect.Effect<unknown, SlackCallFailure>;
   /**
+   * `conversations.history` by time, for the history copy: the messages
+   * of the main list at or before `latest` (`inclusive`) and after
+   * `oldest`, newest first, at most `limit` (Slack recommends no more
+   * than 200), and whether more are older. Tier 3 for internal and
+   * Marketplace apps; a commercially distributed app outside the
+   * Marketplace ("unlisted") gets one call a minute and at most 15
+   * messages a call, whatever `limit` asks
+   * (https://docs.slack.dev/reference/methods/conversations.history,
+   * https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps).
+   * The copy reads as many as Slack answers and waits out `Retry-After`.
+   */
+  readonly historyPage: (
+    token: Redacted.Redacted,
+    input: {
+      readonly slackChannelId: string;
+      readonly latest: string;
+      readonly inclusive: boolean;
+      readonly oldest: string;
+      readonly limit: number;
+    },
+  ) => Effect.Effect<SlackMessagesPage, SlackCallFailure>;
+  /**
+   * `conversations.replies`: a thread's messages in order, after `oldest`
+   * and before `latest` (both left out: `inclusive` would take both; no
+   * `latest` reads to the thread's newest), at most `limit`, and the next
+   * page's cursor. Tier 3, or for an unlisted app one call a minute and at
+   * most 15 messages a call, as the history
+   * (https://docs.slack.dev/reference/methods/conversations.replies,
+   * https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps).
+   */
+  readonly repliesPage: (
+    token: Redacted.Redacted,
+    input: {
+      readonly slackChannelId: string;
+      readonly threadTs: string;
+      readonly oldest: string;
+      readonly latest: string | null;
+      readonly limit: number;
+      readonly cursor: string | null;
+    },
+  ) => Effect.Effect<SlackMessagesPage, SlackCallFailure>;
+  /**
    * `chat.getPermalink`: a message's Slack address. No scope
    * (https://docs.slack.dev/reference/methods/chat.getPermalink).
    */
@@ -582,6 +634,22 @@ export interface SlackApi {
     SlackCallFailure
   >;
 }
+
+/** A page of message objects, unchecked, with whether more follow and Slack's cursor for them. */
+export interface SlackMessagesPage {
+  readonly messages: ReadonlyArray<unknown>;
+  readonly hasMore: boolean;
+  readonly nextCursor: string | null;
+}
+
+const messagesPage = (answer: typeof MessagesPageAnswer.Type): SlackMessagesPage => {
+  const next = answer.response_metadata?.next_cursor ?? "";
+  return {
+    messages: answer.messages,
+    hasMore: answer.has_more === true || next !== "",
+    nextCursor: next === "" ? null : next,
+  };
+};
 
 /** One page of channels, and the next page's cursor (`null` after the last). */
 /** A Slack app's bot, as `bots.info` describes it. */
@@ -717,6 +785,36 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
           OneMessageAnswer,
         )
     ).pipe(Effect.map((answer) => answer.messages.find((message) => tsOf(message) === ts) ?? null)),
+  historyPage: (token, input) =>
+    callSlack(
+      fetch,
+      "conversations.history",
+      { kind: "token", token },
+      {
+        channel: input.slackChannelId,
+        latest: input.latest,
+        oldest: input.oldest,
+        inclusive: input.inclusive ? "true" : "false",
+        limit: String(input.limit),
+      },
+      MessagesPageAnswer,
+    ).pipe(Effect.map(messagesPage)),
+  repliesPage: (token, input) =>
+    callSlack(
+      fetch,
+      "conversations.replies",
+      { kind: "token", token },
+      {
+        channel: input.slackChannelId,
+        ts: input.threadTs,
+        oldest: input.oldest,
+        ...(input.latest === null ? {} : { latest: input.latest }),
+        inclusive: "false",
+        limit: String(input.limit),
+        ...(input.cursor === null ? {} : { cursor: input.cursor }),
+      },
+      MessagesPageAnswer,
+    ).pipe(Effect.map(messagesPage)),
   permalink: (token, { slackChannelId, ts }) =>
     callSlack(
       fetch,

@@ -356,6 +356,26 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ALTER TABLE messages ADD COLUMN from_slack INTEGER NOT NULL DEFAULT 0;
     `);
   },
+  (database) => {
+    // Messages the Slack history copy wrote: `slack_history` is 1 on a
+    // message it wrote into its band (`Message.slackHistory`), so the
+    // window can draw "History from Slack" above the oldest one. Offline
+    // it seldom does: the line waits for nothing older to load, and a run
+    // opened from the cache counts as having more (`run.first > 1`, true
+    // inside a band) until a page from the server says otherwise.
+    // `copied_from_slack` is 1 on every message it wrote
+    // (`Message.copiedFromSlack`), which never carries the "NEW" line.
+    // Neither changes once the message is saved.
+    //
+    // Runs and the send queue are kept, as steps 10 to 14 kept them: no
+    // released server copied Slack's history before this layout, so 0 is
+    // right for every row of layout 14. Like layout 14, it assumes the
+    // Slack bridge's eight layers ship together, in 0.1.5.
+    database.exec(`
+      ALTER TABLE messages ADD COLUMN slack_history INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE messages ADD COLUMN copied_from_slack INTEGER NOT NULL DEFAULT 0;
+    `);
+  },
 ];
 
 /**

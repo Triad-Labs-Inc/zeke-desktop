@@ -26,6 +26,7 @@ import {
   listSlackPeople,
   listSlackLinksToRead,
   listSlackReadTokens,
+  listStuckSlackHistoryCopies,
   markSlackAccountDead,
   markSlackLinkBoundaryFailed,
   pauseSlackLinkBoundaryReads,
@@ -134,6 +135,12 @@ import {
 import { toPersonInput } from "./slack/slackUsers.ts";
 import { Rooms } from "./Rooms.ts";
 import { makeSlackInbox } from "./slack/slackInbox.ts";
+import {
+  defaultHistorySettings,
+  type HistorySettings,
+  type HistoryStepResult,
+  makeSlackHistory,
+} from "./slack/slackHistory.ts";
 import { type InboxResult, makeSlackInbound } from "./slack/slackInbound.ts";
 import type { SlackWork } from "./slack/slackWork.ts";
 
@@ -297,6 +304,9 @@ export const revokeRetrySeconds = (tries: number) =>
 
 /** The longest `state` or `code` the callback reads from the address; Slack's are far shorter. */
 const callbackValueMaxLength = 1024;
+
+/** The most history copies one hourly sweep sends the history queue again. */
+const historySweepCopies = 50;
 
 /** The name shown when Slack named no workspace in either answer. */
 const unnamedTeam = "Your Slack workspace";
@@ -709,6 +719,19 @@ export class Slack extends Context.Service<
      * waits. Logs a failure; never fails.
      */
     readonly rewriteAuthors: (workspaceId: string) => Effect.Effect<void>;
+
+    /**
+     * The history queue's consumer (`slack/slackHistory.ts`): one step of
+     * the history copy `copyId`, answering what the queue does next.
+     */
+    readonly takeHistoryStep: (copyId: string) => Effect.Effect<HistoryStepResult>;
+
+    /**
+     * The hourly sweep of history copies: sends the history queue the
+     * copies still to do that have not moved for a while, at most
+     * {@link historySweepCopies}. Logs a failure; never fails.
+     */
+    readonly sweepHistory: Effect.Effect<void>;
   }
 >()("@zeke/server/Slack") {
   /** For a server without a database: nothing is set up, and nothing can be read. */
@@ -741,6 +764,8 @@ export class Slack extends Context.Service<
       Effect.succeed(rowIds.map((rowId) => ({ rowId, retryInSeconds: null }))),
     sweepInbox: Effect.void,
     rewriteAuthors: () => Effect.void,
+    takeHistoryStep: () => Effect.succeed({ kind: "ended" }),
+    sweepHistory: Effect.void,
   });
 
   /**
@@ -767,6 +792,8 @@ export class Slack extends Context.Service<
       readonly authorsPassRows?: number;
       /** Paces reads of Slack's channels (tests make it instant). */
       readonly channelsRead?: ChannelsReadSettings;
+      /** How big a history copy's step is (tests make it small). */
+      readonly history?: HistorySettings;
       /**
        * The workspaces the hourly sweep acts on (expired attempts, queued
        * tokens, people and channels to read); every one when left out.
@@ -1097,6 +1124,15 @@ export class Slack extends Context.Service<
       take: inbound.take,
       authorsPassRows: options.authorsPassRows,
       sweepOnly: options.sweepOnly,
+    });
+
+    const history = makeSlackHistory({
+      run,
+      slackApi,
+      rooms: options.rooms,
+      reading: inbound.reading,
+      enqueueLive: options.work.enqueue,
+      settings: options.history ?? defaultHistorySettings,
     });
 
     const channelsReader = makeChannelsReader({
@@ -1584,6 +1620,11 @@ export class Slack extends Context.Service<
               ),
             );
           }
+          // Queued after the boundary read; a step finds a boundary not
+          // read yet and waits for it (the hourly sweep reads it again).
+          if (made.historyCopyIds.length > 0) {
+            yield* options.work.enqueueHistory(made.historyCopyIds);
+          }
           return { ...made, channel: yield* rowAfterChange(member, request.slackChannelId) };
         }),
 
@@ -1663,6 +1704,29 @@ export class Slack extends Context.Service<
         run(markSlackAppUninstalled({ teamId })).pipe(Effect.catchTags(databaseFailures)),
 
       ...inbox,
+
+      takeHistoryStep: history.step,
+
+      sweepHistory: run(
+        listStuckSlackHistoryCopies({
+          limit: historySweepCopies,
+          ...(options.sweepOnly === undefined ? {} : { onlyWorkspaceIds: options.sweepOnly }),
+        }),
+      ).pipe(
+        Effect.flatMap((stuck) =>
+          stuck.length === 0
+            ? Effect.void
+            : options.work
+                .enqueueHistory(stuck)
+                .pipe(
+                  Effect.andThen(
+                    Effect.logInfo(`The Slack sweep sent ${stuck.length} history copies again.`),
+                  ),
+                ),
+        ),
+        Effect.catchTags(databaseFailures),
+        Effect.ignore,
+      ),
 
       sweep: Effect.gen(function* () {
         yield* run(

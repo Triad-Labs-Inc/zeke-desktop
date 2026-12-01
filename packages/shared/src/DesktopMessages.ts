@@ -295,6 +295,10 @@ export const MessageView = Schema.Struct({
    * it, and says why (`slackMessageRefusal`). Its `canEdit` is `false`.
    */
   fromSlack: Schema.optionalKey(Schema.Boolean),
+  /** A message the Slack history copy wrote into its band; missing otherwise. */
+  slackHistory: Schema.optionalKey(Schema.Literal(true)),
+  /** Any message the Slack history copy wrote (never "NEW"); missing otherwise. */
+  copiedFromSlack: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export type MessageView = typeof MessageView.Type;

@@ -1,6 +1,7 @@
 import type { SlackLinkRequest } from "@zeke/shared";
 import { spacedChannelName } from "@zeke/shared/channelNames";
 import { useRef, useState } from "react";
+import type { WorkspaceChannels } from "../lib/useChannels.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { useSlackTabLoads } from "../lib/useSlackTabLoads.ts";
 import { ChannelsBody, type SlackChannelRow } from "./slack-channel-rows.tsx";
@@ -24,18 +25,34 @@ import { LinkDialog, StopSyncingDialog } from "./slack-link-dialog.tsx";
  * A dialog follows its row as the tab reloads: when the row goes, or
  * someone else links it (or turns its link off) while the dialog is open,
  * the dialog closes and the tab says why (`dialogNotice`).
+ *
+ * A linked row says "Copying history · 62%" while its history is copied:
+ * the channel list's copy of that, which the rooms update while it runs,
+ * wins over the tab's own, as old as its last load.
  */
 export function SlackChannels({
   view,
   slack,
+  zekeChannels,
   canManage,
   query,
 }: {
   view: SlackWorkspace;
   slack: SlackController;
+  zekeChannels: WorkspaceChannels | undefined;
   canManage: boolean;
   query: string;
 }) {
+  // Only channels whose list entry says how their copy stands (`null`
+  // for none); an entry that leaves it out (a server before it) says
+  // nothing, and the tab's own answer stands.
+  const copies = new Map(
+    (zekeChannels?.channels ?? []).flatMap((channel) =>
+      channel.slack !== undefined && channel.slack !== null && channel.slack.history !== undefined
+        ? [[channel.id, channel.slack.history] as const]
+        : [],
+    ),
+  );
   const tab = view.channels;
   const { accountId, workspaceId } = view;
   const [linking, setLinking] = useState<SlackChannelRow | undefined>(undefined);
@@ -71,6 +88,7 @@ export function SlackChannels({
         tab={tab}
         query={query}
         canManage={canManage}
+        copies={copies}
         onSwitch={(row, on, element) => {
           lastSwitch.current = element;
           setDialogNotice(null);

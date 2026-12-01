@@ -16,6 +16,7 @@ import type { ComposerMentions } from "./mention-picker.tsx";
 import { DeleteMessageDialog, useListDeleting } from "./message-delete.tsx";
 import { EditBoxContext, useListEditing } from "./message-edit.tsx";
 import { ListReactionPicker, ListReactionTooltip, useListReacting } from "./message-reactions.tsx";
+import { SlackHistoryContext } from "./slack-history.tsx";
 import { SlackProfiles } from "./slack-profile.tsx";
 import {
   CouldNotLoadMessages,
@@ -190,6 +191,13 @@ function MessageList({
   editBlocked: string | null;
   mentions: ComposerMentions;
 }) {
+  const slackName = channel.slack?.channelName;
+  const slackCopy = channel.slack?.history ?? null;
+  // The line above the oldest copied message reads it; no row does.
+  const slackHistory = useMemo(
+    () => (slackName === undefined ? null : { channelName: slackName, history: slackCopy }),
+    [slackName, slackCopy],
+  );
   const actions = useMessageActions(messages, entry, channel);
   const { act } = messages;
   const onRevealed = useCallback(
@@ -314,29 +322,33 @@ function MessageList({
               <FilesWidthContext value={filesWidth}>
                 <DownloadAnnouncements>
                   <SlackProfiles>
-                    <ol>
-                      <MessageRows
-                        messages={view.messages}
-                        newAfterSequence={newAfterSequence}
-                        viewerId={entry.accountId}
-                        threadOf={threadOf}
-                        editing={listEditing}
-                        deleting={listDeleting}
-                        reacting={listReacting}
-                        onOpenLink={messages.openLink}
-                        onOpenInSlack={actions.openInSlack}
-                        onOpenThread={actions.openThread}
-                      />
-                      <UnsentRows
-                        viewerId={entry.accountId}
-                        rows={view.unsent}
-                        marksReplies
-                        onRetry={actions.retryUnsent}
-                        onDelete={actions.deleteUnsent}
-                        onOpenLink={messages.openLink}
-                        onOpenThread={actions.openThread}
-                      />
-                    </ol>
+                    <SlackHistoryContext value={slackHistory}>
+                      <ol>
+                        <MessageRows
+                          messages={view.messages}
+                          newAfterSequence={newAfterSequence}
+                          olderToLoad={view.hasOlder}
+                          slackHistoryLine
+                          viewerId={entry.accountId}
+                          threadOf={threadOf}
+                          editing={listEditing}
+                          deleting={listDeleting}
+                          reacting={listReacting}
+                          onOpenLink={messages.openLink}
+                          onOpenInSlack={actions.openInSlack}
+                          onOpenThread={actions.openThread}
+                        />
+                        <UnsentRows
+                          viewerId={entry.accountId}
+                          rows={view.unsent}
+                          marksReplies
+                          onRetry={actions.retryUnsent}
+                          onDelete={actions.deleteUnsent}
+                          onOpenLink={messages.openLink}
+                          onOpenThread={actions.openThread}
+                        />
+                      </ol>
+                    </SlackHistoryContext>
                   </SlackProfiles>
                 </DownloadAnnouncements>
               </FilesWidthContext>

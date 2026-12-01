@@ -64,7 +64,7 @@ const decodeAuthorsMessage = Schema.decodeUnknownOption(AuthorsMessage);
 export const connectSlackLiveQueue = Effect.gen(function* () {
   const queue = yield* Cloudflare.Queues.Queue("SlackLiveQueue", { name: slackLiveQueueName });
   const writer = yield* Cloudflare.Queues.WriteQueue(queue);
-  const work: SlackWork = {
+  const work: Pick<SlackWork, "enqueue" | "enqueueAuthors"> = {
     enqueue: (rowIds) =>
       rowIds.length === 0
         ? Effect.void

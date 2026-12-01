@@ -1,4 +1,4 @@
-import type { SlackLinkRequest } from "@zeke/shared";
+import type { SlackHistory, SlackLinkRequest } from "@zeke/shared";
 import { spacedChannelName } from "@zeke/shared/channelNames";
 import { slackLinkAttentionLines, slackUnlinkReasonLines } from "@zeke/shared/slackChannelLimits";
 import { useId, useLayoutEffect, useRef } from "react";
@@ -6,6 +6,7 @@ import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { SlackWorkspace } from "../lib/useSlack.ts";
 import { ChannelMark } from "./channels.tsx";
 import { FailureLine } from "./slack-failure-line.tsx";
+import { copyingHistoryLabel, stoppedHistoryLine, waitingHistoryLine } from "./slack-history.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { StatusDot } from "./ui/status-dot.tsx";
@@ -27,10 +28,26 @@ const notAllowedToSeeChannels = "Only owners, admins and members can see the cha
  * again, empty, or the table, with Show more after it, which moves the
  * focus to the first new row once its page is in, as the People tab does.
  */
+/**
+ * A row's history copy, the freshest known: the channel list's, which the
+ * rooms update while the copy runs, else the tab's own, as old as its load.
+ */
+const historyOfRow = (
+  row: SlackChannelRow,
+  copies: ReadonlyMap<string, SlackHistory | null>,
+): SlackHistory | null => {
+  const channelId = row.link?.channel?.id;
+  const tabs = row.link?.history ?? null;
+  // The channel list's answer wins whenever it has one, a `null` (no copy)
+  // included, over the tab's older one.
+  return channelId !== undefined && copies.has(channelId) ? (copies.get(channelId) ?? null) : tabs;
+};
+
 export function ChannelsBody({
   tab,
   query,
   canManage,
+  copies,
   onSwitch,
   onSendAgain,
   onTryAgain,
@@ -39,6 +56,8 @@ export function ChannelsBody({
   tab: ChannelsTab | null;
   query: string;
   canManage: boolean;
+  /** Each Zeke channel's history copy, as the channel list says it. */
+  copies: ReadonlyMap<string, SlackHistory | null>;
   onSwitch: (row: SlackChannelRow, on: boolean, element: HTMLElement | null) => void;
   onSendAgain: (slackChannelId: string, request: SlackLinkRequest) => void;
   onTryAgain: () => void;
@@ -139,6 +158,7 @@ export function ChannelsBody({
               key={row.id}
               row={row}
               canManage={canManage}
+              history={historyOfRow(row, copies)}
               managedId={canManage ? undefined : managedId}
               saving={tab.linking.includes(row.id)}
               outdated={tab.outdated.includes(row.id)}
@@ -178,6 +198,7 @@ export function ChannelsBody({
 function ChannelRows({
   row,
   canManage,
+  history,
   managedId,
   saving,
   outdated,
@@ -187,6 +208,8 @@ function ChannelRows({
 }: {
   row: SlackChannelRow;
   canManage: boolean;
+  /** Its link's history copy, the freshest known. */
+  history: SlackHistory | null;
   /** The line that says admins manage the links, for a member's switch. */
   managedId: string | undefined;
   saving: boolean;
@@ -245,7 +268,11 @@ function ChannelRows({
           )}
         </TableCell>
         <TableCell>
-          <LinkStatus link={link} unlinkedReason={canManage ? row.unlinkedReason : null} />
+          <LinkStatus
+            link={link}
+            history={history}
+            unlinkedReason={canManage ? row.unlinkedReason : null}
+          />
         </TableCell>
         <TableCell className="text-right">
           {saving ? (
@@ -301,13 +328,17 @@ function OrphanedFailure({ failure }: { failure: LinkFailure }) {
 
 /**
  * "Not linked" (with why, for an owner or admin, when Zeke turned the link
- * off), "Linked", or "Needs attention" with why and what to do.
+ * off), "Linked", "Copying history · 62%" while its history is copied
+ * (with why it is paused, when it is), "Linked" with why its history
+ * stopped copying, or "Needs attention" with why and what to do.
  */
 function LinkStatus({
   link,
+  history,
   unlinkedReason,
 }: {
   link: SlackChannelRow["link"];
+  history: SlackHistory | null;
   unlinkedReason: SlackChannelRow["unlinkedReason"];
 }) {
   if (link === null) {
@@ -332,6 +363,34 @@ function LinkStatus({
         </span>
         <span className="pl-3.5 text-xs/4 text-muted-foreground">
           {slackLinkAttentionLines[link.attention]}
+        </span>
+      </div>
+    );
+  }
+  if (history?.state === "copying") {
+    return (
+      <div className="flex flex-col">
+        <span className="flex items-center gap-[7px] text-[13px]/[18px]">
+          <StatusDot variant="working" />
+          {copyingHistoryLabel(history.percent)}
+        </span>
+        {history.waiting === undefined ? null : (
+          <span className="pl-3.5 text-xs/4 text-muted-foreground">
+            {waitingHistoryLine(history.waiting)}
+          </span>
+        )}
+      </div>
+    );
+  }
+  if (history?.state === "failed") {
+    return (
+      <div className="flex flex-col">
+        <span className="flex items-center gap-[7px] text-[13px]/[18px]">
+          <StatusDot variant="connected" />
+          Linked
+        </span>
+        <span className="pl-3.5 text-xs/4 text-muted-foreground">
+          {stoppedHistoryLine(history.failure)}
         </span>
       </div>
     );

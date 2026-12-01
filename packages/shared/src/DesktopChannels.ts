@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { ChannelVisibility } from "./Channels.ts";
+import { ChannelVisibility, SlackHistory } from "./Channels.ts";
 import { ConversationHistory } from "./Conversations.ts";
 import { WorkspaceRole } from "./Workspaces.ts";
 
@@ -82,7 +82,15 @@ export const ChannelView = Schema.Struct({
    * local cache leaves it out until the server answers, since the cache
    * does not keep it.
    */
-  slack: Schema.optionalKey(Schema.NullOr(Schema.Struct({ channelName: Schema.String }))),
+  slack: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        channelName: Schema.String,
+        /** How its Slack history copy stands (`SlackHistory`); missing for none. */
+        history: Schema.optionalKey(Schema.NullOr(SlackHistory)),
+      }),
+    ),
+  ),
 });
 
 export type ChannelView = typeof ChannelView.Type;

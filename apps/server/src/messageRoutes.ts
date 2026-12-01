@@ -372,6 +372,8 @@ const toMessage = (message: ChannelMessage): Message => ({
   ...(message.slackAuthor === null ? {} : { slackAuthor: message.slackAuthor }),
   ...(message.openInSlackUrl === null ? {} : { openInSlack: message.openInSlackUrl }),
   ...(message.fromSlack ? { fromSlack: true } : {}),
+  ...(message.slackHistory ? { slackHistory: true } : {}),
+  ...(message.copiedFromSlack ? { copiedFromSlack: true } : {}),
 });
 
 const messagePageResponse = (page: ChannelMessagePage) =>

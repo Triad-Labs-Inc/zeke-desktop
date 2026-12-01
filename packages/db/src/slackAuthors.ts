@@ -203,17 +203,21 @@ const lockChannelRow = (tx: Transaction, workspaceId: string, channelId: string)
     );
 
 /**
- * The active member matched to the workspace's Slack person
- * `slackPersonId` now, or `null`, or `undefined` when there is no such
- * person (deleted since it was read), locking the person's row for share: a
- * match that changes meanwhile waits for the transaction, or commits
- * first and is read here. Taken after the channel's row, as every write
- * of a Slack message takes it (`lockLinked` in `slackMessages.ts`). One
- * statement by the primary keys.
+ * The Slack people `slackPersonIds` of the workspace, each with the active
+ * member matched to them now (`userId`, `null` for none), locking their
+ * rows for share in `id` order: a match that changes meanwhile waits for
+ * the transaction, or commits first and is read here. `matched_user_id`
+ * alone never decides: the member must be active. Taken after the
+ * channel's row, as every write of a Slack message takes it (`lockLinked`
+ * in `slackMessages.ts`). One statement by the primary keys.
  */
-export const lockMatchedMember = (tx: Transaction, workspaceId: string, slackPersonId: string) =>
+const selectMatchedMembers = (
+  tx: Transaction,
+  workspaceId: string,
+  slackPersonIds: ReadonlyArray<string>,
+) =>
   tx
-    .select({ userId: workspaceMembers.userId })
+    .select({ slackPersonId: slackPeople.id, userId: workspaceMembers.userId })
     .from(slackPeople)
     .leftJoin(
       workspaceMembers,
@@ -223,12 +227,43 @@ export const lockMatchedMember = (tx: Transaction, workspaceId: string, slackPer
         activeMember,
       ),
     )
-    .where(and(eq(slackPeople.id, slackPersonId), eq(slackPeople.workspaceId, workspaceId)))
+    .where(
+      and(inArray(slackPeople.id, [...slackPersonIds]), eq(slackPeople.workspaceId, workspaceId)),
+    )
+    .orderBy(asc(slackPeople.id))
     .for("share", { of: slackPeople })
-    .pipe(
-      Effect.mapError(toDatabaseError),
-      Effect.map(([row]) => (row === undefined ? undefined : row.userId)),
-    );
+    .pipe(Effect.mapError(toDatabaseError));
+
+/**
+ * The active member matched to the workspace's Slack person
+ * `slackPersonId` now, or `null`, or `undefined` when there is no such
+ * person (deleted since it was read), locking the person's row for share
+ * ({@link selectMatchedMembers}).
+ */
+export const lockMatchedMember = (tx: Transaction, workspaceId: string, slackPersonId: string) =>
+  selectMatchedMembers(tx, workspaceId, [slackPersonId]).pipe(
+    Effect.map(([row]) => (row === undefined ? undefined : row.userId)),
+  );
+
+/**
+ * {@link lockMatchedMember} for several Slack people at once (the history
+ * copy's authors and reactors of one step), in one statement: answers,
+ * for each of `slackPersonIds` the workspace has, the active member
+ * matched to them now, or `null`; a person deleted since it was read is
+ * missing from the answer. None for no one.
+ */
+export const lockMatchedMembers = (
+  tx: Transaction,
+  workspaceId: string,
+  slackPersonIds: ReadonlyArray<string>,
+): Effect.Effect<ReadonlyMap<string, string | null>, DatabaseError> => {
+  const ids = [...new Set(slackPersonIds.filter((id) => uuidShape.test(id)))];
+  return ids.length === 0
+    ? Effect.succeed(new Map())
+    : selectMatchedMembers(tx, workspaceId, ids).pipe(
+        Effect.map((rows) => new Map(rows.map((row) => [row.slackPersonId, row.userId ?? null]))),
+      );
+};
 
 /**
  * `author_user_id is distinct from author`, written as ranges of

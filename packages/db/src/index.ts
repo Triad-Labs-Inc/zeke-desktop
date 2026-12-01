@@ -52,7 +52,9 @@
 // (`slackInbox.ts`) are stored for a signed event's team and then handled
 // for nobody, by their row ids. The rewrite of a Slack person's messages
 // after their match changed (`slackAuthors.ts`) acts for nobody, on people
-// our own writes flagged.
+// our own writes flagged. A link's history copy (`slackHistory.ts`) is run a
+// step at a time for nobody, by the id of our own copy row, with a
+// `LinkedChannel` built only from an active link of a connected workspace.
 //
 // Who may do what is decided by the functions in
 // `@zeke/shared/workspacePermissions`, which every operation on members,
@@ -325,6 +327,31 @@ export {
   type SlackAuthorsPass,
   slackAuthorsBatchRows,
 } from "./slackAuthors.ts";
+export { copyLowerTs, type SlackHistoryStatus } from "./historyBand.ts";
+export {
+  clearSlackLiveReadWaiting,
+  type ClosedLinkFailure,
+  failSlackHistoryCopy,
+  giveUpSlackHistoryCopy,
+  markSlackHistoryWaiting,
+  noteSlackLiveReadWaiting,
+  slackLiveReadWaiting,
+  findSlackAuthors,
+  findSlackHistoryCopy,
+  holdSlackEventForHistory,
+  listStuckSlackHistoryCopies,
+  saveSlackHistoryStep,
+  type SlackHistoryCopy,
+  type SlackHistoryHoldOutcome,
+  type SlackHistoryMessage,
+  type SlackHistoryStartOutcome,
+  type SlackHistoryStepOutcome,
+  type SlackHistoryThread,
+  slackHistoryReadsThread,
+  startSlackHistoryCopy,
+  type UnstartedSlackHistoryCopy,
+  type UntoldSlackHistoryRows,
+} from "./slackHistory.ts";
 export {
   deleteSlackMessage,
   editSlackMessage,
@@ -345,6 +372,7 @@ export {
   type SlackDeleteOutcome,
   type SlackEditOutcome,
   type SlackMapped,
+  namedMaxPeople,
   type SlackPersonNamed,
   type SlackReactionOutcome,
   SlackLinkChanged,

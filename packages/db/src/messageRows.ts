@@ -156,6 +156,10 @@ export interface ChannelMessage {
   readonly openInSlackUrl: string | null;
   /** Whether it came from a linked Slack channel (it has a Slack author); `false` once deleted. */
   readonly fromSlack: boolean;
+  /** Whether the Slack history copy wrote it into its band (`slackHistory.ts`). */
+  readonly slackHistory: boolean;
+  /** Whether the Slack history copy wrote it, in its band or above it. */
+  readonly copiedFromSlack: boolean;
   /** The Markdown exactly as it was sent. */
   readonly text: string;
   /** When it was saved, by Postgres' clock. */
@@ -366,6 +370,8 @@ const ownColumns = {
   fileCount: messages.fileCount,
   filesNotCopied: messages.filesNotCopied,
   slackAuthorId: messages.slackAuthorId,
+  slackHistory: messages.slackHistory,
+  copiedFromSlack: messages.copiedFromSlack,
 };
 
 /** The excerpt's length as SQL: a constant, so it is written into the statement. */
@@ -423,6 +429,8 @@ export interface MessageRow {
   /** The Slack author read with it, unchecked; `null` for a row not from Slack. */
   readonly slackAuthor: unknown;
   readonly openInSlackUrl: string | null;
+  readonly slackHistory: boolean;
+  readonly copiedFromSlack: boolean;
 }
 
 /**
@@ -709,6 +717,8 @@ export const toChannelMessages = (
             : { slackPersonId: row.slackAuthorId, ...decodeSlackAuthor(row.slackAuthor) },
         openInSlackUrl: deleted ? null : row.openInSlackUrl,
         fromSlack: !deleted && row.slackAuthorId !== null,
+        slackHistory: row.slackHistory,
+        copiedFromSlack: row.copiedFromSlack,
       };
     });
   });

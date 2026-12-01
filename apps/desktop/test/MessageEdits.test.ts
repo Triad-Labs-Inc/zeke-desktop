@@ -639,3 +639,135 @@ describe("Changes from elsewhere", () => {
     }),
   );
 });
+
+/**
+ * Ada's world with a Slack history band in "general", as a link reserves
+ * it: copied rows at the even sequences just under its top (so odd ones
+ * inside the run stay free for a later copy), then five live messages. The
+ * newest page then holds copied rows and the live ones, and its run starts
+ * well inside the band.
+ */
+const bandWorld = () => {
+  const setup = adaWorld();
+  const top = setup.messageRoutes.reserveBand(setup.general, 5_000);
+  for (let index = 60; index >= 1; index -= 1) {
+    setup.messageRoutes.copyIntoBand(setup.general, top - 2 * index, `Copied ${index}`);
+  }
+  for (let index = 0; index < 5; index += 1) {
+    setup.messageRoutes.post(setup.general, grace, `Live ${index}`);
+  }
+  return { ...setup, top };
+};
+
+/** Copies `count` rows far below the run on screen, as a long copy does. */
+const copyFarBelow = (setup: ReturnType<typeof bandWorld>, count: number) => {
+  for (let index = 0; index < count; index += 1) {
+    setup.messageRoutes.copyIntoBand(setup.general, setup.top - 1_000 - index, `Older ${index}`);
+  }
+};
+
+/** Tells Ada's app what the room tells after the Slack history copy wrote into "general". */
+const tellCopied = (setup: ReturnType<typeof bandWorld>, change: number) => {
+  for (const socket of setup.room.openSockets(setup.engine)) {
+    socket.notify({
+      _tag: "MessagesChanged",
+      channelId: setup.general.id,
+      change,
+      countsChanged: true,
+      deletedSequence: 1,
+      copied: true,
+    });
+  }
+};
+
+/** How many newest pages of a channel Ada's app read (no `after`, `before` or `changedAfter`). */
+const newestReads = (world: TestWorld) =>
+  world.server.requests.filter(
+    (request) => request.method === "GET" && /\/messages(\?limit=\d+)?$/.test(request.path),
+  ).length;
+
+describe("Messages the Slack history copy wrote", () => {
+  it.effect(
+    "a long copy below the run on screen is read through, says older messages exist, and never replaces the run",
+    () =>
+      Effect.gen(function* () {
+        const setup = bandWorld();
+        const { world, liveWorld, messageRoutes, general } = setup;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const first = (yield* (yield* Messages).view).channel?.messages[0]?.sequence ?? 0;
+            assert.isAbove(first, setup.top - 200);
+            const newestBefore = newestReads(world);
+            // More pages of changes than `maxChangeCatchUpPages`, all below the run.
+            copyFarBelow(setup, (maxChangeCatchUpPages + 2) * messageChangesMaxLimit);
+            tellCopied(setup, messageRoutes.latestChangeOf(general.id));
+            yield* settleALot;
+            assert.isAbove(changeReads(world).length, maxChangeCatchUpPages);
+            assert.strictEqual(newestReads(world), newestBefore);
+            const after = (yield* (yield* Messages).view).channel;
+            assert.strictEqual(after?.messages[0]?.sequence, first);
+            assert.isTrue(after?.hasOlder);
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "an edit after a long copy below the run, its notice lost, catches up without replacing the run",
+    () =>
+      Effect.gen(function* () {
+        const setup = bandWorld();
+        const { world, liveWorld, messageRoutes, general } = setup;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const first = (yield* (yield* Messages).view).channel?.messages[0]?.sequence ?? 0;
+            const newestBefore = newestReads(world);
+            copyFarBelow(setup, (maxChangeCatchUpPages + 2) * messageChangesMaxLimit);
+            const live = messageRoutes
+              .messagesOf(general.id)
+              .find((entry) => entry.text === "Live 4");
+            if (live === undefined) throw new Error("No live message");
+            const change = messageRoutes.edit(live, "Live 4, fixed");
+            tellChanged(setup, general.id, change ?? 0);
+            const caught = yield* waitForMessages(
+              (view) =>
+                view.channel?.messages.some((entry) => entry.text === "Live 4, fixed") ?? false,
+            );
+            assert.strictEqual(caught.channel?.messages[0]?.sequence, first);
+            assert.strictEqual(newestReads(world), newestBefore);
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "a notice that covers rows inside the run as well as below it adds the ones inside",
+    () =>
+      Effect.gen(function* () {
+        const setup = bandWorld();
+        const { world, liveWorld, messageRoutes, general } = setup;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const first = (yield* (yield* Messages).view).channel?.messages[0]?.sequence ?? 0;
+            copyFarBelow(setup, 300);
+            // A free sequence inside the run: a broadcast copied with its thread.
+            messageRoutes.copyIntoBand(general, first + 1, "Copied late, inside");
+            tellCopied(setup, messageRoutes.latestChangeOf(general.id));
+            const caught = yield* waitForMessages(
+              (view) =>
+                view.channel?.messages.some((entry) => entry.text === "Copied late, inside") ??
+                false,
+            );
+            assert.strictEqual(caught.channel?.messages[0]?.sequence, first);
+            assert.isTrue(caught.channel?.hasOlder);
+          }),
+        );
+      }),
+  );
+});

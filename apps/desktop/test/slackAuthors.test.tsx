@@ -479,7 +479,7 @@ describe("grouping", () => {
         fromSlack(4, 4, undefined, "d"),
         fromSlack(5, 5, undefined, "e"),
       ],
-      now,
+      { now },
     );
     expect(layout.map((entry) => entry.startsGroup)).toEqual([true, false, true, true, true]);
   });

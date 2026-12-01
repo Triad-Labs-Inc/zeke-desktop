@@ -271,6 +271,16 @@ export const makeFakeSlack = () => {
   const codes = new Map<string, PendingCode>();
   const tokens = new Map<string, IssuedToken>();
   const calls: Array<string> = [];
+  /** Each `conversations.replies` call's cursor, `null` for a first page. */
+  const repliesCursors: Array<string | null> = [];
+  /** Cursors carry the generation they were given in; `expireCursors` moves it on. */
+  const cursorGeneration = { value: 0 };
+  /**
+   * The most messages a history or replies call answers, whatever `limit`
+   * asks: 15 on Slack's slow tier for an unlisted app
+   * (https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps).
+   */
+  const messagesPerCall = { value: Number.POSITIVE_INFINITY };
   const pictures = new Map<string, () => Response>();
   const picturesAsked: Array<string> = [];
   const rateLimited = new Map<string, number>();
@@ -510,15 +520,22 @@ export const makeFakeSlack = () => {
             const latest = form.get("latest");
             const oldest = form.get("oldest");
             const inclusive = form.get("inclusive") === "true";
-            const limit = Math.max(1, Number(form.get("limit") ?? "100"));
+            const limit = Math.min(
+              messagesPerCall.value,
+              Math.max(1, Number(form.get("limit") ?? "100")),
+            );
             // `ts` may name any message of the thread: the thread is its parent's.
             const named = full.find((message) => message.ts === form.get("ts"));
             const thread = named?.["thread_ts"] ?? form.get("ts");
-            const chosen = full
+            // The main list holds a thread's parent and a reply also sent
+            // to the channel; a thread holds its parent and every reply.
+            const matching = full
               .filter((message) =>
                 method === "conversations.replies"
                   ? message.ts === thread || message["thread_ts"] === thread
-                  : message["thread_ts"] === undefined || message["thread_ts"] === message.ts,
+                  : message["thread_ts"] === undefined ||
+                    message["thread_ts"] === message.ts ||
+                    message["subtype"] === "thread_broadcast",
               )
               .filter((message) =>
                 latest === null ? true : inclusive ? message.ts <= latest : message.ts < latest,
@@ -530,9 +547,43 @@ export const makeFakeSlack = () => {
                 method === "conversations.replies"
                   ? a.ts.localeCompare(b.ts)
                   : b.ts.localeCompare(a.ts),
-              )
-              .slice(0, limit);
-            return json({ ok: true, messages: chosen, has_more: false, pin_count: 0 });
+              );
+            // `conversations.replies` pages with a cursor, as documented
+            // (https://docs.slack.dev/reference/methods/conversations.replies):
+            // the next page goes on from where the cursor says, under the same
+            // `oldest`; `conversations.history` here by time (`latest`).
+            const cursor = form.get("cursor");
+            if (method === "conversations.replies") {
+              repliesCursors.push(cursor);
+              // A cursor Slack no longer takes (one from before
+              // `expireCursors`, or one it never gave).
+              if (
+                cursor !== null &&
+                (!/^next:\d+@\d+$/.test(cursor) ||
+                  Number(cursor.split("@")[1]) !== cursorGeneration.value)
+              ) {
+                return json({ ok: false, error: "invalid_cursor" });
+              }
+            }
+            const offset =
+              method === "conversations.replies" && cursor !== null && cursor.startsWith("next:")
+                ? Number(cursor.slice("next:".length).split("@")[0])
+                : 0;
+            const chosen = matching.slice(offset, offset + limit);
+            const more = matching.length > offset + limit;
+            return json({
+              ok: true,
+              messages: chosen,
+              has_more: more,
+              pin_count: 0,
+              ...(method === "conversations.replies"
+                ? {
+                    response_metadata: {
+                      next_cursor: more ? `next:${offset + limit}@${cursorGeneration.value}` : "",
+                    },
+                  }
+                : {}),
+            });
           }
           const limit = Math.max(1, Number(form.get("limit") ?? "100"));
           const newest = (channel.messages ?? []).toReversed().slice(0, limit);
@@ -642,6 +693,11 @@ export const makeFakeSlack = () => {
     people,
     /** Every method called, in order: names only. */
     calls,
+    repliesCursors,
+    /** Every `conversations.replies` cursor given so far stops working (`invalid_cursor`). */
+    expireCursors: () => void (cursorGeneration.value += 1),
+    /** History and replies calls answer at most `count` messages, as on Slack's slow tier. */
+    capMessagesPerCall: (count: number) => void (messagesPerCall.value = count),
     /** The Slack user whose token made each `users.list` call, in order. */
     listCallers,
     /**

@@ -16,6 +16,7 @@ import {
   previewKinds,
 } from "@zeke/shared/messageFileRules";
 import { slackUnlinkReasons } from "@zeke/shared/slackChannelLimits";
+import { slackHistoryFailures, slackHistoryWaitings } from "@zeke/shared/slackHistoryFailures";
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import { grantableRoles } from "@zeke/shared/workspacePermissions";
 import { defineRelationsPart, sql } from "drizzle-orm";
@@ -102,6 +103,25 @@ export const slackChannelNameMaxLength = 100;
  * with, `done` once it is, `failed` once it was tried too often.
  */
 export const slackInboxStates = ["queued", "done", "failed"] as const;
+
+/**
+ * Where a Slack history copy stands (`slack_history_copies.state`):
+ * `queued` until its first step, `copying`, `done`, or `failed` when it
+ * cannot be copied at all (`failure` says why).
+ */
+export const slackHistoryStates = ["queued", "copying", "done", "failed"] as const;
+
+/** Why a Slack history copy failed (`slack_history_copies.failure`): the shared list says each. */
+export { slackHistoryFailures };
+
+/** Why a copy still to do is not moving (`slack_history_copies.waiting`). */
+export { slackHistoryWaitings };
+
+/**
+ * What a held live event waits for (`slack_history_holds.kind`): the copy
+ * writing one message, or reading every reply of one thread.
+ */
+export const slackHistoryHoldKinds = ["message", "thread"] as const;
 
 /** Where a message of a linked channel was first written (`slack_messages.origin`). */
 export const slackMessageOrigins = ["slack", "zeke"] as const;
@@ -646,9 +666,25 @@ export interface StoredMentions {
  * index `messages_main_list_idx` is built on this condition, and every
  * main-list query repeats it through {@link isMainListRow}: Postgres uses
  * a partial index only for a query whose condition implies the index's.
+ * The unread count repeats {@link isUnreadCandidateRow} instead, the
+ * condition of `messages_unread_idx`.
  */
 const mainListCondition = (parentMessageId: AnyPgColumn, alsoInChannel: AnyPgColumn) =>
   sql`(${parentMessageId} is null or ${alsoInChannel})`;
+
+/**
+ * A main-list row the Slack history copy did not write: the condition of
+ * the partial index `messages_unread_idx`, which the unread count repeats
+ * through {@link isUnreadCandidateRow}. Copied rows are never unread, and
+ * a channel's copied history can be 180 days of rows: walked through
+ * `messages_main_list_idx`, every one of them would be read from the
+ * table and passed over, for someone behind the band, on every count.
+ */
+const unreadCandidateCondition = (
+  parentMessageId: AnyPgColumn,
+  alsoInChannel: AnyPgColumn,
+  copiedFromSlack: AnyPgColumn,
+) => sql`${mainListCondition(parentMessageId, alsoInChannel)} and not ${copiedFromSlack}`;
 
 /**
  * The messages of a channel. Deleting the channel (through its workspace)
@@ -752,6 +788,14 @@ const mainListCondition = (parentMessageId: AnyPgColumn, alsoInChannel: AnyPgCol
  * file. A row with a count above 0 may have an empty text, which an edit
  * may leave it with too, as a message sent with files. Reads answer no
  * count for a deleted row. A Worker from before it writes the default, 0.
+ *
+ * `slack_history` is set on a message the Slack history copy wrote into
+ * its band (`slackHistory.ts`), so the window draws "History from Slack"
+ * above the oldest one; false for every other message. `copied_from_slack`
+ * is set on every message the copy wrote, in its band or above it (a
+ * thread's reply after the boundary, posted before the link): history is
+ * never unread (`unreadCountOf`) and never carries the "NEW" line. A
+ * Worker from before them writes the defaults.
  */
 export const messages = pgTable(
   "messages",
@@ -785,6 +829,8 @@ export const messages = pgTable(
     slackAuthorId: uuid("slack_author_id").references((): AnyPgColumn => slackPeople.id, {
       onDelete: "set null",
     }),
+    slackHistory: boolean("slack_history").default(false).notNull(),
+    copiedFromSlack: boolean("copied_from_slack").default(false).notNull(),
   },
   (table) => [
     // Like `channel_members`: the channel and the row always belong to the
@@ -817,6 +863,15 @@ export const messages = pgTable(
     index("messages_main_list_idx")
       .on(table.channelId, table.sequence)
       .where(mainListCondition(table.parentMessageId, table.alsoInChannel)),
+    // The unread count: the main list without what the Slack history copy
+    // wrote, so the count never walks a copied band. Built without
+    // `concurrently` by the Slack history layer's migration, before the
+    // first deploy (see `messages_slack_author_idx`).
+    index("messages_unread_idx")
+      .on(table.channelId, table.sequence)
+      .where(
+        unreadCandidateCondition(table.parentMessageId, table.alsoInChannel, table.copiedFromSlack),
+      ),
     // A thread's pages, and the parent foreign key's lookup on delete, one
     // query per deleted message. Postgres takes this index for that lookup
     // only while its statistics know the channel is long; statistics older
@@ -883,6 +938,16 @@ export const messages = pgTable(
 
 /** {@link mainListCondition} over `messages`, for every main-list query. */
 export const isMainListRow = mainListCondition(messages.parentMessageId, messages.alsoInChannel);
+
+/**
+ * {@link unreadCandidateCondition} over `messages`: the unread count
+ * repeats it so `messages_unread_idx` serves it.
+ */
+export const isUnreadCandidateRow = unreadCandidateCondition(
+  messages.parentMessageId,
+  messages.alsoInChannel,
+  messages.copiedFromSlack,
+);
 
 /** A row that is not deleted: the unread count's, an edit's and a delete's. */
 export const isNotDeleted = sql`${messages.deletedAt} is null`;
@@ -2156,5 +2221,172 @@ export const slackReactions = pgTable(
       "slack_reactions_event_ts_check",
       sql`${table.eventTs} is null or ${table.eventTs} ~ '^[0-9]{1,12}\\.[0-9]{1,9}$'`,
     ),
+  ],
+);
+
+/**
+ * One copy of a linked Slack channel's history into its Zeke channel
+ * (`slackHistory.ts` says the steps): made with the link, and again when
+ * the same pair is linked again, for what was missed meanwhile.
+ *
+ * - `top` is the sequence the link reserved under the channel's lock: a
+ *   hidden row sits there, so live messages take sequences above it, and
+ *   every copied message takes `top - 1 - (boundary - ts)` in Slack
+ *   microseconds, below it and in Slack's order (`historySequenceOf`).
+ * - `boundary_ts` is the newest Slack `ts` the copy takes into its band;
+ *   `from_ts` the one it stops after (exclusive; null for none) and
+ *   `oldest_ts` 180 days before the copy starts (or as far as the band
+ *   holds): the band takes what is after the later of the two
+ *   (`copyLowerTs`). `boundary_ts` and `oldest_ts` are null while the
+ *   link's own boundary is not read yet: the copy starts once it is
+ *   (`startSlackHistoryCopy`).
+ * - `walk_ts` is the oldest message of the main list read so far (the
+ *   next page reads before it), null before the first page, and
+ *   `walk_done` whether the main list is read down to `oldest_ts` (below
+ *   `from_ts` too, for the threads of earlier messages that have newer
+ *   replies); `threads` the threads still to read, each with the last
+ *   reply read.
+ * - `untold_lowest` is the lowest main-list sequence written since the
+ *   rooms were last told (null for none), so the next telling covers it.
+ * - `waiting` says why a copy still to do is not moving, for the window
+ *   (`slackHistoryWaitings`: Slack asked it to wait, nobody connected can
+ *   read the channel, the Slack channel is archived or not seen), null
+ *   while it moves; a step that saves clears it.
+ * - `replies_until` is the Slack `ts` of the link's commit, five seconds
+ *   late (`historyRepliesUntil`): the copy takes a thread's replies up to
+ *   it, and leaves later ones to their live events.
+ * - `version` counts the steps saved: a step saves only over the version
+ *   it read, so a queue message delivered twice copies nothing twice.
+ * - `moved_at` is when a step last saved; the hourly sweep sends a copy
+ *   that has not moved for a while to the queue again. `told_at` is when
+ *   the rooms were last told, at most once a minute.
+ */
+export const slackHistoryCopies = pgTable(
+  "slack_history_copies",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id").notNull(),
+    linkId: uuid("link_id")
+      .notNull()
+      .references(() => slackLinks.id, { onDelete: "cascade" }),
+    channelId: uuid("channel_id").notNull(),
+    top: bigint("top", { mode: "number" }).notNull(),
+    boundaryTs: text("boundary_ts"),
+    fromTs: text("from_ts"),
+    oldestTs: text("oldest_ts"),
+    walkTs: text("walk_ts"),
+    walkDone: boolean("walk_done").default(false).notNull(),
+    threads: jsonb("threads")
+      .$type<
+        ReadonlyArray<{
+          readonly ts: string;
+          readonly after: string | null;
+          readonly cursor?: string | null;
+        }>
+      >()
+      .default(sql`'[]'::jsonb`)
+      .notNull(),
+    state: text("state", { enum: slackHistoryStates }).default("queued").notNull(),
+    failure: text("failure", { enum: slackHistoryFailures }),
+    copiedCount: integer("copied_count").default(0).notNull(),
+    version: integer("version").default(0).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    movedAt: timestamp("moved_at", { withTimezone: true }).defaultNow().notNull(),
+    toldAt: timestamp("told_at", { withTimezone: true }),
+    untoldLowest: bigint("untold_lowest", { mode: "number" }),
+    repliesUntil: text("replies_until").notNull(),
+    waiting: text("waiting", { enum: slackHistoryWaitings }),
+    doneAt: timestamp("done_at", { withTimezone: true }),
+  },
+  (table) => [
+    foreignKey({
+      name: "slack_history_copies_channel_fkey",
+      columns: [table.channelId, table.workspaceId],
+      foreignColumns: [channels.id, channels.workspaceId],
+    }).onDelete("cascade"),
+    // A link's copies, newest first: the channel list reads the newest.
+    index("slack_history_copies_link_idx").on(table.linkId, table.createdAt),
+    // The channel's foreign key: a channel's removal finds its copies.
+    index("slack_history_copies_channel_idx").on(table.channelId, table.workspaceId),
+    check(
+      "slack_history_copies_waiting_check",
+      sql`${table.waiting} is null or ${table.waiting} in ${valueList(slackHistoryWaitings)}`,
+    ),
+    // The sweep's copies still to do.
+    index("slack_history_copies_due_idx")
+      .on(table.movedAt)
+      .where(sql`${table.state} in ('queued', 'copying')`),
+    check(
+      "slack_history_copies_state_check",
+      sql`${table.state} in ${valueList(slackHistoryStates)}`,
+    ),
+    check(
+      "slack_history_copies_failure_check",
+      sql`(${table.state} = 'failed') = (${table.failure} is not null)`,
+    ),
+    check("slack_history_copies_top_check", sql`${table.top} >= 1`),
+    check(
+      "slack_history_copies_boundary_check",
+      sql`(${table.boundaryTs} is null) = (${table.oldestTs} is null)`,
+    ),
+  ],
+);
+
+/**
+ * Live Slack events held for the history copy (`slackHistory.ts` says
+ * why). Each hold row names the event's `slack_inbox` row, left `queued`
+ * but due only hours later, the Slack `ts` it is held for (`held_ts`),
+ * and what it waits for (`kind`): `message`, the copy writing that
+ * message; `thread`, the copy reading every reply of that thread's
+ * parent. The step that does so makes the event due again in its own
+ * transaction, and a copy that ends makes every event of its channel due.
+ * At most `maxSlackHistoryHolds` per workspace.
+ */
+export const slackHistoryHolds = pgTable(
+  "slack_history_holds",
+  {
+    inboxId: uuid("inbox_id")
+      .primaryKey()
+      .references(() => slackInbox.id, { onDelete: "cascade" }),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    slackChannelId: text("slack_channel_id").notNull(),
+    heldTs: text("held_ts").notNull(),
+    kind: text("kind", { enum: slackHistoryHoldKinds }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    // A step's wake: the events of its channel held for the `ts`es it wrote or read.
+    index("slack_history_holds_held_idx").on(table.workspaceId, table.slackChannelId, table.heldTs),
+    check("slack_history_holds_ts_check", sql`${table.heldTs} ~ '^[0-9]{1,12}\\.[0-9]{1,9}$'`),
+    check(
+      "slack_history_holds_kind_check",
+      sql`${table.kind} in ${valueList(slackHistoryHoldKinds)}`,
+    ),
+  ],
+);
+
+/**
+ * Live Slack reads waiting on a method of a workspace's Slack
+ * (`slackHistory.ts` says why): a live event that needed
+ * `conversations.history` or `conversations.replies` and found the method
+ * paused or rate limited notes it here, and its next read that answers
+ * clears it. While a row is here (and fresh), the history copy does not
+ * spend a call of that method: live reads win the slow tier's one call a
+ * minute.
+ */
+export const slackLiveReadsWaiting = pgTable(
+  "slack_live_reads_waiting",
+  {
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    method: text("method").notNull(),
+    since: timestamp("since", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.method] }),
+    check("slack_live_reads_waiting_method_check", sql`${table.method} ~ '^[a-z]+\\.[A-Za-z.]+$'`),
   ],
 );

@@ -283,12 +283,14 @@ export const upsertPeople = (tx: Transaction, rows: ReadonlyArray<PersonRow>) =>
 
 /**
  * Whether an upsert changes what a person's messages show of them: a
- * name, the picture, whether they are an app, or their company.
+ * name, the picture, whether they are an app, whether they are of another
+ * company (a message shows its author's company only then), or their
+ * company.
  */
 const renamed = sql`((${slackPeople.name}, ${slackPeople.displayName}, ${slackPeople.imageUrl},
-    ${slackPeople.kind}, ${slackPeople.companyName})
+    ${slackPeople.kind}, ${slackPeople.isExternal}, ${slackPeople.companyName})
   is distinct from (excluded.name, excluded.display_name, excluded.image_url, excluded.kind,
-    coalesce(excluded.company_name, ${slackPeople.companyName})))`;
+    excluded.is_external, coalesce(excluded.company_name, ${slackPeople.companyName})))`;
 
 const upsertRows = (tx: Transaction, rows: ReadonlyArray<PersonRow>, emailTold: boolean) => {
   const emailMatchKept = emailTold

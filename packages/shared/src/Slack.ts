@@ -13,7 +13,7 @@ export {
   slackChannelsReloadMaxSize,
 } from "./slackChannelLimits.ts";
 import { slackLinkAttentions, slackUnlinkReasons } from "./slackChannelLimits.ts";
-import { ChannelId, ChannelVisibility } from "./Channels.ts";
+import { ChannelId, ChannelVisibility, SlackHistory } from "./Channels.ts";
 import { WorkspaceId, workspacePath } from "./Workspaces.ts";
 
 /**
@@ -410,6 +410,8 @@ export const SlackChannel = Schema.Struct({
       ),
       /** Why it needs attention, or `null` for none. */
       attention: Schema.NullOr(SlackLinkAttention),
+      /** How its history copy stands, or `null` for none; missing from a server before it. */
+      history: Schema.optionalKey(Schema.NullOr(SlackHistory)),
     }),
   ),
   /**

@@ -14,6 +14,7 @@ import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import { jsonColumn, numberOf, type Row, textOf, unusableOnFailure } from "./cacheSql.ts";
 import {
   knowledgeAfterThreadPage,
+  lateMessagePlace,
   type MessageStretch,
   repliesInSpan,
   type SequenceSpan,
@@ -151,7 +152,7 @@ const messageColumns = `m.sequence, m.message_id, m.client_message_id, m.author_
   m.parent_excerpt, m.parent_excerpt_cut, m.also_in_channel, m.reply_count, m.last_reply_at, m.last_reply_sequence,
   m.recent_repliers, m.thread_following, m.thread_seen, m.mentions, m.mentions_reader,
   m.edited_at, m.change, m.deleted_at, m.files, m.reactions, m.files_not_copied,
-  m.slack_author, m.open_in_slack, m.from_slack`;
+  m.slack_author, m.open_in_slack, m.from_slack, m.slack_history, m.copied_from_slack`;
 
 const fromMessages = "FROM messages m LEFT JOIN authors a ON a.user_id = m.author_id";
 
@@ -191,10 +192,13 @@ export const messageRowStatements = {
        parent_message_id, parent_sequence, parent_excerpt, parent_excerpt_cut, also_in_channel,
        reply_count, last_reply_at, last_reply_sequence, recent_repliers, thread_following,
        thread_seen, mentions, mentions_reader, edited_at, change, deleted_at, files, reactions,
-       files_not_copied, slack_author, open_in_slack, from_slack)
+       files_not_copied, slack_author, open_in_slack, from_slack, slack_history,
+       copied_from_slack)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?27, ?28,
-      ?29, ?30, ?31)
+      ?29, ?30, ?31, ?32, ?33)
     ON CONFLICT (run_id, sequence) DO UPDATE SET
+      slack_history = max(slack_history, excluded.slack_history),
+      copied_from_slack = max(copied_from_slack, excluded.copied_from_slack),
       text = iif(excluded.change > change, excluded.text, text),
       edited_at = iif(excluded.change > change, excluded.edited_at, edited_at),
       author_id = iif(excluded.change > change, excluded.author_id, author_id),
@@ -389,6 +393,9 @@ const messageOfRow = (channelId: string, row: Row) => ({
     ? {}
     : { openInSlack: row["open_in_slack"] }),
   ...(row["from_slack"] === 1 ? { fromSlack: true } : {}),
+  // Left out when not, as the server leaves it out.
+  ...(row["slack_history"] === 1 ? { slackHistory: true } : {}),
+  ...(row["copied_from_slack"] === 1 ? { copiedFromSlack: true } : {}),
 });
 
 /** Where the run knows the thread of the parent's `row` from, `undefined` for nowhere. */
@@ -538,6 +545,8 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       slackAuthorColumnOf(message),
       openInSlackOf(message),
       fromSlackOf(message),
+      message.slackHistory === true ? 1 : 0,
+      message.copiedFromSlack === true ? 1 : 0,
     );
     if (message.author !== null) {
       statements.saveAuthor.run(message.author.userId, message.author.name);
@@ -618,13 +627,28 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
     }
   };
 
+  /** Where the run knows the thread of a plain reply `message` from, `undefined` for nowhere. */
+  const lateThreadKnownFrom = (runId: string, message: Message) => {
+    if (message.reply === null || message.reply.alsoInChannel) {
+      return undefined;
+    }
+    const row = statements.parent.get(
+      runId,
+      message.reply.parentSequence,
+      message.reply.parentMessageId,
+    );
+    return row === undefined ? undefined : knownFromOf(row);
+  };
+
   /**
    * A copy of `message` read after a change: its row in the run `runId`
    * takes it if its `change` is larger, and a parent's row its summary
    * whole when `summaryGoesWhole` says so (`droppedNow`: the sequences of
    * the deleted copies of the same write, which come before their parent);
    * a dropped copy of a message the run does not hold is written as a
-   * tombstone when it lies inside `span`; and, for a message that can be a
+   * tombstone when it lies inside `span`, and any other one it does not
+   * hold is written when `lateMessagePlace` takes it (a late insert, such
+   * as a message the Slack history copy wrote); and, for a message that can be a
    * thread's parent, its replies' excerpt follows its text. Returns whether
    * the copy is not older than the row the run holds (none counts as not
    * older), so its text is the message's text now.
@@ -640,6 +664,12 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
     const inSpan =
       span !== undefined && message.sequence >= span.first && message.sequence <= span.last;
     if (held === undefined && isDroppedMessage(message) && inSpan) {
+      insert(runId, message);
+    } else if (
+      held === undefined &&
+      lateMessagePlace(span, message, lateThreadKnownFrom(runId, message)) === "add"
+    ) {
+      // A late insert inside the run's span (`lateMessagePlace`).
       insert(runId, message);
     } else if (held !== undefined) {
       // Decided on the row as it was, before the copy is written over it.

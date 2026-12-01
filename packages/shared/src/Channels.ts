@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { channelNameMaxLength, channelNamePattern } from "./channelNames.ts";
+import { slackHistoryFailures, slackHistoryWaitings } from "./slackHistoryFailures.ts";
 import { WorkspaceRole, workspacePath } from "./Workspaces.ts";
 
 /**
@@ -73,6 +74,35 @@ export const ChannelKind = Schema.Literals(["channel", "conversation"]);
 
 export type ChannelKind = typeof ChannelKind.Type;
 
+/** Why a Slack history copy stopped before it was done (`slackHistoryFailures.ts` says each). */
+export const SlackHistoryFailure = Schema.Literals(slackHistoryFailures);
+
+export type SlackHistoryFailure = typeof SlackHistoryFailure.Type;
+
+/**
+ * How a linked channel's Slack history copy stands (`historyBand.ts` in
+ * `@zeke/db`): `copying` until it is `done`, or `failed` with why
+ * (`failure`, optional so an answer from a server before it still reads).
+ * `percent` is the share of the time back to where the copy stops that is
+ * copied, 0 to 100: Slack never says how many messages a channel has.
+ * `since` is when the oldest message copied so far was sent, `null`
+ * before the first.
+ */
+export const SlackHistory = Schema.Struct({
+  state: Schema.Literals(["copying", "done", "failed"]),
+  percent: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(100)),
+  since: Schema.NullOr(Schema.String),
+  failure: Schema.optionalKey(SlackHistoryFailure),
+  /**
+   * Why a copy still `copying` is not moving now (Slack asked it to wait,
+   * nobody can read the channel, the channel is archived): it goes on by
+   * itself. Optional, so an answer from a server before it still reads.
+   */
+  waiting: Schema.optionalKey(Schema.Literals(slackHistoryWaitings)),
+});
+
+export type SlackHistory = typeof SlackHistory.Type;
+
 /**
  * A channel as the signed-in person sees it. With their workspace role,
  * these are the inputs the channel functions in `workspacePermissions.ts`
@@ -95,7 +125,15 @@ export const Channel = Schema.TaggedStruct("Channel", {
    * shows Slack's mark after its name. Optional, so an answer from a
    * server before it still reads, and an app before it ignores it.
    */
-  slack: Schema.optionalKey(Schema.NullOr(Schema.Struct({ channelName: Schema.String }))),
+  slack: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        channelName: Schema.String,
+        /** How its Slack history copy stands; missing (or `null`) for none, and from a server before it. */
+        history: Schema.optionalKey(Schema.NullOr(SlackHistory)),
+      }),
+    ),
+  ),
 });
 
 export type Channel = typeof Channel.Type;
