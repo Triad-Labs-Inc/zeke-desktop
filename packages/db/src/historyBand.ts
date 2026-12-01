@@ -303,7 +303,7 @@ export const failedCopy = (failure: (typeof slackHistoryFailures)[number]) => ({
  */
 export const releaseHeldEvents = (
   tx: Transaction | ReturnType<typeof drizzleOf>,
-  where: SQL | undefined,
+  where: SQL,
 ): Effect.Effect<ReadonlyArray<string>, DatabaseError> =>
   Effect.gen(function* () {
     const left = yield* tx

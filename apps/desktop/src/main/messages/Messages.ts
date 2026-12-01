@@ -296,10 +296,6 @@ const reactedWith = (
 ) => message.reactions.some((reaction) => reaction.emoji === emoji && reaction.reacted);
 
 /**
- * What one step of the catch-up of changes found: a failure, an answer,
- * or an answer that said more changes follow (`hasMore`).
- */
-/**
  * What a step of catching up the changes did: `more` when more follow,
  * `more-below` when more follow but every row of the page was the Slack
  * history copy's, below the run on screen (`pageBelowRun`), which does not count toward
@@ -1007,7 +1003,8 @@ const makeMessages = Effect.gen(function* () {
   const catchUpCachedChannel = (key: ChannelKey, known: number): Effect.Effect<boolean> =>
     Effect.gen(function* () {
       let from = known;
-      // The pages in a row that said more follow (`maxChangeCatchUpPages`).
+      // The pages in a row that said more follow (`maxChangeCatchUpPages`),
+      // but for pages of the Slack history copy's rows below the run.
       let pagesWithMore = 0;
       // The sequences the pages so far read deleted (`Cache.saveChanges`).
       const deleted = new Set<number>();
@@ -1051,6 +1048,13 @@ const makeMessages = Effect.gen(function* () {
           return !endsCachedPass(answer.failure);
         }
         const reached = reachedBy(answer.success);
+        // Read before the save, which may add the rows: the copy's rows below
+        // the saved run do not count toward dropping it (`pageBelowRun`).
+        const below = pageBelowRun(
+          yield* cache.runSpanOf(key),
+          key.channelId,
+          answer.success.messages,
+        );
         yield* cache.saveChanges(key, answer.success.messages, { from, reached }, deleted);
         // A page can end between a deleted reply and its parent's copy.
         for (const message of answer.success.messages) {
@@ -1066,7 +1070,11 @@ const makeMessages = Effect.gen(function* () {
         if (reached <= from) {
           return true;
         }
-        pagesWithMore = answer.success.hasMore ? pagesWithMore + 1 : 0;
+        if (!answer.success.hasMore) {
+          pagesWithMore = 0;
+        } else if (!below) {
+          pagesWithMore += 1;
+        }
         from = reached;
       }
     });

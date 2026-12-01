@@ -89,8 +89,9 @@ import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
  *   ended, or one that moved none, does not: the next notice or live check
  *   starts one), and each pass starts after the last channel the one
  *   before handled; when {@link maxChangeCatchUpPages} pages in a row
- *   each said more follow, its cached run is dropped with no further
- *   request, and the next open loads it ({@link cachedChangeStep}). A
+ *   each said more follow (but for pages of the Slack history copy's rows
+ *   below its run, {@link pageBelowRun}), its cached run is dropped with no
+ *   further request, and the next open loads it ({@link cachedChangeStep}). A
  *   workspace's pass is coalesced (`makeCoalesced`): a storm of notices
  *   starts at most one more.
  * - When {@link maxChangeCatchUpPages} pages in a row each said more follow

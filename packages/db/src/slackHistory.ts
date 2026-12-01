@@ -464,14 +464,13 @@ const releaseHolds = (
   tx: Transaction | ReturnType<typeof drizzleOf>,
   workspaceId: string,
   slackChannelId: string,
-) =>
-  releaseHeldEvents(
-    tx,
-    and(
-      eq(slackHistoryHolds.workspaceId, workspaceId),
-      eq(slackHistoryHolds.slackChannelId, slackChannelId),
-    ),
-  ).pipe(Effect.asVoid);
+) => {
+  const where = and(
+    eq(slackHistoryHolds.workspaceId, workspaceId),
+    eq(slackHistoryHolds.slackChannelId, slackChannelId),
+  );
+  return where === undefined ? Effect.void : releaseHeldEvents(tx, where).pipe(Effect.asVoid);
+};
 
 /**
  * Ends copy `copyId` for good, `failed` with `bad-data`: a step's write
@@ -1126,20 +1125,19 @@ const wakeHeld = (
   tx: Transaction,
   linked: LinkedChannel,
   released: Released,
-): Effect.Effect<ReadonlyArray<string>, DatabaseError> =>
-  releaseHeldEvents(
-    tx,
-    and(
-      eq(slackHistoryHolds.workspaceId, linked.workspaceId),
-      eq(slackHistoryHolds.slackChannelId, linked.slackChannelId),
-      released === "all"
-        ? undefined
-        : or(
-            heldForMessages(released.messages),
-            heldForThreadsDone(released.walkTs, released.walkDone, released.threads),
-          ),
-    ),
+): Effect.Effect<ReadonlyArray<string>, DatabaseError> => {
+  const where = and(
+    eq(slackHistoryHolds.workspaceId, linked.workspaceId),
+    eq(slackHistoryHolds.slackChannelId, linked.slackChannelId),
+    released === "all"
+      ? undefined
+      : or(
+          heldForMessages(released.messages),
+          heldForThreadsDone(released.walkTs, released.walkDone, released.threads),
+        ),
   );
+  return where === undefined ? Effect.succeed([]) : releaseHeldEvents(tx, where);
+};
 
 /**
  * The Slack people of the linked channel's workspace that a page's
