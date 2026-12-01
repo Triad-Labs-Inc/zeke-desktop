@@ -306,6 +306,7 @@ const withSlack = (): MessageEncoded[] =>
             name: "Dana Okafor",
             kind: "person",
             company: null,
+            hasPicture: false,
           },
         }
       : message,

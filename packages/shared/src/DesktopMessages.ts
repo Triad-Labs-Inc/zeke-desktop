@@ -174,9 +174,8 @@ export const SlackAuthorView = Schema.Struct({
   /**
    * Whether the server has their Slack picture, which the window shows
    * through the app's scheme (`slackPictureUrl`), never by its address.
-   * Missing (a view kept from before it) reads as none.
    */
-  hasPicture: Schema.optionalKey(Schema.Boolean),
+  hasPicture: Schema.Boolean,
 });
 
 export type SlackAuthorView = typeof SlackAuthorView.Type;

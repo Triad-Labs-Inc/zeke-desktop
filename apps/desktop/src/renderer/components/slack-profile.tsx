@@ -38,18 +38,13 @@ import { createPopoverController, Popover, PopoverContent } from "./ui/popover.t
 export const slackAuthorKeyOf = (author: SlackAuthorView | undefined) =>
   author === undefined ? null : JSON.stringify(author);
 
-/** Whether `value` is a Slack author as {@link slackAuthorKeyOf} wrote it. */
+/**
+ * Whether `value` is a Slack author as {@link slackAuthorKeyOf} wrote it:
+ * only it writes the key, from a view already decoded, so a light check
+ * is enough to give it its type (as `repliersOf` does).
+ */
 const isSlackAuthor = (value: unknown): value is SlackAuthorView =>
-  typeof value === "object" &&
-  value !== null &&
-  "slackPersonId" in value &&
-  typeof value.slackPersonId === "string" &&
-  "name" in value &&
-  typeof value.name === "string" &&
-  "kind" in value &&
-  (value.kind === "person" || value.kind === "app") &&
-  "company" in value &&
-  (value.company === null || typeof value.company === "string");
+  typeof value === "object" && value !== null && "slackPersonId" in value;
 
 /** A row's Slack author back from {@link slackAuthorKeyOf}. */
 export const slackAuthorOfKey = (key: string | null): SlackAuthorView | null => {
@@ -116,7 +111,7 @@ function SlackAvatar({
   const isApp = author.kind === "app";
   const place = use(MessagePlaceContext);
   const picture =
-    place === null || author.hasPicture !== true
+    place === null || !author.hasPicture
       ? null
       : slackPictureUrl({
           accountId: place.accountId,

@@ -302,7 +302,7 @@ export const heldOpenInSlackIn = (
 const picturedAuthorsByList = new WeakMap<ReadonlyArray<MessageViewEncoded>, ReadonlySet<string>>();
 
 const hasSlackPicture = (message: MessageViewEncoded) =>
-  !message.deleted && message.slackAuthor?.hasPicture === true;
+  !message.deleted && message.slackAuthor !== undefined && message.slackAuthor.hasPicture;
 
 const picturedAuthorsOf = (messages: ReadonlyArray<MessageViewEncoded>): ReadonlySet<string> => {
   const known = picturedAuthorsByList.get(messages);

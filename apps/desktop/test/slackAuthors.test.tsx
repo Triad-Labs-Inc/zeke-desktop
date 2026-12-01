@@ -93,18 +93,21 @@ const dana = {
   name: "Dana Okafor",
   kind: "person",
   company: null,
+  hasPicture: false,
 } as const;
 const pat = {
   slackPersonId: "s-pat",
   name: "Pat Partner",
   kind: "person",
   company: "Example Partner",
+  hasPicture: false,
 } as const;
 const northwind = {
   slackPersonId: "s-northwind",
   name: "Northwind Alerts",
   kind: "app",
   company: null,
+  hasPicture: false,
 } as const;
 const permalink = "https://example-team.slack.com/archives/C0000GEN01/p1700000100000100";
 

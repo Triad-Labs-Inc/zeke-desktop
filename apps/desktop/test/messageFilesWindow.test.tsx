@@ -360,7 +360,13 @@ describe("the large view", () => {
     renderFiles([
       message("m-1", "", {
         author: null,
-        slackAuthor: { slackPersonId: "s-dana", name: "Dana Okafor", kind: "person", company: null },
+        slackAuthor: {
+          slackPersonId: "s-dana",
+          name: "Dana Okafor",
+          kind: "person",
+          company: null,
+          hasPicture: false,
+        },
         fromSlack: true,
         files: [photo("f-1", "board.jpg")],
       }),
