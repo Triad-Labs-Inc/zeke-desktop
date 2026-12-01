@@ -203,12 +203,14 @@ describe("messages from Slack", () => {
     expect(within(app).getByText("N").className).toContain(avatarTint(null));
     expect(app.querySelector(".rounded-lg")).not.toBeNull();
     fireEvent.click(within(app).getByRole("button", { name: "Open in Slack" }));
+    // It names the message: the main process opens the address it holds.
     await waitFor(() =>
       expect(zeke.messageCalls).toContainEqual({
-        name: "openMessageLink",
-        arguments: [permalink],
+        name: "openInSlack",
+        arguments: [adaAccount.id, engineId, general.id, "m-4"],
       }),
     );
+    expect(zeke.messageCalls.some((call) => call.name === "openMessageLink")).toBe(false);
   });
 
   it("asks for a Slack picture only through the app's scheme, by ids, and only for an author with one", async () => {

@@ -251,6 +251,50 @@ export const heldFileIn = (
 };
 
 /**
+ * `url` when it is a Slack address: `https:`, no user or password, on
+ * `slack.com` or one of its subdomains, as `chat.getPermalink` answers.
+ * The server keeps only such a permalink (`slackPermalinkOf` in the
+ * server's `slackInbound.ts`); "Open in Slack" asks it again here, so it
+ * opens Slack and nothing else, whatever a page held.
+ */
+export const slackPermalinkOf = (url: string): string | undefined => {
+  if (!URL.canParse(url)) {
+    return undefined;
+  }
+  const parsed = new URL(url);
+  const host = parsed.hostname.toLowerCase();
+  return parsed.protocol === "https:" &&
+    parsed.username === "" &&
+    parsed.password === "" &&
+    (host === "slack.com" || host.endsWith(".slack.com"))
+    ? parsed.href
+    : undefined;
+};
+
+/**
+ * The Slack address of message `messageId` for "Open in Slack", as the
+ * state holds it in the main list or the open thread of `key`, the
+ * channel on screen; `undefined` when the window cannot be showing it
+ * (another channel, a message not loaded, a deleted one) or it has none.
+ * The window names the message, never the address.
+ */
+export const heldOpenInSlackIn = (
+  state: MessagesState,
+  key: ChannelKey,
+  messageId: string,
+): string | undefined => {
+  if (state.channel === undefined || !isOnScreen(state, key)) {
+    return undefined;
+  }
+  const thread = state.thread;
+  const message =
+    state.channel.messages.find((candidate) => candidate.id === messageId) ??
+    (thread?.parent?.id === messageId ? thread.parent : undefined) ??
+    thread?.replies.find((candidate) => candidate.id === messageId);
+  return message === undefined || message.deleted ? undefined : message.openInSlack;
+};
+
+/**
  * Whether a message the window shows, in the main list or the open thread
  * of the channel on screen through `accountId` in `workspaceId`, has the
  * Slack author `slackPersonId` with a picture: the main process serves a

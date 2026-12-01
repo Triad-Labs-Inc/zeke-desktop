@@ -209,6 +209,8 @@ export interface MessageActions {
   readonly retryReaction: (messageId: string, emoji: string) => Promise<unknown>;
   /** Dismiss on a press of a reaction that did not take: the pill stays as the server has it. */
   readonly dismissReactionFailure: (messageId: string, emoji: string) => Promise<unknown>;
+  /** "Open in Slack" on `messageId`: the main process opens the Slack address it holds for it. */
+  readonly openInSlack: (messageId: string) => void;
 }
 
 /**
@@ -260,6 +262,9 @@ export function useMessageActions(
         act(() =>
           window.zeke.dismissReactionFailure(accountId, workspaceId, channelId, messageId, emoji),
         ),
+      openInSlack: (messageId: string) => {
+        void act(() => window.zeke.openInSlack(accountId, workspaceId, channelId, messageId));
+      },
     }),
     [act, accountId, workspaceId, channelId],
   );

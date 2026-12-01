@@ -152,6 +152,8 @@ export interface FakeMessage {
     readonly company: string | null;
     readonly hasPicture: boolean;
   };
+  /** For an app's message from Slack: its Slack address, for "Open in Slack". */
+  openInSlack?: string;
 }
 
 /** A file of a message, as the server's reads answer it (`MessageFile`). */
@@ -516,6 +518,7 @@ export const installMessageRoutes = (
         ? null
         : { _tag: "Person", userId: message.author.id, name: message.author.name, image: null },
     ...(message.slackAuthor === undefined ? {} : { slackAuthor: message.slackAuthor }),
+    ...(message.openInSlack === undefined ? {} : { openInSlack: message.openInSlack }),
     text: message.text,
     createdAt: message.createdAt,
     editedAt: message.editedAt,

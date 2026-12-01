@@ -140,6 +140,7 @@ import {
   heldMessage,
   type HeldFile,
   heldFileIn,
+  heldOpenInSlackIn,
   heldSlackAuthorIn,
   isOnScreen,
   markOffline,
@@ -147,6 +148,7 @@ import {
   type MessagesState,
   noMessages,
   refuseToken,
+  slackPermalinkOf,
 } from "./messagesState.ts";
 import {
   canDeleteUnsent,
@@ -2668,6 +2670,40 @@ const makeMessages = Effect.gen(function* () {
     });
 
   /**
+   * "Open in Slack" on message `messageId` of the channel on screen: its
+   * Slack address as the state holds it (`heldOpenInSlackIn`), opened only
+   * when it is Slack's (`slackPermalinkOf`) and a link `safeLinkUrl`
+   * allows. The window names the message, never an address.
+   */
+  const openInSlack = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+  ) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const held = heldOpenInSlackIn(
+        yield* Ref.get(state),
+        { accountId, workspaceId, channelId },
+        messageId,
+      );
+      const slackUrl = held === undefined ? undefined : slackPermalinkOf(held);
+      const safeUrl = slackUrl === undefined ? undefined : safeLinkUrl(slackUrl);
+      if (safeUrl === undefined) {
+        yield* Effect.logWarning(
+          "The window asked to open in Slack a message with no Slack address; nothing was opened.",
+        );
+        return;
+      }
+      const opened = yield* browser.open(safeUrl).pipe(Effect.result);
+      if (Result.isFailure(opened)) {
+        yield* Effect.logWarning("Opening a message in Slack failed.");
+        yield* setNotice(notices.linkNotOpened);
+      }
+    });
+
+  /**
    * Follows the accounts. What is noted about an account that is gone or
    * signed out (each channel's latest sequence) is forgotten, so it does
    * not grow with every account that ever signed in this run. Every listed
@@ -2871,6 +2907,7 @@ const makeMessages = Effect.gen(function* () {
     retryReaction,
     dismissReactionFailure,
     openLink,
+    openInSlack,
   });
 });
 
@@ -3195,6 +3232,16 @@ export class Messages extends Context.Service<
     ): Effect.Effect<void>;
     /** Opens a link from a message in the system browser, if `safeLinkUrl` allows it. */
     openLink(url: string): Effect.Effect<void>;
+    /**
+     * "Open in Slack": opens the Slack address of message `messageId` of
+     * the channel on screen, as the state holds it, only if it is Slack's.
+     */
+    openInSlack(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+    ): Effect.Effect<void>;
   }
 >()("@zeke/desktop/Messages") {
   static readonly layer = Layer.effect(Messages, makeMessages);

@@ -256,20 +256,24 @@ export function SlackProfiles({ children }: { children: ReactNode }) {
   );
 }
 
-/** "Open in Slack" under an app's message whose buttons and menus work only there. */
+/**
+ * "Open in Slack" under an app's message whose buttons and menus work only
+ * there. It names the message: the main process opens the Slack address it
+ * holds for it, and only a Slack one.
+ */
 export function OpenInSlack({
-  url,
-  onOpenLink,
+  messageId,
+  onOpenInSlack,
 }: {
-  url: string;
-  onOpenLink: (url: string) => void;
+  messageId: string;
+  onOpenInSlack: (messageId: string) => void;
 }) {
   return (
     <PlainButton
       variant="inline"
       size="inline"
       className="self-start text-[13px]/5 text-muted-foreground underline decoration-1 [text-underline-position:from-font]"
-      onClick={() => onOpenLink(url)}
+      onClick={() => onOpenInSlack(messageId)}
     >
       Open in Slack
     </PlainButton>

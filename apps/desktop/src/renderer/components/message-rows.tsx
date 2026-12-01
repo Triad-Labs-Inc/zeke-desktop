@@ -171,6 +171,7 @@ export function MessageRows({
   deleting,
   reacting,
   onOpenLink,
+  onOpenInSlack,
   onOpenThread,
 }: {
   messages: ReadonlyArray<MessageViewEncoded>;
@@ -184,6 +185,8 @@ export function MessageRows({
   deleting: ListDeleting;
   reacting: ListReacting;
   onOpenLink: (url: string) => void;
+  /** "Open in Slack" on a message: the main process opens the address it holds for it. */
+  onOpenInSlack: (messageId: string) => void;
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
 }) {
   const reactionFailures = useMemo(
@@ -240,7 +243,7 @@ export function MessageRows({
         authorId={message.author?.userId ?? null}
         authorName={message.author?.name ?? null}
         slackAuthorKey={slackAuthorKeyOf(message.slackAuthor)}
-        openInSlack={message.openInSlack ?? null}
+        opensInSlack={message.openInSlack !== undefined}
         sentAt={message.sentAt}
         when={when}
         startsGroup={startsGroup}
@@ -273,6 +276,7 @@ export function MessageRows({
         onRetryReaction={reacting.onRetry}
         onDismissReaction={reacting.onDismiss}
         onOpenLink={onOpenLink}
+        onOpenInSlack={onOpenInSlack}
         onOpenThread={onOpenThread}
         {...threadOf(message)}
       />
@@ -538,13 +542,14 @@ const MessageRow = memo(function MessageRow({
   authorId,
   authorName,
   slackAuthorKey,
-  openInSlack,
+  opensInSlack,
   sentAt,
   when,
   startsGroup,
   dayLabel,
   startsNew,
   onOpenLink,
+  onOpenInSlack,
   onOpenThread,
   openThreadId,
   replyExcerpt,
@@ -599,8 +604,8 @@ const MessageRow = memo(function MessageRow({
   authorName: string | null;
   /** Someone only in Slack, or a Slack app, as `slackAuthorKeyOf` writes them; `null` for a member. */
   slackAuthorKey: string | null;
-  /** An app's message's Slack address, for "Open in Slack"; `null` for none. */
-  openInSlack: string | null;
+  /** Whether it has "Open in Slack" (an app's message with buttons or menus). */
+  opensInSlack: boolean;
   sentAt: string;
   /** The time beside the name at the start of a group (`MessageLayout.when`). */
   when: string;
@@ -609,6 +614,7 @@ const MessageRow = memo(function MessageRow({
   /** Whether the "NEW" line sits above it. */
   startsNew: boolean;
   onOpenLink: (url: string) => void;
+  onOpenInSlack: (messageId: string) => void;
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
   /** When its text was last edited, `null` when never. */
   editedAt: string | null;
@@ -693,7 +699,7 @@ const MessageRow = memo(function MessageRow({
     (showsText || isEditing ? 0 : 22) +
     filesHeight +
     (filesNotCopied > 0 ? filesNotCarriedOverHeight : 0) +
-    (openInSlack === null ? 0 : openInSlackHeight) +
+    (opensInSlack ? openInSlackHeight : 0) +
     (hasThreadLine ? threadLineHeight : 0) +
     (showsReactions ? reactionsHeight : 0);
   return (
@@ -819,7 +825,7 @@ const MessageRow = memo(function MessageRow({
             sentAt={sentAt}
           />
           <FilesNotCarriedOver count={filesNotCopied} />
-          {openInSlack === null ? null : <OpenInSlack url={openInSlack} onOpenLink={onOpenLink} />}
+          {opensInSlack ? <OpenInSlack messageId={messageId} onOpenInSlack={onOpenInSlack} /> : null}
           {editFailedShown ? (
             <FailedChangeLine
               messageId={messageId}

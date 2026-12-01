@@ -283,8 +283,9 @@ export const MessageView = Schema.Struct({
   slackAuthor: Schema.optionalKey(SlackAuthorView),
   /**
    * For an app's message from Slack with buttons or menus, its Slack
-   * address, for "Open in Slack" (opened through `safeLinkUrl` in both
-   * processes, as any link). Missing otherwise.
+   * address. The window only shows "Open in Slack" for it: the button
+   * names the message (`openInSlack`), and the main process opens the
+   * address it holds, only a Slack one. Missing otherwise.
    */
   openInSlack: Schema.optionalKey(Schema.String),
   /**

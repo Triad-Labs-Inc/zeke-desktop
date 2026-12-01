@@ -3520,8 +3520,10 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   the Members page for someone who may make an invite
   (`SlackInviteContext`, set by the app shell). Rows take the author as
   one string (`slackAuthorKeyOf`), and group by Slack person
-  (`messageGroups.ts`). "Open in Slack" opens through `openLink`, as any
-  link.
+  (`messageGroups.ts`). "Open in Slack" names the message
+  (`openInSlack`): the main process opens the address it holds for it,
+  only `https` on `slack.com` or a subdomain (`slackPermalinkOf` in
+  `messagesState.ts`), never one from the window.
 - Their picture is `zeke-file://slack-picture/<account>/<workspace>/<person>`
   (`slackPictureUrl` in `@zeke/shared/slackPictures`), answered by
   `SlackPictures` (`src/main/slackPictures`) through `fileProtocol.ts`:
