@@ -65,6 +65,7 @@ const makeDatabaseServices = (
   { kind, connectionString }: ConnectedServerDatabase,
   rooms: Rooms["Service"],
   slackWork: SlackWork,
+  fileStore: FileStore["Service"],
 ) =>
   Effect.gen(function* () {
     const database = yield* makeDatabase(connectionString);
@@ -95,6 +96,7 @@ const makeDatabaseServices = (
         fetch: (input, init) => fetch(input, init),
         rooms,
         work: slackWork,
+        fileStore,
       }),
     };
   });
@@ -167,7 +169,21 @@ export default class Server extends Cloudflare.Worker<Server>()(
     const slackWork: SlackWork =
       slackLive === undefined || slackHistory === undefined
         ? noSlackWork
-        : { ...slackLive.work, enqueueHistory: slackHistory.enqueueHistory };
+        : {
+            ...slackLive.work,
+            enqueueHistory: slackHistory.enqueueHistory,
+            enqueueSlackFiles: slackHistory.enqueueSlackFiles,
+            enqueueSlackUploads: slackHistory.enqueueSlackUploads,
+          };
+    // Message files: their private bucket (`files/messageFilesBucket.ts`),
+    // for exactly a Worker with a database, decided by the same kind in
+    // both phases, so the plan and the running Worker agree on the binding.
+    // Under `alchemy dev` it is Alchemy's local stand-in. A stage without a
+    // database has no files. The Slack bridge copies files into it too.
+    const fileStore =
+      serverDatabase.kind === "none"
+        ? FileStore.unavailable
+        : yield* connectMessageFiles(serverDatabase.kind);
     const {
       databaseHealth,
       auth,
@@ -184,7 +200,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
     } =
       serverDatabase.kind === "none"
         ? servicesWithoutDatabase
-        : yield* makeDatabaseServices(serverDatabase, rooms, slackWork);
+        : yield* makeDatabaseServices(serverDatabase, rooms, slackWork, fileStore);
     if (slackLive !== undefined) {
       yield* consumeSlackLiveQueue(
         slackLive.queue,
@@ -198,18 +214,17 @@ export default class Server extends Cloudflare.Worker<Server>()(
         slackHistory.queue,
         slack.takeHistoryStep,
         slackHistory.sendHistory,
+        slack.takeFileStep,
+        slackHistory.enqueueSlackFiles,
+        slack.takeUploadStep,
       );
     }
 
-    // Message files: their private bucket (`files/messageFilesBucket.ts`)
-    // and the hourly sweep (`files/fileRemoval.ts`), for exactly a Worker
-    // with a database, decided by the same kind in both phases, so the plan
-    // and the running Worker agree on the binding and the Cron Trigger.
-    // Under `alchemy dev` the bucket is Alchemy's local stand-in and the
-    // cron runs on a local timer. A stage without a database has no files.
-    let fileStore = FileStore.unavailable;
+    // The message files' hourly sweep (`files/fileRemoval.ts`), for exactly
+    // a Worker with a database, as the bucket above, so the plan and the
+    // running Worker agree on the Cron Trigger. Under `alchemy dev` the cron
+    // runs on a local timer.
     if (serverDatabase.kind !== "none") {
-      fileStore = yield* connectMessageFiles(serverDatabase.kind);
       const store = fileStore;
       // The same hourly run sweeps expired Slack connection attempts and
       // goes on with the reads of Slack's people still due, telling the

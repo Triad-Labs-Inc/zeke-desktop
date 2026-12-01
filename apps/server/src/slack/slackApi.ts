@@ -1,6 +1,9 @@
+import type { FileShareMessageEvent } from "@slack/types";
 import { detectFileKind, type FileKind } from "@zeke/shared/messageFileRules";
+import { isSlackFileAddress } from "@zeke/shared/slackFiles";
 import { slackPictureMaxBytes } from "@zeke/shared/slackPictures";
 import { Duration, Effect, Option, Redacted, Schema } from "effect";
+import { readAtMost } from "../files/fileBodies.ts";
 
 /**
  * The one module that calls Slack's Web API (design decision 7): plain
@@ -115,38 +118,6 @@ export interface SlackPicture {
 }
 
 /**
- * Reads a body of at most `limit` bytes, or `undefined` when it holds more
- * (the rest is never read).
- */
-const readBounded = async (response: Response, limit: number) => {
-  const reader = response.body?.getReader();
-  if (reader === undefined) {
-    return undefined;
-  }
-  const chunks: Array<Uint8Array> = [];
-  let received = 0;
-  while (true) {
-    const chunk = await reader.read();
-    if (chunk.done) {
-      break;
-    }
-    received += chunk.value.length;
-    if (received > limit) {
-      await reader.cancel();
-      return undefined;
-    }
-    chunks.push(chunk.value);
-  }
-  const bytes = new Uint8Array(received);
-  let at = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, at);
-    at += chunk.length;
-  }
-  return bytes;
-};
-
-/**
  * Fetches a Slack picture (see {@link SlackApi.picture}): no credentials,
  * redirects followed by hand only to {@link slackPictureHosts} over
  * `https`, at most {@link pictureRedirects}; a `content-length` past the
@@ -186,14 +157,23 @@ const fetchPicture = (fetch: typeof globalThis.fetch, address: string) =>
           await response.body?.cancel();
           return undefined;
         }
-        const bytes = await readBounded(response, slackPictureMaxBytes);
-        const kind = bytes === undefined ? null : detectFileKind(bytes);
-        return bytes === undefined || kind === null ? undefined : { bytes, kind };
+        return response.body ?? undefined;
       }
       return undefined;
     },
     catch: () => new SlackPictureRefused(),
   }).pipe(
+    Effect.flatMap((body) =>
+      body === undefined
+        ? Effect.succeed(undefined)
+        : readAtMost(body, slackPictureMaxBytes).pipe(
+            Effect.map((read) => {
+              const bytes = Option.getOrUndefined(read);
+              const kind = bytes === undefined ? null : detectFileKind(bytes);
+              return bytes === undefined || kind === null ? undefined : { bytes, kind };
+            }),
+          ),
+    ),
     Effect.timeoutOrElse({
       duration: pictureTimeout,
       orElse: () => Effect.fail(new SlackPictureRefused()),
@@ -202,6 +182,191 @@ const fetchPicture = (fetch: typeof globalThis.fetch, address: string) =>
       picture === undefined ? Effect.fail(new SlackPictureRefused()) : Effect.succeed(picture),
     ),
   );
+
+/**
+ * A Slack file whose bytes Zeke will not read: its address is not one of
+ * Slack's file hosts, it moved elsewhere or too many times, or the host
+ * answered something other than the file. One failure for all: the file
+ * stays in Slack.
+ */
+export class SlackFileRefused extends Schema.TaggedError<
+  SlackFileRefused,
+  { readonly brand: unique symbol }
+>()("SlackFileRefused", {}) {}
+
+/** The most redirects a file's bytes may take, each to one of Slack's file hosts. */
+const fileRedirects = 3;
+
+/** How long Slack's file host may take to start answering. */
+const fileAnswerTimeout = Duration.seconds(30);
+
+/** A Slack file's bytes as its host answers them: read by the caller, at most what it bounds. */
+export interface SlackFileBody {
+  readonly body: ReadableStream<Uint8Array>;
+  /** The host's `content-length`, `null` when it gave none. */
+  readonly length: number | null;
+}
+
+/**
+ * Fetches a hosted Slack file's bytes (see {@link SlackApi.downloadFile}):
+ * `https` on Slack's file hosts only (`isSlackFileAddress`), the token in
+ * the `Authorization` header, redirects followed by hand at most
+ * {@link fileRedirects} times and only to those hosts, so the token never
+ * goes anywhere else (https://docs.slack.dev/messaging/working-with-files).
+ * A `content-length` past `maxBytes` is refused before the body; the
+ * caller still bounds what it reads, since a host may send more than it
+ * says.
+ */
+const fetchSlackFile = (
+  fetch: typeof globalThis.fetch,
+  token: Redacted.Redacted,
+  address: string,
+  maxBytes: number,
+): Effect.Effect<SlackFileBody, SlackFileRefused | SlackRateLimited | SlackUnavailable> =>
+  Effect.gen(function* () {
+    const answer = yield* Effect.tryPromise({
+      try: async (signal) => {
+        let url = address;
+        for (let hop = 0; hop <= fileRedirects; hop += 1) {
+          if (!isSlackFileAddress(url)) {
+            return { kind: "refused" } as const;
+          }
+          const response = await fetch(url, {
+            method: "GET",
+            // The bytes as they are: a compressed answer's `content-length`
+            // would not be the file's size.
+            headers: {
+              authorization: `Bearer ${Redacted.value(token)}`,
+              "accept-encoding": "identity",
+            },
+            credentials: "omit",
+            redirect: "manual",
+            signal,
+          });
+          if (response.status >= 300 && response.status < 400) {
+            const location = response.headers.get("location");
+            await response.body?.cancel().catch(() => {});
+            if (location === null) {
+              return { kind: "refused" } as const;
+            }
+            url = new URL(location, url).href;
+            continue;
+          }
+          if (response.status === 429) {
+            await response.body?.cancel().catch(() => {});
+            return {
+              kind: "rate-limited",
+              retryAfter: response.headers.get("retry-after"),
+            } as const;
+          }
+          if (response.status >= 500) {
+            await response.body?.cancel().catch(() => {});
+            return { kind: "unavailable" } as const;
+          }
+          if (response.status !== 200 || response.body === null) {
+            await response.body?.cancel().catch(() => {});
+            return { kind: "refused" } as const;
+          }
+          const header = response.headers.get("content-length");
+          const length = header === null ? null : Number(header);
+          if (length !== null && (!Number.isSafeInteger(length) || length > maxBytes)) {
+            await response.body.cancel().catch(() => {});
+            return { kind: "refused" } as const;
+          }
+          return { kind: "body", body: response.body, length } as const;
+        }
+        return { kind: "refused" } as const;
+      },
+      catch: () => new SlackUnavailable(),
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: fileAnswerTimeout,
+        orElse: () => Effect.fail(new SlackUnavailable()),
+      }),
+    );
+    switch (answer.kind) {
+      case "body":
+        return { body: answer.body, length: answer.length };
+      case "rate-limited":
+        return yield* new SlackRateLimited({ retryAfterSeconds: retryAfterOf(answer.retryAfter) });
+      case "unavailable":
+        return yield* new SlackUnavailable();
+      default:
+        return yield* new SlackFileRefused();
+    }
+  });
+
+/** How long sending one file's bytes to Slack may take. */
+const uploadTimeout = Duration.minutes(4);
+
+/**
+ * Sends a file's bytes to the upload address `files.getUploadURLExternal`
+ * answered (https://docs.slack.dev/reference/methods/files.getUploadURLExternal):
+ * a `POST` of the raw bytes, `https` on Slack's file hosts only, no
+ * token (the address is the ticket), no redirect followed. A 200 means it
+ * went; any other answer is Slack's refusal of the bytes. The body is
+ * streamed through with its exact length (`FixedLengthStream` in a
+ * Worker), never held whole.
+ */
+const sendSlackUpload = (
+  fetch: typeof globalThis.fetch,
+  address: string,
+  body: ReadableStream<Uint8Array>,
+  length: number,
+): Effect.Effect<void, SlackRefused | SlackUnavailable> =>
+  Effect.gen(function* () {
+    if (!isSlackFileAddress(address)) {
+      yield* Effect.promise(() => body.cancel().catch(() => {}));
+      return yield* new SlackRefused({ code: "upload_url_refused" });
+    }
+    const status = yield* Effect.tryPromise({
+      try: async (signal) => {
+        const sized = withLength(body, length);
+        const response = await fetch(address, {
+          method: "POST",
+          headers: { "content-type": "application/octet-stream" },
+          body: sized,
+          credentials: "omit",
+          redirect: "manual",
+          signal,
+          // Node's `fetch` (the tests') needs it for a streamed body.
+          ...({ duplex: "half" } as Record<string, unknown>),
+        });
+        await response.body?.cancel().catch(() => {});
+        return response.status;
+      },
+      catch: () => new SlackUnavailable(),
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: uploadTimeout,
+        orElse: () => Effect.fail(new SlackUnavailable()),
+      }),
+    );
+    // A redirect is never followed: the address was not where the bytes go.
+    return yield* status === 200
+      ? Effect.void
+      : status >= 500 || status === 429
+        ? Effect.fail(new SlackUnavailable())
+        : status >= 300 && status < 400
+          ? Effect.fail(new SlackRefused({ code: "upload_url_refused" }))
+          : Effect.fail(new SlackRefused({ code: "upload_refused" }));
+  });
+
+/**
+ * `body` with its length known to the Worker's `fetch`, which then sends
+ * a `content-length` (`FixedLengthStream`, a Workers global); elsewhere
+ * (the tests' Node) the stream as it is.
+ */
+const withLength = (body: ReadableStream<Uint8Array>, length: number) => {
+  const Fixed: unknown = Reflect.get(globalThis, "FixedLengthStream");
+  return isLengthStream(Fixed) ? body.pipeThrough(new Fixed(length)) : body;
+};
+
+/** Whether `value` is the Workers' `FixedLengthStream`: a constructor. */
+const isLengthStream = (
+  value: unknown,
+): value is new (length: number) => TransformStream<Uint8Array, Uint8Array> =>
+  typeof value === "function";
 
 export type SlackCallFailure =
   | SlackTokenRevoked
@@ -453,6 +618,56 @@ const ChannelInfoAnswer = Schema.Struct({
     is_private: Schema.optional(Schema.Boolean),
     is_archived: Schema.optional(Schema.Boolean),
   }),
+});
+
+/**
+ * The fields of Slack's file object Zeke reads, named as `@slack/types`
+ * names them (https://docs.slack.dev/reference/objects/file-object).
+ */
+type SlackFileObject = NonNullable<FileShareMessageEvent["files"]>[number];
+type SlackFileFieldName = keyof SlackFileObject | "file_access";
+export const slackFileFieldsRead = [
+  "id",
+  "name",
+  "title",
+  "size",
+  "mode",
+  "is_external",
+  "url_private_download",
+  "permalink",
+  "thumb_480",
+  "thumb_360",
+  "shares",
+  "channels",
+  "groups",
+  "file_access",
+] as const satisfies ReadonlyArray<SlackFileFieldName>;
+
+/** A file object as `files.info` answers it, with only {@link readFileFields}. */
+const FileInfoAnswer = Schema.Struct({
+  ok: Schema.Literal(true),
+  file: Schema.Struct({
+    id: Schema.String,
+    name: optionalText,
+    title: optionalText,
+    size: Schema.optional(Schema.NullOr(Schema.Number)),
+    mode: optionalText,
+    is_external: Schema.optional(Schema.NullOr(Schema.Boolean)),
+    url_private_download: optionalText,
+    permalink: optionalText,
+    thumb_480: optionalText,
+    thumb_360: optionalText,
+    shares: Schema.optional(Schema.NullOr(Schema.Unknown)),
+    channels: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+    groups: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+    file_access: optionalText,
+  }),
+});
+
+const UploadUrlAnswer = Schema.Struct({
+  ok: Schema.Literal(true),
+  upload_url: Schema.String,
+  file_id: Schema.String,
 });
 
 const TeamInfoAnswer = Schema.Struct({
@@ -717,7 +932,108 @@ export interface SlackApi {
       readonly on: boolean;
     },
   ) => Effect.Effect<void, SlackCallFailure>;
+  /**
+   * `files.info`: one file's object, as the token's person may see it.
+   * Tier 4, `files:read`
+   * (https://docs.slack.dev/reference/methods/files.info).
+   */
+  readonly fileInfo: (
+    token: Redacted.Redacted,
+    slackFileId: string,
+  ) => Effect.Effect<SlackFileInfo, SlackCallFailure>;
+  /**
+   * A hosted file's bytes at `address` (its `url_private_download` or a
+   * thumbnail), with the token, only from Slack's file hosts (see
+   * `fetchSlackFile`). Not a Web API call: `files:read`
+   * (https://docs.slack.dev/messaging/working-with-files).
+   */
+  readonly downloadFile: (
+    token: Redacted.Redacted,
+    address: string,
+    maxBytes: number,
+  ) => Effect.Effect<SlackFileBody, SlackFileRefused | SlackRateLimited | SlackUnavailable>;
+  /**
+   * `files.getUploadURLExternal`: an address to send one file's bytes to,
+   * and the file's Slack id. Tier 4, `files:write`
+   * (https://docs.slack.dev/reference/methods/files.getUploadURLExternal).
+   */
+  readonly uploadUrl: (
+    token: Redacted.Redacted,
+    input: { readonly filename: string; readonly length: number },
+  ) => Effect.Effect<
+    { readonly uploadUrl: string; readonly slackFileId: string },
+    SlackCallFailure
+  >;
+  /** Sends a file's bytes to an upload address (see `sendSlackUpload`). */
+  readonly sendUpload: (
+    address: string,
+    body: ReadableStream<Uint8Array>,
+    length: number,
+  ) => Effect.Effect<void, SlackRefused | SlackUnavailable>;
+  /**
+   * `files.completeUploadExternal`: shares the uploaded files in one
+   * message of the channel as the token's person, under `threadTs` for a
+   * reply, with `initialComment` as its text (mrkdwn, already escaped).
+   * Its answer names the files only, not the message. Tier 4, `files:write`
+   * (https://docs.slack.dev/reference/methods/files.completeUploadExternal).
+   */
+  readonly completeUpload: (
+    token: Redacted.Redacted,
+    input: {
+      readonly files: ReadonlyArray<{ readonly slackFileId: string; readonly title: string }>;
+      readonly slackChannelId: string;
+      readonly threadTs: string | null;
+      readonly initialComment: string;
+    },
+  ) => Effect.Effect<void, SlackCallFailure>;
 }
+
+/** A Slack file as `files.info` describes it: what the file copy and a post's mapping read. */
+export interface SlackFileInfo {
+  readonly id: string;
+  readonly name: string | null;
+  readonly size: number | null;
+  /** `hosted`, `snippet`, `post`, `external`, `tombstone` and others; `null` when not said. */
+  readonly mode: string | null;
+  readonly isExternal: boolean;
+  /** The address of its bytes, unchecked: the copy fetches it only on Slack's file hosts. */
+  readonly downloadUrl: string | null;
+  readonly permalink: string | null;
+  /** A small picture of an image, unchecked, as `downloadUrl`. */
+  readonly thumbnailUrl: string | null;
+  /** The channels it is shared in, as `shares`, `channels` and `groups` name them. */
+  readonly channelIds: ReadonlyArray<string>;
+  /**
+   * The `ts` of the message that shares it in each channel, when Slack's
+   * `shares` names one (`shares.public` and `shares.private`, by channel).
+   */
+  readonly shareTs: ReadonlyMap<string, string>;
+}
+
+/** The channels and message `ts`es Slack's `shares` names, read loosely. */
+const sharesOf = (shares: unknown) => {
+  const channelIds: Array<string> = [];
+  const shareTs = new Map<string, string>();
+  if (typeof shares !== "object" || shares === null) {
+    return { channelIds, shareTs };
+  }
+  for (const kind of ["public", "private"] as const) {
+    const byChannel: unknown = Reflect.get(shares, kind);
+    if (typeof byChannel !== "object" || byChannel === null) {
+      continue;
+    }
+    for (const [channelId, entries] of Object.entries(byChannel)) {
+      channelIds.push(channelId);
+      const first: unknown = Array.isArray(entries) ? entries[0] : undefined;
+      const ts: unknown =
+        typeof first === "object" && first !== null ? Reflect.get(first, "ts") : undefined;
+      if (typeof ts === "string") {
+        shareTs.set(channelId, ts);
+      }
+    }
+  }
+  return { channelIds, shareTs };
+};
 
 /** A page of message objects, unchecked, with whether more follow and Slack's cursor for them. */
 export interface SlackMessagesPage {
@@ -963,6 +1279,57 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
       input.on ? "reactions.add" : "reactions.remove",
       { kind: "token", token },
       { channel: input.slackChannelId, timestamp: input.ts, name: input.name },
+      OkAnswer,
+    ).pipe(Effect.asVoid),
+  fileInfo: (token, slackFileId) =>
+    callSlack(
+      fetch,
+      "files.info",
+      { kind: "token", token },
+      { file: slackFileId },
+      FileInfoAnswer,
+    ).pipe(
+      Effect.map(({ file }) => {
+        const shared = sharesOf(file.shares);
+        return {
+          id: file.id,
+          name: file.name ?? file.title ?? null,
+          size: file.size ?? null,
+          mode: file.file_access === "check_file_info" ? "file_access" : (file.mode ?? null),
+          isExternal: file.is_external === true,
+          downloadUrl: file.url_private_download ?? null,
+          permalink: file.permalink ?? null,
+          thumbnailUrl: file.thumb_480 ?? file.thumb_360 ?? null,
+          channelIds: [
+            ...new Set([...shared.channelIds, ...(file.channels ?? []), ...(file.groups ?? [])]),
+          ],
+          shareTs: shared.shareTs,
+        };
+      }),
+    ),
+  downloadFile: (token, address, maxBytes) => fetchSlackFile(fetch, token, address, maxBytes),
+  uploadUrl: (token, input) =>
+    callSlack(
+      fetch,
+      "files.getUploadURLExternal",
+      { kind: "token", token },
+      { filename: input.filename, length: String(input.length) },
+      UploadUrlAnswer,
+    ).pipe(Effect.map((answer) => ({ uploadUrl: answer.upload_url, slackFileId: answer.file_id }))),
+  sendUpload: (address, body, length) => sendSlackUpload(fetch, address, body, length),
+  completeUpload: (token, input) =>
+    callSlack(
+      fetch,
+      "files.completeUploadExternal",
+      { kind: "token", token },
+      {
+        files: JSON.stringify(
+          input.files.map((file) => ({ id: file.slackFileId, title: file.title })),
+        ),
+        channel_id: input.slackChannelId,
+        ...(input.threadTs === null ? {} : { thread_ts: input.threadTs }),
+        ...(input.initialComment === "" ? {} : { initial_comment: input.initialComment }),
+      },
       OkAnswer,
     ).pipe(Effect.asVoid),
 });

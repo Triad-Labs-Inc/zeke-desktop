@@ -98,6 +98,15 @@ const posts = (world: TestWorld) =>
     (request) => request.method === "POST" && request.path.endsWith("/messages"),
   );
 
+/** A Slack file of a message, left in Slack, at `position`, with the Slack address `address`. */
+const card = (position: number, address: string | null) => ({
+  position,
+  name: `file ${position}`,
+  size: 300_000_000,
+  state: "in-slack" as const,
+  link: address,
+});
+
 describe("Messages IPC handlers", () => {
   it.effect("answer with a MessagesView the shared Schema decodes, holding no token", () =>
     Effect.gen(function* () {
@@ -233,6 +242,128 @@ describe("Messages IPC handlers", () => {
       );
       assert.strictEqual(asked().length, 1);
     }),
+  );
+
+  it.effect(
+    "open in Slack only the Slack address held for a Slack file on screen, by its position",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = adaWorld();
+        const link = "https://example-team.slack.com/files/U0000GRACE/F0000PLAN1/plan.key";
+        const withFiles = messageRoutes.post(general, grace, "");
+        withFiles.slackFiles = [
+          { ...card(0, null), state: "copying" },
+          card(1, link),
+          card(2, "https://example.com/files/plan.key"),
+          card(3, "http://example-team.slack.com/files/plan.key"),
+        ];
+        // A deleted message keeps its row while its thread has a reply, never its files.
+        const deleted = messageRoutes.post(general, grace, "Gone");
+        deleted.slackFiles = [card(0, link)];
+        messageRoutes.reply(deleted, grace, "A reply");
+        messageRoutes.remove(deleted);
+        yield* withHandlers(world, (handlers) =>
+          Effect.gen(function* () {
+            const loaded = yield* handlers[IpcChannel.refreshMessages](undefined);
+            const view = yield* waitForMessages(
+              (current) => (current.channel?.messages.length ?? 0) === 3,
+            );
+            void loaded;
+            // Only an address that opens Slack reaches the view.
+            assert.deepStrictEqual(
+              view.channel?.messages
+                .find((message) => message.id === withFiles.id)
+                ?.slackFiles?.map((file) => file.link !== null),
+              [false, true, false, false],
+            );
+            const onScreen = { accountId: ada.id, workspaceId: engine, channelId: general.id };
+            for (const position of [0, 2, 3, 4]) {
+              yield* handlers[IpcChannel.openSlackFile]({
+                ...onScreen,
+                messageId: withFiles.id,
+                position,
+              });
+            }
+            yield* handlers[IpcChannel.openSlackFile]({
+              ...onScreen,
+              messageId: deleted.id,
+              position: 0,
+            });
+            // Another channel than the one on screen, and a message not held.
+            yield* handlers[IpcChannel.openSlackFile]({
+              ...onScreen,
+              channelId: crypto.randomUUID(),
+              messageId: withFiles.id,
+              position: 1,
+            });
+            yield* handlers[IpcChannel.openSlackFile]({
+              ...onScreen,
+              messageId: crypto.randomUUID(),
+              position: 1,
+            });
+            // A position that is not one, and an address from the window.
+            for (const position of [10, -1, 1.5, "1"]) {
+              yield* handlers[IpcChannel.openSlackFile]({
+                ...onScreen,
+                messageId: withFiles.id,
+                position,
+              });
+            }
+            yield* handlers[IpcChannel.openSlackFile](link);
+            assert.deepStrictEqual(world.browser.opened, []);
+            yield* handlers[IpcChannel.openSlackFile]({
+              ...onScreen,
+              messageId: withFiles.id,
+              position: 1,
+            });
+          }),
+        );
+        assert.deepStrictEqual(world.browser.opened, [link]);
+      }),
+  );
+
+  it.effect(
+    "open in Slack a Slack file of a reply in the open thread, and say so when the browser does not open it",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = adaWorld();
+        const link = "https://example-team.slack.com/files/U0000GRACE/F0000NOTE1/notes.txt";
+        const parent = messageRoutes.post(general, grace, "Agenda");
+        const reply = messageRoutes.reply(parent, grace, "");
+        reply.slackFiles = [card(0, link)];
+        const notice = yield* withHandlers(world, (handlers) =>
+          Effect.gen(function* () {
+            const onScreen = { accountId: ada.id, workspaceId: engine, channelId: general.id };
+            // A reply only in its thread is held once the thread is open.
+            yield* handlers[IpcChannel.openSlackFile]({
+              ...onScreen,
+              messageId: reply.id,
+              position: 0,
+            });
+            assert.deepStrictEqual(world.browser.opened, []);
+            yield* handlers[IpcChannel.openThread]({
+              ...onScreen,
+              parentMessageId: parent.id,
+            });
+            yield* waitForMessages((view) => view.channel?.thread?.replies.length === 1);
+            yield* handlers[IpcChannel.openSlackFile]({
+              ...onScreen,
+              messageId: reply.id,
+              position: 0,
+            });
+            assert.deepStrictEqual(world.browser.opened, [link]);
+            world.browser.fail = true;
+            yield* handlers[IpcChannel.openSlackFile]({
+              ...onScreen,
+              messageId: reply.id,
+              position: 0,
+            });
+            const view = yield* waitForMessages((current) => current.notice !== null);
+            return view.notice;
+          }),
+        );
+        assert.strictEqual(notice, "Zeke could not open that link.");
+      }),
   );
 
   it.effect("retry and delete a refused message by its id, carrying no text", () =>

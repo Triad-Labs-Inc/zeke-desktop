@@ -54,8 +54,9 @@ export interface MessageLayout {
  */
 export type DayStyle = "lines" | "in-times";
 
-/** Whether `message` shows files. */
-const hasFiles = (message: MessageViewEncoded) => (message.files?.length ?? 0) > 0;
+/** Whether `message` shows files: its own, or a message from Slack's cards of Slack files. */
+const hasFiles = (message: MessageViewEncoded) =>
+  (message.files?.length ?? 0) > 0 || (message.slackFiles?.length ?? 0) > 0;
 
 /** A number for the local day of `date`, the same for every instant of that day. */
 const dayNumber = (date: Date) =>

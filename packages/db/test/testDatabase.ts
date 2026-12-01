@@ -1,4 +1,5 @@
 import { inArray } from "drizzle-orm";
+import { Client } from "pg";
 import { Context, Effect, Redacted } from "effect";
 import { drizzleOf } from "../src/Database.ts";
 import { Database, localDatabaseUrl, makeDatabase } from "../src/index.ts";
@@ -73,3 +74,31 @@ const deleteUsers = (...userIds: ReadonlyArray<string>) =>
     const drizzle = drizzleOf(yield* Database);
     yield* drizzle.delete(users).where(inArray(users.id, [...userIds]));
   });
+
+/** The advisory lock the plan tests take around rebuilding `messages_unread_idx`. */
+const unreadIndexLock = 7_310_514;
+
+/**
+ * Rebuilds `messages_unread_idx` and refreshes the statistics of
+ * `messages`, for a plan test: on a database other tests churn at the same
+ * time the partial index grows bloated and the planner can take another.
+ * `concurrently`, since a plain reindex blocks every write to `messages`
+ * (it deadlocked a race test running beside it), and under one session
+ * advisory lock, held on a connection of its own, so two test files never
+ * rebuild it at once.
+ */
+export const rebuildUnreadIndexForTests = Effect.promise(async () => {
+  const client = new Client({ connectionString: localDatabaseUrl });
+  await client.connect();
+  try {
+    await client.query("select pg_advisory_lock($1)", [unreadIndexLock]);
+    try {
+      await client.query("reindex index concurrently messages_unread_idx");
+      await client.query("analyze messages");
+    } finally {
+      await client.query("select pg_advisory_unlock($1)", [unreadIndexLock]);
+    }
+  } finally {
+    await client.end();
+  }
+});

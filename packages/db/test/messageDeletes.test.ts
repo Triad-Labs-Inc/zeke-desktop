@@ -38,7 +38,12 @@ import { channelSequencesQuery, mainListPageFilter } from "../src/messages.ts";
 import { messageMentions, messages, type WorkspaceRole } from "../src/schema.ts";
 import { threadPageFilter } from "../src/threads.ts";
 import { addWorkspaceMemberForTests, insertMessagesForTests } from "../src/testing.ts";
-import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
+import {
+  atLocalDatabase,
+  insertUser,
+  rebuildUnreadIndexForTests,
+  timeout,
+} from "./testDatabase.ts";
 
 /**
  * Deleting a message against the real local Postgres: who may, what the
@@ -799,7 +804,8 @@ describe("the reads that pass over tombstones", () => {
             sql`update messages set deleted_at = now(), text = ''
               where channel_id = ${team.generalId}::uuid and sequence % 7 = 0`,
           );
-          yield* drizzle.execute(sql`analyze messages`);
+          // As the plan tests do: a fresh index and statistics (`testDatabase.ts`).
+          yield* rebuildUnreadIndexForTests;
           const access = yield* team.accessOf(team.linus, team.generalId);
           const member = yield* team.memberOf(team.linus);
           const latestSequence = 3_001;

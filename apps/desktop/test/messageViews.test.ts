@@ -377,3 +377,38 @@ describe("a Slack author's name", () => {
     expect(toMessageView(fromSlack("", "app"), "ada").slackAuthor?.name).toBe("Slack app");
   });
 });
+
+describe("files from and to Slack", () => {
+  const files: Message["slackFiles"] = [
+    { position: 0, name: "photo.png", size: 1200, state: "copying", link: null },
+    {
+      position: 1,
+      name: "plan.key",
+      size: null,
+      state: "in-slack",
+      link: "https://acme.slack.com/files/U1/F1/plan.key",
+    },
+    { position: 2, name: "doc", size: 10, state: "in-slack", link: "https://example.com/doc" },
+  ];
+
+  it("shows a message's Slack files with their addresses only when they open Slack", () => {
+    const view = toMessageView({ ...message(1), slackFiles: files }, "ada");
+    expect(view.slackFiles).toStrictEqual([
+      { position: 0, name: "photo.png", size: 1200, state: "copying", link: null },
+      {
+        position: 1,
+        name: "plan.key",
+        size: null,
+        state: "in-slack",
+        link: "https://acme.slack.com/files/U1/F1/plan.key",
+      },
+      { position: 2, name: "doc", size: 10, state: "in-slack", link: null },
+    ]);
+    expect(JSON.stringify(view)).not.toContain("example.com");
+    expect("slackFiles" in toMessageView({ ...message(1), slackFiles: [] }, "ada")).toBe(false);
+    expect("slackFiles" in toMessageView(message(1), "ada")).toBe(false);
+    expect(
+      "slackFiles" in toMessageView({ ...message(1), slackFiles: files, deletedAt: at(3) }, "ada"),
+    ).toBe(false);
+  });
+});

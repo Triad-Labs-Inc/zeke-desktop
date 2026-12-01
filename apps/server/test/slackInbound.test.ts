@@ -1788,6 +1788,7 @@ describe("Slack pictures", () => {
                 alsoInChannel: false,
                 openInSlackUrl: null,
                 onlineUserIds: [],
+                files: [],
               });
               assert.strictEqual(sent.kind, "sent");
             }),
@@ -2313,6 +2314,8 @@ describe("live sync's safe side: privacy, order and failures", () => {
               withReaderToken: () => Effect.die(new Error("No Slack read expected.")),
               rooms: team.rooms,
               channelMadePrivate: () => Effect.void,
+              enqueueFiles: () => Effect.void,
+              removeFiles: () => Effect.void,
             });
           };
           const logs: Array<string> = [];
@@ -2752,6 +2755,7 @@ describe("a reaction's message read from Slack, and the people behind writes", (
                   alsoInChannel: false,
                   openInSlackUrl: null,
                   onlineUserIds: [],
+                  files: [],
                 }).pipe(Effect.flip),
                 yield* setSlackReaction(linkedChannel, {
                   slackTs: live(1),

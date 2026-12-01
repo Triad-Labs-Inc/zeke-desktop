@@ -16,6 +16,7 @@ import {
   previewKinds,
 } from "@zeke/shared/messageFileRules";
 import { slackUnlinkReasons } from "@zeke/shared/slackChannelLimits";
+import { slackFileReasons, slackFilesPerMessage } from "@zeke/shared/slackFiles";
 import { slackNotSentReasons } from "@zeke/shared/slackNotSent";
 import { slackHistoryFailures, slackHistoryWaitings } from "@zeke/shared/slackHistoryFailures";
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
@@ -126,6 +127,23 @@ export const slackHistoryHoldKinds = ["message", "thread"] as const;
 
 /** Where a message of a linked channel was first written (`slack_messages.origin`). */
 export const slackMessageOrigins = ["slack", "zeke"] as const;
+
+/**
+ * Why the map holds a Slack message with no Zeke message
+ * (`slack_messages.skip_reason`): `empty`, it has nothing Zeke can show (no
+ * text and no file). A row skipped by a Worker from before files says
+ * none: it was a message of files alone, which the pickup of skipped
+ * messages (`slackFiles.ts`) reads again and writes.
+ */
+export const slackSkipReasons = ["empty"] as const;
+
+/**
+ * Where a Slack file of a message from Slack stands (`slack_files.state`):
+ * `queued` until the file copy has copied it; `copied`, one of the
+ * message's own files now (`file_id`); `in-slack`, left in Slack
+ * (`reason` says why), shown as a card with "Open in Slack".
+ */
+export const slackFileCopyStates = ["queued", "copied", "in-slack"] as const;
 
 /**
  * What a Zeke write asks Slack to do as its author
@@ -926,6 +944,15 @@ export const messages = pgTable(
     index("messages_deleted_with_files_idx")
       .on(table.deletedAt)
       .where(sql`${table.deletedAt} is not null and ${table.fileCount} > 0`),
+    // The deleted messages from Slack with no count of files, newest
+    // deletion first: the sweep looks among those of the last days for
+    // copied files a Worker from before files left `ready`
+    // (`markSlackCopiesOfDeletedRemoving`).
+    index("messages_slack_deleted_idx")
+      .on(table.deletedAt)
+      .where(
+        sql`${table.deletedAt} is not null and ${table.fileCount} = 0 and ${table.slackAuthorId} is not null`,
+      ),
     // The messages that came from Slack, by their Slack author: the
     // foreign key's lookup, and a person's messages whose author is not
     // their match yet (`slackAuthors.ts`), found among the index's
@@ -2136,10 +2163,12 @@ export const slackPauses = pgTable(
  * - A row with no `message_id` and a `deleted_at` is a Slack message
  *   deleted before Zeke saw it: a late copy of it is skipped.
  * - A row with no `message_id` and a `skipped_at` is a Slack message Zeke
- *   did not carry (files alone, until Zeke copies files): replies to it
- *   are settled at once, and the copy of files finds these rows
- *   (`slack_messages_skipped_idx`) and brings the message and its thread.
- *   A later edit that gives it text saves it then, on this row.
+ *   did not carry: replies to it are settled at once, and a later edit
+ *   that gives it text saves it then, on this row. `skip_reason` `empty`
+ *   says it had nothing to show; a row with none was skipped by a Worker
+ *   from before files as a message of files alone, which the pickup of
+ *   skipped messages (`slack_messages_pickup_idx`, `slackFiles.ts`) reads
+ *   again and writes, with its thread.
  * - `version_ts` is the Slack version of the text Zeke holds: the
  *   message's `edited.ts`, or its own `ts` before any edit. An edit
  *   applies only when its version is later, so a retried older edit never
@@ -2162,6 +2191,7 @@ export const slackMessages = pgTable(
     openInSlackUrl: text("open_in_slack_url"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     skippedAt: timestamp("skipped_at", { withTimezone: true }),
+    skipReason: text("skip_reason", { enum: slackSkipReasons }),
     versionTs: text("version_ts"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -2191,6 +2221,17 @@ export const slackMessages = pgTable(
     index("slack_messages_skipped_idx")
       .on(table.workspaceId, table.slackChannelId, table.channelId)
       .where(sql`${table.skippedAt} is not null`),
+    // The messages of files alone a Worker from before files skipped, for
+    // the pickup to write, oldest first.
+    index("slack_messages_pickup_idx")
+      .on(table.skippedAt)
+      .where(sql`${table.skippedAt} is not null and ${table.skipReason} is null`),
+    check(
+      "slack_messages_skip_reason_check",
+      // Not tied to `skipped_at`: a Worker from before files clears that
+      // alone (a skipped message saved or deleted), which must still work.
+      sql`${table.skipReason} is null or ${table.skipReason} in ${valueList(slackSkipReasons)}`,
+    ),
     check(
       "slack_messages_shape_check",
       sql`${table.messageId} is not null or ${table.deletedAt} is not null or ${table.skippedAt} is not null`,
@@ -2481,6 +2522,13 @@ export const slackOutbound = pgTable(
     sentText: text("sent_text"),
     threadTs: text("thread_ts"),
     slackTs: text("slack_ts"),
+    slackFileIds: text("slack_file_ids")
+      .array()
+      .default(sql`'{}'::text[]`)
+      .notNull(),
+    filesSharedAt: timestamp("files_shared_at", { withTimezone: true }),
+    shareMayHaveGone: boolean("share_may_have_gone").default(false).notNull(),
+    claimSeq: bigint("claim_seq", { mode: "number" }).default(0).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     doneAt: timestamp("done_at", { withTimezone: true }),
   },
@@ -2507,6 +2555,13 @@ export const slackOutbound = pgTable(
     index("slack_outbound_author_posts_idx")
       .on(table.linkId, table.userId, table.createdAt)
       .where(sql`${table.kind} = 'post' and ${table.state} in ('queued', 'posting', 'unknown')`),
+    // The posts of files Slack shared whose message `ts` is not known yet,
+    // for Slack's event of that message to be taken for it (by its files).
+    index("slack_outbound_files_echo_idx")
+      .on(table.linkId, table.slackUserId)
+      .where(
+        sql`${table.kind} = 'post' and ${table.filesSharedAt} is not null and ${table.slackTs} is null`,
+      ),
     // The sweep's jobs still to do, oldest due first.
     index("slack_outbound_due_idx")
       .on(table.nextTryAt)
@@ -2534,5 +2589,90 @@ export const slackOutbound = pgTable(
         and (${table.threadTs} is null or ${table.threadTs} ~ '^[0-9]{1,12}\\.[0-9]{1,9}$')`,
     ),
     check("slack_outbound_user_check", sql`${table.slackUserId} ~ '^[A-Z0-9]{2,32}$'`),
+    check(
+      "slack_outbound_files_check",
+      sql`cardinality(${table.slackFileIds}) <= ${sql.raw(String(maxFilesPerMessage))}
+        and (${table.filesSharedAt} is null or cardinality(${table.slackFileIds}) > 0)`,
+    ),
+  ],
+);
+
+/**
+ * The Slack files of messages from Slack (`slackFiles.ts` says the
+ * steps): one row per file of a Slack message Zeke wrote, by its place
+ * among the message's files (`position`), written in the message's own
+ * transaction. The file copy then copies each `queued` one into the file
+ * store as one of the message's files (`message_files`, `file_id`), or
+ * leaves it in Slack (`in-slack`, with `reason`). A page reads the rows
+ * not copied, for a Slack message only, as the message's `slackFiles`.
+ *
+ * - `slack_file_id` is Slack's id of the file, the only thing the copy
+ *   asks Slack about; `link_id` the link it came through, whose readers'
+ *   tokens read it.
+ * - `name` is the name Slack gave, made one Zeke takes (`cleanFileName`);
+ *   `size` Slack's word for it, checked again against the bytes.
+ * - `link` is the file's Slack address for "Open in Slack", kept only
+ *   when it opens Slack (`slackFileLinkOf`).
+ * - `attempts`, `next_try_at` and `lease_until` are the copy's tries, as
+ *   for a job to Slack.
+ */
+export const slackFiles = pgTable(
+  "slack_files",
+  {
+    workspaceId: uuid("workspace_id").notNull(),
+    channelId: uuid("channel_id").notNull(),
+    messageId: uuid("message_id").notNull(),
+    position: smallint("position").notNull(),
+    linkId: uuid("link_id")
+      .notNull()
+      .references(() => slackLinks.id, { onDelete: "cascade" }),
+    slackFileId: text("slack_file_id").notNull(),
+    name: text("name").notNull(),
+    size: bigint("size", { mode: "number" }),
+    link: text("link"),
+    state: text("state", { enum: slackFileCopyStates }).default("queued").notNull(),
+    reason: text("reason", { enum: slackFileReasons }),
+    fileId: uuid("file_id"),
+    attempts: integer("attempts").default(0).notNull(),
+    nextTryAt: timestamp("next_try_at", { withTimezone: true }).defaultNow().notNull(),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    claimSeq: bigint("claim_seq", { mode: "number" }).default(0).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.messageId, table.position] }),
+    // A Slack file's rows in a workspace, for Slack's `file_deleted` and
+    // `file_unshared`, which name the file alone.
+    index("slack_files_slack_file_idx").on(table.workspaceId, table.slackFileId),
+    foreignKey({
+      name: "slack_files_message_fkey",
+      columns: [table.messageId, table.channelId],
+      foreignColumns: [messages.id, messages.channelId],
+    }).onDelete("cascade"),
+    // The copies still to do, oldest due first, for the sweep.
+    index("slack_files_due_idx")
+      .on(table.nextTryAt)
+      .where(sql`${table.state} = 'queued'`),
+    // The links' files, for the foreign key when a link is deleted.
+    index("slack_files_link_idx").on(table.linkId),
+    check(
+      "slack_files_position_check",
+      sql`${table.position} between 0 and ${sql.raw(String(slackFilesPerMessage - 1))}`,
+    ),
+    check("slack_files_state_check", sql`${table.state} in ${valueList(slackFileCopyStates)}`),
+    check(
+      "slack_files_reason_check",
+      sql`(${table.state} = 'in-slack') = (${table.reason} is not null)
+        and (${table.reason} is null or ${table.reason} in ${valueList(slackFileReasons)})`,
+    ),
+    check(
+      "slack_files_copied_check",
+      sql`(${table.state} = 'copied') = (${table.fileId} is not null)`,
+    ),
+    check("slack_files_size_check", sql`${table.size} is null or ${table.size} >= 0`),
+    check("slack_files_id_check", sql`${table.slackFileId} ~ '^[A-Z0-9]{2,32}$'`),
+    check("slack_files_name_check", sql`char_length(${table.name}) between 1 and 255`),
+    check("slack_files_link_check", sql`char_length(coalesce(${table.link}, '')) <= 2000`),
+    check("slack_files_attempts_check", sql`${table.attempts} >= 0`),
   ],
 );

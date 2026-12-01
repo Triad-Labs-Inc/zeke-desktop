@@ -28,6 +28,8 @@ import {
   listSlackLinksToRead,
   listSlackReadTokens,
   listStuckSlackHistoryCopies,
+  listStuckSlackFiles,
+  type FileObjects,
   markSlackAccountDead,
   markSlackLinkBoundaryFailed,
   pauseSlackLinkBoundaryReads,
@@ -146,6 +148,10 @@ import {
 import { type InboxResult, makeSlackInbound } from "./slack/slackInbound.ts";
 import { makeSlackOutbound, type OutboundResult } from "./slack/slackOutbound.ts";
 import type { SlackWork } from "./slack/slackWork.ts";
+import { type FileCopyTiming, type FileStepResult, makeSlackFiles } from "./slack/slackFiles.ts";
+import { FileStore, fileKeys } from "./FileStore.ts";
+import { MessageFiles } from "./MessageFiles.ts";
+import { deleteFileObjects } from "./files/fileRemoval.ts";
 
 /**
  * What a server with the Slack app set up holds: the app's three secrets,
@@ -310,6 +316,9 @@ const callbackValueMaxLength = 1024;
 
 /** The most history copies one hourly sweep sends the history queue again. */
 const historySweepCopies = 50;
+
+/** The most messages whose Slack files one hourly sweep sends the file copy again. */
+const filesSweepMessages = 100;
 
 /** The name shown when Slack named no workspace in either answer. */
 const unnamedTeam = "Your Slack workspace";
@@ -745,9 +754,38 @@ export class Slack extends Context.Service<
     readonly takeHistoryStep: (copyId: string) => Effect.Effect<HistoryStepResult>;
 
     /**
+     * The file copy's step on the history queue (`slack/slackFiles.ts`):
+     * copies the next Slack file of message `messageId`, answering what
+     * the queue does next.
+     */
+    readonly takeFileStep: (messageId: string) => Effect.Effect<FileStepResult>;
+
+    /**
+     * A step of a post's uploads to Slack on the history queue
+     * (`slack/slackOutbound.ts`): uploads the next file of job `jobId`,
+     * answering what the queue does next.
+     */
+    readonly takeUploadStep: (jobId: string) => Effect.Effect<FileStepResult>;
+
+    /**
+     * Slack's `file_deleted` or `file_unshared` for one of team `teamId`'s
+     * files (`slack/slackFiles.ts`'s `removedInSlack`): the file leaves the
+     * Zeke messages that show it. For the events request's background;
+     * never fails.
+     */
+    readonly fileRemovedInSlack: (input: {
+      readonly teamId: string;
+      readonly slackFileId: string;
+      readonly kind: "deleted" | "unshared";
+    }) => Effect.Effect<void>;
+
+    /**
      * The hourly sweep of history copies: sends the history queue the
      * copies still to do that have not moved for a while, at most
-     * {@link historySweepCopies}. Logs a failure; never fails.
+     * {@link historySweepCopies}, and the messages whose Slack files have
+     * waited a while, at most {@link filesSweepMessages}; then picks up
+     * messages of files alone a Worker from before files skipped
+     * (`slackHistory.ts`'s `pickUp`). Logs a failure; never fails.
      */
     readonly sweepHistory: Effect.Effect<void>;
   }
@@ -786,6 +824,9 @@ export class Slack extends Context.Service<
     sweepInbox: Effect.void,
     rewriteAuthors: () => Effect.void,
     takeHistoryStep: () => Effect.succeed({ kind: "ended" }),
+    takeFileStep: () => Effect.succeed({ kind: "ended" }),
+    takeUploadStep: () => Effect.succeed({ kind: "ended" }),
+    fileRemovedInSlack: () => Effect.void,
     sweepHistory: Effect.void,
   });
 
@@ -815,6 +856,13 @@ export class Slack extends Context.Service<
       readonly channelsRead?: ChannelsReadSettings;
       /** How big a history copy's step is (tests make it small). */
       readonly history?: HistorySettings;
+      /** How long a Slack file's copy may stall, and take in all (tests make them short). */
+      readonly fileCopy?: FileCopyTiming;
+      /**
+       * Where message files' bytes live (`FileStore`), for the file copy and
+       * for posting a message's files to Slack; without it neither runs.
+       */
+      readonly fileStore?: FileStore["Service"];
       /**
        * The workspaces the hourly sweep acts on (expired attempts, queued
        * tokens, people and channels to read); every one when left out.
@@ -1117,11 +1165,33 @@ export class Slack extends Context.Service<
       settings: options.peopleRead ?? defaultPeopleReadSettings,
     });
 
+    const store = options.fileStore ?? FileStore.unavailable;
+    const messageFiles = MessageFiles.fromDatabase(database);
+    /**
+     * Deletes the bytes of files a write marked `removing`, then their
+     * rows, after the current work (`Rooms.inBackground`); the files sweep
+     * finishes a removal that fails.
+     */
+    const removeFiles = (objects: ReadonlyArray<FileObjects>) =>
+      objects.length === 0
+        ? Effect.void
+        : inBackground(
+            deleteFileObjects(store, messageFiles, objects).pipe(
+              Effect.flatMap(({ deleted }) => messageFiles.forget(deleted)),
+              Effect.asVoid,
+              Effect.catchCause(() =>
+                Effect.logWarning("Removing Slack files' bytes failed; the sweep will."),
+              ),
+            ),
+          );
+
     const inbound = makeSlackInbound({
       run,
       slackApi,
       withReaderToken: withReadToken,
       rooms,
+      enqueueFiles: options.work.enqueueSlackFiles,
+      removeFiles,
       // Defined below; called only once a batch runs.
       channelMadePrivate: (teamId, slackChannelId, eventTime) =>
         Effect.suspend(() =>
@@ -1171,6 +1241,8 @@ export class Slack extends Context.Service<
       rooms,
       withJobToken,
       enqueue: (jobIds) => options.work.enqueueOutbound(jobIds),
+      enqueueUploads: (jobIds) => options.work.enqueueSlackUploads(jobIds),
+      readFile: (workspaceId, fileId) => store.read(fileKeys(workspaceId, fileId).file, undefined),
     });
 
     const inbox = makeSlackInbox({
@@ -1188,7 +1260,18 @@ export class Slack extends Context.Service<
       rooms: options.rooms,
       reading: inbound.reading,
       enqueueLive: options.work.enqueue,
+      enqueueFiles: options.work.enqueueSlackFiles,
       settings: options.history ?? defaultHistorySettings,
+    });
+
+    const files = makeSlackFiles({
+      run,
+      slackApi,
+      rooms,
+      store,
+      readSlack: inbound.reading.readSlack,
+      removeFiles,
+      ...(options.fileCopy === undefined ? {} : { timing: options.fileCopy }),
     });
 
     const channelsReader = makeChannelsReader({
@@ -1433,6 +1516,28 @@ export class Slack extends Context.Service<
           ),
         ),
       );
+
+    /** Sends the history queue the copies that have not moved for a while. */
+    const sweepCopies = run(
+      listStuckSlackHistoryCopies({
+        limit: historySweepCopies,
+        ...(options.sweepOnly === undefined ? {} : { onlyWorkspaceIds: options.sweepOnly }),
+      }),
+    ).pipe(
+      Effect.flatMap((stuck) =>
+        stuck.length === 0
+          ? Effect.void
+          : options.work
+              .enqueueHistory(stuck)
+              .pipe(
+                Effect.andThen(
+                  Effect.logInfo(`The Slack sweep sent ${stuck.length} history copies again.`),
+                ),
+              ),
+      ),
+      Effect.catchTags(databaseFailures),
+      Effect.ignore,
+    );
 
     return Slack.of({
       available: setUp !== undefined,
@@ -1767,26 +1872,38 @@ export class Slack extends Context.Service<
 
       takeHistoryStep: history.step,
 
-      sweepHistory: run(
-        listStuckSlackHistoryCopies({
-          limit: historySweepCopies,
-          ...(options.sweepOnly === undefined ? {} : { onlyWorkspaceIds: options.sweepOnly }),
-        }),
-      ).pipe(
-        Effect.flatMap((stuck) =>
-          stuck.length === 0
-            ? Effect.void
-            : options.work
-                .enqueueHistory(stuck)
-                .pipe(
-                  Effect.andThen(
-                    Effect.logInfo(`The Slack sweep sent ${stuck.length} history copies again.`),
+      takeFileStep: files.step,
+
+      takeUploadStep: outbound.takeUploads,
+
+      fileRemovedInSlack: files.removedInSlack,
+
+      sweepHistory: Effect.gen(function* () {
+        yield* sweepCopies;
+        yield* run(
+          listStuckSlackFiles({
+            limit: filesSweepMessages,
+            ...(options.sweepOnly === undefined ? {} : { onlyWorkspaceIds: options.sweepOnly }),
+          }),
+        ).pipe(
+          Effect.flatMap((stuck) =>
+            stuck.length === 0
+              ? Effect.void
+              : options.work
+                  .enqueueSlackFiles(stuck)
+                  .pipe(
+                    Effect.andThen(
+                      Effect.logInfo(`The Slack sweep sent ${stuck.length} messages' files again.`),
+                    ),
                   ),
-                ),
-        ),
-        Effect.catchTags(databaseFailures),
-        Effect.ignore,
-      ),
+          ),
+          Effect.catchTags(databaseFailures),
+          Effect.ignore,
+        );
+        if (setUp !== undefined) {
+          yield* history.pickUp(options.sweepOnly);
+        }
+      }),
 
       sweep: Effect.gen(function* () {
         yield* run(

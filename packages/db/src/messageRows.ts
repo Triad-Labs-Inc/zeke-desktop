@@ -1,4 +1,4 @@
-import { messagePageMaxLimit, threadExcerptLength } from "@zeke/shared";
+import { messagePageMaxLimit, SlackFile, threadExcerptLength } from "@zeke/shared";
 import { maxReactionPeopleNamed } from "@zeke/shared/reactionEmoji";
 import { fileKinds } from "@zeke/shared/messageFileRules";
 import { canReadChannel } from "@zeke/shared/workspacePermissions";
@@ -27,6 +27,7 @@ import {
   messageReactions,
   messages,
   type PeopleAddedEvent,
+  slackFiles,
   slackMessages,
   slackOutbound,
   slackPeople,
@@ -173,6 +174,12 @@ export interface ChannelMessage {
    * its way to Slack: a job of theirs with `retried_at` still to do.
    */
   readonly slackPending: boolean;
+  /**
+   * For a message from Slack, its Slack files not copied into Zeke
+   * (`slackFiles.ts`), in order: `copying` while queued, `in-slack` when
+   * left there. Empty for every other message and for a deleted one.
+   */
+  readonly slackFiles: ReadonlyArray<SlackFileDetails>;
   /** The Markdown exactly as it was sent. */
   readonly text: string;
   /** When it was saved, by Postgres' clock. */
@@ -215,6 +222,16 @@ export interface ChannelMessage {
    * message and for a deleted one.
    */
   readonly filesNotCopied: number;
+}
+
+/** A Slack file of a message from Slack that is not one of its own files. */
+export interface SlackFileDetails {
+  readonly position: number;
+  readonly name: string;
+  readonly size: number | null;
+  readonly state: "copying" | "in-slack";
+  /** Its Slack address for "Open in Slack", only one that opens Slack. */
+  readonly link: string | null;
 }
 
 /**
@@ -446,6 +463,8 @@ export interface MessageRow {
   readonly copiedFromSlack: boolean;
   readonly slackNotSentReason: string | null;
   readonly slackPending: boolean;
+  /** The Slack files read with it, unchecked; `null` for a row not from Slack, or with none. */
+  readonly slackFiles: unknown;
 }
 
 /**
@@ -516,6 +535,9 @@ const SlackAuthorRow = Schema.Struct({
 });
 
 const decodeSlackAuthor = Schema.decodeUnknownSync(SlackAuthorRow);
+
+/** A row's Slack files, checked when read with the wire's own Schema. */
+const decodeSlackFiles = Schema.decodeUnknownSync(Schema.Array(SlackFile));
 
 const decodeStoredMentions = Schema.decodeUnknownSync(StoredMentionsRow);
 const decodeMentionPeople = Schema.decodeUnknownSync(MentionPeopleRow);
@@ -739,6 +761,7 @@ export const toChannelMessages = (
         slackNotSent: row.slackNotSentReason !== null,
         slackNotSentReason: row.slackNotSentReason,
         slackPending: row.slackPending,
+        slackFiles: deleted || row.slackFiles === null ? [] : decodeSlackFiles(row.slackFiles),
       };
     });
   });
@@ -875,6 +898,17 @@ export const selectMessages = (
           and job.retried_at is not null
           and job.state in ('queued', 'posting', 'unknown')
       )`,
+      // Only a row from Slack has Slack files: one range of the primary key
+      // of `slack_files`, never run for the rest (the `case`).
+      slackFiles: sql<unknown>`case when ${page.slackAuthorId} is null or ${page.deletedAt} is not null then null else (
+        select json_agg(json_build_object(
+            'position', shown.position, 'name', shown.name, 'size', shown.size,
+            'state', case when shown.state = 'queued' then 'copying' else 'in-slack' end,
+            'link', shown.link)
+          order by shown.position)
+        from ${slackFiles} as shown
+        where shown.message_id = ${page.id} and shown.state <> 'copied'
+      ) end`,
       parentSequence: parents.sequence,
       parentExcerpt: sql<string | null>`left(${parents.text}, ${excerptLength})`,
       parentExcerptCut: sql<boolean | null>`char_length(${parents.text}) > ${excerptLength}`,

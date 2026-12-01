@@ -50,6 +50,7 @@ import {
 } from "../src/index.ts";
 import {
   filesOfDeletedStatement,
+  slackCopiesOfDeletedStatement,
   filesToForgetQuery,
   unsentFilesQuery,
   uploadCountsStatement,
@@ -1200,6 +1201,7 @@ describe("the plans", () => {
                 counts: yield* explain(uploadCountsStatement(team.ada)),
                 unsent: yield* plan(unsentFilesQuery(tx, 100)),
                 ofDeleted: yield* explain(filesOfDeletedStatement(100)),
+                slackCopies: yield* explain(slackCopiesOfDeletedStatement(100)),
                 forget: yield* plan(filesToForgetQuery(tx, 100)),
               };
             }).pipe(Effect.mapError(toDatabaseError)),
@@ -1211,6 +1213,11 @@ describe("the plans", () => {
           assert.include(plans.ofDeleted, `"Index Name":"messages_deleted_with_files_idx"`);
           assert.include(plans.ofDeleted, `"Index Name":"message_files_message_idx"`);
           assert.include(plans.forget, `"Index Name":"message_files_removing_idx"`);
+          // The Slack copies' step walks deleted messages from Slack only,
+          // never the files.
+          assert.include(plans.slackCopies, `"Index Name":"messages_slack_deleted_idx"`);
+          assert.include(plans.slackCopies, `"Index Name":"message_files_message_idx"`);
+          assert.notInclude(plans.slackCopies, "message_files_uploader_idx");
         }),
       ),
     timeout,

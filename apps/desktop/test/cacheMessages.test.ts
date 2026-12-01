@@ -20,6 +20,7 @@ import {
   toLayout13,
   toLayout14,
   toLayout15,
+  toLayout16,
 } from "./cacheFakes.ts";
 
 /**
@@ -709,6 +710,7 @@ describe("edits in the cache", () => {
       ALTER TABLE messages DROP COLUMN files;
       ALTER TABLE messages DROP COLUMN files_not_copied;
       ALTER TABLE unsent_messages DROP COLUMN files;
+      ALTER TABLE messages DROP COLUMN slack_files;
       DROP INDEX messages_slack_not_sent_idx;
       ALTER TABLE messages DROP COLUMN slack_not_sent;
       ALTER TABLE messages DROP COLUMN slack_history;
@@ -1481,5 +1483,136 @@ describe("what did not reach Slack, in the cache", () => {
       [[2, "unavailable"]],
     );
     upgraded.close();
+  });
+});
+
+describe("files from and to Slack, in the cache", () => {
+  const inSlack = {
+    position: 1,
+    name: "plan.key",
+    size: 300_000_000,
+    state: "in-slack",
+    link: "https://acme.slack.com/files/U1/F1/plan.key",
+  } as const;
+  const copying = {
+    position: 0,
+    name: "photo.png",
+    size: null,
+    state: "copying",
+    link: null,
+  } as const;
+
+  it("keeps a message's Slack files and why it did not reach Slack, moving with its change, and a file of layout 16 keeps its runs", () => {
+    const { filePath, database } = openFile();
+    database.saveMessages(
+      engine,
+      generalId,
+      pageAt(
+        [
+          { ...written(1), change: 1, fromSlack: true, slackFiles: [copying, inSlack] },
+          { ...written(2), change: 1, slackNotSent: true, slackNotSentReason: "file-refused" },
+          written(3),
+        ],
+        3,
+        1,
+      ),
+    );
+    const shown = () =>
+      cachedMessages(database.newestMessages(engine, generalId, 50)).map((message) => [
+        message.sequence,
+        message.slackFiles ?? null,
+        message.slackNotSentReason ?? null,
+      ]);
+    assert.deepStrictEqual(shown(), [
+      [1, [copying, inSlack], null],
+      [2, null, "file-refused"],
+      [3, null, null],
+    ]);
+    // An older copy changes nothing; the copy that landed stamps the message.
+    database.saveMessages(engine, generalId, pageAt([{ ...written(1), change: 1 }], 3, 1));
+    database.saveChanges(
+      engine,
+      generalId,
+      [
+        { ...written(1), change: 2, fromSlack: true, slackFiles: [inSlack] },
+        { ...written(2), change: 2 },
+      ],
+      { from: 1, reached: 2 },
+    );
+    assert.deepStrictEqual(shown(), [
+      [1, [inSlack], null],
+      [2, null, null],
+      [3, null, null],
+    ]);
+    database.close();
+    toLayout16(filePath);
+    const reopened = openCacheDatabase(filePath);
+    assert.deepStrictEqual(
+      cachedMessages(reopened.newestMessages(engine, generalId, 50)).map((message) => [
+        message.sequence,
+        message.slackFiles ?? null,
+      ]),
+      [
+        [1, null],
+        [2, null],
+        [3, null],
+      ],
+    );
+    reopened.close();
+  });
+
+  it("keeps Slack files and a refused file in a file brought up from layout 13 to 17", () => {
+    const { filePath, database } = openFile();
+    database.saveMessages(engine, generalId, pageAt([written(1), written(2), written(3)], 3, 1));
+    database.close();
+    toLayout13(filePath);
+    const upgraded = openCacheDatabase(filePath);
+    // The rows written before the upgrade carry no Slack files.
+    assert.deepStrictEqual(
+      cachedMessages(upgraded.newestMessages(engine, generalId, 50)).map(
+        (message) => message.slackFiles ?? null,
+      ),
+      [null, null, null],
+    );
+    upgraded.saveChanges(
+      engine,
+      generalId,
+      [
+        { ...written(1), change: 2, fromSlack: true, slackFiles: [copying, inSlack] },
+        { ...written(2), change: 3, slackNotSent: true, slackNotSentReason: "file-refused" },
+      ],
+      { from: 1, reached: 3 },
+    );
+    upgraded.close();
+    const reopened = openCacheDatabase(filePath);
+    assert.deepStrictEqual(
+      cachedMessages(reopened.newestMessages(engine, generalId, 50)).map((message) => [
+        message.sequence,
+        message.slackFiles ?? null,
+        message.slackNotSentReason ?? null,
+      ]),
+      [
+        [1, [copying, inSlack], null],
+        [2, null, "file-refused"],
+        [3, null, null],
+      ],
+    );
+    reopened.close();
+  });
+
+  it("finds a file whose Slack files do not read back unusable", () => {
+    const { filePath, database } = openFile();
+    database.saveMessages(
+      engine,
+      generalId,
+      pageAt([{ ...written(1), change: 1, slackFiles: [inSlack] }], 1, 1),
+    );
+    database.close();
+    const raw = new DatabaseSync(filePath);
+    raw.exec(`UPDATE messages SET slack_files = '[{"position":12}]'`);
+    raw.close();
+    const reopened = openCacheDatabase(filePath);
+    assert.throws(() => reopened.newestMessages(engine, generalId, 50));
+    reopened.close();
   });
 });

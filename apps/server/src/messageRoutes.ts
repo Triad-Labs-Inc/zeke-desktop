@@ -385,6 +385,7 @@ const toMessage = (message: ChannelMessage): Message => ({
   ...(message.slackAuthor === null ? {} : { slackAuthor: message.slackAuthor }),
   ...(message.openInSlackUrl === null ? {} : { openInSlack: message.openInSlackUrl }),
   ...(message.fromSlack ? { fromSlack: true } : {}),
+  ...(message.slackFiles.length === 0 ? {} : { slackFiles: message.slackFiles }),
   ...(message.slackHistory ? { slackHistory: true } : {}),
   ...(message.copiedFromSlack ? { copiedFromSlack: true } : {}),
   // What the reader wrote about it that did not reach Slack, a tombstone's

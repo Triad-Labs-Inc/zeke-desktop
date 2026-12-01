@@ -29,6 +29,7 @@ import {
   channelMembers,
   channels,
   isNotDeleted,
+  messageFiles,
   messageReactions,
   messages,
   slackAccounts,
@@ -43,6 +44,9 @@ import {
   workspaceMembers,
 } from "./schema.ts";
 import { lockMatchedMembers } from "./slackAuthors.ts";
+import { dropSlackFilesOf, insertSlackFiles, type SlackFileInput } from "./slackFiles.ts";
+import type { FileObjects } from "./messageFileRows.ts";
+import { fileObjectColumns, markedRemoving } from "./messageFileRows.ts";
 import { isSlackIdShape } from "./slackChannels.ts";
 import type { LinkedChannel } from "./slackLinks.ts";
 import { lockSlackOf } from "./slackLock.ts";
@@ -399,7 +403,7 @@ export interface SlackMapped {
   readonly slackTs: string;
   /** `null` for a Slack message deleted before Zeke saw it, or one Zeke did not carry. */
   readonly messageId: string | null;
-  /** A message Zeke did not carry (files alone): no message, and not deleted. */
+  /** A message Zeke did not carry: no message, and not deleted. */
   readonly skipped: boolean;
   /** The Slack version of the text Zeke holds (`edited.ts`, else `ts`), if known. */
   readonly versionTs: string | null;
@@ -593,6 +597,8 @@ export type SlackSendOutcome =
       readonly kind: "sent";
       readonly sent: SentMessage;
       readonly place: SlackWritePlace;
+      /** Whether it has Slack files for the file copy to copy (`slackFiles.ts`). */
+      readonly filesQueued: boolean;
     }
   /** The map already holds this `ts` (a second delivery), or it was deleted first. */
   | { readonly kind: "known" }
@@ -602,7 +608,7 @@ export type SlackSendOutcome =
   | { readonly kind: "parent-missing" }
   /** A reply whose parent cannot take replies here (a deleted thread, a reply). */
   | { readonly kind: "parent-refused" }
-  /** A reply whose parent Zeke did not carry (files alone): settled, for the copy of files. */
+  /** A reply whose parent Zeke did not carry (nothing to show): settled, never tried again. */
   | { readonly kind: "parent-skipped" };
 
 /**
@@ -616,8 +622,10 @@ export type SlackSendOutcome =
  * for a `ts` it holds, unless Zeke skipped it, whose row it then fills),
  * finds the parent for a reply (`findReplyParent`),
  * resolves the mentions, takes the channel's next sequence, and writes the
- * message (`insertMessage`) and its map row. `onlineUserIds` are read only
- * for a text with `<!here>`.
+ * message (`insertMessage`), its map row and a row for each of its Slack
+ * `files` (`insertSlackFiles`): the file copy copies them after, so the
+ * message is written with none of its own yet (its text may be empty when
+ * it has files). `onlineUserIds` are read only for a text with `<!here>`.
  */
 export const sendSlackMessage = (
   linked: LinkedChannel,
@@ -631,6 +639,7 @@ export const sendSlackMessage = (
     readonly alsoInChannel: boolean;
     readonly openInSlackUrl: string | null;
     readonly onlineUserIds: ReadonlyArray<string>;
+    readonly files: ReadonlyArray<SlackFileInput>;
   },
 ): Effect.Effect<SlackSendOutcome, DatabaseError | SlackLinkChanged | SlackPersonGone, Database> =>
   Effect.gen(function* () {
@@ -699,20 +708,26 @@ export const sendSlackMessage = (
             })
             .pipe(Effect.mapError(toDatabaseError));
         } else {
-          // A message skipped before (files alone) that has text now.
+          // A message skipped before that has something to show now.
           yield* tx
             .update(slackMessages)
             .set({
               messageId: inserted.messageId,
               skippedAt: null,
+              skipReason: null,
               openInSlackUrl: input.openInSlackUrl,
               versionTs: input.versionTs,
             })
             .where(slackMessageKey(linked, input.slackTs))
             .pipe(Effect.mapError(toDatabaseError));
         }
+        const filesQueued =
+          (yield* insertSlackFiles(tx, linked, [
+            { messageId: inserted.messageId, files: input.files },
+          ])).length > 0;
         const outcome: SlackSendOutcome = {
           kind: "sent",
+          filesQueued,
           sent: {
             message: yield* readMessage(tx, scope, inserted.messageId),
             latestSequence: sequence,
@@ -754,11 +769,11 @@ export type SlackSkipOutcome =
 
 /**
  * Records that Zeke did not carry the Slack message `slackTs` of the
- * linked channel (files alone, until Zeke copies files), unless the map
- * holds it: a map row with no message and a `skipped_at`. A reply to it
- * is then settled at once, never tried again, and the copy of files finds
- * it (`slack_messages_skipped_idx`). One transaction, after the link's
- * locks; the link's `last_seen_ts` stays where it was.
+ * linked channel (it has nothing to show: no text and no file), unless the
+ * map holds it: a map row with no message, a `skipped_at` and the reason
+ * `empty`. A reply to it is then settled at once, never tried again, and
+ * a later edit that gives it text saves it. One transaction, after the
+ * link's locks; the link's `last_seen_ts` stays where it was.
  */
 export const recordSkippedSlackMessage = (
   linked: LinkedChannel,
@@ -785,6 +800,7 @@ export const recordSkippedSlackMessage = (
             messageId: null,
             origin: "slack",
             skippedAt: sql`now()`,
+            skipReason: "empty",
           })
           .onConflictDoNothing()
           .returning({ slackTs: slackMessages.slackTs })
@@ -798,7 +814,7 @@ export const recordSkippedSlackMessage = (
 const mappedMessage = (tx: Transaction, linked: LinkedChannel, slackTs: string) =>
   Effect.gen(function* () {
     const [mapped] = yield* mappedIn(tx, linked, [slackTs]);
-    // A message Zeke did not carry is as good as unknown: the caller saves it if it has text now.
+    // A message Zeke did not carry is as good as unknown: the caller saves it if it has something to show now.
     if (mapped === undefined || mapped.skipped) {
       return { kind: "unmapped" } as const;
     }
@@ -894,7 +910,7 @@ export const editSlackMessage = (
 export type SlackDeleteOutcome =
   | {
       readonly kind: "deleted";
-      readonly deleted: Omit<DeletedMessage, "removedFiles">;
+      readonly deleted: DeletedMessage;
       readonly place: SlackWritePlace;
     }
   /** Unknown to Zeke: recorded, so a late copy of it is skipped. */
@@ -945,7 +961,7 @@ export const deleteSlackMessage = (
                 origin: "slack",
                 deletedAt: sql`now()`,
               })
-              // A message Zeke skipped (files alone) is deleted now: the copy of files leaves it.
+              // A message Zeke skipped is deleted now: nothing will carry it.
               .onConflictDoUpdate({
                 target: [
                   slackMessages.workspaceId,
@@ -953,7 +969,7 @@ export const deleteSlackMessage = (
                   slackMessages.channelId,
                   slackMessages.slackTs,
                 ],
-                set: { deletedAt: sql`now()`, skippedAt: null },
+                set: { deletedAt: sql`now()`, skippedAt: null, skipReason: null },
                 setWhere: isNull(slackMessages.messageId),
               })
               .pipe(Effect.mapError(toDatabaseError))
@@ -963,16 +979,109 @@ export const deleteSlackMessage = (
         if (found.row.kind !== "text") {
           return { kind: "gone" } as const;
         }
+        // Its files go with it, as a Zeke delete's do (`messageDeletes.ts`):
+        // marked `removing` here, their bytes deleted by the server after
+        // the commit; its Slack files not copied go with their rows.
+        const removedFiles = yield* removeFilesOfMessage(tx, linked, found.row.id);
+        yield* dropSlackFilesOf(tx, linked, found.row.id, []);
         const deleted = yield* tombstoneMessage(tx, scopeOf(linked), found.row);
         const outcome: SlackDeleteOutcome = {
           kind: "deleted",
-          deleted,
+          deleted: { ...deleted, removedFiles },
           place: placeOf(linked, channel.visibility),
         };
         return outcome;
       }),
     );
   }).pipe(Effect.withSpan("deleteSlackMessage"));
+
+/**
+ * Marks every file of message `messageId` of the linked channel
+ * `removing`, inside its delete's transaction, and answers what the store
+ * holds for them. One statement through `message_files_message_idx`.
+ */
+const removeFilesOfMessage = (tx: Transaction, linked: LinkedChannel, messageId: string) =>
+  tx
+    .update(messageFiles)
+    .set(markedRemoving)
+    .where(
+      and(
+        eq(messageFiles.workspaceId, linked.workspaceId),
+        eq(messageFiles.channelId, linked.channelId),
+        eq(messageFiles.messageId, messageId),
+        sql`${messageFiles.status} <> 'removing'`,
+      ),
+    )
+    .returning(fileObjectColumns)
+    .pipe(Effect.mapError(toDatabaseError));
+
+/** What {@link dropSlackFiles} did. */
+export type SlackFilesDropped =
+  | {
+      readonly kind: "dropped";
+      readonly change: number;
+      readonly place: SlackWritePlace;
+      /** What the store may hold for the copied files that left, for the server to delete. */
+      readonly removed: ReadonlyArray<FileObjects>;
+    }
+  | { readonly kind: "unchanged" }
+  | { readonly kind: "unlinked" };
+
+/**
+ * A Slack message whose files changed (a file deleted in Slack, which
+ * Slack sends as `message_changed` with the files left, a deleted one as
+ * a tombstone): the mapped message's Slack files that its Slack message no
+ * longer carries (`keep`, the ids it still has) leave it, in one
+ * transaction after the link's locks, and the message takes the channel's
+ * next change. A copied one's bytes are deleted by the server after the
+ * commit (`removed`). Nothing for a message the map does not hold, or one
+ * whose files are all still there.
+ */
+export const dropSlackFiles = (
+  linked: LinkedChannel,
+  input: { readonly slackTs: string; readonly keep: ReadonlyArray<string> },
+): Effect.Effect<SlackFilesDropped, DatabaseError | SlackLinkChanged | SlackPersonGone, Database> =>
+  Effect.gen(function* () {
+    if (!isSlackTs(input.slackTs)) {
+      return { kind: "unchanged" } as const;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const channel = yield* lockLinked(tx, linked, null);
+        if (channel === undefined) {
+          return { kind: "unlinked" } as const;
+        }
+        const found = yield* mappedMessage(tx, linked, input.slackTs);
+        if (found.kind !== "found") {
+          return { kind: "unchanged" } as const;
+        }
+        const dropped = yield* dropSlackFilesOf(tx, linked, found.row.id, input.keep);
+        if (dropped.left === 0) {
+          return { kind: "unchanged" } as const;
+        }
+        const [stamped] = yield* tx
+          .update(messages)
+          .set({ change: sql`${latestChangeOf(linked.workspaceId, linked.channelId)} + 1` })
+          .where(
+            and(
+              eq(messages.workspaceId, linked.workspaceId),
+              eq(messages.channelId, linked.channelId),
+              eq(messages.id, found.row.id),
+            ),
+          )
+          .returning({ change: messages.change })
+          .pipe(Effect.mapError(toDatabaseError));
+        const outcome: SlackFilesDropped = {
+          kind: "dropped",
+          change: stamped?.change ?? 0,
+          place: placeOf(linked, channel.visibility),
+          removed: dropped.removed,
+        };
+        return outcome;
+      }),
+    );
+  }).pipe(Effect.withSpan("dropSlackFiles"));
 
 /** What {@link setSlackReaction} did. */
 export type SlackReactionOutcome =

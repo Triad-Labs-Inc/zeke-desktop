@@ -5,6 +5,8 @@ import type {
 } from "@zeke/shared";
 import { fileKinds, type FileKind, maxImageSide } from "@zeke/shared/messageFileRules";
 import { largeViewMaxPixels, previewSourceOf } from "@zeke/shared/messageFileUrls";
+import { formatFileSize } from "@zeke/shared/fileSizes";
+import { type SlackFileState, slackFileStates, slackFileStateWords } from "@zeke/shared/slackFiles";
 import { dayAndTime } from "./messageGroups.ts";
 
 /**
@@ -225,6 +227,90 @@ export const filesHeightOf = (files: ReadonlyArray<MessageFileValues>, width: nu
   }
   return parts.reduce((sum, part) => sum + filesGap + part, 0);
 };
+
+/**
+ * One Slack file of a message from Slack that is not among its files, as
+ * `SlackFileView` holds it: a card after the message's own files, on its
+ * way into Zeke (`copying`) or left in Slack (`in-slack`). The row never
+ * carries its Slack address: `opensInSlack` (the view's `link` is not
+ * `null`) says whether the card offers "Open in Slack", which names the
+ * message and the `position`.
+ */
+export interface SlackFileValues {
+  readonly position: number;
+  readonly name: string;
+  readonly size: number | null;
+  readonly state: SlackFileState;
+  readonly opensInSlack: boolean;
+}
+
+/** A message's Slack files as one string, `null` for none, as {@link filesKeyOf} writes its files. */
+export const slackFilesKeyOf = (
+  files:
+    | ReadonlyArray<Omit<SlackFileValues, "opensInSlack"> & { readonly link: string | null }>
+    | undefined,
+): string | null =>
+  files === undefined || files.length === 0
+    ? null
+    : JSON.stringify(
+        files.map((file) => [file.position, file.name, file.size, file.state, file.link !== null]),
+      );
+
+const isSlackFileState = (value: unknown): value is SlackFileState =>
+  (slackFileStates as ReadonlyArray<unknown>).includes(value);
+
+/** {@link slackFilesKeyOf}'s string read back; none for `null` or a string that does not read. */
+export const slackFilesOfKey = (key: string | null): ReadonlyArray<SlackFileValues> => {
+  if (key === null) {
+    return [];
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(key);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const files: Array<SlackFileValues> = [];
+  for (const entry of value) {
+    if (!Array.isArray(entry)) {
+      return [];
+    }
+    const [position, name, size, state, opensInSlack] = entry as ReadonlyArray<unknown>;
+    if (
+      typeof position !== "number" ||
+      typeof name !== "string" ||
+      !(size === null || typeof size === "number") ||
+      !isSlackFileState(state) ||
+      typeof opensInSlack !== "boolean"
+    ) {
+      return [];
+    }
+    files.push({ position, name, size, state, opensInSlack });
+  }
+  return files;
+};
+
+/**
+ * The line under a Slack file's name: its size when Slack said one, then
+ * where it is ("12 MB · In Slack", "Copying from Slack…").
+ */
+export const slackFileDetail = (file: Pick<SlackFileValues, "size" | "state">): string => {
+  const words = slackFileStateWords(file.state);
+  return file.size !== null && Number.isFinite(file.size) && file.size >= 0
+    ? `${formatFileSize(file.size)} · ${words}`
+    : words;
+};
+
+/**
+ * The height `count` Slack file cards take under a message's text and
+ * files, gap above included, for the row's estimate: one card each, as
+ * {@link filesHeightOf} counts a message's own cards. 0 for none.
+ */
+export const slackFilesHeightOf = (count: number): number =>
+  count === 0 ? 0 : filesGap + count * fileCardHeight + (count - 1) * filesGap;
 
 /**
  * The line under a message copied into a conversation's shared history

@@ -179,6 +179,9 @@ export interface SweepCounts {
  *    rollback), which it left `ready`: marked `removing`, their bytes
  *    deleted and their rows forgotten, as for a delete now. This
  *    keeps every stored byte under a shown message's row across a rollback.
+ *    Then, in a step of its own, one batch a run: Slack's copied files
+ *    that Worker left `ready` on a message it deleted from Slack in the
+ *    last days (its count at 0, so step 2 cannot see them).
  * 3. Rows `removing` for longer than the grace: their bytes deleted once
  *    more (a writer that checked the row before it was marked may have
  *    stored something since), then the rows forgotten. This also finishes
@@ -262,6 +265,17 @@ export const sweepFiles = (
         ofDeletedRemoved += ofDeleted.files.length;
         forgotten += yield* files.forget(yield* deleteBytes(ofDeleted.files));
         return ofDeleted.messages === sweepBatchSize;
+      }),
+    );
+
+    // Its own statement and its own step, one batch a run: it never fails
+    // or holds up the step above.
+    yield* runStep(
+      Effect.gen(function* () {
+        const copies = yield* files.markSlackCopiesRemoving(sweepBatchSize, scope);
+        ofDeletedRemoved += copies.length;
+        forgotten += yield* files.forget(yield* deleteBytes(copies));
+        return false;
       }),
     );
 

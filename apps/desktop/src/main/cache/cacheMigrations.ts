@@ -400,6 +400,23 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
         WHERE slack_not_sent <> 0;
     `);
   },
+  (database) => {
+    // Files from Slack and to Slack. `slack_files`, on a message's row,
+    // holds the JSON of `Message.slackFiles` (its Slack files not among
+    // its files: on their way, or left in Slack, each with its Slack
+    // address for "Open in Slack" offline; NULL for none), moving with
+    // `change` like the text (a copy that lands and a file left in Slack
+    // each stamp the message). Why a message did not reach Slack, a file
+    // refused included, is in `slack_not_sent` (layout 16).
+    //
+    // Runs and the send queue are kept, as steps 10 to 16 kept them: no
+    // released server carried files from or to Slack before this layout,
+    // so NULL is right for every row of layout 16. Like layout 14, it
+    // assumes the Slack bridge's eight layers ship together, in 0.1.5.
+    database.exec(`
+      ALTER TABLE messages ADD COLUMN slack_files TEXT;
+    `);
+  },
 ];
 
 /**

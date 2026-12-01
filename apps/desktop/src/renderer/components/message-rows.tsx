@@ -70,7 +70,14 @@ import {
 import { MessageText } from "./message-text.tsx";
 import { SlackHistoryLine } from "./slack-history.tsx";
 import { FileTileList } from "./file-tile.tsx";
-import { filesKeyOf, filesNotCarriedOverHeight, filesOfKey } from "../lib/messageFiles.ts";
+import {
+  filesKeyOf,
+  filesNotCarriedOverHeight,
+  filesOfKey,
+  slackFilesHeightOf,
+  slackFilesKeyOf,
+  slackFilesOfKey,
+} from "../lib/messageFiles.ts";
 import { FilesNotCarriedOver, MessageFiles } from "./message-files.tsx";
 import { useFilesHeight } from "../lib/filesWidth.ts";
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
@@ -179,6 +186,7 @@ export function MessageRows({
   reacting,
   onOpenLink,
   onOpenInSlack,
+  onOpenSlackFile,
   onRetrySlack,
   slackRetrying = noIds,
   slackSent = noIds,
@@ -201,6 +209,8 @@ export function MessageRows({
   onOpenLink: (url: string) => void;
   /** "Open in Slack" on a message: the main process opens the address it holds for it. */
   onOpenInSlack: (messageId: string) => void;
+  /** "Open in Slack" on a Slack file's card: the main process opens the address it holds for it. */
+  onOpenSlackFile: (messageId: string, position: number) => void;
   /** Try again on "Not sent to Slack" under one of the person's messages. */
   onRetrySlack: (messageId: string) => Promise<unknown>;
   /** The messages whose Try again is out (`ChannelMessagesView.slackRetrying`). */
@@ -276,6 +286,7 @@ export function MessageRows({
         text={message.text}
         mentionsKey={mentionsKeyOf(message.mentions)}
         filesKey={filesKeyOf(message.files)}
+        slackFilesKey={slackFilesKeyOf(message.slackFiles)}
         filesNotCopied={message.filesNotCopied ?? 0}
         readerId={viewerId}
         authorId={message.author?.userId ?? null}
@@ -317,6 +328,7 @@ export function MessageRows({
         onOpenLink={onOpenLink}
         onOpenInSlack={onOpenInSlack}
         slackLineKey={slackLineKeyOf(message, retryingSet, sentSet)}
+        onOpenSlackFile={onOpenSlackFile}
         onRetrySlack={onRetrySlack}
         onOpenThread={onOpenThread}
         {...threadOf(message)}
@@ -587,6 +599,7 @@ const MessageRow = memo(function MessageRow({
   text,
   mentionsKey,
   filesKey,
+  slackFilesKey,
   filesNotCopied,
   readerId,
   authorId,
@@ -601,6 +614,7 @@ const MessageRow = memo(function MessageRow({
   onOpenLink,
   onOpenInSlack,
   slackLineKey,
+  onOpenSlackFile,
   onRetrySlack,
   onOpenThread,
   openThreadId,
@@ -647,6 +661,8 @@ const MessageRow = memo(function MessageRow({
   mentionsKey: string | null;
   /** Its files as one string (`filesKeyOf`), `null` for none. */
   filesKey: string | null;
+  /** Its Slack files not among its files, as one string (`slackFilesKeyOf`), `null` for none. */
+  slackFilesKey: string | null;
   /** How many files a copied history left behind: the line under it says so. 0 for none. */
   filesNotCopied: number;
   /** The person looking: their mention is highlighted. */
@@ -674,6 +690,7 @@ const MessageRow = memo(function MessageRow({
    * `null` for no line.
    */
   slackLineKey: string | null;
+  onOpenSlackFile: (messageId: string, position: number) => void;
   onRetrySlack: (messageId: string) => Promise<unknown>;
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
   /** When its text was last edited, `null` when never. */
@@ -759,12 +776,14 @@ const MessageRow = memo(function MessageRow({
   const files = useMemo(() => filesOfKey(filesKey), [filesKey]);
   // In the list's column: renders the row only when its files' height changes.
   const filesHeight = useFilesHeight(files);
+  const slackFileCount = useMemo(() => slackFilesOfKey(slackFilesKey).length, [slackFilesKey]);
   // A message with files and no text draws no line of text.
   const showsText = text !== "" || pendingText !== null || edited !== null;
   const estimatedHeight =
     (startsNew ? (dayLabel !== null ? 132 : 94) : dayLabel !== null ? 102 : startsGroup ? 64 : 22) -
     (showsText || isEditing ? 0 : 22) +
     filesHeight +
+    slackFilesHeightOf(slackFileCount) +
     (filesNotCopied > 0 ? filesNotCarriedOverHeight : 0) +
     (opensInSlack ? openInSlackHeight : 0) +
     (slackLineKey !== null && !deleting ? slackNotSentHeight : 0) +
@@ -888,10 +907,12 @@ const MessageRow = memo(function MessageRow({
           )}
           <MessageFiles
             filesKey={filesKey}
+            slackFilesKey={slackFilesKey}
             messageId={messageId}
             // Someone only in Slack has no member: their Slack name.
             authorName={authorName ?? slackAuthor?.name ?? null}
             sentAt={sentAt}
+            onOpenSlackFile={onOpenSlackFile}
           />
           <FilesNotCarriedOver count={filesNotCopied} />
           {opensInSlack ? (

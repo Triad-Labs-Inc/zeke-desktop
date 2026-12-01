@@ -1443,7 +1443,10 @@ describe("writing to Slack: the review's fixes", () => {
           yield* team.takeOutbound();
           const [noThread] = yield* jobs(team);
           assert.strictEqual(noThread?.failure, "no-thread");
-          // A message of files alone: files go to Slack with layer 7.
+          // A message of files alone goes to Slack with its files (layer 7):
+          // never "files-only". Here its bytes were never stored, so the
+          // post has nothing to upload and is skipped, on the history
+          // queue the live queue hands its uploads to.
           const fileJob = yield* onDatabase(
             team.database,
             Effect.gen(function* () {
@@ -1470,8 +1473,11 @@ describe("writing to Slack: the review's fixes", () => {
           assert.isDefined(fileJob);
           team.outbound.push(fileJob ?? "");
           yield* team.takeOutbound();
+          assert.deepStrictEqual(team.uploadsQueued, [fileJob]);
+          yield* team.takeUploads();
           const filesOnly = (yield* jobs(team)).find((job) => job.id === fileJob);
-          assert.strictEqual(filesOnly?.failure, "files-only");
+          assert.strictEqual(filesOnly?.state, "skipped");
+          assert.isNull(filesOnly?.failure ?? null);
           const shown = yield* mainList(team, linked);
           const replyShown = (yield* onDatabase(
             team.database,
@@ -1481,7 +1487,7 @@ describe("writing to Slack: the review's fixes", () => {
             }),
           )).messages.find((entry) => entry.id === reply.message.id);
           assert.strictEqual(replyShown?.slackNotSentReason, "no-thread");
-          assert.strictEqual(shown.at(-1)?.slackNotSentReason, "files-only");
+          assert.isNull(shown.at(-1)?.slackNotSentReason ?? null);
         }),
       ),
     timeout,

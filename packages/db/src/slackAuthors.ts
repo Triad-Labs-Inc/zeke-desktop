@@ -8,10 +8,10 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
+import { lockChannelRow } from "./channelRowLock.ts";
 import { latestChangeOf } from "./latestSequence.ts";
 import {
   type ChannelVisibility,
-  channels,
   messages,
   slackPeople,
   slackReactions,
@@ -190,18 +190,6 @@ export const forgetSlackPeopleOf = (tx: Transaction, workspaceId: string) =>
       .pipe(Effect.mapError(toDatabaseError));
   });
 
-/** Locks the channel row; answers its visibility, or `undefined` when it is gone. */
-const lockChannelRow = (tx: Transaction, workspaceId: string, channelId: string) =>
-  tx
-    .select({ visibility: channels.visibility })
-    .from(channels)
-    .where(and(eq(channels.id, channelId), eq(channels.workspaceId, workspaceId)))
-    .for("update")
-    .pipe(
-      Effect.mapError(toDatabaseError),
-      Effect.map(([row]) => row),
-    );
-
 /**
  * The Slack people `slackPersonIds` of the workspace, each with the active
  * member matched to them now (`userId`, `null` for none), locking their
@@ -313,8 +301,8 @@ const rewriteMessages = (workspaceId: string, person: DuePerson, limit: number) 
       const ids = rows.map((row) => row.id);
       const written = yield* inTransaction(drizzle, (tx) =>
         Effect.gen(function* () {
-          const channel = yield* lockChannelRow(tx, workspaceId, channelId);
-          if (channel === undefined) {
+          const visibility = yield* lockChannelRow(tx, workspaceId, channelId);
+          if (visibility === null) {
             return undefined;
           }
           // The author read before the lock may be stale: a match that
@@ -343,7 +331,7 @@ const rewriteMessages = (workspaceId: string, person: DuePerson, limit: number) 
               "objects",
             )
             .pipe(Effect.mapError(toDatabaseError));
-          return { visibility: channel.visibility, stamped };
+          return { visibility, stamped };
         }),
       );
       if (written === "stale") {
@@ -400,8 +388,8 @@ const rewriteReactions = (workspaceId: string, person: DuePerson, limit: number)
       const messageIds = [...new Set(rows.map((row) => row.messageId))];
       const written = yield* inTransaction(drizzle, (tx) =>
         Effect.gen(function* () {
-          const channel = yield* lockChannelRow(tx, workspaceId, channelId);
-          if (channel === undefined) {
+          const visibility = yield* lockChannelRow(tx, workspaceId, channelId);
+          if (visibility === null) {
             return undefined;
           }
           if ((yield* lockMatchedMember(tx, workspaceId, person.id)) !== author) {
@@ -435,7 +423,7 @@ const rewriteReactions = (workspaceId: string, person: DuePerson, limit: number)
               "objects",
             )
             .pipe(Effect.mapError(toDatabaseError));
-          return { visibility: channel.visibility, stamped };
+          return { visibility, stamped };
         }),
       );
       if (written === "stale") {
@@ -493,8 +481,8 @@ const stampNames = (workspaceId: string, personId: string, names: NamesDue, limi
       const ids = rows.map((row) => row.id);
       const written = yield* inTransaction(drizzle, (tx) =>
         Effect.gen(function* () {
-          const channel = yield* lockChannelRow(tx, workspaceId, channelId);
-          if (channel === undefined) {
+          const visibility = yield* lockChannelRow(tx, workspaceId, channelId);
+          if (visibility === null) {
             return undefined;
           }
           const stamped = yield* tx
@@ -517,7 +505,7 @@ const stampNames = (workspaceId: string, personId: string, names: NamesDue, limi
               "objects",
             )
             .pipe(Effect.mapError(toDatabaseError));
-          return { visibility: channel.visibility, stamped };
+          return { visibility, stamped };
         }),
       );
       if (written !== undefined && written.stamped.length > 0) {
@@ -572,8 +560,8 @@ const detachMessages = (workspaceId: string, person: DuePerson, limit: number) =
       const ids = rows.map((row) => row.id);
       const written = yield* inTransaction(drizzle, (tx) =>
         Effect.gen(function* () {
-          const channel = yield* lockChannelRow(tx, workspaceId, channelId);
-          if (channel === undefined) {
+          const visibility = yield* lockChannelRow(tx, workspaceId, channelId);
+          if (visibility === null) {
             return undefined;
           }
           const stamped = yield* tx
@@ -596,7 +584,7 @@ const detachMessages = (workspaceId: string, person: DuePerson, limit: number) =
               "objects",
             )
             .pipe(Effect.mapError(toDatabaseError));
-          return { visibility: channel.visibility, stamped };
+          return { visibility, stamped };
         }),
       );
       if (written !== undefined && written.stamped.length > 0) {
@@ -635,8 +623,8 @@ const removeReactions = (workspaceId: string, person: DuePerson, limit: number) 
       const messageIds = [...new Set(rows.map((row) => row.messageId))];
       const written = yield* inTransaction(drizzle, (tx) =>
         Effect.gen(function* () {
-          const channel = yield* lockChannelRow(tx, workspaceId, channelId);
-          if (channel === undefined) {
+          const visibility = yield* lockChannelRow(tx, workspaceId, channelId);
+          if (visibility === null) {
             return undefined;
           }
           const stamped = yield* tx
@@ -664,7 +652,7 @@ const removeReactions = (workspaceId: string, person: DuePerson, limit: number) 
               "objects",
             )
             .pipe(Effect.mapError(toDatabaseError));
-          return { visibility: channel.visibility, stamped };
+          return { visibility, stamped };
         }),
       );
       if (written !== undefined && written.stamped.length > 0) {

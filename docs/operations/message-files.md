@@ -79,6 +79,28 @@ each gone a day after its start), not what is kept. A person can send files
 to their own notes, which nobody else reads, at the start rate (30 × 100 MiB
 a minute), and those are kept for ever, like any sent file.
 
+## Files from Slack
+
+The Slack bridge copies a linked Slack channel's files into the same
+bucket (`apps/server/src/slack/slackFiles.ts`, and "Files" in
+`docs/operations/slack-bridge.md`). Such a file is an ordinary sent
+file with no uploader (`uploader_user_id` null): it keeps the same
+order (the row before any byte, its upload id right after, attached
+once complete), is read by whoever can read the channel, and is removed
+by the same paths and sweep. Across a rollback, a Worker from before
+files deletes such a message from Slack leaving its copies `ready` with
+the message's count at 0; a step of the sweep of its own (one batch of
+100 a run) looks among the messages from Slack deleted in the last seven
+days (`messages_slack_deleted_idx`) for such files and removes them too.
+A rollback longer than a week leaves those bytes. It counts toward nobody's start rate or
+open uploads; the copy bounds itself instead, one file of at most
+100 MiB a step, 8 MiB held in memory at a time, its size the one Slack's
+`files.info` said and checked against the bytes. A copy that stops
+halfway leaves an unsent upload row, which the sweep removes a day
+after its start, like any other. Its preview, when it has one, is
+Slack's own small picture of the image (at most 256 KiB, a preview kind
+by its bytes).
+
 ## Who can read
 
 Only through the Worker, checked on every request: the person's session,

@@ -5,6 +5,7 @@ import {
   callSlack,
   makeSlackApi,
   retryAfterOf,
+  SlackFileRefused,
   SlackMissingScope,
   SlackNotInChannel,
   SlackRateLimited,
@@ -18,6 +19,7 @@ import {
   slackRequiredUserScopes,
   slackUserScopesToAsk,
 } from "../src/slack/slackOAuth.ts";
+import { SlackMessage, slackFilesOf } from "../src/slack/slackInbound.ts";
 import { askReadMarksOf, slackSetUpOf } from "../src/slack/slackSetUp.ts";
 import { isSlackSigned, slackSignatureOf } from "../src/slack/slackSignature.ts";
 import {
@@ -320,6 +322,102 @@ describe("the scopes of read marks", () => {
         Exit.isFailure(exit) ? Cause.pretty(exit.cause) : "",
         "SLACK_READ_MARKS must be on or off",
       );
+    }),
+  );
+});
+
+describe("a Slack message's files as the map writes them", () => {
+  it("copies hosted files, leaves remote and hidden ones in Slack, and leaves out deleted ones", () => {
+    const decoded = Schema.decodeUnknownSync(SlackMessage)({
+      type: "message",
+      ts: "1700000000.000100",
+      files: [
+        {
+          id: "F0000HST01",
+          name: "a.png",
+          size: 10,
+          mode: "hosted",
+          permalink: "https://x.slack.com/f",
+        },
+        { id: "F0000SNP01", title: "snippet", mode: "snippet" },
+        { id: "F0000EXT01", name: "doc", mode: "external", is_external: true },
+        { id: "F0000HID01", name: "old.pdf", mode: "hosted", is_hidden_by_limit: 1 },
+        { id: "F0000DEL01", mode: "tombstone" },
+        { id: "F0000CON01", mode: "file_access", file_access: "check_file_info" },
+        "not a file",
+      ],
+    });
+    assert.deepStrictEqual(
+      slackFilesOf(decoded).map((file) => [file.slackFileId, file.name, file.stays]),
+      [
+        ["F0000HST01", "a.png", null],
+        ["F0000SNP01", "snippet", null],
+        ["F0000EXT01", "doc", "not-hosted"],
+        ["F0000HID01", "old.pdf", "not-hosted"],
+        ["F0000CON01", "file", null],
+      ],
+    );
+  });
+});
+
+/** A host that says more bytes than any bound. */
+const answersTooLong: typeof globalThis.fetch = async () =>
+  new Response("x", { status: 200, headers: { "content-length": "5000" } });
+
+/** Three bytes, as a stream. */
+const threeBytes = () => new Response(new Uint8Array([1, 2, 3])).body ?? new ReadableStream();
+
+describe("Slack's file host", () => {
+  it.effect("never sends the token to another host, and refuses a redirect there", () =>
+    Effect.gen(function* () {
+      const asked: Array<{ readonly url: string; readonly token: boolean }> = [];
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const request = new Request(input, init);
+        asked.push({ url: request.url, token: request.headers.has("authorization") });
+        return new Response("", {
+          status: 302,
+          headers: { location: "https://files.example.invalid/elsewhere" },
+        });
+      };
+      const api = makeSlackApi(fetch);
+      const token = Redacted.make("xoxp-test-only");
+      const refused = yield* api
+        .downloadFile(token, "https://files.slack.com/files-pri/T0-F0/download/a.bin", 100)
+        .pipe(Effect.flip);
+      assert.instanceOf(refused, SlackFileRefused);
+      const notSlack = yield* api
+        .downloadFile(token, "https://files.example.invalid/a.bin", 100)
+        .pipe(Effect.flip);
+      assert.instanceOf(notSlack, SlackFileRefused);
+      assert.deepStrictEqual(asked, [
+        { url: "https://files.slack.com/files-pri/T0-F0/download/a.bin", token: true },
+      ]);
+    }),
+  );
+
+  it.effect("refuses an answer that says more bytes than allowed before reading it", () =>
+    Effect.gen(function* () {
+      const refused = yield* makeSlackApi(answersTooLong)
+        .downloadFile(Redacted.make("xoxp-test-only"), "https://files.slack.com/a", 100)
+        .pipe(Effect.flip);
+      assert.instanceOf(refused, SlackFileRefused);
+    }),
+  );
+
+  it.effect("sends an upload's bytes only to Slack's file host, with no token", () =>
+    Effect.gen(function* () {
+      const asked: Array<string> = [];
+      const fetch: typeof globalThis.fetch = async (input) => {
+        asked.push(new Request(input).url);
+        return new Response("OK", { status: 200 });
+      };
+      const api = makeSlackApi(fetch);
+      const refused = yield* api
+        .sendUpload("https://upload.example.invalid/v1/x", threeBytes(), 3)
+        .pipe(Effect.flip);
+      assert.instanceOf(refused, SlackRefused);
+      yield* api.sendUpload("https://files.slack.com/upload/v1/x", threeBytes(), 3);
+      assert.deepStrictEqual(asked, ["https://files.slack.com/upload/v1/x"]);
     }),
   );
 });

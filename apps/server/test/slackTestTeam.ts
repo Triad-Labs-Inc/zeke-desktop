@@ -25,12 +25,14 @@ import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { Slack, type SlackSetUp } from "../src/Slack.ts";
+import type { FileCopyTiming, FileStepResult } from "../src/slack/slackFiles.ts";
 import type { HistorySettings, HistoryStepResult } from "../src/slack/slackHistory.ts";
 import type { InboxResult } from "../src/slack/slackInbound.ts";
 import type { OutboundResult } from "../src/slack/slackOutbound.ts";
 import { slackReadMarkScopes, slackRequiredUserScopes } from "../src/slack/slackOAuth.ts";
 import { Workspaces } from "../src/Workspaces.ts";
 import { type FakeSlack, fakeSlackApp, fakeSlackSetUp, makeFakeSlack } from "./fakeSlack.ts";
+import { makeMemoryFileStore } from "./memoryFileStore.ts";
 import type { TestSession } from "./testBetterAuth.ts";
 import { bodyText, expectJson, jsonRequest, type Team, withTeam } from "./testRoutes.ts";
 
@@ -79,6 +81,24 @@ export interface SlackTeam extends Team {
    * steps ran: answers each step's result.
    */
   readonly takeHistory: (limit?: number) => Effect.Effect<ReadonlyArray<HistoryStepResult>>;
+  /** The message files' store, in memory, which the file copy writes and posts read. */
+  readonly files: ReturnType<typeof makeMemoryFileStore>;
+  /** The messages whose file copy steps were sent to the history queue and not taken yet. */
+  readonly filesQueued: Array<string>;
+  /**
+   * Takes the file copy's steps one at a time, as the history queue's
+   * consumer does (a step that leaves more sends the message again), until
+   * none is queued or `limit` steps ran: answers each step's result.
+   */
+  readonly takeFiles: (limit?: number) => Effect.Effect<ReadonlyArray<FileStepResult>>;
+  /** The posts whose next upload to Slack was sent to the history queue and not taken yet. */
+  readonly uploadsQueued: Array<string>;
+  /**
+   * Takes the uploads' steps one at a time, as the history queue's
+   * consumer does (each step sends the next itself), until none is queued
+   * or `limit` steps ran: answers each step's result.
+   */
+  readonly takeUploads: (limit?: number) => Effect.Effect<ReadonlyArray<FileStepResult>>;
 }
 
 /**
@@ -94,6 +114,7 @@ export const withSlackTeam = <A, E>(
     readonly pageSize?: number;
     readonly authorsPassRows?: number;
     readonly history?: HistorySettings;
+    readonly fileCopy?: FileCopyTiming;
   } = {},
 ) =>
   withTeam((team) =>
@@ -103,6 +124,9 @@ export const withSlackTeam = <A, E>(
       const outbound: Array<string> = [];
       const queuedAuthors: Array<string> = [];
       const historyQueued: Array<string> = [];
+      const filesQueued: Array<string> = [];
+      const uploadsQueued: Array<string> = [];
+      const files = makeMemoryFileStore();
       const logLines: Array<string> = [];
       const collectLogs = Logger.make((logOptions) => {
         logLines.push(JSON.stringify(Logger.formatStructured.log(logOptions)));
@@ -119,8 +143,13 @@ export const withSlackTeam = <A, E>(
               Effect.sync(() => void queuedAuthors.push(...workspaceIds)),
             enqueueOutbound: (jobIds) => Effect.sync(() => void outbound.push(...jobIds)),
             enqueueHistory: (copyIds) => Effect.sync(() => void historyQueued.push(...copyIds)),
+            enqueueSlackFiles: (messageIds) =>
+              Effect.sync(() => void filesQueued.push(...messageIds)),
+            enqueueSlackUploads: (jobIds) => Effect.sync(() => void uploadsQueued.push(...jobIds)),
           },
+          fileStore: files.store,
           ...(options.history === undefined ? {} : { history: options.history }),
+          ...(options.fileCopy === undefined ? {} : { fileCopy: options.fileCopy }),
           peopleRead: { pageGap: Duration.zero, pageSize: options.pageSize ?? 200 },
           ...(options.authorsPassRows === undefined
             ? {}
@@ -145,8 +174,8 @@ export const withSlackTeam = <A, E>(
             Effect.provideService(Channels, team.channels),
             Effect.provideService(Conversations, Conversations.fromDatabase(team.database)),
             Effect.provideService(Messages, Messages.fromDatabase(team.database)),
-            Effect.provideService(MessageFiles, MessageFiles.unavailable),
-            Effect.provideService(FileStore, FileStore.unavailable),
+            Effect.provideService(MessageFiles, MessageFiles.fromDatabase(team.database)),
+            Effect.provideService(FileStore, files.store),
             Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
             Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
             Effect.provideService(Rooms, team.rooms),
@@ -207,8 +236,41 @@ export const withSlackTeam = <A, E>(
           }
           return results;
         });
+      const takeFiles = (limit = 100) =>
+        Effect.gen(function* () {
+          const results: Array<FileStepResult> = [];
+          while (results.length < limit) {
+            const messageId = filesQueued.shift();
+            if (messageId === undefined) {
+              break;
+            }
+            const result = yield* slackService.takeFileStep(messageId);
+            results.push(result);
+            if (result.kind === "next") {
+              filesQueued.push(messageId);
+            }
+          }
+          return results;
+        });
+      const takeUploads = (limit = 100) =>
+        Effect.gen(function* () {
+          const results: Array<FileStepResult> = [];
+          while (results.length < limit) {
+            const jobId = uploadsQueued.shift();
+            if (jobId === undefined) {
+              break;
+            }
+            results.push(yield* slackService.takeUploadStep(jobId));
+          }
+          return results;
+        });
       return yield* use({
         ...team,
+        files,
+        filesQueued,
+        takeFiles,
+        uploadsQueued,
+        takeUploads,
         slack,
         logLines,
         fetchSlack,

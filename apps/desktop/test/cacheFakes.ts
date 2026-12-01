@@ -65,10 +65,27 @@ export const stretchOf = (messages: ReadonlyArray<Message>): MessageStretch => {
 export const cachedMessages = (stretch: MessageStretch | undefined) => stretch?.messages ?? [];
 
 /**
+ * Takes the cache file at `filePath` back to layout 16, as an app before
+ * files from and to Slack left it: no `slack_files`.
+ */
+export const toLayout16 = (filePath: string) => {
+  const database = new DatabaseSync(filePath);
+  try {
+    database.exec(`
+      ALTER TABLE messages DROP COLUMN slack_files;
+      PRAGMA user_version = 16;
+    `);
+  } finally {
+    database.close();
+  }
+};
+
+/**
  * Takes the cache file at `filePath` back to layout 15, as an app before
  * Zeke posted to Slack left it: no `slack_not_sent`.
  */
 export const toLayout15 = (filePath: string) => {
+  toLayout16(filePath);
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`

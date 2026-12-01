@@ -337,6 +337,7 @@ function MessageList({
                           reacting={listReacting}
                           onOpenLink={messages.openLink}
                           onOpenInSlack={actions.openInSlack}
+                          onOpenSlackFile={actions.openSlackFile}
                           onRetrySlack={actions.retrySlackSync}
                           slackRetrying={view.slackRetrying}
                           slackSent={view.slackSent}

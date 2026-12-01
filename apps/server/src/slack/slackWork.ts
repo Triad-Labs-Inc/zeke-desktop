@@ -6,9 +6,12 @@ import { Effect } from "effect";
  * writes leave for Slack (`slackOutbound.ts`) and the rewrite of Slack
  * people's messages whose match changed (`slackAuthors.ts` in
  * `@zeke/db`), and the history queue (`slackHistoryQueue.ts`) for the steps
- * of history copies, all consumed by this same Worker. A queue message
- * carries one id (a `slack_inbox` row, a `slack_outbound` job, a workspace
- * whose authors wait, a `slack_history_copies` row), never text.
+ * of history copies and of the file copy, all consumed by this same
+ * Worker. A queue message carries one id (a `slack_inbox` row, a
+ * `slack_outbound` job, a workspace whose authors wait, a
+ * `slack_history_copies` row, a message whose Slack files wait, a post
+ * whose uploads wait), never
+ * text.
  *
  * Tests give their own, which keeps the ids for the test to hand the
  * consumers when it chooses.
@@ -28,6 +31,17 @@ export interface SlackWork {
   readonly enqueueOutbound: (jobIds: ReadonlyArray<string>) => Effect.Effect<void>;
   /** Sends history copies' next steps to the history queue. Never fails, as {@link enqueue}. */
   readonly enqueueHistory: (copyIds: ReadonlyArray<string>) => Effect.Effect<void>;
+  /**
+   * Sends the file copy's steps for messages from Slack with files to copy
+   * (`slackFiles.ts`) to the history queue. Never fails, as {@link enqueue}.
+   */
+  readonly enqueueSlackFiles: (messageIds: ReadonlyArray<string>) => Effect.Effect<void>;
+  /**
+   * Sends the next upload of posts of files to Slack (`slackOutbound.ts`)
+   * to the history queue. Never fails: one not sent waits for the live
+   * queue to hand it over again.
+   */
+  readonly enqueueSlackUploads: (jobIds: ReadonlyArray<string>) => Effect.Effect<void>;
 }
 
 /** For a server without the queues: nothing is sent, and nothing is consumed. */
@@ -36,4 +50,6 @@ export const noSlackWork: SlackWork = {
   enqueueAuthors: () => Effect.void,
   enqueueOutbound: () => Effect.void,
   enqueueHistory: () => Effect.void,
+  enqueueSlackFiles: () => Effect.void,
+  enqueueSlackUploads: () => Effect.void,
 };

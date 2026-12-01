@@ -59,6 +59,23 @@ import type { SlackSetUp } from "../src/Slack.ts";
  *   https://docs.slack.dev/reference/methods/chat.delete,
  *   https://docs.slack.dev/reference/methods/reactions.add,
  *   https://docs.slack.dev/reference/methods/reactions.remove).
+ * - Files (https://docs.slack.dev/messaging/working-with-files): a file a
+ *   test adds ({@link FakeSlack.addFile}) is served at
+ *   `https://files.slack.com/…/download/<name>` to a live token granted
+ *   `files:read` (anything else is sent to a login page on another host,
+ *   which Zeke must not follow), and described by `files.info`
+ *   (https://docs.slack.dev/reference/methods/files.info) with its
+ *   `shares` in the channels it is in. A file can say a size other than
+ *   its bytes', be remote (`external`), redirect to another host, or
+ *   carry a small picture (`thumb_480`). The upload steps
+ *   `files.getUploadURLExternal`, a `POST` of the bytes to the address it
+ *   gave, and `files.completeUploadExternal` share the uploaded files in
+ *   one new message of the channel as the token's person, answering only
+ *   the files, as the docs' example does
+ *   (https://docs.slack.dev/reference/methods/files.getUploadURLExternal,
+ *   https://docs.slack.dev/reference/methods/files.completeUploadExternal).
+ *   Every request outside the Web API is kept, with whether it carried a
+ *   token ({@link FakeSlack.fileRequests}).
  * - A call can be made to do its work and then lose its answer (a 500,
  *   {@link FakeSlack.loseAnswerNext}).
  * - Any method can be made to answer `429` with `Retry-After`
@@ -256,6 +273,72 @@ const channelObject = (channel: FakeSlackChannel, userId: string, full: boolean)
     : {}),
 });
 
+/** A file of the stand-in's Slack, as a test describes it. */
+export interface FakeSlackFile {
+  readonly id: string;
+  readonly name: string;
+  readonly bytes: Uint8Array;
+  /** The size Slack says; the bytes' length when left out. */
+  readonly size?: number;
+  /** `hosted` unless given. */
+  readonly mode?: string;
+  /** A remote file: its address is another service's. */
+  readonly isExternal?: boolean;
+  /** The channels it is shared in, with the `ts` of the message that shares it. */
+  readonly shares?: Readonly<Record<string, string>>;
+  /** Its download address redirects to this one first. */
+  readonly redirectTo?: string;
+  /** Its small picture's bytes (`thumb_480`). */
+  readonly thumb?: Uint8Array;
+  /** The download answers more bytes than it holds (a host that lies). */
+  readonly extraBytes?: number;
+  /**
+   * The download's `content-length`, whatever it sends (a proxy that
+   * compressed the answer, or one that lies); none when left out.
+   */
+  readonly contentLength?: number;
+  /** The download sends this many bytes, then goes silent until Zeke gives up. */
+  readonly stallAfter?: number;
+}
+
+/** The address the stand-in serves file `file`'s bytes at. */
+export const fakeFileUrl = (file: { readonly id: string; readonly name: string }) =>
+  `https://files.slack.com/files-pri/T0000TEST1-${file.id}/download/${encodeURIComponent(file.name)}`;
+
+/** The address the stand-in serves file `file`'s small picture at. */
+const fakeThumbUrl = (file: { readonly id: string }) =>
+  `https://files.slack.com/files-tmb/T0000TEST1-${file.id}-0000/thumb_480.png`;
+
+/**
+ * File `file` as a message's `files` gives it (the docs' `file_share`
+ * example's shape, https://docs.slack.dev/reference/events/message/file_share).
+ */
+export const slackFileObject = (file: FakeSlackFile) => ({
+  id: file.id,
+  created: 1_700_000_000,
+  timestamp: 1_700_000_000,
+  name: file.name,
+  title: file.name,
+  mimetype: "application/octet-stream",
+  filetype: "binary",
+  pretty_type: "Binary",
+  user: "U0000ADA01",
+  editable: false,
+  size: file.size ?? file.bytes.length,
+  mode: file.mode ?? "hosted",
+  is_external: file.isExternal ?? false,
+  external_type: "",
+  is_public: false,
+  public_url_shared: false,
+  display_as_bot: false,
+  username: "",
+  url_private: file.isExternal === true ? "https://docs.example.invalid/file" : fakeFileUrl(file),
+  ...(file.isExternal === true ? {} : { url_private_download: fakeFileUrl(file) }),
+  ...(file.thumb === undefined ? {} : { thumb_480: fakeThumbUrl(file) }),
+  permalink: `https://example-team.slack.com/files/U0000ADA01/${file.id}/${encodeURIComponent(file.name)}`,
+  has_rich_preview: false,
+});
+
 /** A reaction on a message of the stand-in, as `conversations.history` gives it. */
 interface FakeReaction {
   readonly name: string;
@@ -330,6 +413,31 @@ export const makeFakeSlack = () => {
    */
   const messagesPerCall = { value: Number.POSITIVE_INFINITY };
   const pictures = new Map<string, () => Response>();
+  const files = new Map<string, FakeSlackFile>();
+  /** Every request outside the Web API: its address, and whether it carried a token. */
+  const fileRequests: Array<{
+    readonly url: string;
+    readonly withToken: boolean;
+    readonly acceptEncoding: string | null;
+  }> = [];
+  /** Uploads started with `files.getUploadURLExternal`, by their address. */
+  const uploads = new Map<
+    string,
+    {
+      readonly id: string;
+      readonly name: string;
+      readonly length: number;
+      /** An address that answers a redirect to this one. */
+      readonly movedTo?: string;
+      bytes?: Uint8Array;
+    }
+  >();
+  /** Upload addresses whose `POST` answers this status instead of storing the bytes. */
+  const uploadRefusals = new Set<string>();
+  let refuseNextUpload = false;
+  /** How the next upload address is given: on Slack's host (as Slack does), off it, or redirecting. */
+  let nextUploadAddress: "slack" | "off-host" | "redirect" = "slack";
+  let uploadsMade = 0;
   const picturesAsked: Array<string> = [];
   const rateLimited = new Map<string, number>();
   const rateLimitedCalls = new Map<string, { readonly call: number; readonly seconds: number }>();
@@ -813,13 +921,221 @@ export const makeFakeSlack = () => {
         };
         return json({ ok: true });
       }
+      case "files.info":
+      case "files.getUploadURLExternal":
+      case "files.completeUploadExternal": {
+        const token = bearerToken(request);
+        const known = token === undefined ? undefined : tokens.get(token);
+        if (known === undefined) {
+          return json({ ok: false, error: "invalid_auth" });
+        }
+        if (known.revoked) {
+          return json({ ok: false, error: "token_revoked" });
+        }
+        const scope = method === "files.info" ? "files:read" : "files:write";
+        if (!known.scopes.includes(scope)) {
+          return json({ ok: false, error: "missing_scope" });
+        }
+        if (method === "files.info") {
+          const file = files.get(form.get("file") ?? "");
+          if (file === undefined) {
+            return json({ ok: false, error: "file_not_found" });
+          }
+          // As Slack does: a private channel's share shows only to its members.
+          const isPrivate = (channelId: string) =>
+            channels.find((channel) => channel.id === channelId)?.isPrivate === true;
+          const shares = Object.entries(file.shares ?? {}).filter(
+            ([channelId]) =>
+              !isPrivate(channelId) ||
+              channels.find((channel) => channel.id === channelId)?.members.includes(known.userId),
+          );
+          const publicShares = shares.filter(([channelId]) => !isPrivate(channelId));
+          const privateShares = shares.filter(([channelId]) => isPrivate(channelId));
+          const byChannel = (list: typeof shares) =>
+            Object.fromEntries(list.map(([channel, ts]) => [channel, [{ ts, reply_count: 0 }]]));
+          return json({
+            ok: true,
+            file: {
+              ...slackFileObject(file),
+              shares: { public: byChannel(publicShares), private: byChannel(privateShares) },
+              channels: publicShares.map(([channel]) => channel),
+              groups: privateShares.map(([channel]) => channel),
+            },
+          });
+        }
+        if (method === "files.getUploadURLExternal") {
+          const length = Number(form.get("length") ?? "0");
+          const name = form.get("filename") ?? "";
+          if (!Number.isInteger(length) || length < 1 || name === "") {
+            return json({ ok: false, error: "missing_argument" });
+          }
+          uploadsMade += 1;
+          const id = `F0UP${String(uploadsMade).padStart(6, "0")}`;
+          const onSlack = `https://files.slack.com/upload/v1/fake${uploadsMade}`;
+          const address =
+            nextUploadAddress === "off-host"
+              ? `https://files.example.invalid/upload/v1/fake${uploadsMade}`
+              : nextUploadAddress === "redirect"
+                ? `https://files.slack.com/upload/v1/moved${uploadsMade}`
+                : onSlack;
+          if (nextUploadAddress === "redirect") {
+            uploads.set(address, { id, name, length, movedTo: onSlack });
+          }
+          nextUploadAddress = "slack";
+          uploads.set(onSlack, { id, name, length });
+          if (address !== onSlack && !uploads.has(address)) {
+            uploads.set(address, { id, name, length });
+          }
+          written.push({ method, userId: known.userId, form: Object.fromEntries(form) });
+          return json({ ok: true, upload_url: address, file_id: id });
+        }
+        const listed: unknown = JSON.parse(form.get("files") ?? "[]");
+        const wanted = Array.isArray(listed)
+          ? listed.flatMap((entry: unknown) =>
+              typeof entry === "object" &&
+              entry !== null &&
+              typeof Reflect.get(entry, "id") === "string"
+                ? [String(Reflect.get(entry, "id"))]
+                : [],
+            )
+          : [];
+        const sent = wanted.map((id) => [...uploads.values()].find((upload) => upload.id === id));
+        if (wanted.length === 0 || sent.some((upload) => upload?.bytes === undefined)) {
+          return json({ ok: false, error: "file_not_found" });
+        }
+        const channel = channels.find((entry) => entry.id === form.get("channel_id"));
+        if (channel === undefined || channel.teamId !== known.teamId) {
+          return json({ ok: false, error: "channel_not_found" });
+        }
+        if (!channel.members.includes(known.userId)) {
+          return json({ ok: false, error: "not_in_channel" });
+        }
+        written.push({ method, userId: known.userId, form: Object.fromEntries(form) });
+        posted += 1;
+        const ts = `${Math.floor(Date.now() / 1000)}.${String(posted).padStart(6, "0")}`;
+        const threadTs = form.get("thread_ts");
+        const shared: Array<FakeSlackFile> = [];
+        for (const upload of sent) {
+          if (upload?.bytes === undefined) {
+            continue;
+          }
+          const file: FakeSlackFile = {
+            id: upload.id,
+            name: upload.name,
+            bytes: upload.bytes,
+            shares: { [channel.id]: ts },
+          };
+          files.set(file.id, file);
+          shared.push(file);
+        }
+        const full: Array<FakeSlackMessage> = messagesOf.get(channel.id) ?? [];
+        messagesOf.set(channel.id, full);
+        full.push({
+          type: "message",
+          subtype: "file_share",
+          user: known.userId,
+          text: form.get("initial_comment") ?? "",
+          ts,
+          upload: true,
+          files: shared.map(slackFileObject),
+          ...(threadTs === null ? {} : { thread_ts: threadTs }),
+        });
+        return json({
+          ok: true,
+          files: shared.map((file) => ({ id: file.id, title: file.name })),
+        });
+      }
       default:
         return json({ ok: false, error: "unknown_method" });
     }
   };
 
+  /** Slack's file hosts: a file's bytes, its small picture, and the upload addresses. */
+  const answerFileHost = async (request: Request): Promise<Response> => {
+    const withToken = request.headers.get("authorization") !== null;
+    fileRequests.push({
+      url: request.url,
+      withToken,
+      acceptEncoding: request.headers.get("accept-encoding"),
+    });
+    const url = new URL(request.url);
+    if (url.hostname !== "files.slack.com") {
+      return new Response("not found", { status: 404 });
+    }
+    if (request.method === "POST") {
+      const upload = uploads.get(request.url);
+      if (upload === undefined) {
+        return new Response("", { status: 404 });
+      }
+      if (upload.movedTo !== undefined) {
+        await request.body?.cancel();
+        return new Response("", { status: 307, headers: { location: upload.movedTo } });
+      }
+      if (refuseNextUpload || uploadRefusals.has(request.url)) {
+        refuseNextUpload = false;
+        await request.body?.cancel();
+        return new Response("", { status: 400 });
+      }
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      if (bytes.length !== upload.length) {
+        return new Response("", { status: 400 });
+      }
+      upload.bytes = bytes;
+      return new Response("OK", { status: 200 });
+    }
+    const token = bearerToken(request);
+    const known = token === undefined ? undefined : tokens.get(token);
+    if (known === undefined || known.revoked || !known.scopes.includes("files:read")) {
+      // Not signed in: Slack's login page, on another host.
+      return new Response("", {
+        status: 302,
+        headers: { location: "https://example-team.slack.com/?redir=%2Ffiles" },
+      });
+    }
+    for (const file of files.values()) {
+      if (request.url === fakeThumbUrl(file) && file.thumb !== undefined) {
+        return new Response(new Blob([file.thumb.slice()]), { status: 200 });
+      }
+      if (request.url === fakeFileUrl(file)) {
+        if (file.redirectTo !== undefined) {
+          return new Response("", { status: 302, headers: { location: file.redirectTo } });
+        }
+        const bytes =
+          file.extraBytes === undefined
+            ? file.bytes
+            : new Uint8Array([...file.bytes, ...new Uint8Array(file.extraBytes)]);
+        const headers: Record<string, string> = { "content-type": "application/octet-stream" };
+        if (file.contentLength !== undefined) {
+          headers["content-length"] = String(file.contentLength);
+        }
+        if (file.stallAfter !== undefined) {
+          const first = bytes.slice(0, file.stallAfter);
+          // Sends the first bytes, then nothing until the reader cancels.
+          const silent = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(first);
+            },
+          });
+          return new Response(silent, { status: 200, headers });
+        }
+        return new Response(new Blob([bytes.slice()]), { status: 200, headers });
+      }
+    }
+    return new Response("not found", { status: 404 });
+  };
+
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
+    if (!request.url.startsWith(slackApiBase) && !pictures.has(request.url)) {
+      const host = new URL(request.url).hostname;
+      if (
+        host === "files.slack.com" ||
+        host.endsWith(".slack.com") ||
+        host === "files.example.invalid"
+      ) {
+        return answerFileHost(request);
+      }
+    }
     if (!request.url.startsWith(slackApiBase)) {
       // Slack's picture hosts: what a test put there, else not found.
       picturesAsked.push(request.url);
@@ -905,6 +1221,23 @@ export const makeFakeSlack = () => {
       void afterCalls.set(method, { call, run }),
     /** Every address outside the Web API asked for, in order: Slack's picture hosts. */
     picturesAsked,
+    /** Adds a file to the stand-in's Slack (or replaces the one with that id). */
+    addFile: (file: FakeSlackFile) => void files.set(file.id, file),
+    /** Deletes file `slackFileId`: `files.info` answers `file_not_found`. */
+    removeFile: (slackFileId: string) => void files.delete(slackFileId),
+    /** Every request outside the Web API (file hosts and others): its address and whether it carried a token. */
+    fileRequests,
+    /** The bytes an upload sent, by the file's Slack id, once they arrived. */
+    uploadedBytes: (slackFileId: string) =>
+      [...uploads.values()].find((upload) => upload.id === slackFileId)?.bytes,
+    /** The next `POST` of a file's bytes to an upload address answers 400. */
+    refuseNextUpload: () => {
+      refuseNextUpload = true;
+    },
+    /** The next `files.getUploadURLExternal` answers an address off Slack's hosts, or one that redirects. */
+    answerNextUploadAddress: (kind: "off-host" | "redirect") => {
+      nextUploadAddress = kind;
+    },
     /** Answers `address` (a picture host's) with what `respond` makes, each time it is asked. */
     addPicture: (address: string, respond: () => Response) => {
       pictures.set(address, respond);
@@ -1095,6 +1428,26 @@ export const slackEvents = {
     authorizations: [
       { team_id: teamId, user_id: someoneId, is_bot: false, is_enterprise_install: false },
     ],
+    event_id: `Ev${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
+    event_time: 1_700_000_000,
+  }),
+  /** `file_deleted`, as Slack's page shows it (https://docs.slack.dev/reference/events/file_deleted). */
+  fileDeleted: (teamId: string, slackFileId: string) => ({
+    token: "XXYYZZ",
+    team_id: teamId,
+    api_app_id: "A0000TEST1",
+    event: { type: "file_deleted", file_id: slackFileId, event_ts: "1700000000.000004" },
+    type: "event_callback",
+    event_id: `Ev${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
+    event_time: 1_700_000_000,
+  }),
+  /** `file_unshared`, as Slack's page shows it (https://docs.slack.dev/reference/events/file_unshared). */
+  fileUnshared: (teamId: string, slackFileId: string) => ({
+    token: "XXYYZZ",
+    team_id: teamId,
+    api_app_id: "A0000TEST1",
+    event: { type: "file_unshared", file_id: slackFileId, file: { id: slackFileId } },
+    type: "event_callback",
     event_id: `Ev${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
     event_time: 1_700_000_000,
   }),
