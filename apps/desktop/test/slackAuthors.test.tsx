@@ -352,11 +352,7 @@ describe("changing a message from Slack", () => {
       "Copy text",
       `Delete message…, ${slackMessageRefusal}`,
     ]);
-    expect(items.map((item) => item.getAttribute("aria-disabled"))).toEqual([
-      "true",
-      null,
-      "true",
-    ]);
+    expect(items.map((item) => item.getAttribute("aria-disabled"))).toEqual(["true", null, "true"]);
     await user.keyboard("{Escape}");
     await user.hover(row);
     await user.keyboard("e");
@@ -425,9 +421,11 @@ describe("a moderator's More menu on a message from Slack", () => {
     const bar = within(row).getByRole("toolbar", { name: "Message actions" });
     await user.click(within(bar).getByRole("button", { name: "More" }));
     const menu = await screen.findByRole("menu");
-    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
-      "Copy text",
-    ]);
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Copy text"]);
   });
 });
 

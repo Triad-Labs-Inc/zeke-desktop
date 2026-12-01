@@ -64,6 +64,9 @@ type Entry =
 const notFound: SlackPictureAnswer = { status: "not-found" };
 const unavailable: SlackPictureAnswer = { status: "unavailable" };
 
+const answerOf = (entry: Kept): SlackPictureAnswer =>
+  entry === "none" ? notFound : { status: "ok", kind: entry.kind, bytes: entry.bytes };
+
 const keyOf = (place: SlackPicturePlace) =>
   `${place.accountId}/${place.workspaceId}/${place.slackPersonId}`;
 
@@ -145,9 +148,6 @@ export class SlackPictures extends Context.Service<
       let keptBytes = 0;
       const reading = new Map<string, Deferred.Deferred<SlackPictureAnswer>>();
 
-      const answerOf = (entry: Kept): SlackPictureAnswer =>
-        entry === "none" ? notFound : { status: "ok", kind: entry.kind, bytes: entry.bytes };
-
       const sizeOf = (entry: Entry) => ("bytes" in entry ? entry.bytes.length : 0);
 
       const forget = (key: string) => {
@@ -160,7 +160,8 @@ export class SlackPictures extends Context.Service<
 
       /** Forgets every picture `keeps` says no to. */
       const forgetUnless = (keeps: (key: string) => boolean) => {
-        for (const key of [...kept.keys()]) {
+        // Deleting the entry just reached is safe while a Map is walked.
+        for (const key of kept.keys()) {
           if (!keeps(key)) {
             forget(key);
           }
@@ -171,7 +172,8 @@ export class SlackPictures extends Context.Service<
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis;
           forget(key);
-          const stored: Entry = entry === "none" ? { none: true, until: now + noneLifetimeMillis } : entry;
+          const stored: Entry =
+            entry === "none" ? { none: true, until: now + noneLifetimeMillis } : entry;
           kept.set(key, stored);
           keptBytes += sizeOf(stored);
           for (const oldKey of kept.keys()) {

@@ -773,7 +773,9 @@ export const withSlackAuthorsFrom = (
   const loaded = follow(channel.messages);
   const parentCopy = thread?.parent === undefined ? undefined : read.get(thread.parent.id);
   const parent =
-    thread?.parent === undefined || parentCopy === undefined || parentCopy.change !== thread.parent.change
+    thread?.parent === undefined ||
+    parentCopy === undefined ||
+    parentCopy.change !== thread.parent.change
       ? thread?.parent
       : withSlackAuthorOf(thread.parent, parentCopy);
   const replies = thread === undefined ? undefined : follow(thread.replies);

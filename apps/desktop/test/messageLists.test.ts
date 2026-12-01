@@ -964,13 +964,20 @@ describe("the cached channels not on screen", () => {
   });
 });
 
-describe("withSlackAuthorsFrom", () => {
-  const fromSlack = (sequence: number, name: string, change = 0): Message => ({
-    ...message(sequence, { author: null }),
-    slackAuthor: { slackPersonId: "s-dana", name, kind: "person", company: null, hasPicture: false },
-    change,
-  });
+/** A message from someone only in Slack named `name`, at `sequence` and `change`. */
+const fromSlack = (sequence: number, name: string, change = 0): Message => ({
+  ...message(sequence, { author: null }),
+  slackAuthor: {
+    slackPersonId: "s-dana",
+    name,
+    kind: "person",
+    company: null,
+    hasPicture: false,
+  },
+  change,
+});
 
+describe("withSlackAuthorsFrom", () => {
   it("gives the loaded copies of the same change a Slack author's new name, and nothing else", () => {
     const loaded = loadedWith(page([fromSlack(1, "Dana Okafor"), message(2)], 2, false));
     const renamed = withSlackAuthorsFrom(loaded, general, [fromSlack(1, "Dana Reyes")]);

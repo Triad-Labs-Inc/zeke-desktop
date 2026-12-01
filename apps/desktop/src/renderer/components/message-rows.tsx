@@ -838,7 +838,9 @@ const MessageRow = memo(function MessageRow({
             sentAt={sentAt}
           />
           <FilesNotCarriedOver count={filesNotCopied} />
-          {opensInSlack ? <OpenInSlack messageId={messageId} onOpenInSlack={onOpenInSlack} /> : null}
+          {opensInSlack ? (
+            <OpenInSlack messageId={messageId} onOpenInSlack={onOpenInSlack} />
+          ) : null}
           {editFailedShown ? (
             <FailedChangeLine
               messageId={messageId}

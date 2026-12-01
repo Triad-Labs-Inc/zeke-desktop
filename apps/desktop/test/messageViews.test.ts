@@ -358,38 +358,48 @@ describe("deleted messages", () => {
   });
 });
 
-describe("a Slack author's name", () => {
-  const fromSlack = (name: string, kind: "person" | "app"): Message => ({
-    ...message(1),
-    author: null,
-    slackAuthor: { slackPersonId: "s-dana", name, kind, company: null, hasPicture: false },
-  });
+/** A message from someone only in Slack (or an app) named `name`, at `change`. */
+const fromSlack = (name: string, kind: "person" | "app" = "person", change = 0): Message => ({
+  ...message(1),
+  author: null,
+  slackAuthor: { slackPersonId: "s-dana", name, kind, company: null, hasPicture: false },
+  change,
+});
 
+describe("a Slack author's name", () => {
   it("is their Slack name, or a label when Slack gave none, so the row and its initial never read empty", () => {
-    expect(toMessageView(fromSlack("Dana Okafor", "person"), "ada").slackAuthor?.name).toBe(
-      "Dana Okafor",
-    );
-    expect(toMessageView(fromSlack("", "person"), "ada").slackAuthor?.name).toBe("Slack user");
-    expect(toMessageView(fromSlack("   ", "person"), "ada").slackAuthor?.name).toBe("Slack user");
+    expect(toMessageView(fromSlack("Dana Okafor"), "ada").slackAuthor?.name).toBe("Dana Okafor");
+    expect(toMessageView(fromSlack(""), "ada").slackAuthor?.name).toBe("Slack user");
+    expect(toMessageView(fromSlack("   "), "ada").slackAuthor?.name).toBe("Slack user");
     expect(toMessageView(fromSlack("", "app"), "ada").slackAuthor?.name).toBe("Slack app");
   });
 });
 
 describe("a Slack author renamed in Slack", () => {
-  const fromSlack = (name: string, change: number): Message => ({
-    ...message(1),
-    author: null,
-    slackAuthor: { slackPersonId: "s-dana", name, kind: "person", company: null, hasPicture: false },
-    change,
-  });
-
   it("takes the name of the newest copy of the same change, never of an older one", () => {
-    const known = toMessageView(fromSlack("Dana Okafor", 2), "ada");
-    const renamed = newerMessage(known, toMessageView(fromSlack("Dana Reyes", 2), "ada"), "ada", new Map());
+    const known = toMessageView(fromSlack("Dana Okafor", "person", 2), "ada");
+    const renamed = newerMessage(
+      known,
+      toMessageView(fromSlack("Dana Reyes", "person", 2), "ada"),
+      "ada",
+      new Map(),
+    );
     expect(renamed.slackAuthor?.name).toBe("Dana Reyes");
-    const older = newerMessage(known, toMessageView(fromSlack("Old name", 1), "ada"), "ada", new Map());
+    const older = newerMessage(
+      known,
+      toMessageView(fromSlack("Old name", "person", 1), "ada"),
+      "ada",
+      new Map(),
+    );
     expect(older).toBe(known);
     // Nothing differs: the same object, so no row renders again.
-    expect(newerMessage(known, toMessageView(fromSlack("Dana Okafor", 2), "ada"), "ada", new Map())).toBe(known);
+    expect(
+      newerMessage(
+        known,
+        toMessageView(fromSlack("Dana Okafor", "person", 2), "ada"),
+        "ada",
+        new Map(),
+      ),
+    ).toBe(known);
   });
 });
