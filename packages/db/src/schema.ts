@@ -16,6 +16,7 @@ import {
   previewKinds,
 } from "@zeke/shared/messageFileRules";
 import { slackUnlinkReasons } from "@zeke/shared/slackChannelLimits";
+import { slackNotSentReasons } from "@zeke/shared/slackNotSent";
 import { slackHistoryFailures, slackHistoryWaitings } from "@zeke/shared/slackHistoryFailures";
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import { grantableRoles } from "@zeke/shared/workspacePermissions";
@@ -152,23 +153,10 @@ export const slackOutboundStates = [
 ] as const;
 
 /**
- * Why a job to Slack failed (`slack_outbound.failure`): `account`, the
- * author's own Slack account is not connected (or is another Slack user
- * now); `not-in-channel`, Slack says they are not in the channel or it is
- * gone; `channel-closed`, it is archived; `too-long`, past Slack's
- * 4,000 characters; `not-allowed`, Slack refused the change of this
- * message (`cant_update_message`, an edit window closed); `refused`, any
- * other refusal; `unavailable`, Slack could not be reached for every try.
+ * Why a job to Slack failed (`slack_outbound.failure`): the reasons and
+ * their words are `slackNotSent.ts` in `@zeke/shared`, for the window too.
  */
-export const slackOutboundFailures = [
-  "account",
-  "not-in-channel",
-  "channel-closed",
-  "too-long",
-  "not-allowed",
-  "refused",
-  "unavailable",
-] as const;
+export const slackOutboundFailures = slackNotSentReasons;
 
 /**
  * One row per service. `checkDatabase` (behind `GET /health`) only reads
@@ -2504,6 +2492,16 @@ export const slackOutbound = pgTable(
     index("slack_outbound_echo_idx")
       .on(table.linkId, table.slackUserId)
       .where(sql`${table.kind} = 'post' and ${table.sentText} is not null`),
+    // At most one post of a message still to do: Try again revives the
+    // failed one, and nothing else makes a second.
+    uniqueIndex("slack_outbound_open_post_idx")
+      .on(table.messageId)
+      .where(sql`${table.kind} = 'post' and ${table.state} in ('queued', 'posting', 'unknown')`),
+    // An author's posts still to do in a link, oldest first: a post waits
+    // for their earlier ones, so Slack holds them in Zeke's order.
+    index("slack_outbound_author_posts_idx")
+      .on(table.linkId, table.userId, table.createdAt)
+      .where(sql`${table.kind} = 'post' and ${table.state} in ('queued', 'posting', 'unknown')`),
     // The sweep's jobs still to do, oldest due first.
     index("slack_outbound_due_idx")
       .on(table.nextTryAt)

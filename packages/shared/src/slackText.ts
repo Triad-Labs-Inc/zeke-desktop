@@ -456,6 +456,12 @@ export type ZekeMentioned =
 export interface ZekeTextContext {
   /** The member a `<@userId>` names, or `undefined` when Zeke does not know them. */
   readonly person: (userId: string) => ZekeMentioned | undefined;
+  /**
+   * `false` for a plain thread reply: `@channel` and `@here` are written
+   * as plain text, never Slack's broadcast, since such a reply notifies
+   * nobody in Zeke either. Missing or `true` writes Slack's.
+   */
+  readonly broadcast?: boolean;
 }
 
 /** A Slack user id, as Slack's mention token may hold it. */
@@ -549,10 +555,13 @@ class ZekeConverter {
         }
         case "mention": {
           const mention = piece.mention;
+          const plain = mention.kind === "channel" ? "@channel" : "@here";
           written +=
             mention.kind === "person"
               ? this.person(mention.userId)
-              : this.token(mention.kind === "channel" ? "<!channel>" : "<!here>");
+              : this.context.broadcast === false
+                ? plain
+                : this.token(mention.kind === "channel" ? "<!channel>" : "<!here>");
           break;
         }
       }

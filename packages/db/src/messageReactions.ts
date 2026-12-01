@@ -276,9 +276,11 @@ const writeReaction = (tx: Transaction, access: ChannelAccess, target: ReactionT
  *    one-to-one whose other person left the workspace with
  *    {@link ConversationPersonGone}, as a send does (one more statement,
  *    in a one-to-one only);
- * 3b. in a channel synced with Slack (`slackOutbound.ts`), the person's
- *    own connected Slack account ({@link SlackAccountNeeded}); a message
- *    from Slack takes their reaction as any other;
+ * 3b. in a channel synced with Slack (`slackOutbound.ts`), adding one
+ *    needs the person's own connected Slack account
+ *    ({@link SlackAccountNeeded}), checked after step 4; taking their own
+ *    back does not, and changes Zeke only; a message from Slack takes
+ *    their reaction as any other;
  * 4. adding a reaction the person has, or taking back one they do not,
  *    changes nothing (`changed: false`);
  * 5. a new emoji on a message with `maxReactionsPerMessage` different ones
@@ -341,11 +343,15 @@ export const setReaction = (
           yield* checkConversationPerson(tx, access, peopleOfKey(channel.peopleKey));
         }
         const sync = channel.kind === "channel" ? yield* slackSyncOf(tx, access) : undefined;
-        const slackUserId = sync === undefined ? null : yield* checkSlackAccount(sync);
         const changed = input.on ? !facts.mine : facts.mine;
         if (!changed) {
           return null;
         }
+        // Taking one's own reaction back needs no Slack account: it changes
+        // Zeke only (Slack keeps theirs until they connect and change it
+        // there). Adding one needs it.
+        const slackUserId =
+          sync === undefined ? null : input.on ? yield* checkSlackAccount(sync) : sync.slackUserId;
         if (input.on && !facts.emojiUsed && (facts.emojiCount ?? 0) >= maxReactionsPerMessage) {
           return yield* new ReactionLimitReached();
         }

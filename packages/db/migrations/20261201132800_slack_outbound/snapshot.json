@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "1b223977-af49-413e-a7d3-4784f16578b4",
+  "id": "c64b709b-95ce-4150-9fb1-528a39b7afa5",
   "prevIds": [
     "a628db5e-d36a-45f8-a00b-1c0c6c203cec"
   ],
@@ -66,6 +66,48 @@
         "n|sch|public",
         "n|col|public.slack_outbound.link_id",
         "n|col|public.slack_outbound.slack_user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_outbound",
+        "slack_outbound_open_post_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_outbound_open_post_idx",
+        "n|idx|public.slack_outbound_open_post_idx",
+        "e|idx|public.slack_outbound_open_post_idx",
+        "n|rel|public.slack_outbound_open_post_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_outbound",
+        "n|sch|public",
+        "n|col|public.slack_outbound.message_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_outbound",
+        "slack_outbound_author_posts_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_outbound_author_posts_idx",
+        "n|idx|public.slack_outbound_author_posts_idx",
+        "e|idx|public.slack_outbound_author_posts_idx",
+        "n|rel|public.slack_outbound_author_posts_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_outbound",
+        "n|sch|public",
+        "n|col|public.slack_outbound.link_id",
+        "n|col|public.slack_outbound.user_id",
+        "n|col|public.slack_outbound.created_at"
       ]
     },
     {
@@ -609,6 +651,68 @@
       "row": {
         "schema": "public",
         "table": "slack_outbound",
+        "name": "slack_outbound_open_post_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "message_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"kind\" = 'post' and \"state\" in ('queued', 'posting', 'unknown')",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_outbound",
+        "name": "slack_outbound_author_posts_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "link_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"kind\" = 'post' and \"state\" in ('queued', 'posting', 'unknown')",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_outbound",
         "name": "slack_outbound_due_idx",
         "nameExplicit": true,
         "columns": [
@@ -753,7 +857,7 @@
         "schema": "public",
         "table": "slack_outbound",
         "name": "slack_outbound_failure_check",
-        "value": "(\"state\" = 'failed') = (\"failure\" is not null)\n        and (\"failure\" is null or \"failure\" in ('account', 'not-in-channel', 'channel-closed', 'too-long', 'not-allowed', 'refused', 'unavailable'))",
+        "value": "(\"state\" = 'failed') = (\"failure\" is not null)\n        and (\"failure\" is null or \"failure\" in ('account', 'not-in-channel', 'channel-closed', 'too-long', 'not-allowed', 'restricted', 'refused', 'unavailable', 'link-off', 'no-thread', 'files-only', 'other-account'))",
         "entityType": "checks"
       }
     },

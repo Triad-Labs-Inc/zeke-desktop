@@ -161,10 +161,11 @@ export interface DeletedMessage {
  *    in a one-to-one whose other person left: removing one's own words
  *    needs no right to post), and in a channel its owner and admins; else
  *    {@link MessageNotDeletable} (`not-allowed`);
- * 4. in a channel synced with Slack (`slackOutbound.ts`), the deleter's
- *    own connected Slack account ({@link SlackAccountNeeded}), only their
- *    own message (`synced` for an owner's or admin's delete of another's),
- *    and for a message from Slack only when that account is its Slack
+ * 4. in a channel synced with Slack (`slackOutbound.ts`), only their own
+ *    message (`synced` for an owner's or admin's delete of another's,
+ *    checked first: no account would let them), the deleter's own
+ *    connected Slack account ({@link SlackAccountNeeded}), and for a
+ *    message from Slack only when that account is its Slack
  *    author (`from-slack`, as once the channel is not synced). The delete
  *    then inserts its job to Slack, for a message in Slack.
  *
@@ -230,10 +231,10 @@ export const deleteMessage = (
           return yield* new MessageNotDeletable({ reason: "not-allowed" });
         }
         const sync = channel.kind === "channel" ? yield* slackSyncOf(tx, access) : undefined;
-        const slackUserId = sync === undefined ? null : yield* checkSlackAccount(sync);
         if (sync !== undefined && !isAuthor) {
           return yield* new MessageNotDeletable({ reason: "synced" });
         }
+        const slackUserId = sync === undefined ? null : yield* checkSlackAccount(sync);
         if (
           row.slackAuthorId !== null &&
           (slackUserId === null ||

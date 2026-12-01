@@ -57,7 +57,6 @@ import {
 import { unreadCountOf } from "./readPositions.ts";
 import {
   checkSlackWrite,
-  isInSlack,
   queueSlackJob,
   type SlackAccountNeeded,
   slackSyncOf,
@@ -268,12 +267,13 @@ export const checkConversationPerson = (
  * Slack (`slackOutbound.ts`): in a channel synced with Slack, a new
  * message needs the sender's own connected Slack account
  * ({@link SlackAccountNeeded}) and a text of at most `slackTextMaxLength`
- * characters ({@link SlackTextTooLong}), checked after the one-to-one rule
- * (a retry is answered before), and its job to Slack is inserted after it:
- * its text is posted as the sender, a reply only when its parent is in
- * Slack. A message of files alone posts nothing until Zeke copies files to
- * Slack (layer 7: its files join the job then). A channel not synced costs
- * one index probe.
+ * characters written as Slack's ({@link SlackTextTooLong}), checked after
+ * the one-to-one rule (a retry is answered before), and its job to Slack
+ * is inserted after it: its text is posted as the sender. Every new
+ * message gets its job, so whatever cannot go (a reply whose thread is
+ * not in Slack, a message of files alone until layer 7 sends files) says
+ * so to its author, never silently. A channel not synced costs one index
+ * probe.
  */
 export const sendMessage = (
   access: ChannelAccess,
@@ -369,12 +369,10 @@ export const sendMessage = (
         if (fileIds.length > 0) {
           yield* attachFiles(tx, access, { messageId: inserted.messageId, fileIds });
         }
-        // Layer 7 sends the files too; until then only a text goes to Slack.
-        const postsToSlack =
-          sync !== undefined &&
-          slackUserId !== null &&
-          input.text.trim() !== "" &&
-          (parentMessageId === null || (yield* isInSlack(tx, access, parentMessageId)));
+        // The job decides when it runs what can go (`slackOutbound.ts` in
+        // `apps/server`): a reply needs its thread in Slack, and files go
+        // with layer 7.
+        const postsToSlack = sync !== undefined && slackUserId !== null;
         const slackJobId = postsToSlack
           ? yield* queueSlackJob(tx, access, sync, {
               messageId: inserted.messageId,

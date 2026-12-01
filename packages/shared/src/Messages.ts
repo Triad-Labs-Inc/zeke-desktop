@@ -655,6 +655,13 @@ export const Message = Schema.TaggedStruct("Message", {
    */
   slackNotSent: Schema.optionalKey(Schema.Boolean),
   /**
+   * With `slackNotSent`: why, for the newest failure (`slackNotSent.ts`'s
+   * reasons). Read as any string, so a reason added later never breaks an
+   * older app's page; the window says the general sentence for one it does
+   * not know.
+   */
+  slackNotSentReason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+  /**
    * A message the Slack history copy wrote, sent only as `true`: the
    * window draws "History from Slack" above the oldest one. Missing means
    * not.

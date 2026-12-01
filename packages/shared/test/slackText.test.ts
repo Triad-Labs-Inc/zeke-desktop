@@ -341,6 +341,15 @@ describe("zekeTextToSlack", () => {
     expect(toSlack("one\n\ntwo")).toBe("one\n\ntwo");
   });
 
+  it("writes @channel and @here as Slack's broadcast, or as plain text for a plain thread reply", () => {
+    expect(toSlack("<!channel> and <!here>")).toBe("<!channel> and <!here>");
+    const reply = zekeTextToSlack("<!channel> and <!here> and <@user-ada>", {
+      person: (userId) => members[userId],
+      broadcast: false,
+    });
+    expect(reply).toBe("@channel and @here and <@U0000ADA01>");
+  });
+
   it("escapes &, < and >, so typed tokens reach Slack as text", () => {
     expect(toSlack("Tom & Jerry <3 > 2")).toBe("Tom &amp; Jerry &lt;3 &gt; 2");
     expect(toSlack("\\<!channel> and \\<!here>")).toBe("&lt;!channel&gt; and &lt;!here&gt;");

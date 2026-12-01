@@ -1,4 +1,4 @@
-import { slackTextMaxLength } from "@zeke/shared/slackText";
+import { slackTextMaxLength, zekeTextToSlack } from "@zeke/shared/slackText";
 import { canPostInChannel } from "@zeke/shared/workspacePermissions";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
@@ -20,6 +20,7 @@ import {
   slackOutbound,
   type slackOutboundFailures,
   slackPeople,
+  slackWorkspaces,
 } from "./schema.ts";
 import type { EncryptedSlackToken } from "./slackConnections.ts";
 import { findLinkedChannelOfLink, type LinkedChannel } from "./slackLinks.ts";
@@ -180,8 +181,29 @@ export const checkSlackAccount = (sync: SlackSync): Effect.Effect<string, SlackA
     : Effect.succeed(sync.slackUserId);
 
 /**
+ * A stand-in Slack user for {@link slackLengthOf}: as long as a real id
+ * (Slack's are 9 to 11 characters today), so a mention counts about as it
+ * will in Slack.
+ */
+const lengthStandInSlackUser = "U0000000000";
+
+/**
+ * How long `text` is once written as Slack's text (`zekeTextToSlack`),
+ * with every mentioned member counted as a Slack mention: names are not
+ * read here. Slack's entities (`&amp;`, `&lt;`, `&gt;`) are what lengthen
+ * a pasted text; a member with no Slack person, written by name when the
+ * job runs, can still lengthen it, which the consumer checks again.
+ */
+export const slackLengthOf = (text: string) =>
+  zekeTextToSlack(text, {
+    person: () => ({ kind: "slack", slackUserId: lengthStandInSlackUser, name: "" }),
+  }).length;
+
+/**
  * {@link checkSlackAccount}, and for a message or an edit, a text of at
- * most `slackTextMaxLength` characters ({@link SlackTextTooLong}).
+ * most `slackTextMaxLength` characters written as Slack's
+ * ({@link SlackTextTooLong}, {@link slackLengthOf}), so a message Slack
+ * would refuse is refused before it shows.
  */
 export const checkSlackWrite = (
   sync: SlackSync,
@@ -189,7 +211,7 @@ export const checkSlackWrite = (
 ): Effect.Effect<string, SlackAccountNeeded | SlackTextTooLong> =>
   checkSlackAccount(sync).pipe(
     Effect.flatMap((slackUserId) =>
-      text.length > slackTextMaxLength
+      text.length > slackTextMaxLength || slackLengthOf(text) > slackTextMaxLength
         ? Effect.fail(new SlackTextTooLong())
         : Effect.succeed(slackUserId),
     ),
@@ -299,18 +321,32 @@ export interface SlackJob {
   readonly authorRetried: boolean;
   /** For a post still out: how far the read for it got (`saveLostPostProgress`), or `null`. */
   readonly slackTs: string | null;
+  readonly createdAt: Date;
 }
 
 /** A job still to do, held by no consumer: one more of them may run. */
 const isOpen = sql`${slackOutbound.state} in ('queued', 'posting', 'unknown')`;
 
-/** Whether an earlier job of the same message is still out: this one waits for it. */
-const waitsForEarlier = sql`exists (
+/**
+ * Whether this job waits: for an earlier job of the same message still
+ * out, or, for a post, an earlier post of the same author in the same
+ * link still out (through `slack_outbound_author_posts_idx`), so Slack
+ * holds an author's messages in Zeke's order, which nothing can fix
+ * later. An earlier post given up (`failed`) waits for nothing.
+ */
+const waitsForEarlier = sql`(exists (
   select 1 from ${slackOutbound} as earlier
   where earlier.message_id = ${slackOutbound.messageId}
     and earlier.state in ('queued', 'posting', 'unknown')
     and (earlier.created_at, earlier.id) < (${slackOutbound.createdAt}, ${slackOutbound.id})
-)`;
+) or (${slackOutbound.kind} = 'post' and exists (
+  select 1 from ${slackOutbound} as earlier
+  where earlier.link_id = ${slackOutbound.linkId}
+    and earlier.user_id = ${slackOutbound.userId}
+    and earlier.kind = 'post'
+    and earlier.state in ('queued', 'posting', 'unknown')
+    and (earlier.created_at, earlier.id) < (${slackOutbound.createdAt}, ${slackOutbound.id})
+)))`;
 
 /**
  * Claims the jobs `ids` that are still to do, due, held by no other
@@ -383,6 +419,7 @@ export const claimSlackJobs = (
         threadTs: row.threadTs,
         authorRetried: row.authorRetried,
         slackTs: row.slackTs,
+        createdAt: row.createdAt,
       }));
   }).pipe(Effect.withSpan("claimSlackJobs"));
 
@@ -419,7 +456,9 @@ export const slackJobsWaiting = (
  * The author's own stored Slack token for `job`: their account in the
  * job's workspace, while connected and still the job's Slack user (never
  * another Slack user's, even should the person have connected another
- * account since). `undefined` otherwise. One lookup by the primary key.
+ * account since), of the Slack workspace connected now (never a token of
+ * another company's Slack the person used before). `undefined` otherwise.
+ * One lookup by each primary key.
  */
 export const findSlackJobToken = (
   job: SlackJob,
@@ -433,6 +472,14 @@ export const findSlackJobToken = (
         keyVersion: slackAccounts.tokenKeyVersion,
       })
       .from(slackAccounts)
+      .innerJoin(
+        slackWorkspaces,
+        and(
+          eq(slackWorkspaces.workspaceId, slackAccounts.workspaceId),
+          eq(slackWorkspaces.status, "connected"),
+          eq(slackWorkspaces.slackTeamId, slackAccounts.slackTeamId),
+        ),
+      )
       .where(
         and(
           eq(slackAccounts.workspaceId, job.workspaceId),
@@ -483,6 +530,8 @@ export interface SlackJobFacts {
     readonly alsoInChannel: boolean;
     /** The Zeke users its text mentions, as saved. */
     readonly mentionedUserIds: ReadonlyArray<string>;
+    /** How many files it was sent with (layer 7 sends them). */
+    readonly fileCount: number;
   } | null;
   /** The message's Slack `ts`, if the map holds it. */
   readonly slackTs: string | null;
@@ -514,6 +563,7 @@ export const readSlackJobFacts = (
         readonly parent_message_id: string | null;
         readonly also_in_channel: boolean | null;
         readonly mentions: unknown;
+        readonly file_count: number | null;
         readonly slack_ts: string | null;
         readonly parent_ts: string | null;
         readonly parent_post_out: boolean;
@@ -521,6 +571,7 @@ export const readSlackJobFacts = (
       }>(
         sql`select message.kind, message.text, message.deleted_at is not null as deleted,
             message.parent_message_id, message.also_in_channel, message.mentions,
+            message.file_count,
             (select mapped.slack_ts from slack_messages as mapped
               where mapped.message_id = message.id) as slack_ts,
             (select mapped.slack_ts from slack_messages as mapped
@@ -555,6 +606,7 @@ export const readSlackJobFacts = (
         parentMessageId: row.parent_message_id,
         alsoInChannel: row.also_in_channel === true,
         mentionedUserIds: mentionedUserIdsOf(row.mentions),
+        fileCount: Number(row.file_count ?? 0),
       },
       slackTs: row.slack_ts,
       parentTs: row.parent_ts,
@@ -628,13 +680,23 @@ export const findSlackMentionPeople = (
   }).pipe(Effect.withSpan("findSlackMentionPeople"));
 
 /**
+ * Whether `job` is still this consumer's claim: still to do, and claimed
+ * by it last (`attempts` moves at every claim; a lease that ran out and a
+ * claim since by another consumer moved it). Every step of a consumer
+ * after its claim checks it, so a consumer that ran past its lease writes
+ * nothing.
+ */
+const claimedAs = (job: SlackJob) =>
+  and(eq(slackOutbound.id, job.id), isOpen, eq(slackOutbound.attempts, job.attempts));
+
+/**
  * The job's call is about to go: `posting` from now, with what it sends
  * (`sentText` for a post, the parent's `threadTs`, the target `slackTs`,
- * what a reaction does). Only while this consumer's lease holds. One
- * statement by the primary key.
+ * what a reaction does). Only while this consumer's claim and lease hold.
+ * One statement by the primary key.
  */
 export const startSlackPosting = (
-  id: string,
+  job: SlackJob,
   input: {
     readonly sentText: string | null;
     readonly threadTs: string | null;
@@ -654,7 +716,7 @@ export const startSlackPosting = (
         slackTs: input.slackTs !== null && isSlackTs(input.slackTs) ? input.slackTs : null,
         reactionOn: input.reactionOn,
       })
-      .where(and(eq(slackOutbound.id, id), isOpen, sql`${slackOutbound.leaseUntil} > now()`))
+      .where(and(claimedAs(job), sql`${slackOutbound.leaseUntil} > now()`))
       .returning({ id: slackOutbound.id })
       .pipe(Effect.mapError(toDatabaseError));
     return rows.length > 0;
@@ -714,7 +776,7 @@ export const settleSlackJob = (
 ): Effect.Effect<SlackJobSettled, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
-    const mine = and(eq(slackOutbound.id, job.id), isOpen);
+    const mine = claimedAs(job);
     if (outcome.kind === "done" || outcome.kind === "skipped") {
       yield* drizzle
         .update(slackOutbound)
@@ -845,13 +907,15 @@ const stampMessage = (
     );
 
 /**
- * A post's answer: maps Slack's `ts` to the job's message (`origin`
- * `zeke`, its version its own `ts`) and settles the job `done`, in one
- * transaction after the channel's lock. Answers `false` when the map
- * already holds that `ts` for another message, or the message under
- * another `ts` (Slack holds it twice): the job is done all the same, and
- * nothing is mapped twice. The same `ts` for the same message (Slack's
- * event of it adopted first) is `true`.
+ * A post's answer, or its message found in Slack: maps Slack's `ts` to the
+ * job's message (`origin` `zeke`, its version its own `ts`) and settles the
+ * job `done` (its failure cleared), in one transaction after the channel's
+ * lock, while the job is still this consumer's claim. Answers `false`, and
+ * leaves the job as it is, when the map already holds that `ts` for
+ * another message, or the message under another `ts`: the caller decides
+ * (a found message is then not found; a new post's answer is done all the
+ * same, with nothing mapped twice). The same `ts` for the same message
+ * (Slack's event of it adopted first) is `true`.
  */
 export const mapSlackPost = (
   job: SlackJob,
@@ -888,18 +952,22 @@ export const mapSlackPost = (
               Effect.mapError(toDatabaseError),
               Effect.map(([row]) => row?.message_id === job.messageId),
             ));
+        if (!mapped) {
+          return false;
+        }
         yield* tx
           .update(slackOutbound)
           .set({
             state: "done",
+            failure: null,
             slackTs: input.slackTs,
             doneAt: sql`now()`,
             leaseUntil: null,
             sentText: null,
           })
-          .where(eq(slackOutbound.id, job.id))
+          .where(claimedAs(job))
           .pipe(Effect.mapError(toDatabaseError));
-        return mapped;
+        return true;
       }),
     );
   }).pipe(Effect.withSpan("mapSlackPost"));
@@ -943,14 +1011,16 @@ const insertMapRow = (
 /**
  * How far the read for a post still out got: its `slack_ts` until the post
  * is found or posted again, so a read Slack cut short (a page limit, a
- * 429) goes on from there the next time. Only while the job is out.
+ * 429) goes on from there the next time. `null` once a read covered the
+ * whole window without finding it: the next read starts afresh, since the
+ * post may show up anywhere in it later. Only while the job is out.
  */
 export const saveLostPostProgress = (
   jobId: string,
-  slackTs: string,
+  slackTs: string | null,
 ): Effect.Effect<void, DatabaseError, Database> =>
   Effect.gen(function* () {
-    if (!uuidShape.test(jobId) || !isSlackTs(slackTs)) {
+    if (!uuidShape.test(jobId) || (slackTs !== null && !isSlackTs(slackTs))) {
       return;
     }
     const drizzle = drizzleOf(yield* Database);
@@ -966,6 +1036,33 @@ export const saveLostPostProgress = (
       )
       .pipe(Effect.mapError(toDatabaseError));
   }).pipe(Effect.withSpan("saveLostPostProgress"));
+
+/**
+ * The message the map holds for Slack message `slackTs` of the linked
+ * channel: its id, `null` for a row with no message, `undefined` for none.
+ * One lookup by the map's key.
+ */
+export const slackMessageOfTs = (
+  linked: LinkedChannel,
+  slackTs: string,
+): Effect.Effect<string | null | undefined, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!isSlackTs(slackTs)) {
+      return undefined;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .execute<{ readonly message_id: string | null }>(
+        sql`select message_id from slack_messages
+          where workspace_id = ${linked.workspaceId}::uuid
+            and slack_channel_id = ${linked.slackChannelId}
+            and channel_id = ${linked.channelId}::uuid
+            and slack_ts = ${slackTs}`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return row === undefined ? undefined : row.message_id;
+  }).pipe(Effect.withSpan("slackMessageOfTs"));
 
 /**
  * How long after its call a failed post's event may still be worked and
@@ -1239,6 +1336,12 @@ export interface SlackJobsRetried {
  * line gone. In one transaction after `lockChannel`, only in a channel
  * still synced with Slack and with the person's own account connected
  * ({@link SlackAccountNeeded} otherwise). Nothing failed: nothing changes.
+ *
+ * A post whose call may have gone under another Slack user than the
+ * person's now is not tried again: its read would look for the wrong
+ * user's message and post it twice. It stays failed as `other-account`,
+ * which the window says; connected again as that Slack user, Try again
+ * takes it as any other.
  */
 export const retrySlackJobs = (access: ChannelAccess, input: { readonly messageId: string }) =>
   Effect.gen(function* () {
@@ -1258,6 +1361,22 @@ export const retrySlackJobs = (access: ChannelAccess, input: { readonly messageI
         // Someone who may no longer post here takes back only their deletes,
         // as a delete needs no right to post.
         const mayPost = canPostInChannel({ isInChannel: actor.isInChannel });
+        const mine = and(
+          eq(slackOutbound.messageId, input.messageId),
+          eq(slackOutbound.channelId, access.channelId),
+          eq(slackOutbound.userId, access.userId),
+          eq(slackOutbound.state, "failed"),
+        );
+        const mayHaveGoneAsAnother = sql`(${slackOutbound.kind} = 'post'
+          and ${slackOutbound.postingAt} is not null
+          and ${slackOutbound.sentText} is not null
+          and ${slackOutbound.slackUserId} <> ${slackUserId})`;
+        const heldBack = yield* tx
+          .update(slackOutbound)
+          .set({ failure: "other-account" })
+          .where(and(mine, mayHaveGoneAsAnother, sql`${slackOutbound.failure} <> 'other-account'`))
+          .returning({ id: slackOutbound.id })
+          .pipe(Effect.mapError(toDatabaseError));
         const retried = yield* tx
           .update(slackOutbound)
           .set({
@@ -1275,19 +1394,19 @@ export const retrySlackJobs = (access: ChannelAccess, input: { readonly messageI
             authorRetried: true,
             slackUserId,
             linkId: sync.linkId,
+            // A post's read starts afresh over its whole window.
+            slackTs: null,
           })
           .where(
             and(
-              eq(slackOutbound.messageId, input.messageId),
-              eq(slackOutbound.channelId, access.channelId),
-              eq(slackOutbound.userId, access.userId),
-              eq(slackOutbound.state, "failed"),
+              mine,
+              sql`not ${mayHaveGoneAsAnother}`,
               mayPost ? undefined : eq(slackOutbound.kind, "delete"),
             ),
           )
           .returning({ id: slackOutbound.id })
           .pipe(Effect.mapError(toDatabaseError));
-        if (retried.length === 0) {
+        if (retried.length === 0 && heldBack.length === 0) {
           return none;
         }
         const change = yield* stampMessage(tx, {

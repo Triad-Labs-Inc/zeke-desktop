@@ -27,6 +27,7 @@ import {
   messageFiles,
   messageMentions,
   messages,
+  slackAccounts,
   slackChannelReads,
   slackChannels,
   slackHistoryCopies,
@@ -1029,4 +1030,46 @@ export const slackTsOfMessageForTests = (messageId: string) =>
       .where(eq(slackMessages.messageId, messageId))
       .pipe(Effect.mapError(toDatabaseError));
     return row ?? null;
+  });
+
+/**
+ * Moves a member's Slack account to the Slack team `slackTeamId`, as if
+ * the token were of another company's Slack than the one connected now.
+ * For tests only.
+ */
+export const setSlackAccountTeamForTests = (input: {
+  readonly workspaceId: string;
+  readonly userId: string;
+  readonly slackTeamId: string;
+}) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackAccounts)
+      .set({ slackTeamId: input.slackTeamId })
+      .where(
+        and(
+          eq(slackAccounts.workspaceId, input.workspaceId),
+          eq(slackAccounts.userId, input.userId),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Inserts a second post of the message job `jobId` names, still to do, as
+ * no shipped path does: the unique index allows at most one. For tests
+ * only.
+ */
+export const insertSecondSlackPostForTests = (jobId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .execute(
+        sql`insert into ${slackOutbound}
+            (workspace_id, channel_id, link_id, message_id, user_id, slack_user_id, kind)
+          select workspace_id, channel_id, link_id, message_id, user_id, slack_user_id, 'post'
+          from ${slackOutbound} where id = ${jobId}::uuid`,
+      )
+      .pipe(Effect.mapError(toDatabaseError));
   });

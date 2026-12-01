@@ -396,6 +396,8 @@ export {
   readSlackJobFacts,
   retrySlackJobs,
   saveLostPostProgress,
+  slackLengthOf,
+  slackMessageOfTs,
   settleSlackJob,
   SlackAccountNeeded,
   type SlackJob,

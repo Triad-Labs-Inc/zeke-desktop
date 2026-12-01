@@ -166,6 +166,8 @@ export interface ChannelMessage {
    * delete, a reaction) failed to reach Slack (`slack_outbound`).
    */
   readonly slackNotSent: boolean;
+  /** Why, for the newest such failure (`slackNotSent.ts` in `@zeke/shared`); `null` for none. */
+  readonly slackNotSentReason: string | null;
   /** The Markdown exactly as it was sent. */
   readonly text: string;
   /** When it was saved, by Postgres' clock. */
@@ -437,7 +439,7 @@ export interface MessageRow {
   readonly openInSlackUrl: string | null;
   readonly slackHistory: boolean;
   readonly copiedFromSlack: boolean;
-  readonly slackNotSent: boolean;
+  readonly slackNotSentReason: string | null;
 }
 
 /**
@@ -728,7 +730,8 @@ export const toChannelMessages = (
         copiedFromSlack: row.copiedFromSlack,
         // Kept on a tombstone too: a delete that did not reach Slack is the
         // author's to see, with Try again.
-        slackNotSent: row.slackNotSent,
+        slackNotSent: row.slackNotSentReason !== null,
+        slackNotSentReason: row.slackNotSentReason,
       };
     });
   });
@@ -848,11 +851,14 @@ export const selectMessages = (
         where mapped.message_id = ${page.id}
       ) end`,
       // One range of `slack_outbound_message_idx` per row, which finds
-      // nothing for a message no job to Slack ever named.
-      slackNotSent: sql<boolean>`exists (
-        select 1 from ${slackOutbound} as job
+      // nothing for a message no job to Slack ever named: why the reader's
+      // newest job of it that failed did.
+      slackNotSentReason: sql<string | null>`(
+        select job.failure from ${slackOutbound} as job
         where job.message_id = ${page.id} and job.user_id = ${access.userId}
           and job.state = 'failed'
+        order by job.created_at desc
+        limit 1
       )`,
       parentSequence: parents.sequence,
       parentExcerpt: sql<string | null>`left(${parents.text}, ${excerptLength})`,

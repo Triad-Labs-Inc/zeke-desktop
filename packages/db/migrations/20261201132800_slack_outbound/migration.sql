@@ -24,7 +24,7 @@ CREATE TABLE "slack_outbound" (
 	CONSTRAINT "slack_outbound_kind_check" CHECK ("kind" in ('post', 'edit', 'delete', 'reaction')),
 	CONSTRAINT "slack_outbound_state_check" CHECK ("state" in ('queued', 'posting', 'unknown', 'done', 'skipped', 'failed')),
 	CONSTRAINT "slack_outbound_failure_check" CHECK (("state" = 'failed') = ("failure" is not null)
-        and ("failure" is null or "failure" in ('account', 'not-in-channel', 'channel-closed', 'too-long', 'not-allowed', 'refused', 'unavailable'))),
+        and ("failure" is null or "failure" in ('account', 'not-in-channel', 'channel-closed', 'too-long', 'not-allowed', 'restricted', 'refused', 'unavailable', 'link-off', 'no-thread', 'files-only', 'other-account'))),
 	CONSTRAINT "slack_outbound_emoji_check" CHECK (("kind" = 'reaction') = ("emoji" is not null)
         and octet_length(coalesce("emoji", 'x')) between 1 and 128),
 	CONSTRAINT "slack_outbound_attempts_check" CHECK ("attempts" >= 0),
@@ -35,6 +35,8 @@ CREATE TABLE "slack_outbound" (
 --> statement-breakpoint
 CREATE INDEX "slack_outbound_message_idx" ON "slack_outbound" ("message_id","created_at");--> statement-breakpoint
 CREATE INDEX "slack_outbound_echo_idx" ON "slack_outbound" ("link_id","slack_user_id") WHERE "kind" = 'post' and "sent_text" is not null;--> statement-breakpoint
+CREATE UNIQUE INDEX "slack_outbound_open_post_idx" ON "slack_outbound" ("message_id") WHERE "kind" = 'post' and "state" in ('queued', 'posting', 'unknown');--> statement-breakpoint
+CREATE INDEX "slack_outbound_author_posts_idx" ON "slack_outbound" ("link_id","user_id","created_at") WHERE "kind" = 'post' and "state" in ('queued', 'posting', 'unknown');--> statement-breakpoint
 CREATE INDEX "slack_outbound_due_idx" ON "slack_outbound" ("next_try_at") WHERE "state" in ('queued', 'posting', 'unknown');--> statement-breakpoint
 CREATE INDEX "slack_outbound_done_idx" ON "slack_outbound" ("done_at") WHERE "state" in ('done', 'skipped');--> statement-breakpoint
 ALTER TABLE "slack_outbound" ADD CONSTRAINT "slack_outbound_link_id_slack_links_id_fkey" FOREIGN KEY ("link_id") REFERENCES "slack_links"("id") ON DELETE CASCADE;--> statement-breakpoint
