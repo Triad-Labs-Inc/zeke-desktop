@@ -3,7 +3,6 @@ import {
   type Database,
   leaveWorkspace,
   listWorkspaceMembers,
-  type RemovedSlackToken,
   removeWorkspaceMember,
   setGuestAccessEnd,
   type WorkspaceMember,
@@ -75,19 +74,20 @@ export class Members extends Context.Service<
     ) => Effect.Effect<WorkspaceMemberDetails, ChangeFailure | InvalidWorkspaceRequest>;
 
     /**
-     * Removes another person from the workspace. Answers their Slack
-     * tokens that left with them, encrypted, for `Slack.revokeRemovedTokens`.
+     * Removes another person from the workspace. Answers the revocation
+     * queue's rows of the Slack tokens that left with them, for
+     * `Slack.revokeQueuedSoon`.
      */
     readonly remove: (
       member: WorkspaceMember,
       targetUserId: string,
-    ) => Effect.Effect<ReadonlyArray<RemovedSlackToken>, ChangeFailure>;
+    ) => Effect.Effect<ReadonlyArray<string>, ChangeFailure>;
 
     /** The member leaves the workspace. The owner cannot. Answers as {@link remove} does. */
     readonly leave: (
       member: WorkspaceMember,
     ) => Effect.Effect<
-      ReadonlyArray<RemovedSlackToken>,
+      ReadonlyArray<string>,
       WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
     >;
   }

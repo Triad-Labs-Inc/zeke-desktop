@@ -20,6 +20,7 @@ import {
   SlackConnectNotFound,
   SlackNotSetUp,
   SlackTeamTaken,
+  SlackTooManyAttempts,
 } from "../src/Slack.ts";
 import { MemberNotFound } from "../src/WorkspaceMembers.ts";
 import {
@@ -52,6 +53,7 @@ describe("refusalStatuses", () => {
       new SlackConnectNotFound({ message: "" }),
       new SlackTeamTaken({ message: "" }),
       new SlackAlreadyConnected({ message: "" }),
+      new SlackTooManyAttempts({ message: "" }),
     ].map(({ _tag: tag }) => tag);
     assert.deepStrictEqual(Object.keys(refusalStatuses).toSorted(), tags.toSorted());
   });

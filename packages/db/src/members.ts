@@ -19,7 +19,7 @@ import {
   toDatabaseError,
 } from "./Database.ts";
 import { users, type WorkspaceRole, workspaceMembers } from "./schema.ts";
-import { type RemovedSlackToken, takeSlackTokensOf } from "./slackConnections.ts";
+import { takeSlackTokensOf } from "./slackConnections.ts";
 import {
   addToGeneralChannel,
   InvalidGuestAccessEnd,
@@ -253,14 +253,15 @@ export const setGuestAccessEnd = (
 /**
  * Removes `targetUserId` from the member's workspace, if `canRemoveMember`
  * allows it. The foreign key from `channel_members` deletes their channel
- * rows with their member row. Their Slack tokens leave with them
- * (`takeSlackTokensOf`), answered for the server to revoke at Slack.
+ * rows with their member row. Their Slack tokens leave with them for the
+ * revocation queue (`takeSlackTokensOf`), whose row ids it answers, for
+ * the server to revoke at Slack.
  */
 export const removeWorkspaceMember = (
   member: WorkspaceMember,
   targetUserId: string,
 ): Effect.Effect<
-  ReadonlyArray<RemovedSlackToken>,
+  ReadonlyArray<string>,
   NotAWorkspaceMember | WorkspaceRoleNotAllowed | WorkspaceMemberNotFound | DatabaseError,
   Database
 > =>
@@ -290,13 +291,13 @@ export const removeWorkspaceMember = (
 /**
  * The member leaves their workspace. Anyone but the owner may
  * (`canLeaveWorkspace`); a workspace always keeps its owner. Their channel
- * rows go with their member row, and their Slack tokens are answered, as
- * in {@link removeWorkspaceMember}.
+ * rows go with their member row, and their Slack tokens are queued for
+ * revocation, as in {@link removeWorkspaceMember}.
  */
 export const leaveWorkspace = (
   member: WorkspaceMember,
 ): Effect.Effect<
-  ReadonlyArray<RemovedSlackToken>,
+  ReadonlyArray<string>,
   NotAWorkspaceMember | WorkspaceRoleNotAllowed | DatabaseError,
   Database
 > =>

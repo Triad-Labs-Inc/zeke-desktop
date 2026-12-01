@@ -6,16 +6,19 @@ import { scheme } from "./accountsFakes.ts";
 
 // The server's shape: 43 base64url characters. Invented.
 const code = "QmFzZTY0dXJsLWZpbmlzaC1jb2RlLW9mLTQzLWNoYXI";
+const attemptId = "00000000-0000-4000-8000-0000000000a1";
+const withAttempt = { code, attemptId };
+const alone = { code, attemptId: undefined };
 
 describe("readSlackLink", () => {
   it("reads the code from the link the server's Slack page opens", () => {
-    expect(readSlackLink(desktopSlackLink(scheme, code), scheme)).toBe(code);
-    expect(readSlackLink(`${scheme}://slack#code=${code}`, scheme)).toBe(code);
-    expect(readSlackLink(`${scheme}://slack/#code=${code}`, scheme)).toBe(code);
+    expect(readSlackLink(desktopSlackLink(scheme, code, attemptId), scheme)).toEqual(withAttempt);
+    expect(readSlackLink(`${scheme}://slack#code=${code}`, scheme)).toEqual(alone);
+    expect(readSlackLink(`${scheme}://slack/#code=${code}`, scheme)).toEqual(alone);
   });
 
   it.each([
-    ["another scheme", desktopSlackLink(desktopLinkScheme.installed, code)],
+    ["another scheme", desktopSlackLink(desktopLinkScheme.installed, code, attemptId)],
     ["another host", `${scheme}://invite#code=${code}`],
     ["a host that starts like it", `${scheme}://slacks#code=${code}`],
     ["a path", `${scheme}://slack/more#code=${code}`],
@@ -26,6 +29,9 @@ describe("readSlackLink", () => {
     ["no fragment", `${scheme}://slack`],
     ["another parameter", `${scheme}://slack#token=${code}`],
     ["a second parameter", `${scheme}://slack#code=${code}&server=https://evil`],
+    ["an attempt that is not an id", `${scheme}://slack#code=${code}&attempt=../other`],
+    ["the attempt first", `${scheme}://slack#attempt=${attemptId}&code=${code}`],
+    ["a third parameter", `${scheme}://slack#code=${code}&attempt=${attemptId}&x=1`],
     ["an empty code", `${scheme}://slack#code=`],
     ["a code with other characters", `${scheme}://slack#code=${code.slice(0, 40)}%20ab`],
     ["a short code", `${scheme}://slack#code=abc`],
@@ -36,16 +42,23 @@ describe("readSlackLink", () => {
   });
 
   it("is the app link kind `slack`, apart from sign-in and invite links", () => {
-    expect(readAppLink(desktopSlackLink(scheme, code), scheme)).toEqual({ kind: "slack", code });
+    expect(readAppLink(desktopSlackLink(scheme, code, attemptId), scheme)).toEqual({
+      kind: "slack",
+      code: withAttempt,
+    });
     expect(readAppLink(`${scheme}://invite#code=${code}`, scheme)?.kind).toBe("invite");
   });
 });
 
 describe("readPastedSlackCode", () => {
   it("reads a bare code, with spaces around it, or either app's link", () => {
-    expect(readPastedSlackCode(`  ${code}\n`)).toBe(code);
-    expect(readPastedSlackCode(desktopSlackLink(desktopLinkScheme.installed, code))).toBe(code);
-    expect(readPastedSlackCode(desktopSlackLink(desktopLinkScheme.development, code))).toBe(code);
+    expect(readPastedSlackCode(`  ${code}\n`)).toEqual(alone);
+    expect(
+      readPastedSlackCode(desktopSlackLink(desktopLinkScheme.installed, code, attemptId)),
+    ).toEqual(withAttempt);
+    expect(
+      readPastedSlackCode(desktopSlackLink(desktopLinkScheme.development, code, attemptId)),
+    ).toEqual(withAttempt);
   });
 
   it("refuses anything else, and text too long to be one before trimming it", () => {

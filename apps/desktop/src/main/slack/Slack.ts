@@ -376,7 +376,7 @@ const makeSlack = ({ build }: SlackSettings) =>
 
     const pasteCode = (text: string) =>
       Effect.gen(function* () {
-        const code = readPastedSlackCode(text);
+        const code = readPastedSlackCode(text)?.code;
         if (code === undefined) {
           yield* setNotice(slackNotices.notACode);
           return;

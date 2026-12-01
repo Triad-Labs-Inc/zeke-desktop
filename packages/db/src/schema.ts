@@ -63,6 +63,12 @@ export const slackDisconnectReasons = ["admin", "slack"] as const;
 /** Whether a member's Slack token works (`slack_accounts.status`). */
 export const slackAccountStatuses = ["connected", "revoked"] as const;
 
+/**
+ * Why a member's Slack token stopped working (`slack_accounts.revoked_reason`):
+ * Slack ended it, or Zeke can no longer decrypt it (the token key changed).
+ */
+export const slackRevokedReasons = ["slack", "unreadable"] as const;
+
 /** What a Slack connection attempt is for (`slack_oauth_attempts.purpose`). */
 export const slackConnectPurposes = ["workspace", "own"] as const;
 
@@ -1229,6 +1235,12 @@ export const slackWorkspaces = pgTable(
  * - The foreign key to `workspace_members` deletes the row when the person
  *   leaves or is removed. A workspace's disconnect deletes all its rows.
  * - `scopes` is what the person granted, as Slack wrote it.
+ * - `revoked_reason` says why a revoked row stopped working: `slack`
+ *   (Slack ended the token) or `unreadable` (the token no longer decrypts,
+ *   so the token key changed). Null reads as `slack`: the rows from before
+ *   the column, and those a Worker from before it writes. It is read only
+ *   while the row is revoked, since such a Worker reconnects a row
+ *   without clearing it.
  */
 export const slackAccounts = pgTable(
   "slack_accounts",
@@ -1244,6 +1256,7 @@ export const slackAccounts = pgTable(
     status: text("status", { enum: slackAccountStatuses }).notNull(),
     connectedAt: timestamp("connected_at", { withTimezone: true }).notNull(),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    revokedReason: text("revoked_reason", { enum: slackRevokedReasons }),
   },
   (table) => [
     primaryKey({ columns: [table.workspaceId, table.userId] }),
@@ -1266,6 +1279,10 @@ export const slackAccounts = pgTable(
     check(
       "slack_accounts_status_check",
       sql`${table.status} in ${valueList(slackAccountStatuses)}`,
+    ),
+    check(
+      "slack_accounts_revoked_reason_check",
+      sql`${table.revokedReason} is null or ${table.revokedReason} in ${valueList(slackRevokedReasons)}`,
     ),
     // A connected row has its whole token; a revoked one has none.
     check(
@@ -1330,6 +1347,11 @@ export const slackOAuthAttempts = pgTable(
     index("slack_oauth_attempts_member_idx").on(table.workspaceId, table.userId),
     // The sweep's expired attempts.
     index("slack_oauth_attempts_expires_idx").on(table.expiresAt),
+    // Whether an attempt waiting to finish holds a Slack user's grant,
+    // before a token of theirs is revoked (`claimSlackTokensToRevoke`).
+    index("slack_oauth_attempts_held_team_user_idx")
+      .on(table.slackTeamId, table.slackUserId)
+      .where(sql`${table.tokenCiphertext} is not null`),
     check(
       "slack_oauth_attempts_purpose_check",
       sql`${table.purpose} in ${valueList(slackConnectPurposes)}`,
@@ -1345,5 +1367,53 @@ export const slackOAuthAttempts = pgTable(
       "slack_oauth_attempts_result_check",
       sql`(${table.finishCodeHash} is null) = (${table.slackTeamId} is null) and (${table.finishCodeHash} is null) = (${table.slackTeamName} is null) and (${table.finishCodeHash} is null) = (${table.slackUserId} is null) and (${table.finishCodeHash} is null) = (${table.scopes} is null) and (${table.finishCodeHash} is null) = (${table.finishExpiresAt} is null) and (${table.finishCodeHash} is null or ${table.stateUsedAt} is not null) and (${table.finishedAt} is null or ${table.finishCodeHash} is not null) and (${table.tokenCiphertext} is null) = (${table.tokenIv} is null) and (${table.tokenCiphertext} is null) = (${table.tokenKeyVersion} is null) and (${table.tokenCiphertext} is not null) = (${table.finishCodeHash} is not null and ${table.finishedAt} is null)`,
     ),
+  ],
+);
+
+/**
+ * Slack tokens that left our rows and wait to be revoked at Slack
+ * (`auth.revoke`): every path that drops a token moves it here in its own
+ * transaction (`slackConnections.ts` lists them), so no token is lost
+ * between the database and Slack. A row goes once Slack confirms the
+ * revocation or answers that the token is already dead, when its Slack
+ * account turns out to be live again (connected, or held by an attempt
+ * waiting to finish: Slack hands the same grant back on every
+ * authorization, so revoking one token would end the other), or after
+ * `slackRevokeGiveUpDays`.
+ *
+ * Its own table, not a state of the rows the tokens came from: those rows
+ * are deleted with their member (the foreign keys cascade) and their
+ * workspace, and the token must outlive them. So it has no foreign key: the
+ * token stays encrypted exactly as it was stored, bound to the workspace and
+ * user ids it was encrypted for (`workspace_id`, `user_id`), which only the
+ * server uses, to decrypt it.
+ *
+ * - `slack_team_id` and `slack_user_id`: whose grant it is, for the check
+ *   of a live account. The team is null only for an install on a whole
+ *   Enterprise organisation, which Zeke never keeps.
+ * - `next_try_at`: when it may be tried next; a try claims it a while ahead,
+ *   so two runs never call Slack for the same row, and a run cut short
+ *   leaves it for the hourly sweep. `tries` counts the claims, for the
+ *   backoff.
+ */
+export const slackTokensToRevoke = pgTable(
+  "slack_tokens_to_revoke",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id").notNull(),
+    userId: text("user_id").notNull(),
+    slackTeamId: text("slack_team_id"),
+    slackUserId: text("slack_user_id").notNull(),
+    tokenCiphertext: bytes("token_ciphertext").notNull(),
+    tokenIv: bytes("token_iv").notNull(),
+    tokenKeyVersion: smallint("token_key_version").notNull(),
+    queuedAt: timestamp("queued_at", { withTimezone: true }).defaultNow().notNull(),
+    nextTryAt: timestamp("next_try_at", { withTimezone: true }).defaultNow().notNull(),
+    tries: integer("tries").default(0).notNull(),
+  },
+  (table) => [
+    // The rows due, oldest first, for the sweep.
+    index("slack_tokens_to_revoke_next_try_idx").on(table.nextTryAt),
+    check("slack_tokens_to_revoke_tries_check", sql`${table.tries} >= 0`),
   ],
 );

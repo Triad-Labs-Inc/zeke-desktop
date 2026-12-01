@@ -17,6 +17,7 @@ import {
   SlackConnectNotFound,
   SlackNotSetUp,
   SlackTeamTaken,
+  SlackTooManyAttempts,
   ReactingTooFast,
   TooManyFileWrites,
   TooManyOpenUploads,
@@ -168,6 +169,7 @@ const routeFailures = [
   routeFailure(SlackConnectNotFound, refusalStatuses.SlackConnectNotFound),
   routeFailure(SlackTeamTaken, refusalStatuses.SlackTeamTaken),
   routeFailure(SlackAlreadyConnected, refusalStatuses.SlackAlreadyConnected),
+  routeFailure(SlackTooManyAttempts, refusalStatuses.SlackTooManyAttempts),
 ];
 
 type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;

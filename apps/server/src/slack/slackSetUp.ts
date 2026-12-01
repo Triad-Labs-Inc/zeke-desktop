@@ -13,6 +13,10 @@ import { readTokenKeyBytes, tokenKeyConfigName } from "./slackTokens.ts";
  * up, so a developer with no Slack app of their own is not stopped. Some
  * but not all of them, or a token key that is not 32 bytes, stops the
  * start with a sentence that names the problem and never a value.
+ *
+ * A fifth setting, `SLACK_READ_MARKS`, is no secret and optional on its
+ * own: `off` stops asking for the scopes of read marks
+ * (`slackReadMarkScopes` in `slackOAuth.ts`); unset or `on` asks for them.
  */
 
 export const slackSecretNames = [
@@ -25,9 +29,28 @@ export const slackSecretNames = [
 /** Some secrets are set and some are not, or the key is not 32 bytes. */
 const startRefused = (sentence: string) => Effect.die(new Error(sentence));
 
+/** The setting that turns off asking for the scopes of read marks. */
+export const readMarksConfigName = "SLACK_READ_MARKS";
+
+/** Whether to ask for the scopes of read marks, from {@link readMarksConfigName}'s value. */
+export const askReadMarksOf = (value: Option.Option<string>): Effect.Effect<boolean> => {
+  if (Option.isNone(value)) {
+    return Effect.succeed(true);
+  }
+  const word = value.value.trim().toLowerCase();
+  if (word === "on" || word === "") {
+    return Effect.succeed(true);
+  }
+  if (word === "off") {
+    return Effect.succeed(false);
+  }
+  return startRefused(`${readMarksConfigName} must be on or off.`);
+};
+
 /** `SlackSetUp` from the four secrets' values, or `undefined` when none is set. */
 export const slackSetUpOf = (
   values: ReadonlyArray<Option.Option<Redacted.Redacted>>,
+  askReadMarks = true,
 ): Effect.Effect<SlackSetUp | undefined> =>
   Effect.gen(function* () {
     const set = values.flatMap((value) => (Option.isSome(value) ? [value.value] : []));
@@ -49,7 +72,7 @@ export const slackSetUpOf = (
     const tokenKeyBytes = yield* readTokenKeyBytes(Redacted.value(tokenKey)).pipe(
       Effect.catch((invalid) => startRefused(invalid.message)),
     );
-    return { clientId, clientSecret, signingSecret, tokenKeyBytes };
+    return { clientId, clientSecret, signingSecret, tokenKeyBytes, askReadMarks };
   });
 
 /** Reads the four secrets, if set (see the top of this file). */
@@ -58,5 +81,8 @@ export const readSlackSetUp = Effect.gen(function* () {
   for (const name of slackSecretNames) {
     values.push(yield* Config.option(Config.Redacted(name)));
   }
-  return yield* slackSetUpOf(values);
+  const askReadMarks = yield* askReadMarksOf(
+    yield* Config.option(Config.String(readMarksConfigName)),
+  );
+  return yield* slackSetUpOf(values, askReadMarks);
 });

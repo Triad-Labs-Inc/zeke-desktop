@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { slackFinishCodeMaxLength } from "./desktopSlackLinks.ts";
-import { workspacePath } from "./Workspaces.ts";
+import { WorkspaceId, workspacePath } from "./Workspaces.ts";
 
 /**
  * Connecting a Zeke workspace to a Slack workspace through the Slack app
@@ -84,13 +84,20 @@ export const isSlackAuthorizeUrl = (value: string) => {
   );
 };
 
-/** `POST workspaceSlackConnectPath`: the Slack address to open in the system browser. */
+/**
+ * `POST workspaceSlackConnectPath`: the Slack address to open in the
+ * system browser, and the attempt's id. The id is no secret (it finishes
+ * nothing without the finish code): the server's page puts it in the link
+ * that opens the app (`desktopSlackLinks.ts`), so the app knows which of
+ * the connections it started a code belongs to.
+ */
 export const SlackConnectStarted = Schema.TaggedStruct("SlackConnectStarted", {
   authorizeUrl: Schema.String.check(
     Schema.makeFilter((value: string) =>
       isSlackAuthorizeUrl(value) ? undefined : "Not Slack's authorize address.",
     ),
   ),
+  attemptId: Schema.String.check(Schema.isUUID()),
 });
 
 export type SlackConnectStarted = typeof SlackConnectStarted.Type;
@@ -148,6 +155,12 @@ export const slackConnectionFields = {
   account: Schema.NullOr(
     Schema.Struct({
       status: Schema.Literals(["connected", "revoked"]),
+      /**
+       * Why a revoked account stopped working: `slack` (Slack ended its
+       * token) or `unreadable` (this server can no longer decrypt it: the
+       * token key changed). `null` while connected.
+       */
+      revokedReason: Schema.NullOr(Schema.Literals(["slack", "unreadable"])),
       connectedAt: Schema.DateTimeUtcFromString,
     }),
   ),
@@ -160,7 +173,7 @@ export type SlackConnection = typeof SlackConnection.Type;
 
 /** `POST slackConnectFinishPath`: which workspace it connected, and its connection now. */
 export const SlackConnectFinished = Schema.TaggedStruct("SlackConnectFinished", {
-  workspaceId: Schema.String,
+  workspaceId: WorkspaceId,
   connection: SlackConnection,
 });
 
@@ -202,3 +215,13 @@ export class SlackAlreadyConnected extends Schema.TaggedError<
   SlackAlreadyConnected,
   { readonly brand: unique symbol }
 >()("SlackAlreadyConnected", { message: Schema.String }) {}
+
+/**
+ * The person already has as many connections approved at Slack and
+ * waiting to finish as a start allows: finish one, or wait until they
+ * expire.
+ */
+export class SlackTooManyAttempts extends Schema.TaggedError<
+  SlackTooManyAttempts,
+  { readonly brand: unique symbol }
+>()("SlackTooManyAttempts", { message: Schema.String }) {}

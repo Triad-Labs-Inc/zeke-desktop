@@ -27,6 +27,7 @@ import {
   messageFiles,
   messages,
   slackOAuthAttempts,
+  slackTokensToRevoke,
   type WorkspaceRole,
   workspaceInvites,
   workspaceMembers,
@@ -79,6 +80,12 @@ export const deleteWorkspacesOfUserForTests = (
     yield* drizzle
       .delete(messageFiles)
       .where(inArray(messageFiles.workspaceId, workspaceIds))
+      .pipe(Effect.mapError(toDatabaseError));
+    // Queued Slack tokens have no foreign key to cascade through (they
+    // outlive their rows on purpose); a test's go with its workspaces.
+    yield* drizzle
+      .delete(slackTokensToRevoke)
+      .where(inArray(slackTokensToRevoke.workspaceId, workspaceIds))
       .pipe(Effect.mapError(toDatabaseError));
     yield* drizzle.delete(workspaces).where(ofUser).pipe(Effect.mapError(toDatabaseError));
   });
@@ -351,5 +358,21 @@ export const expireSlackConnectAttemptsForTests = (
         finishExpiresAt: sql`case when ${slackOAuthAttempts.finishCodeHash} is null then null else now() - interval '1 second' end`,
       })
       .where(eq(slackOAuthAttempts.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Makes every Slack token queued for revocation from a workspace's rows due
+ * now. For tests only: a claim or a retry puts its row off on purpose.
+ */
+export const makeSlackRevokesDueForTests = (
+  workspaceId: string,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackTokensToRevoke)
+      .set({ nextTryAt: sql`now() - interval '1 second'` })
+      .where(eq(slackTokensToRevoke.workspaceId, workspaceId))
       .pipe(Effect.mapError(toDatabaseError));
   });

@@ -38,7 +38,8 @@ import { Workspaces } from "./Workspaces.ts";
  * After every write, the workspace's room hears of it (`tellRooms.ts`):
  * a removed or departed person's connections close, and everyone reloads
  * the members. A removed or departed person's Slack tokens are revoked at
- * Slack in the background (`Slack.revokeRemovedTokens`).
+ * Slack in the background (`Slack.revokeQueuedSoon`); the hourly sweep
+ * tries again whatever that misses.
  */
 
 const encodeMember = HttpServerResponse.schemaJson(Member);
@@ -101,8 +102,8 @@ export const removeMember = (rawWorkspaceId: string, targetUserId: string) =>
     const member = yield* (yield* Workspaces).memberOf(user, rawWorkspaceId);
     yield* requireJsonContentType;
     const members = yield* Members;
-    const slackTokens = yield* members.remove(member, targetUserId);
-    yield* (yield* Slack).revokeRemovedTokens(member.workspaceId, slackTokens);
+    const queuedRevokes = yield* members.remove(member, targetUserId);
+    yield* (yield* Slack).revokeQueuedSoon(queuedRevokes);
     yield* tellAccessEnded(member, targetUserId);
     return yield* memberListResponse(yield* members.list(member));
   });
@@ -114,8 +115,8 @@ export const leave = (rawWorkspaceId: string) =>
     const workspaces = yield* Workspaces;
     const member = yield* workspaces.memberOf(user, rawWorkspaceId);
     yield* requireJsonContentType;
-    const slackTokens = yield* (yield* Members).leave(member);
-    yield* (yield* Slack).revokeRemovedTokens(member.workspaceId, slackTokens);
+    const queuedRevokes = yield* (yield* Members).leave(member);
+    yield* (yield* Slack).revokeQueuedSoon(queuedRevokes);
     yield* tellAccessEnded(member, member.userId);
     const remaining = yield* workspaces.list(user);
     return yield* encodeWorkspaceList(

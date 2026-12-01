@@ -554,6 +554,7 @@ export {
   workspaceSlackConnectPath,
   workspaceSlackDisconnectPath,
   workspaceSlackPath,
+  SlackTooManyAttempts,
 } from "./Slack.ts";
 export {
   SlackConnecting,
@@ -563,6 +564,7 @@ export {
   SlackWorkspaceView,
 } from "./DesktopSlack.ts";
 export {
+  desktopSlackAttemptParameter,
   desktopSlackCodeParameter,
   desktopSlackLink,
   desktopSlackLinkPath,

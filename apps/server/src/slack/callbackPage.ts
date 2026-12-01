@@ -13,9 +13,13 @@ import type { SlackCallbackOutcome } from "../Slack.ts";
  *
  * The page never finishes the connection: it shows the one-time finish
  * code, written into the page as escaped text, and its script opens the
- * app at `<scheme>://slack#code=<code>` (the attempt's build chose the
- * scheme, one of the two in `desktopLinkScheme`). The app finishes with
- * its own session; pasting the code in Settings › Slack is the fallback.
+ * app at `<scheme>://slack#code=<code>&attempt=<id>` (the attempt's build
+ * chose the scheme, one of the two in `desktopLinkScheme`). The app
+ * finishes with its own session; pasting the code in Settings › Slack is
+ * the fallback. The code finishes only for the person who started, so a
+ * page reached through someone else's link connects nothing of theirs;
+ * the page also names the Zeke workspace the code connects (escaped), so
+ * a person sent here by someone else can tell it is not theirs.
  */
 
 /** The page's script: its own file, so the policy can forbid inline script. */
@@ -83,12 +87,17 @@ export const slackCallbackPage = (outcome: SlackCallbackOutcome) => {
       </div>
 
       <section class="group">
+        <p>This connects the Zeke workspace <strong>${escapeHtml(outcome.workspaceName)}</strong> to Slack. If that is not a workspace of yours, close this page.</p>
         <button id="open-app" type="button" data-link="${escapeHtml(
-          desktopSlackLink(desktopLinkScheme[outcome.desktopBuild], outcome.finishCode),
+          desktopSlackLink(
+            desktopLinkScheme[outcome.desktopBuild],
+            outcome.finishCode,
+            outcome.attemptId,
+          ),
         )}">Open Zeke</button>
         <div class="fallback">
           <h2>Zeke did not open?</h2>
-          <p class="muted">Paste this code in Zeke, in Settings › Slack. It works once, for ten minutes, and only for you.</p>
+          <p class="muted">Paste this code in Zeke, in Settings › Slack. It works once, for ten minutes. Never share this code.</p>
           <div class="field">
             <label for="code">Code</label>
             <input id="code" type="text" readonly spellcheck="false" autocomplete="off" value="${escapeHtml(outcome.finishCode)}" />

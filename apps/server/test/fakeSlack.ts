@@ -16,6 +16,9 @@ import type { SlackSetUp } from "../src/Slack.ts";
  *   (https://docs.slack.dev/reference/methods/oauth.v2.access).
  * - `auth.test`, `auth.revoke`: by the bearer token; a revoked token is
  *   `token_revoked`.
+ * - Approving again as a person whose token still works answers that same
+ *   token, as Slack hands the same grant back with the scopes added
+ *   (https://docs.slack.dev/authentication/installing-with-oauth#appending_scopes).
  * - Any method can be made to answer `429` with `Retry-After`
  *   ({@link FakeSlack.rateLimitNext}) or fail with a 500
  *   ({@link FakeSlack.failNext}).
@@ -36,7 +39,12 @@ export const fakeSlackSetUp: SlackSetUp = {
   clientSecret: Redacted.make(fakeSlackApp.clientSecret),
   signingSecret: Redacted.make(fakeSlackApp.signingSecret),
   tokenKeyBytes: new Uint8Array(32).fill(0x2a),
+  askReadMarks: true,
 };
+
+/** The scopes the stand-in grants unless told otherwise: everything Zeke asks for. */
+export const fakeGrantedScopes =
+  "channels:read,groups:read,channels:history,groups:history,chat:write,reactions:read,reactions:write,files:read,files:write,users:read,users:read.email,team:read,channels:write,groups:write";
 
 export const fakeTeams = {
   test: { id: "T0000TEST1", name: "Example Team" },
@@ -83,7 +91,10 @@ export const makeFakeSlack = () => {
   const failing = new Set<string>();
   let omitTeamName = false;
   let enterpriseInstall = false;
+  let grantedScopes: string = fakeGrantedScopes;
   let issued = 0;
+  const heldUntilNext = new Set<string>();
+  const releases: Array<() => void> = [];
 
   const answer = async (method: string, request: Request): Promise<Response> => {
     const form = new URLSearchParams(await request.text());
@@ -101,15 +112,24 @@ export const makeFakeSlack = () => {
           return json({ ok: false, error: "bad_redirect_uri" });
         }
         pending.used = true;
-        issued += 1;
-        const token = `fake-user-token-${issued}-${crypto.randomUUID()}`;
+        // The same grant again while it works; an Enterprise install is a grant of its own.
+        const sameGrant = enterpriseInstall
+          ? undefined
+          : [...tokens.entries()].find(
+              ([, known]) =>
+                !known.revoked &&
+                known.teamId === pending.teamId &&
+                known.userId === pending.userId,
+            )?.[0];
+        issued += sameGrant === undefined ? 1 : 0;
+        const token = sameGrant ?? `fake-user-token-${issued}-${crypto.randomUUID()}`;
         tokens.set(token, { teamId: pending.teamId, userId: pending.userId, revoked: false });
         return json({
           ok: true,
           app_id: "A0000TEST1",
           authed_user: {
             id: pending.userId,
-            scope: "channels:read,groups:read,chat:write,users:read,team:read",
+            scope: grantedScopes,
             access_token: token,
             token_type: "user",
           },
@@ -166,6 +186,13 @@ export const makeFakeSlack = () => {
     }
     const method = request.url.slice(slackApiBase.length);
     calls.push(method);
+    // A call held until the next call of the same method arrives.
+    for (const release of releases.splice(0)) {
+      release();
+    }
+    if (heldUntilNext.delete(method)) {
+      await new Promise<void>((resolve) => releases.push(resolve));
+    }
     const retryAfter = rateLimited.get(method);
     if (retryAfter !== undefined) {
       rateLimited.delete(method);
@@ -199,6 +226,22 @@ export const makeFakeSlack = () => {
     rateLimitNext: (method: string, seconds: number) => void rateLimited.set(method, seconds),
     /** The next call of `method` answers 500. */
     failNext: (method: string) => void failing.add(method),
+    /**
+     * The next call of `method` is not answered until another call to
+     * Slack arrives: one slow call that only a call made beside it ends.
+     */
+    holdNextUntilAnother: (method: string) => void heldUntilNext.add(method),
+    /** Slack ends `token`, as when the person removes the app's access there. */
+    revokeToken: (token: string) => {
+      const known = tokens.get(token);
+      if (known !== undefined) {
+        known.revoked = true;
+      }
+    },
+    /** The scopes `oauth.v2.access` says the person granted, from now on. */
+    grantScopes: (scopes: string) => {
+      grantedScopes = scopes;
+    },
     /** `oauth.v2.access` answers with no team name from now on, as Sign in with Slack's example. */
     omitTeamNameInAccess: () => {
       omitTeamName = true;

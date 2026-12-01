@@ -35,8 +35,9 @@
 // rows on a capability or a signed Slack event: spending an OAuth state and
 // holding what Slack gave (the state is the capability), finding a finish
 // code's workspace (keyed by the session's user id), marking tokens revoked
-// or the app uninstalled (a signed event's team), and the attempts' sweep.
-// Its header lists them.
+// or the app uninstalled (a signed event's team), marking one account's
+// token dead (matched by that token), queueing the callback's token, the
+// attempts' sweep and the revocation queue. Its header lists them.
 //
 // Who may do what is decided by the functions in
 // `@zeke/shared/workspacePermissions`, which every operation on members,
@@ -177,22 +178,29 @@ export {
 } from "./messageFiles.ts";
 export { markChannelRead } from "./readPositions.ts";
 export {
+  claimSlackTokensToRevoke,
+  type ClaimedSlackRevoke,
   disconnectSlackWorkspace,
   type EncryptedSlackToken,
   endSlackConnectAttempt,
-  type ExpiredSlackToken,
+  findSlackAccountToken,
   findSlackConnectFinish,
   findSlackConnection,
   finishSlackConnect,
   holdSlackConnectResult,
+  markSlackAccountDead,
   markSlackAppUninstalled,
   markSlackTokensRevoked,
-  type RemovedSlackToken,
+  queueSlackTokenRevoke,
+  settleSlackTokenRevoke,
   SlackAccountInUse,
+  SlackAttemptsWaiting,
   type SlackConnectionDetails,
   SlackFinishNotFound,
   SlackTeamInUse,
   SlackWorkspaceOnOtherTeam,
+  slackRevokeGiveUpDays,
+  type SlackTokenToRevoke,
   type SpentSlackAttempt,
   spendSlackConnectState,
   startSlackConnectAttempt,

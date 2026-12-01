@@ -27,6 +27,7 @@ import {
  */
 
 interface FakeAttempt {
+  readonly id: string;
   readonly workspaceId: string;
   readonly userId: string;
   readonly code: string;
@@ -56,7 +57,14 @@ export const installSlackRoutes = (server: FakeServer) => {
       _tag: "SlackConnection",
       available: routes.available,
       workspace: workspace === undefined ? null : { ...workspace, connectedAt },
-      account: account === undefined ? null : { status: account, connectedAt },
+      account:
+        account === undefined
+          ? null
+          : {
+              status: account,
+              revokedReason: account === "revoked" ? "slack" : null,
+              connectedAt,
+            },
     };
   };
 
@@ -132,11 +140,14 @@ export const installSlackRoutes = (server: FakeServer) => {
       if (!routes.available) {
         return json(409, { _tag: "SlackNotSetUp", message: "Not set up." });
       }
-      const code = `FakeFinishCode${String(attempts.length + 1).padStart(29, "0")}`;
-      attempts.push({ workspaceId, userId: user.id, code, used: false });
+      const number = attempts.length + 1;
+      const code = `FakeFinishCode${String(number).padStart(29, "0")}`;
+      const id = `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
+      attempts.push({ id, workspaceId, userId: user.id, code, used: false });
       return json(200, {
         _tag: "SlackConnectStarted",
-        authorizeUrl: `https://slack.com/oauth/v2/authorize?client_id=0000.0001&state=fake-state-${attempts.length}`,
+        authorizeUrl: `https://slack.com/oauth/v2/authorize?client_id=0000.0001&state=fake-state-${number}`,
+        attemptId: id,
       });
     }
     const current = connections.get(workspaceId);
@@ -152,6 +163,11 @@ export const installSlackRoutes = (server: FakeServer) => {
   return Object.assign(routes, {
     /** The person approves at Slack: answers the finish code the server's page would show. */
     approve: () => attempts.at(-1)?.code ?? "",
+    /** The same, with the attempt's id, as the page's link carries them. */
+    approveLink: (index = attempts.length - 1) => ({
+      code: attempts[index]?.code ?? "",
+      attemptId: attempts[index]?.id,
+    }),
   });
 };
 

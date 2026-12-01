@@ -1,10 +1,10 @@
 # The Slack app "Zeke Sync": its settings file (an app manifest), to paste
 # into "Create an app → From a manifest" at https://api.slack.com/apps.
 # docs/operations/slack-app.md says how, and why each scope and event is
-# here. Replace both <your public address> with the server's address: your
-# own tunnel's for development (docs/operations/dev-tunnel.md), or
-# https://work.zeke.so for production. A development copy may be renamed
-# "Zeke Sync (dev)" by hand.
+# here. Paste it as it is, then replace both <your public address> in
+# Slack's editor, never in this file: with your own tunnel's address for
+# development (docs/operations/dev-tunnel.md), or https://work.zeke.so for
+# production. A development copy may be renamed "Zeke Sync (dev)" there.
 #
 # There is no `features` block, so the app has no bot user: it asks only
 # for user scopes, acts only as the people who connect it, and never joins
@@ -43,8 +43,11 @@ oauth_config:
       - users:read.email
       - team:read
       # Only for read marks (conversations.mark), and broad: they also
-      # allow archiving, renaming, inviting and removing people. Optional,
-      # so each person may leave them out; read marks then stay off.
+      # allow archiving, renaming, inviting and removing people. Optional
+      # (user_optional below), so each person may decline them on Slack's
+      # page and still connect; read marks then stay off for them. A server
+      # that never wants them sets SLACK_READ_MARKS=off and deletes these
+      # two lines and the user_optional block from its pasted copy.
       - channels:write
       - groups:write
     user_optional:

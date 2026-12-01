@@ -12,8 +12,13 @@ import {
   SlackTokenRevoked,
   SlackUnavailable,
 } from "../src/slack/slackApi.ts";
-import { slackUserScopes } from "../src/slack/slackOAuth.ts";
-import { slackSetUpOf } from "../src/slack/slackSetUp.ts";
+import {
+  grantsReadMarks,
+  slackReadMarkScopes,
+  slackRequiredUserScopes,
+  slackUserScopesToAsk,
+} from "../src/slack/slackOAuth.ts";
+import { askReadMarksOf, slackSetUpOf } from "../src/slack/slackSetUp.ts";
 import { isSlackSigned, slackSignatureOf } from "../src/slack/slackSignature.ts";
 import {
   decryptToken,
@@ -272,12 +277,49 @@ describe("Slack's Web API", () => {
 });
 
 describe("the app's settings file", () => {
+  const manifest = readFileSync(new URL("../slack/manifest.yaml", import.meta.url), "utf8");
+  const scopesOf = (key: string) => {
+    const block =
+      new RegExp(`\\n {4}${key}:\\n((?: {6}(?:- [a-z.:]+|#.*)\\n)+)`).exec(manifest)?.[1] ?? "";
+    return [...block.matchAll(/- ([a-z.:]+)/g)].map((match) => match[1]);
+  };
+
   it("asks for exactly the user scopes the server asks Slack for, and no bot", () => {
-    const manifest = readFileSync(new URL("../slack/manifest.yaml", import.meta.url), "utf8");
-    const scopesBlock = /\n {4}user:\n((?: {6}(?:- [a-z.:]+|#.*)\n)+)/.exec(manifest)?.[1] ?? "";
-    const scopes = [...scopesBlock.matchAll(/- ([a-z.:]+)/g)].map((match) => match[1]);
-    assert.deepStrictEqual(scopes, [...slackUserScopes]);
+    assert.deepStrictEqual(scopesOf("user"), [...slackUserScopesToAsk(true)]);
     assert.notMatch(manifest, /\n {4}bot:/);
     assert.notMatch(manifest, /\nfeatures:/);
   });
+
+  it("marks exactly the scopes of read marks optional, the scopes SLACK_READ_MARKS=off leaves out", () => {
+    assert.deepStrictEqual(scopesOf("user_optional"), [...slackReadMarkScopes]);
+    assert.deepStrictEqual(slackUserScopesToAsk(false), [...slackRequiredUserScopes]);
+    assert.include(manifest, "SLACK_READ_MARKS");
+  });
+
+  it("says to paste it into Slack and replace the placeholder there, never in the repository", () => {
+    assert.include(manifest, "<your public address>");
+    assert.include(manifest, "never in this file");
+  });
+});
+
+describe("the scopes of read marks", () => {
+  it("are granted only when both are", () => {
+    assert.isTrue(grantsReadMarks([...slackRequiredUserScopes, ...slackReadMarkScopes].join(",")));
+    assert.isFalse(grantsReadMarks(slackRequiredUserScopes.join(",")));
+    assert.isFalse(grantsReadMarks("channels:write"));
+  });
+
+  it.effect("are asked for unless SLACK_READ_MARKS is off, and another value stops the start", () =>
+    Effect.gen(function* () {
+      assert.isTrue(yield* askReadMarksOf(Option.none()));
+      assert.isTrue(yield* askReadMarksOf(Option.some("on")));
+      assert.isFalse(yield* askReadMarksOf(Option.some(" OFF ")));
+      const exit = yield* Effect.exit(askReadMarksOf(Option.some("maybe")));
+      assert.isTrue(Exit.isFailure(exit));
+      assert.include(
+        Exit.isFailure(exit) ? Cause.pretty(exit.cause) : "",
+        "SLACK_READ_MARKS must be on or off",
+      );
+    }),
+  );
 });

@@ -572,7 +572,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       appLinks.deliverTo({
         signIn: (code) => runFork(accounts.completeSignIn(code)),
         invite: (code) => runFork(join.receive(code)),
-        slack: (code) => runFork(slack.receiveCode(code)),
+        slack: (link) => runFork(slack.receiveCode(link.code)),
       });
 
       // Keep the services, and the fibers they started, alive until the app quits.

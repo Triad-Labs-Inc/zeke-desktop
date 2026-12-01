@@ -75,7 +75,13 @@ const connected = (account: "connected" | "revoked" | null = "connected") =>
         disconnectedBy: null,
       },
       account:
-        account === null ? null : { status: account, connectedAt: "2026-12-02T10:00:00.000Z" },
+        account === null
+          ? null
+          : {
+              status: account,
+              revokedReason: account === "revoked" ? "slack" : null,
+              connectedAt: "2026-12-02T10:00:00.000Z",
+            },
     },
   });
 
