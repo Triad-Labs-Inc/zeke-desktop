@@ -1323,8 +1323,12 @@ const isExpiredAttempt = and(
  * attempts: two statements, one kind each, would lock one person's
  * attempts out of that order (one without a token, then one with a token
  * and a smaller id), and wait in a circle with a removal of that person.
+ * `onlyWorkspaceIds` keeps it to those workspaces' attempts: tests share
+ * one Postgres, and one test's sweep must not take another's.
  */
-export const sweepSlackConnectAttempts = (): Effect.Effect<
+export const sweepSlackConnectAttempts = (
+  options: { readonly onlyWorkspaceIds?: ReadonlyArray<string> } = {},
+): Effect.Effect<
   { readonly deleted: number; readonly queued: ReadonlyArray<string> },
   DatabaseError,
   Database
@@ -1333,12 +1337,16 @@ export const sweepSlackConnectAttempts = (): Effect.Effect<
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
+        const ofWorkspaces =
+          options.onlyWorkspaceIds === undefined
+            ? undefined
+            : inArray(slackOAuthAttempts.workspaceId, [...options.onlyWorkspaceIds]);
         // The oldest `limit` expired attempts of one kind, not locked.
         const oldestExpired = (holding: SQL, limit: number) =>
           tx
             .select({ id: slackOAuthAttempts.id })
             .from(slackOAuthAttempts)
-            .where(and(isExpiredAttempt, holding))
+            .where(and(isExpiredAttempt, holding, ofWorkspaces))
             .orderBy(asc(slackOAuthAttempts.expiresAt))
             .limit(limit);
         // Both kinds, locked in `id` order. The expiry is checked again on
@@ -1409,11 +1417,14 @@ export interface ClaimedSlackRevoke {
  * forgotten, not handed out. Each row handed out is claimed for
  * {@link claimLeaseMinutes}, so a run that stops halfway leaves it for the
  * next. Without `ids` (the sweep) it first deletes the rows queued more
- * than {@link slackRevokeGiveUpDays} ago. Answers the rows to revoke, and
+ * than {@link slackRevokeGiveUpDays} ago. `onlyWorkspaceIds` keeps it to
+ * the rows of those workspaces: tests share one Postgres, and one test's
+ * sweep must not revoke another's tokens. Answers the rows to revoke, and
  * how many it forgot and gave up.
  */
 export const claimSlackTokensToRevoke = (options: {
   readonly ids?: ReadonlyArray<string>;
+  readonly onlyWorkspaceIds?: ReadonlyArray<string>;
 }): Effect.Effect<
   {
     readonly claimed: ReadonlyArray<ClaimedSlackRevoke>;
@@ -1429,6 +1440,10 @@ export const claimSlackTokensToRevoke = (options: {
       return { claimed: [], forgotten: 0, gaveUp: 0 };
     }
     const drizzle = drizzleOf(yield* Database);
+    const ofWorkspaces =
+      options.onlyWorkspaceIds === undefined
+        ? undefined
+        : inArray(slackTokensToRevoke.workspaceId, [...options.onlyWorkspaceIds]);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         const gaveUp =
@@ -1437,9 +1452,12 @@ export const claimSlackTokensToRevoke = (options: {
             : yield* tx
                 .delete(slackTokensToRevoke)
                 .where(
-                  lt(
-                    slackTokensToRevoke.queuedAt,
-                    sql`now() - interval '${sql.raw(String(slackRevokeGiveUpDays))} days'`,
+                  and(
+                    lt(
+                      slackTokensToRevoke.queuedAt,
+                      sql`now() - interval '${sql.raw(String(slackRevokeGiveUpDays))} days'`,
+                    ),
+                    ofWorkspaces,
                   ),
                 )
                 .returning({ id: slackTokensToRevoke.id })
@@ -1466,6 +1484,7 @@ export const claimSlackTokensToRevoke = (options: {
             and(
               lte(queue.nextTryAt, sql`now()`),
               ids === undefined ? undefined : inArray(queue.id, [...ids]),
+              ofWorkspaces,
             ),
           )
           .orderBy(asc(queue.nextTryAt))

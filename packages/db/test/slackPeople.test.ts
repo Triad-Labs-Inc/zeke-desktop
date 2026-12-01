@@ -324,6 +324,18 @@ describe("reading the people from Slack", () => {
             .set({ pausedUntil: sql`now() - interval '1 second'` })
             .where(eq(slackPeopleReads.workspaceId, team.workspaceId));
           assert.include(yield* listDueSlackPeopleReads({ limit: 1000 }), team.workspaceId);
+          // A sweep kept to other workspaces leaves this one alone.
+          assert.deepStrictEqual(
+            yield* listDueSlackPeopleReads({
+              limit: 1000,
+              onlyWorkspaceIds: [crypto.randomUUID()],
+            }),
+            [],
+          );
+          assert.deepStrictEqual(
+            yield* listDueSlackPeopleReads({ limit: 1000, onlyWorkspaceIds: [team.workspaceId] }),
+            [team.workspaceId],
+          );
           const again = yield* claimSlackPeopleRead({ workspaceId: team.workspaceId, seconds: 60 });
           assert.strictEqual(again?.cursor, "cursor-1");
           if (again === undefined) return;

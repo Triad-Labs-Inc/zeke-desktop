@@ -319,7 +319,7 @@ const sweepRemovalRace = Effect.gen(function* () {
   const ownerMember = yield* team.memberOf(team.owner);
   const exits: ReadonlyArray<Exit.Exit<unknown, unknown>> = yield* Effect.all(
     [
-      Effect.exit(sweepSlackConnectAttempts()),
+      Effect.exit(sweepSlackConnectAttempts({ onlyWorkspaceIds: [team.workspaceId] })),
       ...people.map((person) => Effect.exit(removeWorkspaceMember(ownerMember, person))),
     ],
     { concurrency: "unbounded" },
@@ -745,7 +745,7 @@ describe("the revocation queue", () => {
             tokenByte: 6,
           });
           yield* ageAttempt(pending.attemptId);
-          const swept = yield* sweepSlackConnectAttempts();
+          const swept = yield* sweepSlackConnectAttempts({ onlyWorkspaceIds: [team.workspaceId] });
           assert.isAtLeast(swept.deleted, 1);
           assert.deepStrictEqual(
             (yield* queuedTokens(swept.queued)).filter(([userId]) => userId === team.owner),
@@ -890,7 +890,7 @@ describe("the revocation queue", () => {
             .update(slackTokensToRevoke)
             .set({ queuedAt: sql`now() - interval '8 days'` })
             .where(eq(slackTokensToRevoke.id, old));
-          const claim = yield* claimSlackTokensToRevoke({});
+          const claim = yield* claimSlackTokensToRevoke({ onlyWorkspaceIds: [team.workspaceId] });
           assert.isAtLeast(claim.gaveUp, 1);
           assert.isUndefined(claim.claimed.find((row) => row.id === old));
           assert.deepStrictEqual(yield* queuedTokens([old]), []);

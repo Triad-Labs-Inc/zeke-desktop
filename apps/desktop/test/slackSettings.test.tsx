@@ -884,31 +884,31 @@ const loadedPeople = (
   matching,
 });
 
-describe("Settings › Slack › People, after review", () => {
-  /** The page drawn alone for `workspaceId`, its calls run through `window.zeke`. */
-  const pageFor = (workspaceId: string, slack: SlackViewEncoded) => (
-    <main aria-label="Slack">
-      <SlackSettings
-        slack={{
-          view: slack,
-          notice: null,
-          act: async (call: () => Promise<unknown>) => {
-            await call();
-            return true;
-          },
-        }}
-        workspaces={controller(twoWorkspacesWith(workspaceId))}
-        accounts={{
-          view: oneAccount,
-          notice: null,
-          act: () => Promise.resolve(oneAccount),
-          refresh: () => Promise.resolve(),
-        }}
-        members={controller(membersOf())}
-      />
-    </main>
-  );
+/** The page drawn alone for `workspaceId`, its calls run through `window.zeke`. */
+const pageFor = (workspaceId: string, slack: SlackViewEncoded) => (
+  <main aria-label="Slack">
+    <SlackSettings
+      slack={{
+        view: slack,
+        notice: null,
+        act: async (call: () => Promise<unknown>) => {
+          await call();
+          return true;
+        },
+      }}
+      workspaces={controller(twoWorkspacesWith(workspaceId))}
+      accounts={{
+        view: oneAccount,
+        notice: null,
+        act: () => Promise.resolve(oneAccount),
+        refresh: () => Promise.resolve(),
+      }}
+      members={controller(membersOf())}
+    />
+  </main>
+);
 
+describe("Settings › Slack › People, after review", () => {
   it("asks another workspace's first page when the selection moves on the People tab", async () => {
     const zeke = stubZeke({ view: oneAccount, workspaces: twoWorkspacesWith(engineId) });
     const { rerender } = render(pageFor(engineId, withPeople()));

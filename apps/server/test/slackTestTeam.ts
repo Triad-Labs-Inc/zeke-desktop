@@ -78,6 +78,9 @@ export const withSlackTeam = <A, E>(
           inBackground: team.rooms.inBackground,
           tellChanged: (workspaceId) => team.rooms.tell(workspaceId, { kind: "SlackChanged" }),
           peopleRead: { pageGap: Duration.zero, pageSize: options.pageSize ?? 200 },
+          // Test files run side by side on one Postgres: a sweep here never
+          // takes another test's read, with another stand-in for Slack.
+          sweepOnly: [team.workspaceId],
         });
       const fetchWith = (service: Slack["Service"]) => {
         const handler = HttpEffect.toWebHandler(

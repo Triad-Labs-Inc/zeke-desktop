@@ -2830,6 +2830,13 @@ the steps are the header of
   (`SlackTooManyAttempts`).
 - The hourly cron runs the files sweep and the Slack sweep apart
   (`hourlySweeps.ts`): one failing never skips the other.
+- The Slack sweep acts on every workspace in the database. Test files
+  run side by side on one Postgres, each with its own stand-in for
+  Slack, so a test's sweep keeps to its own workspaces (`sweepOnly` in
+  `Slack.fromDatabase`, the `onlyWorkspaceIds` of the sweep's `@zeke/db`
+  operations): one file's sweep otherwise takes another's expired
+  attempts, queued tokens or due read of people, and the second test
+  fails now and then in `pnpm check` only.
 - Every change tells the workspace's room `SlackChanged`, from our rows'
   workspace id only (`tellSlackChanged`, `tellSlackChangedAfter` for an
   event's write or a read of people). Nothing is added to sending or

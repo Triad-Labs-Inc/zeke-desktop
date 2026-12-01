@@ -481,6 +481,12 @@ export class Slack extends Context.Service<
       readonly inBackground: (work: Effect.Effect<void>) => Effect.Effect<void>;
       readonly tellChanged: (workspaceId: string) => Effect.Effect<void>;
       readonly peopleRead?: PeopleReadSettings;
+      /**
+       * The workspaces the hourly sweep acts on (expired attempts, queued
+       * tokens, people to read); every one when left out. Tests name their
+       * own, since test files share one Postgres.
+       */
+      readonly sweepOnly?: ReadonlyArray<string>;
     },
   ) => {
     const run = runOn(database);
@@ -556,7 +562,13 @@ export class Slack extends Context.Service<
           return;
         }
         const { claimed, forgotten, gaveUp } = yield* run(
-          claimSlackTokensToRevoke(ids === undefined ? {} : { ids }),
+          claimSlackTokensToRevoke(
+            ids !== undefined
+              ? { ids }
+              : options.sweepOnly === undefined
+                ? {}
+                : { onlyWorkspaceIds: options.sweepOnly },
+          ),
         );
         if (gaveUp > 0) {
           yield* Effect.logWarning(
@@ -1040,7 +1052,11 @@ export class Slack extends Context.Service<
         run(markSlackAppUninstalled({ teamId })).pipe(Effect.catchTags(databaseFailures)),
 
       sweep: Effect.gen(function* () {
-        yield* run(sweepSlackConnectAttempts()).pipe(
+        yield* run(
+          sweepSlackConnectAttempts(
+            options.sweepOnly === undefined ? {} : { onlyWorkspaceIds: options.sweepOnly },
+          ),
+        ).pipe(
           Effect.tap(({ deleted }) =>
             deleted === 0
               ? Effect.void
@@ -1055,7 +1071,13 @@ export class Slack extends Context.Service<
         if (setUp === undefined) {
           return [];
         }
-        const due = yield* run(listDueSlackPeopleReads({ limit: sweepReadsPerRun })).pipe(
+        const due = yield* run(
+          listDueSlackPeopleReads(
+            options.sweepOnly === undefined
+              ? { limit: sweepReadsPerRun }
+              : { limit: sweepReadsPerRun, onlyWorkspaceIds: options.sweepOnly },
+          ),
+        ).pipe(
           Effect.catchTags(databaseFailures),
           Effect.orElseSucceed((): ReadonlyArray<string> => []),
         );
