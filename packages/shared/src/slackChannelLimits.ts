@@ -1,0 +1,34 @@
+/**
+ * The Channels tab's limits and its words about a link that needs
+ * attention (Settings › Slack › Channels), for the server, the main
+ * process and the window. This file imports nothing, so the window can
+ * use it without pulling in Effect.
+ */
+
+/** The most Slack channels one page holds. */
+export const slackChannelsPageSize = 50;
+
+/** The longest search a page takes. */
+export const slackChannelsQueryMaxLength = 100;
+
+/** The longest cursor a page takes back; the server's are far shorter. */
+export const slackChannelsCursorMaxLength = 1024;
+
+/**
+ * Why a linked channel needs attention, worked out by the server from its
+ * rows: the Slack channel was deleted, it is archived, Zeke can no longer
+ * see it in Slack, or nobody who connected their own Slack account is in
+ * it (so Slack sends Zeke none of its messages).
+ */
+export const slackLinkAttentions = ["deleted", "archived", "unreadable", "no-member"] as const;
+
+export type SlackLinkAttention = (typeof slackLinkAttentions)[number];
+
+/** The one line under "Needs attention": why, and what to do. */
+export const slackLinkAttentionLines: Record<SlackLinkAttention, string> = {
+  deleted: "It was deleted in Slack. Turn the link off; its messages stay in Zeke.",
+  archived: "It is archived in Slack. Unarchive it there, or turn the link off.",
+  unreadable: "Zeke can't read it in Slack. Ask someone who connected their Slack to join it.",
+  "no-member":
+    "Nobody who connected their Slack is in it. Ask someone who has connected to join it in Slack.",
+};

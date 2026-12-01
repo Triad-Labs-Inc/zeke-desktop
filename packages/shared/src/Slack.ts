@@ -6,6 +6,13 @@ export {
   slackPeopleQueryMaxLength,
   slackPeopleReloadMaxSize,
 } from "./slackPeopleLimits.ts";
+export {
+  slackChannelsCursorMaxLength,
+  slackChannelsPageSize,
+  slackChannelsQueryMaxLength,
+} from "./slackChannelLimits.ts";
+import { slackLinkAttentions } from "./slackChannelLimits.ts";
+import { ChannelId, ChannelVisibility } from "./Channels.ts";
 import { WorkspaceId, workspacePath } from "./Workspaces.ts";
 
 /**
@@ -39,6 +46,14 @@ import { WorkspaceId, workspacePath } from "./Workspaces.ts";
  * undoes a match ({@link MatchSlackPersonRequest}), and
  * `POST workspaceSlackRefreshPath` reads them from Slack again, both for
  * owners and admins. No answer ever carries an email.
+ *
+ * The Slack workspace's channels: `GET workspaceSlackChannelsPath` pages
+ * them ({@link SlackChannelsPage}), for everyone but guests, each with its
+ * link to a Zeke channel and whether that link needs attention;
+ * `POST workspaceSlackLinksPath` links one ({@link LinkSlackChannelRequest})
+ * and `DELETE workspaceSlackLinkPath` unlinks it, both for owners and
+ * admins. Refresh reads the channels from Slack again too. No answer
+ * carries a Slack id: a channel's `id` is Zeke's own.
  */
 
 /** The server path of a workspace's Slack connection: `GET` answers it for any member. */
@@ -70,6 +85,21 @@ export const workspaceSlackPeoplePath = (workspaceId: string) =>
 /** `PUT` matches one Slack person to a member, or undoes it (owners and admins). */
 export const workspaceSlackPersonMatchPath = (workspaceId: string, personId: string) =>
   `${workspaceSlackPeoplePath(workspaceId)}/${encodeURIComponent(personId)}/match`;
+
+/**
+ * `GET` pages the Slack channels Zeke read, with `?query=` (part of a
+ * name) and `?cursor=` (the last page's `nextCursor`). Everyone but guests.
+ */
+export const workspaceSlackChannelsPath = (workspaceId: string) =>
+  `${workspaceSlackPath(workspaceId)}/channels`;
+
+/** `POST` links a Slack channel to a Zeke channel (owners and admins). */
+export const workspaceSlackLinksPath = (workspaceId: string) =>
+  `${workspaceSlackPath(workspaceId)}/links`;
+
+/** `DELETE` turns one link off (owners and admins). */
+export const workspaceSlackLinkPath = (workspaceId: string, linkId: string) =>
+  `${workspaceSlackLinksPath(workspaceId)}/${encodeURIComponent(linkId)}`;
 
 /** `POST` finishes a connection with the finish code, with the starter's own session. */
 export const slackConnectFinishPath = "/api/slack/connect/finish";
@@ -218,6 +248,14 @@ export const slackConnectionFields = {
       }),
     ),
   ),
+  /**
+   * The Slack channels Zeke read, or `null` while it was never connected:
+   * how many the Channels tab lists, `null` for a guest, who does not see
+   * it. Optional, so an answer from a server before it still reads.
+   */
+  channels: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ count: Schema.NullOr(Schema.Int) })),
+  ),
 };
 
 /** `GET workspaceSlackPath`: the workspace's Slack connection as this member sees it. */
@@ -317,6 +355,89 @@ export const SlackPersonMatched = Schema.TaggedStruct("SlackPersonMatched", {
 
 export type SlackPersonMatched = typeof SlackPersonMatched.Type;
 
+/** Why a linked channel needs attention (`slackChannelLimits.ts` has the words). */
+export const SlackLinkAttention = Schema.Literals(slackLinkAttentions);
+
+/**
+ * One Slack channel Zeke read, as the Channels tab shows it. No Slack id:
+ * `id` is Zeke's own, and it is what a link names.
+ */
+export const SlackChannel = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  isPrivate: Schema.Boolean,
+  /** Shared with another company (Slack Connect): the tab tags it. */
+  isShared: Schema.Boolean,
+  isArchived: Schema.Boolean,
+  /** How many people are in it in Slack, when Slack said. */
+  memberCount: Schema.NullOr(Schema.Int),
+  /** Its active link, or `null` for "Not linked". */
+  link: Schema.NullOr(
+    Schema.Struct({
+      id: Schema.String,
+      /**
+       * The Zeke channel, or `null` when the person asking cannot see it
+       * (a private channel they are not in).
+       */
+      channel: Schema.NullOr(
+        Schema.Struct({ id: ChannelId, name: Schema.String, visibility: ChannelVisibility }),
+      ),
+      /** Why it needs attention, or `null` for none. */
+      attention: Schema.NullOr(SlackLinkAttention),
+    }),
+  ),
+});
+
+export type SlackChannel = typeof SlackChannel.Type;
+
+/** `GET workspaceSlackChannelsPath`: one page of Slack channels, by name. */
+export const SlackChannelsPage = Schema.TaggedStruct("SlackChannelsPage", {
+  channels: Schema.Array(SlackChannel),
+  /** The cursor of the next page, or `null` for the last one. */
+  nextCursor: Schema.NullOr(Schema.String),
+});
+
+export type SlackChannelsPage = typeof SlackChannelsPage.Type;
+
+/**
+ * Where a linked Slack channel appears in Zeke: a new channel named after
+ * it, or a channel that exists.
+ */
+export const SlackLinkTarget = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("new") }),
+  Schema.Struct({ kind: Schema.Literal("existing"), channelId: Schema.String }),
+]);
+
+export type SlackLinkTarget = typeof SlackLinkTarget.Type;
+
+/**
+ * The JSON body of `POST workspaceSlackLinksPath`. `slackChannelId` is the
+ * `id` of a {@link SlackChannel}, Zeke's own, never Slack's.
+ */
+export const LinkSlackChannelRequest = Schema.Struct({
+  slackChannelId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  target: SlackLinkTarget,
+});
+
+export type LinkSlackChannelRequest = typeof LinkSlackChannelRequest.Type;
+
+/** `POST workspaceSlackLinksPath`: the Zeke channel the Slack channel is linked to. */
+export const SlackChannelLinked = Schema.TaggedStruct("SlackChannelLinked", {
+  linkId: Schema.String,
+  channelId: ChannelId,
+  /** Whether that channel was made with the link. */
+  created: Schema.Boolean,
+});
+
+export type SlackChannelLinked = typeof SlackChannelLinked.Type;
+
+/** `DELETE workspaceSlackLinkPath`: the channel that is no longer synced, and stays. */
+export const SlackChannelUnlinked = Schema.TaggedStruct("SlackChannelUnlinked", {
+  channelId: ChannelId,
+});
+
+export type SlackChannelUnlinked = typeof SlackChannelUnlinked.Type;
+
 /**
  * This server has no Slack app set up: its four Slack secrets are not
  * set. Nobody can connect until they are.
@@ -393,3 +514,41 @@ export class SlackMatchTaken extends Schema.TaggedError<
   SlackMatchTaken,
   { readonly brand: unique symbol }
 >()("SlackMatchTaken", { message: Schema.String }) {}
+
+/**
+ * No such Slack channel to link: unknown here, of another Slack workspace,
+ * deleted, archived, or no longer seen in Slack. One answer for all.
+ */
+export class SlackChannelNotFound extends Schema.TaggedError<
+  SlackChannelNotFound,
+  { readonly brand: unique symbol }
+>()("SlackChannelNotFound", { message: Schema.String }) {}
+
+/** That Slack channel, or that Zeke channel, is linked already: turn that link off first. */
+export class SlackLinkTaken extends Schema.TaggedError<
+  SlackLinkTaken,
+  { readonly brand: unique symbol }
+>()("SlackLinkTaken", { message: Schema.String }) {}
+
+/** A private Slack channel links only to a private Zeke channel. */
+export class SlackLinkNotPrivate extends Schema.TaggedError<
+  SlackLinkNotPrivate,
+  { readonly brand: unique symbol }
+>()("SlackLinkNotPrivate", { message: Schema.String }) {}
+
+/** No such link to turn off: it was turned off already, or never existed. */
+export class SlackLinkNotFound extends Schema.TaggedError<
+  SlackLinkNotFound,
+  { readonly brand: unique symbol }
+>()("SlackLinkNotFound", { message: Schema.String }) {}
+
+/**
+ * Zeke could not read the Slack channel to link it: nobody who connected
+ * their own Slack account can read it (a private channel none of them is
+ * in), or Slack could not be reached or asked Zeke to wait. The message
+ * says which.
+ */
+export class SlackChannelUnreadable extends Schema.TaggedError<
+  SlackChannelUnreadable,
+  { readonly brand: unique symbol }
+>()("SlackChannelUnreadable", { message: Schema.String }) {}

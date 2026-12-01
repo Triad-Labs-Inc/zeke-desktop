@@ -26,6 +26,7 @@
     "./reactionEmoji": "./src/reactionEmoji.ts",
     "./releaseNotes": "./src/releaseNotes.ts",
     "./serverOrigins": "./src/serverOrigins.ts",
+    "./slackChannelLimits": "./src/slackChannelLimits.ts",
     "./slackPeopleLimits": "./src/slackPeopleLimits.ts",
     "./threadSummaries": "./src/threadSummaries.ts",
     "./unreadCounts": "./src/unreadCounts.ts",

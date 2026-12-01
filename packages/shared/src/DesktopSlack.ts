@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { AccountId } from "./DesktopAccounts.ts";
 import {
   MatchSlackPersonRequest,
+  SlackChannel,
   SlackConnectPurpose,
   slackConnectionFields,
   SlackPerson,
@@ -72,6 +73,26 @@ export const SlackPeopleView = Schema.Struct({
 
 export type SlackPeopleView = typeof SlackPeopleView.Type;
 
+/**
+ * The Channels tab as the main process holds it: the pages loaded so far
+ * for one search, never a Slack id.
+ */
+export const SlackChannelsView = Schema.Struct({
+  /** The search these channels answer; empty for everyone. */
+  query: Schema.String,
+  /** `loading` until the search's first answer, `unreachable` when the last load failed. */
+  status: SlackStatus,
+  channels: Schema.Array(SlackChannel),
+  /** Whether the server has more channels after these. */
+  hasMore: Schema.Boolean,
+  /** Whether the next page is loading. */
+  loadingMore: Schema.Boolean,
+  /** The Slack channels (by `id`) whose link is being made or turned off. */
+  linking: Schema.Array(Schema.String),
+});
+
+export type SlackChannelsView = typeof SlackChannelsView.Type;
+
 /** The workspace on screen and its Slack connection. */
 export const SlackWorkspaceView = Schema.Struct({
   accountId: AccountId,
@@ -99,6 +120,8 @@ export const SlackWorkspaceView = Schema.Struct({
   disconnectAccountFailure: Schema.NullOr(Schema.String),
   /** The People tab, or `null` while the window does not show it. */
   people: Schema.NullOr(SlackPeopleView),
+  /** The Channels tab, or `null` while the window does not show it. */
+  channels: Schema.NullOr(SlackChannelsView),
 });
 
 export type SlackWorkspaceView = typeof SlackWorkspaceView.Type;
