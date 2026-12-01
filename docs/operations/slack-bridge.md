@@ -497,7 +497,10 @@ again picks it up. What each costs:
    skipped again (the pickup brings them back after). A message from
    Slack the older Worker deletes leaves its copied files stored; the
    files sweep finds those only among messages deleted in the last seven
-   days.
+   days. While old and new Workers both run (a deploy, a rollback), a job
+   is written only by the consumer that claimed it last: every step is
+   fenced by the job's `claim_seq`, and by `attempts` for a Worker from
+   before it, so one past its lease writes nothing.
 8. **Read marks.** Marks stop; the older consumer drops their queue
    messages, and the hourly sweep sends promised ones again once the layer
    is back. `slack_accounts.read_marks_refused_at` stays set when the
