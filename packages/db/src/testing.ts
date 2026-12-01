@@ -710,3 +710,18 @@ export const constraintFailureForTests: Effect.Effect<DatabaseError, never, Data
       .pipe(Effect.mapError(toDatabaseError), Effect.flip, Effect.orDie);
   },
 );
+
+/** A workspace's map of Slack messages, as `[Slack channel, ts]` pairs in order. For tests only. */
+export const slackMessageMapForTests = (
+  workspaceId: string,
+): Effect.Effect<ReadonlyArray<readonly [string, string]>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .select({ slackChannelId: slackMessages.slackChannelId, slackTs: slackMessages.slackTs })
+      .from(slackMessages)
+      .where(eq(slackMessages.workspaceId, workspaceId))
+      .orderBy(slackMessages.slackChannelId, slackMessages.slackTs)
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.map((row) => [row.slackChannelId, row.slackTs] as const);
+  });

@@ -244,6 +244,7 @@ describe("@zeke/db exports", () => {
       "slackAuthorsDueForTests",
       "slackChannelsReadStateForTests",
       "slackInboxRowsForTests",
+      "slackMessageMapForTests",
     ]);
   });
 });

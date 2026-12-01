@@ -22,6 +22,7 @@ import {
   slackChannelReads,
   slackChannels,
   slackLinks,
+  slackMessages,
   slackWorkspaces,
 } from "./schema.ts";
 import { lockSlackOf } from "./slackLock.ts";
@@ -1209,6 +1210,23 @@ const mergeChannelIds = (
         .where(eq(slackLinks.id, keeper.id))
         .pipe(Effect.mapError(toDatabaseError));
     }
+    // The old id's messages are the new id's (the map after the links, the
+    // lock order), or a later edit, reaction or reply of one would copy it
+    // again. A `ts` the new id maps already keeps the new id's row.
+    yield* tx
+      .update(slackMessages)
+      .set({ slackChannelId: newChannelId })
+      .where(
+        and(
+          eq(slackMessages.workspaceId, workspaceId),
+          eq(slackMessages.slackChannelId, oldChannelId),
+          sql`not exists (select 1 from ${slackMessages} as "taken"
+            where "taken"."workspace_id" = ${workspaceId}::uuid
+              and "taken"."slack_channel_id" = ${newChannelId}
+              and "taken"."slack_ts" = ${slackMessages.slackTs})`,
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
     return { changed: true, linksChanged: true };
   });
 

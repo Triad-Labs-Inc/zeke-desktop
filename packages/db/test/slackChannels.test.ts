@@ -15,6 +15,7 @@ import {
   endSlackChannelsRead,
   findChannelAccess,
   findLinkedChannel,
+  recordSkippedSlackMessage,
   findSlackChannelRow,
   findSlackLinkToRead,
   findWorkspaceMember,
@@ -74,7 +75,7 @@ import {
   restartChannelsRead,
 } from "../src/slackChannels.ts";
 import { lockSlackOf } from "../src/slackLock.ts";
-import { addWorkspaceMemberForTests } from "../src/testing.ts";
+import { addWorkspaceMemberForTests, slackMessageMapForTests } from "../src/testing.ts";
 import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 
 /**
@@ -2122,6 +2123,18 @@ describe("a channel id that changes onto one with a link", () => {
             // Linked a moment later, so the order is plain.
             yield* Effect.sleep("20 millis");
             const second = yield* link(olderOnOld ? "budget" : "hiring");
+            // A message of each id in the map, and one `ts` both ids map.
+            for (const [slackChannelId, slackTs] of [
+              ["G0000HIR01", "1700000001.000100"],
+              ["G0000HIR01", "1700000002.000100"],
+              ["G0000BUD01", "1700000002.000100"],
+            ] as const) {
+              const linkedNow = yield* findLinkedChannel({ teamId: team.teamId, slackChannelId });
+              assert.isDefined(linkedNow);
+              if (linkedNow !== undefined) {
+                yield* recordSkippedSlackMessage(linkedNow, { slackTs });
+              }
+            }
             const outcome = yield* applySlackChannelEvent({
               teamId: team.teamId,
               event: { kind: "idChanged", oldChannelId: "G0000HIR01", newChannelId: "G0000BUD01" },
@@ -2152,6 +2165,13 @@ describe("a channel id that changes onto one with a link", () => {
             assert.isTrue((yield* storedChannel(team, "G0000HIR01")).gone);
             // Who was in the old one is in the new one.
             assert.isTrue(yield* isMemberRow(team, "G0000BUD01", "U0000OWN01"));
+            // The old id's messages are the new id's, so none is copied again;
+            // a `ts` the new id mapped already keeps the new id's row.
+            assert.deepStrictEqual(yield* slackMessageMapForTests(team.workspaceId), [
+              ["G0000BUD01", "1700000001.000100"],
+              ["G0000BUD01", "1700000002.000100"],
+              ["G0000HIR01", "1700000002.000100"],
+            ]);
           }
         }),
       ),

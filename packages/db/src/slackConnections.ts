@@ -1012,10 +1012,10 @@ export const finishSlackConnect = (
         // (`slackPeople.ts` says when an admin's hand wins).
         yield* matchSlackAccountOf(tx, member.workspaceId, member.userId);
         if (!ownOnly && current !== undefined && current.slackTeamId !== teamId) {
-          // The old Slack workspace's channels go too, the read starting
-          // afresh (steps 9 and 10), with who is in them and their links
-          // (the foreign keys cascade, steps 11 and 12): a link to the old
-          // workspace's channel never syncs.
+          // The old Slack workspace's channels are kept, unseen, with their
+          // messages' map rows; the read starts afresh (step 9), who left
+          // and who is in them go (step 11), and their links are turned off
+          // (step 12): a link to the old workspace's channel never syncs.
           yield* forgetSlackChannelsOf(tx, member.workspaceId);
         } else if (ownOnly) {
           // Which channels this account is in (and its private ones) are
