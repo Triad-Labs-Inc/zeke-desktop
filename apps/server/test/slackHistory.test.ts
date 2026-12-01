@@ -2094,11 +2094,11 @@ describe("copying a linked Slack channel's history", () => {
             const linkStartedAt = Date.now();
             const linking = yield* link(team).pipe(Effect.forkChild);
             yield* Effect.sleep("2 seconds");
-            // Stamped more than five seconds after the link began (0.9 s
-            // past a stamp taken at its start), yet before it commits plus
-            // five seconds (at least 2 s after it began): Slack's event for
-            // it is not stored, so the copy must take it. A `ts` ahead of
-            // the clock, in place of waiting past five seconds for real.
+            // A reply whose `ts` is the link's start plus 5.9 seconds: past
+            // a cut-off stamped at the link's start (start + 5 s), within
+            // one stamped at its commit (at least start + 2 s, so + 7 s).
+            // Slack's event for it is not stored, so the copy must take it.
+            // A `ts` ahead of the clock stands in for waiting six seconds.
             const posted = {
               type: "message",
               user: dana,
@@ -2121,7 +2121,7 @@ describe("copying a linked Slack channel's history", () => {
         undefined,
         { history: smallSteps },
       ),
-    timeout * 2,
+    timeout,
   );
 
   it.live(
