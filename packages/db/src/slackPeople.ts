@@ -468,7 +468,18 @@ export const endSlackMatchesOf = (tx: Transaction, workspaceId: string, userId: 
     .where(and(eq(slackPeople.matchedUserId, userId), eq(slackPeople.workspaceId, workspaceId)))
     .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
 
-/** A member whose sign-in email is verified and, in lower case, `email`. */
+/**
+ * A member whose sign-in email is verified and, in lower case, `email`.
+ *
+ * `users.email` is unique as written, not in lower case, so two users whose
+ * emails differ only in case could both match one Slack person. They cannot
+ * exist: Better Auth writes every email in lower case (its internal
+ * adapter's `createUser`, `createOAuthUser` and `updateUser`, in
+ * `better-auth/dist/db/internal-adapter.mjs`, pinned), and
+ * `apps/server/test/signIn.test.ts` fails if it stops. The other way round,
+ * one member whose email several Slack people hold, {@link matchEmails}
+ * matches to one of them only (`distinct on` the member).
+ */
 const verifiedEmailIs = (userId: SQL, email: SQL) =>
   sql`exists (
     select 1 from ${users}

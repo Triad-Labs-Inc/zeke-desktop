@@ -172,6 +172,39 @@ describe("Google accounts", () => {
       }),
     timeout,
   );
+
+  it.live(
+    "store the email in lower case, on creation and on a later sign-in's update",
+    () =>
+      // Slack people are matched on `lower(users.email)` (`slackPeople.ts`),
+      // and `users.email` is unique as written: two users whose emails
+      // differ only in case would both match one Slack person. Better Auth
+      // writes every email in lower case (its internal adapter's
+      // `createUser`, `createOAuthUser` and `updateUser`), so they cannot.
+      Effect.gen(function* () {
+        const betterAuth = yield* makeTestBetterAuth();
+        const local = `Ada.Example-${crypto.randomUUID()}`;
+        const created = yield* withAuthContext(betterAuth, (context) =>
+          context.internalAdapter.createUser({
+            name: "Ada",
+            email: `${local}@Test.INVALID`,
+            emailVerified: true,
+          }),
+        );
+        assert.strictEqual(created.email, `${local.toLowerCase()}@test.invalid`);
+        const updated = yield* withAuthContext(betterAuth, (context) =>
+          context.internalAdapter.updateUser(created.id, { email: `${local}@TEST.invalid` }),
+        );
+        assert.strictEqual(updated.email, `${local.toLowerCase()}@test.invalid`);
+        const stored = yield* withAuthContext(betterAuth, (context) =>
+          context.internalAdapter.findUserById(created.id),
+        );
+        assert.strictEqual(stored?.email, `${local.toLowerCase()}@test.invalid`);
+
+        yield* deleteUser(betterAuth, created.id);
+      }),
+    timeout,
+  );
 });
 
 describe("POST /api/auth/sign-in/social", () => {
