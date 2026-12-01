@@ -1,3 +1,4 @@
+import type { SlackReadMarkKey } from "@zeke/db";
 import { Effect } from "effect";
 
 /**
@@ -5,10 +6,11 @@ import { Effect } from "effect";
  * Cloudflare (`slackLiveQueue.ts`) for stored events, the jobs Zeke's
  * writes leave for Slack (`slackOutbound.ts`) and the rewrite of Slack
  * people's messages whose match changed (`slackAuthors.ts` in
- * `@zeke/db`), and the history queue (`slackHistoryQueue.ts`) for the steps
- * of history copies and of the file copy, all consumed by this same
- * Worker. A queue message carries one id (a `slack_inbox` row, a
- * `slack_outbound` job, a workspace whose authors wait, a
+ * `@zeke/db`) and the read marks for Slack (`slackReadMarks.ts`), and
+ * the history queue (`slackHistoryQueue.ts`) for the steps of history
+ * copies and of the file copy, all consumed by this same Worker. A queue
+ * message carries one id (a `slack_inbox` row, a `slack_outbound` job, a
+ * workspace whose authors wait, a person in a channel to mark read, a
  * `slack_history_copies` row, a message whose Slack files wait), never
  * text.
  *
@@ -28,6 +30,12 @@ export interface SlackWork {
    * waits for the hourly sweep.
    */
   readonly enqueueOutbound: (jobIds: ReadonlyArray<string>) => Effect.Effect<void>;
+  /**
+   * Sends read marks for Slack, one person in one channel each, to the
+   * live queue. Never fails: a mark not sent waits for the person's next
+   * read, or the hourly sweep when one was promised.
+   */
+  readonly enqueueReadMarks: (keys: ReadonlyArray<SlackReadMarkKey>) => Effect.Effect<void>;
   /** Sends history copies' next steps to the history queue. Never fails, as {@link enqueue}. */
   readonly enqueueHistory: (copyIds: ReadonlyArray<string>) => Effect.Effect<void>;
   /**
@@ -42,6 +50,7 @@ export const noSlackWork: SlackWork = {
   enqueue: () => Effect.void,
   enqueueAuthors: () => Effect.void,
   enqueueOutbound: () => Effect.void,
+  enqueueReadMarks: () => Effect.void,
   enqueueHistory: () => Effect.void,
   enqueueSlackFiles: () => Effect.void,
 };

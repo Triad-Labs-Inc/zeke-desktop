@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { slackFinishCodeMaxLength } from "./desktopSlackLinks.ts";
+import { slackReadMarkStates } from "./slackReadMarks.ts";
 export {
   slackPeopleCursorMaxLength,
   slackPeoplePageSize,
@@ -254,6 +255,12 @@ export const slackConnectionFields = {
        */
       revokedReason: Schema.NullOr(Schema.Literals(["slack", "unreadable"])),
       connectedAt: Schema.DateTimeUtcFromString,
+      /**
+       * Whether Zeke marks Slack read as this person when they read a
+       * linked channel in Zeke (`slackReadMarkStates`). Optional, so an
+       * answer from a server before read marks still reads.
+       */
+      readMarks: Schema.optionalKey(Schema.Literals(slackReadMarkStates)),
     }),
   ),
   /**

@@ -76,6 +76,11 @@ import type { SlackSetUp } from "../src/Slack.ts";
  *   https://docs.slack.dev/reference/methods/files.completeUploadExternal).
  *   Every request outside the Web API is kept, with whether it carried a
  *   token ({@link FakeSlack.fileRequests}).
+ * - `conversations.mark`, as the token's person, in a channel they are in:
+ *   `channels:write` (or `groups:write` for a private one), else
+ *   `missing_scope`; it sets their read cursor, which `conversations.info`
+ *   then answers as `last_read`, and is kept in {@link FakeSlack.written}
+ *   (https://docs.slack.dev/reference/methods/conversations.mark).
  * - A call can be made to do its work and then lose its answer (a 500,
  *   {@link FakeSlack.loseAnswerNext}).
  * - Any method can be made to answer `429` with `Retry-After`
@@ -246,7 +251,12 @@ export interface FakeSlackChannel {
  * A conversation object in the shape of `conversations.list`'s documented
  * example; `users.conversations` leaves out `num_members` and `is_member`.
  */
-const channelObject = (channel: FakeSlackChannel, userId: string, full: boolean) => ({
+const channelObject = (
+  channel: FakeSlackChannel,
+  userId: string,
+  full: boolean,
+  lastRead?: string,
+) => ({
   id: channel.id,
   name: channel.name,
   is_channel: !(channel.isPrivate ?? false),
@@ -271,6 +281,7 @@ const channelObject = (channel: FakeSlackChannel, userId: string, full: boolean)
   ...(full
     ? { is_member: channel.members.includes(userId), num_members: channel.members.length }
     : {}),
+  ...(lastRead === undefined ? {} : { last_read: lastRead }),
 });
 
 /** A file of the stand-in's Slack, as a test describes it. */
@@ -435,6 +446,8 @@ export const makeFakeSlack = () => {
     readonly userId: string;
     readonly form: Readonly<Record<string, string>>;
   }> = [];
+  /** Each person's read cursor by channel (`<user>:<channel>`), as `conversations.mark` sets it. */
+  const readMarks = new Map<string, string>();
   let posted = 0;
   let omitTeamName = false;
   let enterpriseInstall = false;
@@ -648,7 +661,15 @@ export const makeFakeSlack = () => {
           if (!known.scopes.includes("channels:read") || !known.scopes.includes("groups:read")) {
             return json({ ok: false, error: "missing_scope" });
           }
-          return json({ ok: true, channel: channelObject(channel, known.userId, true) });
+          return json({
+            ok: true,
+            channel: channelObject(
+              channel,
+              known.userId,
+              true,
+              readMarks.get(`${known.userId}:${channel.id}`),
+            ),
+          });
         }
         if (method === "conversations.history" || method === "conversations.replies") {
           const channel = channels.find((entry) => entry.id === form.get("channel"));
@@ -770,6 +791,38 @@ export const makeFakeSlack = () => {
           ),
           response_metadata: { next_cursor: paged.next },
         });
+      }
+      case "conversations.mark": {
+        const token = bearerToken(request);
+        const known = token === undefined ? undefined : tokens.get(token);
+        if (known === undefined) {
+          return json({ ok: false, error: "invalid_auth" });
+        }
+        if (known.revoked) {
+          return json({ ok: false, error: "token_revoked" });
+        }
+        const channel = channels.find((entry) => entry.id === form.get("channel"));
+        if (
+          channel === undefined ||
+          channel.teamId !== known.teamId ||
+          ((channel.isPrivate ?? false) && !channel.members.includes(known.userId))
+        ) {
+          return json({ ok: false, error: "channel_not_found" });
+        }
+        const scope = channel.isPrivate === true ? "groups:write" : "channels:write";
+        if (!known.scopes.includes(scope)) {
+          return json({ ok: false, error: "missing_scope" });
+        }
+        if (!channel.members.includes(known.userId)) {
+          return json({ ok: false, error: "not_in_channel" });
+        }
+        const ts = form.get("ts") ?? "";
+        if (!/^\d+\.\d+$/.test(ts)) {
+          return json({ ok: false, error: "invalid_timestamp" });
+        }
+        written.push({ method, userId: known.userId, form: Object.fromEntries(form) });
+        readMarks.set(`${known.userId}:${channel.id}`, ts);
+        return json({ ok: true });
       }
       case "chat.postMessage":
       case "chat.update":
@@ -1147,6 +1200,11 @@ export const makeFakeSlack = () => {
     capMessagesPerCall: (count: number) => void (messagesPerCall.value = count),
     /** Every write Zeke made as a person, in order: the method, whose token, the form sent. */
     written,
+    /** A person's read cursor in a channel, as `conversations.mark` last set it. */
+    readMarkOf: (userId: string, channelId: string) => readMarks.get(`${userId}:${channelId}`),
+    /** The person reads the channel in Slack itself, up to `ts`. */
+    readInSlack: (userId: string, channelId: string, ts: string) =>
+      void readMarks.set(`${userId}:${channelId}`, ts),
     /** A channel's messages as Slack holds them now (once anything was posted there). */
     messagesIn: (channelId: string): ReadonlyArray<FakeSlackMessage> =>
       messagesOf.get(channelId) ?? [],

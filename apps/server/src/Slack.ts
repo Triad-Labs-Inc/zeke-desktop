@@ -1,3 +1,4 @@
+import type { SlackReadMarkState } from "@zeke/shared/slackReadMarks";
 import {
   applySlackChannelEvent,
   type ClaimedSlackRevoke,
@@ -46,6 +47,7 @@ import {
   type SlackLinkMade,
   type SlackLinkToRead,
   type SlackJob,
+  type SlackReadMarkKey,
   type SlackReadToken,
   type SlackConnectionDetails,
   type SlackPeopleSummary,
@@ -120,7 +122,12 @@ import {
   SlackUnavailable,
 } from "./slack/slackApi.ts";
 import { generateOneTimeValue, hashOneTimeValue } from "./oneTimeValues.ts";
-import { slackAuthorizeUrl, slackRedirectUri, slackUserScopesToAsk } from "./slack/slackOAuth.ts";
+import {
+  grantsReadMarks,
+  slackAuthorizeUrl,
+  slackRedirectUri,
+  slackUserScopesToAsk,
+} from "./slack/slackOAuth.ts";
 import { isSlackSigned } from "./slack/slackSignature.ts";
 import {
   decryptToken,
@@ -147,6 +154,7 @@ import {
 } from "./slack/slackHistory.ts";
 import { type InboxResult, makeSlackInbound } from "./slack/slackInbound.ts";
 import { makeSlackOutbound, type OutboundResult } from "./slack/slackOutbound.ts";
+import { makeSlackReadMarks, type ReadMarkResult } from "./slack/slackReadMarks.ts";
 import type { SlackWork } from "./slack/slackWork.ts";
 import { type FileStepResult, makeSlackFiles } from "./slack/slackFiles.ts";
 import { FileStore, fileKeys } from "./FileStore.ts";
@@ -326,6 +334,7 @@ const unnamedTeam = "Your Slack workspace";
 /** The answer's shape from our rows. */
 const toConnection = (
   available: boolean,
+  readMarksOn: boolean,
   details: SlackConnectionDetails,
   people: SlackPeopleSummary | null,
   channelCount: number | null | undefined,
@@ -351,8 +360,27 @@ const toConnection = (
   account:
     details.account === null
       ? null
-      : { ...details.account, connectedAt: DateTime.fromDateUnsafe(details.account.connectedAt) },
+      : {
+          status: details.account.status,
+          revokedReason: details.account.revokedReason,
+          connectedAt: DateTime.fromDateUnsafe(details.account.connectedAt),
+          readMarks: readMarkStateOf(readMarksOn, details.account),
+        },
 });
+
+/** Whether read marks are on for an account, as Settings › Slack says it. */
+const readMarkStateOf = (
+  readMarksOn: boolean,
+  account: NonNullable<SlackConnectionDetails["account"]>,
+): SlackReadMarkState => {
+  if (!readMarksOn) {
+    return "server-off";
+  }
+  if (!grantsReadMarks(account.scopes)) {
+    return "not-granted";
+  }
+  return account.readMarksRefused ? "refused" : "on";
+};
 
 /** Logs a failed Slack call by its tag only (never a token, name or id). */
 const logSlackFailure = (what: string, failure: SlackCallFailure) =>
@@ -731,10 +759,26 @@ export class Slack extends Context.Service<
     readonly sendToSlack: (jobIds: ReadonlyArray<string>) => Effect.Effect<void>;
 
     /**
+     * The person's read position in a channel moved and the mark route's
+     * statement said it may need a read mark in Slack: hands the live
+     * queue one message of ids (`slack/slackReadMarks.ts`). Never fails;
+     * nothing goes while read marks are off on this server.
+     */
+    readonly markReadInSlack: (key: SlackReadMarkKey) => Effect.Effect<void>;
+
+    /**
+     * The read marks for Slack of one live queue batch, as its consumer:
+     * answers when each one's queue message should come back.
+     */
+    readonly takeReadMarks: (
+      keys: ReadonlyArray<SlackReadMarkKey>,
+    ) => Effect.Effect<ReadonlyArray<ReadMarkResult>>;
+
+    /**
      * The hourly sweep of the inbox: sends the queue the rows that have not
      * moved for a while, and deletes the rows done with three days ago,
-     * each bounded (`slack/slackInbox.ts`). Logs a
-     * failure; never fails.
+     * each bounded (`slack/slackInbox.ts`), then sends again the read marks
+     * whose queue message was lost. Logs a failure; never fails.
      */
     readonly sweepInbox: Effect.Effect<void>;
 
@@ -802,6 +846,8 @@ export class Slack extends Context.Service<
     takeOutbound: (jobIds) =>
       Effect.succeed(jobIds.map((jobId) => ({ jobId, retryInSeconds: null }))),
     sendToSlack: () => Effect.void,
+    markReadInSlack: () => Effect.void,
+    takeReadMarks: (keys) => Effect.succeed(keys.map((key) => ({ key, retryInSeconds: null }))),
     sweepInbox: Effect.void,
     rewriteAuthors: () => Effect.void,
     takeHistoryStep: () => Effect.succeed({ kind: "ended" }),
@@ -1072,7 +1118,13 @@ export class Slack extends Context.Service<
           details.workspace === null ? null : yield* run(findSlackPeopleSummary(member));
         const channelCount =
           details.workspace === null ? undefined : yield* run(countSlackChannels(member));
-        return toConnection(setUp !== undefined, details, people, channelCount);
+        return toConnection(
+          setUp !== undefined,
+          setUp?.askReadMarks === true,
+          details,
+          people,
+          channelCount,
+        );
       }).pipe(Effect.catchTags(databaseFailures));
 
     /**
@@ -1219,6 +1271,24 @@ export class Slack extends Context.Service<
       withJobToken,
       enqueue: (jobIds) => options.work.enqueueOutbound(jobIds),
       readFile: (workspaceId, fileId) => store.read(fileKeys(workspaceId, fileId).file, undefined),
+    });
+
+    const readMarks = makeSlackReadMarks({
+      run,
+      slackApi,
+      work: options.work,
+      readMarksOn: setUp?.askReadMarks === true,
+      withMarkToken: (key, token, call) =>
+        setUp === undefined
+          ? Effect.fail(new SlackTokenRevoked())
+          : withStoredToken(
+              setUp.tokenKeyBytes,
+              { workspaceId: key.workspaceId, userId: key.userId },
+              token,
+              call,
+            ),
+      tellChanged: (workspaceId) => tellChanged(workspaceId, false),
+      ...(options.sweepOnly === undefined ? {} : { sweepOnly: options.sweepOnly }),
     });
 
     const inbox = makeSlackInbox({
@@ -1841,9 +1911,15 @@ export class Slack extends Context.Service<
 
       ...inbox,
 
+      sweepInbox: inbox.sweepInbox.pipe(Effect.andThen(readMarks.sweep)),
+
       takeOutbound: outbound.take,
 
       sendToSlack: (jobIds) => options.work.enqueueOutbound(jobIds),
+
+      markReadInSlack: readMarks.markSoon,
+
+      takeReadMarks: readMarks.take,
 
       takeHistoryStep: history.step,
 

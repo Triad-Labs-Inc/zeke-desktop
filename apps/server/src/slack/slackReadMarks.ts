@@ -1,0 +1,274 @@
+import {
+  claimSlackReadMark,
+  type Database,
+  type DatabaseError,
+  type EncryptedSlackToken,
+  isSlackTs,
+  isSlackTsAfter,
+  listLostSlackReadMarks,
+  pauseSlackMethod,
+  postponeSlackReadMark,
+  readSlackReadMarkFacts,
+  refuseSlackReadMarks,
+  saveSlackReadMark,
+  slackPauseLeft,
+  type SlackReadMarkKey,
+} from "@zeke/db";
+import {
+  grantsReadMarks,
+  slackReadMarkDelaySeconds,
+  slackReadMarkSpacingSeconds,
+} from "@zeke/shared/slackReadMarks";
+import { Effect, Predicate, type Redacted, Result } from "effect";
+import type { TimeoutError } from "effect/Cause";
+import type { SlackApi, SlackCallFailure } from "./slackApi.ts";
+import type { SlackWork } from "./slackWork.ts";
+
+/**
+ * Read marks, Zeke to Slack, as the live queue's consumer runs them
+ * (`slackReadMarks.ts` in `@zeke/db` says the rules): when a person reads
+ * a channel synced with Slack in Zeke, the mark route hands the queue one
+ * message of ids, and this marks the Slack channel read as them with
+ * `conversations.mark`, at most once a `slackReadMarkSpacingSeconds` per
+ * person and channel.
+ *
+ * Each run, with the person's own token only:
+ *
+ * 1. reads the facts from our rows; nothing goes when the channel is not
+ *    synced, the person has no connected account there, the account did
+ *    not grant the scopes of read marks (`grantsReadMarks`) or Slack
+ *    refused one, this server has them off (`SLACK_READ_MARKS=off`), no
+ *    Slack message is read, or Zeke marked that far already;
+ * 2. reads Slack's own cursor (`conversations.info`'s `last_read`): a
+ *    person who read further in Slack keeps it, never moved back;
+ * 3. marks (`conversations.mark`).
+ *
+ * Slack's `Retry-After` pauses the method for every consumer
+ * (`slack_pauses`); a paused method or Slack out of reach promises the
+ * mark again later; `missing_scope` turns read marks off for that account
+ * and tells the room, so Settings › Slack says so; a dead token marks the
+ * account (`withMarkToken`). Any other refusal ends that mark: the next
+ * read tries again.
+ *
+ * Slack sends nothing back when someone reads in Slack (its `*_marked`
+ * events are RTM only), so reading in Slack does not clear Zeke's unread.
+ *
+ * Logs are fixed sentences: never a name, a `ts`, a token or an id.
+ */
+
+/** What the consumer answers for each read mark it was given. */
+export interface ReadMarkResult {
+  readonly key: SlackReadMarkKey;
+  /** Seconds until its queue message should come back, or `null` to drop it. */
+  readonly retryInSeconds: number | null;
+}
+
+export interface SlackReadMarksDeps {
+  readonly run: <A, E>(query: Effect.Effect<A, E, Database>) => Effect.Effect<A, E | TimeoutError>;
+  readonly slackApi: SlackApi;
+  readonly work: SlackWork;
+  /** Whether this server asks for, and uses, the scopes of read marks (`SLACK_READ_MARKS`). */
+  readonly readMarksOn: boolean;
+  /**
+   * Runs `call` with the stored token of `key`'s person: one that does not
+   * decrypt, or that Slack answers is dead, marks that account and fails
+   * with `SlackTokenRevoked`.
+   */
+  readonly withMarkToken: <A>(
+    key: SlackReadMarkKey,
+    token: EncryptedSlackToken,
+    call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
+  ) => Effect.Effect<A, SlackCallFailure>;
+  /** Tells the workspace's room `SlackChanged` (read marks turned off for someone). */
+  readonly tellChanged: (workspaceId: string) => Effect.Effect<void>;
+  /** The workspaces the sweep acts on; every one when left out (tests name theirs). */
+  readonly sweepOnly?: ReadonlyArray<string>;
+}
+
+/** How long a mark waits when Slack is out of reach. */
+const unavailableWaitSeconds = 60;
+
+/** The most lost marks one hourly sweep sends again. */
+const sweepReadMarks = 200;
+
+/** The key's own string, for coalescing one batch's messages. */
+export const readMarkKeyString = (key: SlackReadMarkKey) =>
+  `${key.workspaceId}:${key.channelId}:${key.userId}`;
+
+export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
+  const { run, slackApi } = deps;
+
+  type Step = { readonly kind: "done" } | { readonly kind: "wait"; readonly seconds: number };
+  const done: Step = { kind: "done" };
+
+  /** A Slack failure as the mark's next step (a rate limit is saved for every consumer first). */
+  const stepOf = (
+    key: SlackReadMarkKey,
+    method: string,
+    failure: SlackCallFailure,
+  ): Effect.Effect<Step, DatabaseError | TimeoutError> =>
+    Effect.gen(function* () {
+      if (Predicate.isTagged(failure, "SlackRateLimited")) {
+        yield* run(pauseSlackMethod(key.workspaceId, method, failure.retryAfterSeconds));
+        yield* Effect.logWarning("A read mark in Slack was rate limited; it waits.");
+        return { kind: "wait", seconds: failure.retryAfterSeconds } as const;
+      }
+      if (Predicate.isTagged(failure, "SlackUnavailable")) {
+        return { kind: "wait", seconds: unavailableWaitSeconds } as const;
+      }
+      yield* Effect.logInfo("A read mark in Slack was not made: Slack refused it.");
+      return done;
+    });
+
+  /** Calls Slack with the person's token; answers the call's result, or the mark's next step. */
+  const callAs = <A>(
+    key: SlackReadMarkKey,
+    token: EncryptedSlackToken,
+    call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
+  ): Effect.Effect<Result.Result<A, SlackCallFailure>> =>
+    deps.withMarkToken(key, token, call).pipe(Effect.result);
+
+  /** One mark of `key`, which this message holds (`claimSlackReadMark` answered `run`). */
+  const mark = (key: SlackReadMarkKey): Effect.Effect<Step, DatabaseError | TimeoutError> =>
+    Effect.gen(function* () {
+      const facts = yield* run(readSlackReadMarkFacts(key));
+      if (
+        !deps.readMarksOn ||
+        facts === undefined ||
+        facts.slackChannelId === null ||
+        facts.account === null ||
+        facts.account.refused ||
+        !grantsReadMarks(facts.account.scopes) ||
+        facts.targetTs === null
+      ) {
+        return done;
+      }
+      const { account, slackChannelId, targetTs } = facts;
+      if (facts.markedTs !== null && !isSlackTsAfter(targetTs, facts.markedTs)) {
+        return done;
+      }
+      const paused = Math.max(
+        yield* run(slackPauseLeft(key.workspaceId, "conversations.info")),
+        yield* run(slackPauseLeft(key.workspaceId, "conversations.mark")),
+      );
+      if (paused > 0) {
+        return { kind: "wait", seconds: paused } as const;
+      }
+      const info = yield* callAs(key, account.token, (token) =>
+        slackApi.channelInfo(token, slackChannelId),
+      );
+      if (Result.isFailure(info)) {
+        return yield* stepOf(key, "conversations.info", info.failure);
+      }
+      const slackAt = info.success.lastRead;
+      if (slackAt !== null && isSlackTs(slackAt) && !isSlackTsAfter(targetTs, slackAt)) {
+        // The person read this far in Slack already: Zeke never moves it back.
+        yield* run(
+          saveSlackReadMark(key, { slackUserId: account.slackUserId, ts: slackAt, called: true }),
+        );
+        return done;
+      }
+      const marked = yield* callAs(key, account.token, (token) =>
+        slackApi.markRead(token, { slackChannelId, ts: targetTs }),
+      );
+      if (Result.isSuccess(marked)) {
+        yield* run(
+          saveSlackReadMark(key, { slackUserId: account.slackUserId, ts: targetTs, called: true }),
+        );
+        return done;
+      }
+      if (Predicate.isTagged(marked.failure, "SlackMissingScope")) {
+        yield* Effect.logInfo("Slack refused read marks for an account; they are off for it.");
+        if (yield* run(refuseSlackReadMarks(key, account.slackUserId))) {
+          yield* deps.tellChanged(key.workspaceId);
+        }
+        return done;
+      }
+      return yield* stepOf(key, "conversations.mark", marked.failure);
+    });
+
+  /** One queue message's key: claimed, and marked when it holds the row. */
+  const takeOne = (key: SlackReadMarkKey): Effect.Effect<ReadMarkResult> =>
+    Effect.gen(function* () {
+      const claim = yield* run(
+        claimSlackReadMark(key, {
+          delaySeconds: slackReadMarkDelaySeconds,
+          spacingSeconds: slackReadMarkSpacingSeconds,
+        }),
+      );
+      if (claim.kind === "gone" || claim.kind === "coalesced") {
+        return { key, retryInSeconds: null };
+      }
+      if (claim.kind === "wait") {
+        return { key, retryInSeconds: claim.seconds };
+      }
+      const step = yield* mark(key);
+      if (step.kind === "done") {
+        return { key, retryInSeconds: null };
+      }
+      return { key, retryInSeconds: yield* run(postponeSlackReadMark(key, step.seconds)) };
+    }).pipe(
+      Effect.catchTags({
+        DatabaseError: (error) =>
+          Effect.logWarning(`A read mark in Slack stopped: ${error.reason} failed.`).pipe(
+            Effect.as({ key, retryInSeconds: unavailableWaitSeconds }),
+          ),
+        TimeoutError: () =>
+          Effect.logWarning("A read mark in Slack stopped: timed out.").pipe(
+            Effect.as({ key, retryInSeconds: unavailableWaitSeconds }),
+          ),
+      }),
+      // Any other failure ends this mark alone, as a fixed sentence.
+      Effect.catchDefect(() =>
+        Effect.logError("A read mark in Slack failed.").pipe(
+          Effect.as({ key, retryInSeconds: null }),
+        ),
+      ),
+    );
+
+  return {
+    /**
+     * The read marks of one batch, each key once: answers when each key's
+     * queue messages should come back (`null` to drop them).
+     */
+    take: (keys: ReadonlyArray<SlackReadMarkKey>): Effect.Effect<ReadonlyArray<ReadMarkResult>> =>
+      Effect.forEach(
+        [...new Map(keys.map((key) => [readMarkKeyString(key), key])).values()],
+        takeOne,
+      ),
+
+    /**
+     * After a read position moved (`markChannelRead` said the channel may
+     * need a mark): hands the live queue one message of ids. Never fails;
+     * a server with read marks off sends nothing.
+     */
+    markSoon: (key: SlackReadMarkKey): Effect.Effect<void> =>
+      deps.readMarksOn ? deps.work.enqueueReadMarks([key]) : Effect.void,
+
+    /** The hourly sweep: sends the queue again the marks whose message was lost. Never fails. */
+    sweep: run(
+      listLostSlackReadMarks({
+        limit: sweepReadMarks,
+        ...(deps.sweepOnly === undefined ? {} : { onlyWorkspaceIds: deps.sweepOnly }),
+      }),
+    ).pipe(
+      Effect.flatMap((lost) =>
+        lost.length === 0
+          ? Effect.void
+          : deps.work
+              .enqueueReadMarks(lost)
+              .pipe(
+                Effect.andThen(
+                  Effect.logInfo(`The Slack sweep sent ${lost.length} read marks again.`),
+                ),
+              ),
+      ),
+      Effect.catchTags({
+        DatabaseError: () => Effect.logWarning("The Slack sweep of read marks failed."),
+        TimeoutError: () => Effect.logWarning("The Slack sweep of read marks timed out."),
+      }),
+    ),
+  };
+};
+
+export type SlackReadMarks = ReturnType<typeof makeSlackReadMarks>;
