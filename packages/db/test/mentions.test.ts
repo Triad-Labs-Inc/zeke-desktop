@@ -26,6 +26,7 @@ import { messageMentions, users, type WorkspaceRole } from "../src/schema.ts";
 import { addWorkspaceMemberForTests, insertMessagesForTests } from "../src/testing.ts";
 import {
   atLocalDatabase,
+  analyzePlanDatabase,
   atPlanDatabase,
   insertUser,
   planTestTimeout,
@@ -424,7 +425,7 @@ describe("the mention count", () => {
             yield* team.send(team.owner, team.generalId, personToken(team.ada));
           }
           const drizzle = drizzleOf(yield* Database);
-          yield* drizzle.execute(sql`analyze message_mentions`);
+          yield* analyzePlanDatabase;
           const member = yield* team.memberOf(team.ada);
           const plan = yield* inTransaction(drizzle, (tx) =>
             Effect.gen(function* () {

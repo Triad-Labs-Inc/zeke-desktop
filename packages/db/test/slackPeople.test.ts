@@ -51,6 +51,7 @@ import {
 import { addWorkspaceMemberForTests, allowSlackRematchForTests } from "../src/testing.ts";
 import {
   atLocalDatabase,
+  analyzePlanDatabase,
   atPlanDatabase,
   insertUser,
   planTestTimeout,
@@ -1583,7 +1584,7 @@ describe("the People tab's matched members", () => {
               from generate_series(1, ${matched.length}) as n`,
             );
           }
-          yield* drizzle.execute(sql`analyze slack_people`);
+          yield* analyzePlanDatabase;
           const plan = yield* inTransaction(drizzle, (tx) =>
             Effect.gen(function* () {
               yield* tx.execute(sql`set local enable_seqscan = off`);

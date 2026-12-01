@@ -78,6 +78,7 @@ import { lockSlackOf } from "../src/slackLock.ts";
 import { addWorkspaceMemberForTests, slackMessageMapForTests } from "../src/testing.ts";
 import {
   atLocalDatabase,
+  analyzePlanDatabase,
   atPlanDatabase,
   insertUser,
   planTestTimeout,
@@ -1591,7 +1592,7 @@ describe("the channel list", () => {
           const team = yield* makeTeam;
           const member = yield* team.memberOf(team.owner);
           const drizzle = drizzleOf(yield* Database);
-          yield* drizzle.execute(sql`analyze slack_links, slack_channels`);
+          yield* analyzePlanDatabase;
           const plan = yield* inTransaction(drizzle, (tx) =>
             Effect.gen(function* () {
               yield* tx.execute(sql`set local enable_seqscan = off`);
@@ -2237,9 +2238,7 @@ describe("the Channels tab's count", () => {
             );
           }
           const drizzle = drizzleOf(yield* Database);
-          // Statistics of the rows just written, and the visibility map an
-          // index-only scan needs (`atPlanDatabase`).
-          yield* drizzle.execute(sql`vacuum (analyze) slack_channels`);
+          yield* analyzePlanDatabase;
           const plan = yield* inTransaction(drizzle, (tx) =>
             Effect.gen(function* () {
               yield* tx.execute(sql`set local enable_seqscan = off`);

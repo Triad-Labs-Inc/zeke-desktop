@@ -37,13 +37,10 @@ import { pageQuery } from "../src/messageRows.ts";
 import { channelSequencesQuery, mainListPageFilter } from "../src/messages.ts";
 import { messageMentions, messages, type WorkspaceRole } from "../src/schema.ts";
 import { threadPageFilter } from "../src/threads.ts";
-import {
-  addWorkspaceMemberForTests,
-  analyzeMessagesForTests,
-  insertMessagesForTests,
-} from "../src/testing.ts";
+import { addWorkspaceMemberForTests, insertMessagesForTests } from "../src/testing.ts";
 import {
   atLocalDatabase,
+  analyzePlanDatabase,
   atPlanDatabase,
   insertUser,
   planTestTimeout,
@@ -809,8 +806,7 @@ describe("the reads that pass over tombstones", () => {
             sql`update messages set deleted_at = now(), text = ''
               where channel_id = ${team.generalId}::uuid and sequence % 7 = 0`,
           );
-          // Statistics of the rows just written (`atPlanDatabase`).
-          yield* analyzeMessagesForTests;
+          yield* analyzePlanDatabase;
           const access = yield* team.accessOf(team.linus, team.generalId);
           const member = yield* team.memberOf(team.linus);
           const latestSequence = 3_001;

@@ -23,13 +23,10 @@ import {
 } from "../src/index.ts";
 import { channelSequencesQuery } from "../src/messages.ts";
 import { channelMembers, users, type WorkspaceRole } from "../src/schema.ts";
-import {
-  addWorkspaceMemberForTests,
-  analyzeMessagesForTests,
-  insertMessagesForTests,
-} from "../src/testing.ts";
+import { addWorkspaceMemberForTests, insertMessagesForTests } from "../src/testing.ts";
 import {
   atLocalDatabase,
+  analyzePlanDatabase,
   atPlanDatabase,
   insertUser,
   planTestTimeout,
@@ -280,8 +277,7 @@ describe("the unread count", () => {
           });
           yield* team.send(team.owner, team.generalId, "after the band");
           const drizzle = drizzleOf(yield* Database);
-          // Statistics of the rows just written (`atPlanDatabase`).
-          yield* analyzeMessagesForTests;
+          yield* analyzePlanDatabase;
           const member = yield* team.memberOf(team.member);
           // As in `threads.test.ts`: index scans only, so the plan shows which
           // index serves the count, whatever statistics the database has

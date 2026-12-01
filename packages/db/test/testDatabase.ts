@@ -1,4 +1,4 @@
-import { inArray } from "drizzle-orm";
+import { inArray, sql } from "drizzle-orm";
 import { drizzle as drizzleOnClient } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { fileURLToPath } from "node:url";
@@ -72,6 +72,19 @@ export const atPlanDatabase = <A, E>(effect: Effect.Effect<A, E, Database | Inse
     () => Effect.promise(() => asAdmin(`drop database if exists "${name}" with (force)`)),
   );
 };
+
+/**
+ * `vacuum (analyze)` of the whole plan database: fresh statistics of every
+ * table, and the visibility maps index-only scans read, right before a plan
+ * test explains. Analyzing only the table a test wrote is not enough: a
+ * table never analyzed is planned from a guess, and autovacuum analyzes the
+ * tables of a new database at a moment of its own, so the same test planned
+ * differently from run to run. Only in {@link atPlanDatabase}: on the
+ * shared database it would wait for every other test.
+ */
+export const analyzePlanDatabase = Effect.gen(function* () {
+  yield* drizzleOf(yield* Database).execute(sql`vacuum (analyze)`);
+});
 
 const migrationsFolder = fileURLToPath(new URL("../migrations", import.meta.url));
 

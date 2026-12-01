@@ -66,6 +66,7 @@ import {
 } from "../src/testing.ts";
 import {
   atLocalDatabase,
+  analyzePlanDatabase,
   atPlanDatabase,
   insertUser,
   planTestTimeout,
@@ -1182,7 +1183,7 @@ describe("the plans", () => {
           yield* rowsOf(2_000, false);
           yield* rowsOf(500, true);
           const drizzle = drizzleOf(yield* Database);
-          yield* drizzle.execute(sql`analyze message_files`);
+          yield* analyzePlanDatabase;
           const access = yield* team.accessOf(team.linus, team.generalId);
           const plans = yield* inTransaction(drizzle, (tx) =>
             Effect.gen(function* () {
