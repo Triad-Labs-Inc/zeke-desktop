@@ -551,9 +551,12 @@ interface EventPlan {
  *   first Zeke hears of it. Not when Slack dispatched it strictly before
  *   the newest `channel_convert_to_public` it sent (`public_event_time`):
  *   it is from while the channel was still private. In the same second it
- *   counts. For a row held private, only one in the same second as that
- *   conversion, or undated, marks it again. Every private mark starts a
- *   fresh read after it, which may make the row public again.
+ *   counts. For a row held private it refreshes the mark
+ *   (`marked_private_at`), so a page fetched while the channel was public
+ *   never saves it public. A row that was public, an event in the same
+ *   second as that conversion, or an undated one, also starts a fresh read
+ *   after the mark, which may make the row public again; a strictly newer
+ *   one is evidence and starts none.
  * - `madePrivate`: the row turns private, and its active link to a public
  *   Zeke channel is turned off ({@link unlinkNowPrivateLinks}), unless
  *   Slack dispatched it strictly before the newest conversion to public.
@@ -694,13 +697,16 @@ export const applySlackChannelEvent = (input: {
               ),
             );
         /**
-         * The row private, noting when, and a fresh read, which starts
-         * after the mark: a mark with no read after it would keep the row
-         * private over every page until the next day's read. Its public
-         * link goes last.
+         * The row private, noting when, so no page of a read started before
+         * makes it public. `restart` also starts a fresh read after the
+         * mark, which may make the row public again: for a mark that may be
+         * wrong (a doubt), and for a row that was public. A mark that is
+         * evidence (an event strictly newer than the conversion to public)
+         * starts none, so joins and leaves one after another never starve a
+         * read. Its public link goes last.
          */
-        const makePrivate = (slackChannelId: string, wasPublic: boolean) => {
-          wantRead("restart");
+        const makePrivate = (slackChannelId: string, wasPublic: boolean, restart: boolean) => {
+          if (restart || wasPublic) wantRead("restart");
           // Shown changed only when it was public: a fresh mark alone shows nothing.
           plan.channelWrites.push(
             setField(slackChannelId, { isPrivate: true, markedPrivateAt: sql`now()` }).pipe(
@@ -722,12 +728,12 @@ export const applySlackChannelEvent = (input: {
           event.inPrivate
         ) {
           const order = orderOf(seconds, row.publicEventTime);
-          // A row held public turns private, unless the event is older than
-          // its conversion to public. A row held private needs nothing when
-          // the event is newer than that conversion; in the same second, or
-          // undated, it may be public in truth: a fresh mark and a read.
-          if (row.isPrivate ? order === "tie" || order === "unknown" : order !== "older") {
-            makePrivate(slackChannelId, !row.isPrivate);
+          // Older than its conversion to public: from before it, nothing.
+          // Newer: it is private now, a mark (a page fetched while it was
+          // public must not save it public). In the same second, or
+          // undated: a mark and a fresh read, which says which is true.
+          if (order !== "older") {
+            makePrivate(slackChannelId, !row.isPrivate, order === "tie" || order === "unknown");
           }
         }
 
@@ -816,7 +822,7 @@ export const applySlackChannelEvent = (input: {
             }
             if (orderOf(seconds, row.publicEventTime) === "older") break;
             // A fresh read even for a row held private: it may be public in truth.
-            makePrivate(event.slackChannelId, !row.isPrivate);
+            makePrivate(event.slackChannelId, !row.isPrivate, true);
             break;
           case "madePublic":
             wantRead("restart");
@@ -1045,11 +1051,13 @@ export const applySlackChannelEvent = (input: {
  * departure from either id goes: one Slack channel, one record of who
  * left it. The person reads correct whatever that removed wrongly.
  *
- * One Slack channel never has two active links. Lock order: the channel
- * rows (an id that changes, or a row deleted, cascades in the same
- * statement into its memberships and links: the foreign keys follow the
- * id, so that cascade is part of the channel step), then departures, then
- * memberships, then links.
+ * One Slack channel never has two active links. Order: the channel rows,
+ * then departures, then memberships, then links. An id that changes, or a
+ * row deleted, cascades in that same statement into its memberships and
+ * links (the foreign keys follow the id), ahead of the departures; that
+ * cannot deadlock: every writer of departures holds the Slack lock, as
+ * this write does, and the only writer of these rows without it,
+ * `forgetSlackMembershipsOf`, deletes memberships and nothing else.
  */
 const mergeChannelIds = (
   tx: Transaction,

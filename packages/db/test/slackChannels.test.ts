@@ -3303,6 +3303,8 @@ describe("the invariant over interleavings of events and pages", () => {
     readonly initial: Truth;
     /** In Slack's order, one second apart. */
     readonly changes: ReadonlyArray<Change>;
+    /** What is true in Slack after the first change: what a mid-way page says. */
+    readonly middle: Truth;
     readonly final: Truth;
   }
   const start: Truth = { memberIn: false, isPrivate: false, isArchived: false, isDeleted: false };
@@ -3311,48 +3313,56 @@ describe("the invariant over interleavings of events and pages", () => {
       name: "joins, then leaves",
       initial: start,
       changes: ["join", "leave"],
+      middle: { ...start, memberIn: true },
       final: start,
     },
     {
       name: "leaves, then joins",
       initial: { ...start, memberIn: true },
       changes: ["leave", "join"],
+      middle: start,
       final: { ...start, memberIn: true },
     },
     {
       name: "made public, then private",
       initial: start,
       changes: ["madePublic", "madePrivate"],
+      middle: start,
       final: { ...start, isPrivate: true },
     },
     {
       name: "made private, then public",
       initial: start,
       changes: ["madePrivate", "madePublic"],
+      middle: { ...start, isPrivate: true },
       final: start,
     },
     {
       name: "a private channel's event, then made public",
       initial: start,
       changes: ["groupRename", "madePublic"],
+      middle: { ...start, isPrivate: true },
       final: start,
     },
     {
       name: "unarchived, then archived",
       initial: start,
       changes: ["unarchive", "archive"],
+      middle: start,
       final: { ...start, isArchived: true },
     },
     {
       name: "archived, then unarchived",
       initial: start,
       changes: ["archive", "unarchive"],
+      middle: { ...start, isArchived: true },
       final: start,
     },
     {
       name: "renamed while private, then deleted",
       initial: start,
       changes: ["groupRename", "delete"],
+      middle: { ...start, isPrivate: true },
       final: { ...start, isPrivate: true, isDeleted: true },
     },
   ];
@@ -3406,8 +3416,11 @@ describe("the invariant over interleavings of events and pages", () => {
 
   for (const scenario of scenarios) {
     for (const order of orders) {
-      for (const stalePage of [false, true]) {
-        it.live(`${scenario.name}, ${order}${stalePage ? ", with a stale page" : ""}`, () =>
+      for (const page of ["none", "stale", "mid-way"] as const) {
+        // A mid-way page is fetched after the first change in Slack's order.
+        if (page === "mid-way" && order !== "in order") continue;
+        const pageName = page === "none" ? "" : `, with a ${page} page`;
+        it.live(`${scenario.name}, ${order}${pageName}`, () =>
           atLocalDatabase(
             Effect.gen(function* () {
               const team = yield* makeTeam;
@@ -3429,24 +3442,33 @@ describe("the invariant over interleavings of events and pages", () => {
                 slackChannelRowId: rowNamed(yield* tabOf(team, team.owner), "inventory").id,
                 target: { kind: "new" },
               });
-              // A read whose pages Slack answered before any of the changes.
-              const stale = stalePage ? yield* startFullRead(team, []) : undefined;
-              const staleStart = stale === undefined ? undefined : yield* readStartOf(team);
-              for (const { change, at } of timed(scenario, order)) {
-                yield* applySlackChannelEvent({
+              const changes = timed(scenario, order);
+              const apply = (change: Change, at: number) =>
+                applySlackChannelEvent({
                   teamId: team.teamId,
                   event: eventOf(change),
                   eventTime: at,
                 });
+              // A read whose pages Slack answered before any change (stale)
+              // or after the first (mid-way).
+              const before = page === "mid-way" ? changes.slice(0, 1) : [];
+              for (const { change, at } of before) {
+                yield* apply(change, at);
+              }
+              const stale = page === "none" ? undefined : yield* startFullRead(team, []);
+              const staleStart = stale === undefined ? undefined : yield* readStartOf(team);
+              const pageTruth = page === "mid-way" ? scenario.middle : scenario.initial;
+              const pagePage = pageOf(pageTruth);
+              for (const { change, at } of changes.slice(before.length)) {
+                yield* apply(change, at);
               }
               if (stale !== undefined && staleStart !== undefined) {
-                // An event that restarts the read fences that run out. A run
-                // that started as early and was not fenced must still lose to
-                // the events: the restarted read's run, started back then.
+                // When an event fenced that run out, the restarted read's run
+                // stands in for it, its start set back to when the stale read began.
                 const probe = yield* saveSlackChannelsMemberPage({
                   lease: stale,
                   slackUserId: "U0000MEM01",
-                  channels: scenario.initial.memberIn ? [initialPage] : [],
+                  channels: pageTruth.memberIn ? [pagePage] : [],
                   nextCursor: null,
                 });
                 let lease = stale;
@@ -3460,7 +3482,7 @@ describe("the invariant over interleavings of events and pages", () => {
                     (yield* saveSlackChannelsMemberPage({
                       lease,
                       slackUserId: "U0000MEM01",
-                      channels: scenario.initial.memberIn ? [initialPage] : [],
+                      channels: pageTruth.memberIn ? [pagePage] : [],
                       nextCursor: null,
                     })).saved,
                   );
@@ -3469,7 +3491,7 @@ describe("the invariant over interleavings of events and pages", () => {
                   (yield* saveSlackChannelsMemberPage({
                     lease,
                     slackUserId: "U0000OWN01",
-                    channels: [initialPage],
+                    channels: [pagePage],
                     nextCursor: null,
                   })).saved,
                 );
@@ -3730,7 +3752,6 @@ describe("a private channel's event in the same second as a conversion to public
             eventTime: 1_700_000_200,
           });
           yield* endAnyRead(team);
-          // A newer one needs nothing: the conversion to public came first.
           const newer = yield* applySlackChannelEvent({
             teamId: team.teamId,
             event: {
@@ -3741,6 +3762,7 @@ describe("a private channel's event in the same second as a conversion to public
             },
             eventTime: 1_700_000_300,
           });
+          // A newer one is evidence: it marks the row again, and starts no read.
           assert.isFalse(newer?.readDue);
           yield* endAnyRead(team);
           const tied = yield* applySlackChannelEvent({
@@ -3803,6 +3825,47 @@ describe("an event time past any real one", () => {
         });
         assert.isTrue(renamed?.readDue);
         assert.strictEqual((yield* namedChannel(team, "C0000DES01")).name, "design-team");
+      }),
+    ),
+  );
+});
+
+describe("a page fetched while the channel was public, saved after a newer private event", () => {
+  it.live("keeps the row private", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam;
+        yield* readUsual(team);
+        assert.isTrue((yield* storedChannel(team, "G0000HIR01")).isPrivate);
+        // Made public: the read starts again.
+        yield* applySlackChannelEvent({
+          teamId: team.teamId,
+          event: { kind: "madePublic", slackChannelId: "G0000HIR01" },
+          eventTime: 1_700_000_200,
+        });
+        const lease = yield* claim(team);
+        assert.isTrue(lease.due);
+        // Its page is fetched while the channel is public. Then the channel
+        // turns private again in Slack with no convert message Zeke hears,
+        // and a private channel's event, newer than the conversion, comes.
+        const outcome = yield* applySlackChannelEvent({
+          teamId: team.teamId,
+          event: {
+            kind: "memberJoined",
+            slackChannelId: "G0000HIR01",
+            slackUserId: "U0000OWN01",
+            inPrivate: true,
+          },
+          eventTime: 1_700_000_300,
+        });
+        assert.isFalse(outcome?.readDue);
+        const saved = yield* saveSlackChannelsListPage({
+          lease,
+          channels: [channel("G0000HIR01", "hiring")],
+          nextCursor: null,
+        });
+        assert.isTrue(saved.saved);
+        assert.isTrue((yield* storedChannel(team, "G0000HIR01")).isPrivate);
       }),
     ),
   );

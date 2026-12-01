@@ -3020,7 +3020,10 @@ the steps are the header of
   of its kind changes nothing; an archive, rename or share in the same
   second, or undated (an `event_time` past the year 3000 counts as
   undated), starts a fresh read, and a share's doubt keeps it shared. A
-  private mark is never set without a fresh read after it. A
+  private channel's event not older than the conversion to public always
+  marks the row private; one in the same second, or undated, also starts
+  a fresh read, while a strictly newer one is evidence and starts none, so
+  joins and leaves one after another never starve a read. A
   link to a new channel reads who to add again under the Slack lock.
 - A private Slack channel is for the people in it in Slack, admins
   included: the tab, its count and the link dialog list one only for
