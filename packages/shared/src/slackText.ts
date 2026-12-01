@@ -272,10 +272,9 @@ class Converter {
 
 /** Code's inside as plain characters: entities read, tokens as their labels. */
 const codeText = (text: string) =>
-  text.replace(/<([^>]*)>/g, (_, inside: string) => tokenInCode(tokenOf(inside))).replace(
-    /&(amp|lt|gt);/g,
-    (entity) => decodeEntities(entity),
-  );
+  text
+    .replace(/<([^>]*)>/g, (_, inside: string) => tokenInCode(tokenOf(inside)))
+    .replace(/&(amp|lt|gt);/g, (entity) => decodeEntities(entity));
 
 /** `text` cut to `messageMaxLength`, ending with `…` when cut, never inside a surrogate pair. */
 const cut = (text: string) => {
@@ -310,7 +309,9 @@ export const slackTextToZeke = (text: string, context: SlackTextContext): string
         index = fence + 3;
         continue;
       }
-      const inside = codeText(text.slice(fence + 3, close)).replace(/^\n/, "").replace(/\n$/, "");
+      const inside = codeText(text.slice(fence + 3, close))
+        .replace(/^\n/, "")
+        .replace(/\n$/, "");
       const before = out === "" || out.endsWith("\n") ? "" : "\n";
       const afterText = text.slice(close + 3);
       const after = afterText === "" || afterText.startsWith("\n") ? "" : "\n";

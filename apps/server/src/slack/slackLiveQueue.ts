@@ -1,6 +1,6 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { RuntimeContext } from "alchemy";
-import { Effect, Schema, Stream } from "effect";
+import { Effect, Option, Schema, Stream } from "effect";
 import type { InboxResult } from "./slackInbound.ts";
 import type { SlackWork } from "./slackWork.ts";
 
@@ -48,7 +48,9 @@ export const connectSlackLiveQueue = Effect.gen(function* () {
         : writer.sendBatch(rowIds.map((rowId) => ({ body: { rowId } }))).pipe(
             Effect.provide(RuntimeContext.phantom),
             Effect.catch(() =>
-              Effect.logWarning("Slack events could not be sent to the queue; the sweep sends them."),
+              Effect.logWarning(
+                "Slack events could not be sent to the queue; the sweep sends them.",
+              ),
             ),
           ),
   };
@@ -65,13 +67,13 @@ export const consumeSlackLiveQueue = (
   queue: Cloudflare.Queues.Queue,
   take: (rowIds: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<InboxResult>>,
 ) =>
-  Cloudflare.Queues.consumeQueueMessages<unknown>(queue, liveQueueSettings, (stream) =>
+  Cloudflare.Queues.consumeQueueMessages(queue, liveQueueSettings, (stream) =>
     Effect.gen(function* () {
       const messages = Array.from(yield* Stream.runCollect(stream));
-      const byRow = new Map<string, Array<Cloudflare.Queues.Message<unknown>>>();
+      const byRow = new Map<string, Array<Cloudflare.Queues.Message>>();
       for (const message of messages) {
         const decoded = decodeLiveMessage(message.body);
-        if (decoded._tag === "None") {
+        if (Option.isNone(decoded)) {
           message.ack();
           continue;
         }

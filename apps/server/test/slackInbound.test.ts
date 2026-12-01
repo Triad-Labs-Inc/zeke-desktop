@@ -17,7 +17,12 @@ import {
   workspaceSlackLinksPath,
 } from "@zeke/shared";
 import { Effect } from "effect";
-import { hasInteractiveParts, isTsAfter, slackClientMessageId, uuidV5 } from "../src/slack/slackInbound.ts";
+import {
+  hasInteractiveParts,
+  isTsAfter,
+  slackClientMessageId,
+  uuidV5,
+} from "../src/slack/slackInbound.ts";
 import { type FakeSlackMessage, signedEventRequest, slackEvents } from "./fakeSlack.ts";
 import {
   connectUntilCode,
@@ -168,7 +173,11 @@ describe("Slack's messages in a linked channel", () => {
       withSlackTeam((team) =>
         Effect.gen(function* () {
           const linked = yield* linkGeneral(team);
-          const event = message(team, { user: dana, text: "Renewal dates for next quarter?", ts: live(1) });
+          const event = message(team, {
+            user: dana,
+            text: "Renewal dates for next quarter?",
+            ts: live(1),
+          });
           yield* deliverAndTake(team, event);
           // Slack's retry of the same event, and a second delivery.
           assert.strictEqual(yield* deliver(team, event, { "x-slack-retry-num": "1" }), 200);
@@ -185,10 +194,7 @@ describe("Slack's messages in a linked channel", () => {
             company: null,
             hasPicture: true,
           });
-          assert.strictEqual(
-            saved.clientMessageId,
-            yield* slackClientMessageId(general, live(1)),
-          );
+          assert.strictEqual(saved.clientMessageId, yield* slackClientMessageId(general, live(1)));
           const told = team.recordedRooms.told.map((entry) => entry.command);
           const notices = told.filter((command) => command.kind === "ChannelMessage");
           assert.strictEqual(notices.length, 1);
@@ -224,10 +230,14 @@ describe("Slack's messages in a linked channel", () => {
           assert.strictEqual(first?.author?.userId, team.ada.user.id);
           assert.isNull(first?.slackAuthor ?? null);
           assert.strictEqual(first?.text, "Morning *all*");
-          assert.strictEqual(second?.text, `<@${team.ada.user.id}> can you look? \\<!here> is not a ping`);
-          assert.deepStrictEqual(second?.mentions?.people.map((person) => person.userId), [
-            team.ada.user.id,
-          ]);
+          assert.strictEqual(
+            second?.text,
+            `<@${team.ada.user.id}> can you look? \\<!here> is not a ping`,
+          );
+          assert.deepStrictEqual(
+            second?.mentions?.people.map((person) => person.userId),
+            [team.ada.user.id],
+          );
           assert.isFalse(second?.mentions?.here ?? true);
           const forAda = yield* mainList(team, linked, team.ada);
           assert.isTrue(forAda[1]?.mentionsReader);
@@ -334,21 +344,45 @@ describe("Slack's messages in a linked channel", () => {
           team.recordedRooms.told.splice(0);
           yield* deliverAndTake(
             team,
-            slackEvents.messageChanged(teamId, general, { user: dana, text: "First", ts: live(1) }, live(5)),
+            slackEvents.messageChanged(
+              teamId,
+              general,
+              { user: dana, text: "First", ts: live(1) },
+              live(5),
+            ),
             // Slack's language detection: the same text again.
-            slackEvents.messageChanged(teamId, general, { user: dana, text: "First", ts: live(1) }, live(6)),
+            slackEvents.messageChanged(
+              teamId,
+              general,
+              { user: dana, text: "First", ts: live(1) },
+              live(6),
+            ),
             // An edit of a live message Zeke never saw: saved as it is now.
-            slackEvents.messageChanged(teamId, general, { user: dana, text: "Unseen", ts: live(2) }, live(7)),
+            slackEvents.messageChanged(
+              teamId,
+              general,
+              { user: dana, text: "Unseen", ts: live(2) },
+              live(7),
+            ),
             // An edit of a history message: the history copy brings it.
-            slackEvents.messageChanged(teamId, general, { user: dana, text: "Old", ts: boundary }, live(8)),
+            slackEvents.messageChanged(
+              teamId,
+              general,
+              { user: dana, text: "Old", ts: boundary },
+              live(8),
+            ),
           );
-          const texts = (yield* mainList(team, linked)).map((entry) => [entry.text, entry.editedAt !== null]);
+          const texts = (yield* mainList(team, linked)).map((entry) => [
+            entry.text,
+            entry.editedAt !== null,
+          ]);
           assert.deepStrictEqual(texts, [
             ["First", true],
             ["Unseen", false],
           ]);
           assert.strictEqual(
-            team.recordedRooms.told.filter((entry) => entry.command.kind === "MessagesChanged").length,
+            team.recordedRooms.told.filter((entry) => entry.command.kind === "MessagesChanged")
+              .length,
             1,
           );
 
@@ -421,9 +455,16 @@ describe("Slack's messages in a linked channel", () => {
         Effect.gen(function* () {
           const linked = yield* linkGeneral(team);
           const teamId = team.slack.teams.test.id;
-          yield* deliverAndTake(team, message(team, { user: team.slack.people.ada.id, text: "Ship it", ts: live(1) }));
+          yield* deliverAndTake(
+            team,
+            message(team, { user: team.slack.people.ada.id, text: "Ship it", ts: live(1) }),
+          );
           team.recordedRooms.told.splice(0);
-          const react = (user: string, reaction: string, type: "reaction_added" | "reaction_removed" = "reaction_added") =>
+          const react = (
+            user: string,
+            reaction: string,
+            type: "reaction_added" | "reaction_removed" = "reaction_added",
+          ) =>
             slackEvents.reaction(teamId, { type, user, reaction, channel: general, ts: live(1) });
           yield* deliverAndTake(
             team,
@@ -468,7 +509,11 @@ describe("Slack's messages in a linked channel", () => {
       withSlackTeam((team) =>
         Effect.gen(function* () {
           const linked = yield* linkGeneral(team);
-          team.slack.addUser({ id: "U0000NEW01", teamId: team.slack.teams.test.id, realName: "Newcomer Example" });
+          team.slack.addUser({
+            id: "U0000NEW01",
+            teamId: team.slack.teams.test.id,
+            realName: "Newcomer Example",
+          });
           team.slack.rateLimitNext("users.info", 42);
           const first = yield* deliverAndTake(
             team,
@@ -482,7 +527,10 @@ describe("Slack's messages in a linked channel", () => {
             message(team, { user: "U0000NEW02", text: "Hi too", ts: live(2) }),
           );
           assert.isAtLeast(second[0]?.retryInSeconds ?? 0, 40);
-          const due = yield* onDatabase(team.database, makeSlackEventsDueForTests(team.workspaceId));
+          const due = yield* onDatabase(
+            team.database,
+            makeSlackEventsDueForTests(team.workspaceId),
+          );
           yield* team.slackService.takeEvents(due);
           assert.deepStrictEqual(
             (yield* mainList(team, linked)).map((entry) => entry.text),
@@ -499,10 +547,20 @@ describe("Slack's messages in a linked channel", () => {
       withSlackTeam((team) =>
         Effect.gen(function* () {
           const linked = yield* linkGeneral(team);
-          team.slack.addUser({ id: "U0000NEW01", teamId: team.slack.teams.test.id, realName: "Newcomer Example" });
+          team.slack.addUser({
+            id: "U0000NEW01",
+            teamId: team.slack.teams.test.id,
+            realName: "Newcomer Example",
+          });
           team.slack.revokePerson(team.slack.people.ada.id);
-          yield* deliverAndTake(team, message(team, { user: "U0000NEW01", text: "Hi all", ts: live(1) }));
-          assert.strictEqual(only(yield* mainList(team, linked)).slackAuthor?.name, "Newcomer Example");
+          yield* deliverAndTake(
+            team,
+            message(team, { user: "U0000NEW01", text: "Hi all", ts: live(1) }),
+          );
+          assert.strictEqual(
+            only(yield* mainList(team, linked)).slackAuthor?.name,
+            "Newcomer Example",
+          );
           assert.isTrue(
             team.recordedRooms.told.some((entry) => entry.command.kind === "SlackChanged"),
           );
@@ -517,7 +575,11 @@ describe("Slack's messages in a linked channel", () => {
       withSlackTeam((team) =>
         Effect.gen(function* () {
           yield* linkGeneral(team);
-          team.slack.addUser({ id: "U0000NEW01", teamId: team.slack.teams.test.id, realName: "Newcomer Example" });
+          team.slack.addUser({
+            id: "U0000NEW01",
+            teamId: team.slack.teams.test.id,
+            realName: "Newcomer Example",
+          });
           team.slack.rateLimitNext("users.info", 5);
           yield* deliverAndTake(
             team,
@@ -564,16 +626,16 @@ describe("the consumer's parts", () => {
   );
 
   it("knows an app's buttons and menus", () => {
-    assert.isTrue(
-      hasInteractiveParts({ ts: "1.1", blocks: [{ type: "actions", elements: [] }] }),
-    );
+    assert.isTrue(hasInteractiveParts({ ts: "1.1", blocks: [{ type: "actions", elements: [] }] }));
     assert.isTrue(
       hasInteractiveParts({
         ts: "1.1",
         blocks: [{ type: "section", accessory: { type: "static_select" } }],
       }),
     );
-    assert.isTrue(hasInteractiveParts({ ts: "1.1", attachments: [{ actions: [{ type: "button" }] }] }));
+    assert.isTrue(
+      hasInteractiveParts({ ts: "1.1", attachments: [{ actions: [{ type: "button" }] }] }),
+    );
     assert.isFalse(hasInteractiveParts({ ts: "1.1", blocks: [{ type: "section" }] }));
   });
 });

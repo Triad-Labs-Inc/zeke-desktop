@@ -85,9 +85,7 @@ describe("slackTextToZeke", () => {
     expect(convert("<!channel> <!here> <!everyone>")).toBe("<!channel> <!here> <!channel>");
     expect(convert("<!here|@here> now")).toBe("<!here> now");
     expect(convert("<!subteam^S0000ENG01|@engineers>")).toBe("@engineers");
-    expect(convert("<!date^1392734382^{date_short}|Feb 18, 2014 PST>")).toBe(
-      "Feb 18, 2014 PST",
-    );
+    expect(convert("<!date^1392734382^{date_short}|Feb 18, 2014 PST>")).toBe("Feb 18, 2014 PST");
   });
 
   it("turns standard emoji names into emoji, and leaves custom ones", () => {
@@ -119,9 +117,10 @@ describe("slackTextToZeke", () => {
 
 describe("slackUserIdsIn", () => {
   it("lists each person once, in order", () => {
-    expect(slackUserIdsIn("<@U0000ADA01> <@U0000DAN01|dana> <@U0000ADA01> <#C0000GEN01>")).toEqual(
-      ["U0000ADA01", "U0000DAN01"],
-    );
+    expect(slackUserIdsIn("<@U0000ADA01> <@U0000DAN01|dana> <@U0000ADA01> <#C0000GEN01>")).toEqual([
+      "U0000ADA01",
+      "U0000DAN01",
+    ]);
   });
 });
 

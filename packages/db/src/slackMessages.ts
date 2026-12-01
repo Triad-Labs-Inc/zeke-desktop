@@ -207,7 +207,9 @@ export const saveSlackApp = (
         }
         const name = cleanText(app.name, slackPersonNameMaxLength) || "Slack app";
         const imageUrl =
-          app.imageUrl !== null && app.imageUrl.startsWith("https://") && app.imageUrl.length <= 1024
+          app.imageUrl !== null &&
+          app.imageUrl.startsWith("https://") &&
+          app.imageUrl.length <= 1024
             ? app.imageUrl
             : null;
         const [inserted] = yield* tx
@@ -298,10 +300,16 @@ export const listSlackChannelReaders = (
           eq(slackWorkspaces.slackTeamId, linked.teamId),
         ),
       )
-      .orderBy(sql`(${slackChannelMembers.slackUserId} is not null) desc`, asc(slackAccounts.connectedAt))
+      .orderBy(
+        sql`(${slackChannelMembers.slackUserId} is not null) desc`,
+        asc(slackAccounts.connectedAt),
+      )
       .pipe(Effect.mapError(toDatabaseError));
     return rows.flatMap((row) =>
-      row.ciphertext === null || row.iv === null || row.keyVersion === null || (row.isPrivate && !row.inChannel)
+      row.ciphertext === null ||
+      row.iv === null ||
+      row.keyVersion === null ||
+      (row.isPrivate && !row.inChannel)
         ? []
         : [
             {
@@ -394,9 +402,7 @@ const lockLinked = (tx: Transaction, linked: LinkedChannel, seenTs: string | nul
       )
       .returning({ id: slackLinks.id })
       .pipe(Effect.mapError(toDatabaseError));
-    return link === undefined
-      ? undefined
-      : { kind: channel.kind, visibility: channel.visibility };
+    return link === undefined ? undefined : { kind: channel.kind, visibility: channel.visibility };
   });
 
 /** What {@link sendSlackMessage} did. */
@@ -875,7 +881,9 @@ export const findSlackPeopleNamed = (
           activeMember,
         ),
       )
-      .where(and(eq(slackPeople.workspaceId, linked.workspaceId), inArray(slackPeople.slackUserId, ids)))
+      .where(
+        and(eq(slackPeople.workspaceId, linked.workspaceId), inArray(slackPeople.slackUserId, ids)),
+      )
       .pipe(Effect.mapError(toDatabaseError));
     return rows.flatMap((row) =>
       row.slackUserId === null

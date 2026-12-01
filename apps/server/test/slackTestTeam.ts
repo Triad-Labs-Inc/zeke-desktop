@@ -137,9 +137,7 @@ export const withSlackTeam = <A, E>(
         withSetUp,
         queued,
         takeQueued,
-      }).pipe(
-        Effect.provide(Logger.layer([collectLogs])),
-      );
+      }).pipe(Effect.provide(Logger.layer([collectLogs])));
     }),
   );
 

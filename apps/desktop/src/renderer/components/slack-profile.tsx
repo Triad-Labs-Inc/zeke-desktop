@@ -27,9 +27,27 @@ import { createPopoverController, Popover, PopoverContent } from "./ui/popover.t
 export const slackAuthorKeyOf = (author: SlackAuthorView | undefined) =>
   author === undefined ? null : JSON.stringify(author);
 
+/** Whether `value` is a Slack author as {@link slackAuthorKeyOf} wrote it. */
+const isSlackAuthor = (value: unknown): value is SlackAuthorView =>
+  typeof value === "object" &&
+  value !== null &&
+  "slackPersonId" in value &&
+  typeof value.slackPersonId === "string" &&
+  "name" in value &&
+  typeof value.name === "string" &&
+  "kind" in value &&
+  (value.kind === "person" || value.kind === "app") &&
+  "company" in value &&
+  (value.company === null || typeof value.company === "string");
+
 /** A row's Slack author back from {@link slackAuthorKeyOf}. */
-export const slackAuthorOfKey = (key: string | null): SlackAuthorView | null =>
-  key === null ? null : (JSON.parse(key) as SlackAuthorView);
+export const slackAuthorOfKey = (key: string | null): SlackAuthorView | null => {
+  if (key === null) {
+    return null;
+  }
+  const value: unknown = JSON.parse(key);
+  return isSlackAuthor(value) ? value : null;
+};
 
 /** The tint of someone only in Slack: from their Slack person's id, never a member's. */
 const tintOf = (author: SlackAuthorView) => avatarTint(`slack:${author.slackPersonId}`);

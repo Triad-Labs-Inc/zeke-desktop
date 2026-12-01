@@ -92,7 +92,12 @@ const dana = {
   kind: "person",
   company: null,
 } as const;
-const pat = { slackPersonId: "s-pat", name: "Pat Partner", kind: "person", company: "Example Partner" } as const;
+const pat = {
+  slackPersonId: "s-pat",
+  name: "Pat Partner",
+  kind: "person",
+  company: "Example Partner",
+} as const;
 const northwind = {
   slackPersonId: "s-northwind",
   name: "Northwind Alerts",

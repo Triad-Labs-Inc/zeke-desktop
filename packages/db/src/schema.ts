@@ -1965,10 +1965,7 @@ export const slackInbox = pgTable(
     index("slack_inbox_workspace_id_idx").on(table.workspaceId),
     check("slack_inbox_state_check", sql`${table.state} in ${valueList(slackInboxStates)}`),
     check("slack_inbox_attempts_check", sql`${table.attempts} >= 0`),
-    check(
-      "slack_inbox_done_check",
-      sql`(${table.state} = 'queued') = (${table.doneAt} is null)`,
-    ),
+    check("slack_inbox_done_check", sql`(${table.state} = 'queued') = (${table.doneAt} is null)`),
   ],
 );
 
@@ -2034,10 +2031,7 @@ export const slackMessages = pgTable(
     uniqueIndex("slack_messages_message_id_idx")
       .on(table.messageId)
       .where(sql`${table.messageId} is not null`),
-    check(
-      "slack_messages_origin_check",
-      sql`${table.origin} in ${valueList(slackMessageOrigins)}`,
-    ),
+    check("slack_messages_origin_check", sql`${table.origin} in ${valueList(slackMessageOrigins)}`),
     check(
       "slack_messages_shape_check",
       sql`${table.messageId} is not null or ${table.deletedAt} is not null`,

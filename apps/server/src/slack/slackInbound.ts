@@ -106,7 +106,10 @@ const slackMessageNamespace = "c32acdb5-2379-4a93-9bfc-dd929d64d9a5";
 export const uuidV5 = (namespace: string, name: string) =>
   Effect.promise(async () => {
     const space = Uint8Array.from(
-      namespace.replaceAll("-", "").match(/../g)?.map((pair) => Number.parseInt(pair, 16)) ?? [],
+      namespace
+        .replaceAll("-", "")
+        .match(/../g)
+        ?.map((pair) => Number.parseInt(pair, 16)) ?? [],
     );
     const named = new TextEncoder().encode(name);
     const input = new Uint8Array(space.length + named.length);
@@ -384,10 +387,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
   /** Slack's text as Zeke Markdown, with the people it names read from our rows. */
   const zekeTextOf = (linked: LinkedChannel, slackText: string, attempts: number) =>
     Effect.gen(function* () {
-      const named = yield* query(
-        findSlackPeopleNamed(linked, slackUserIdsIn(slackText)),
-        attempts,
-      );
+      const named = yield* query(findSlackPeopleNamed(linked, slackUserIdsIn(slackText)), attempts);
       const people = new Map(named.map((person) => [person.slackUserId, person]));
       return slackTextToZeke(slackText, {
         person: (slackUserId) => {
@@ -408,6 +408,33 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
 
   const tellOf = <A, E>(effect: Effect.Effect<A, E, Rooms>) =>
     effect.pipe(Effect.provideService(Rooms, rooms));
+
+  /**
+   * A reply whose parent is not in Zeke: a live parent is read from Slack
+   * and saved, then the reply; a parent from before the link (or one read
+   * already) waits for the history copy.
+   */
+  const waitForParent = (
+    linked: LinkedChannel,
+    message: SlackMessage,
+    threadTs: string | null,
+    attempts: number,
+    parentFetched: boolean,
+  ): Effect.Effect<void, RetryLater> =>
+    Effect.gen(function* () {
+      if (threadTs === null || parentFetched || !isLive(linked, threadTs)) {
+        return yield* new RetryLater({ seconds: backoffSeconds(attempts) });
+      }
+      const parent = yield* readSlack(linked, "conversations.history", attempts, (token) =>
+        slackApi.messageAt(token, { slackChannelId: linked.slackChannelId, ts: threadTs }),
+      );
+      const decoded = Option.flatMap(parent, decodeMessage);
+      if (Option.isNone(decoded)) {
+        return yield* Effect.void;
+      }
+      yield* create(linked, decoded.value, attempts, true);
+      return yield* create(linked, message, attempts, true);
+    });
 
   /**
    * Saves `message` of the linked channel as a new Zeke message (see the
@@ -461,7 +488,9 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           threadTs,
           alsoInChannel: message.subtype === "thread_broadcast",
           openInSlackUrl:
-            openInSlackUrl !== null && openInSlackUrl.startsWith("https://") ? openInSlackUrl : null,
+            openInSlackUrl !== null && openInSlackUrl.startsWith("https://")
+              ? openInSlackUrl
+              : null,
           onlineUserIds: yield* onlineFor(linked, text),
         }),
         attempts,
@@ -470,21 +499,9 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         case "sent":
           yield* tellOf(tellChannelMessage(outcome.place, outcome.sent));
           return;
-        case "parent-missing": {
-          if (threadTs === null || parentFetched || !isLive(linked, threadTs)) {
-            // The parent is the history copy's: wait for it.
-            return yield* new RetryLater({ seconds: backoffSeconds(attempts) });
-          }
-          const parent = yield* readSlack(linked, "conversations.history", attempts, (token) =>
-            slackApi.messageAt(token, { slackChannelId: linked.slackChannelId, ts: threadTs }),
-          );
-          const decoded = Option.flatMap(parent, decodeMessage);
-          if (Option.isNone(decoded)) {
-            return;
-          }
-          yield* create(linked, decoded.value, attempts, true);
-          return yield* create(linked, message, attempts, true);
-        }
+        case "parent-missing":
+          yield* waitForParent(linked, message, threadTs, attempts, parentFetched);
+          return;
         default:
           return;
       }
@@ -501,7 +518,8 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
   const edit = (linked: LinkedChannel, message: SlackMessage, attempts: number) =>
     Effect.gen(function* () {
       if (message.subtype === "tombstone") {
-        return yield* remove(linked, message.ts, attempts);
+        yield* remove(linked, message.ts, attempts);
+        return;
       }
       const text = yield* zekeTextOf(linked, slackTextOf(message), attempts);
       if (text.trim() === "") {
@@ -602,11 +620,11 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       }
       if (outcome.kind === "changed") {
         yield* tellOf(
-          tellReactionChanged(
-            { ...outcome.place, userId: reactor.matchedUserId },
-            outcome.change,
-            { emoji, added: on, message: outcome.message },
-          ),
+          tellReactionChanged({ ...outcome.place, userId: reactor.matchedUserId }, outcome.change, {
+            emoji,
+            added: on,
+            message: outcome.message,
+          }),
         );
       }
     });
@@ -638,13 +656,15 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
    */
   const take = (rowIds: ReadonlyArray<string>): Effect.Effect<ReadonlyArray<InboxResult>> =>
     Effect.gen(function* () {
-      const claimed = yield* deps.run(claimSlackInboxRows(rowIds)).pipe(
-        Effect.catch(() =>
-          Effect.logWarning("The Slack inbox could not be read; the queue tries again.").pipe(
-            Effect.as(null),
+      const claimed = yield* deps
+        .run(claimSlackInboxRows(rowIds))
+        .pipe(
+          Effect.catch(() =>
+            Effect.logWarning("The Slack inbox could not be read; the queue tries again.").pipe(
+              Effect.as(null),
+            ),
           ),
-        ),
-      );
+        );
       if (claimed === null) {
         return rowIds.map((rowId) => ({ rowId, retryInSeconds: 30 }));
       }
@@ -664,13 +684,15 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
             ),
           ),
         );
-        const dueAgain = yield* deps.run(settleSlackInboxRow(row.id, outcome)).pipe(
-          Effect.catch(() =>
-            Effect.logWarning("A Slack event could not be settled; the sweep finds it.").pipe(
-              Effect.as(false),
+        const dueAgain = yield* deps
+          .run(settleSlackInboxRow(row.id, outcome))
+          .pipe(
+            Effect.catch(() =>
+              Effect.logWarning("A Slack event could not be settled; the sweep finds it.").pipe(
+                Effect.as(false),
+              ),
             ),
-          ),
-        );
+          );
         due.set(row.id, dueAgain && outcome.kind === "retry" ? outcome.delaySeconds : null);
       }
       if (claimed.length > 0) {

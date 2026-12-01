@@ -421,7 +421,10 @@ export interface SlackBot {
 
 /** The `ts` of a message object Slack answered, or `undefined`. */
 const tsOf = (message: unknown) =>
-  typeof message === "object" && message !== null && "ts" in message && typeof message.ts === "string"
+  typeof message === "object" &&
+  message !== null &&
+  "ts" in message &&
+  typeof message.ts === "string"
     ? message.ts
     : undefined;
 
@@ -505,9 +508,13 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
       HistoryAnswer,
     ).pipe(Effect.map((answer) => answer.messages[0]?.ts ?? null)),
   userInfo: (token, slackUserId) =>
-    callSlack(fetch, "users.info", { kind: "token", token }, { user: slackUserId }, UserInfoAnswer).pipe(
-      Effect.map((answer) => answer.user),
-    ),
+    callSlack(
+      fetch,
+      "users.info",
+      { kind: "token", token },
+      { user: slackUserId },
+      UserInfoAnswer,
+    ).pipe(Effect.map((answer) => answer.user)),
   botInfo: (token, botId) =>
     callSlack(fetch, "bots.info", { kind: "token", token }, { bot: botId }, BotInfoAnswer).pipe(
       Effect.map(({ bot }) => ({

@@ -9,7 +9,6 @@ import {
   eq,
   getColumns,
   inArray,
-  isNotNull,
   type SQL,
   type SQLWrapper,
   sql,
@@ -388,10 +387,8 @@ export interface MessageRow {
   /** The files with their details, unchecked; `null` for a row with none, or deleted. */
   readonly files: unknown;
   readonly slackAuthorId: string | null;
-  readonly slackAuthorName: string | null;
-  readonly slackAuthorKind: "person" | "app" | null;
-  readonly slackAuthorCompany: string | null;
-  readonly slackAuthorHasPicture: boolean | null;
+  /** The Slack author read with it, unchecked; `null` for a row not from Slack. */
+  readonly slackAuthor: unknown;
   readonly openInSlackUrl: string | null;
 }
 
@@ -450,6 +447,15 @@ const FilesRow = Schema.Array(
 );
 
 const decodeFiles = Schema.decodeUnknownSync(FilesRow);
+
+const SlackAuthorRow = Schema.Struct({
+  name: Schema.String,
+  kind: Schema.Literals(["person", "app"]),
+  company: Schema.NullOr(Schema.String),
+  hasPicture: Schema.Boolean,
+});
+
+const decodeSlackAuthor = Schema.decodeUnknownSync(SlackAuthorRow);
 
 const decodeStoredMentions = Schema.decodeUnknownSync(StoredMentionsRow);
 const decodeMentionPeople = Schema.decodeUnknownSync(MentionPeopleRow);
@@ -661,16 +667,9 @@ export const toChannelMessages = (
           deleted ||
           row.authorUserId !== null ||
           row.slackAuthorId === null ||
-          row.slackAuthorName === null ||
-          row.slackAuthorKind === null
+          row.slackAuthor === null
             ? null
-            : {
-                slackPersonId: row.slackAuthorId,
-                name: row.slackAuthorName,
-                kind: row.slackAuthorKind,
-                company: row.slackAuthorCompany,
-                hasPicture: row.slackAuthorHasPicture === true,
-              },
+            : { slackPersonId: row.slackAuthorId, ...decodeSlackAuthor(row.slackAuthor) },
         openInSlackUrl: deleted ? null : row.openInSlackUrl,
       };
     });
@@ -776,13 +775,20 @@ export const selectMessages = (
       ...getColumns(page),
       authorName: users.name,
       authorImage: users.image,
-      slackAuthorName: slackPeople.name,
-      slackAuthorKind: slackPeople.kind,
-      slackAuthorCompany: sql<
-        string | null
-      >`case when ${slackPeople.isExternal} then ${slackPeople.companyName} end`,
-      slackAuthorHasPicture: sql<boolean | null>`${slackPeople.imageUrl} is not null`,
-      openInSlackUrl: slackMessages.openInSlackUrl,
+      // Only a row from Slack has either: each one lookup by a primary or
+      // unique key, never run for the rest (the `case`).
+      slackAuthor: sql<unknown>`case when ${page.slackAuthorId} is null then null else (
+        select json_build_object(
+          'name', author.name, 'kind', author.kind,
+          'company', case when author.is_external then author.company_name end,
+          'hasPicture', author.image_url is not null)
+        from ${slackPeople} as author
+        where author.id = ${page.slackAuthorId}
+      ) end`,
+      openInSlackUrl: sql<string | null>`case when ${page.slackAuthorId} is null then null else (
+        select mapped.open_in_slack_url from ${slackMessages} as mapped
+        where mapped.message_id = ${page.id}
+      ) end`,
       parentSequence: parents.sequence,
       parentExcerpt: sql<string | null>`left(${parents.text}, ${excerptLength})`,
       parentExcerptCut: sql<boolean | null>`char_length(${parents.text}) > ${excerptLength}`,
@@ -844,13 +850,6 @@ export const selectMessages = (
     })
     .from(page)
     .leftJoin(users, eq(users.id, page.authorUserId))
-    // Only a message from Slack has either: its Slack author by their
-    // primary key, and its map row by the message's unique index.
-    .leftJoin(slackPeople, eq(slackPeople.id, page.slackAuthorId))
-    .leftJoin(
-      slackMessages,
-      and(isNotNull(page.slackAuthorId), eq(slackMessages.messageId, page.id)),
-    )
     .leftJoin(
       readerMentions,
       and(eq(readerMentions.messageId, page.id), eq(readerMentions.userId, access.userId)),

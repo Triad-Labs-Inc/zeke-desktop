@@ -674,7 +674,9 @@ export class Slack extends Context.Service<
      * The live queue's consumer (`slack/slackInbound.ts`): works one batch
      * of stored events and answers when each queue message should come back.
      */
-    readonly takeEvents: (rowIds: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<InboxResult>>;
+    readonly takeEvents: (
+      rowIds: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyArray<InboxResult>>;
 
     /**
      * The hourly sweep of the inbox: sends the queue the rows that have not
@@ -710,7 +712,8 @@ export class Slack extends Context.Service<
     appUninstalled: () => Effect.fail(workspacesUnavailable),
     sweep: Effect.succeed([]),
     receiveEvent: () => Effect.succeed(false),
-    takeEvents: (rowIds) => Effect.succeed(rowIds.map((rowId) => ({ rowId, retryInSeconds: null }))),
+    takeEvents: (rowIds) =>
+      Effect.succeed(rowIds.map((rowId) => ({ rowId, retryInSeconds: null }))),
     sweepInbox: Effect.void,
   });
 
@@ -1569,13 +1572,17 @@ export class Slack extends Context.Service<
 
       receiveEvent: (input) =>
         run(storeSlackEvent(input)).pipe(
-          Effect.tap((rowId) => (rowId === undefined ? Effect.void : options.work.enqueue([rowId]))),
+          Effect.tap((rowId) =>
+            rowId === undefined ? Effect.void : options.work.enqueue([rowId]),
+          ),
           Effect.as(true),
           Effect.catchTags({
             DatabaseError: () =>
               Effect.logWarning("A Slack event could not be stored.").pipe(Effect.as(false)),
             TimeoutError: () =>
-              Effect.logWarning("A Slack event could not be stored in time.").pipe(Effect.as(false)),
+              Effect.logWarning("A Slack event could not be stored in time.").pipe(
+                Effect.as(false),
+              ),
           }),
         ),
 

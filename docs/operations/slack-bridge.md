@@ -130,8 +130,20 @@ the Slack app and giving the server its secrets is
   (the workspace shows as disconnected by Slack), `user_change` and
   `team_join` (one person saved again), and the channel events (a
   rename, an archive, a delete, a share, a new channel id, a channel made
-  private, connected people joining or leaving); every other event is
-  answered and dropped.
+  private, connected people joining or leaving). Messages and reactions
+  go through the live queue (below); every other event is answered and
+  dropped.
+- **Messages from Slack.** A `message`, `reaction_added` or
+  `reaction_removed` event is stored in the database (`slack_inbox`) and
+  its row's id sent to the Cloudflare Queue `zeke-desktop-slack-live`,
+  which the same Worker consumes one batch at a time, in Slack's order.
+  A message in a linked channel after the link's newest message becomes
+  a Zeke message (older ones are the history copy's), and its edits,
+  deletes and reactions follow. Someone Zeke has not read yet is read
+  once from Slack (`users.info`, `team.info` for another company's name,
+  `bots.info` for an app). Nothing is ever written to Slack from this
+  path. Files in a message are not carried yet: a message of files
+  alone is skipped, one with text keeps its text.
 
 ## Without Slack
 
@@ -164,6 +176,41 @@ with one line. Each means Slack sends Zeke nothing from that channel:
 
 If every connected person's token was ended by Slack, every link shows
 the first line: people connect their own accounts again.
+
+## The live queue
+
+The queue is declared by the Stack for a Worker with a database, so
+`alchemy deploy` creates it, and `alchemy dev` runs it locally. A row
+that waits (Slack's rate limit, a reply whose thread is not in Zeke yet,
+Slack or the database unreachable) is tried again with a delay: Slack's
+`Retry-After`, else 30 seconds doubling to an hour. Slack's limits are
+per method and Slack workspace, so a pause is saved (`slack_pauses`) and
+every event that needs that method waits it out together. After 12
+tries a row is `failed` and left; the next events are not held up by it.
+
+The hourly sweep sends the queue again any row due for ten minutes that
+nothing is working on (a queue message lost to a deploy), up to 500 a
+run, and deletes rows done with or failed more than three days ago, up
+to 5,000 a run. A row done with keeps no message text.
+
+What to look at:
+
+- **A backlog.** `select state, count(*) from slack_inbox group by state`
+  in the database: many `queued` rows that stay means the consumer is not
+  running (check the queue's consumer in Cloudflare's dashboard, and the
+  Worker's logs for "The Slack inbox took N events.").
+- **Rows stuck in `queued`.** `select attempts, next_try_at from
+slack_inbox where state = 'queued' order by next_try_at limit 20`. A
+  high attempt count with a `slack_pauses` row is Slack's rate limit; a
+  reply waiting for history waits until the history copy brings its
+  thread, and then fails after 12 tries if it never does.
+- **`failed` rows.** Each is a Slack event Zeke gave up on. The logs say
+  why in fixed sentences ("A Slack read was rate limited; the event
+  waits.", "A Slack event could not be handled; it is tried again
+  later.").
+- **Messages from someone with no name.** Their author could not be read
+  from Slack: nobody connected could read the channel ("Needs
+  attention" in Settings › Slack › Channels), or `users:read` is missing.
 
 ## When something is wrong
 
