@@ -200,6 +200,11 @@ describe("edited messages", () => {
       event: { _tag: "PeopleAdded", people: [], sharedHistory: false },
     };
     expect(toMessageView(line, "ada").canEdit).toBe(false);
+    // Their own from Slack: changed in Slack until Zeke sends changes there.
+    const fromSlack = toMessageView({ ...own, fromSlack: true }, "ada");
+    expect(fromSlack.canEdit).toBe(false);
+    expect(fromSlack.fromSlack).toBe(true);
+    expect("fromSlack" in toMessageView(own, "ada")).toBe(false);
   });
 
   it("keep the copy with the larger change, whichever arrived later, its summary whole after a delete", () => {
@@ -350,5 +355,22 @@ describe("deleted messages", () => {
     const plain = views([reply(2, 1, summary(1, 2))]);
     const next = withChangedMessages(plain, new Map([[uuid(1), view]]), "ada", none);
     expect(next[0]?.reply?.parentExcerpt).toBe("");
+  });
+});
+
+/** A message from someone only in Slack (or an app) named `name`, at `change`. */
+const fromSlack = (name: string, kind: "person" | "app" = "person", change = 0): Message => ({
+  ...message(1),
+  author: null,
+  slackAuthor: { slackPersonId: "s-dana", name, kind, company: null, hasPicture: false },
+  change,
+});
+
+describe("a Slack author's name", () => {
+  it("is their Slack name, or a label when Slack gave none, so the row and its initial never read empty", () => {
+    expect(toMessageView(fromSlack("Dana Okafor"), "ada").slackAuthor?.name).toBe("Dana Okafor");
+    expect(toMessageView(fromSlack(""), "ada").slackAuthor?.name).toBe("Slack user");
+    expect(toMessageView(fromSlack("   "), "ada").slackAuthor?.name).toBe("Slack user");
+    expect(toMessageView(fromSlack("", "app"), "ada").slackAuthor?.name).toBe("Slack app");
   });
 });

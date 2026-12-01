@@ -3,6 +3,7 @@ import { eq, sql } from "drizzle-orm";
 import { Deferred, Effect, Fiber } from "effect";
 import { Database, drizzleOf, inTransaction } from "../src/Database.ts";
 import { endSlackMatchesOf, matchedUserIdsQuery } from "../src/slackPeople.ts";
+import { slackPictureStatement } from "../src/slackMessages.ts";
 import { lockSlackOf } from "../src/slackLock.ts";
 import {
   acceptInvite,
@@ -788,19 +789,22 @@ describe("Slack's people events", () => {
         assert.deepStrictEqual(yield* saveSlackPersonFromEvent({ teamId, person: ada }), {
           workspaceId: team.workspaceId,
           shownChanged: true,
+          authorsDue: true,
         });
         // The same person again writes nothing.
         assert.deepStrictEqual(yield* saveSlackPersonFromEvent({ teamId, person: ada }), {
           workspaceId: team.workspaceId,
           shownChanged: false,
+          authorsDue: false,
         });
-        // A new name changes the row but not what makes the apps reload.
+        // A new name changes the row but not what makes the apps reload; their
+        // messages are stamped again by the authors' pass.
         assert.deepStrictEqual(
           yield* saveSlackPersonFromEvent({
             teamId,
             person: { ...ada, displayName: "Ada" },
           }),
-          { workspaceId: team.workspaceId, shownChanged: false },
+          { workspaceId: team.workspaceId, shownChanged: false, authorsDue: true },
         );
         const rows = yield* listAll(team, team.owner);
         assert.deepStrictEqual(
@@ -813,7 +817,7 @@ describe("Slack's people events", () => {
             teamId,
             person: { ...ada, displayName: "Ada", email: "elsewhere@test.invalid" },
           }),
-          { workspaceId: team.workspaceId, shownChanged: true },
+          { workspaceId: team.workspaceId, shownChanged: true, authorsDue: true },
         );
         assert.isNull((yield* listAll(team, team.owner))[0]?.match);
       }),
@@ -1582,5 +1586,30 @@ describe("the People tab's matched members", () => {
         assert.include(plan, `"Index Name":"slack_people_matched_idx"`);
       }),
     ),
+  );
+});
+
+describe("a Slack person's picture for a guest", () => {
+  it.live(
+    "walks a bounded number of the person's messages and reactions, never all of them",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const guest = yield* team.add("Guest", "guest");
+          const plan = yield* drizzleOf(yield* Database).execute<{
+            readonly "QUERY PLAN": unknown;
+          }>(
+            sql`explain (format json) ${slackPictureStatement(
+              yield* team.memberOf(guest),
+              crypto.randomUUID(),
+            )}`,
+          );
+          const text = JSON.stringify(plan.rows);
+          // One limit over the person's messages, one over their reactions.
+          assert.strictEqual(text.split('"Node Type":"Limit"').length - 1, 2);
+        }),
+      ),
+    timeout,
   );
 });

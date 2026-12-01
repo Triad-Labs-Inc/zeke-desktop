@@ -46,7 +46,13 @@
 // and the links
 // (`slackLinks.ts`), except `findLinkedChannel`, the only way to a
 // `LinkedChannel`, built for a signed Slack event from an active link of a
-// workspace connected to its team.
+// workspace connected to its team. The messages of a
+// linked channel that come from Slack (`slackMessages.ts`) are written with
+// a `LinkedChannel`; the Slack events waiting for that work
+// (`slackInbox.ts`) are stored for a signed event's team and then handled
+// for nobody, by their row ids. The rewrite of a Slack person's messages
+// after their match changed (`slackAuthors.ts`) acts for nobody, on people
+// our own writes flagged.
 //
 // Who may do what is decided by the functions in
 // `@zeke/shared/workspacePermissions`, which every operation on members,
@@ -57,7 +63,7 @@
 //
 // Add an export only when code outside the package needs it, and add its
 // name to `test/exports.test.ts`.
-export { Database, DatabaseError, makeDatabase } from "./Database.ts";
+export { Database, DatabaseError, isDeterministicDatabaseError, makeDatabase } from "./Database.ts";
 export { localDatabase, localDatabaseUrl } from "./localDatabase.ts";
 export { checkDatabase } from "./checkDatabase.ts";
 export {
@@ -119,6 +125,7 @@ export type {
   ChannelMessagePage,
   ChannelMessageReaction,
   MessageReplyDetails,
+  SlackAuthorDetails,
   ThreadReplierDetails,
   ThreadSummaryDetails,
 } from "./messageRows.ts";
@@ -297,6 +304,55 @@ export {
   type SlackLinkTarget,
   unlinkSlackChannel,
 } from "./slackLinks.ts";
+export {
+  claimSlackInboxRows,
+  slackInboxRowsWaiting,
+  listStuckSlackInboxRows,
+  pauseSlackMethod,
+  pruneSlackInbox,
+  settleSlackInboxRow,
+  slackInboxMaxAttempts,
+  type SlackInboxOutcome,
+  type SlackInboxRow,
+  type SlackInboxSettled,
+  slackPauseLeft,
+  storeSlackEvent,
+} from "./slackInbox.ts";
+export {
+  listSlackAuthorsDue,
+  rewriteSlackAuthors,
+  type SlackAuthorsChannel,
+  type SlackAuthorsPass,
+  slackAuthorsBatchRows,
+} from "./slackAuthors.ts";
+export {
+  deleteSlackMessage,
+  editSlackMessage,
+  findSlackAuthor,
+  findSlackMessages,
+  findSlackPeopleNamed,
+  findSlackPersonPicture,
+  isSlackTs,
+  isSlackTsAfter,
+  listSlackChannelReaders,
+  recordSkippedSlackMessage,
+  saveSlackApp,
+  sendSlackMessage,
+  setSlackReaction,
+  type SlackAppInput,
+  type SlackAuthorRef,
+  type SlackChannelReader,
+  type SlackDeleteOutcome,
+  type SlackEditOutcome,
+  type SlackMapped,
+  type SlackPersonNamed,
+  type SlackReactionOutcome,
+  SlackLinkChanged,
+  SlackPersonGone,
+  type SlackSendOutcome,
+  type SlackSkipOutcome,
+  type SlackWritePlace,
+} from "./slackMessages.ts";
 export { markThreadRead, type ThreadSeen } from "./threadReads.ts";
 export {
   listThreadReplies,

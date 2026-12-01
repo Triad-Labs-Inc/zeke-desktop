@@ -920,10 +920,10 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
       }),
 
     /**
-     * The person has seen the thread of `parentMessageId` in the channel up
-     * to `sequence`: moved forward on its parent in the channel's cached
-     * run, if the run holds it (see `moveSeenForward` in
-     * `cacheMessages.ts`). One small statement; the queue is not touched.
+     * A page read again for what moves without a `change`: its thread
+     * summaries, moved forward on the parents the channel's cached run
+     * holds (`moveSummariesForward` in `cacheMessages.ts`). Nothing is
+     * added; the queue is not touched.
      */
     saveSummaries: (workspaceId: string, channelId: string, messages: ReadonlyArray<Message>) =>
       inTransaction(database, () => {
@@ -933,6 +933,12 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
         }
       }),
 
+    /**
+     * The person has seen the thread of `parentMessageId` in the channel up
+     * to `sequence`: moved forward on its parent in the channel's cached
+     * run, if the run holds it (see `moveSeenForward` in
+     * `cacheMessages.ts`). One small statement; the queue is not touched.
+     */
     saveThreadSeen: (
       workspaceId: string,
       channelId: string,

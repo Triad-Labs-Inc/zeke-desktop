@@ -12,7 +12,7 @@
 
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import { isAlwaysInGeneral } from "@zeke/shared/workspacePermissions";
-import { and, eq, inArray, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import {
   Database,
@@ -27,7 +27,12 @@ import {
   messageFiles,
   messages,
   slackChannelReads,
+  slackChannels,
+  slackInbox,
+  slackMessages,
   slackOAuthAttempts,
+  slackPauses,
+  slackPeople,
   slackPeopleReads,
   slackTokensToRevoke,
   type WorkspaceRole,
@@ -450,4 +455,304 @@ export const slackChannelsReadStateForTests = (
       .where(eq(slackChannelReads.workspaceId, workspaceId))
       .pipe(Effect.mapError(toDatabaseError));
     return row === undefined ? undefined : { leased: row.leaseId !== null, due: row.due };
+  });
+
+/**
+ * Ends every Slack pause of a workspace and makes its stored Slack events
+ * due now, with no lease. For tests only: pauses and backoffs end on their
+ * own when their time is up.
+ */
+export const makeSlackEventsDueForTests = (
+  workspaceId: string,
+): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .delete(slackPauses)
+      .where(eq(slackPauses.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+    const rows = yield* drizzle
+      .update(slackInbox)
+      .set({ nextTryAt: sql`now()`, leaseUntil: null })
+      .where(and(eq(slackInbox.workspaceId, workspaceId), eq(slackInbox.state, "queued")))
+      .returning({ id: slackInbox.id })
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.map((row) => row.id);
+  });
+
+/** A workspace's stored Slack events, oldest first: their state, attempts and payload. For tests only. */
+export const slackInboxRowsForTests = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* drizzle
+      .select({
+        id: slackInbox.id,
+        state: slackInbox.state,
+        attempts: slackInbox.attempts,
+        payload: slackInbox.payload,
+      })
+      .from(slackInbox)
+      .where(eq(slackInbox.workspaceId, workspaceId))
+      .orderBy(slackInbox.receivedAt)
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Stores one Slack event row of `workspaceId` that has waited an hour with
+ * no consumer (`queued`), or one done with four days ago (`done`), and a
+ * pause of the workspace that ended a minute ago: what the hourly sweep
+ * of the inbox looks for. Answers the row's id. For tests only.
+ */
+export const addOldSlackInboxRowForTests = (
+  workspaceId: string,
+  state: "queued" | "done",
+): Effect.Effect<string, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .insert(slackPauses)
+      .values({ workspaceId, method: "users.info", pausedUntil: sql`now() - interval '1 minute'` })
+      .onConflictDoUpdate({
+        target: [slackPauses.workspaceId, slackPauses.method],
+        set: { pausedUntil: sql`now() - interval '1 minute'` },
+      })
+      .pipe(Effect.mapError(toDatabaseError));
+    const [row] = yield* drizzle
+      .insert(slackInbox)
+      .values({
+        workspaceId,
+        eventId: `Ev${crypto.randomUUID().replaceAll("-", "").slice(0, 12).toUpperCase()}`,
+        eventType: "message",
+        eventTime: 1_700_000_000,
+        payload: {},
+        state,
+        nextTryAt: sql`now() - interval '1 hour'`,
+        doneAt: state === "done" ? sql`now() - interval '4 days'` : null,
+      })
+      .returning({ id: slackInbox.id })
+      .pipe(Effect.mapError(toDatabaseError));
+    if (row === undefined) {
+      return yield* Effect.die(new Error("No inbox row was stored."));
+    }
+    return row.id;
+  });
+
+/** Whether a workspace has a Slack pause row, ended or not. For tests only. */
+export const hasSlackPausesForTests = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .select({ method: slackPauses.method })
+      .from(slackPauses)
+      .where(eq(slackPauses.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.length > 0;
+  });
+
+/**
+ * Moves a guest's end date a minute into the past, with nothing else
+ * written, as time passing does. For tests only: shipped code never needs
+ * to, since `activeMember` reads the end date by Postgres' clock.
+ */
+export const endGuestAccessForTests = (input: {
+  readonly workspaceId: string;
+  readonly userId: string;
+}): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(workspaceMembers)
+      .set({ accessEndsAt: sql`now() - interval '1 minute'` })
+      .where(
+        and(
+          eq(workspaceMembers.workspaceId, input.workspaceId),
+          eq(workspaceMembers.userId, input.userId),
+          eq(workspaceMembers.role, "guest"),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** The ids of a workspace's Slack people whose messages wait for the authors' rewrite. For tests only. */
+export const slackAuthorsDueForTests = (
+  workspaceId: string,
+): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .select({ id: slackPeople.id })
+      .from(slackPeople)
+      .where(and(eq(slackPeople.workspaceId, workspaceId), eq(slackPeople.authorsDue, true)))
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.map((row) => row.id);
+  });
+
+/**
+ * Moves the stored Slack events `ids` back `hours` in time, as if Slack had
+ * sent them that long ago. For tests only.
+ */
+export const ageSlackInboxRowsForTests = (
+  ids: ReadonlyArray<string>,
+  hours: number,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (ids.length === 0) {
+      return;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackInbox)
+      .set({ receivedAt: sql`${slackInbox.receivedAt} - make_interval(hours => ${hours})` })
+      .where(inArray(slackInbox.id, [...ids]))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Changes the Slack person `personId`'s match to `matchedUserId` (flagging
+ * their messages for the authors' rewrite, as every match write does) in a
+ * transaction that stays open until `until` ends, so a test can run
+ * something against the change while it is not committed. For tests only.
+ */
+export const holdSlackPersonMatchForTests = <E>(input: {
+  readonly workspaceId: string;
+  readonly personId: string;
+  readonly matchedUserId: string | null;
+  readonly until: Effect.Effect<void, E>;
+}): Effect.Effect<void, DatabaseError | E, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        yield* tx
+          .update(slackPeople)
+          .set({
+            matchedUserId: input.matchedUserId,
+            match: input.matchedUserId === null ? "none" : "admin",
+            authorsDue: true,
+          })
+          .where(
+            and(eq(slackPeople.id, input.personId), eq(slackPeople.workspaceId, input.workspaceId)),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        yield* input.until;
+      }),
+    );
+  });
+
+/** Ends the leases of the stored Slack events `ids`, as if their batch's lease ran out. For tests only. */
+export const endSlackInboxLeasesForTests = (
+  ids: ReadonlyArray<string>,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (ids.length === 0) {
+      return;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackInbox)
+      .set({ leaseUntil: sql`now() - interval '1 second'` })
+      .where(inArray(slackInbox.id, [...ids]))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Marks Slack channel `slackChannelId` private in Zeke's rows, leaving its
+ * links as they are: what a channel read does before a link is turned
+ * off. For tests only: shipped code turns a public channel's link off in
+ * the same write.
+ */
+export const markSlackChannelPrivateForTests = (input: {
+  readonly workspaceId: string;
+  readonly slackChannelId: string;
+}): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackChannels)
+      .set({ isPrivate: true })
+      .where(
+        and(
+          eq(slackChannels.workspaceId, input.workspaceId),
+          eq(slackChannels.slackChannelId, input.slackChannelId),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** The `ts`es of a workspace's Slack messages Zeke did not carry (files alone). For tests only. */
+export const skippedSlackMessagesForTests = (
+  workspaceId: string,
+): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .select({ slackTs: slackMessages.slackTs })
+      .from(slackMessages)
+      .where(and(eq(slackMessages.workspaceId, workspaceId), isNotNull(slackMessages.skippedAt)))
+      .orderBy(slackMessages.slackTs)
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.map((row) => row.slackTs);
+  });
+
+/**
+ * The failure of a statement Postgres refuses for its data (a check
+ * constraint), as an operation would fail with it. For tests only.
+ */
+export const constraintFailureForTests: Effect.Effect<DatabaseError, never, Database> = Effect.gen(
+  function* () {
+    const drizzle = drizzleOf(yield* Database);
+    // `slack_pauses_method_check` refuses the method before anything is written.
+    return yield* drizzle
+      .execute(
+        sql`insert into ${slackPauses} (workspace_id, method, paused_until)
+          values (gen_random_uuid(), ${"Not A Method"}, now())`,
+      )
+      .pipe(Effect.mapError(toDatabaseError), Effect.flip, Effect.orDie);
+  },
+);
+
+/**
+ * A workspace's map of Slack messages, as `[Slack channel, Zeke channel,
+ * ts, whether it maps a message]` in order. For tests only.
+ */
+export const slackMessageMapForTests = (
+  workspaceId: string,
+): Effect.Effect<
+  ReadonlyArray<readonly [string, string, string, boolean]>,
+  DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .select({
+        slackChannelId: slackMessages.slackChannelId,
+        channelId: slackMessages.channelId,
+        slackTs: slackMessages.slackTs,
+        messageId: slackMessages.messageId,
+      })
+      .from(slackMessages)
+      .where(eq(slackMessages.workspaceId, workspaceId))
+      .orderBy(slackMessages.slackChannelId, slackMessages.slackTs, slackMessages.channelId)
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.map(
+      (row) => [row.slackChannelId, row.channelId, row.slackTs, row.messageId !== null] as const,
+    );
+  });
+
+/**
+ * Takes message `messageId` off its Slack person (`slack_author_id` null),
+ * as the authors' pass detaches a forgotten person's messages. For tests
+ * only.
+ */
+export const detachSlackAuthorForTests = (
+  messageId: string,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(messages)
+      .set({ slackAuthorId: null })
+      .where(eq(messages.id, messageId))
+      .pipe(Effect.mapError(toDatabaseError));
   });

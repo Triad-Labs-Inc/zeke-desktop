@@ -10,11 +10,23 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
-import { type ChannelAccess, lockChannel, type NoChannelAccess } from "./channels.ts";
+import {
+  type ChannelAccess,
+  type ChannelScope,
+  lockChannel,
+  type NoChannelAccess,
+} from "./channels.ts";
 import { latestChangeOf } from "./latestSequence.ts";
 import { type FileObjects, startRemovingFilesOf } from "./messageFiles.ts";
 import { type ChannelMessage, selectMessages, toChannelMessages } from "./messageRows.ts";
-import { isNotDeleted, messageMentions, messageReactions, messages } from "./schema.ts";
+import {
+  isNotDeleted,
+  messageMentions,
+  messageReactions,
+  messages,
+  slackReactions,
+} from "./schema.ts";
+import { replierKeyOf } from "./threads.ts";
 import { type NotAWorkspaceMember, uuidShape } from "./workspaces.ts";
 
 /**
@@ -81,13 +93,17 @@ export class DeletedMessageNotFound extends Schema.TaggedError<
 /**
  * The person may not delete this message: `canDeleteMessage` refuses
  * (`not-allowed`: someone else's message, for anyone but an owner or admin
- * in a channel), or it is a conversation's history line, which nobody
- * deletes (`not-text`).
+ * in a channel), it is a conversation's history line, which nobody
+ * deletes (`not-text`), or it came from a linked Slack channel
+ * (`from-slack`, for its author and the moderators alike: until Zeke sends
+ * deletes to Slack, they happen there).
  */
 export class MessageNotDeletable extends Schema.TaggedError<
   MessageNotDeletable,
   { readonly brand: unique symbol }
->()("MessageNotDeletable", { reason: Schema.Literals(["not-allowed", "not-text"]) }) {}
+>()("MessageNotDeletable", {
+  reason: Schema.Literals(["not-allowed", "not-text", "from-slack"]),
+}) {}
 
 /** What {@link deleteMessage} answers. */
 export interface DeletedMessage {
@@ -168,6 +184,7 @@ export const deleteMessage = (
             parentMessageId: messages.parentMessageId,
             alsoInChannel: messages.alsoInChannel,
             fileCount: messages.fileCount,
+            slackAuthorId: messages.slackAuthorId,
           })
           .from(messages)
           .where(
@@ -185,77 +202,18 @@ export const deleteMessage = (
         if (row.kind !== "text") {
           return yield* new MessageNotDeletable({ reason: "not-text" });
         }
+        if (row.slackAuthorId !== null) {
+          return yield* new MessageNotDeletable({ reason: "from-slack" });
+        }
         const isAuthor = row.authorUserId === actor.userId;
         if (!canDeleteMessage({ isAuthor, role: actor.role, kind: channel.kind })) {
           return yield* new MessageNotDeletable({ reason: "not-allowed" });
         }
-        const mentionRows = yield* tx
-          .delete(messageMentions)
-          .where(
-            and(
-              eq(messageMentions.messageId, row.id),
-              eq(messageMentions.channelId, access.channelId),
-              eq(messageMentions.workspaceId, access.workspaceId),
-            ),
-          )
-          .returning({ userId: messageMentions.userId })
-          .pipe(Effect.mapError(toDatabaseError));
-        yield* tx
-          .delete(messageReactions)
-          .where(eq(messageReactions.messageId, row.id))
-          .pipe(Effect.mapError(toDatabaseError));
         // Only a message sent with files has any to remove: no statement for the rest.
         const removedFiles =
           row.fileCount > 0 ? yield* startRemovingFilesOf(tx, access, row.id) : [];
-        const deleted = yield* tx
-          .update(messages)
-          .set({
-            text: "",
-            mentions: null,
-            editedAt: null,
-            editId: null,
-            // Its files are `removing` now: a count left above 0 on a deleted
-            // row is what the sweep looks for (`file_count` in `schema.ts`).
-            fileCount: 0,
-            filesNotCopied: 0,
-            deletedAt: sql`now()`,
-            change: sql`${latestChangeOf(access.workspaceId, access.channelId)} + 1`,
-          })
-          .where(
-            and(
-              eq(messages.workspaceId, access.workspaceId),
-              eq(messages.channelId, access.channelId),
-              eq(messages.id, row.id),
-            ),
-          )
-          .returning({ change: messages.change })
-          .pipe(Effect.mapError(toDatabaseError));
-        let change = deleted[0]?.change ?? null;
-        if (deleted.length !== 1 || change === null) {
-          // The row was read under the channel's lock, and nothing removes a row.
-          return yield* Effect.die(new Error("A deleted message vanished inside its delete."));
-        }
-        if (row.parentMessageId !== null) {
-          change = yield* uncountReply(tx, access, {
-            parentMessageId: row.parentMessageId,
-            authorUserId: row.authorUserId,
-          });
-        }
-        const changedIds = row.parentMessageId === null ? [row.id] : [row.id, row.parentMessageId];
-        const changed = yield* selectMessages(tx, access, inArray(messages.id, changedIds), {
-          order: "ascending",
-          limit: changedIds.length,
-          by: "change",
-        }).pipe(Effect.mapError(toDatabaseError));
-        const mentionsRemoved = mentionRows.length > 0;
-        return {
-          messages: yield* toChannelMessages(tx, access, changed),
-          change,
-          countsChanged: row.parentMessageId === null || row.alsoInChannel || mentionsRemoved,
-          mentionsRemoved,
-          sequence: row.sequence,
-          removedFiles,
-        };
+        const deleted = yield* tombstoneMessage(tx, access, row);
+        return { ...deleted, removedFiles };
       }),
     );
   }).pipe(Effect.withSpan("deleteMessage"));
@@ -285,8 +243,8 @@ export const deleteMessage = (
  */
 const uncountReply = (
   tx: Transaction,
-  access: ChannelAccess,
-  input: { readonly parentMessageId: string; readonly authorUserId: string | null },
+  access: ChannelScope,
+  input: { readonly parentMessageId: string; readonly replyId: string },
 ) =>
   tx
     .execute<{ readonly change: string | number }>(
@@ -304,7 +262,8 @@ const uncountReply = (
         last_reply_sequence = (select sequence from last_reply),
         recent_replier_ids = case
           when parent.reply_count = 1 then '{}'::text[]
-          when ${input.authorUserId}::text = any(parent.recent_replier_ids)
+          when (select ${replierKeyOf(sql`deleted_reply`)} from ${messages} as deleted_reply
+            where deleted_reply.id = ${input.replyId}::uuid) = any(parent.recent_replier_ids)
             then ${recentRepliersLeft(input.parentMessageId, access.channelId)}
           else parent.recent_replier_ids
         end,
@@ -334,15 +293,15 @@ const recentRepliersLeft = (parentMessageId: string, channelId: string) => sql`(
   with recursive walk (found, ids, below) as (
     select 0, '{}'::text[], 9223372036854775807::bigint
     union all
-    select walk.found + 1, walk.ids || next.author_user_id, next.sequence
+    select walk.found + 1, walk.ids || next.replier, next.sequence
     from walk
     cross join lateral (
-      select reply.author_user_id, reply.sequence from ${messages} as reply
+      select ${replierKeyOf(sql`reply`)} as replier, reply.sequence from ${messages} as reply
       where reply.parent_message_id = ${parentMessageId}::uuid
         and reply.channel_id = ${channelId}::uuid
         and reply.deleted_at is null
-        and reply.author_user_id is not null
-        and reply.author_user_id <> all(walk.ids)
+        and ${replierKeyOf(sql`reply`)} is not null
+        and ${replierKeyOf(sql`reply`)} <> all(walk.ids)
         and reply.sequence < walk.below
       order by reply.sequence desc
       limit 1
@@ -351,3 +310,93 @@ const recentRepliersLeft = (parentMessageId: string, channelId: string) => sql`(
   )
   select ids from walk order by found desc limit 1
 )`;
+
+/** The row a delete reads under the lock, for {@link tombstoneMessage}. */
+export interface MessageToDelete {
+  readonly id: string;
+  readonly sequence: number;
+  readonly authorUserId: string | null;
+  readonly parentMessageId: string | null;
+  readonly alsoInChannel: boolean;
+}
+
+/**
+ * The writes of a delete, inside its transaction after its locks and
+ * checks (and, for {@link deleteMessage}, after its files are marked
+ * `removing`): the message's mention rows go, its reactions go (members'
+ * and Slack people's, in one statement), the row becomes a tombstone with
+ * the channel's next change, and a reply is taken out of its parent's
+ * summary ({@link uncountReply}). Answers what {@link DeletedMessage} says,
+ * without files. {@link deleteMessage} and the Slack writer
+ * (`slackMessages.ts`) both delete through it.
+ */
+export const tombstoneMessage = (tx: Transaction, scope: ChannelScope, row: MessageToDelete) =>
+  Effect.gen(function* () {
+    const mentionRows = yield* tx
+      .delete(messageMentions)
+      .where(
+        and(
+          eq(messageMentions.messageId, row.id),
+          eq(messageMentions.channelId, scope.channelId),
+          eq(messageMentions.workspaceId, scope.workspaceId),
+        ),
+      )
+      .returning({ userId: messageMentions.userId })
+      .pipe(Effect.mapError(toDatabaseError));
+    yield* tx
+      .execute(
+        sql`with slack_people_reactions as (
+          delete from ${slackReactions} where message_id = ${row.id}::uuid
+        )
+        delete from ${messageReactions} where message_id = ${row.id}::uuid`,
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    const deleted = yield* tx
+      .update(messages)
+      .set({
+        text: "",
+        mentions: null,
+        editedAt: null,
+        editId: null,
+        // Its files are `removing` now: a count left above 0 on a deleted
+        // row is what the sweep looks for (`file_count` in `schema.ts`).
+        fileCount: 0,
+        filesNotCopied: 0,
+        deletedAt: sql`now()`,
+        change: sql`${latestChangeOf(scope.workspaceId, scope.channelId)} + 1`,
+      })
+      .where(
+        and(
+          eq(messages.workspaceId, scope.workspaceId),
+          eq(messages.channelId, scope.channelId),
+          eq(messages.id, row.id),
+        ),
+      )
+      .returning({ change: messages.change })
+      .pipe(Effect.mapError(toDatabaseError));
+    let change = deleted[0]?.change ?? null;
+    if (deleted.length !== 1 || change === null) {
+      // The row was read under the channel's lock, and nothing removes a row.
+      return yield* Effect.die(new Error("A deleted message vanished inside its delete."));
+    }
+    if (row.parentMessageId !== null) {
+      change = yield* uncountReply(tx, scope, {
+        parentMessageId: row.parentMessageId,
+        replyId: row.id,
+      });
+    }
+    const changedIds = row.parentMessageId === null ? [row.id] : [row.id, row.parentMessageId];
+    const changed = yield* selectMessages(tx, scope, inArray(messages.id, changedIds), {
+      order: "ascending",
+      limit: changedIds.length,
+      by: "change",
+    }).pipe(Effect.mapError(toDatabaseError));
+    const mentionsRemoved = mentionRows.length > 0;
+    return {
+      messages: yield* toChannelMessages(tx, scope, changed),
+      change,
+      countsChanged: row.parentMessageId === null || row.alsoInChannel || mentionsRemoved,
+      mentionsRemoved,
+      sequence: row.sequence,
+    };
+  });

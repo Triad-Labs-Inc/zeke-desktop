@@ -133,6 +133,22 @@ class ChannelAccess {
 export type { ChannelAccess };
 
 /**
+ * What the message helpers inside this package need of a channel: its
+ * workspace and its id, and whose reading it is (`userId`: their reactions,
+ * mentions and seen threads in what is read). A {@link ChannelAccess} is
+ * one. So is the scope the Slack writer makes from a `LinkedChannel`
+ * (`slackMessages.ts`), which reads as nobody. Never part of this package's
+ * exports: every exported operation still takes a `ChannelAccess`, a
+ * `WorkspaceMember` or a `LinkedChannel`, so decision 1 holds at the
+ * package's edge.
+ */
+export interface ChannelScope {
+  readonly workspaceId: string;
+  readonly channelId: string;
+  readonly userId: string;
+}
+
+/**
  * The person may not see this channel, or it does not exist. One error,
  * holding only its tag, for every case: see the top of this file.
  */

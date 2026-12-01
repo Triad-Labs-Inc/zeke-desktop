@@ -14,7 +14,7 @@ import { type ChannelAccess, lockChannel, type NoChannelAccess } from "./channel
 import { latestChangeOf } from "./latestSequence.ts";
 import { type ChannelMessage, selectMessages, toChannelMessage } from "./messageRows.ts";
 import { checkConversationPerson, type ConversationPersonGone } from "./messages.ts";
-import { messageReactions, messages } from "./schema.ts";
+import { messageReactions, messages, slackReactions } from "./schema.ts";
 import {
   type NotAWorkspaceMember,
   peopleOfKey,
@@ -31,8 +31,11 @@ import {
  *   makes of the other person): the same toggle both ways. A guest reacts
  *   where they post.
  * - One reaction per person per emoji per message (the primary key), and
- *   at most `maxReactionsPerMessage` different emoji on a message. Adding
- *   an emoji the message already carries is always allowed.
+ *   at most `maxReactionsPerMessage` different emoji on a message, counting
+ *   the reactions made in Slack (`slack_reactions`, not taken back) too. Adding
+ *   an emoji the message already carries is always allowed. A reaction
+ *   from Slack that would pass the limit is not kept (`setSlackReaction`):
+ *   Slack allows more, and Zeke never shows more than the limit.
  * - A reaction changes the message: when a request adds or deletes a row,
  *   the message takes the channel's next change number under the channel's
  *   lock, as an edit does, touching nothing else (no text, `edited_at` or
@@ -76,7 +79,7 @@ export class ReactedMessageNotFound extends Schema.TaggedError<
 export class MessageNotReactable extends Schema.TaggedError<
   MessageNotReactable,
   { readonly brand: unique symbol }
->()("MessageNotReactable", {}) {}
+>()("MessageNotReactable", { reason: Schema.Literals(["not-text", "from-slack"]) }) {}
 
 /** A new emoji on a message that already carries `maxReactionsPerMessage` different ones. */
 export class ReactionLimitReached extends Schema.TaggedError<
@@ -116,33 +119,45 @@ interface ReactionTarget {
  * reaction, whether anyone has this emoji on it, and, only for an add of
  * an emoji new to the message, how many different emoji it carries (a
  * `case` runs that subquery only then). Each reaction part is a range of
- * the primary key `(message_id, emoji, user_id)`.
+ * the primary key `(message_id, emoji, user_id)`, or of
+ * `slack_reactions`' `(message_id, emoji, slack_person_id)`.
  */
-const reactionFacts = (tx: Transaction, access: ChannelAccess, target: ReactionTarget) =>
-  tx
+const reactionFacts = (tx: Transaction, access: ChannelAccess, target: ReactionTarget) => {
+  // Reactions made in Slack (`slack_reactions`) count too: the message
+  // shows them beside Zeke's.
+  const emojiUsed = sql`exists (
+    select 1 from ${messageReactions} as reaction
+    where reaction.message_id = message.id and reaction.emoji = ${target.emoji}
+    union all
+    select 1 from ${slackReactions} as reaction
+    where reaction.message_id = message.id and reaction.emoji = ${target.emoji}
+      and not reaction.removed
+  )`;
+  return tx
     .execute<{
       readonly id: string;
       readonly kind: string;
+      readonly from_slack: boolean;
       readonly mine: boolean;
       readonly emoji_used: boolean;
       readonly emoji_count: string | number | null;
     }>(
       sql`select message.id, message.kind,
+        message.slack_author_id is not null as from_slack,
         exists (
           select 1 from ${messageReactions} as reaction
           where reaction.message_id = message.id and reaction.emoji = ${target.emoji}
             and reaction.user_id = ${target.userId}
         ) as mine,
-        exists (
-          select 1 from ${messageReactions} as reaction
-          where reaction.message_id = message.id and reaction.emoji = ${target.emoji}
-        ) as emoji_used,
-        case when ${target.on} and not exists (
-          select 1 from ${messageReactions} as reaction
-          where reaction.message_id = message.id and reaction.emoji = ${target.emoji}
-        ) then (
-          select count(distinct reaction.emoji) from ${messageReactions} as reaction
-          where reaction.message_id = message.id
+        ${emojiUsed} as emoji_used,
+        case when ${target.on} and not ${emojiUsed} then (
+          select count(distinct every_reaction.emoji) from (
+            select reaction.emoji from ${messageReactions} as reaction
+            where reaction.message_id = message.id
+            union all
+            select reaction.emoji from ${slackReactions} as reaction
+            where reaction.message_id = message.id and not reaction.removed
+          ) as every_reaction
         ) end as emoji_count
       from ${messages} as message
       where message.workspace_id = ${access.workspaceId}::uuid
@@ -158,12 +173,14 @@ const reactionFacts = (tx: Transaction, access: ChannelAccess, target: ReactionT
           ? null
           : {
               kind: row.kind,
+              fromSlack: row.from_slack,
               mine: row.mine,
               emojiUsed: row.emoji_used,
               emojiCount: row.emoji_count === null ? null : Number(row.emoji_count),
             },
       ),
     );
+};
 
 /**
  * The one write under the lock: inserts (`on`) or deletes the person's
@@ -274,7 +291,10 @@ export const setReaction = (
           return yield* new ReactedMessageNotFound();
         }
         if (facts.kind !== "text") {
-          return yield* new MessageNotReactable();
+          return yield* new MessageNotReactable({ reason: "not-text" });
+        }
+        if (facts.fromSlack) {
+          return yield* new MessageNotReactable({ reason: "from-slack" });
         }
         if (!canPostInChannel({ isInChannel: actor.isInChannel })) {
           return yield* new WorkspaceRoleNotAllowed();

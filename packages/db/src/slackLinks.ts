@@ -169,6 +169,13 @@ class LinkedChannel {
    * `madePrivate`), never be copied: anyone may join a public channel.
    */
   readonly channelVisibility: ChannelVisibility;
+  /**
+   * Whether Zeke last read the Slack channel as private. With a public
+   * Zeke channel that pair must never receive a message (the link is
+   * turned off instead, as `channelMadePrivate` does): every write checks
+   * it again under its locks (`slackMessages.ts`).
+   */
+  readonly slackChannelPrivate: boolean;
 
   constructor(fields: {
     readonly workspaceId: string;
@@ -179,6 +186,7 @@ class LinkedChannel {
     readonly boundaryTs: string | null;
     readonly lastSeenTs: string | null;
     readonly channelVisibility: ChannelVisibility;
+    readonly slackChannelPrivate: boolean;
   }) {
     this.workspaceId = fields.workspaceId;
     this.channelId = fields.channelId;
@@ -188,6 +196,7 @@ class LinkedChannel {
     this.boundaryTs = fields.boundaryTs;
     this.lastSeenTs = fields.lastSeenTs;
     this.channelVisibility = fields.channelVisibility;
+    this.slackChannelPrivate = fields.slackChannelPrivate;
     Object.freeze(this);
   }
 }
@@ -1103,6 +1112,9 @@ export const markSlackLinkBoundaryFailed = (input: {
  * workspace connected to Slack team `teamId`, if its link is active and
  * its Slack channel is not deleted, archived or `gone` (the last read did
  * not see it: Zeke cannot tell what it is now, so it receives nothing).
+ * It also answers whether the Slack channel is private, read with the
+ * Zeke channel's visibility: a private Slack channel with a public Zeke
+ * channel receives nothing (the server turns the link off).
  * Both ids come from a signed Slack event and are only lookup keys: one
  * statement through the connected team's unique index, the active links'
  * one, and the Slack and Zeke channels' keys. `undefined` for anything
@@ -1125,6 +1137,7 @@ export const findLinkedChannel = (input: {
         boundaryTs: slackLinks.boundaryTs,
         lastSeenTs: slackLinks.lastSeenTs,
         channelVisibility: channels.visibility,
+        slackChannelPrivate: slackChannels.isPrivate,
       })
       .from(slackLinks)
       .innerJoin(

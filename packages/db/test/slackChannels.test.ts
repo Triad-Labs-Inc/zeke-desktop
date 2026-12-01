@@ -15,6 +15,7 @@ import {
   endSlackChannelsRead,
   findChannelAccess,
   findLinkedChannel,
+  recordSkippedSlackMessage,
   findSlackChannelRow,
   findSlackLinkToRead,
   findWorkspaceMember,
@@ -74,7 +75,7 @@ import {
   restartChannelsRead,
 } from "../src/slackChannels.ts";
 import { lockSlackOf } from "../src/slackLock.ts";
-import { addWorkspaceMemberForTests } from "../src/testing.ts";
+import { addWorkspaceMemberForTests, slackMessageMapForTests } from "../src/testing.ts";
 import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 
 /**
@@ -765,8 +766,10 @@ describe("unlinking", () => {
             yield* findLinkedChannel({ teamId: team.teamId, slackChannelId: "C0000DES01" }),
           );
 
-          // Connected to another Slack workspace: the old one's channels,
-          // their read and their links go; the Zeke channel stays.
+          // Connected to another Slack workspace: the old one's channels
+          // leave the tab and their links are turned off (their rows stay,
+          // unseen, so no map row cascades), the read starts afresh, and
+          // the Zeke channel stays.
           const otherTeamId = newTeamId();
           const stateHash = `state-${crypto.randomUUID()}`;
           yield* startSlackConnectAttempt(owner, {
@@ -788,10 +791,10 @@ describe("unlinking", () => {
           assert.deepStrictEqual(yield* tabOf(team, team.owner), []);
           const drizzle = drizzleOf(yield* Database);
           const links = yield* drizzle
-            .select({ id: slackLinks.id })
+            .select({ status: slackLinks.status })
             .from(slackLinks)
             .where(eq(slackLinks.workspaceId, team.workspaceId));
-          assert.deepStrictEqual(links, []);
+          assert.isTrue(links.every((link) => link.status === "unlinked"));
           const [nextRead] = yield* drizzle
             .select({ due: slackChannelReads.due, phase: slackChannelReads.phase })
             .from(slackChannelReads)
@@ -2120,6 +2123,18 @@ describe("a channel id that changes onto one with a link", () => {
             // Linked a moment later, so the order is plain.
             yield* Effect.sleep("20 millis");
             const second = yield* link(olderOnOld ? "budget" : "hiring");
+            // A message of each id in the map, and one `ts` both ids map.
+            for (const [slackChannelId, slackTs] of [
+              ["G0000HIR01", "1700000001.000100"],
+              ["G0000HIR01", "1700000002.000100"],
+              ["G0000BUD01", "1700000002.000100"],
+            ] as const) {
+              const linkedNow = yield* findLinkedChannel({ teamId: team.teamId, slackChannelId });
+              assert.isDefined(linkedNow);
+              if (linkedNow !== undefined) {
+                yield* recordSkippedSlackMessage(linkedNow, { slackTs });
+              }
+            }
             const outcome = yield* applySlackChannelEvent({
               teamId: team.teamId,
               event: { kind: "idChanged", oldChannelId: "G0000HIR01", newChannelId: "G0000BUD01" },
@@ -2150,6 +2165,18 @@ describe("a channel id that changes onto one with a link", () => {
             assert.isTrue((yield* storedChannel(team, "G0000HIR01")).gone);
             // Who was in the old one is in the new one.
             assert.isTrue(yield* isMemberRow(team, "G0000BUD01", "U0000OWN01"));
+            // The old id's messages are the new id's, so none is copied again;
+            // each keeps its Zeke channel, so one `ts` mapped in both links'
+            // channels is two rows, one per Zeke channel.
+            const map = yield* slackMessageMapForTests(team.workspaceId);
+            assert.deepStrictEqual(
+              map.map(([slackChannelId, , slackTs]) => [slackChannelId, slackTs]),
+              [
+                ["G0000BUD01", "1700000001.000100"],
+                ["G0000BUD01", "1700000002.000100"],
+                ["G0000BUD01", "1700000002.000100"],
+              ],
+            );
           }
         }),
       ),

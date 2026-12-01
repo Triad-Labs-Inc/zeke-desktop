@@ -243,7 +243,8 @@ type MessagesCall =
   | "setReaction"
   | "retryReaction"
   | "dismissReactionFailure"
-  | "openMessageLink";
+  | "openMessageLink"
+  | "openInSlack";
 
 type JoinCall = "pasteInviteCode" | "retryInvite" | "joinWorkspace" | "dismissInvite";
 
@@ -888,6 +889,8 @@ export function stubZeke(
         emoji,
       ),
     openMessageLink: (url) => respondMessages("openMessageLink", url),
+    openInSlack: (accountId, workspaceId, channelId, messageId) =>
+      respondMessages("openInSlack", accountId, workspaceId, channelId, messageId),
     onMessagesChanged: (listener) => {
       messageListeners.add(listener);
       return () => messageListeners.delete(listener);

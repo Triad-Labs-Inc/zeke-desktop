@@ -16,6 +16,7 @@ import type { ComposerMentions } from "./mention-picker.tsx";
 import { DeleteMessageDialog, useListDeleting } from "./message-delete.tsx";
 import { EditBoxContext, useListEditing } from "./message-edit.tsx";
 import { ListReactionPicker, ListReactionTooltip, useListReacting } from "./message-reactions.tsx";
+import { SlackProfiles } from "./slack-profile.tsx";
 import {
   CouldNotLoadMessages,
   MessageRows,
@@ -312,28 +313,31 @@ function MessageList({
             <MessagePlaceContext value={filesPlace}>
               <FilesWidthContext value={filesWidth}>
                 <DownloadAnnouncements>
-                  <ol>
-                    <MessageRows
-                      messages={view.messages}
-                      newAfterSequence={newAfterSequence}
-                      viewerId={entry.accountId}
-                      threadOf={threadOf}
-                      editing={listEditing}
-                      deleting={listDeleting}
-                      reacting={listReacting}
-                      onOpenLink={messages.openLink}
-                      onOpenThread={actions.openThread}
-                    />
-                    <UnsentRows
-                      viewerId={entry.accountId}
-                      rows={view.unsent}
-                      marksReplies
-                      onRetry={actions.retryUnsent}
-                      onDelete={actions.deleteUnsent}
-                      onOpenLink={messages.openLink}
-                      onOpenThread={actions.openThread}
-                    />
-                  </ol>
+                  <SlackProfiles>
+                    <ol>
+                      <MessageRows
+                        messages={view.messages}
+                        newAfterSequence={newAfterSequence}
+                        viewerId={entry.accountId}
+                        threadOf={threadOf}
+                        editing={listEditing}
+                        deleting={listDeleting}
+                        reacting={listReacting}
+                        onOpenLink={messages.openLink}
+                        onOpenInSlack={actions.openInSlack}
+                        onOpenThread={actions.openThread}
+                      />
+                      <UnsentRows
+                        viewerId={entry.accountId}
+                        rows={view.unsent}
+                        marksReplies
+                        onRetry={actions.retryUnsent}
+                        onDelete={actions.deleteUnsent}
+                        onOpenLink={messages.openLink}
+                        onOpenThread={actions.openThread}
+                      />
+                    </ol>
+                  </SlackProfiles>
                 </DownloadAnnouncements>
               </FilesWidthContext>
             </MessagePlaceContext>

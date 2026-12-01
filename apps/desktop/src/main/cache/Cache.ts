@@ -1890,8 +1890,8 @@ export class Cache extends Context.Service<
      * Moves forward, on the parents the channel's saved run holds, every
      * thread summary `messages` tell of (and what the person has seen of
      * each), by the forward-only rules of `cacheMessages.ts`. No message is
-     * added and the run is never replaced: for a page read only for its
-     * summaries.
+     * added and the run is never replaced: for a page read only for what
+     * moves without a `change`.
      */
     saveSummaries(key: ChannelKey, messages: ReadonlyArray<Message>): Effect.Effect<void>;
     /**

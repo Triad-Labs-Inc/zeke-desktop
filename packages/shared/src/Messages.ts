@@ -14,6 +14,7 @@ import { FileId, MessageFile } from "./MessageFiles.ts";
 import { maxRecentRepliers } from "./threadSummaries.ts";
 import { ChannelNotify } from "./NotificationSettings.ts";
 import { unreadCountCap } from "./unreadCounts.ts";
+import { slackMessageRefusal } from "./workspacePermissions.ts";
 import { workspacePath } from "./Workspaces.ts";
 
 /**
@@ -282,6 +283,31 @@ export const MessageAuthor = Schema.TaggedStruct("Person", {
 
 export type MessageAuthor = typeof MessageAuthor.Type;
 
+/**
+ * The author of a message from a linked Slack channel who is matched to no
+ * member: someone only in Slack (`kind` `person`), or a Slack app or bot
+ * (`app`). `company` is the other company's name for someone of another
+ * company in a shared channel, else `null`; `hasPicture` says whether
+ * Zeke has their Slack picture, which only the desktop app's main process
+ * fetches (the address never reaches the window).
+ *
+ * It sits beside `author`, which is `null` for such a message, rather than
+ * as a second member of {@link MessageAuthor}'s union: an installed app
+ * from before it decodes `author` strictly and would refuse every page
+ * holding a new tag, while it ignores a key it does not know and shows
+ * an author it cannot name as an unknown person. A message from Slack by a
+ * matched person has `author` (the member) and no `slackAuthor`.
+ */
+export const SlackAuthor = Schema.Struct({
+  slackPersonId: Schema.String,
+  name: Schema.String,
+  kind: Schema.Literals(["person", "app"]),
+  company: Schema.NullOr(Schema.String),
+  hasPicture: Schema.Boolean,
+});
+
+export type SlackAuthor = typeof SlackAuthor.Type;
+
 /** A person a history line names, with the name their account has now. */
 export const MessageEventPerson = Schema.Struct({
   userId: Schema.String,
@@ -314,10 +340,17 @@ export { excerptOf, threadExcerptLength };
  * One of a thread's recent repliers, with the name their account has now:
  * `null` for an account deleted since, which the window draws as an
  * unknown person.
+ *
+ * Someone only in Slack is `slack:` and their Slack person's id
+ * (`slackReplierPersonId` in `threadSummaries.ts`), as reactions name them, with their Slack
+ * name and `hasPicture`, whether they have a Slack picture. A server from
+ * before them sends neither, and an app from before them shows the name
+ * with no member behind it (an excess key is ignored on decode).
  */
 export const ThreadReplier = Schema.Struct({
   userId: Schema.String,
   name: Schema.NullOr(Schema.String),
+  hasPicture: Schema.optionalKey(Schema.Boolean),
 });
 
 export type ThreadReplier = typeof ThreadReplier.Type;
@@ -584,6 +617,25 @@ export const Message = Schema.TaggedStruct("Message", {
       Schema.isLessThanOrEqualTo(maxFilesPerMessage),
     ),
   ),
+  /**
+   * For a message from Slack by someone matched to no member, who wrote it
+   * ({@link SlackAuthor}); `author` is then `null`. Sent only then: missing
+   * means none.
+   */
+  slackAuthor: Schema.optionalKey(Schema.NullOr(SlackAuthor)),
+  /**
+   * For a message from Slack whose buttons or menus do not work in Zeke
+   * (an app's), its Slack permalink, for "Open in Slack". Sent only then:
+   * missing means none. Opened only through `safeLinkUrl`, as any link.
+   */
+  openInSlack: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /**
+   * `true` for a message that came from a linked Slack channel, whoever
+   * wrote it (a matched member's too): until Zeke sends changes to Slack,
+   * nobody edits, deletes or reacts to it in Zeke (`slackMessageRefusal`).
+   * Missing otherwise, and for a deleted message.
+   */
+  fromSlack: Schema.optionalKey(Schema.Boolean),
 });
 
 export type Message = typeof Message.Type;
@@ -721,6 +773,7 @@ export type MessageEdited = typeof MessageEdited.Type;
 export const editRefusals = {
   notAuthor: "You can edit only messages you wrote.",
   notText: "This entry cannot be edited.",
+  fromSlack: slackMessageRefusal,
 } as const;
 
 /**
@@ -748,6 +801,7 @@ export type MessageDeleted = typeof MessageDeleted.Type;
 export const deleteRefusals = {
   notAllowed: "You can delete only messages you wrote.",
   notText: "This entry cannot be deleted.",
+  fromSlack: slackMessageRefusal,
 } as const;
 
 /**
@@ -773,6 +827,7 @@ export type MessageReactionChanged = typeof MessageReactionChanged.Type;
  */
 export const reactionRefusals = {
   notText: "This entry cannot take reactions.",
+  fromSlack: slackMessageRefusal,
 } as const;
 
 /**

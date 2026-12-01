@@ -310,6 +310,13 @@ const api: ZekeApi = {
       messageId,
     }),
   openMessageLink: (url) => ipcRenderer.invoke(IpcChannel.openMessageLink, url),
+  openInSlack: (accountId, workspaceId, channelId, messageId) =>
+    ipcRenderer.invoke(IpcChannel.openInSlack, {
+      accountId,
+      workspaceId,
+      channelId,
+      messageId,
+    }),
   onMessagesChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: MessagesViewEncoded) => listener(view);
     ipcRenderer.on(IpcChannel.messagesChanged, handler);

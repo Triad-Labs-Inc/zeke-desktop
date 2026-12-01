@@ -110,7 +110,10 @@ the Slack app and giving the server its secrets is
   `channel_convert_to_private` message, or the next read): the tab says
   "This channel became private in Slack, so it stopped syncing." to owners
   and admins in it, and linking it to a private Zeke channel syncs it
-  again. A channel converted to private with no connected member in it
+  again. Linked to another Zeke channel than before, it syncs there on
+  its own: an edit, a reaction, a reply or a delete of a message the old
+  channel holds is read from Slack and lands in the new channel, and the
+  old channel keeps what it had. A channel converted to private with no connected member in it
   sends Zeke no convert message: it stops syncing at its next private
   channel's event (a rename, an archive, a delete), or when someone
   connected joins it (their own channels are read then); meanwhile it
@@ -130,8 +133,49 @@ the Slack app and giving the server its secrets is
   (the workspace shows as disconnected by Slack), `user_change` and
   `team_join` (one person saved again), and the channel events (a
   rename, an archive, a delete, a share, a new channel id, a channel made
-  private, connected people joining or leaving); every other event is
-  answered and dropped.
+  private, connected people joining or leaving). Messages and reactions
+  go through the live queue (below); every other event is answered and
+  dropped.
+- **Messages from Slack.** A `message`, `reaction_added` or
+  `reaction_removed` event of a linked channel is stored in the database
+  (`slack_inbox`; events of any other channel are never kept) and
+  its row's id sent to the Cloudflare Queue `zeke-desktop-slack-live`,
+  which the same Worker consumes one batch at a time, in Slack's order.
+  A message in a linked channel after the link's newest message becomes
+  a Zeke message (older ones are the history copy's), and its edits,
+  deletes and reactions follow. Someone Zeke has not read yet is read
+  once from Slack (`users.info`, `team.info` for another company's name,
+  `bots.info` for an app). Nothing is ever written to Slack from this
+  path. Files in a message are not carried yet: a message of files
+  alone is recorded as skipped (and replies to it are left for the copy
+  of files), one with text keeps its text. Edits and reactions apply in
+  Slack's order: Slack's retry of an older one changes nothing, and
+  where the order cannot be told Zeke reads the message from Slack
+  again. A reply belongs to
+  live sync or to the history copy by its thread's first message, not by
+  its own time. Until Zeke sends changes to Slack, a message from Slack
+  is edited, deleted and reacted to only in Slack: Zeke refuses all
+  three, even for its author, and says so. A message from a private
+  Slack channel linked to a public Zeke channel turns that link off
+  ("now private") and is not copied; before copying a message it read
+  for a reaction into a public channel, Zeke asks Slack whether the
+  channel is private now (`conversations.info`). A known limit: a
+  reaction on a message Zeke already has, in a channel made private
+  whose convert message was missed, still shows in the public Zeke
+  channel (who reacted with which emoji, never text) until the next
+  channel read turns the link off. An archive or a delete
+  that lands while Zeke is still reading Slack for a message stops that
+  message.
+- **Connecting another Slack workspace.** Disconnecting and connecting
+  a different Slack workspace keeps every message. The old workspace's
+  people leave the People tab at once; the messages and reactions they
+  wrote are then detached from them by the same hourly-swept passes as a
+  match change (below): a member's message stays theirs, someone only in
+  Slack shows as "Deleted account", like a message whose account was
+  deleted, and their Slack reactions go. The
+  old channels leave the Channels tab and their links are turned off;
+  `select count(*) from slack_people where forgotten_at is not null`
+  shows the old people still waiting.
 
 ## Without Slack
 
@@ -164,6 +208,96 @@ with one line. Each means Slack sends Zeke nothing from that channel:
 
 If every connected person's token was ended by Slack, every link shows
 the first line: people connect their own accounts again.
+
+## The live queue
+
+The queue is declared by the Stack for a Worker with a database, so
+`alchemy deploy` creates it, and `alchemy dev` runs it locally. A row
+that waits (Slack's rate limit, a reply whose thread is not in Zeke yet,
+Slack or the database unreachable) is tried again with a delay: Slack's
+`Retry-After`, else 30 seconds doubling to an hour, never more than a
+day ahead (Cloudflare's limit on a queue message's delay). A batch that
+stopped halfway (a deploy) leaves its rows held for five minutes; their
+queue messages come back once that ends, without waiting for the
+sweep. Slack's limits are
+per method and Slack workspace, so a pause is saved (`slack_pauses`) and
+every event that needs that method waits it out together. After 12
+tries a row is `failed` and left; the next events are not held up by it.
+
+An event of a channel linked a moment ago waits until Zeke has read the
+channel's newest message in Slack (the link's boundary), which says
+whether the event belongs to the history copy or to live sync. That wait
+is tried again every minute, then every quarter of an hour, and never
+counts toward the 12 tries; a link that "needs attention" because the
+read failed keeps its events waiting until the hourly sweep reads it,
+and an event still waiting after a day is `failed`.
+
+The hourly sweep sends the queue again any row due for ten minutes that
+nothing is working on (a queue message lost to a deploy), up to 500 a
+run, deletes rows done with or failed more than three days ago, up to
+5,000 a run, and deletes Slack pauses that ended. A row done with keeps
+no message text.
+
+The same queue carries the rewrite of a Slack person's messages when
+their match changes (an email, their own Slack account, an admin's match
+or "Not in Zeke", a person deleted in Slack): each pass changes at most
+2,000 messages and reactions, 500 to a statement, and sends the next
+pass itself while more waits. The hourly sweep sends a pass for every
+workspace whose people still wait (up to 100 a run), so a lost message
+only delays it. `select count(*) from slack_people where authors_due`
+shows how many people wait. A new name or picture of someone only in
+Slack goes the same way: their messages are stamped again so the apps
+read it (`select count(*) from slack_people where names_due is not
+null`).
+
+A Slack reaction on a message Zeke does not have yet reads that message
+from Slack first (`conversations.history`, then `conversations.replies`
+for a reply), so it costs one or two more Slack reads. A reaction that
+would put more than Zeke's limit of different emoji on a message is not
+kept: Slack allows more.
+
+Pictures of people only in Slack and of Slack apps are fetched by the
+server, when an app asks for one, only from Slack's picture hosts
+(`avatars.slack-edge.com`, `a.slack-edge.com`, `secure.gravatar.com`),
+at most 256 KiB, and only PNG, JPEG, GIF or WebP. A picture from
+anywhere else shows the person's initial. Owners, admins and members
+get any Slack person's picture; a guest only that of someone who wrote
+or reacted in a channel the guest is in.
+
+What to look at:
+
+- **A backlog.** `select state, count(*) from slack_inbox group by state`
+  in the database: many `queued` rows that stay means the consumer is not
+  running (check the queue's consumer in Cloudflare's dashboard, and the
+  Worker's logs for "The Slack inbox took N events.").
+- **Rows stuck in `queued`.** This lists them:
+
+  ```sql
+  select attempts, next_try_at from slack_inbox
+  where state = 'queued' order by next_try_at limit 20
+  ```
+
+  A high attempt count with a `slack_pauses` row is Slack's rate limit; a
+  reply waiting for history waits, without counting tries, until the
+  history copy brings its thread, and fails a day after it arrived if it
+  never does. The history copy is layer 5 of the Slack bridge: until it
+  is deployed, nothing brings such a parent, and every reply to a
+  thread from before the link fails after a day.
+
+- **`failed` rows.** Each is a Slack event Zeke gave up on, logged as
+  "A Slack event was given up; its row is marked failed.": after its
+  last try, or at once when the database refused its data (which would
+  happen again). The logs say why in fixed sentences ("A Slack read was
+  rate limited; the event waits.", "A Slack event could not be handled;
+  it is tried again later.").
+- **Messages from "Deleted account".** A message from Slack whose author
+  Zeke could not read from Slack is kept with no author, and the app
+  shows it as "Deleted account". The causes: nobody connected can read
+  the channel ("Needs attention" in Settings › Slack › Channels), or the
+  connection is missing `users:read`. ("Slack user" is only the app's
+  fallback for a Slack author with no name, which should almost never
+  show: the server names such a person by their Slack id, and an app
+  "Slack app".)
 
 ## When something is wrong
 

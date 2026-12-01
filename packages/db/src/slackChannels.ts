@@ -22,10 +22,12 @@ import {
   slackChannelReads,
   slackChannels,
   slackLinks,
+  slackMessages,
   slackWorkspaces,
 } from "./schema.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import { uuidShape, type WorkspaceMember, WorkspaceRoleNotAllowed } from "./workspaces.ts";
+import { cleanSlackText } from "./slackNames.ts";
 
 /**
  * The channels of a connected Slack workspace (`slack_channels`), which
@@ -139,10 +141,6 @@ const slackIdPattern = /^[A-Za-z0-9_-]{1,64}$/;
 /** Whether `id` can be a Slack id: anything else matches nothing and is never sent. */
 export const isSlackIdShape = (id: string) => slackIdPattern.test(id);
 
-/** Text Postgres can store, at most `max` code points, as Postgres counts them. */
-const cleanText = (text: string, max: number) =>
-  Array.from(text.replaceAll("\u0000", "").trim()).slice(0, max).join("");
-
 /** What a channel's row holds, from what the server read; `undefined` for one that cannot be kept. */
 const toChannelRow = (
   workspaceId: string,
@@ -153,7 +151,7 @@ const toChannelRow = (
   if (!isSlackIdShape(channel.slackChannelId)) {
     return undefined;
   }
-  const name = cleanText(channel.name, slackChannelNameMaxLength) || channel.slackChannelId;
+  const name = cleanSlackText(channel.name, slackChannelNameMaxLength) || channel.slackChannelId;
   return {
     workspaceId,
     slackTeamId: teamId,
@@ -379,11 +377,18 @@ export const restartChannelsRead = (tx: Transaction, workspaceId: string) =>
 /**
  * Inside the transaction that connects the workspace to another Slack
  * workspace than before: the read starts afresh from the first page, and
- * the old one's channels go, with who is in each, who left each and their
- * links. In the lock order: the read's row and the person reads, the
- * channel rows (locked first, since deleting them would cascade into the
- * memberships and links before the departures), the departures, the
- * memberships, the links, then the channel rows themselves.
+ * every active link is turned off (a link to the old workspace's channel
+ * never syncs). The old workspace's channels stay, unseen (only the
+ * connected team's rows are shown, as after a disconnect), and so do
+ * their `slack_messages` rows: deleting the channels here would cascade
+ * through one map row per message in one statement. Their messages stay
+ * ordinary Zeke messages (the authors' pass detaches their Slack people:
+ * `forgetSlackPeopleOf`). What names the old workspace's people goes:
+ * the per-person reads of channel membership, the record of who left
+ * which channel, and who is in each channel (`slack_channel_person_reads`,
+ * `slack_channel_departures`, `slack_channel_members`). In the lock
+ * order: the read's rows, the departures, the memberships, then the
+ * links. No channel row is deleted, so none is locked.
  */
 export const forgetSlackChannelsOf = (tx: Transaction, workspaceId: string) =>
   Effect.gen(function* () {
@@ -404,16 +409,13 @@ export const forgetSlackChannelsOf = (tx: Transaction, workspaceId: string) =>
       .delete(slackChannelPersonReads)
       .where(eq(slackChannelPersonReads.workspaceId, workspaceId));
     yield* tx
-      .select({ id: slackChannels.id })
-      .from(slackChannels)
-      .where(eq(slackChannels.workspaceId, workspaceId))
-      .for("update");
-    yield* tx
       .delete(slackChannelDepartures)
       .where(eq(slackChannelDepartures.workspaceId, workspaceId));
     yield* tx.delete(slackChannelMembers).where(eq(slackChannelMembers.workspaceId, workspaceId));
-    yield* tx.delete(slackLinks).where(eq(slackLinks.workspaceId, workspaceId));
-    yield* tx.delete(slackChannels).where(eq(slackChannels.workspaceId, workspaceId));
+    yield* tx
+      .update(slackLinks)
+      .set({ status: "unlinked", unlinkedAt: sql`now()` })
+      .where(and(eq(slackLinks.workspaceId, workspaceId), eq(slackLinks.status, "active")));
   }).pipe(Effect.mapError(toDatabaseError));
 
 /**
@@ -739,7 +741,7 @@ export const applySlackChannelEvent = (input: {
 
         switch (event.kind) {
           case "renamed": {
-            const name = cleanText(event.name, slackChannelNameMaxLength);
+            const name = cleanSlackText(event.name, slackChannelNameMaxLength);
             if (name === "") break;
             if (row === undefined) {
               wantRead("due");
@@ -1208,6 +1210,25 @@ const mergeChannelIds = (
         .where(eq(slackLinks.id, keeper.id))
         .pipe(Effect.mapError(toDatabaseError));
     }
+    // The old id's messages are the new id's (the map after the links, the
+    // lock order), or a later edit, reaction or reply of one would copy it
+    // again. Each row keeps its Zeke channel; a `ts` the new id maps
+    // already in that Zeke channel keeps the new id's row.
+    yield* tx
+      .update(slackMessages)
+      .set({ slackChannelId: newChannelId })
+      .where(
+        and(
+          eq(slackMessages.workspaceId, workspaceId),
+          eq(slackMessages.slackChannelId, oldChannelId),
+          sql`not exists (select 1 from ${slackMessages} as "taken"
+            where "taken"."workspace_id" = ${workspaceId}::uuid
+              and "taken"."slack_channel_id" = ${newChannelId}
+              and "taken"."channel_id" = ${slackMessages.channelId}
+              and "taken"."slack_ts" = ${slackMessages.slackTs})`,
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
     return { changed: true, linksChanged: true };
   });
 

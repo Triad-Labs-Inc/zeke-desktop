@@ -12,7 +12,13 @@ import {
   sentStretch,
   threadPageClaim,
 } from "../src/main/cache/messageRuns.ts";
-import { cachedMessages, makeCacheFolder, removeCacheFolders, toLayout10 } from "./cacheFakes.ts";
+import {
+  cachedMessages,
+  makeCacheFolder,
+  removeCacheFolders,
+  toLayout10,
+  toLayout13,
+} from "./cacheFakes.ts";
 
 /**
  * The cache's message rows with threads, on a real file: every statement
@@ -701,6 +707,9 @@ describe("edits in the cache", () => {
       ALTER TABLE messages DROP COLUMN files;
       ALTER TABLE messages DROP COLUMN files_not_copied;
       ALTER TABLE unsent_messages DROP COLUMN files;
+      ALTER TABLE messages DROP COLUMN slack_author;
+      ALTER TABLE messages DROP COLUMN open_in_slack;
+      ALTER TABLE messages DROP COLUMN from_slack;
       DROP TABLE open_uploads;
       PRAGMA user_version = 8;
     `);
@@ -1234,5 +1243,71 @@ describe("reactions in the cache", () => {
       ],
     );
     reopened.close();
+  });
+});
+
+describe("messages from Slack in the cache", () => {
+  const dana = {
+    slackPersonId: "50000000-0000-4000-8000-000000000001",
+    name: "Dana Okafor",
+    kind: "person",
+    company: null,
+    hasPicture: true,
+  } as const;
+  const permalink = "https://example-team.slack.com/archives/C0000GEN01/p1700000100000100";
+
+  it("keep someone only in Slack and an app's Slack address, and a file of layout 13 keeps its runs", () => {
+    const { filePath, database } = openFile();
+    const fromSlack: Message = {
+      ...written(1),
+      author: null,
+      slackAuthor: dana,
+      openInSlack: permalink,
+      fromSlack: true,
+    };
+    database.saveMessages(engine, generalId, pageAt([fromSlack, written(2)], 2, 0));
+    const [read, member] = cachedMessages(database.newestMessages(engine, generalId, 50));
+    assert.deepStrictEqual(read?.slackAuthor, dana);
+    assert.strictEqual(read?.openInSlack, permalink);
+    assert.isTrue(read?.fromSlack);
+    assert.isNull(read?.author);
+    assert.isUndefined(member?.slackAuthor);
+    assert.isUndefined(member?.fromSlack);
+    database.close();
+    toLayout13(filePath);
+    const reopened = openCacheDatabase(filePath);
+    assert.deepStrictEqual(
+      cachedMessages(reopened.newestMessages(engine, generalId, 50)).map((message) => [
+        message.sequence,
+        message.slackAuthor,
+      ]),
+      [
+        [1, undefined],
+        [2, undefined],
+      ],
+    );
+    reopened.close();
+  });
+
+  const renamed = (name: string, change: number): Message => ({
+    ...written(1),
+    author: null,
+    slackAuthor: { ...dana, name },
+    fromSlack: true,
+    change,
+  });
+
+  it("take a Slack author's new name from a copy of the same change, never from an older one", () => {
+    const { database } = openFile();
+    const nameRead = () =>
+      cachedMessages(database.newestMessages(engine, generalId, 50))[0]?.slackAuthor?.name;
+    database.saveMessages(engine, generalId, pageAt([renamed("Dana Okafor", 1)], 1, 0));
+    // A copy of the same change brings the newest name, as it does a mention's.
+    database.saveMessages(engine, generalId, pageAt([renamed("Dana Okafor-Reyes", 1)], 1, 0));
+    assert.strictEqual(nameRead(), "Dana Okafor-Reyes");
+    // An older copy (a smaller change) changes nothing.
+    database.saveMessages(engine, generalId, pageAt([renamed("Old name", 0)], 1, 0));
+    assert.strictEqual(nameRead(), "Dana Okafor-Reyes");
+    database.close();
   });
 });

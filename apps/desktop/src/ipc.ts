@@ -135,6 +135,7 @@ export const IpcChannel = {
   retryReaction: "messages:retry-reaction",
   dismissReactionFailure: "messages:dismiss-reaction-failure",
   openMessageLink: "messages:open-link",
+  openInSlack: "messages:open-in-slack",
   /** Main to window: the messages of the channel on screen, or the notice, changed. */
   messagesChanged: "messages:changed",
   getLive: "live:get",
@@ -336,6 +337,7 @@ export const messagesChannels = [
   IpcChannel.retryReaction,
   IpcChannel.dismissReactionFailure,
   IpcChannel.openMessageLink,
+  IpcChannel.openInSlack,
 ] as const;
 
 export type MessagesChannel = (typeof messagesChannels)[number];
@@ -1013,6 +1015,17 @@ export interface ZekeApi {
    * itself.
    */
   openMessageLink(url: string): Promise<MessagesViewEncoded>;
+  /**
+   * "Open in Slack" on `messageId` of the channel on screen: the main
+   * process opens the Slack address it holds for that message, and only a
+   * Slack one. The window never names the address.
+   */
+  openInSlack(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+  ): Promise<MessagesViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onMessagesChanged(listener: (view: MessagesViewEncoded) => void): () => void;
 

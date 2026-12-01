@@ -155,6 +155,50 @@ describe("Messages IPC handlers", () => {
     }),
   );
 
+  it.effect("open in Slack only the Slack address held for a message on screen, by its id", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, messageRoutes } = adaWorld();
+      const withAddress = (openInSlack: string) => {
+        const message = messageRoutes.post(general, grace, "Deploy finished");
+        message.openInSlack = openInSlack;
+        return message;
+      };
+      const slack = withAddress("https://example-team.slack.com/archives/C0000GEN01/p1700000100");
+      const elsewhere = withAddress("https://example.com/archives/C0000GEN01/p1700000100");
+      const lookalike = withAddress("https://example.com.slack.com.example.org/archives");
+      const plain = withAddress("http://example-team.slack.com/archives");
+      const withUser = withAddress("https://someone@example-team.slack.com/archives");
+      const none = messageRoutes.post(general, grace, "No address");
+      yield* withHandlers(world, (handlers) =>
+        Effect.gen(function* () {
+          yield* handlers[IpcChannel.refreshMessages](undefined);
+          yield* waitForMessages((view) => (view.channel?.messages.length ?? 0) === 7);
+          const onScreen = { accountId: ada.id, workspaceId: engine, channelId: general.id };
+          for (const message of [elsewhere, lookalike, plain, withUser, none]) {
+            yield* handlers[IpcChannel.openInSlack]({ ...onScreen, messageId: message.id });
+          }
+          // Another channel than the one on screen, and a message not held.
+          yield* handlers[IpcChannel.openInSlack]({
+            ...onScreen,
+            channelId: crypto.randomUUID(),
+            messageId: slack.id,
+          });
+          yield* handlers[IpcChannel.openInSlack]({
+            ...onScreen,
+            messageId: crypto.randomUUID(),
+          });
+          // The window cannot hand it an address.
+          yield* handlers[IpcChannel.openInSlack]("https://example-team.slack.com/");
+          assert.deepStrictEqual(world.browser.opened, []);
+          yield* handlers[IpcChannel.openInSlack]({ ...onScreen, messageId: slack.id });
+        }),
+      );
+      assert.deepStrictEqual(world.browser.opened, [
+        "https://example-team.slack.com/archives/C0000GEN01/p1700000100",
+      ]);
+    }),
+  );
+
   it.effect("retry and delete a refused message by its id, carrying no text", () =>
     Effect.gen(function* () {
       const { world, engine, general, messageRoutes } = adaWorld();

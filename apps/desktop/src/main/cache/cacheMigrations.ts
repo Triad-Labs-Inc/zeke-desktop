@@ -333,6 +333,29 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ) STRICT;
     `);
   },
+  (database) => {
+    // Messages from Slack. `slack_author`, on a message's row, holds the
+    // JSON of `Message.slackAuthor` (someone only in Slack, or an app;
+    // NULL for a member's message), `open_in_slack` an app's message's
+    // Slack address (`Message.openInSlack`, NULL for none), and
+    // `from_slack` 1 for any message from Slack (`Message.fromSlack`), all
+    // moving with `change` like the author.
+    //
+    // Runs and the send queue are kept, as steps 10 to 13 kept them: no
+    // released server sent a message from Slack before this layout, so
+    // NULL is right for every row of layout 13.
+    //
+    // This step was changed in place (adding `from_slack`) before any
+    // release, and the Slack bridge's later layers build on layout 14.
+    // That assumes all eight of its layers ship together, in 0.1.5: a
+    // file of layout 14 without `from_slack` exists only on a
+    // developer's computer.
+    database.exec(`
+      ALTER TABLE messages ADD COLUMN slack_author TEXT;
+      ALTER TABLE messages ADD COLUMN open_in_slack TEXT;
+      ALTER TABLE messages ADD COLUMN from_slack INTEGER NOT NULL DEFAULT 0;
+    `);
+  },
 ];
 
 /**

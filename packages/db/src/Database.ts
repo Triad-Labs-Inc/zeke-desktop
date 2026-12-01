@@ -105,6 +105,41 @@ export const isUniqueViolation = (error: DatabaseError, constraint: string) => {
   );
 };
 
+/**
+ * Whether `error` is a statement Postgres refused for its data, which the
+ * same statement would be refused for again: a constraint (SQLSTATE class
+ * 23) or a data exception (class 22, such as a NUL in a text). A caller
+ * that tries again later uses it to give up at once on those, and to keep
+ * trying on everything else (a lost connection, a deadlock, a timeout).
+ */
+export const isDeterministicDatabaseError = (error: DatabaseError) => {
+  if (error.reason !== "query") {
+    return false;
+  }
+  const query: unknown = error.cause;
+  if (!Predicate.hasProperty(query, "cause")) {
+    return false;
+  }
+  const driverError = Cause.isCause(query.cause) ? Cause.squash(query.cause) : query.cause;
+  if (!Predicate.hasProperty(driverError, "reason")) {
+    return false;
+  }
+  const reason = driverError.reason;
+  if (
+    Predicate.isTagged(reason, "ConstraintError") ||
+    Predicate.isTagged(reason, "UniqueViolation")
+  ) {
+    return true;
+  }
+  // A data exception is classified as unknown: its SQLSTATE is on the driver's own error.
+  const pgError = Predicate.hasProperty(reason, "cause") ? reason.cause : undefined;
+  return (
+    Predicate.hasProperty(pgError, "code") &&
+    typeof pgError.code === "string" &&
+    pgError.code.startsWith("22")
+  );
+};
+
 /** The `tx` a Drizzle transaction hands to its body. */
 export type Transaction = Parameters<Parameters<EffectPgDatabase["transaction"]>[0]>[0];
 

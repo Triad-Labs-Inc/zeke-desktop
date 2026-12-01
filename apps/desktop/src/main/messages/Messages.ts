@@ -140,12 +140,15 @@ import {
   heldMessage,
   type HeldFile,
   heldFileIn,
+  heldOpenInSlackIn,
+  heldSlackAuthorIn,
   isOnScreen,
   markOffline,
   markSending,
   type MessagesState,
   noMessages,
   refuseToken,
+  slackPermalinkOf,
 } from "./messagesState.ts";
 import {
   canDeleteUnsent,
@@ -1050,7 +1053,9 @@ const makeMessages = Effect.gen(function* () {
    * been lost while this app slept, and the channels' sequences say
    * nothing of threads. So, after a live open or passed check, the newest
    * page of the channel on screen is read again, quietly, for its thread
-   * summaries alone: they move forward (`withSummariesFrom`, and the
+   * summaries alone (a Slack person's new name moves their messages'
+   * `change`, which the catch-up of changes reads): the summaries move
+   * forward (`withSummariesFrom`, and the
    * cache's forward-only statements) on the main list, the open thread's
    * parent and the cached run. The page never enters as a stretch: a page
    * past the run's end would replace the run and drop the history loaded
@@ -2667,6 +2672,40 @@ const makeMessages = Effect.gen(function* () {
     });
 
   /**
+   * "Open in Slack" on message `messageId` of the channel on screen: its
+   * Slack address as the state holds it (`heldOpenInSlackIn`), opened only
+   * when it is Slack's (`slackPermalinkOf`) and a link `safeLinkUrl`
+   * allows. The window names the message, never an address.
+   */
+  const openInSlack = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+  ) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const held = heldOpenInSlackIn(
+        yield* Ref.get(state),
+        { accountId, workspaceId, channelId },
+        messageId,
+      );
+      const slackUrl = held === undefined ? undefined : slackPermalinkOf(held);
+      const safeUrl = slackUrl === undefined ? undefined : safeLinkUrl(slackUrl);
+      if (safeUrl === undefined) {
+        yield* Effect.logWarning(
+          "The window asked to open in Slack a message with no Slack address; nothing was opened.",
+        );
+        return;
+      }
+      const opened = yield* browser.open(safeUrl).pipe(Effect.result);
+      if (Result.isFailure(opened)) {
+        yield* Effect.logWarning("Opening a message in Slack failed.");
+        yield* setNotice(notices.linkNotOpened);
+      }
+    });
+
+  /**
    * Follows the accounts. What is noted about an account that is gone or
    * signed out (each channel's latest sequence) is forgotten, so it does
    * not grow with every account that ever signed in this run. Every listed
@@ -2813,6 +2852,10 @@ const makeMessages = Effect.gen(function* () {
       Ref.get(state).pipe(Effect.map((current) => newestPostsIn(current, key))),
     heldFile: (key, messageId, fileId) =>
       Ref.get(state).pipe(Effect.map((current) => heldFileIn(current, key, messageId, fileId))),
+    heldSlackAuthor: (accountId, workspaceId, slackPersonId) =>
+      Ref.get(state).pipe(
+        Effect.map((current) => heldSlackAuthorIn(current, accountId, workspaceId, slackPersonId)),
+      ),
     loadOlder,
     openThread: (accountId, workspaceId, channelId, parentMessageId) =>
       Effect.gen(function* () {
@@ -2866,6 +2909,7 @@ const makeMessages = Effect.gen(function* () {
     retryReaction,
     dismissReactionFailure,
     openLink,
+    openInSlack,
   });
 });
 
@@ -2942,6 +2986,17 @@ export class Messages extends Context.Service<
       messageId: string,
       fileId: string,
     ): Effect.Effect<HeldFile | undefined>;
+    /**
+     * Whether the window shows a message by the Slack author
+     * `slackPersonId` with a picture, in the channel on screen through
+     * `accountId` in `workspaceId` (`heldSlackAuthorIn`): for the Slack
+     * pictures, served only for an author on screen. No request.
+     */
+    heldSlackAuthor(
+      accountId: string,
+      workspaceId: string,
+      slackPersonId: string,
+    ): Effect.Effect<boolean>;
     /** Loads the page before the first loaded message, if there are older ones. */
     loadOlder(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
     /**
@@ -3179,6 +3234,16 @@ export class Messages extends Context.Service<
     ): Effect.Effect<void>;
     /** Opens a link from a message in the system browser, if `safeLinkUrl` allows it. */
     openLink(url: string): Effect.Effect<void>;
+    /**
+     * "Open in Slack": opens the Slack address of message `messageId` of
+     * the channel on screen, as the state holds it, only if it is Slack's.
+     */
+    openInSlack(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+    ): Effect.Effect<void>;
   }
 >()("@zeke/desktop/Messages") {
   static readonly layer = Layer.effect(Messages, makeMessages);

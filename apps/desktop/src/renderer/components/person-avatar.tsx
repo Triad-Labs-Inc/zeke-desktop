@@ -6,6 +6,7 @@ import {
   Avatar,
   AvatarBadge,
   AvatarFallback,
+  AvatarImage,
   type AvatarShape,
   type AvatarSize,
 } from "./ui/avatar.tsx";
@@ -28,23 +29,28 @@ const dotClass: Record<Presence, string> = {
  * A person's initial on their tint (`avatarTint.ts`), the one avatar every
  * screen draws for a person. `userId` and `name` are `null` for an author
  * whose account was deleted: a neutral circle with "?". `userId` alone is
- * `null` for an app: its initial on the neutral colour. It is decoration:
- * the person's name is always written beside it.
+ * `null` for an app: its initial on the neutral colour. With a `picture`
+ * (an address the window may load, such as a Slack picture through the
+ * app's scheme), the picture shows over the initial once it loads. It is
+ * decoration: the person's name is always written beside it.
  */
 export function InitialAvatar({
   userId,
   name,
   size,
   shape,
+  picture,
 }: {
   userId: string | null;
   name: string | null;
   size?: AvatarSize;
   /** `square` for an app, such as a Slack app in Settings › Slack › People. */
   shape?: AvatarShape;
+  picture?: string | null;
 }) {
   return (
     <Avatar aria-hidden="true" size={size} shape={shape}>
+      {picture === undefined || picture === null ? null : <AvatarImage src={picture} alt="" />}
       <AvatarFallback className={avatarTint(userId)}>
         {name === null ? "?" : initialOf(name)}
       </AvatarFallback>

@@ -802,8 +802,10 @@ describe("the pages that read reactions", () => {
             const scans = nodesOf(JSON.parse(plan)).filter(
               (node) => node["Relation Name"] === "message_reactions",
             );
-            // The grouped emoji and each emoji's named people.
-            assert.lengthOf(scans, 2);
+            // The grouped emoji, each emoji's named people, and the check that
+            // names a member with this emoji in both tables once (one primary
+            // key lookup per Slack reaction row).
+            assert.lengthOf(scans, 3);
             for (const scan of scans) {
               assert.strictEqual(scan["Index Name"], "message_reactions_pkey");
               assert.include(String(scan["Index Cond"]), "message_id = messages.id");

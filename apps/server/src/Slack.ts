@@ -14,6 +14,7 @@ import {
   findSlackLinkToRead,
   findSlackConnection,
   findSlackPeopleSummary,
+  findSlackPersonPicture,
   findWorkspaceMember,
   finishSlackConnect,
   holdSlackConnectResult,
@@ -109,6 +110,7 @@ import {
   SlackNotInChannel,
   SlackRateLimited,
   SlackRefused,
+  type SlackPicture,
   SlackTokenRevoked,
   SlackUnavailable,
 } from "./slack/slackApi.ts";
@@ -130,6 +132,10 @@ import {
   writeFailures,
 } from "./Workspaces.ts";
 import { toPersonInput } from "./slack/slackUsers.ts";
+import { Rooms } from "./Rooms.ts";
+import { makeSlackInbox } from "./slack/slackInbox.ts";
+import { type InboxResult, makeSlackInbound } from "./slack/slackInbound.ts";
+import type { SlackWork } from "./slack/slackWork.ts";
 
 /**
  * What a server with the Slack app set up holds: the app's three secrets,
@@ -201,6 +207,9 @@ const otherTeam = new SlackOtherTeam({
 });
 
 const personNotFound = new SlackPersonNotFound({ message: "No such person from Slack." });
+
+/** No such person, no picture, or one Zeke will not serve: one answer for all. */
+const noPicture = new SlackPersonNotFound({ message: "No picture of that person from Slack." });
 
 const matchTaken = new SlackMatchTaken({
   message: "That member is matched to another person from Slack. Undo that match first.",
@@ -474,6 +483,22 @@ export class Slack extends Context.Service<
     >;
 
     /**
+     * The Slack picture of the workspace's Slack person `personId`, for
+     * an owner, admin or member, or for a guest when the person wrote or
+     * reacted in a channel the guest is in (`findSlackPersonPicture`;
+     * `slackPictures.ts` in `@zeke/shared` says why only the server
+     * fetches it): fetched from Slack's picture hosts
+     * alone (`SlackApi.picture`), each time it is asked; the desktop app
+     * keeps it in memory for the run. `SlackPersonNotFound` for no such
+     * person, no picture, a picture Zeke will not serve, or one the
+     * member may not see.
+     */
+    readonly picture: (
+      member: WorkspaceMember,
+      personId: string,
+    ) => Effect.Effect<SlackPicture, SlackPersonNotFound | WorkspacesUnavailable>;
+
+    /**
      * An owner's or admin's choice for a Slack person: a member, "Not in
      * Zeke" or "Match automatically". Answers the person, whether
      * anything changed (a choice that changes nothing writes nothing), and
@@ -642,6 +667,48 @@ export class Slack extends Context.Service<
      * for their rooms to be told. Logs a failure; never fails.
      */
     readonly sweep: Effect.Effect<ReadonlyArray<SlackChange>>;
+
+    /**
+     * A signed `message`, `reaction_added` or `reaction_removed` event of
+     * Slack team `teamId` about Slack channel `slackChannelId`, with its
+     * envelope as Slack sent it: stored in `slack_inbox` only when that
+     * channel has an active link (a second delivery adds nothing) and
+     * handed to the live queue. Answers `false` only when the database
+     * failed, for the route to ask Slack to send it again.
+     */
+    readonly receiveEvent: (input: {
+      readonly teamId: string;
+      readonly slackChannelId: string;
+      readonly eventId: string;
+      readonly eventType: string;
+      readonly eventTime: number;
+      readonly payload: unknown;
+    }) => Effect.Effect<boolean>;
+
+    /**
+     * The live queue's consumer (`slack/slackInbound.ts`): works one batch
+     * of stored events and answers when each queue message should come back.
+     */
+    readonly takeEvents: (
+      rowIds: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyArray<InboxResult>>;
+
+    /**
+     * The hourly sweep of the inbox: sends the queue the rows that have not
+     * moved for a while, and deletes the rows done with three days ago,
+     * each bounded (`slack/slackInbox.ts`). Logs a
+     * failure; never fails.
+     */
+    readonly sweepInbox: Effect.Effect<void>;
+
+    /**
+     * One pass of the rewrite of Slack people's messages whose match
+     * changed (`rewriteSlackAuthors` in `@zeke/db`) for the workspace,
+     * the live queue's work: tells each channel it changed
+     * `MessagesChanged`, and sends the queue another pass while more
+     * waits. Logs a failure; never fails.
+     */
+    readonly rewriteAuthors: (workspaceId: string) => Effect.Effect<void>;
   }
 >()("@zeke/server/Slack") {
   /** For a server without a database: nothing is set up, and nothing can be read. */
@@ -655,6 +722,7 @@ export class Slack extends Context.Service<
     revokeQueuedSoon: () => Effect.void,
     disconnectOwn: () => Effect.fail(workspacesUnavailable),
     people: () => Effect.fail(workspacesUnavailable),
+    picture: () => Effect.fail(workspacesUnavailable),
     matchPerson: () => Effect.fail(workspacesUnavailable),
     refreshPeople: () => Effect.fail(workspacesUnavailable),
     channels: () => Effect.fail(workspacesUnavailable),
@@ -668,15 +736,20 @@ export class Slack extends Context.Service<
     tokensRevoked: () => Effect.fail(workspacesUnavailable),
     appUninstalled: () => Effect.fail(workspacesUnavailable),
     sweep: Effect.succeed([]),
+    receiveEvent: () => Effect.succeed(false),
+    takeEvents: (rowIds) =>
+      Effect.succeed(rowIds.map((rowId) => ({ rowId, retryInSeconds: null }))),
+    sweepInbox: Effect.void,
+    rewriteAuthors: () => Effect.void,
   });
 
   /**
    * For a server with a database. `setUp` is `undefined` when the Slack
    * app's secrets are not set: the connection still reads (as not
-   * available), and nobody can connect. `fetch` reaches Slack.
-   * `inBackground` runs work after the current request (`Rooms.inBackground`),
-   * and `tellChanged` tells a workspace's room `SlackChanged` (for a change
-   * no route made: a token found dead), saying whether links changed. `peopleRead` paces reads of
+   * available), and nobody can connect. `fetch` reaches Slack. `rooms`
+   * runs work after the current request (`Rooms.inBackground`) and tells
+   * a workspace's room `SlackChanged` for a change no route made (a token
+   * found dead), and the consumer's writes. `peopleRead` paces reads of
    * Slack's people (tests make it instant).
    */
   static readonly fromDatabase = (
@@ -685,9 +758,13 @@ export class Slack extends Context.Service<
       readonly publicOrigin: string;
       readonly setUp: SlackSetUp | undefined;
       readonly fetch: typeof globalThis.fetch;
-      readonly inBackground: (work: Effect.Effect<void>) => Effect.Effect<void>;
-      readonly tellChanged: (workspaceId: string, linksChanged: boolean) => Effect.Effect<void>;
+      /** The rooms: work after the request, and what to tell of changes. */
+      readonly rooms: Rooms["Service"];
+      /** Where stored events go: the live queue (`slack/slackWork.ts`). */
+      readonly work: SlackWork;
       readonly peopleRead?: PeopleReadSettings;
+      /** The most rows one pass of the authors' rewrite changes (tests make it small). */
+      readonly authorsPassRows?: number;
       /** Paces reads of Slack's channels (tests make it instant). */
       readonly channelsRead?: ChannelsReadSettings;
       /**
@@ -699,7 +776,11 @@ export class Slack extends Context.Service<
     },
   ) => {
     const run = runOn(database);
-    const { setUp, inBackground, tellChanged } = options;
+    const { setUp, rooms } = options;
+    const inBackground = rooms.inBackground;
+    /** Tells the workspace's room `SlackChanged`, after the request. */
+    const tellChanged = (workspaceId: string, linksChanged: boolean) =>
+      inBackground(rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }));
     const slackApi = makeSlackApi(options.fetch);
     const redirectUri = slackRedirectUri(options.publicOrigin);
     let tokenKey: Promise<TokenKey> | undefined;
@@ -988,6 +1069,36 @@ export class Slack extends Context.Service<
       settings: options.peopleRead ?? defaultPeopleReadSettings,
     });
 
+    const inbound = makeSlackInbound({
+      run,
+      slackApi,
+      withReaderToken: withReadToken,
+      rooms,
+      // Defined below; called only once a batch runs.
+      channelMadePrivate: (teamId, slackChannelId, eventTime) =>
+        Effect.suspend(() =>
+          channelChanged(teamId, { kind: "madePrivate", slackChannelId }, eventTime),
+        ).pipe(
+          Effect.flatMap((changes) =>
+            Effect.forEach(
+              changes,
+              ({ workspaceId, linksChanged }) =>
+                rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }),
+              { discard: true },
+            ),
+          ),
+        ),
+    });
+
+    const inbox = makeSlackInbox({
+      run,
+      work: options.work,
+      rooms,
+      take: inbound.take,
+      authorsPassRows: options.authorsPassRows,
+      sweepOnly: options.sweepOnly,
+    });
+
     const channelsReader = makeChannelsReader({
       run,
       slackApi,
@@ -1000,6 +1111,30 @@ export class Slack extends Context.Service<
       setUp === undefined
         ? Effect.succeed<ChannelsReadOutcome>(noRead)
         : channelsReader.read(workspaceId, backgroundReadBudget);
+
+    /** One of Slack's channel events (the service's `channelChanged`). */
+    const channelChanged = (
+      teamId: string,
+      event: SlackChannelEvent,
+      eventTime: number | null,
+    ): Effect.Effect<ReadonlyArray<SlackChange>, WorkspacesUnavailable> =>
+      Effect.gen(function* () {
+        const outcome = yield* run(applySlackChannelEvent({ teamId, event, eventTime }));
+        if (outcome === undefined) {
+          return [];
+        }
+        const { workspaceId } = outcome;
+        if (outcome.readDue) {
+          const read = yield* readChannelsSoon(workspaceId);
+          const linksChanged = read.linksChanged || outcome.linksChanged;
+          return read.ended || outcome.changed || linksChanged
+            ? [{ workspaceId, linksChanged }]
+            : [];
+        }
+        return outcome.changed || outcome.linksChanged
+          ? [{ workspaceId, linksChanged: outcome.linksChanged }]
+          : [];
+      }).pipe(Effect.catchTags(databaseFailures));
 
     /**
      * The `ts` of the Slack channel's newest message (`null` for an empty
@@ -1104,10 +1239,21 @@ export class Slack extends Context.Service<
       );
 
     /** A read of the workspace's people after a request, within the background's time. */
+    /**
+     * Sends the live queue a pass of the authors' rewrite for the
+     * workspace, after a write that may have changed someone's match: a
+     * pass with nothing to do is one indexed read.
+     */
+    const authorsSoon = (workspaceId: string) => options.work.enqueueAuthors([workspaceId]);
+
     const readPeopleSoon = (workspaceId: string) =>
       setUp === undefined
         ? Effect.succeed<PeopleReadOutcome>({ ended: false })
-        : peopleReader.read(workspaceId, backgroundReadBudget);
+        : peopleReader
+            .read(workspaceId, backgroundReadBudget)
+            .pipe(
+              Effect.tap((outcome) => (outcome.ended ? authorsSoon(workspaceId) : Effect.void)),
+            );
 
     const completeCallback = (input: {
       readonly code: string | null;
@@ -1285,6 +1431,8 @@ export class Slack extends Context.Service<
             }),
           );
           yield* revokeQueuedSoon(finished.revokeIds);
+          // Connecting one's own account matches them to their Slack person.
+          yield* authorsSoon(member.workspaceId);
           return {
             workspaceId: member.workspaceId,
             connection: yield* connection(member),
@@ -1328,6 +1476,9 @@ export class Slack extends Context.Service<
               WorkspaceRoleNotAllowed: writeFailures.WorkspaceRoleNotAllowed,
             }),
           );
+          if (page.rematched) {
+            yield* authorsSoon(member.workspaceId);
+          }
           return {
             _tag: "SlackPeoplePage" as const,
             people: page.people,
@@ -1336,8 +1487,20 @@ export class Slack extends Context.Service<
           };
         }),
 
+      picture: (member, personId) =>
+        Effect.gen(function* () {
+          const address = yield* run(findSlackPersonPicture(member, personId)).pipe(
+            Effect.catchTags(databaseFailures),
+          );
+          if (address === undefined) {
+            return yield* noPicture;
+          }
+          return yield* slackApi.picture(address).pipe(Effect.mapError(() => noPicture));
+        }),
+
       matchPerson: (member, input) =>
         run(matchSlackPerson(member, input)).pipe(
+          Effect.tap(() => authorsSoon(member.workspaceId)),
           Effect.catchTags({
             ...writeFailures,
             SlackPersonMissing: () => Effect.fail(personNotFound),
@@ -1445,24 +1608,7 @@ export class Slack extends Context.Service<
           }),
         ),
 
-      channelChanged: (teamId, event, eventTime) =>
-        Effect.gen(function* () {
-          const outcome = yield* run(applySlackChannelEvent({ teamId, event, eventTime }));
-          if (outcome === undefined) {
-            return [];
-          }
-          const { workspaceId } = outcome;
-          if (outcome.readDue) {
-            const read = yield* readChannelsSoon(workspaceId);
-            const linksChanged = read.linksChanged || outcome.linksChanged;
-            return read.ended || outcome.changed || linksChanged
-              ? [{ workspaceId, linksChanged }]
-              : [];
-          }
-          return outcome.changed || outcome.linksChanged
-            ? [{ workspaceId, linksChanged: outcome.linksChanged }]
-            : [];
-        }).pipe(Effect.catchTags(databaseFailures)),
+      channelChanged,
 
       personChanged: (teamId, user) =>
         Effect.gen(function* () {
@@ -1472,6 +1618,10 @@ export class Slack extends Context.Service<
             return [];
           }
           const saved = yield* run(saveSlackPersonFromEvent({ teamId, person: person.value }));
+          // A match or a name changed: their messages are rewritten or stamped.
+          if (saved?.authorsDue === true) {
+            yield* authorsSoon(saved.workspaceId);
+          }
           return saved?.shownChanged === true ? [saved.workspaceId] : [];
         }).pipe(Effect.catchTags(databaseFailures)),
 
@@ -1512,6 +1662,8 @@ export class Slack extends Context.Service<
       appUninstalled: (teamId) =>
         run(markSlackAppUninstalled({ teamId })).pipe(Effect.catchTags(databaseFailures)),
 
+      ...inbox,
+
       sweep: Effect.gen(function* () {
         yield* run(
           sweepSlackConnectAttempts(
@@ -1550,6 +1702,7 @@ export class Slack extends Context.Service<
           const outcome = yield* peopleReader.read(workspaceId, sweepReadBudget);
           if (outcome.ended) {
             note(workspaceId, false);
+            yield* authorsSoon(workspaceId);
           }
         }
         const channelsDue = yield* run(

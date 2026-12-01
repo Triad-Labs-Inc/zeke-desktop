@@ -93,6 +93,7 @@ export {
   messageReactionPath,
   ReactionEmoji,
   ShownEmoji,
+  SlackAuthor,
   reactionRefusals,
   ReactingTooFast,
   reactionToggleLimit,
@@ -289,6 +290,14 @@ export {
   wholeImageMaxPixels,
 } from "./messageFileUrls.ts";
 export {
+  readSlackPictureUrl,
+  slackPictureHost,
+  slackPictureMaxBytes,
+  slackPictureMaxSide,
+  type SlackPicturePlace,
+  slackPictureUrl,
+} from "./slackPictures.ts";
+export {
   ComposerChoicesView,
   type ComposerChoicesViewEncoded,
   RecentEmoji,
@@ -373,6 +382,7 @@ export {
   MessagesStatus,
   type MessagesViewEncoded,
   MessageView,
+  SlackAuthorView,
   type MessageViewEncoded,
   OlderMessagesStatus,
   OpenThreadView,
@@ -492,6 +502,7 @@ export {
   type PersonForConversation,
   type PersonInChannel,
   type PersonInWorkspace,
+  slackMessageRefusal,
 } from "./workspacePermissions.ts";
 export { type RefusalTag, refusalStatuses } from "./refusalStatuses.ts";
 export { localServerOrigin, productionServerOrigin, serverOriginProblem } from "./serverOrigins.ts";
@@ -596,6 +607,7 @@ export {
   SlackTooManyAttempts,
   workspaceSlackPeoplePath,
   workspaceSlackPersonMatchPath,
+  workspaceSlackPersonPicturePath,
   workspaceSlackRefreshPath,
 } from "./Slack.ts";
 export {

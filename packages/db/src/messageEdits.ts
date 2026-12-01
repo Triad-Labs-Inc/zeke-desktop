@@ -1,4 +1,4 @@
-import { mentionClaimsOf, mentionsNothing } from "@zeke/shared/mentionClaims";
+import { type MentionClaims, mentionClaimsOf, mentionsNothing } from "@zeke/shared/mentionClaims";
 import { messageTextProblem } from "@zeke/shared/messageText";
 import { canEditMessage } from "@zeke/shared/workspacePermissions";
 import { and, eq, sql } from "drizzle-orm";
@@ -11,7 +11,12 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
-import { type ChannelAccess, lockChannel, type NoChannelAccess } from "./channels.ts";
+import {
+  type ChannelAccess,
+  type ChannelScope,
+  lockChannel,
+  type NoChannelAccess,
+} from "./channels.ts";
 import { latestChangeOf } from "./latestSequence.ts";
 import {
   checkMentionClaims,
@@ -23,12 +28,13 @@ import {
 } from "./mentions.ts";
 import {
   type ChannelMessage,
+  type MessageRow,
   selectMessages,
   storedMentionsOf,
   toChannelMessage,
 } from "./messageRows.ts";
 import { checkConversationPerson, type ConversationPersonGone } from "./messages.ts";
-import { isNotDeleted, messages } from "./schema.ts";
+import { type ChannelKind, isNotDeleted, messages } from "./schema.ts";
 import { followNamedInThread } from "./threads.ts";
 import {
   type NotAWorkspaceMember,
@@ -75,13 +81,15 @@ export class EditEmptiesMessage extends Schema.TaggedError<
 
 /**
  * The person may not edit this message: someone else wrote it
- * (`not-author`, whatever the person's role), or it is a conversation's
- * history line, which nobody writes (`not-text`).
+ * (`not-author`, whatever the person's role), it is a conversation's
+ * history line, which nobody writes (`not-text`), or it came from a
+ * linked Slack channel (`from-slack`, even for the member matched to its
+ * Slack author: until Zeke sends edits to Slack, they happen there).
  */
 export class MessageNotEditable extends Schema.TaggedError<
   MessageNotEditable,
   { readonly brand: unique symbol }
->()("MessageNotEditable", { reason: Schema.Literals(["not-author", "not-text"]) }) {}
+>()("MessageNotEditable", { reason: Schema.Literals(["not-author", "not-text", "from-slack"]) }) {}
 
 /**
  * The id of the edit request that last changed the text of message
@@ -244,6 +252,9 @@ export const editMessage = (
         if (row.kind !== "text") {
           return yield* new MessageNotEditable({ reason: "not-text" });
         }
+        if (row.slackAuthorId !== null) {
+          return yield* new MessageNotEditable({ reason: "from-slack" });
+        }
         const isAuthor = row.authorUserId === actor.userId;
         if (!isAuthor) {
           return yield* new MessageNotEditable({ reason: "not-author" });
@@ -279,63 +290,99 @@ export const editMessage = (
         if (channel.peopleKey !== null) {
           yield* checkConversationPerson(tx, access, peopleOfKey(channel.peopleKey));
         }
-        const before = storedMentionsOf(row);
-        const after = yield* resolveMentions(tx, access, claims, channel.kind);
-        const updated = yield* tx
-          .update(messages)
-          .set({
-            text: input.text,
-            mentions: after,
-            editId: input.editId ?? null,
-            editedAt: sql`now()`,
-            change: sql`${latestChangeOf(access.workspaceId, access.channelId)} + 1`,
-          })
-          .where(
-            and(
-              eq(messages.workspaceId, access.workspaceId),
-              eq(messages.channelId, access.channelId),
-              eq(messages.id, row.id),
-            ),
-          )
-          .returning({ change: messages.change })
-          .pipe(Effect.mapError(toDatabaseError));
-        const change = updated.length === 1 ? updated[0]?.change : undefined;
-        if (change === undefined || change === null) {
-          // The row was read under the channel's lock, and nothing deletes a row.
-          return yield* Effect.die(new Error("An edited message vanished inside its edit."));
-        }
-        const isPlainReply = row.parentMessageId !== null && !row.alsoInChannel;
-        const rows = yield* rewriteMentionRows(tx, access, {
-          messageId: row.id,
-          sequence: row.sequence,
+        return yield* rewriteMessage(tx, access, {
+          row,
+          kind: channel.kind,
+          claims,
+          text: input.text,
+          editId: input.editId ?? null,
           authorUserId: actor.userId,
-          change,
-          before,
-          after,
-          isPlainReply,
           onlineUserIds: input.onlineUserIds ?? [],
         });
-        if (row.parentMessageId !== null && after !== null) {
-          const namedBefore = new Set(before?.userIds ?? []);
-          yield* followNamedInThread(tx, access, {
-            parentMessageId: row.parentMessageId,
-            authorUserId: actor.userId,
-            namedUserIds: after.userIds.filter((userId) => !namedBefore.has(userId)),
-          });
-        }
-        const [saved] = yield* selectMessages(tx, access, eq(messages.id, row.id)).pipe(
-          Effect.mapError(toDatabaseError),
-        );
-        if (saved === undefined) {
-          return yield* Effect.die(new Error("An edited message vanished inside its edit."));
-        }
-        return {
-          message: yield* toChannelMessage(tx, access, saved),
-          changed: true,
-          tellsRoom: true,
-          mentionRows: mentionsNothing(rows.added) ? null : rows.added,
-          mentionsRemoved: rows.removed,
-        };
       }),
     );
   }).pipe(Effect.withSpan("editMessage"));
+
+/**
+ * The writes of an edit that changes a message's text, inside its
+ * transaction after its locks and checks: the new text and what it
+ * mentions, the channel's next change, the `message_mentions` rows it
+ * changes (`rewriteMentionRows`), and for a reply the people it newly
+ * names following the thread (`followNamedInThread`); then the message
+ * read back. {@link editMessage} and the Slack writer (`slackMessages.ts`)
+ * both edit through it. `authorUserId` is the message's author, `null`
+ * for someone only in Slack.
+ */
+export const rewriteMessage = (
+  tx: Transaction,
+  scope: ChannelScope,
+  input: {
+    readonly row: MessageRow;
+    readonly kind: ChannelKind;
+    readonly claims: MentionClaims;
+    readonly text: string;
+    readonly editId: string | null;
+    readonly authorUserId: string | null;
+    readonly onlineUserIds: ReadonlyArray<string>;
+  },
+) =>
+  Effect.gen(function* () {
+    const { row } = input;
+    const before = storedMentionsOf(row);
+    const after = yield* resolveMentions(tx, scope, input.claims, input.kind);
+    const updated = yield* tx
+      .update(messages)
+      .set({
+        text: input.text,
+        mentions: after,
+        editId: input.editId,
+        editedAt: sql`now()`,
+        change: sql`${latestChangeOf(scope.workspaceId, scope.channelId)} + 1`,
+      })
+      .where(
+        and(
+          eq(messages.workspaceId, scope.workspaceId),
+          eq(messages.channelId, scope.channelId),
+          eq(messages.id, row.id),
+        ),
+      )
+      .returning({ change: messages.change })
+      .pipe(Effect.mapError(toDatabaseError));
+    const change = updated.length === 1 ? updated[0]?.change : undefined;
+    if (change === undefined || change === null) {
+      // The row was read under the channel's lock, and nothing deletes a row.
+      return yield* Effect.die(new Error("An edited message vanished inside its edit."));
+    }
+    const isPlainReply = row.parentMessageId !== null && !row.alsoInChannel;
+    const rows = yield* rewriteMentionRows(tx, scope, {
+      messageId: row.id,
+      sequence: row.sequence,
+      authorUserId: input.authorUserId,
+      change,
+      before,
+      after,
+      isPlainReply,
+      onlineUserIds: input.onlineUserIds,
+    });
+    if (row.parentMessageId !== null && after !== null) {
+      const namedBefore = new Set(before?.userIds ?? []);
+      yield* followNamedInThread(tx, scope, {
+        parentMessageId: row.parentMessageId,
+        authorUserId: input.authorUserId,
+        namedUserIds: after.userIds.filter((userId) => !namedBefore.has(userId)),
+      });
+    }
+    const [saved] = yield* selectMessages(tx, scope, eq(messages.id, row.id)).pipe(
+      Effect.mapError(toDatabaseError),
+    );
+    if (saved === undefined) {
+      return yield* Effect.die(new Error("An edited message vanished inside its edit."));
+    }
+    return {
+      message: yield* toChannelMessage(tx, scope, saved),
+      changed: true,
+      tellsRoom: true,
+      mentionRows: mentionsNothing(rows.added) ? null : rows.added,
+      mentionsRemoved: rows.removed,
+    } satisfies EditedMessage;
+  });

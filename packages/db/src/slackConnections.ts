@@ -28,13 +28,13 @@ import {
   slackAccounts,
   slackAttemptLifetimeMinutes,
   slackOAuthAttempts,
-  slackPeople,
   slackPeopleReads,
   slackTokensToRevoke,
   slackWorkspaces,
   users,
   workspaces,
 } from "./schema.ts";
+import { forgetSlackPeopleOf } from "./slackAuthors.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import { markSlackChannelsPersonReadDue, markSlackChannelsReadDue } from "./slackChannelReads.ts";
 import { forgetSlackChannelsOf, forgetSlackMembershipsOf } from "./slackChannels.ts";
@@ -111,16 +111,17 @@ import {
  *
  * Lock order, extending the one beside `lockMemberRows`, kept by every
  * Slack write (here, in `slackPeople.ts`, `slackPeopleReads.ts`,
- * `slackChannels.ts`, `slackChannelReads.ts` and `slackLinks.ts`):
+ * `slackChannels.ts`, `slackChannelReads.ts`, `slackLinks.ts`,
+ * `slackMessages.ts` and `slackAuthors.ts`):
  *
  * 1. member rows (`lockMemberRows`): the actor's (`lockActor`), plus
  *    for an admin's choice of a member in the People tab
  *    (`matchSlackPerson`) the chosen member's, in the same statement, in
  *    user id order, so a removal of that member cannot slip between the
  *    check and the match;
- * 2. a channel row (`lockChannel`): only a link to an existing channel
- *    takes one (a link to a new channel creates its row, which nobody
- *    else waits for);
+ * 2. a channel row (`lockChannel`): a link to an existing channel, and
+ *    a write from a Slack event into its linked channel (a link to a new
+ *    channel creates its row, which nobody else waits for);
  * 3. the workspace's Slack lock ({@link lockSlackOf} in `slackLock.ts`,
  *    an advisory lock);
  * 4. `slack_oauth_attempts` rows, in `id` order;
@@ -133,7 +134,10 @@ import {
  * 10. `slack_channels` rows;
  * 11. `slack_channel_departures` rows, then `slack_channel_members` rows;
  * 12. `slack_links` rows;
- * 13. the revocation queue's rows.
+ * 13. the revocation queue's rows;
+ * 14. `slack_messages` rows (the map of a linked channel's messages);
+ * 15. that channel's `messages`, `message_reactions` and `slack_reactions`
+ *     rows (whose "channel lock" is the channel row of step 2).
  *
  * A write skips the steps it does not need and never goes back to an
  * earlier one. The channel writes that touch many of these, in that
@@ -150,10 +154,9 @@ import {
  * the end of a read (`endSlackChannelsRead`: the
  * read's row, the channel rows, the departures, the memberships); and a
  * connection to another Slack workspace (`forgetSlackChannelsOf`: the
- * read's row, the person reads, the channel rows locked, the departures,
- * the memberships, the links, then the channel rows deleted, since a
- * cascade from them would take memberships and links before the
- * departures). Every write that ends accounts deletes their membership
+ * read's row, the person reads, the departures, the memberships, then the
+ * links turned off; the old workspace's channel rows stay, unseen, with
+ * their messages' map rows, so none is locked or deleted). Every write that ends accounts deletes their membership
  * rows after them and before the links (`forgetSlackMembershipsOf`),
  * with the Slack lock or without it.
  *
@@ -185,6 +188,28 @@ import {
  * circle. The revocation queue's rows are only inserted by
  * those writes, which no other write waits on, and locked by the claims
  * alone, which skip locked rows.
+ *
+ * Slack's messages (`slackMessages.ts`) take no member row and never the
+ * Slack lock: a write from a Slack event locks the channel row (2), then
+ * for a new message or a reaction the author's `slack_people` row for
+ * share (8, so a match change and that write never pass each other: the
+ * author rewrite of `slackAuthors.ts` finds the row), then its Slack
+ * channel's `slack_channels` row for share (10: an archive, a delete or
+ * a `gone` read committed meanwhile is seen, a later one waits; and the
+ * map's foreign key to that row, which a new map row checks with a key
+ * share lock, then takes nothing the order has passed, where a
+ * `channel_id_changed` that holds the row and updates the link would
+ * otherwise wait on the link this write holds), then updates its link row
+ * (12), then reads and writes the map (14) and the channel's messages
+ * and reactions (15), as a send does after its member row. The
+ * author rewrite locks one channel row per batch (2) and clears a
+ * person's flag in its own transaction (3, 8). A write of a Slack person for an event (an app, a person read with
+ * `users.info`) is its own transaction (3, 8) before it, holding no
+ * channel row. The rewrite of a person's messages after their match
+ * changed (`slackAuthors.ts`) locks one channel row at a time, then that
+ * channel's messages and reactions (2, 15), and clears the person's flag
+ * in a transaction of its own (3, 8). The inbox (`slack_inbox`) and the pauses (`slack_pauses`) are written one
+ * statement at a time, never inside another write.
  *
  * Revoking. Every path that drops a token moves it to
  * `slack_tokens_to_revoke` in its own transaction, encrypted as it was:
@@ -975,10 +1000,10 @@ export const finishSlackConnect = (
               .where(eq(slackPeopleReads.workspaceId, member.workspaceId))
               .pipe(Effect.mapError(toDatabaseError));
             yield* markSlackPeopleReadDue(tx, member.workspaceId);
-            yield* tx
-              .delete(slackPeople)
-              .where(eq(slackPeople.workspaceId, member.workspaceId))
-              .pipe(Effect.mapError(toDatabaseError));
+            // Never a statement per message here: people that messages or
+            // reactions still name are only marked, and the authors' pass
+            // detaches them in bounded batches (`forgetSlackPeopleOf`).
+            yield* forgetSlackPeopleOf(tx, member.workspaceId);
           } else {
             yield* markSlackPeopleReadDue(tx, member.workspaceId);
           }
@@ -987,10 +1012,10 @@ export const finishSlackConnect = (
         // (`slackPeople.ts` says when an admin's hand wins).
         yield* matchSlackAccountOf(tx, member.workspaceId, member.userId);
         if (!ownOnly && current !== undefined && current.slackTeamId !== teamId) {
-          // The old Slack workspace's channels go too, the read starting
-          // afresh (steps 9 and 10), with who is in them and their links
-          // (the foreign keys cascade, steps 11 and 12): a link to the old
-          // workspace's channel never syncs.
+          // The old Slack workspace's channels are kept, unseen, with their
+          // messages' map rows; the read starts afresh (step 9), who left
+          // and who is in them go (step 11), and their links are turned off
+          // (step 12): a link to the old workspace's channel never syncs.
           yield* forgetSlackChannelsOf(tx, member.workspaceId);
         } else if (ownOnly) {
           // Which channels this account is in (and its private ones) are

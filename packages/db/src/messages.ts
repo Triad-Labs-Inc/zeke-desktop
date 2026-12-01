@@ -13,7 +13,12 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
-import { type ChannelAccess, lockChannel, type NoChannelAccess } from "./channels.ts";
+import {
+  type ChannelAccess,
+  type ChannelScope,
+  lockChannel,
+  type NoChannelAccess,
+} from "./channels.ts";
 import { isListedFor } from "./conversationLists.ts";
 import { latestChangeOf, latestSequenceOf } from "./latestSequence.ts";
 import { attachFiles, type MessageFileNotFound, type MessageFileNotReady } from "./messageFiles.ts";
@@ -46,6 +51,7 @@ import {
   isMainListRow,
   isShownRow,
   messages,
+  type StoredMentions,
   workspaceMembers,
 } from "./schema.ts";
 import { unreadCountOf } from "./readPositions.ts";
@@ -320,61 +326,125 @@ export const sendMessage = (
             : yield* findReplyParent(tx, access, input.reply.parentMessageId);
         const mentions = yield* resolveMentions(tx, access, claims, channel.kind);
         const sequence = latestSequence + 1;
-        const [inserted] = yield* tx
-          .insert(messages)
-          .values({
-            workspaceId: access.workspaceId,
-            channelId: access.channelId,
-            sequence,
-            authorUserId: actor.userId,
-            clientMessageId: input.clientMessageId,
-            text: input.text,
-            kind: "text",
-            parentMessageId,
-            alsoInChannel: input.reply?.alsoInChannel ?? false,
-            mentions,
-            fileCount: fileIds.length,
-          })
-          .returning({ id: messages.id })
-          .pipe(Effect.mapError(toDatabaseError));
-        if (inserted === undefined) {
-          // `insert ... returning` gives back the row it wrote.
-          return yield* Effect.die(new Error("Saving a message returned no row."));
-        }
+        const inserted = yield* insertMessage(tx, access, {
+          sequence,
+          clientMessageId: input.clientMessageId,
+          text: input.text,
+          parentMessageId,
+          alsoInChannel: input.reply?.alsoInChannel ?? false,
+          mentions,
+          fileCount: fileIds.length,
+          authorUserId: actor.userId,
+          slackAuthorId: null,
+          onlineUserIds: input.onlineUserIds ?? [],
+        });
         if (fileIds.length > 0) {
-          yield* attachFiles(tx, access, { messageId: inserted.id, fileIds });
-        }
-        if (parentMessageId !== null) {
-          // The people it names by name follow the thread from now on.
-          yield* countReply(tx, access, inserted.id, mentions?.userIds ?? []);
-        }
-        const mentionRows =
-          mentions === null
-            ? null
-            : yield* writeMentionRows(tx, access, {
-                messageId: inserted.id,
-                sequence,
-                authorUserId: actor.userId,
-                mentions,
-                isPlainReply: input.reply !== null && !input.reply.alsoInChannel,
-                onlineUserIds: input.onlineUserIds ?? [],
-              });
-        // Read after the count, so a reply carries its parent's new summary.
-        const [row] = yield* selectMessages(tx, access, eq(messages.id, inserted.id)).pipe(
-          Effect.mapError(toDatabaseError),
-        );
-        if (row === undefined) {
-          return yield* Effect.die(new Error("A message vanished inside its own transaction."));
+          yield* attachFiles(tx, access, { messageId: inserted.messageId, fileIds });
         }
         return {
-          message: yield* toChannelMessage(tx, access, row),
+          message: yield* readMessage(tx, access, inserted.messageId),
           latestSequence: sequence,
           conversationPeopleIds,
-          mentionRows: mentionRows === null || mentionsNothing(mentionRows) ? null : mentionRows,
+          mentionRows: inserted.mentionRows,
         };
       }),
     );
   }).pipe(Effect.withSpan("sendMessage"));
+
+/** What {@link insertMessage} writes. */
+export interface MessageToInsert {
+  /** The channel's next sequence, read under its lock. */
+  readonly sequence: number;
+  readonly clientMessageId: string;
+  readonly text: string;
+  /** The parent `findReplyParent` found, for a reply. */
+  readonly parentMessageId: string | null;
+  readonly alsoInChannel: boolean;
+  /** What `resolveMentions` resolved the text to. */
+  readonly mentions: StoredMentions | null;
+  readonly fileCount: number;
+  /** The member who wrote it; `null` for someone only in Slack. */
+  readonly authorUserId: string | null;
+  /** For a message from Slack, its Slack author (`slack_people`). */
+  readonly slackAuthorId: string | null;
+  /** Read only for a text with `<!here>`. */
+  readonly onlineUserIds: ReadonlyArray<string>;
+}
+
+/**
+ * The writes of a new message, inside a send's transaction after its locks
+ * and checks: the insert, its count on its parent for a reply
+ * (`countReply`) and its `message_mentions` rows (`writeMentionRows`), each
+ * skipped when it has nothing to do. Answers the row's id and who it counts
+ * as a mention for (`null` for nobody). {@link sendMessage} and the Slack
+ * writer (`slackMessages.ts`) both write through it, so a message from
+ * Slack is the same row, counted and mentioned the same way.
+ */
+export const insertMessage = (tx: Transaction, scope: ChannelScope, input: MessageToInsert) =>
+  Effect.gen(function* () {
+    const [inserted] = yield* tx
+      .insert(messages)
+      .values({
+        workspaceId: scope.workspaceId,
+        channelId: scope.channelId,
+        sequence: input.sequence,
+        authorUserId: input.authorUserId,
+        clientMessageId: input.clientMessageId,
+        text: input.text,
+        kind: "text",
+        parentMessageId: input.parentMessageId,
+        alsoInChannel: input.alsoInChannel,
+        mentions: input.mentions,
+        fileCount: input.fileCount,
+        slackAuthorId: input.slackAuthorId,
+      })
+      .returning({ id: messages.id })
+      .pipe(Effect.mapError(toDatabaseError));
+    if (inserted === undefined) {
+      // `insert ... returning` gives back the row it wrote.
+      return yield* Effect.die(new Error("Saving a message returned no row."));
+    }
+    if (input.parentMessageId !== null) {
+      // The people it names by name follow the thread from now on.
+      yield* countReply(
+        tx,
+        scope,
+        inserted.id,
+        input.mentions?.userIds ?? [],
+        input.authorUserId !== null,
+      );
+    }
+    const mentionRows =
+      input.mentions === null
+        ? null
+        : yield* writeMentionRows(tx, scope, {
+            messageId: inserted.id,
+            sequence: input.sequence,
+            authorUserId: input.authorUserId,
+            mentions: input.mentions,
+            isPlainReply: input.parentMessageId !== null && !input.alsoInChannel,
+            onlineUserIds: input.onlineUserIds,
+          });
+    return {
+      messageId: inserted.id,
+      mentionRows: mentionRows === null || mentionsNothing(mentionRows) ? null : mentionRows,
+    };
+  });
+
+/**
+ * A message just written, read back in its transaction: after the count,
+ * so a reply carries its parent's new summary.
+ */
+export const readMessage = (tx: Transaction, scope: ChannelScope, messageId: string) =>
+  Effect.gen(function* () {
+    const [row] = yield* selectMessages(tx, scope, eq(messages.id, messageId)).pipe(
+      Effect.mapError(toDatabaseError),
+    );
+    if (row === undefined) {
+      return yield* Effect.die(new Error("A message vanished inside its own transaction."));
+    }
+    return yield* toChannelMessage(tx, scope, row);
+  });
 
 /**
  * The rows of a main-list page: every row but the plain replies

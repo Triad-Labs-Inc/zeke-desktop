@@ -1,3 +1,5 @@
+import { detectFileKind, type FileKind } from "@zeke/shared/messageFileRules";
+import { slackPictureMaxBytes } from "@zeke/shared/slackPictures";
 import { Duration, Effect, Option, Redacted, Schema } from "effect";
 
 /**
@@ -57,6 +59,149 @@ export class SlackRefused extends Schema.TaggedError<
   SlackRefused,
   { readonly brand: unique symbol }
 >()("SlackRefused", { code: Schema.String }) {}
+
+/**
+ * A Slack picture Zeke will not serve: its address is not one of Slack's
+ * picture hosts, it moved elsewhere, it is too large, it is not an image
+ * of the four kinds, or the host did not answer. One failure for all: the
+ * window shows the initial instead.
+ */
+export class SlackPictureRefused extends Schema.TaggedError<
+  SlackPictureRefused,
+  { readonly brand: unique symbol }
+>()("SlackPictureRefused", {}) {}
+
+/**
+ * The hosts Slack serves people's and apps' pictures from, as its own
+ * documents show them: `avatars.slack-edge.com`
+ * (https://docs.slack.dev/reference/objects/user-object), `a.slack-edge.com`
+ * (https://docs.slack.dev/reference/methods/users.list) and
+ * `secure.gravatar.com` (https://docs.slack.dev/reference/events/user_change).
+ * The server fetches a picture only from these, over `https`.
+ */
+export const slackPictureHosts: ReadonlySet<string> = new Set([
+  "avatars.slack-edge.com",
+  "a.slack-edge.com",
+  "secure.gravatar.com",
+]);
+
+/** Whether `address` is an `https` address of one of {@link slackPictureHosts}. */
+export const isSlackPictureAddress = (address: string) => {
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    return false;
+  }
+  return (
+    url.protocol === "https:" &&
+    url.port === "" &&
+    url.username === "" &&
+    url.password === "" &&
+    slackPictureHosts.has(url.hostname)
+  );
+};
+
+/** The most redirects a picture may take, each to one of {@link slackPictureHosts}. */
+const pictureRedirects = 2;
+
+/** How long fetching one picture may take, redirects included. */
+const pictureTimeout = Duration.seconds(5);
+
+/** A Slack picture's bytes, and its kind read from them. */
+export interface SlackPicture {
+  readonly bytes: Uint8Array;
+  readonly kind: FileKind;
+}
+
+/**
+ * Reads a body of at most `limit` bytes, or `undefined` when it holds more
+ * (the rest is never read).
+ */
+const readBounded = async (response: Response, limit: number) => {
+  const reader = response.body?.getReader();
+  if (reader === undefined) {
+    return undefined;
+  }
+  const chunks: Array<Uint8Array> = [];
+  let received = 0;
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) {
+      break;
+    }
+    received += chunk.value.length;
+    if (received > limit) {
+      await reader.cancel();
+      return undefined;
+    }
+    chunks.push(chunk.value);
+  }
+  const bytes = new Uint8Array(received);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.length;
+  }
+  return bytes;
+};
+
+/**
+ * Fetches a Slack picture (see {@link SlackApi.picture}): no credentials,
+ * redirects followed by hand only to {@link slackPictureHosts} over
+ * `https`, at most {@link pictureRedirects}; a `content-length` past the
+ * bound is refused before the body, and a body past it is cut off and
+ * refused; the kind comes from the first bytes alone.
+ */
+const fetchPicture = (fetch: typeof globalThis.fetch, address: string) =>
+  Effect.tryPromise({
+    try: async (signal) => {
+      let url = address;
+      for (let hop = 0; hop <= pictureRedirects; hop += 1) {
+        if (!isSlackPictureAddress(url)) {
+          return undefined;
+        }
+        const response = await fetch(url, {
+          method: "GET",
+          headers: { accept: "image/png, image/jpeg, image/gif, image/webp" },
+          credentials: "omit",
+          redirect: "manual",
+          signal,
+        });
+        if (response.status >= 300 && response.status < 400) {
+          const location = response.headers.get("location");
+          await response.body?.cancel();
+          if (location === null) {
+            return undefined;
+          }
+          url = new URL(location, url).href;
+          continue;
+        }
+        if (response.status !== 200) {
+          await response.body?.cancel();
+          return undefined;
+        }
+        const length = Number(response.headers.get("content-length") ?? "0");
+        if (length > slackPictureMaxBytes) {
+          await response.body?.cancel();
+          return undefined;
+        }
+        const bytes = await readBounded(response, slackPictureMaxBytes);
+        const kind = bytes === undefined ? null : detectFileKind(bytes);
+        return bytes === undefined || kind === null ? undefined : { bytes, kind };
+      }
+      return undefined;
+    },
+    catch: () => new SlackPictureRefused(),
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: pictureTimeout,
+      orElse: () => Effect.fail(new SlackPictureRefused()),
+    }),
+    Effect.flatMap((picture) =>
+      picture === undefined ? Effect.fail(new SlackPictureRefused()) : Effect.succeed(picture),
+    ),
+  );
 
 export type SlackCallFailure =
   | SlackTokenRevoked
@@ -239,6 +384,42 @@ const HistoryAnswer = Schema.Struct({
   messages: Schema.Array(Schema.Struct({ ts: Schema.String })),
 });
 
+const UserInfoAnswer = Schema.Struct({ ok: Schema.Literal(true), user: Schema.Unknown });
+
+const optionalText = Schema.optional(Schema.NullOr(Schema.String));
+
+const BotInfoAnswer = Schema.Struct({
+  ok: Schema.Literal(true),
+  bot: Schema.Struct({
+    id: Schema.String,
+    name: optionalText,
+    app_id: optionalText,
+    user_id: optionalText,
+    deleted: Schema.optional(Schema.NullOr(Schema.Boolean)),
+    icons: Schema.optional(
+      Schema.NullOr(
+        Schema.Struct({ image_72: optionalText, image_48: optionalText, image_36: optionalText }),
+      ),
+    ),
+  }),
+});
+
+const OneMessageAnswer = Schema.Struct({
+  ok: Schema.Literal(true),
+  messages: Schema.Array(Schema.Unknown),
+});
+
+const PermalinkAnswer = Schema.Struct({ ok: Schema.Literal(true), permalink: Schema.String });
+
+const ChannelInfoAnswer = Schema.Struct({
+  ok: Schema.Literal(true),
+  channel: Schema.Struct({
+    id: Schema.String,
+    is_private: Schema.optional(Schema.Boolean),
+    is_archived: Schema.optional(Schema.Boolean),
+  }),
+});
+
 const TeamInfoAnswer = Schema.Struct({
   ok: Schema.Literal(true),
   team: Schema.Struct({ id: Schema.String, name: Schema.optional(Schema.String) }),
@@ -261,6 +442,14 @@ export interface SlackUserGrant {
 
 /** The methods of Slack's Web API that Zeke calls, over one `fetch`. */
 export interface SlackApi {
+  /**
+   * A person's or an app's Slack picture at `address`, as Slack gave it in
+   * `users.info`, `users.list` or `bots.info`: an image of at most
+   * `slackPictureMaxBytes`, PNG, JPEG, GIF or WebP by its first bytes,
+   * fetched only from {@link slackPictureHosts}. Not a Web API call, and no
+   * token: Slack's picture addresses need none.
+   */
+  readonly picture: (address: string) => Effect.Effect<SlackPicture, SlackPictureRefused>;
   /**
    * `oauth.v2.access`: exchanges the code Slack sent the browser back with
    * for the person's user token, with the same `redirect_uri` the
@@ -339,9 +528,80 @@ export interface SlackApi {
     token: Redacted.Redacted,
     slackChannelId: string,
   ) => Effect.Effect<string | null, SlackCallFailure>;
+  /**
+   * `users.info`: one person's user object, people of another company in
+   * a shared channel included ("Use users.info to retrieve additional
+   * information on cross-team user ID not found in users.list",
+   * https://docs.slack.dev/apis/slack-connect). Tier 4, `users:read`
+   * (https://docs.slack.dev/reference/methods/users.info).
+   */
+  readonly userInfo: (
+    token: Redacted.Redacted,
+    slackUserId: string,
+  ) => Effect.Effect<unknown, SlackCallFailure>;
+  /**
+   * `bots.info` with `bot`: a bot's name, app, own user and icons. Tier 3,
+   * `users:read` (https://docs.slack.dev/reference/methods/bots.info).
+   */
+  readonly botInfo: (
+    token: Redacted.Redacted,
+    botId: string,
+  ) => Effect.Effect<SlackBot, SlackCallFailure>;
+  /**
+   * One message of a channel by its `ts`, as Slack's guide reads one:
+   * `conversations.history` with `latest` the `ts`, `inclusive` and
+   * `limit=1`; `null` when that is not the message (deleted, or a reply,
+   * which only `conversations.replies` gives). With `threadTs`, the reply
+   * from `conversations.replies` instead. Tier 3, `channels:history` and
+   * `groups:history`
+   * (https://docs.slack.dev/reference/methods/conversations.history,
+   * https://docs.slack.dev/reference/methods/conversations.replies).
+   */
+  readonly messageAt: (
+    token: Redacted.Redacted,
+    input: { readonly slackChannelId: string; readonly ts: string; readonly threadTs?: string },
+  ) => Effect.Effect<unknown, SlackCallFailure>;
+  /**
+   * `chat.getPermalink`: a message's Slack address. No scope
+   * (https://docs.slack.dev/reference/methods/chat.getPermalink).
+   */
+  readonly permalink: (
+    token: Redacted.Redacted,
+    input: { readonly slackChannelId: string; readonly ts: string },
+  ) => Effect.Effect<string, SlackCallFailure>;
+  /**
+   * `conversations.info`: whether a channel is private and archived now.
+   * Tier 3, `channels:read` and `groups:read`
+   * (https://docs.slack.dev/reference/methods/conversations.info).
+   */
+  readonly channelInfo: (
+    token: Redacted.Redacted,
+    slackChannelId: string,
+  ) => Effect.Effect<
+    { readonly isPrivate: boolean; readonly isArchived: boolean },
+    SlackCallFailure
+  >;
 }
 
 /** One page of channels, and the next page's cursor (`null` after the last). */
+/** A Slack app's bot, as `bots.info` describes it. */
+export interface SlackBot {
+  readonly botId: string;
+  readonly appId: string | null;
+  readonly slackUserId: string | null;
+  readonly name: string | null;
+  readonly imageUrl: string | null;
+}
+
+/** The `ts` of a message object Slack answered, or `undefined`. */
+const tsOf = (message: unknown) =>
+  typeof message === "object" &&
+  message !== null &&
+  "ts" in message &&
+  typeof message.ts === "string"
+    ? message.ts
+    : undefined;
+
 export interface SlackChannelsAnswer {
   readonly channels: ReadonlyArray<unknown>;
   readonly nextCursor: string | null;
@@ -360,6 +620,7 @@ const pageForm = (page: { readonly cursor: string | null; readonly limit: number
 
 /** Slack's Web API over `fetch`: `globalThis.fetch` in the Worker, the stand-in in tests. */
 export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
+  picture: (address) => fetchPicture(fetch, address),
   exchangeCode: ({ code, redirectUri, clientId, clientSecret }) =>
     callSlack(
       fetch,
@@ -421,4 +682,60 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
       { channel: slackChannelId, limit: "1" },
       HistoryAnswer,
     ).pipe(Effect.map((answer) => answer.messages[0]?.ts ?? null)),
+  userInfo: (token, slackUserId) =>
+    callSlack(
+      fetch,
+      "users.info",
+      { kind: "token", token },
+      { user: slackUserId },
+      UserInfoAnswer,
+    ).pipe(Effect.map((answer) => answer.user)),
+  botInfo: (token, botId) =>
+    callSlack(fetch, "bots.info", { kind: "token", token }, { bot: botId }, BotInfoAnswer).pipe(
+      Effect.map(({ bot }) => ({
+        botId: bot.id,
+        appId: bot.app_id ?? null,
+        slackUserId: bot.user_id ?? null,
+        name: bot.name ?? null,
+        imageUrl: bot.icons?.image_72 ?? bot.icons?.image_48 ?? bot.icons?.image_36 ?? null,
+      })),
+    ),
+  messageAt: (token, { slackChannelId, ts, threadTs }) =>
+    (threadTs === undefined
+      ? callSlack(
+          fetch,
+          "conversations.history",
+          { kind: "token", token },
+          { channel: slackChannelId, latest: ts, inclusive: "true", limit: "1" },
+          OneMessageAnswer,
+        )
+      : callSlack(
+          fetch,
+          "conversations.replies",
+          { kind: "token", token },
+          { channel: slackChannelId, ts: threadTs, oldest: ts, inclusive: "true", limit: "2" },
+          OneMessageAnswer,
+        )
+    ).pipe(Effect.map((answer) => answer.messages.find((message) => tsOf(message) === ts) ?? null)),
+  permalink: (token, { slackChannelId, ts }) =>
+    callSlack(
+      fetch,
+      "chat.getPermalink",
+      { kind: "token", token },
+      { channel: slackChannelId, message_ts: ts },
+      PermalinkAnswer,
+    ).pipe(Effect.map((answer) => answer.permalink)),
+  channelInfo: (token, slackChannelId) =>
+    callSlack(
+      fetch,
+      "conversations.info",
+      { kind: "token", token },
+      { channel: slackChannelId },
+      ChannelInfoAnswer,
+    ).pipe(
+      Effect.map(({ channel }) => ({
+        isPrivate: channel.is_private ?? false,
+        isArchived: channel.is_archived ?? false,
+      })),
+    ),
 });

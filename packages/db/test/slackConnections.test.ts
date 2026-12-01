@@ -533,7 +533,9 @@ describe("connecting a workspace to Slack", () => {
           }
         }),
       ),
-    timeout,
+    // Twenty rounds of serial round trips: about a second alone, several
+    // times that under `pnpm check` beside the desktop tests (AGENTS.md).
+    timeout * 3,
   );
 
   it.live(

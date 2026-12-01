@@ -40,6 +40,8 @@ export type MessageEventView = typeof MessageEventView.Type;
 export const ThreadReplierView = Schema.Struct({
   userId: Schema.String,
   name: Schema.NullOr(Schema.String),
+  /** Only for someone only in Slack (`slack:<slackPersonId>`): whether they have a Slack picture. */
+  hasPicture: Schema.optionalKey(Schema.Boolean),
 });
 
 export type ThreadReplierView = typeof ThreadReplierView.Type;
@@ -165,6 +167,21 @@ export const MessageFileView = Schema.Struct({
 
 export type MessageFileView = typeof MessageFileView.Type;
 
+/** A message's author who is only in Slack, as the window shows them (`Message.slackAuthor`). */
+export const SlackAuthorView = Schema.Struct({
+  slackPersonId: Schema.String,
+  name: Schema.String,
+  kind: Schema.Literals(["person", "app"]),
+  company: Schema.NullOr(Schema.String),
+  /**
+   * Whether the server has their Slack picture, which the window shows
+   * through the app's scheme (`slackPictureUrl`), never by its address.
+   */
+  hasPicture: Schema.Boolean,
+});
+
+export type SlackAuthorView = typeof SlackAuthorView.Type;
+
 /** One message, as the window shows it. */
 export const MessageView = Schema.Struct({
   id: Schema.String,
@@ -220,7 +237,8 @@ export const MessageView = Schema.Struct({
   change: Schema.Int,
   /**
    * Whether the window offers Edit on it: the person looking wrote it, and
-   * it is a written message (not a history line). Only saved messages are
+   * it is a written message (not a history line) that did not come from
+   * Slack. Only saved messages are
    * here, so an unsent one never has it. The server still decides (it
    * refuses someone no longer in the channel); see `ChannelMessagesView.edits`.
    */
@@ -257,6 +275,26 @@ export const MessageView = Schema.Struct({
    * message.
    */
   filesNotCopied: Schema.optionalKey(Schema.Int),
+  /**
+   * For a message from Slack by someone matched to no member (`author` is
+   * then `null`): their Slack name, person or app, and company, for the
+   * row's tag and their profile card. Missing otherwise. The window never
+   * gets their picture's address.
+   */
+  slackAuthor: Schema.optionalKey(SlackAuthorView),
+  /**
+   * For an app's message from Slack with buttons or menus, its Slack
+   * address. The window only shows "Open in Slack" for it: the button
+   * names the message (`openInSlack`), and the main process opens the
+   * address it holds, only a Slack one. Missing otherwise.
+   */
+  openInSlack: Schema.optionalKey(Schema.String),
+  /**
+   * `true` for a message from a linked Slack channel (`Message.fromSlack`),
+   * missing otherwise: the window offers no Edit, Delete or reacting on
+   * it, and says why (`slackMessageRefusal`). Its `canEdit` is `false`.
+   */
+  fromSlack: Schema.optionalKey(Schema.Boolean),
 });
 
 export type MessageView = typeof MessageView.Type;

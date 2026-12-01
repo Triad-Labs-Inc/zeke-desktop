@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useAccounts } from "../lib/useAccounts.ts";
 import { useAppearance } from "../lib/useAppearance.ts";
 import { useChannels } from "../lib/useChannels.ts";
@@ -14,6 +14,8 @@ import { useSlack } from "../lib/useSlack.ts";
 import { useUnread } from "../lib/useUnread.ts";
 import { useUpdates } from "../lib/useUpdates.ts";
 import { useWorkspacePage } from "../lib/useWorkspacePage.ts";
+import { SlackInviteContext } from "./slack-profile.tsx";
+import { canCreateInvite } from "@zeke/shared/workspacePermissions";
 import { useWorkspaces } from "../lib/useWorkspaces.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { JoinDialog } from "./join.tsx";
@@ -52,7 +54,17 @@ export function AppShell() {
   const appearance = useAppearance();
   const notificationSettings = useNotificationSettings();
   const composerChoices = useComposerChoices();
-  const pages = useWorkspacePage(findSelectedEntry(workspaces.view));
+  const selectedEntry = findSelectedEntry(workspaces.view);
+  const pages = useWorkspacePage(selectedEntry);
+  // "Invite to Zeke" on someone only in Slack: the Members page, where
+  // invite links are made, for someone who may make one.
+  const showPage = pages.show;
+  const canInvite =
+    selectedEntry !== undefined && canCreateInvite(selectedEntry.workspace.role, "member");
+  const inviteFromSlack = useMemo(
+    () => (canInvite ? () => showPage("members") : null),
+    [canInvite, showPage],
+  );
   const workspaceSidebar = useRef<HTMLElement>(null);
   const settings = useSettings(workspaces.view, workspaceSidebar);
   // Narrowed through `settingsOpen` below, so the open section has its type.
@@ -119,19 +131,21 @@ export function AppShell() {
           {/* Its own state too, so a download's progress or the large view renders no row. */}
           <MessageFilesProvider messagesView={messages.view}>
             <ComposerChoicesContext value={composerChoices}>
-              <MainArea
-                accounts={accounts}
-                workspaces={workspaces}
-                members={members}
-                channels={channels}
-                messages={messages}
-                live={live}
-                unread={unread}
-                pages={pages}
-                coveredBySettings={settingsOpen}
-                closeSettings={settings.close}
-                onJoinWithCode={pasteInvite}
-              />
+              <SlackInviteContext value={inviteFromSlack}>
+                <MainArea
+                  accounts={accounts}
+                  workspaces={workspaces}
+                  members={members}
+                  channels={channels}
+                  messages={messages}
+                  live={live}
+                  unread={unread}
+                  pages={pages}
+                  coveredBySettings={settingsOpen}
+                  closeSettings={settings.close}
+                  onJoinWithCode={pasteInvite}
+                />
+              </SlackInviteContext>
             </ComposerChoicesContext>
           </MessageFilesProvider>
         </AttachmentsProvider>

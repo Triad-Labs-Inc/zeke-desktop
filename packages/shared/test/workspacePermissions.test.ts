@@ -36,6 +36,7 @@ import {
   type ChannelVisibility,
   isAlwaysInGeneral,
   isSingleUseInvite,
+  slackMessageRefusal,
   type PersonForConversation,
   type WorkspaceRole,
 } from "../src/index.ts";
@@ -582,6 +583,17 @@ describe("deleteAsOf", () => {
     assert.isNull(deleteAsOf(written, false));
     assert.isNull(deleteAsOf({ ...written, deleted: true }, true));
     assert.isNull(deleteAsOf({ ...written, event: { people: [] } }, true));
+  });
+
+  it("is nobody's for a message from Slack, until Zeke sends deletes there", () => {
+    assert.isNull(deleteAsOf({ ...written, fromSlack: true }, true));
+    assert.isNull(deleteAsOf({ ...written, canEdit: true, fromSlack: true }, true));
+  });
+});
+
+describe("slackMessageRefusal", () => {
+  it("names no one change, since it refuses edits, deletes and reactions alike", () => {
+    assert.strictEqual(slackMessageRefusal, "This message came from Slack. Change it in Slack.");
   });
 });
 

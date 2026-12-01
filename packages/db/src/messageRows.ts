@@ -17,7 +17,7 @@ import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { alias } from "drizzle-orm/pg-core";
 import { Effect, Schema } from "effect";
 import { type Transaction, toDatabaseError } from "./Database.ts";
-import { type ChannelAccess, NoChannelAccess } from "./channels.ts";
+import { type ChannelAccess, type ChannelScope, NoChannelAccess } from "./channels.ts";
 import { latestChangeOf, latestSequenceOf } from "./latestSequence.ts";
 import type { MessageFileDetails } from "./messageFiles.ts";
 import {
@@ -27,6 +27,9 @@ import {
   messageReactions,
   messages,
   type PeopleAddedEvent,
+  slackMessages,
+  slackPeople,
+  slackReactions,
   type StoredMentions,
   threadReads,
   users,
@@ -50,6 +53,21 @@ interface MessageAuthorDetails {
   readonly image: string | null;
 }
 
+/**
+ * The author of a message from Slack who is matched to no member
+ * (`messages.slack_author_id` with no `author_user_id`): their Slack name,
+ * whether they are a person or an app, their company when they are of
+ * another company, and whether Zeke has their picture's address (never
+ * the address itself: the desktop app's main process asks for it).
+ */
+export interface SlackAuthorDetails {
+  readonly slackPersonId: string;
+  readonly name: string;
+  readonly kind: "person" | "app";
+  readonly company: string | null;
+  readonly hasPicture: boolean;
+}
+
 /** What a history line says, with the added people's current names. */
 export interface ChannelMessageEvent {
   readonly kind: "people-added";
@@ -62,6 +80,8 @@ export interface ChannelMessageEvent {
 export interface ThreadReplierDetails {
   readonly userId: string;
   readonly name: string | null;
+  /** Only for someone only in Slack (`slack:` and their Slack person's id): whether they have a picture. */
+  readonly hasPicture?: boolean;
 }
 
 /**
@@ -125,8 +145,17 @@ export interface ChannelMessage {
   /** Its place in the channel: 1, 2, 3 and on, with no gaps. */
   readonly sequence: number;
   readonly clientMessageId: string;
-  /** `null` when the account that wrote it no longer exists. */
+  /** `null` when the account that wrote it no longer exists, or for someone only in Slack. */
   readonly author: MessageAuthorDetails | null;
+  /** For a message from Slack by someone matched to no member, who; `null` otherwise. */
+  readonly slackAuthor: SlackAuthorDetails | null;
+  /**
+   * For a message from Slack whose buttons or menus do not work in Zeke,
+   * its Slack permalink; `null` otherwise.
+   */
+  readonly openInSlackUrl: string | null;
+  /** Whether it came from a linked Slack channel (it has a Slack author); `false` once deleted. */
+  readonly fromSlack: boolean;
   /** The Markdown exactly as it was sent. */
   readonly text: string;
   /** When it was saved, by Postgres' clock. */
@@ -192,16 +221,27 @@ const readerMentions = alias(messageMentions, "reader_mentions");
 /**
  * The repliers a summary names (`recent_replier_ids`, newest first), each
  * with the name its account has now, as JSON: `[{ userId, name }]`, with a
- * `null` name for an account deleted since. One lookup in `users` by its
- * primary key per id, `maxRecentRepliers` at most.
+ * `null` name for an account deleted since. Someone only in Slack is
+ * `slack:` and their Slack person's id (`replierKeyOf` in `threads.ts`, as
+ * reactions name them), named by their Slack name and with whether they
+ * have a Slack picture (`hasPicture`, only on such a replier): an app that
+ * does not know the form shows a name with no member behind it. One lookup in
+ * `users`, or in `slack_people`, by its primary key per id,
+ * `maxRecentRepliers` at most.
  */
 const recentRepliersOf = (replierIds: SQLWrapper) => sql<unknown>`(
   select coalesce(
-    json_agg(json_build_object('userId', named.user_id, 'name', replier.name)
+    json_agg(case when slack_replier.id is null
+        then json_build_object('userId', named.user_id, 'name', replier.name)
+        else json_build_object('userId', named.user_id, 'name', slack_replier.name,
+          'hasPicture', slack_replier.image_url is not null) end
       order by named.position),
     '[]'::json)
   from unnest(${replierIds}) with ordinality as named(user_id, position)
   left join ${users} as replier on replier.id = named.user_id
+  left join ${slackPeople} as slack_replier
+    on slack_replier.id = case when named.user_id like 'slack:%'
+      then substr(named.user_id, 7)::uuid end
 )`;
 
 /**
@@ -235,32 +275,70 @@ const seenSequenceOf = (parentMessageId: SQLWrapper, userId: string) => sql`(
  * entries per read; should such messages become common, the next step is a
  * count column kept under the channel lock, as a thread's `reply_count` is,
  * and that index.
+ *
+ * Reactions made in Slack are `slack_reactions`, read beside
+ * `message_reactions` the same way (one more range of its primary key per
+ * part, empty outside linked channels), leaving out those taken back
+ * (`removed`). One counts as the member it names (`user_id`, the member
+ * matched to its Slack person), named and counted as theirs; someone only
+ * in Slack is named by their Slack name, with `slack:` and their Slack
+ * person's id in place of a user id, never the reader. A member counts
+ * once per emoji whatever holds their reaction: a message whose Slack
+ * author was detached (a connection to another Slack workspace) is an
+ * ordinary Zeke message, which takes Zeke's presses beside the Slack
+ * reactions it kept, so the count is of distinct people and a member in
+ * both tables is named once.
  */
 const reactionsOf = (messageId: SQLWrapper, readerId: string) => sql<unknown>`(
   select json_agg(json_build_object(
       'emoji', grouped.emoji, 'count', grouped.count, 'reacted', grouped.reacted,
       'people', (
         select coalesce(
-          json_agg(json_build_object('userId', first.user_id, 'name', person.name)
-            order by first.created_at, first.user_id),
+          json_agg(json_build_object(
+              'userId', coalesce(first.user_id, 'slack:' || first.slack_person_id::text),
+              'name', coalesce(person.name, slack_person.name))
+            order by first.created_at, first.user_id, first.slack_person_id),
           '[]'::json)
         from (
-          select other.user_id, other.created_at
+          select other.user_id, null::uuid as slack_person_id, other.created_at
           from ${messageReactions} as other
           where other.message_id = ${messageId} and other.emoji = grouped.emoji
             and other.user_id <> ${readerId}
-          order by other.created_at, other.user_id
+          union all
+          select other.user_id,
+            case when other.user_id is null then other.slack_person_id end,
+            other.created_at
+          from ${slackReactions} as other
+          where other.message_id = ${messageId} and other.emoji = grouped.emoji
+            and not other.removed
+            and (other.user_id is null or other.user_id <> ${readerId})
+            -- A member with this emoji in both tables is named once.
+            and not exists (select 1 from ${messageReactions} as own
+              where own.message_id = other.message_id and own.emoji = other.emoji
+                and own.user_id = other.user_id)
+          order by created_at, user_id, slack_person_id
           limit ${sql.raw(String(maxReactionPeopleNamed))}
         ) as first
-        join ${users} as person on person.id = first.user_id
+        left join ${users} as person on person.id = first.user_id
+        left join ${slackPeople} as slack_person on slack_person.id = first.slack_person_id
       ))
     order by grouped.first_at, grouped.emoji)
   from (
-    select reaction.emoji, count(*) as count, min(reaction.created_at) as first_at,
-      bool_or(reaction.user_id = ${readerId}) as reacted
-    from ${messageReactions} as reaction
-    where reaction.message_id = ${messageId}
-    group by reaction.emoji
+    select every_reaction.emoji, count(distinct every_reaction.who) as count,
+      min(every_reaction.created_at) as first_at, bool_or(every_reaction.by_reader) as reacted
+    from (
+      select reaction.emoji, reaction.created_at, reaction.user_id as who,
+        reaction.user_id = ${readerId} as by_reader
+      from ${messageReactions} as reaction
+      where reaction.message_id = ${messageId}
+      union all
+      select reaction.emoji, reaction.created_at,
+        coalesce(reaction.user_id, 'slack:' || reaction.slack_person_id::text),
+        coalesce(reaction.user_id = ${readerId}, false)
+      from ${slackReactions} as reaction
+      where reaction.message_id = ${messageId} and not reaction.removed
+    ) as every_reaction
+    group by every_reaction.emoji
   ) as grouped
 )`;
 
@@ -287,6 +365,7 @@ const ownColumns = {
   deletedAt: messages.deletedAt,
   fileCount: messages.fileCount,
   filesNotCopied: messages.filesNotCopied,
+  slackAuthorId: messages.slackAuthorId,
 };
 
 /** The excerpt's length as SQL: a constant, so it is written into the statement. */
@@ -340,6 +419,10 @@ export interface MessageRow {
   readonly filesNotCopied: number;
   /** The files with their details, unchecked; `null` for a row with none, or deleted. */
   readonly files: unknown;
+  readonly slackAuthorId: string | null;
+  /** The Slack author read with it, unchecked; `null` for a row not from Slack. */
+  readonly slackAuthor: unknown;
+  readonly openInSlackUrl: string | null;
 }
 
 /**
@@ -369,7 +452,11 @@ const MentionPeopleRow = Schema.Array(
 );
 
 const ThreadRepliersRow = Schema.Array(
-  Schema.Struct({ userId: Schema.String, name: Schema.NullOr(Schema.String) }),
+  Schema.Struct({
+    userId: Schema.String,
+    name: Schema.NullOr(Schema.String),
+    hasPicture: Schema.optionalKey(Schema.Boolean),
+  }),
 );
 
 const decodeThreadRepliers = Schema.decodeUnknownSync(ThreadRepliersRow);
@@ -397,6 +484,15 @@ const FilesRow = Schema.Array(
 );
 
 const decodeFiles = Schema.decodeUnknownSync(FilesRow);
+
+const SlackAuthorRow = Schema.Struct({
+  name: Schema.String,
+  kind: Schema.Literals(["person", "app"]),
+  company: Schema.NullOr(Schema.String),
+  hasPicture: Schema.Boolean,
+});
+
+const decodeSlackAuthor = Schema.decodeUnknownSync(SlackAuthorRow);
 
 const decodeStoredMentions = Schema.decodeUnknownSync(StoredMentionsRow);
 const decodeMentionPeople = Schema.decodeUnknownSync(MentionPeopleRow);
@@ -530,7 +626,7 @@ const toReply = (row: MessageRow, readerId: string): MessageReplyDetails | null 
  */
 export const toChannelMessages = (
   db: EffectPgDatabase | Transaction,
-  access: ChannelAccess,
+  access: ChannelScope,
   rows: ReadonlyArray<MessageRow>,
 ) =>
   Effect.gen(function* () {
@@ -604,6 +700,15 @@ export const toChannelMessages = (
         reactions: row.reactions === null || deleted ? [] : decodeReactions(row.reactions),
         files: deleted || row.files === null ? [] : decodeFiles(row.files),
         filesNotCopied: deleted ? 0 : row.filesNotCopied,
+        slackAuthor:
+          deleted ||
+          row.authorUserId !== null ||
+          row.slackAuthorId === null ||
+          row.slackAuthor === null
+            ? null
+            : { slackPersonId: row.slackAuthorId, ...decodeSlackAuthor(row.slackAuthor) },
+        openInSlackUrl: deleted ? null : row.openInSlackUrl,
+        fromSlack: !deleted && row.slackAuthorId !== null,
       };
     });
   });
@@ -611,7 +716,7 @@ export const toChannelMessages = (
 /** One row as a message; see {@link toChannelMessages}. */
 export const toChannelMessage = (
   db: EffectPgDatabase | Transaction,
-  access: ChannelAccess,
+  access: ChannelScope,
   row: MessageRow,
 ) =>
   toChannelMessages(db, access, [row]).pipe(
@@ -672,7 +777,7 @@ const inOrder = (order: PageOrder, column: SQLWrapper) =>
  */
 export const selectMessages = (
   db: EffectPgDatabase | Transaction,
-  access: ChannelAccess,
+  access: ChannelScope,
   filter: SQL | undefined,
   bound?: PageBound,
   /**
@@ -708,6 +813,20 @@ export const selectMessages = (
       ...getColumns(page),
       authorName: users.name,
       authorImage: users.image,
+      // Only a row from Slack has either: each one lookup by a primary or
+      // unique key, never run for the rest (the `case`).
+      slackAuthor: sql<unknown>`case when ${page.slackAuthorId} is null then null else (
+        select json_build_object(
+          'name', author.name, 'kind', author.kind,
+          'company', case when author.is_external then author.company_name end,
+          'hasPicture', author.image_url is not null)
+        from ${slackPeople} as author
+        where author.id = ${page.slackAuthorId}
+      ) end`,
+      openInSlackUrl: sql<string | null>`case when ${page.slackAuthorId} is null then null else (
+        select mapped.open_in_slack_url from ${slackMessages} as mapped
+        where mapped.message_id = ${page.id}
+      ) end`,
       parentSequence: parents.sequence,
       parentExcerpt: sql<string | null>`left(${parents.text}, ${excerptLength})`,
       parentExcerptCut: sql<boolean | null>`char_length(${parents.text}) > ${excerptLength}`,
@@ -794,7 +913,7 @@ export const selectMessages = (
  * page read afterwards with `sequence <= latest` holds every row it should
  * up to there, which is why the page reads read it first.
  */
-export const readLatestSequence = (db: EffectPgDatabase | Transaction, access: ChannelAccess) =>
+export const readLatestSequence = (db: EffectPgDatabase | Transaction, access: ChannelScope) =>
   Effect.gen(function* () {
     const [row] = yield* db
       .select({ latest: sql`coalesce(max(${messages.sequence}), 0)`.mapWith(Number) })
@@ -820,7 +939,7 @@ export interface LatestPositions {
  * number, so every change up to the latest one read was committed, and
  * rows read afterwards are at least as fresh as it.
  */
-export const readLatestPositions = (db: EffectPgDatabase | Transaction, access: ChannelAccess) =>
+export const readLatestPositions = (db: EffectPgDatabase | Transaction, access: ChannelScope) =>
   Effect.gen(function* () {
     const [row] = yield* db
       .execute<{
@@ -839,7 +958,7 @@ export const readLatestPositions = (db: EffectPgDatabase | Transaction, access: 
   });
 
 /** The channel's latest change alone; see {@link readLatestPositions}. */
-export const readLatestChange = (db: EffectPgDatabase | Transaction, access: ChannelAccess) =>
+export const readLatestChange = (db: EffectPgDatabase | Transaction, access: ChannelScope) =>
   Effect.gen(function* () {
     const [row] = yield* db
       .execute<{ readonly latest_change: string | number }>(
@@ -888,7 +1007,7 @@ export type PageOrder = "ascending" | "descending";
  */
 export const pageQuery = (
   db: EffectPgDatabase | Transaction,
-  access: ChannelAccess,
+  access: ChannelScope,
   input: {
     readonly filter: SQL | undefined;
     readonly order: PageOrder;
@@ -913,7 +1032,7 @@ export const pageQuery = (
  */
 export const readPage = (
   db: EffectPgDatabase,
-  access: ChannelAccess,
+  access: ChannelScope,
   input: {
     readonly filter: SQL | undefined;
     readonly order: PageOrder;

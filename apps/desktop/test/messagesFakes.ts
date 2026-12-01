@@ -144,6 +144,16 @@ export interface FakeMessage {
   files?: ReadonlyArray<FakeMessageFile>;
   /** For a copy in a conversation's shared history: how many files it did not carry over. */
   filesNotCopied?: number;
+  /** For a message from someone only in Slack: who; its `author` then reads as none. */
+  slackAuthor?: {
+    readonly slackPersonId: string;
+    readonly name: string;
+    readonly kind: "person" | "app";
+    readonly company: string | null;
+    readonly hasPicture: boolean;
+  };
+  /** For an app's message from Slack: its Slack address, for "Open in Slack". */
+  openInSlack?: string;
 }
 
 /** A file of a message, as the server's reads answer it (`MessageFile`). */
@@ -421,10 +431,21 @@ export const installMessageRoutes = (
     if (last === undefined) {
       return null;
     }
-    const repliers: Array<{ userId: string; name: string }> = [];
+    const repliers: Array<{ userId: string; name: string; hasPicture?: boolean }> = [];
     for (const reply of replies.toReversed()) {
-      if (reply.author !== null && !repliers.some((known) => known.userId === reply.author?.id)) {
-        repliers.push({ userId: reply.author.id, name: reply.author.name });
+      // Someone only in Slack is `slack:` and their Slack person's id, as the server names them.
+      const replier =
+        reply.slackAuthor !== undefined
+          ? {
+              userId: `slack:${reply.slackAuthor.slackPersonId}`,
+              name: reply.slackAuthor.name,
+              hasPicture: reply.slackAuthor.hasPicture,
+            }
+          : reply.author === null
+            ? null
+            : { userId: reply.author.id, name: reply.author.name };
+      if (replier !== null && !repliers.some((known) => known.userId === replier.userId)) {
+        repliers.push(replier);
       }
     }
     const seen =
@@ -504,9 +525,11 @@ export const installMessageRoutes = (
     sequence: message.sequence,
     clientMessageId: message.clientMessageId,
     author:
-      message.author === null
+      message.author === null || message.slackAuthor !== undefined
         ? null
         : { _tag: "Person", userId: message.author.id, name: message.author.name, image: null },
+    ...(message.slackAuthor === undefined ? {} : { slackAuthor: message.slackAuthor }),
+    ...(message.openInSlack === undefined ? {} : { openInSlack: message.openInSlack }),
     text: message.text,
     createdAt: message.createdAt,
     editedAt: message.editedAt,

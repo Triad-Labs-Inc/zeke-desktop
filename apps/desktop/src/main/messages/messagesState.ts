@@ -5,6 +5,7 @@ import type {
   OlderMessagesStatus,
   RevealMessageView,
 } from "@zeke/shared";
+import { slackReplierPersonId } from "@zeke/shared/threadSummaries";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import type { ChannelOnScreen } from "../channels/channelLists.ts";
 import type { SequenceSpan } from "../cache/messageRuns.ts";
@@ -249,6 +250,128 @@ export const heldFileIn = (
   }
   return undefined;
 };
+
+/**
+ * `url` when it is a Slack address: `https:`, no user or password, on
+ * `slack.com` or one of its subdomains, as `chat.getPermalink` answers.
+ * The server keeps only such a permalink (`slackPermalinkOf` in the
+ * server's `slackInbound.ts`); "Open in Slack" asks it again here, so it
+ * opens Slack and nothing else, whatever a page held.
+ */
+export const slackPermalinkOf = (url: string): string | undefined => {
+  if (!URL.canParse(url)) {
+    return undefined;
+  }
+  const parsed = new URL(url);
+  const host = parsed.hostname.toLowerCase();
+  return parsed.protocol === "https:" &&
+    parsed.username === "" &&
+    parsed.password === "" &&
+    (host === "slack.com" || host.endsWith(".slack.com"))
+    ? parsed.href
+    : undefined;
+};
+
+/**
+ * The Slack address of message `messageId` for "Open in Slack", as the
+ * state holds it in the main list or the open thread of `key`, the
+ * channel on screen; `undefined` when the window cannot be showing it
+ * (another channel, a message not loaded, a deleted one) or it has none.
+ * The window names the message, never the address.
+ */
+export const heldOpenInSlackIn = (
+  state: MessagesState,
+  key: ChannelKey,
+  messageId: string,
+): string | undefined => {
+  if (state.channel === undefined || !isOnScreen(state, key)) {
+    return undefined;
+  }
+  const message = heldMessage(state, messageId);
+  return message === undefined || message.deleted ? undefined : message.openInSlack;
+};
+
+/**
+ * The Slack authors with a picture among `messages`, by Slack person id,
+ * worked out once per list: the state replaces a list whenever it
+ * changes, so a list already seen answers from {@link picturedAuthorsByList}.
+ */
+const picturedAuthorsByList = new WeakMap<ReadonlyArray<MessageViewEncoded>, ReadonlySet<string>>();
+
+const hasSlackPicture = (
+  message: MessageViewEncoded,
+): message is MessageViewEncoded & {
+  readonly slackAuthor: NonNullable<MessageViewEncoded["slackAuthor"]>;
+} => !message.deleted && message.slackAuthor !== undefined && message.slackAuthor.hasPicture;
+
+/**
+ * The Slack people among `message`'s thread's recent repliers
+ * (`slack:<slackPersonId>`) who have a picture: the reply line draws them
+ * beside the message, so their pictures are served as its author's are.
+ */
+const slackRepliersWithPictures = (message: MessageViewEncoded): ReadonlyArray<string> =>
+  (message.thread?.recentRepliers ?? []).flatMap((replier) => {
+    const slackPersonId = slackReplierPersonId(replier.userId);
+    return slackPersonId === null || replier.hasPicture !== true ? [] : [slackPersonId];
+  });
+
+const picturedAuthorsOf = (messages: ReadonlyArray<MessageViewEncoded>): ReadonlySet<string> => {
+  const known = picturedAuthorsByList.get(messages);
+  if (known !== undefined) {
+    return known;
+  }
+  const authors = new Set<string>();
+  for (const message of messages) {
+    if (hasSlackPicture(message)) {
+      authors.add(message.slackAuthor.slackPersonId);
+    }
+    for (const replier of slackRepliersWithPictures(message)) {
+      authors.add(replier);
+    }
+  }
+  picturedAuthorsByList.set(messages, authors);
+  return authors;
+};
+
+/**
+ * Whether a message the window shows, in the main list or the open thread
+ * of the channel on screen through `accountId` in `workspaceId`, has the
+ * Slack author `slackPersonId` with a picture, or names them with one
+ * among its thread's recent repliers: the main process serves a
+ * Slack picture (`slackPictures/`) only for an author the window shows.
+ * Each `<img>` asks on every draw, so it is a lookup in an index of each
+ * list ({@link picturedAuthorsOf}), not a walk of the messages.
+ */
+export const heldSlackAuthorIn = (
+  state: MessagesState,
+  accountId: string,
+  workspaceId: string,
+  slackPersonId: string,
+): boolean => {
+  const channel = state.channel;
+  if (
+    channel === undefined ||
+    channel.target.accountId !== accountId ||
+    channel.target.workspaceId !== workspaceId
+  ) {
+    return false;
+  }
+  const thread = state.thread;
+  return (
+    picturedAuthorsOf(channel.messages).has(slackPersonId) ||
+    (thread !== undefined &&
+      ((thread.parent !== undefined && namesWithPicture(thread.parent, slackPersonId)) ||
+        picturedAuthorsOf(thread.replies).has(slackPersonId)))
+  );
+};
+
+/**
+ * Whether the open thread's parent shows `slackPersonId` with a picture:
+ * as its author, or among its thread's recent repliers.
+ */
+const namesWithPicture = (parent: MessageViewEncoded, slackPersonId: string) =>
+  (hasSlackPicture(parent) && parent.slackAuthor.slackPersonId === slackPersonId) ||
+  slackRepliersWithPictures(parent).includes(slackPersonId);
 
 /**
  * The sequences of `key`'s messages the state found deleted (`dropped`),

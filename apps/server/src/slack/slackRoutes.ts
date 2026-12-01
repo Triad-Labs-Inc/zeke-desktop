@@ -25,6 +25,7 @@ import {
   SlackPersonMatched,
   StartSlackConnectRequest,
 } from "@zeke/shared";
+import { fileContentTypes } from "@zeke/shared/messageFileRules";
 import { Effect, Option, Schema } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -266,6 +267,30 @@ const matchPerson = (rawWorkspaceId: string, personId: string) =>
     );
   });
 
+/**
+ * The headers of a Slack picture's answer: its kind, read from its bytes,
+ * `nosniff`, a policy that runs nothing, and kept by nobody but the app
+ * that asked (which keeps it in memory for the run).
+ */
+const pictureHeaders = {
+  "x-content-type-options": "nosniff",
+  "content-security-policy": "default-src 'none'; sandbox; frame-ancestors 'none'",
+  "cache-control": "private, max-age=3600, no-transform",
+  "cross-origin-resource-policy": "same-origin",
+};
+
+/** `GET /api/workspaces/<id>/slack/people/<personId>/picture`. */
+const personPicture = (rawWorkspaceId: string, personId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    const picture = yield* (yield* Slack).picture(member, personId);
+    return HttpServerResponse.uint8Array(picture.bytes, {
+      status: 200,
+      contentType: fileContentTypes[picture.kind],
+      headers: pictureHeaders,
+    });
+  });
+
 /** `GET /api/workspaces/<id>/slack/channels?query&cursor&limit`. */
 const listChannels = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
@@ -387,6 +412,11 @@ export const routeWorkspaceSlack = (
     if (second === undefined) {
       return method === "GET" ? answerFailures(listPeople(rawWorkspaceId)) : undefined;
     }
+    if (third === "picture") {
+      return method === "GET"
+        ? answerFailures(personPicture(rawWorkspaceId, decodeSegment(second)))
+        : undefined;
+    }
     return third === "match" && method === "PUT"
       ? answerFailures(matchPerson(rawWorkspaceId, decodeSegment(second)))
       : undefined;
@@ -448,6 +478,7 @@ const oauthCallback = Effect.gen(function* () {
 const EventCallback = Schema.Struct({
   type: Schema.Literal("event_callback"),
   team_id: Schema.String,
+  event_id: Schema.optional(Schema.String),
   event: Schema.Struct({ type: Schema.String }),
   /**
    * When Slack dispatched the event, in seconds
@@ -456,6 +487,30 @@ const EventCallback = Schema.Struct({
    */
   event_time: Schema.optional(Schema.Number),
 });
+
+/**
+ * The events the live queue works (`slack/slackInbound.ts`): stored in
+ * `slack_inbox` and handed to the queue, never worked in the request.
+ */
+const queuedEventTypes = new Set(["message", "reaction_added", "reaction_removed"]);
+
+/**
+ * The Slack channel a queued event is about: a message's `channel`, a
+ * reaction's `item.channel`. Only an event of a linked channel is stored.
+ */
+const QueuedEventChannel = Schema.Struct({
+  event: Schema.Union([
+    Schema.Struct({ channel: Schema.String }),
+    Schema.Struct({ item: Schema.Struct({ channel: Schema.String }) }),
+  ]),
+});
+
+const decodeQueuedEventChannel = Schema.decodeUnknownOption(QueuedEventChannel);
+
+const queuedEventChannelOf = (json: unknown) =>
+  Option.map(decodeQueuedEventChannel(json), ({ event }) =>
+    "channel" in event ? event.channel : event.item.channel,
+  );
 
 const UrlVerification = Schema.Struct({
   type: Schema.Literal("url_verification"),
@@ -740,6 +795,30 @@ const slackEvents = Effect.gen(function* () {
     });
   }
   const teamId = envelope.value.team_id;
+  const eventType = envelope.value.event.type;
+  // An archive or unarchive comes as a `message` of its subtype: a channel event, worked here.
+  if (queuedEventTypes.has(eventType) && Option.isNone(channelEventOf(json))) {
+    const { event_id: eventId, event_time: eventTime } = envelope.value;
+    const slackChannelId = queuedEventChannelOf(json);
+    if (
+      eventId === undefined ||
+      eventTime === undefined ||
+      !Number.isSafeInteger(eventTime) ||
+      Option.isNone(slackChannelId)
+    ) {
+      return received;
+    }
+    const kept = yield* slack.receiveEvent({
+      teamId,
+      slackChannelId: slackChannelId.value,
+      eventId,
+      eventType,
+      eventTime,
+      payload: json,
+    });
+    // Slack sends an event again after a failure; a stored one is never stored twice.
+    return kept ? received : plain("Try again", 503);
+  }
   if (envelope.value.event.type === "tokens_revoked") {
     const revoked = decodeTokensRevoked(json);
     if (Option.isSome(revoked)) {
