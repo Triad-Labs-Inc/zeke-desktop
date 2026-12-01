@@ -3123,7 +3123,8 @@ the steps are the header of
   rows `slack-channel-rows.tsx`, its dialogs `slack-link-dialog.tsx`;
   the main process's side `slackChannelsLists.ts` and
   `slackChannelsActions.ts`) goes first and follows the same rules
-  (`reportSlackChannelsShown`, `slackChannelsReloadMaxSize`). The active
+  (`reportSlackChannelsShown`, `slackChannelsReloadMaxSize`, its ask kept
+  in `channelsWanted` and started by `startWantedChannelsLoad`). The active
   tab's search box sits in the tabs row (`components/ui/search-input.tsx`,
   one per tab, `slack-connection-tabs.tsx`), the tables are
   `components/ui/table.tsx`, and the tabs are keyed by the workspace, so

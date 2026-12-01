@@ -19,6 +19,14 @@ import { isOnScreen, type SlackState } from "./slackLists.ts";
  *   (`channelsShown`, which the window reports): hidden, they are
  *   dropped, and nothing reloads them. Another workspace starts without
  *   them.
+ * - The window asks for the first page when it holds none, but that ask
+ *   can start nothing (the workspace not on screen yet, its account not
+ *   confirmed yet), and the window has no reason to ask again. So the ask
+ *   is kept (`channelsWanted`) until the tab hides, and while it names
+ *   the target, which has a token and holds no channels (no page, no load
+ *   out, no failure), its search starts ({@link startWantedChannelsLoad},
+ *   after every change of the target). A failure is held as
+ *   `unreachable`, with Try again, so it never starts again by itself.
  * - One search at a time, page after page; a new search starts again from
  *   the first page, and only the latest load counts.
  * - A reload of the search shown (after a link or an unlink, `SlackChanged`,
@@ -55,6 +63,13 @@ export interface LinkFailure {
   readonly request: SlackLinkRequest;
 }
 
+/** The Channels tab the window shows, and the search in its box, as it last asked. */
+export interface ChannelsWish {
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly query: string;
+}
+
 /** A load of the Channels tab to run. */
 export interface StartedChannelsLoad {
   readonly accountId: string;
@@ -74,7 +89,8 @@ export type ChannelsRequest =
 
 /**
  * The window shows the Channels tab of the target (`shown`), or no longer
- * does: then its channels are dropped, and a load out is forgotten.
+ * does: then its channels are dropped, a load out is forgotten, and so is
+ * its ask (`channelsWanted`), on screen or not.
  */
 export const withChannelsShown = (
   state: SlackState,
@@ -82,12 +98,48 @@ export const withChannelsShown = (
   workspaceId: string,
   shown: boolean,
 ): SlackState => {
-  if (!isOnScreen(state, accountId, workspaceId)) {
-    return state;
+  const wish = state.channelsWanted;
+  const forgotten =
+    !shown && wish?.accountId === accountId && wish.workspaceId === workspaceId
+      ? { ...state, channelsWanted: undefined }
+      : state;
+  if (!isOnScreen(forgotten, accountId, workspaceId)) {
+    return forgotten;
   }
   return shown
-    ? { ...state, channelsShown: true }
-    : { ...state, channelsShown: false, channels: undefined };
+    ? { ...forgotten, channelsShown: true }
+    : { ...forgotten, channelsShown: false, channels: undefined };
+};
+
+/** The window asks for the first page of `query` in the Channels tab of `workspaceId` through `accountId`. */
+export const withChannelsWanted = (
+  state: SlackState,
+  accountId: string,
+  workspaceId: string,
+  query: string,
+): SlackState => ({ ...state, channelsWanted: { accountId, workspaceId, query } });
+
+/**
+ * Starts the search the window asked for (`channelsWanted`), if it names
+ * the target, which has a token, and nothing is held for the tab (no page,
+ * no load out, no failure): see the rules at the top.
+ */
+export const startWantedChannelsLoad = (
+  state: SlackState,
+): readonly [StartedChannelsLoad | undefined, SlackState] => {
+  const wish = state.channelsWanted;
+  if (
+    wish === undefined ||
+    state.channels !== undefined ||
+    state.target?.token === undefined ||
+    !isOnScreen(state, wish.accountId, wish.workspaceId)
+  ) {
+    return [undefined, state];
+  }
+  return startChannelsLoad(
+    { ...state, channelsShown: true },
+    { kind: "search", query: wish.query },
+  );
 };
 
 /**

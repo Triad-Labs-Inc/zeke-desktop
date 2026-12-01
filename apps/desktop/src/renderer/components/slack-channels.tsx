@@ -63,7 +63,10 @@ export function SlackChannels({
   }, [act, accountId, workspaceId]);
 
   // No channels held and no request out (the tab opened, or the main
-  // process dropped them): ask at once for the search in the box.
+  // process dropped them): ask at once for the search in the box. An ask
+  // that cannot start yet (no session, the workspace not on screen) is kept
+  // by the main process, which starts it once it can
+  // (`startWantedChannelsLoad`); a failure shows with Try again instead.
   const askNow = useEffectEvent(() => {
     lastAsked.current = query;
     void act(() => window.zeke.searchSlackChannels(accountId, workspaceId, query));

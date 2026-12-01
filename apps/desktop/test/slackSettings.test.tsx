@@ -1255,6 +1255,7 @@ describe("Settings › Slack: failures where the action was taken", () => {
       "Zeke could not reach the server. Check your connection, then try again.";
     const { rerender } = render(adminPage(failed([matchFailure], refreshFailure)));
     const main = screen.getByRole("main", { name: "Slack" });
+    await userEvent.setup().click(within(main).getByRole("tab", { name: /^People/ }));
     await screen.findByRole("table");
     expect(main.textContent).toContain(refreshFailure);
     expect(main.textContent).toContain("Zeke could not do that. Try again.");

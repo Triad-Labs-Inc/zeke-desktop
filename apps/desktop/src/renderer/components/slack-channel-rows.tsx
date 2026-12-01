@@ -2,6 +2,7 @@ import type { SlackLinkRequest } from "@zeke/shared";
 import { spacedChannelName } from "@zeke/shared/channelNames";
 import { slackLinkAttentionLines, slackUnlinkReasonLines } from "@zeke/shared/slackChannelLimits";
 import { useId, useLayoutEffect, useRef } from "react";
+import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { SlackWorkspace } from "../lib/useSlack.ts";
 import { ChannelMark } from "./channels.tsx";
 import { FailureLine } from "./slack-failure-line.tsx";
@@ -14,6 +15,12 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from ".
 export type ChannelsTab = NonNullable<SlackWorkspace["channels"]>;
 export type SlackChannelRow = ChannelsTab["channels"][number];
 type LinkFailure = ChannelsTab["linkFailures"][number];
+
+/**
+ * What the tab says when the server refused the channels for the person's
+ * role (`refused`): the window owns the words, the view carries the fact.
+ */
+const notAllowedToSeeChannels = "Only owners, admins and members can see the channels from Slack.";
 
 /**
  * The Channels tab's list (`slack-channels.tsx`): loading, failed with Try
@@ -44,6 +51,7 @@ export function ChannelsBody({
   const focusFrom = useRef<number | null>(null);
   const rowCount = tab?.channels.length ?? 0;
   const loadingMore = tab?.loadingMore ?? false;
+  const announceUnreachable = useAnnouncedLine(tab?.status === "unreachable");
   useLayoutEffect(() => {
     const from = focusFrom.current;
     if (from === null) {
@@ -69,10 +77,9 @@ export function ChannelsBody({
     return (
       <FailureLine
         text={
-          tab.refused
-            ? "Only owners, admins and members can see the channels from Slack."
-            : "Zeke could not load the channels from Slack."
+          tab.refused ? notAllowedToSeeChannels : "Zeke could not load the channels from Slack."
         }
+        announce={announceUnreachable}
         onTryAgain={onTryAgain}
       />
     );
@@ -98,9 +105,10 @@ export function ChannelsBody({
         <FailureLine
           text={
             tab.refused
-              ? "Only owners, admins and members can see the channels from Slack."
+              ? notAllowedToSeeChannels
               : "Zeke could not reach the server, so this may be out of date."
           }
+          announce={announceUnreachable}
           onTryAgain={onTryAgain}
         />
       ) : null}
@@ -180,6 +188,7 @@ function ChannelRows({
 }) {
   const switchRef = useRef<HTMLButtonElement>(null);
   const link = row.link;
+  const announceFailure = useAnnouncedLine(failure !== undefined);
   return (
     <>
       <TableRow data-channel="" tabIndex={-1} className="h-[52px]">
@@ -236,6 +245,7 @@ function ChannelRows({
           <TableCell colSpan={4} className="pb-2">
             <FailureLine
               text={failure.notice}
+              announce={announceFailure}
               onTryAgain={() => onSendAgain(row.id, failure.request)}
             />
           </TableCell>

@@ -6,7 +6,7 @@ import type {
   SlackWorkspaceView,
 } from "@zeke/shared";
 import type { SlackFinishCode } from "./slackCode.ts";
-import { type ChannelsState, channelsForView } from "./slackChannelsLists.ts";
+import { type ChannelsState, type ChannelsWish, channelsForView } from "./slackChannelsLists.ts";
 import { type PeopleState, type PeopleWish, peopleForView } from "./slackPeopleLists.ts";
 
 /**
@@ -156,6 +156,12 @@ export interface SlackState {
   readonly lastPeopleLoad: number;
   /** Whether the window shows the target's Channels tab. */
   readonly channelsShown: boolean;
+  /**
+   * The Channels tab the window shows and the search in its box, as it
+   * last asked (`slackChannelsLists.ts`), whether or not that workspace
+   * was on screen with a session then.
+   */
+  readonly channelsWanted: ChannelsWish | undefined;
   readonly channels: ChannelsState | undefined;
   readonly lastChannelsLoad: number;
   readonly notice: string | null;
@@ -192,6 +198,7 @@ export const noSlack: SlackState = {
   people: undefined,
   lastPeopleLoad: 0,
   channelsShown: false,
+  channelsWanted: undefined,
   channels: undefined,
   lastChannelsLoad: 0,
   notice: null,
@@ -211,9 +218,10 @@ const keptAcrossTargets = (state: SlackState) => ({
   failures: state.failures,
   lastLoad: state.lastLoad,
   lastPeopleLoad: state.lastPeopleLoad,
-  // It names its own workspace, which may be the new target.
-  peopleWanted: state.peopleWanted,
   lastChannelsLoad: state.lastChannelsLoad,
+  // They name their own workspace, which may be the new target.
+  peopleWanted: state.peopleWanted,
+  channelsWanted: state.channelsWanted,
 });
 
 /** One key per workspace through one account. */

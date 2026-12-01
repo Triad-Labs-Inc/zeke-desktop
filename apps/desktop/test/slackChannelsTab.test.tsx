@@ -511,11 +511,14 @@ describe("Settings › Slack › Channels: the focus, failures and members", () 
     render(<App />);
     const page = await openSlack(user);
     const table = await within(page).findByRole("table");
-    const alerts = within(table).getAllByRole("alert");
-    expect(alerts.map((alert) => alert.textContent)).toEqual([
-      "That channel is no longer linked.",
-      "That channel is linked already. Turn that link off first.",
-    ]);
+    // Each under its own row, in the rows' order; already there when the
+    // page opened, so neither is announced.
+    const text = table.textContent;
+    const unlinkLine = text.indexOf("That channel is no longer linked.");
+    const linkLine = text.indexOf("That channel is linked already. Turn that link off first.");
+    expect(unlinkLine).toBeGreaterThan(-1);
+    expect(linkLine).toBeGreaterThan(unlinkLine);
+    expect(within(table).queryAllByRole("alert")).toEqual([]);
     const [unlinkAgain, linkAgain] = within(table).getAllByRole("button", { name: "Try again" });
     if (unlinkAgain === undefined || linkAgain === undefined) throw new Error("No Try again");
     await user.click(linkAgain);
