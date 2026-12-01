@@ -1,3 +1,4 @@
+import { slackReadMarkScopes } from "@zeke/shared/slackReadMarks";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { and, type AnyColumn, eq, exists, sql } from "drizzle-orm";
 import { Effect } from "effect";
@@ -94,11 +95,24 @@ export const unreadCountOf = (row: {
  *
  * `sequence` must be a whole number of 0 or more, which the server checks
  * first; another value is a defect here.
+ *
+ * The same statement answers `slackReadMark`: whether the channel may need
+ * a read mark in Slack for the person (it has an active link of a
+ * connected workspace, and their own connected account there granted the
+ * scopes of read marks, `grantsReadMarks`, and Slack has not refused one).
+ * It costs one probe of `slack_links_active_channel_idx`, which finds no
+ * row for a channel not linked, and the account's primary key. The server
+ * then hands the queue a mark, and its consumer checks everything again
+ * (`slackReadMarks.ts`); nothing here writes for Slack.
  */
 export const markChannelRead = (
   access: ChannelAccess,
   sequence: number,
-): Effect.Effect<number, WorkspaceRoleNotAllowed | DatabaseError, Database> =>
+): Effect.Effect<
+  { readonly lastReadSequence: number; readonly slackReadMark: boolean },
+  WorkspaceRoleNotAllowed | DatabaseError,
+  Database
+> =>
   Effect.gen(function* () {
     if (!Number.isSafeInteger(sequence) || sequence < 0) {
       return yield* Effect.die(new Error("A read position must be a whole number of 0 or more."));
@@ -132,10 +146,39 @@ export const markChannelRead = (
           isStillMember,
         ),
       )
-      .returning({ lastReadSequence: channelMembers.lastReadSequence })
+      .returning({
+        lastReadSequence: channelMembers.lastReadSequence,
+        slackReadMark: mayMarkInSlack(access),
+      })
       .pipe(Effect.mapError(toDatabaseError));
     if (row === undefined) {
       return yield* new WorkspaceRoleNotAllowed();
     }
-    return row.lastReadSequence;
+    return { lastReadSequence: row.lastReadSequence, slackReadMark: row.slackReadMark };
   }).pipe(Effect.withSpan("markChannelRead"));
+
+/**
+ * Whether the person of `access` may need a read mark in Slack for its
+ * channel (see {@link markChannelRead}). The scopes are read as
+ * `grantsReadMarks` reads them: Slack's comma-separated list holding both
+ * of `slackReadMarkScopes`.
+ */
+const mayMarkInSlack = (access: ChannelAccess) =>
+  sql<boolean>`exists (
+    select 1 from slack_links as link
+    join slack_workspaces as connected
+      on connected.workspace_id = link.workspace_id and connected.status = 'connected'
+    join slack_accounts as account
+      on account.workspace_id = link.workspace_id
+        and account.user_id = ${access.userId}
+        and account.status = 'connected'
+        and account.slack_team_id = connected.slack_team_id
+        and account.read_marks_refused_at is null
+        and string_to_array(replace(account.scopes, ' ', ''), ',') @> array[${sql.join(
+          slackReadMarkScopes.map((scope) => sql`${scope}`),
+          sql`, `,
+        )}]::text[]
+    where link.channel_id = ${access.channelId}::uuid
+      and link.workspace_id = ${access.workspaceId}::uuid
+      and link.status = 'active'
+  )`.mapWith((value: unknown) => value === true);

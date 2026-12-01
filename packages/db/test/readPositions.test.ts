@@ -342,12 +342,15 @@ describe("markChannelRead", () => {
             yield* team.send(team.owner, team.generalId, text);
           }
           const access = yield* team.accessOf(team.member, team.generalId);
-          assert.strictEqual(yield* markChannelRead(access, 2), 2);
+          const marked = yield* markChannelRead(access, 2);
+          assert.strictEqual(marked.lastReadSequence, 2);
+          // A channel not linked to Slack needs no read mark there.
+          assert.isFalse(marked.slackReadMark);
           assert.deepStrictEqual(yield* team.readState(team.member, team.generalId), state(2, 1));
           // An older mark changes nothing.
-          assert.strictEqual(yield* markChannelRead(access, 1), 2);
+          assert.strictEqual((yield* markChannelRead(access, 1)).lastReadSequence, 2);
           // A mark past the end stops at the end, so a later message is unread.
-          assert.strictEqual(yield* markChannelRead(access, 50), 3);
+          assert.strictEqual((yield* markChannelRead(access, 50)).lastReadSequence, 3);
           yield* team.send(team.owner, team.generalId, "four");
           assert.deepStrictEqual(yield* team.readState(team.member, team.generalId), state(3, 1));
           // Nobody else's position moves.

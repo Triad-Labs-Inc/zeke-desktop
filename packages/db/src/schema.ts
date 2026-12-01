@@ -1421,6 +1421,12 @@ export const slackAccounts = pgTable(
     connectedAt: timestamp("connected_at", { withTimezone: true }).notNull(),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     revokedReason: text("revoked_reason", { enum: slackRevokedReasons }),
+    /**
+     * When Slack answered `missing_scope` to a read mark made with this
+     * account's token (`slackReadMarks.ts`): read marks are off for it
+     * until the person connects again, which clears it.
+     */
+    readMarksRefusedAt: timestamp("read_marks_refused_at", { withTimezone: true }),
   },
   (table) => [
     primaryKey({ columns: [table.workspaceId, table.userId] }),
@@ -2670,5 +2676,48 @@ export const slackFiles = pgTable(
     check("slack_files_name_check", sql`char_length(${table.name}) between 1 and 255`),
     check("slack_files_link_check", sql`char_length(coalesce(${table.link}, '')) <= 2000`),
     check("slack_files_attempts_check", sql`${table.attempts} >= 0`),
+  ],
+);
+
+/**
+ * Read marks, Zeke to Slack (`slackReadMarks.ts` says the rules): one row
+ * per person and channel whose read position Zeke has carried, or is about
+ * to carry, to Slack with `conversations.mark` as them. It exists only for
+ * someone in the channel: leaving it, or the workspace, deletes it.
+ *
+ * - `due_at` is when the one queue message promised for the next mark
+ *   comes back; `null` while none is promised. Marks of the same person and
+ *   channel meanwhile wait for it, so at most one call goes per
+ *   `slackReadMarkSpacingSeconds`.
+ * - `marked_ts` is the newest Slack `ts` Zeke set (or found Slack already
+ *   at) for `slack_user_id`, and `marked_at` when its last call went: Zeke
+ *   never sends a `ts` at or before it again for that Slack user.
+ */
+export const slackReadMarks = pgTable(
+  "slack_read_marks",
+  {
+    workspaceId: uuid("workspace_id").notNull(),
+    channelId: uuid("channel_id").notNull(),
+    userId: text("user_id").notNull(),
+    slackUserId: text("slack_user_id"),
+    markedTs: text("marked_ts"),
+    markedAt: timestamp("marked_at", { withTimezone: true }),
+    dueAt: timestamp("due_at", { withTimezone: true }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.channelId, table.userId] }),
+    foreignKey({
+      name: "slack_read_marks_channel_member_fkey",
+      columns: [table.channelId, table.userId],
+      foreignColumns: [channelMembers.channelId, channelMembers.userId],
+    }).onDelete("cascade"),
+    // The sweep's promised marks whose queue message was lost.
+    index("slack_read_marks_due_idx")
+      .on(table.dueAt)
+      .where(sql`${table.dueAt} is not null`),
+    check(
+      "slack_read_marks_ts_check",
+      sql`${table.markedTs} is null or ${table.markedTs} ~ '^[0-9]{1,12}\\.[0-9]{1,9}$'`,
+    ),
   ],
 );

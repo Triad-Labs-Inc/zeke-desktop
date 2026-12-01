@@ -42,6 +42,7 @@ import {
   slackPeople,
   slackReactions,
   slackPeopleReads,
+  slackReadMarks,
   slackTokensToRevoke,
   type WorkspaceRole,
   workspaceInvites,
@@ -1164,5 +1165,60 @@ export const deleteSkippedAsBeforeFilesForTests = (workspaceId: string) =>
       .update(slackMessages)
       .set({ deletedAt: sql`now()`, skippedAt: null })
       .where(and(eq(slackMessages.workspaceId, workspaceId), isNotNull(slackMessages.skippedAt)))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Makes a workspace's read marks for Slack due now, as time passing would:
+ * a promised mark's time comes, the spacing since the last call is over,
+ * and Slack's pauses end. For tests only.
+ */
+export const makeSlackReadMarksDueForTests = (
+  workspaceId: string,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .delete(slackPauses)
+      .where(eq(slackPauses.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+    yield* drizzle
+      .update(slackReadMarks)
+      .set({
+        dueAt: sql`case when ${slackReadMarks.dueAt} is null then null
+          else now() - interval '1 second' end`,
+        markedAt: sql`${slackReadMarks.markedAt} - interval '1 day'`,
+      })
+      .where(eq(slackReadMarks.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** Makes a workspace's promised read marks look lost to the sweep (promised an hour ago). For tests only. */
+export const loseSlackReadMarksForTests = (
+  workspaceId: string,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackReadMarks)
+      .set({ dueAt: sql`now() - interval '1 hour'` })
+      .where(and(eq(slackReadMarks.workspaceId, workspaceId), isNotNull(slackReadMarks.dueAt)))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** A workspace's read marks for Slack as stored. For tests only. */
+export const slackReadMarksForTests = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* drizzle
+      .select({
+        channelId: slackReadMarks.channelId,
+        userId: slackReadMarks.userId,
+        slackUserId: slackReadMarks.slackUserId,
+        markedTs: slackReadMarks.markedTs,
+        promised: sql<boolean>`${slackReadMarks.dueAt} is not null`,
+      })
+      .from(slackReadMarks)
+      .where(eq(slackReadMarks.workspaceId, workspaceId))
       .pipe(Effect.mapError(toDatabaseError));
   });

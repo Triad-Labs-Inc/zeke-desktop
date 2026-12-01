@@ -446,6 +446,10 @@ export interface SlackConnectionDetails {
     /** Why a revoked account stopped working; `null` while connected. */
     readonly revokedReason: "slack" | "unreadable" | null;
     readonly connectedAt: Date;
+    /** The scopes the person granted, as Slack listed them. */
+    readonly scopes: string;
+    /** Slack answered `missing_scope` to a read mark with it (`slackReadMarks.ts`). */
+    readonly readMarksRefused: boolean;
   } | null;
 }
 
@@ -520,6 +524,8 @@ export const findSlackConnection = (
         status: slackAccounts.status,
         revokedReason: slackAccounts.revokedReason,
         connectedAt: slackAccounts.connectedAt,
+        scopes: slackAccounts.scopes,
+        readMarksRefusedAt: slackAccounts.readMarksRefusedAt,
       })
       .from(slackAccounts)
       .where(
@@ -540,6 +546,8 @@ export const findSlackConnection = (
               revokedReason:
                 account.status === "revoked" ? (account.revokedReason ?? "slack") : null,
               connectedAt: account.connectedAt,
+              scopes: account.scopes,
+              readMarksRefused: account.readMarksRefusedAt !== null,
             },
     };
   }).pipe(Effect.withSpan("findSlackConnection"));
@@ -1011,6 +1019,8 @@ export const finishSlackConnect = (
           connectedAt: sql`now()`,
           revokedAt: null,
           revokedReason: null,
+          // Connecting again asks Slack for the scopes afresh.
+          readMarksRefusedAt: null,
         };
         yield* tx
           .insert(slackAccounts)

@@ -33,6 +33,7 @@
     "./slackFiles": "./src/slackFiles.ts",
     "./slackPeopleLimits": "./src/slackPeopleLimits.ts",
     "./slackPictures": "./src/slackPictures.ts",
+    "./slackReadMarks": "./src/slackReadMarks.ts",
     "./slackText": "./src/slackText.ts",
     "./threadSummaries": "./src/threadSummaries.ts",
     "./unreadCounts": "./src/unreadCounts.ts",
