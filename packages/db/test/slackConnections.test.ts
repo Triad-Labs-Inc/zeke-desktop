@@ -261,6 +261,78 @@ const removalDisconnectRace = Effect.gen(function* () {
   ]);
 });
 
+/** How many people one round of the sweep's race removes beside it. */
+const sweepRacePeople = 4;
+
+/**
+ * The hourly sweep runs while an owner removes admins who each hold two
+ * expired attempts: one still holding a token, whose id is the smaller,
+ * and one holding none. A removal locks a person's attempts in `id`
+ * order, so the sweep must too, whatever each attempt holds, or the two
+ * wait in a circle. All succeed, and each token is queued exactly once,
+ * by whichever took it.
+ */
+const sweepRemovalRace = Effect.gen(function* () {
+  const team = yield* makeTeam;
+  const teamId = newTeamId();
+  const db = drizzleOf(yield* Database);
+  const people: Array<string> = [];
+  for (let index = 0; index < sweepRacePeople; index += 1) {
+    const admin = yield* team.add(`Admin ${index}`, "admin");
+    const holding = yield* holdResult(team.memberOf, admin, {
+      teamId,
+      slackUserId: `U0000SW${index}01`,
+      tokenByte: 10 + index,
+    });
+    yield* startSlackConnectAttempt(yield* team.memberOf(admin), {
+      purpose: "workspace",
+      desktopBuild: "development",
+      stateHash: `state-${crypto.randomUUID()}`,
+    });
+    const [plain] = yield* db
+      .select({ id: slackOAuthAttempts.id })
+      .from(slackOAuthAttempts)
+      .where(
+        and(
+          eq(slackOAuthAttempts.userId, admin),
+          sql`${slackOAuthAttempts.tokenCiphertext} is null`,
+        ),
+      );
+    // The attempt holding a token gets the smaller id.
+    yield* db
+      .update(slackOAuthAttempts)
+      .set({ id: `00000000${crypto.randomUUID().slice(8)}` })
+      .where(eq(slackOAuthAttempts.id, holding.attemptId));
+    yield* db
+      .update(slackOAuthAttempts)
+      .set({ id: `ffffffff${crypto.randomUUID().slice(8)}` })
+      .where(eq(slackOAuthAttempts.id, plain?.id ?? ""));
+    yield* db
+      .update(slackOAuthAttempts)
+      .set({
+        expiresAt: sql`now() - interval '1 minute'`,
+        finishExpiresAt: sql`case when finish_code_hash is null then null else now() - interval '1 minute' end`,
+      })
+      .where(eq(slackOAuthAttempts.userId, admin));
+    people.push(admin);
+  }
+  const ownerMember = yield* team.memberOf(team.owner);
+  const exits = yield* Effect.all(
+    [
+      Effect.exit(sweepSlackConnectAttempts()),
+      ...people.map((person) => Effect.exit(removeWorkspaceMember(ownerMember, person))),
+    ],
+    { concurrency: "unbounded" },
+  );
+  for (const exit of exits) {
+    assert.isTrue(Exit.isSuccess(exit), String(exit));
+  }
+  assert.deepStrictEqual(
+    yield* queuedTokensOf(team.workspaceId),
+    people.map((person, index) => [person, 10 + index] as const),
+  );
+});
+
 describe("connecting a workspace to Slack", () => {
   it.live(
     "starts for an owner or admin only, spends its state once, and finishes for its own person",
@@ -462,6 +534,19 @@ describe("connecting a workspace to Slack", () => {
         }),
       ),
     timeout,
+  );
+
+  it.live(
+    "the sweep while members holding expired attempts are removed: all succeed, with no deadlock",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          for (let round = 0; round < raceRounds; round += 1) {
+            yield* sweepRemovalRace;
+          }
+        }),
+      ),
+    timeout * 3,
   );
 
   it.live(

@@ -2771,11 +2771,14 @@ the steps are the header of
   admins finishing at once for two Slack workspaces would each find none.
   Its place in the lock order is beside `lockMemberRows` in
   `packages/db/src/workspaces.ts`; after it, every Slack write takes
-  attempts (in `id` order), then the `slack_workspaces` row, then
-  `slack_accounts`, then the revocation queue (the header of
-  `slackConnections.ts`). A member's leaving takes the person's attempts
-  before their account too: a disconnect, an event or the sweep can hold
-  them without the member row.
+  attempts (all it needs in one statement, in `id` order, whatever they
+  hold), then the `slack_workspaces` row, then `slack_accounts`, then the
+  revocation queue (the header of `slackConnections.ts`). A member's
+  leaving takes the person's attempts before their account too: a
+  disconnect, an event or the sweep can hold them without the member
+  row. The sweep locks the attempts with and without a token together:
+  one statement per kind locked a person's attempts out of `id` order
+  and deadlocked with that person's removal.
 - A token that leaves our rows moves to `slack_tokens_to_revoke` in the
   same transaction, still encrypted for its row: a disconnect's, a
   refused finish's (`endSlackConnectAttempt`), a finish replacing another
@@ -2801,8 +2804,7 @@ the steps are the header of
 - A disconnect, `tokens_revoked` and `app_uninstalled` end the attempts
   holding a token (a dead token never finishes); a start replaces the
   member's attempts holding none and refuses while five wait
-  (`SlackTooManyAttempts`). The sweep, a member's leaving and the events
-  lock attempt rows in `id` order.
+  (`SlackTooManyAttempts`).
 - The hourly cron runs the files sweep and the Slack sweep apart
   (`hourlySweeps.ts`): one failing never skips the other.
 - Every change tells the workspace's room `SlackChanged`, from our rows'

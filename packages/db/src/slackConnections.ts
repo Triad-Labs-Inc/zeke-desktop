@@ -109,8 +109,11 @@ import {
  * member's leaving or removal ({@link takeSlackTokensOf}) holds member
  * rows but not the Slack lock, so a disconnect, the events and the sweep
  * can hold that person's attempts or account while it waits for them:
- * it takes the attempts before the account, as they do, so neither
- * waits in a circle. The revocation queue's rows are only inserted by
+ * it takes the attempts before the account, as they do, and every write
+ * locks the attempts it takes in one statement, in `id` order, whatever
+ * they hold (the sweep included: two statements, one per kind, would
+ * take one person's attempts out of that order), so neither waits in a
+ * circle. The revocation queue's rows are only inserted by
  * those writes, which no other write waits on, and locked by the claims
  * alone, which skip locked rows.
  *
@@ -888,7 +891,7 @@ export const endSlackConnectAttempt = (
  * answering the queued rows' ids. Two deletes, by the attempts' member
  * index and the account's primary key, and one insert only when a token
  * was held. They keep the lock order of the header: the attempts first,
- * locked in `id` order, then the account, so a disconnect, an event or
+ * all of them locked in one statement in `id` order, then the account, so a disconnect, an event or
  * the sweep never waits in a circle with it; deleting them all here
  * leaves none for the foreign keys' cascade, which locks in no set order.
  */
@@ -1170,25 +1173,25 @@ const attemptsPerSweep = 1000;
 /** The most attempts still holding a token one sweep deletes, queueing their tokens. */
 const pendingTokensPerSweep = 200;
 
-/** Whether an attempt's one-time values have both expired, and whether it holds a token. */
-const isExpiredAttempt = (holdingToken: boolean) =>
-  and(
-    lt(slackOAuthAttempts.expiresAt, sql`now()`),
-    or(
-      isNull(slackOAuthAttempts.finishExpiresAt),
-      lt(slackOAuthAttempts.finishExpiresAt, sql`now()`),
-    ),
-    holdingToken ? holdsToken : isNull(slackOAuthAttempts.tokenCiphertext),
-  );
+/** Whether an attempt's one-time values have both expired, whatever it holds. */
+const isExpiredAttempt = and(
+  lt(slackOAuthAttempts.expiresAt, sql`now()`),
+  or(
+    isNull(slackOAuthAttempts.finishExpiresAt),
+    lt(slackOAuthAttempts.finishExpiresAt, sql`now()`),
+  ),
+);
 
 /**
  * Deletes attempts whose one-time values have both expired, oldest first:
  * at most {@link attemptsPerSweep} holding no token, and at most
  * {@link pendingTokensPerSweep} still holding one (approved at Slack and
  * never finished), whose tokens move to the revocation queue. Answers how
- * many it deleted, and the queued rows' ids. Each delete locks its rows in
- * `id` order first, as {@link takeSlackTokensOf} does, so a sweep and a
- * member's removal never wait on each other in a circle.
+ * many it deleted, and the queued rows' ids. Both kinds are locked in one
+ * statement, in `id` order, as {@link takeSlackTokensOf} locks a person's
+ * attempts: two statements, one kind each, would lock one person's
+ * attempts out of that order (one without a token, then one with a token
+ * and a smaller id), and wait in a circle with a removal of that person.
  */
 export const sweepSlackConnectAttempts = (): Effect.Effect<
   { readonly deleted: number; readonly queued: ReadonlyArray<string> },
@@ -1199,37 +1202,48 @@ export const sweepSlackConnectAttempts = (): Effect.Effect<
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        // The oldest `limit` expired attempts, locked in `id` order. The
-        // condition is repeated on the locking select, since a row changed
-        // meanwhile is checked again against it only.
-        const expired = (holdingToken: boolean, limit: number) =>
-          attemptsLockedInOrder(
-            tx,
+        // The oldest `limit` expired attempts of one kind, not locked.
+        const oldestExpired = (holding: SQL, limit: number) =>
+          tx
+            .select({ id: slackOAuthAttempts.id })
+            .from(slackOAuthAttempts)
+            .where(and(isExpiredAttempt, holding))
+            .orderBy(asc(slackOAuthAttempts.expiresAt))
+            .limit(limit);
+        // Both kinds, locked in `id` order. The expiry is checked again on
+        // each row as it is locked; what it holds is read then.
+        const locked = yield* tx
+          .select({ id: slackOAuthAttempts.id, ...releasedColumns(slackOAuthAttempts) })
+          .from(slackOAuthAttempts)
+          .where(
             and(
-              isExpiredAttempt(holdingToken),
-              inArray(
-                slackOAuthAttempts.id,
-                tx
-                  .select({ id: slackOAuthAttempts.id })
-                  .from(slackOAuthAttempts)
-                  .where(isExpiredAttempt(holdingToken))
-                  .orderBy(asc(slackOAuthAttempts.expiresAt))
-                  .limit(limit),
+              isExpiredAttempt,
+              or(
+                inArray(
+                  slackOAuthAttempts.id,
+                  oldestExpired(isNull(slackOAuthAttempts.tokenCiphertext), attemptsPerSweep),
+                ),
+                inArray(slackOAuthAttempts.id, oldestExpired(holdsToken, pendingTokensPerSweep)),
               ),
             ),
-          );
-        const plain = yield* tx
-          .delete(slackOAuthAttempts)
-          .where(inArray(slackOAuthAttempts.id, expired(false, attemptsPerSweep)))
-          .returning({ id: slackOAuthAttempts.id })
+          )
+          .orderBy(asc(slackOAuthAttempts.id))
+          .for("update")
           .pipe(Effect.mapError(toDatabaseError));
-        const holding = yield* tx
+        if (locked.length === 0) {
+          return { deleted: 0, queued: [] };
+        }
+        yield* tx
           .delete(slackOAuthAttempts)
-          .where(inArray(slackOAuthAttempts.id, expired(true, pendingTokensPerSweep)))
-          .returning(releasedColumns(slackOAuthAttempts))
+          .where(
+            inArray(
+              slackOAuthAttempts.id,
+              locked.map((row) => row.id),
+            ),
+          )
           .pipe(Effect.mapError(toDatabaseError));
-        const queued = yield* queueReleased(tx, holding);
-        return { deleted: plain.length + holding.length, queued };
+        const queued = yield* queueReleased(tx, locked);
+        return { deleted: locked.length, queued };
       }),
     );
   }).pipe(Effect.withSpan("sweepSlackConnectAttempts"));
