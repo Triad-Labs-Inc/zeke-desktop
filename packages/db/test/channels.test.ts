@@ -163,6 +163,7 @@ describe("general", () => {
             isInChannel: true,
             isCreator: true,
             memberCount: 1,
+            slack: null,
           });
         }),
       ),
@@ -529,6 +530,7 @@ describe("createChannel", () => {
                 isInChannel: true,
                 isCreator: true,
                 memberCount: 1,
+                slack: null,
               },
             );
           }

@@ -36,6 +36,8 @@ import {
   workspaces,
 } from "./schema.ts";
 import { lockSlackOf } from "./slackLock.ts";
+import { markSlackChannelsReadDue } from "./slackChannels.ts";
+import { unlinkAllSlackLinks } from "./slackLinks.ts";
 import { endSlackMatchesOf, matchSlackAccountOf } from "./slackPeople.ts";
 import { markSlackPeopleReadDue } from "./slackPeopleReads.ts";
 import {
@@ -932,6 +934,9 @@ export const finishSlackConnect = (
         // The member is the Slack person whose account they connected
         // (`slackPeople.ts` says when an admin's hand wins).
         yield* matchSlackAccountOf(tx, member.workspaceId, member.userId);
+        // Which channels this account is in (and its private ones) are read
+        // from Slack again (`slackChannels.ts`).
+        yield* markSlackChannelsReadDue(tx, member.workspaceId);
         yield* tx
           .update(slackOAuthAttempts)
           .set({ finishedAt: sql`now()`, ...noToken })
@@ -1060,14 +1065,16 @@ export const disconnectSlackWorkspace = (
           )
           .returning({ workspaceId: slackWorkspaces.workspaceId })
           .pipe(Effect.mapError(toDatabaseError));
-        const accounts =
-          ended.length === 0
-            ? []
-            : yield* tx
-                .delete(slackAccounts)
-                .where(eq(slackAccounts.workspaceId, member.workspaceId))
-                .returning(releasedColumns(slackAccounts))
-                .pipe(Effect.mapError(toDatabaseError));
+        if (ended.length === 0) {
+          return yield* queueReleased(tx, attempts);
+        }
+        const accounts = yield* tx
+          .delete(slackAccounts)
+          .where(eq(slackAccounts.workspaceId, member.workspaceId))
+          .returning(releasedColumns(slackAccounts))
+          .pipe(Effect.mapError(toDatabaseError));
+        // Every linked channel stops syncing and stays a normal channel.
+        yield* unlinkAllSlackLinks(tx, member.workspaceId);
         return yield* queueReleased(tx, [...attempts, ...accounts]);
       }),
     );
@@ -1213,6 +1220,7 @@ export const markSlackAppUninstalled = (input: {
             ),
           )
           .pipe(Effect.mapError(toDatabaseError));
+        yield* unlinkAllSlackLinks(tx, ended.workspaceId);
         return ended.workspaceId;
       }),
     );

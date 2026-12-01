@@ -26,6 +26,8 @@ import {
   type ChannelVisibility,
   channelMembers,
   channels,
+  slackChannels,
+  slackLinks,
   users,
   type WorkspaceRole,
   workspaceMembers,
@@ -167,6 +169,11 @@ export interface ChannelOfMember {
   readonly isCreator: boolean;
   /** The people who can reach it now: guests whose end date passed are not counted. */
   readonly memberCount: number;
+  /**
+   * The Slack channel it is synced with (`slackLinks.ts`), or `null` for
+   * none: the sidebar and the header show Slack's mark.
+   */
+  readonly slack: { readonly channelName: string } | null;
 }
 
 /** A person in a channel, as the channel's member list shows them. */
@@ -196,9 +203,11 @@ const nameInUseOr = (error: DatabaseError) =>
  * Only while `userId` is an active member of the workspace (`activeMember`):
  * otherwise the list is empty. The member count counts only people whose
  * own member row is active, so a guest whose end date passed is not
- * counted.
+ * counted. Each channel's active Slack link and its Slack channel's name
+ * come through two unique indexes, at most one row each. Exported for the
+ * plan test; `index.ts` does not export it.
  */
-const selectChannels = (
+export const channelListQuery = (
   db: EffectPgDatabase | Transaction,
   workspaceId: string,
   userId: string,
@@ -242,6 +251,7 @@ const selectChannels = (
       isInChannel: sql<boolean>`${channelMembers.userId} is not null`,
       isCreator: sql<boolean>`coalesce(${channels.createdBy} = ${userId}, false)`,
       memberCount: sql<number>`coalesce(${memberCounts.memberCount}, 0)`,
+      slackChannelName: slackChannels.name,
     })
     .from(channels)
     .leftJoin(
@@ -253,6 +263,20 @@ const selectChannels = (
       ),
     )
     .leftJoin(memberCounts, eq(memberCounts.channelId, channels.id))
+    // A channel's active link, through its partial unique index, and the
+    // Slack channel's name through `slack_channels`' unique key: at most one
+    // row each per channel.
+    .leftJoin(
+      slackLinks,
+      and(eq(slackLinks.channelId, channels.id), eq(slackLinks.status, "active")),
+    )
+    .leftJoin(
+      slackChannels,
+      and(
+        eq(slackChannels.workspaceId, slackLinks.workspaceId),
+        eq(slackChannels.slackChannelId, slackLinks.slackChannelId),
+      ),
+    )
     .where(
       and(
         eq(channels.workspaceId, workspaceId),
@@ -261,9 +285,30 @@ const selectChannels = (
         filter,
       ),
     )
-    .orderBy(desc(channels.isGeneral), asc(channels.name))
-    .pipe(Effect.mapError(toDatabaseError));
+    .orderBy(desc(channels.isGeneral), asc(channels.name));
 };
+
+/**
+ * {@link channelListQuery}, run: the channels with their Slack link as
+ * one field. One statement whatever the number of channels.
+ */
+const selectChannels = (
+  db: EffectPgDatabase | Transaction,
+  workspaceId: string,
+  userId: string,
+  filter: SQL | undefined,
+) =>
+  channelListQuery(db, workspaceId, userId, filter).pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map((rows) =>
+        rows.map(
+          ({ slackChannelName, ...row }): ChannelOfMember => ({
+            ...row,
+            slack: slackChannelName === null ? null : { channelName: slackChannelName },
+          }),
+        ),
+      ),
+    );
 
 /** One channel as the acting person sees it, read inside the write that just changed it. */
 const readChannel = (tx: Transaction, workspaceId: string, userId: string, channelId: string) =>

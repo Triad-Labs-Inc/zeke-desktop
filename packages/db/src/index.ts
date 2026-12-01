@@ -41,7 +41,11 @@
 // the people read from Slack (`slackPeople.ts`), except saving a person from
 // a signed Slack event, and the steps of reading them (`slackPeopleReads.ts`),
 // which act for nobody on a connected workspace's own rows; each header
-// lists them.
+// lists them. So are the Slack channels (`slackChannels.ts`), except the
+// steps of reading them and the channel events, and the links
+// (`slackLinks.ts`), except `findLinkedChannel`, the only way to a
+// `LinkedChannel`, built for a signed Slack event from an active link of a
+// workspace connected to its team.
 //
 // Who may do what is decided by the functions in
 // `@zeke/shared/workspacePermissions`, which every operation on members,
@@ -240,6 +244,41 @@ export {
   type SlackPeopleLease,
   type SlackReadToken,
 } from "./slackPeopleReads.ts";
+export {
+  applySlackChannelEvent,
+  claimSlackChannelsRead,
+  countSlackChannels,
+  endSlackChannelsRead,
+  findSlackChannelForLink,
+  listDueSlackChannelsReads,
+  listSlackChannels,
+  pauseSlackChannelsRead,
+  releaseSlackChannelsRead,
+  requestSlackChannelsRefresh,
+  saveSlackChannelsListPage,
+  saveSlackChannelsMemberPage,
+  skipSlackChannelsMember,
+  type SlackChannelEvent,
+  type SlackChannelEventOutcome,
+  type SlackChannelInput,
+  type SlackChannelRow,
+  type SlackChannelsCursor,
+  type SlackChannelsLease,
+  SlackChannelsNotConnected,
+  type SlackLinkAttention,
+} from "./slackChannels.ts";
+export {
+  findLinkedChannel,
+  type LinkedChannel,
+  linkSlackChannel,
+  SlackChannelMissing,
+  type SlackLinkMade,
+  SlackLinkMissing,
+  SlackLinkNotPrivate,
+  SlackLinkTaken,
+  type SlackLinkTarget,
+  unlinkSlackChannel,
+} from "./slackLinks.ts";
 export { markThreadRead, type ThreadSeen } from "./threadReads.ts";
 export {
   listThreadReplies,

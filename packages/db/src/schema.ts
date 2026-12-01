@@ -87,6 +87,15 @@ export const slackMatchKinds = ["email", "account", "admin", "none"] as const;
 /** The longest Slack name, display name or sort key `slack_people` keeps. */
 export const slackPersonNameMaxLength = 100;
 
+/** Whether a Slack channel is linked to a Zeke channel now (`slack_links.status`). */
+export const slackLinkStatuses = ["active", "unlinked"] as const;
+
+/** The two steps of reading a workspace's Slack channels (`slack_channel_reads.phase`). */
+export const slackChannelReadPhases = ["list", "members"] as const;
+
+/** The longest Slack channel name `slack_channels` keeps; Slack's are at most 80 characters. */
+export const slackChannelNameMaxLength = 100;
+
 /**
  * One row per service. `checkDatabase` (behind `GET /health`) only reads
  * this table, so a successful read proves the database answers and its
@@ -1558,6 +1567,208 @@ export const slackPeopleReads = pgTable(
     check(
       "slack_people_reads_lease_check",
       sql`(${table.leaseId} is null) = (${table.leaseUntil} is null)`,
+    ),
+  ],
+);
+
+/**
+ * The channels of a connected Slack workspace, as Zeke last read them
+ * (`conversations.list`, `users.conversations` and the channel events;
+ * `slackChannels.ts` says the rules). Only what the Channels tab and the
+ * links need is kept:
+ *
+ * - `slack_team_id`: the Slack workspace it was read from. Only the rows
+ *   of the team connected now are shown; an earlier connection's stay,
+ *   unseen, until the workspace is deleted.
+ * - `is_private`, `is_shared` (shared with another company: Slack
+ *   Connect's `is_ext_shared`, or `is_pending_ext_shared`), `is_archived`,
+ *   `is_deleted` (Slack's `channel_deleted` or `group_deleted`).
+ * - `member_count`: Slack's `num_members`, when the last answer had it.
+ * - `read_id` and `gone`: the read that last saw it, and whether the last
+ *   complete read did not (deleted, or private and nobody who connected is
+ *   in it any more). A row is never deleted: a link may name it.
+ *
+ * Which connected people are in each channel is `slack_channel_members`.
+ */
+export const slackChannels = pgTable(
+  "slack_channels",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    slackTeamId: text("slack_team_id").notNull(),
+    slackChannelId: text("slack_channel_id").notNull(),
+    name: text("name").notNull(),
+    isPrivate: boolean("is_private").notNull(),
+    isShared: boolean("is_shared").notNull(),
+    isArchived: boolean("is_archived").notNull(),
+    isDeleted: boolean("is_deleted").notNull().default(false),
+    memberCount: integer("member_count"),
+    readId: uuid("read_id"),
+    gone: boolean("gone").notNull().default(false),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    // The upserts of a read and of the events find their row by it, and
+    // the members and links refer to it.
+    unique("slack_channels_workspace_slack_channel_key").on(
+      table.workspaceId,
+      table.slackChannelId,
+    ),
+    // The Channels tab's pages and count, in order.
+    index("slack_channels_listed_idx").on(
+      table.workspaceId,
+      table.slackTeamId,
+      table.name,
+      table.id,
+    ),
+    check(
+      "slack_channels_lengths_check",
+      sql`char_length(${table.name}) between 1 and ${sql.raw(String(slackChannelNameMaxLength))} and char_length(${table.slackChannelId}) <= 64`,
+    ),
+  ],
+);
+
+/**
+ * Which people who connected their own Slack account are in which Slack
+ * channel, as Slack last said (`users.conversations` for each of them, and
+ * `member_joined_channel`, `member_left_channel`, `channel_left` and
+ * `group_left`). A row of someone who disconnected since stays until the
+ * next read and counts for nothing: every use joins the connected
+ * `slack_accounts` rows. `read_id` is the read that last saw it: once a
+ * read has gone through someone's channels, their rows it did not see go.
+ */
+export const slackChannelMembers = pgTable(
+  "slack_channel_members",
+  {
+    workspaceId: uuid("workspace_id").notNull(),
+    slackChannelId: text("slack_channel_id").notNull(),
+    slackUserId: text("slack_user_id").notNull(),
+    readId: uuid("read_id"),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.slackChannelId, table.slackUserId] }),
+    // A channel id that changes (Slack Connect) changes here too.
+    foreignKey({
+      name: "slack_channel_members_channel_fkey",
+      columns: [table.workspaceId, table.slackChannelId],
+      foreignColumns: [slackChannels.workspaceId, slackChannels.slackChannelId],
+    })
+      .onDelete("cascade")
+      .onUpdate("cascade"),
+    // One person's rows, at the end of a read of their channels.
+    index("slack_channel_members_person_idx").on(table.workspaceId, table.slackUserId),
+  ],
+);
+
+/**
+ * Where reading a workspace's Slack channels stands, one row per
+ * workspace (`slackChannels.ts` says the steps). Like
+ * `slack_people_reads`, a read is resumable: it saves its place after each
+ * page, under a lease, and Slack's `Retry-After` pauses it.
+ *
+ * - `read_id`: this read's own id, stamped on every row it sees.
+ * - `phase` `list`: paging `conversations.list` with one token, `cursor`
+ *   its next page. `members`: paging `users.conversations` for each
+ *   connected person in turn, by Slack user id, `member_slack_user_id` the
+ *   one being read.
+ * - `skipped`: a person's channels could not be read this time, so the
+ *   end of the read marks nothing gone.
+ */
+export const slackChannelReads = pgTable(
+  "slack_channel_reads",
+  {
+    workspaceId: uuid("workspace_id")
+      .primaryKey()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    due: boolean("due").notNull(),
+    readId: uuid("read_id").defaultRandom().notNull(),
+    phase: text("phase", { enum: slackChannelReadPhases }).notNull(),
+    cursor: text("cursor"),
+    memberSlackUserId: text("member_slack_user_id"),
+    skipped: boolean("skipped").notNull().default(false),
+    startedAt: timestamp("started_at", { withTimezone: true }).defaultNow().notNull(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    leaseId: uuid("lease_id"),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    pausedUntil: timestamp("paused_until", { withTimezone: true }),
+  },
+  (table) => [
+    // The sweep's reads still due.
+    index("slack_channel_reads_due_idx")
+      .on(table.leaseUntil)
+      .where(sql`${table.due}`),
+    check(
+      "slack_channel_reads_phase_check",
+      sql`${table.phase} in ${valueList(slackChannelReadPhases)}`,
+    ),
+    check(
+      "slack_channel_reads_lease_check",
+      sql`(${table.leaseId} is null) = (${table.leaseUntil} is null)`,
+    ),
+  ],
+);
+
+/**
+ * A Slack channel linked to a Zeke channel (`slackLinks.ts` says the
+ * rules). One row per pair, kept when the link is turned off (`unlinked`)
+ * and made `active` again when the same pair is linked again, so it keeps
+ * `last_seen_ts`.
+ *
+ * - A Zeke channel and a Slack channel are each in one active link at
+ *   most (the two partial unique indexes).
+ * - `boundary_ts`: the Slack `ts` of the channel's newest message when it
+ *   was linked (null for an empty channel): history copies what is at or
+ *   before it, live sync what comes after.
+ * - `last_seen_ts`: the newest Slack `ts` synced, for copying what was
+ *   missed when the pair is linked again. Written by the later layers.
+ * - The foreign key to `slack_channels` follows a Slack channel id that
+ *   changes (Slack Connect).
+ */
+export const slackLinks = pgTable(
+  "slack_links",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id").notNull(),
+    channelId: uuid("channel_id").notNull(),
+    slackChannelId: text("slack_channel_id").notNull(),
+    status: text("status", { enum: slackLinkStatuses }).notNull(),
+    linkedBy: text("linked_by").references(() => users.id, { onDelete: "set null" }),
+    linkedAt: timestamp("linked_at", { withTimezone: true }).notNull(),
+    unlinkedAt: timestamp("unlinked_at", { withTimezone: true }),
+    boundaryTs: text("boundary_ts"),
+    lastSeenTs: text("last_seen_ts"),
+  },
+  (table) => [
+    foreignKey({
+      name: "slack_links_channel_fkey",
+      columns: [table.channelId, table.workspaceId],
+      foreignColumns: [channels.id, channels.workspaceId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "slack_links_slack_channel_fkey",
+      columns: [table.workspaceId, table.slackChannelId],
+      foreignColumns: [slackChannels.workspaceId, slackChannels.slackChannelId],
+    })
+      .onDelete("cascade")
+      .onUpdate("cascade"),
+    // One row per pair: linking the same two again reuses it.
+    unique("slack_links_pair_key").on(table.channelId, table.slackChannelId),
+    // One active link per Zeke channel; it also finds a channel's link
+    // for the channel list.
+    uniqueIndex("slack_links_active_channel_idx")
+      .on(table.channelId)
+      .where(sql`${table.status} = 'active'`),
+    // One active link per Slack channel; it also finds the link of a
+    // Slack event's channel.
+    uniqueIndex("slack_links_active_slack_channel_idx")
+      .on(table.workspaceId, table.slackChannelId)
+      .where(sql`${table.status} = 'active'`),
+    check("slack_links_status_check", sql`${table.status} in ${valueList(slackLinkStatuses)}`),
+    check(
+      "slack_links_unlinked_check",
+      sql`(${table.status} = 'unlinked') = (${table.unlinkedAt} is not null)`,
     ),
   ],
 );
