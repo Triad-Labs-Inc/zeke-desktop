@@ -26,6 +26,7 @@ import {
   messagesChannels,
   notificationSettingsChannels,
   releaseNotesChannels,
+  slackChannels,
   unreadChannels,
   updatesChannels,
   workspacesChannels,
@@ -110,6 +111,9 @@ import {
 import { electronNotifier } from "./notifications/electronServices.ts";
 import { Notifications } from "./notifications/Notifications.ts";
 import { ServerApi } from "./ServerApi.ts";
+import { electronSlackListener } from "./slack/electronServices.ts";
+import { Slack } from "./slack/Slack.ts";
+import { makeSlackIpcHandlers, type SlackIpcHandlers } from "./slack/slackIpc.ts";
 import { electronUnreadListener } from "./unread/electronServices.ts";
 import { Unread } from "./unread/Unread.ts";
 import { makeUnreadIpcHandlers, type UnreadIpcHandlers } from "./unread/unreadIpc.ts";
@@ -309,6 +313,9 @@ const servicesLayer = (
   const members = Members.layer({ build }).pipe(
     Layer.provide([server, electronMembersListener(appPageUrl()), electronClipboard]),
   );
+  const slack = Slack.layer({ build }).pipe(
+    Layer.provide([server, electronSystemBrowser, electronSlackListener(appPageUrl())]),
+  );
   const channels = Channels.layer.pipe(
     Layer.provide([
       server,
@@ -348,6 +355,7 @@ const servicesLayer = (
         Layer.provideMerge(
           Layer.mergeAll(
             members,
+            slack,
             Layer.mergeAll(attachments, messageFiles).pipe(
               Layer.provideMerge(
                 messages.pipe(Layer.provideMerge(unread), Layer.provideMerge(channels)),
@@ -396,6 +404,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const accountsHandlers = Promise.withResolvers<AccountsIpcHandlers>();
     const workspacesHandlers = Promise.withResolvers<WorkspacesIpcHandlers>();
     const membersHandlers = Promise.withResolvers<MembersIpcHandlers>();
+    const slackHandlers = Promise.withResolvers<SlackIpcHandlers>();
     const channelsHandlers = Promise.withResolvers<ChannelsIpcHandlers>();
     const messagesHandlers = Promise.withResolvers<MessagesIpcHandlers>();
     const attachmentsHandlers = Promise.withResolvers<AttachmentsIpcHandlers>();
@@ -419,6 +428,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(accountsChannels, accountsHandlers.promise);
     answerWindowCalls(workspacesChannels, workspacesHandlers.promise);
     answerWindowCalls(membersChannels, membersHandlers.promise);
+    answerWindowCalls(slackChannels, slackHandlers.promise);
     answerWindowCalls(channelsChannels, channelsHandlers.promise);
     answerWindowCalls(messagesChannels, messagesHandlers.promise);
     answerWindowCalls(attachmentsChannels, attachmentsHandlers.promise);
@@ -521,6 +531,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       accountsHandlers.resolve(yield* makeAccountsIpcHandlers);
       workspacesHandlers.resolve(yield* makeWorkspacesIpcHandlers);
       membersHandlers.resolve(yield* makeMembersIpcHandlers);
+      slackHandlers.resolve(yield* makeSlackIpcHandlers);
       channelsHandlers.resolve(yield* makeChannelsIpcHandlers);
       messagesHandlers.resolve(
         yield* makeMessagesIpcHandlers.pipe(
@@ -537,10 +548,11 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       joinHandlers.resolve(yield* makeJoinIpcHandlers);
       // Electron calls this outside this Effect; it runs with its services.
       const runFork = Effect.runForkWith(
-        yield* Effect.context<Accounts | Join | Unread | Attachments>(),
+        yield* Effect.context<Accounts | Join | Unread | Attachments | Slack>(),
       );
       const accounts = yield* Accounts;
       const join = yield* Join;
+      const slack = yield* Slack;
       const unread = yield* Unread;
       const cache = yield* Cache;
       // The app's scope is never closed at a quit, so the cache's finalizer
@@ -560,6 +572,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       appLinks.deliverTo({
         signIn: (code) => runFork(accounts.completeSignIn(code)),
         invite: (code) => runFork(join.receive(code)),
+        slack: (code) => runFork(slack.receiveCode(code)),
       });
 
       // Keep the services, and the fibers they started, alive until the app quits.

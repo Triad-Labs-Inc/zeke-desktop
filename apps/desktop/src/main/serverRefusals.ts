@@ -11,6 +11,10 @@ import {
   ReactingTooFast,
   refusalStatuses,
   ReplyNotAllowed,
+  SlackAlreadyConnected,
+  SlackConnectNotFound,
+  SlackNotSetUp,
+  SlackTeamTaken,
   TooManyFileWrites,
   TooManyOpenUploads,
   TooManyReactions,
@@ -132,6 +136,20 @@ export const tooManyOpenUploads = new TooManyOpenUploads({ message: "Too many op
  */
 export const tooManyFileWrites = new TooManyFileWrites({
   message: "Too many writes of this file.",
+});
+
+/** Only the Slack routes answer it: the server has no Slack app set up. */
+export const slackNotSetUp = new SlackNotSetUp({ message: "Slack is not set up on this server." });
+
+/** Only finishing a Slack connection answers it: the code is unknown, used, expired or another's. */
+export const slackConnectNotFound = new SlackConnectNotFound({ message: "No such Slack code." });
+
+/** Only finishing a Slack connection answers it: that Slack workspace is another's. */
+export const slackTeamTaken = new SlackTeamTaken({ message: "That Slack workspace is taken." });
+
+/** Only finishing a Slack connection answers it: this workspace has another Slack workspace. */
+export const slackAlreadyConnected = new SlackAlreadyConnected({
+  message: "This workspace has another Slack workspace.",
 });
 
 /** What every route under a workspace can refuse with: a role that may not, or a bad request. */

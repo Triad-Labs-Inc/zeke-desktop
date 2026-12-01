@@ -12,6 +12,7 @@ import type {
   MessagesViewEncoded,
   NotificationSettingsViewEncoded,
   ReleaseNotesViewEncoded,
+  SlackViewEncoded,
   UnreadViewEncoded,
   UpdatesViewEncoded,
   WorkspacesViewEncoded,
@@ -83,6 +84,23 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.membersChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.membersChanged, handler);
+    };
+  },
+  getSlack: () => ipcRenderer.invoke(IpcChannel.getSlack),
+  refreshSlack: () => ipcRenderer.invoke(IpcChannel.refreshSlack),
+  reloadSlack: () => ipcRenderer.invoke(IpcChannel.reloadSlack),
+  connectSlack: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.connectSlack, { accountId, workspaceId }),
+  pasteSlackCode: (text) => ipcRenderer.invoke(IpcChannel.pasteSlackCode, text),
+  retrySlackConnect: () => ipcRenderer.invoke(IpcChannel.retrySlackConnect),
+  cancelSlackConnect: () => ipcRenderer.invoke(IpcChannel.cancelSlackConnect),
+  disconnectSlack: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.disconnectSlack, { accountId, workspaceId }),
+  onSlackChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: SlackViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.slackChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.slackChanged, handler);
     };
   },
   getJoin: () => ipcRenderer.invoke(IpcChannel.getJoin),

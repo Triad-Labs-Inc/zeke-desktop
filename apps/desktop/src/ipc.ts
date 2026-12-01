@@ -24,6 +24,7 @@ import type {
   ReleaseNotesViewEncoded,
   SaveNotificationSettingsRequest,
   SendReplyRequest,
+  SlackViewEncoded,
   ThemeChoice,
   UnreadViewEncoded,
   UpdatesViewEncoded,
@@ -61,6 +62,16 @@ export const IpcChannel = {
   dismissInviteLink: "members:dismiss-invite-link",
   /** Main to window: the members, the invite links or the notice changed. */
   membersChanged: "members:changed",
+  getSlack: "slack:get",
+  refreshSlack: "slack:refresh",
+  reloadSlack: "slack:reload",
+  connectSlack: "slack:connect",
+  pasteSlackCode: "slack:paste-code",
+  retrySlackConnect: "slack:retry-connect",
+  cancelSlackConnect: "slack:cancel-connect",
+  disconnectSlack: "slack:disconnect",
+  /** Main to window: the Slack connection, a connection's progress or the notice changed. */
+  slackChanged: "slack:changed",
   getJoin: "join:get",
   pasteInviteCode: "join:paste-invite-code",
   retryInvite: "join:retry",
@@ -221,6 +232,20 @@ export const membersChannels = [
 ] as const;
 
 export type MembersChannel = (typeof membersChannels)[number];
+
+/** The channels the window invokes for the selected workspace's Slack connection. */
+export const slackChannels = [
+  IpcChannel.getSlack,
+  IpcChannel.refreshSlack,
+  IpcChannel.reloadSlack,
+  IpcChannel.connectSlack,
+  IpcChannel.pasteSlackCode,
+  IpcChannel.retrySlackConnect,
+  IpcChannel.cancelSlackConnect,
+  IpcChannel.disconnectSlack,
+] as const;
+
+export type SlackChannel = (typeof slackChannels)[number];
 
 /** The channels the window invokes for joining with an invite, like `accountsChannels`. */
 export const joinChannels = [
@@ -498,6 +523,25 @@ export interface ZekeApi {
   dismissInviteLink(accountId: string, workspaceId: string): Promise<MembersViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onMembersChanged(listener: (view: MembersViewEncoded) => void): () => void;
+
+  /** The selected workspace's Slack connection. */
+  getSlack(): Promise<SlackViewEncoded>;
+  /** Loads it again and clears the notice, for Try again. */
+  refreshSlack(): Promise<SlackViewEncoded>;
+  /** Loads it again, quietly, for the window's focus: the notice stays. */
+  reloadSlack(): Promise<SlackViewEncoded>;
+  /** Starts connecting the workspace on screen: Slack opens in the system browser. Owners and admins. */
+  connectSlack(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
+  /** Finishes with the code Slack's page showed, pasted; only the code is read from the text. */
+  pasteSlackCode(text: string): Promise<SlackViewEncoded>;
+  /** Finishes again with the code a finish could not send. */
+  retrySlackConnect(): Promise<SlackViewEncoded>;
+  /** Stops waiting for the browser. */
+  cancelSlackConnect(): Promise<SlackViewEncoded>;
+  /** Disconnects the workspace on screen from Slack. Owners and admins. */
+  disconnectSlack(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
+  /** Calls `listener` with every new view; returns a function that stops it. */
+  onSlackChanged(listener: (view: SlackViewEncoded) => void): () => void;
 
   /** The invite being joined, if any. */
   getJoin(): Promise<JoinViewEncoded>;
