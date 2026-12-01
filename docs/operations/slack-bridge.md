@@ -348,10 +348,16 @@ where state = 'failed' group by failure`: `account` (the author's own
   `not-allowed` (Slack would not let them change that message, such as
   an edit window that closed), `refused`, `unavailable` (Slack could not
   be reached for every try).
-- **`unknown` jobs.** A post whose call got no answer. Its next try
-  first reads the channel for a message of that person with that text,
-  so it is not posted twice; Slack's own event of it usually settles it
-  first.
+- **`unknown` jobs.** A post whose call may have reached Slack (no
+  answer, or a failure after the call). It never posts again by itself:
+  it reads the channel for a message of that person with that text about
+  a minute after the call and again at five minutes, and Slack's own event
+  of it usually settles it first. Found in neither, it fails as
+  `unavailable` and its author decides with Try again, which looks once
+  more and then posts.
+- **Jobs waiting for a new link.** Nothing goes to Slack until the link's
+  boundary is read (right after the link, or by the hourly sweep after a
+  failure): a job waits ten seconds at a time, uncounted.
 
 ## The history copy
 
