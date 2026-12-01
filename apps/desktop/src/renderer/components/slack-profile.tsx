@@ -7,6 +7,7 @@ import { cn } from "../lib/utils.ts";
 import { SlackMark } from "./slack-mark.tsx";
 import { MessagePlaceContext } from "../lib/useMessageFiles.ts";
 import { Avatar, AvatarFallback, AvatarImage } from "./ui/avatar.tsx";
+import { Badge } from "./ui/badge.tsx";
 import { Button, PlainButton } from "./ui/button.tsx";
 import { createPopoverController, Popover, PopoverContent } from "./ui/popover.tsx";
 
@@ -67,13 +68,17 @@ interface ProfilePayload {
 
 const SlackProfileContext = createContext<((payload: ProfilePayload) => void) | null>(null);
 
-/** The small tag after the name: "Slack" with Slack's mark, or "Slack app". */
+/**
+ * The small tag after the name: "Slack" with Slack's mark, or "Slack app".
+ * The badge's tag, squarer and two pixels lower to sit in a message's
+ * header line.
+ */
 export function SlackTag({ kind }: { kind: SlackAuthorView["kind"] }) {
   return (
-    <span className="inline-flex h-[18px] shrink-0 items-center gap-1 self-center rounded-sm bg-muted px-1.5 text-[11px]/[14px] font-medium text-muted-foreground">
+    <Badge variant="tag" className="h-[18px] gap-1 self-center rounded-sm px-1.5">
       {kind === "person" ? <SlackMark className="size-[9px] text-slack-mark" /> : null}
       {kind === "person" ? "Slack" : "Slack app"}
-    </span>
+    </Badge>
   );
 }
 
