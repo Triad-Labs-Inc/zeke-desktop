@@ -43,8 +43,12 @@ export const atLocalDatabase = <A, E>(effect: Effect.Effect<A, E, Database | Ins
 
 /**
  * Runs `effect` on a database of its own: created on the local Postgres for
- * this test, with every committed migration applied, and dropped afterwards
+ * this test, with every committed migration applied by drizzle's migrator
+ * (as `pnpm db:migrate` applies them; Alchemy's runner, which a `prod`
+ * deploy uses, is `alchemyMigrations.test.ts`'s), and dropped afterwards
  * (`with (force)`), also when `effect` fails or an assertion in it throws.
+ * A run that was killed leaves its databases behind: the first plan test of
+ * each worker drops those over an hour old ({@link dropStalePlanDatabases}).
  *
  * For plan tests. On the shared database every other test file inserts and
  * deletes rows while a plan test runs, so its indexes bloat and its
@@ -54,7 +58,8 @@ export const atLocalDatabase = <A, E>(effect: Effect.Effect<A, E, Database | Ins
  * explains.
  */
 export const atPlanDatabase = <A, E>(effect: Effect.Effect<A, E, Database | InsertedUsers>) => {
-  const name = `zeke_plan_${crypto.randomUUID().replaceAll("-", "")}`;
+  // Its creation time is in its name, for dropStalePlanDatabases.
+  const name = `${planDatabasePrefix}${Date.now()}_${crypto.randomUUID().replaceAll("-", "")}`;
   const url = new URL(localDatabaseUrl);
   url.pathname = `/${name}`;
   const migrateIt = Effect.promise(async () => {
@@ -67,7 +72,11 @@ export const atPlanDatabase = <A, E>(effect: Effect.Effect<A, E, Database | Inse
     }
   });
   return Effect.acquireUseRelease(
-    Effect.promise(() => asAdmin(`create database "${name}"`)),
+    Effect.promise(async () => {
+      staleDropped ??= dropStalePlanDatabases();
+      await staleDropped;
+      await asAdmin(`create database "${name}"`);
+    }),
     // The whole database goes afterwards: no user needs deleting first.
     () =>
       migrateIt.pipe(
@@ -89,6 +98,36 @@ export const atPlanDatabase = <A, E>(effect: Effect.Effect<A, E, Database | Inse
 export const analyzePlanDatabase = Effect.gen(function* () {
   yield* drizzleOf(yield* Database).execute(sql`vacuum (analyze)`);
 });
+
+const planDatabasePrefix = "zeke_plan_";
+
+let staleDropped: Promise<void> | undefined;
+
+/**
+ * Drops the plan databases a killed run left: only names of the form
+ * `zeke_plan_<milliseconds>_<id>` whose time is over an hour ago, so a run
+ * beside this one keeps its own, and nothing else on the server is touched.
+ * A drop that fails (another worker dropping the same one) is left to the
+ * next run.
+ */
+const dropStalePlanDatabases = async () => {
+  const client = new Client({ connectionString: localDatabaseUrl });
+  await client.connect();
+  try {
+    const result = await client.query<{ datname: string }>(
+      "select datname from pg_database where datname like 'zeke\\_plan\\_%'",
+    );
+    const anHourAgo = Date.now() - 60 * 60_000;
+    for (const { datname } of result.rows) {
+      const made = /^zeke_plan_(\d+)_[0-9a-f]{32}$/.exec(datname)?.[1];
+      if (made !== undefined && Number(made) < anHourAgo) {
+        await client.query(`drop database if exists "${datname}" with (force)`).catch(() => {});
+      }
+    }
+  } finally {
+    await client.end();
+  }
+};
 
 const migrationsFolder = fileURLToPath(new URL("../migrations", import.meta.url));
 
