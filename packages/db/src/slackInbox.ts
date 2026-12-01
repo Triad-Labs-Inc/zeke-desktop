@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database, type DatabaseError, drizzleOf, toDatabaseError } from "./Database.ts";
-import { slackInbox, slackPauses, slackWorkspaces } from "./schema.ts";
+import { slackInbox, slackLinks, slackPauses, slackWorkspaces } from "./schema.ts";
 import { isSlackIdShape } from "./slackChannels.ts";
 import { uuidShape } from "./workspaces.ts";
 
@@ -12,9 +12,12 @@ import { uuidShape } from "./workspaces.ts";
  * The steps, each one statement:
  *
  * 1. The events address stores a signed event of a connected Slack
- *    workspace ({@link storeSlackEvent}): a second delivery of the same
- *    `event_id` adds nothing. The route then hands the row's id to the
- *    live queue and answers Slack.
+ *    workspace ({@link storeSlackEvent}), only for a Slack channel with an
+ *    active link: Slack sends every message and reaction its connected
+ *    people see, and those of any other channel (a private one's text
+ *    included) are never kept. A second delivery of the same `event_id`
+ *    adds nothing. The route then hands the row's id to the live queue
+ *    and answers Slack.
  * 2. The queue's consumer claims the rows of a batch
  *    ({@link claimSlackInboxRows}): only rows still `queued`, due, and
  *    held by no other consumer's lease, so a row sent to the queue twice
@@ -23,7 +26,9 @@ import { uuidShape } from "./workspaces.ts";
  *    message, tried again once it can be claimed
  *    ({@link slackInboxRowsWaiting}).
  * 3. It settles each ({@link settleSlackInboxRow}): `done`, tried again
- *    later, or `failed` after {@link slackInboxMaxAttempts}; or held (an
+ *    later, or `failed` after {@link slackInboxMaxAttempts} or at once (a
+ *    statement Postgres refuses for its data, which would be refused
+ *    again); or held (an
  *    event of a link whose boundary is not read yet), which gives the
  *    claim's attempt back and is `failed` only once the row is
  *    {@link slackInboxHoldHours} old. A row done with keeps no payload:
@@ -76,14 +81,40 @@ export interface SlackInboxRow {
 }
 
 /**
+ * `value` as `jsonb` takes it: every string (keys included) without NUL
+ * characters and with no lone surrogate (made U+FFFD), since `jsonb`
+ * refuses both `\u0000` and a lone `\ud800`, whatever Slack sent.
+ */
+export const jsonbSafe = (value: unknown): unknown => {
+  if (typeof value === "string") {
+    return value.replaceAll("\u0000", "").toWellFormed();
+  }
+  if (Array.isArray(value)) {
+    return value.map(jsonbSafe);
+  }
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [jsonbSafe(key), jsonbSafe(entry)]),
+    );
+  }
+  return value;
+};
+
+/**
  * Stores Slack's event `eventId` for the Zeke workspace connected to Slack
- * team `teamId`, and answers its row's id while it is still to do: the new
- * row, or the one a first delivery stored (Slack retries when our answer
- * was lost, and the queue message may have been lost with it). `undefined`
- * when no workspace is connected to that team, or the event is done with.
+ * team `teamId`, when Slack channel `slackChannelId` (the event's
+ * `channel`, or a reaction's `item.channel`) has an active link there, and
+ * answers its row's id while it is still to do: the new row, or the one a
+ * first delivery stored (Slack retries when our answer was lost, and the
+ * queue message may have been lost with it). `undefined` when no
+ * workspace is connected to that team, the channel has no active link
+ * (nothing of it is kept), or the event is done with. One statement
+ * through the connected team's and the active links' unique indexes,
+ * the payload made safe for `jsonb` first ({@link jsonbSafe}).
  */
 export const storeSlackEvent = (input: {
   readonly teamId: string;
+  readonly slackChannelId: string;
   readonly eventId: string;
   readonly eventType: string;
   readonly eventTime: number;
@@ -92,6 +123,7 @@ export const storeSlackEvent = (input: {
   Effect.gen(function* () {
     if (
       !isSlackIdShape(input.teamId) ||
+      !isSlackIdShape(input.slackChannelId) ||
       !/^[A-Za-z0-9]{1,64}$/.test(input.eventId) ||
       !/^[a-z_.]{1,64}$/.test(input.eventType) ||
       !Number.isSafeInteger(input.eventTime)
@@ -103,10 +135,14 @@ export const storeSlackEvent = (input: {
       .execute<{ readonly id: string }>(
         sql`insert into ${slackInbox} (workspace_id, event_id, event_type, event_time, payload)
           select ${slackWorkspaces.workspaceId}, ${input.eventId}, ${input.eventType},
-            ${input.eventTime}, ${JSON.stringify(input.payload)}::jsonb
+            ${input.eventTime}, ${JSON.stringify(jsonbSafe(input.payload))}::jsonb
           from ${slackWorkspaces}
           where ${slackWorkspaces.slackTeamId} = ${input.teamId}
             and ${slackWorkspaces.status} = 'connected'
+            and exists (select 1 from ${slackLinks}
+              where ${slackLinks.workspaceId} = ${slackWorkspaces.workspaceId}
+                and ${slackLinks.slackChannelId} = ${input.slackChannelId}
+                and ${slackLinks.status} = 'active')
           on conflict (event_id) do nothing
           returning id`,
         "objects",
@@ -209,30 +245,42 @@ export type SlackInboxOutcome =
    * boundary is not read yet. Given up once the row is
    * {@link slackInboxHoldHours} old.
    */
-  | { readonly kind: "hold"; readonly delaySeconds: number };
+  | { readonly kind: "hold"; readonly delaySeconds: number }
+  /** Give up now: trying again would fail the same way. */
+  | { readonly kind: "failed" };
+
+/** Where a settled row is: due again, done with, or given up. */
+export type SlackInboxSettled = "queued" | "done" | "failed";
 
 /**
  * Settles a row this consumer claimed: `done` (its payload emptied), or
  * due again in `delaySeconds`, or `failed` (payload emptied too) when that
- * was its last attempt, or held (its attempt given back) until it is too
- * old. Answers whether it is due again.
+ * was its last attempt or the outcome says so, or held (its attempt given
+ * back) until it is too old. Answers where the row is now (`done` too for
+ * a row no longer this consumer's).
  */
 export const settleSlackInboxRow = (
   id: string,
   outcome: SlackInboxOutcome,
-): Effect.Effect<boolean, DatabaseError, Database> =>
+): Effect.Effect<SlackInboxSettled, DatabaseError, Database> =>
   Effect.gen(function* () {
     if (!uuidShape.test(id)) {
-      return false;
+      return "done";
     }
     const drizzle = drizzleOf(yield* Database);
-    if (outcome.kind === "done") {
-      yield* drizzle
+    if (outcome.kind === "done" || outcome.kind === "failed") {
+      const [row] = yield* drizzle
         .update(slackInbox)
-        .set({ state: "done", doneAt: sql`now()`, leaseUntil: null, payload: sql`'{}'::jsonb` })
+        .set({
+          state: outcome.kind,
+          doneAt: sql`now()`,
+          leaseUntil: null,
+          payload: sql`'{}'::jsonb`,
+        })
         .where(and(eq(slackInbox.id, id), eq(slackInbox.state, "queued")))
+        .returning({ state: slackInbox.state })
         .pipe(Effect.mapError(toDatabaseError));
-      return false;
+      return row?.state === "failed" ? "failed" : "done";
     }
     const delay = Math.min(Math.max(Math.ceil(outcome.delaySeconds), 1), 24 * 60 * 60);
     if (outcome.kind === "hold") {
@@ -250,7 +298,7 @@ export const settleSlackInboxRow = (
         .where(and(eq(slackInbox.id, id), eq(slackInbox.state, "queued")))
         .returning({ state: slackInbox.state })
         .pipe(Effect.mapError(toDatabaseError));
-      return held?.state === "queued";
+      return held === undefined ? "done" : held.state;
     }
     const [row] = yield* drizzle
       .update(slackInbox)
@@ -264,7 +312,7 @@ export const settleSlackInboxRow = (
       .where(and(eq(slackInbox.id, id), eq(slackInbox.state, "queued")))
       .returning({ state: slackInbox.state })
       .pipe(Effect.mapError(toDatabaseError));
-    return row?.state === "queued";
+    return row === undefined ? "done" : row.state;
   }).pipe(Effect.withSpan("settleSlackInboxRow"));
 
 /**

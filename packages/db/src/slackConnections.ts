@@ -194,9 +194,15 @@ import {
  * Slack lock: a write from a Slack event locks the channel row (2), then
  * for a new message or a reaction the author's `slack_people` row for
  * share (8, so a match change and that write never pass each other: the
- * author rewrite of `slackAuthors.ts` finds the row), then updates its
- * link row (12), then reads and writes the map (14) and the channel's
- * messages and reactions (15), as a send does after its member row. The
+ * author rewrite of `slackAuthors.ts` finds the row), then its Slack
+ * channel's `slack_channels` row for share (10: an archive, a delete or
+ * a `gone` read committed meanwhile is seen, a later one waits; and the
+ * map's foreign key to that row, which a new map row checks with a key
+ * share lock, then takes nothing the order has passed, where a
+ * `channel_id_changed` that holds the row and updates the link would
+ * otherwise wait on the link this write holds), then updates its link row
+ * (12), then reads and writes the map (14) and the channel's messages
+ * and reactions (15), as a send does after its member row. The
  * author rewrite locks one channel row per batch (2) and clears a
  * person's flag in its own transaction (3, 8). A write of a Slack person for an event (an app, a person read with
  * `users.info`) is its own transaction (3, 8) before it, holding no

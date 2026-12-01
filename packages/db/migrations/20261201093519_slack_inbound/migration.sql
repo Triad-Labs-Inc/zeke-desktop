@@ -24,11 +24,14 @@ CREATE TABLE "slack_messages" (
 	"origin" text NOT NULL,
 	"open_in_slack_url" text,
 	"deleted_at" timestamp with time zone,
+	"skipped_at" timestamp with time zone,
+	"version_ts" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "slack_messages_pkey" PRIMARY KEY("workspace_id","slack_channel_id","slack_ts"),
 	CONSTRAINT "slack_messages_origin_check" CHECK ("origin" in ('slack', 'zeke')),
-	CONSTRAINT "slack_messages_shape_check" CHECK ("message_id" is not null or "deleted_at" is not null),
+	CONSTRAINT "slack_messages_shape_check" CHECK ("message_id" is not null or "deleted_at" is not null or "skipped_at" is not null),
 	CONSTRAINT "slack_messages_ts_check" CHECK ("slack_ts" ~ '^[0-9]{1,12}\.[0-9]{1,9}$'),
+	CONSTRAINT "slack_messages_version_check" CHECK ("version_ts" is null or "version_ts" ~ '^[0-9]{1,12}\.[0-9]{1,9}$'),
 	CONSTRAINT "slack_messages_url_check" CHECK (char_length(coalesce("open_in_slack_url", '')) <= 2000)
 );
 --> statement-breakpoint
@@ -46,9 +49,13 @@ CREATE TABLE "slack_reactions" (
 	"message_id" uuid,
 	"emoji" text,
 	"slack_person_id" uuid,
+	"user_id" text,
+	"removed" boolean DEFAULT false NOT NULL,
+	"event_ts" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "slack_reactions_pkey" PRIMARY KEY("message_id","emoji","slack_person_id"),
-	CONSTRAINT "slack_reactions_emoji_check" CHECK (octet_length("emoji") between 1 and 128)
+	CONSTRAINT "slack_reactions_emoji_check" CHECK (octet_length("emoji") between 1 and 128),
+	CONSTRAINT "slack_reactions_event_ts_check" CHECK ("event_ts" is null or "event_ts" ~ '^[0-9]{1,12}\.[0-9]{1,9}$')
 );
 --> statement-breakpoint
 ALTER TABLE "messages" ADD COLUMN "slack_author_id" uuid;--> statement-breakpoint
@@ -60,12 +67,14 @@ CREATE INDEX "slack_inbox_due_idx" ON "slack_inbox" ("next_try_at") WHERE "state
 CREATE INDEX "slack_inbox_done_idx" ON "slack_inbox" ("done_at") WHERE "state" <> 'queued';--> statement-breakpoint
 CREATE INDEX "slack_inbox_workspace_id_idx" ON "slack_inbox" ("workspace_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "slack_messages_message_id_idx" ON "slack_messages" ("message_id") WHERE "message_id" is not null;--> statement-breakpoint
+CREATE INDEX "slack_messages_skipped_idx" ON "slack_messages" ("workspace_id","slack_channel_id") WHERE "skipped_at" is not null;--> statement-breakpoint
 CREATE INDEX "slack_people_authors_due_idx" ON "slack_people" ("workspace_id") WHERE "authors_due";--> statement-breakpoint
-CREATE INDEX "slack_reactions_slack_person_id_idx" ON "slack_reactions" ("slack_person_id");--> statement-breakpoint
+CREATE INDEX "slack_reactions_slack_person_idx" ON "slack_reactions" ("slack_person_id","user_id");--> statement-breakpoint
 ALTER TABLE "messages" ADD CONSTRAINT "messages_slack_author_id_slack_people_id_fkey" FOREIGN KEY ("slack_author_id") REFERENCES "slack_people"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "slack_inbox" ADD CONSTRAINT "slack_inbox_workspace_id_workspaces_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "workspaces"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "slack_messages" ADD CONSTRAINT "slack_messages_message_id_messages_id_fkey" FOREIGN KEY ("message_id") REFERENCES "messages"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "slack_messages" ADD CONSTRAINT "slack_messages_slack_channel_fkey" FOREIGN KEY ("workspace_id","slack_channel_id") REFERENCES "slack_channels"("workspace_id","slack_channel_id") ON DELETE CASCADE ON UPDATE CASCADE;--> statement-breakpoint
 ALTER TABLE "slack_pauses" ADD CONSTRAINT "slack_pauses_workspace_id_workspaces_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "workspaces"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "slack_reactions" ADD CONSTRAINT "slack_reactions_slack_person_id_slack_people_id_fkey" FOREIGN KEY ("slack_person_id") REFERENCES "slack_people"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "slack_reactions" ADD CONSTRAINT "slack_reactions_user_id_users_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "slack_reactions" ADD CONSTRAINT "slack_reactions_message_fkey" FOREIGN KEY ("message_id","channel_id") REFERENCES "messages"("id","channel_id") ON DELETE CASCADE;

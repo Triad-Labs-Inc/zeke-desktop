@@ -63,7 +63,7 @@
 //
 // Add an export only when code outside the package needs it, and add its
 // name to `test/exports.test.ts`.
-export { Database, DatabaseError, makeDatabase } from "./Database.ts";
+export { Database, DatabaseError, isDeterministicDatabaseError, makeDatabase } from "./Database.ts";
 export { localDatabase, localDatabaseUrl } from "./localDatabase.ts";
 export { checkDatabase } from "./checkDatabase.ts";
 export {
@@ -314,6 +314,7 @@ export {
   slackInboxMaxAttempts,
   type SlackInboxOutcome,
   type SlackInboxRow,
+  type SlackInboxSettled,
   slackPauseLeft,
   storeSlackEvent,
 } from "./slackInbox.ts";
@@ -332,7 +333,9 @@ export {
   findSlackPeopleNamed,
   findSlackPersonPicture,
   isSlackTs,
+  isSlackTsAfter,
   listSlackChannelReaders,
+  recordSkippedSlackMessage,
   saveSlackApp,
   sendSlackMessage,
   setSlackReaction,
@@ -344,7 +347,9 @@ export {
   type SlackMapped,
   type SlackPersonNamed,
   type SlackReactionOutcome,
+  SlackLinkChanged,
   type SlackSendOutcome,
+  type SlackSkipOutcome,
   type SlackWritePlace,
 } from "./slackMessages.ts";
 export { markThreadRead, type ThreadSeen } from "./threadReads.ts";

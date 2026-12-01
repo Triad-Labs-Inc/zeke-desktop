@@ -2020,6 +2020,15 @@ export const slackPauses = pgTable(
  *   it; the primary key makes a second delivery a no-op.
  * - A row with no `message_id` and a `deleted_at` is a Slack message
  *   deleted before Zeke saw it: a late copy of it is skipped.
+ * - A row with no `message_id` and a `skipped_at` is a Slack message Zeke
+ *   did not carry (files alone, until Zeke copies files): replies to it
+ *   are settled at once, and the copy of files finds these rows
+ *   (`slack_messages_skipped_idx`) and brings the message and its thread.
+ *   A later edit that gives it text saves it then, on this row.
+ * - `version_ts` is the Slack version of the text Zeke holds: the
+ *   message's `edited.ts`, or its own `ts` before any edit. An edit
+ *   applies only when its version is later, so a retried older edit never
+ *   writes over a newer one.
  * - `open_in_slack_url` is the message's Slack permalink, kept only for a
  *   message whose buttons or menus do not work in Zeke.
  * - The foreign key to `slack_channels` follows a Slack channel id that
@@ -2035,6 +2044,8 @@ export const slackMessages = pgTable(
     origin: text("origin", { enum: slackMessageOrigins }).notNull(),
     openInSlackUrl: text("open_in_slack_url"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    skippedAt: timestamp("skipped_at", { withTimezone: true }),
+    versionTs: text("version_ts"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -2052,11 +2063,19 @@ export const slackMessages = pgTable(
       .on(table.messageId)
       .where(sql`${table.messageId} is not null`),
     check("slack_messages_origin_check", sql`${table.origin} in ${valueList(slackMessageOrigins)}`),
+    // The messages Zeke did not carry yet, for the copy of files to find.
+    index("slack_messages_skipped_idx")
+      .on(table.workspaceId, table.slackChannelId)
+      .where(sql`${table.skippedAt} is not null`),
     check(
       "slack_messages_shape_check",
-      sql`${table.messageId} is not null or ${table.deletedAt} is not null`,
+      sql`${table.messageId} is not null or ${table.deletedAt} is not null or ${table.skippedAt} is not null`,
     ),
     check("slack_messages_ts_check", sql`${table.slackTs} ~ '^[0-9]{1,12}\\.[0-9]{1,9}$'`),
+    check(
+      "slack_messages_version_check",
+      sql`${table.versionTs} is null or ${table.versionTs} ~ '^[0-9]{1,12}\\.[0-9]{1,9}$'`,
+    ),
     check(
       "slack_messages_url_check",
       sql`char_length(coalesce(${table.openInSlackUrl}, '')) <= 2000`,
@@ -2065,10 +2084,20 @@ export const slackMessages = pgTable(
 );
 
 /**
- * The reactions of people who are only in Slack (no member matched),
- * beside `message_reactions`, whose rows are members': one per message,
- * emoji and Slack person. A matched person's reaction is a member's row
- * in `message_reactions`. Reads count both (`reactionsOf`).
+ * The reactions made in Slack, one per message, emoji and Slack person,
+ * beside `message_reactions`, whose rows are Zeke's own presses. A Slack
+ * reaction is always keyed by its Slack person, matched or not, so taking
+ * it back in Slack finds it whatever the person's match did meanwhile.
+ *
+ * - `user_id` is the member it counts as: the active member matched to
+ *   the Slack person when it was written, rewritten with their messages'
+ *   author when the match changes (`slackAuthors.ts`), `null` for someone
+ *   only in Slack. Reads name that member, or the Slack person.
+ * - `removed` keeps a reaction taken back as a row, with `event_ts`, the
+ *   Slack `event_ts` of the last event applied to it: an event no later
+ *   than that one changes nothing, so a retried `reaction_added` that
+ *   arrives after its `reaction_removed` never brings it back. Every read
+ *   and count leaves removed rows out.
  */
 export const slackReactions = pgTable(
   "slack_reactions",
@@ -2080,6 +2109,9 @@ export const slackReactions = pgTable(
     slackPersonId: uuid("slack_person_id")
       .notNull()
       .references(() => slackPeople.id, { onDelete: "cascade" }),
+    userId: text("user_id").references(() => users.id, { onDelete: "set null" }),
+    removed: boolean("removed").default(false).notNull(),
+    eventTs: text("event_ts"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -2090,7 +2122,12 @@ export const slackReactions = pgTable(
       columns: [table.messageId, table.channelId],
       foreignColumns: [messages.id, messages.channelId],
     }).onDelete("cascade"),
-    index("slack_reactions_slack_person_id_idx").on(table.slackPersonId),
+    // The authors' rewrite finds a person's reactions whose member is not the one matched now.
+    index("slack_reactions_slack_person_idx").on(table.slackPersonId, table.userId),
     check("slack_reactions_emoji_check", sql`octet_length(${table.emoji}) between 1 and 128`),
+    check(
+      "slack_reactions_event_ts_check",
+      sql`${table.eventTs} is null or ${table.eventTs} ~ '^[0-9]{1,12}\\.[0-9]{1,9}$'`,
+    ),
   ],
 );

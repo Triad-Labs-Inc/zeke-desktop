@@ -263,11 +263,15 @@ const seenSequenceOf = (parentMessageId: SQLWrapper, userId: string) => sql`(
  * count column kept under the channel lock, as a thread's `reply_count` is,
  * and that index.
  *
- * People who are only in Slack react in `slack_reactions`, read beside
+ * Reactions made in Slack are `slack_reactions`, read beside
  * `message_reactions` the same way (one more range of its primary key per
- * part, empty outside linked channels), named by their Slack name, with
- * `slack:` and their Slack person's id in place of a user id: never the
- * reader, and never a member's id.
+ * part, empty outside linked channels), leaving out those taken back
+ * (`removed`). One counts as the member it names (`user_id`, the member
+ * matched to its Slack person), named and counted as theirs; someone only
+ * in Slack is named by their Slack name, with `slack:` and their Slack
+ * person's id in place of a user id, never the reader. A message from
+ * Slack takes no reaction from Zeke, so the two tables never hold the
+ * same member's reaction on one message.
  */
 const reactionsOf = (messageId: SQLWrapper, readerId: string) => sql<unknown>`(
   select json_agg(json_build_object(
@@ -285,9 +289,13 @@ const reactionsOf = (messageId: SQLWrapper, readerId: string) => sql<unknown>`(
           where other.message_id = ${messageId} and other.emoji = grouped.emoji
             and other.user_id <> ${readerId}
           union all
-          select null::text, other.slack_person_id, other.created_at
+          select other.user_id,
+            case when other.user_id is null then other.slack_person_id end,
+            other.created_at
           from ${slackReactions} as other
           where other.message_id = ${messageId} and other.emoji = grouped.emoji
+            and not other.removed
+            and (other.user_id is null or other.user_id <> ${readerId})
           order by created_at, user_id, slack_person_id
           limit ${sql.raw(String(maxReactionPeopleNamed))}
         ) as first
@@ -303,9 +311,9 @@ const reactionsOf = (messageId: SQLWrapper, readerId: string) => sql<unknown>`(
       from ${messageReactions} as reaction
       where reaction.message_id = ${messageId}
       union all
-      select reaction.emoji, reaction.created_at, false
+      select reaction.emoji, reaction.created_at, coalesce(reaction.user_id = ${readerId}, false)
       from ${slackReactions} as reaction
-      where reaction.message_id = ${messageId}
+      where reaction.message_id = ${messageId} and not reaction.removed
     ) as every_reaction
     group by every_reaction.emoji
   ) as grouped

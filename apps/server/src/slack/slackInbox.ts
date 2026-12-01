@@ -53,12 +53,14 @@ export const makeSlackInbox = (deps: SlackInboxDeps) => {
 
   return {
     /**
-     * A signed `message`, `reaction_added` or `reaction_removed` event:
-     * stored (a second delivery adds nothing) and handed to the live
-     * queue. Answers whether it was kept.
+     * A signed `message`, `reaction_added` or `reaction_removed` event of
+     * Slack channel `slackChannelId`: stored only when that channel has an
+     * active link (a second delivery adds nothing) and handed to the live
+     * queue. Answers `false` only when the database failed.
      */
     receiveEvent: (input: {
       readonly teamId: string;
+      readonly slackChannelId: string;
       readonly eventId: string;
       readonly eventType: string;
       readonly eventTime: number;
@@ -128,6 +130,10 @@ export const makeSlackInbox = (deps: SlackInboxDeps) => {
               "A rewrite of Slack authors stopped: timed out; the sweep sends it again.",
             ),
         }),
+        // Any other failure stops this pass alone, as a fixed sentence.
+        Effect.catchDefect(() =>
+          Effect.logError("A rewrite of Slack authors failed; the sweep sends it again."),
+        ),
       ),
   };
 };

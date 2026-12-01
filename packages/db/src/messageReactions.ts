@@ -32,7 +32,7 @@ import {
  *   where they post.
  * - One reaction per person per emoji per message (the primary key), and
  *   at most `maxReactionsPerMessage` different emoji on a message, counting
- *   the reactions of people only in Slack (`slack_reactions`) too. Adding
+ *   the reactions made in Slack (`slack_reactions`, not taken back) too. Adding
  *   an emoji the message already carries is always allowed. A reaction
  *   from Slack that would pass the limit is not kept (`setSlackReaction`):
  *   Slack allows more, and Zeke never shows more than the limit.
@@ -123,14 +123,15 @@ interface ReactionTarget {
  * `slack_reactions`' `(message_id, emoji, slack_person_id)`.
  */
 const reactionFacts = (tx: Transaction, access: ChannelAccess, target: ReactionTarget) => {
-  // Someone only in Slack's reactions (`slack_reactions`) count too: the
-  // message shows them beside the members'.
+  // Reactions made in Slack (`slack_reactions`) count too: the message
+  // shows them beside Zeke's.
   const emojiUsed = sql`exists (
     select 1 from ${messageReactions} as reaction
     where reaction.message_id = message.id and reaction.emoji = ${target.emoji}
     union all
     select 1 from ${slackReactions} as reaction
     where reaction.message_id = message.id and reaction.emoji = ${target.emoji}
+      and not reaction.removed
   )`;
   return tx
     .execute<{
@@ -155,7 +156,7 @@ const reactionFacts = (tx: Transaction, access: ChannelAccess, target: ReactionT
             where reaction.message_id = message.id
             union all
             select reaction.emoji from ${slackReactions} as reaction
-            where reaction.message_id = message.id
+            where reaction.message_id = message.id and not reaction.removed
           ) as every_reaction
         ) end as emoji_count
       from ${messages} as message

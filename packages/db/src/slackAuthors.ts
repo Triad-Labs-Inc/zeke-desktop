@@ -12,7 +12,6 @@ import { latestChangeOf } from "./latestSequence.ts";
 import {
   type ChannelVisibility,
   channels,
-  messageReactions,
   messages,
   slackPeople,
   slackReactions,
@@ -48,11 +47,13 @@ import { activeMember, uuidShape } from "./workspaces.ts";
  *   changed rows (`?changedAfter=`). A row of each batch is found through
  *   `messages_slack_author_idx` `(slack_author_id, author_user_id)`, so a
  *   batch reads index entries of that one person, never the channel.
- * - Someone only in Slack's reactions (`slack_reactions`) become the
- *   member's (`message_reactions`) once they are matched, in the same
- *   bounded way, each message stamped. A member's reactions stay theirs
- *   when the match ends: Zeke cannot tell which came from Slack, and the
- *   message carries the same reactions either way.
+ * - The person's reactions from Slack (`slack_reactions`, keyed by the
+ *   Slack person whatever their match) follow the same way: their
+ *   `user_id`, the member they count as, becomes the member matched now,
+ *   or `null`, in the same bounded batches through
+ *   `slack_reactions_slack_person_idx`, each message stamped. A reaction
+ *   stays the Slack person's row throughout, so taking it back in Slack
+ *   finds it whatever the match did.
  * - What stays as it was written: the text (a `<@U…>` was written as a
  *   member's mention or a plain name; an edit from Slack writes it again),
  *   who a message mentions, who follows a thread, and a thread's recent
@@ -146,7 +147,7 @@ interface DuePerson {
  * detaches them from their messages in bounded batches
  * ({@link rewriteSlackAuthors}) and then deletes them. Two statements,
  * each bounded by the workspace's people (never its messages), through
- * `messages_slack_author_idx` and `slack_reactions_slack_person_id_idx`.
+ * `messages_slack_author_idx` and `slack_reactions_slack_person_idx`.
  */
 export const forgetSlackPeopleOf = (tx: Transaction, workspaceId: string) =>
   Effect.gen(function* () {
@@ -313,17 +314,25 @@ const rewriteMessages = (workspaceId: string, person: DuePerson, limit: number) 
   });
 
 /**
- * Makes at most `limit` of a matched person's reactions from Slack
- * (`slack_reactions`) the member's (`message_reactions`), one channel at
- * a time, each message reacted to stamped with one more change. A
- * reaction the member has already is only removed from Slack's rows.
+ * `user_id is distinct from author` for the person's reactions, written as
+ * ranges of `slack_reactions_slack_person_idx` so its second column bounds
+ * the scan.
  */
-const moveReactions = (workspaceId: string, person: DuePerson, limit: number) =>
+const notCountedFor = (author: string | null) =>
+  author === null
+    ? isNotNull(slackReactions.userId)
+    : sql`(${slackReactions.userId} is null or ${slackReactions.userId} < ${author} or ${slackReactions.userId} > ${author})`;
+
+/**
+ * Makes at most `limit` of the person's reactions from Slack whose member
+ * is not `author` count as that author (`user_id`, `null` for someone
+ * only in Slack), one channel at a time, each message reacted to stamped
+ * with one more change. A reaction taken back (`removed`) shows nowhere
+ * and is left as it is.
+ */
+const rewriteReactions = (workspaceId: string, person: DuePerson, limit: number) =>
   Effect.gen(function* () {
     const author = person.author;
-    if (author === null) {
-      return { changed: [], found: 0, stale: false };
-    }
     const drizzle = drizzleOf(yield* Database);
     const found = yield* drizzle
       .select({ messageId: slackReactions.messageId, channelId: slackReactions.channelId })
@@ -331,7 +340,9 @@ const moveReactions = (workspaceId: string, person: DuePerson, limit: number) =>
       .where(
         and(
           eq(slackReactions.slackPersonId, person.id),
+          notCountedFor(author),
           eq(slackReactions.workspaceId, workspaceId),
+          eq(slackReactions.removed, false),
         ),
       )
       .limit(limit)
@@ -348,49 +359,23 @@ const moveReactions = (workspaceId: string, person: DuePerson, limit: number) =>
           if ((yield* lockMatchedMember(tx, workspaceId, person.id)) !== author) {
             return "stale" as const;
           }
-          const moved = yield* tx
-            .delete(slackReactions)
-            .where(
-              and(
-                eq(slackReactions.slackPersonId, person.id),
-                eq(slackReactions.channelId, channelId),
-                inArray(slackReactions.messageId, messageIds),
-              ),
-            )
-            .returning({
-              messageId: slackReactions.messageId,
-              emoji: slackReactions.emoji,
-              createdAt: slackReactions.createdAt,
-            })
-            .pipe(Effect.mapError(toDatabaseError));
-          if (moved.length === 0) {
-            return { visibility: channel.visibility, stamped: [] };
-          }
-          yield* tx
-            .insert(messageReactions)
-            .values(
-              moved.map((row) => ({
-                workspaceId,
-                channelId,
-                messageId: row.messageId,
-                emoji: row.emoji,
-                userId: author,
-                createdAt: row.createdAt,
-              })),
-            )
-            .onConflictDoNothing()
-            .pipe(Effect.mapError(toDatabaseError));
           const stamped = yield* tx
             .execute<{ readonly change: string | number }>(
-              sql`with picked as (
+              sql`with rewritten as (
+                  update ${slackReactions}
+                  set user_id = ${author}
+                  where ${slackReactions.slackPersonId} = ${person.id}::uuid
+                    and ${slackReactions.channelId} = ${channelId}::uuid
+                    and ${inArray(slackReactions.messageId, messageIds)}
+                    and not ${slackReactions.removed}
+                    and ${slackReactions.userId} is distinct from ${author}
+                  returning ${slackReactions.messageId} as message_id
+                ), picked as (
                   select ${messages.id} as id, row_number() over (order by ${messages.sequence}) as n
                   from ${messages}
                   where ${messages.workspaceId} = ${workspaceId}::uuid
                     and ${messages.channelId} = ${channelId}::uuid
-                    and ${inArray(
-                      messages.id,
-                      moved.map((row) => row.messageId),
-                    )}
+                    and ${messages.id} in (select message_id from rewritten)
                 ), base as (
                   select ${latestChangeOf(workspaceId, channelId)} as latest
                 )
@@ -664,7 +649,7 @@ export const rewriteSlackAuthors = (
         if (rewritten.found > 0) {
           continue;
         }
-        const reactions = yield* (person.forgotten ? removeReactions : moveReactions)(
+        const reactions = yield* (person.forgotten ? removeReactions : rewriteReactions)(
           workspaceId,
           person,
           batch,

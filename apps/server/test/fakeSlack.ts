@@ -37,6 +37,9 @@ import type { SlackSetUp } from "../src/Slack.ts";
  * - `users.conversations`: every channel the token's person is in,
  *   archived ones included, without `num_members` or `is_member`
  *   (https://docs.slack.dev/reference/methods/users.conversations).
+ * - `conversations.info`: one channel the token's person can see, as
+ *   `conversations.list` describes it, else `channel_not_found`
+ *   (https://docs.slack.dev/reference/methods/conversations.info).
  * - `conversations.history` with `limit`: the newest messages of a
  *   public channel, or of a private one the person is in, else
  *   `channel_not_found`
@@ -469,6 +472,7 @@ export const makeFakeSlack = () => {
       }
       case "conversations.list":
       case "users.conversations":
+      case "conversations.info":
       case "conversations.history":
       case "conversations.replies": {
         const token = bearerToken(request);
@@ -482,6 +486,16 @@ export const makeFakeSlack = () => {
         const canSee = (channel: FakeSlackChannel) =>
           channel.teamId === known.teamId &&
           (!(channel.isPrivate ?? false) || channel.members.includes(known.userId));
+        if (method === "conversations.info") {
+          const channel = channels.find((entry) => entry.id === form.get("channel"));
+          if (channel === undefined || !canSee(channel)) {
+            return json({ ok: false, error: "channel_not_found" });
+          }
+          if (!known.scopes.includes("channels:read") || !known.scopes.includes("groups:read")) {
+            return json({ ok: false, error: "missing_scope" });
+          }
+          return json({ ok: true, channel: channelObject(channel, known.userId, true) });
+        }
         if (method === "conversations.history" || method === "conversations.replies") {
           const channel = channels.find((entry) => entry.id === form.get("channel"));
           if (channel === undefined || !canSee(channel)) {
@@ -796,6 +810,14 @@ const nextEventTime = () => {
   return lastEventTime;
 };
 
+let lastEventTs = 0;
+
+/** An event's own `event_ts`, later than every one before. */
+const nextEventTs = () => {
+  lastEventTs += 1;
+  return `1800000000.${String(lastEventTs).padStart(6, "0")}`;
+};
+
 export const slackEvents = {
   urlVerification: (challenge: string) => ({
     token: "Jhj5dZrVaK7ZwHHjRyZWjbDl",
@@ -939,6 +961,8 @@ export const slackEvents = {
       readonly channel: string;
       readonly ts: string;
       readonly itemUser?: string;
+      /** The event's own `event_ts`; one later than every one before when left out. */
+      readonly eventTs?: string;
     },
   ) => ({
     token: "XXYYZZ",
@@ -950,7 +974,7 @@ export const slackEvents = {
       reaction: input.reaction,
       ...(input.itemUser === undefined ? {} : { item_user: input.itemUser }),
       item: { type: "message", channel: input.channel, ts: input.ts, channel_type: "channel" },
-      event_ts: "1800000000.000900",
+      event_ts: input.eventTs ?? nextEventTs(),
     },
     type: "event_callback",
     authorizations: [

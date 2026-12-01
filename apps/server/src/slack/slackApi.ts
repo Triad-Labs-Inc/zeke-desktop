@@ -411,6 +411,15 @@ const OneMessageAnswer = Schema.Struct({
 
 const PermalinkAnswer = Schema.Struct({ ok: Schema.Literal(true), permalink: Schema.String });
 
+const ChannelInfoAnswer = Schema.Struct({
+  ok: Schema.Literal(true),
+  channel: Schema.Struct({
+    id: Schema.String,
+    is_private: Schema.optional(Schema.Boolean),
+    is_archived: Schema.optional(Schema.Boolean),
+  }),
+});
+
 const TeamInfoAnswer = Schema.Struct({
   ok: Schema.Literal(true),
   team: Schema.Struct({ id: Schema.String, name: Schema.optional(Schema.String) }),
@@ -560,6 +569,18 @@ export interface SlackApi {
     token: Redacted.Redacted,
     input: { readonly slackChannelId: string; readonly ts: string },
   ) => Effect.Effect<string, SlackCallFailure>;
+  /**
+   * `conversations.info`: whether a channel is private and archived now.
+   * Tier 3, `channels:read` and `groups:read`
+   * (https://docs.slack.dev/reference/methods/conversations.info).
+   */
+  readonly channelInfo: (
+    token: Redacted.Redacted,
+    slackChannelId: string,
+  ) => Effect.Effect<
+    { readonly isPrivate: boolean; readonly isArchived: boolean },
+    SlackCallFailure
+  >;
 }
 
 /** One page of channels, and the next page's cursor (`null` after the last). */
@@ -704,4 +725,17 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
       { channel: slackChannelId, message_ts: ts },
       PermalinkAnswer,
     ).pipe(Effect.map((answer) => answer.permalink)),
+  channelInfo: (token, slackChannelId) =>
+    callSlack(
+      fetch,
+      "conversations.info",
+      { kind: "token", token },
+      { channel: slackChannelId },
+      ChannelInfoAnswer,
+    ).pipe(
+      Effect.map(({ channel }) => ({
+        isPrivate: channel.is_private ?? false,
+        isArchived: channel.is_archived ?? false,
+      })),
+    ),
 });

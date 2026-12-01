@@ -1,7 +1,8 @@
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
+import { canSeeSlackPeople } from "@zeke/shared/workspacePermissions";
 import { maxReactionsPerMessage, reactionEmojiOf } from "@zeke/shared/reactionEmoji";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
-import { Effect } from "effect";
+import { and, asc, eq, inArray, isNull, type SQLWrapper, sql } from "drizzle-orm";
+import { Effect, Predicate, Schema } from "effect";
 import {
   Database,
   type DatabaseError,
@@ -25,6 +26,7 @@ import {
 import { insertMessage, readMessage, type SentMessage } from "./messages.ts";
 import {
   type ChannelVisibility,
+  channelMembers,
   channels,
   isNotDeleted,
   messageReactions,
@@ -79,10 +81,22 @@ import { cleanSlackText } from "./slackNames.ts";
  *   person's own (`rewriteMessage`, `tombstoneMessage`, the reaction's
  *   write), with no "is it theirs" check: Slack already allowed them.
  *
- * Lock order (steps 2, 12, 14 and 15 of the one list in the header of
- * `slackConnections.ts`): the channel row (`for update`), then the link
- * row, then `slack_messages`, then the channel's messages and reactions;
- * never a member row, since no member acts, and never the Slack lock. The
+ * - Order: an edit applies only when its Slack version (`edited.ts`) is
+ *   later than the one Zeke holds (`slack_messages.version_ts`), and a
+ *   reaction only when its event (`event_ts`) is later than the last one
+ *   applied to that person's reaction (`slack_reactions.event_ts`, kept
+ *   on a reaction taken back too): a retried older event changes nothing.
+ *   Where the order cannot be known the server reads Slack again and
+ *   writes what Slack holds now.
+ *
+ * Lock order (steps 2, 8, 10, 12, 14 and 15 of the one list in the header
+ * of `slackConnections.ts`): the channel row (`for update`), then for a
+ * new message or a reaction its Slack person's row (`for share`), then the
+ * Slack channel's row (`for share`, so an archive, a delete or a new id
+ * waits for the write or is seen by it, and the map's foreign key takes
+ * nothing later), then the link row, then `slack_messages`, then the
+ * channel's messages and reactions; never a member row, since no member
+ * acts, and never the Slack lock. The
  * one write of `slack_people` here ({@link saveSlackApp}) is a
  * transaction of its own that takes the workspace's Slack lock first, as
  * every write of it does, and holds no channel row.
@@ -104,6 +118,19 @@ export interface SlackAuthorRef {
   readonly matchedUserId: string | null;
 }
 
+/**
+ * The link changed between `findLinkedChannel` and the write's locks: the
+ * Zeke channel's visibility is not the one the link was found with, or
+ * the Slack channel is private now while the Zeke channel is public. The
+ * write writes nothing; the server finds the link again and decides
+ * afresh (a private Slack channel's link to a public Zeke channel is
+ * turned off).
+ */
+export class SlackLinkChanged extends Schema.TaggedError<
+  SlackLinkChanged,
+  { readonly brand: unique symbol }
+>()("SlackLinkChanged", {}) {}
+
 const placeOf = (linked: LinkedChannel, visibility: ChannelVisibility): SlackWritePlace => ({
   workspaceId: linked.workspaceId,
   channelId: linked.channelId,
@@ -114,6 +141,22 @@ const placeOf = (linked: LinkedChannel, visibility: ChannelVisibility): SlackWri
 const slackTsPattern = /^\d{1,12}\.\d{1,9}$/;
 
 export const isSlackTs = (ts: string) => slackTsPattern.test(ts);
+
+/** Whether Slack `ts` `a` is after `b`: whole seconds, then the fraction, as numbers. */
+export const isSlackTsAfter = (a: string, b: string) => {
+  const [aSeconds = "0", aFraction = ""] = a.split(".");
+  const [bSeconds = "0", bFraction = ""] = b.split(".");
+  const aWhole = aSeconds.replace(/^0+(?=\d)/, "");
+  const bWhole = bSeconds.replace(/^0+(?=\d)/, "");
+  if (aWhole.length !== bWhole.length) {
+    return aWhole.length > bWhole.length;
+  }
+  if (aWhole !== bWhole) {
+    return aWhole > bWhole;
+  }
+  const width = Math.max(aFraction.length, bFraction.length);
+  return aFraction.padEnd(width, "0") > bFraction.padEnd(width, "0");
+};
 
 /**
  * The reader a Slack write reads its messages as: nobody. A Slack event
@@ -338,8 +381,12 @@ export const listSlackChannelReaders = (
 /** The Zeke messages the map holds for these Slack `ts`es, and the ones known deleted. */
 export interface SlackMapped {
   readonly slackTs: string;
-  /** `null` for a Slack message deleted before Zeke saw it. */
+  /** `null` for a Slack message deleted before Zeke saw it, or one Zeke did not carry. */
   readonly messageId: string | null;
+  /** A message Zeke did not carry (files alone): no message, and not deleted. */
+  readonly skipped: boolean;
+  /** The Slack version of the text Zeke holds (`edited.ts`, else `ts`), if known. */
+  readonly versionTs: string | null;
 }
 
 /** What the map holds for `tses` in the linked channel: one statement by its primary key. */
@@ -362,7 +409,13 @@ const mappedIn = (
   tses: ReadonlyArray<string>,
 ) =>
   db
-    .select({ slackTs: slackMessages.slackTs, messageId: slackMessages.messageId })
+    .select({
+      slackTs: slackMessages.slackTs,
+      messageId: slackMessages.messageId,
+      skipped: sql<boolean>`(${slackMessages.skippedAt} is not null
+        and ${slackMessages.messageId} is null and ${slackMessages.deletedAt} is null)`,
+      versionTs: slackMessages.versionTs,
+    })
     .from(slackMessages)
     .where(
       and(
@@ -375,8 +428,11 @@ const mappedIn = (
 
 /**
  * Inside a write's transaction: locks the linked channel's row, then
- * checks that its link is still active for a workspace still connected to
- * the event's Slack team, moving the link's `last_seen_ts` forward to
+ * checks that its Slack channel is not deleted, archived or `gone` and
+ * that its link is still active for a workspace still connected to the
+ * event's Slack team (else `undefined`), and that neither channel's
+ * visibility moved since the link was found (else
+ * {@link SlackLinkChanged}), moving the link's `last_seen_ts` forward to
  * `seenTs` when given (the newest Slack message synced, for copying what
  * was missed when the pair is linked again). Answers the channel's kind
  * and visibility, or `undefined` when the link is gone.
@@ -407,6 +463,34 @@ const lockLinked = (
     }
     const authorUserId =
       slackPersonId === undefined ? null : yield* lockAuthorNow(tx, linked, slackPersonId);
+    // The Slack channel as it is now, held for share (step 10, before the
+    // link's row): an archive, a delete, a `gone` read or a new id that
+    // commits during the Slack reads before this write is seen here, and
+    // one that comes after waits for it. The map's foreign key to this
+    // row then takes nothing the lock order has passed.
+    const [slackChannel] = yield* tx
+      .select({ isPrivate: slackChannels.isPrivate })
+      .from(slackChannels)
+      .where(
+        and(
+          eq(slackChannels.workspaceId, linked.workspaceId),
+          eq(slackChannels.slackChannelId, linked.slackChannelId),
+          eq(slackChannels.gone, false),
+          eq(slackChannels.isDeleted, false),
+          eq(slackChannels.isArchived, false),
+        ),
+      )
+      .for("share")
+      .pipe(Effect.mapError(toDatabaseError));
+    if (slackChannel === undefined) {
+      return undefined;
+    }
+    if (
+      channel.visibility !== linked.channelVisibility ||
+      (slackChannel.isPrivate && channel.visibility === "public")
+    ) {
+      return yield* new SlackLinkChanged();
+    }
     const [link] = yield* tx
       .update(slackLinks)
       .set({
@@ -453,16 +537,20 @@ export type SlackSendOutcome =
   /** A reply whose parent is not in Zeke yet. */
   | { readonly kind: "parent-missing" }
   /** A reply whose parent cannot take replies here (a deleted thread, a reply). */
-  | { readonly kind: "parent-refused" };
+  | { readonly kind: "parent-refused" }
+  /** A reply whose parent Zeke did not carry (files alone): settled, for the copy of files. */
+  | { readonly kind: "parent-skipped" };
 
 /**
  * Saves the Slack message `slackTs` of the linked channel as a Zeke
  * message, in one transaction, unless the map knows it: the text already
- * read into Zeke's Markdown (`slackText.ts`), its author, and for a reply
- * the Slack thread's parent `threadTs`, which must be mapped already.
+ * read into Zeke's Markdown (`slackText.ts`), its author, its Slack
+ * version (`versionTs`: `edited.ts`, else `ts`), and for a reply the Slack
+ * thread's parent `threadTs`, which must be mapped already.
  *
  * After the channel's lock and the link check, it reads the map (`known`
- * for a `ts` it holds), finds the parent for a reply (`findReplyParent`),
+ * for a `ts` it holds, unless Zeke skipped it, whose row it then fills),
+ * finds the parent for a reply (`findReplyParent`),
  * resolves the mentions, takes the channel's next sequence, and writes the
  * message (`insertMessage`) and its map row. `onlineUserIds` are read only
  * for a text with `<!here>`.
@@ -471,6 +559,7 @@ export const sendSlackMessage = (
   linked: LinkedChannel,
   input: {
     readonly slackTs: string;
+    readonly versionTs: string;
     readonly clientMessageId: string;
     readonly text: string;
     readonly author: SlackAuthorRef;
@@ -479,9 +568,13 @@ export const sendSlackMessage = (
     readonly openInSlackUrl: string | null;
     readonly onlineUserIds: ReadonlyArray<string>;
   },
-): Effect.Effect<SlackSendOutcome, DatabaseError, Database> =>
+): Effect.Effect<SlackSendOutcome, DatabaseError | SlackLinkChanged, Database> =>
   Effect.gen(function* () {
-    if (!isSlackTs(input.slackTs) || (input.threadTs !== null && !isSlackTs(input.threadTs))) {
+    if (
+      !isSlackTs(input.slackTs) ||
+      !isSlackTs(input.versionTs) ||
+      (input.threadTs !== null && !isSlackTs(input.threadTs))
+    ) {
       return { kind: "known" } as const;
     }
     const claims = mentionClaimsOf(input.text);
@@ -495,7 +588,8 @@ export const sendSlackMessage = (
         }
         const tses = input.threadTs === null ? [input.slackTs] : [input.slackTs, input.threadTs];
         const mapped = yield* mappedIn(tx, linked, tses);
-        if (mapped.some((row) => row.slackTs === input.slackTs)) {
+        const own = mapped.find((row) => row.slackTs === input.slackTs);
+        if (own !== undefined && !own.skipped) {
           return { kind: "known" } as const;
         }
         let parentMessageId: string | null = null;
@@ -503,6 +597,9 @@ export const sendSlackMessage = (
           const parent = mapped.find((row) => row.slackTs === input.threadTs);
           if (parent === undefined) {
             return { kind: "parent-missing" } as const;
+          }
+          if (parent.skipped) {
+            return { kind: "parent-skipped" } as const;
           }
           if (parent.messageId === null) {
             return { kind: "parent-refused" } as const;
@@ -523,17 +620,32 @@ export const sendSlackMessage = (
           slackAuthorId: input.author.slackPersonId,
           onlineUserIds: input.onlineUserIds,
         });
-        yield* tx
-          .insert(slackMessages)
-          .values({
-            workspaceId: linked.workspaceId,
-            slackChannelId: linked.slackChannelId,
-            slackTs: input.slackTs,
-            messageId: inserted.messageId,
-            origin: "slack",
-            openInSlackUrl: input.openInSlackUrl,
-          })
-          .pipe(Effect.mapError(toDatabaseError));
+        if (own === undefined) {
+          yield* tx
+            .insert(slackMessages)
+            .values({
+              workspaceId: linked.workspaceId,
+              slackChannelId: linked.slackChannelId,
+              slackTs: input.slackTs,
+              messageId: inserted.messageId,
+              origin: "slack",
+              openInSlackUrl: input.openInSlackUrl,
+              versionTs: input.versionTs,
+            })
+            .pipe(Effect.mapError(toDatabaseError));
+        } else {
+          // A message skipped before (files alone) that has text now.
+          yield* tx
+            .update(slackMessages)
+            .set({
+              messageId: inserted.messageId,
+              skippedAt: null,
+              openInSlackUrl: input.openInSlackUrl,
+              versionTs: input.versionTs,
+            })
+            .where(slackMessageKey(linked, input.slackTs))
+            .pipe(Effect.mapError(toDatabaseError));
+        }
         const outcome: SlackSendOutcome = {
           kind: "sent",
           sent: {
@@ -554,17 +666,73 @@ export const sendSlackMessage = (
       // A second consumer saved it between the read and the insert: the
       // channel's lock makes that impossible, but the key is the backstop.
       Effect.catchIf(
-        (error) => isUniqueViolation(error, "slack_messages_pkey"),
+        (error) =>
+          Predicate.isTagged(error, "DatabaseError") &&
+          isUniqueViolation(error, "slack_messages_pkey"),
         () => Effect.succeed({ kind: "known" } as const),
       ),
     );
   }).pipe(Effect.withSpan("sendSlackMessage"));
 
+/** The map's primary key for Slack message `slackTs` of the linked channel. */
+const slackMessageKey = (linked: LinkedChannel, slackTs: string) =>
+  and(
+    eq(slackMessages.workspaceId, linked.workspaceId),
+    eq(slackMessages.slackChannelId, linked.slackChannelId),
+    eq(slackMessages.slackTs, slackTs),
+  );
+
+/** What {@link recordSkippedSlackMessage} did. */
+export type SlackSkipOutcome =
+  { readonly kind: "recorded" } | { readonly kind: "known" } | { readonly kind: "unlinked" };
+
+/**
+ * Records that Zeke did not carry the Slack message `slackTs` of the
+ * linked channel (files alone, until Zeke copies files), unless the map
+ * holds it: a map row with no message and a `skipped_at`. A reply to it
+ * is then settled at once, never tried again, and the copy of files finds
+ * it (`slack_messages_skipped_idx`). One transaction, after the link's
+ * locks; the link's `last_seen_ts` stays where it was.
+ */
+export const recordSkippedSlackMessage = (
+  linked: LinkedChannel,
+  input: { readonly slackTs: string },
+): Effect.Effect<SlackSkipOutcome, DatabaseError | SlackLinkChanged, Database> =>
+  Effect.gen(function* () {
+    if (!isSlackTs(input.slackTs)) {
+      return { kind: "known" } as const;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const channel = yield* lockLinked(tx, linked, null);
+        if (channel === undefined) {
+          return { kind: "unlinked" } as const;
+        }
+        const written = yield* tx
+          .insert(slackMessages)
+          .values({
+            workspaceId: linked.workspaceId,
+            slackChannelId: linked.slackChannelId,
+            slackTs: input.slackTs,
+            messageId: null,
+            origin: "slack",
+            skippedAt: sql`now()`,
+          })
+          .onConflictDoNothing()
+          .returning({ slackTs: slackMessages.slackTs })
+          .pipe(Effect.mapError(toDatabaseError));
+        return written.length > 0 ? ({ kind: "recorded" } as const) : ({ kind: "known" } as const);
+      }),
+    );
+  }).pipe(Effect.withSpan("recordSkippedSlackMessage"));
+
 /** The Zeke message a Slack `ts` maps to, inside a write, or why there is none. */
 const mappedMessage = (tx: Transaction, linked: LinkedChannel, slackTs: string) =>
   Effect.gen(function* () {
     const [mapped] = yield* mappedIn(tx, linked, [slackTs]);
-    if (mapped === undefined) {
+    // A message Zeke did not carry is as good as unknown: the caller saves it if it has text now.
+    if (mapped === undefined || mapped.skipped) {
       return { kind: "unmapped" } as const;
     }
     if (mapped.messageId === null) {
@@ -575,7 +743,9 @@ const mappedMessage = (tx: Transaction, linked: LinkedChannel, slackTs: string) 
       scopeOf(linked),
       and(eq(messages.id, mapped.messageId), isNotDeleted),
     ).pipe(Effect.mapError(toDatabaseError));
-    return row === undefined ? ({ kind: "gone" } as const) : ({ kind: "found", row } as const);
+    return row === undefined
+      ? ({ kind: "gone" } as const)
+      : ({ kind: "found", row, versionTs: mapped.versionTs } as const);
   });
 
 /** What {@link editSlackMessage} did. */
@@ -592,18 +762,23 @@ export type SlackEditOutcome =
 /**
  * Slack's `message_changed`: gives the mapped message the new text, in one
  * transaction, through the edit's own steps (`rewriteMessage`): its
- * mentions resolved again, the channel's next change.
+ * mentions resolved again, the channel's next change. Only a `versionTs`
+ * (the edit's `edited.ts`) later than the one the map holds applies: an
+ * older or the same version is `unchanged`, so a retried edit never
+ * writes over a newer one. A version later than Zeke's whose text reads
+ * as Zeke has it only moves the version forward.
  */
 export const editSlackMessage = (
   linked: LinkedChannel,
   input: {
     readonly slackTs: string;
+    readonly versionTs: string;
     readonly text: string;
     readonly onlineUserIds: ReadonlyArray<string>;
   },
-): Effect.Effect<SlackEditOutcome, DatabaseError, Database> =>
+): Effect.Effect<SlackEditOutcome, DatabaseError | SlackLinkChanged, Database> =>
   Effect.gen(function* () {
-    if (!isSlackTs(input.slackTs)) {
+    if (!isSlackTs(input.slackTs) || !isSlackTs(input.versionTs)) {
       return { kind: "unmapped" } as const;
     }
     const claims = mentionClaimsOf(input.text);
@@ -618,6 +793,14 @@ export const editSlackMessage = (
         if (found.kind !== "found") {
           return found;
         }
+        if (found.versionTs !== null && !isSlackTsAfter(input.versionTs, found.versionTs)) {
+          return { kind: "unchanged" } as const;
+        }
+        yield* tx
+          .update(slackMessages)
+          .set({ versionTs: input.versionTs })
+          .where(slackMessageKey(linked, input.slackTs))
+          .pipe(Effect.mapError(toDatabaseError));
         if (found.row.kind !== "text" || found.row.text === input.text) {
           return { kind: "unchanged" } as const;
         }
@@ -662,7 +845,7 @@ export type SlackDeleteOutcome =
 export const deleteSlackMessage = (
   linked: LinkedChannel,
   input: { readonly slackTs: string },
-): Effect.Effect<SlackDeleteOutcome, DatabaseError, Database> =>
+): Effect.Effect<SlackDeleteOutcome, DatabaseError | SlackLinkChanged, Database> =>
   Effect.gen(function* () {
     if (!isSlackTs(input.slackTs)) {
       return { kind: "gone" } as const;
@@ -679,18 +862,29 @@ export const deleteSlackMessage = (
           return found;
         }
         if (found.kind === "unmapped") {
-          yield* tx
-            .insert(slackMessages)
-            .values({
-              workspaceId: linked.workspaceId,
-              slackChannelId: linked.slackChannelId,
-              slackTs: input.slackTs,
-              messageId: null,
-              origin: "slack",
-              deletedAt: sql`now()`,
-            })
-            .onConflictDoNothing()
-            .pipe(Effect.mapError(toDatabaseError));
+          yield* (
+            tx
+              .insert(slackMessages)
+              .values({
+                workspaceId: linked.workspaceId,
+                slackChannelId: linked.slackChannelId,
+                slackTs: input.slackTs,
+                messageId: null,
+                origin: "slack",
+                deletedAt: sql`now()`,
+              })
+              // A message Zeke skipped (files alone) is deleted now: the copy of files leaves it.
+              .onConflictDoUpdate({
+                target: [
+                  slackMessages.workspaceId,
+                  slackMessages.slackChannelId,
+                  slackMessages.slackTs,
+                ],
+                set: { deletedAt: sql`now()`, skippedAt: null },
+                setWhere: isNull(slackMessages.messageId),
+              })
+              .pipe(Effect.mapError(toDatabaseError))
+          );
           return { kind: "recorded" } as const;
         }
         if (found.row.kind !== "text") {
@@ -721,9 +915,17 @@ export type SlackReactionOutcome =
        * is told reacted, never the match read before the write.
        */
       readonly reactorUserId: string | null;
+      /** Whether the reaction was added (else taken back). */
+      readonly added: boolean;
     }
-  /** Added already, or not there to take back. */
+  /** Added already, not there to take back, or an event no later than the last one applied. */
   | { readonly kind: "unchanged" }
+  /**
+   * An event whose `event_ts` is the last one applied's but whose change is
+   * the other way: which came last cannot be known, so the server reads
+   * Slack's reactions again and writes what Slack holds.
+   */
+  | { readonly kind: "unknown-order" }
   /** A new emoji on a message that carries `maxReactionsPerMessage` already. */
   | { readonly kind: "full" }
   | { readonly kind: "unmapped" }
@@ -733,11 +935,21 @@ export type SlackReactionOutcome =
 /**
  * Slack's `reaction_added` or `reaction_removed` (`on`): the reactor's
  * reaction `emoji` (already one canonical emoji) on the mapped message, in
- * one transaction. A matched member's is a `message_reactions` row, as
- * their own press would make; someone only in Slack's a `slack_reactions`
- * row. A real change stamps the message with the channel's next change,
- * as a reaction does; one that changes nothing writes nothing. The limit
- * of different emoji counts both kinds of rows.
+ * one transaction. Every Slack reaction is a `slack_reactions` row keyed
+ * by its Slack person, whatever their match, counting as the member
+ * matched now (`user_id`, read under the person's lock), so taking it back
+ * finds it whatever the match did meanwhile.
+ *
+ * `eventTs` is the event's own `event_ts`: one no later than the last
+ * applied to that reaction changes nothing, a reaction taken back stays as
+ * a removed row to remember it, and the same `event_ts` the other way
+ * answers `unknown-order`. With `readFromSlack`, `on` is what Slack holds
+ * now, read again by the server after the event: it applies whatever the
+ * order, and `eventTs` (if any) still counts as applied, so an older
+ * event retried later changes nothing. A real change
+ * stamps the message with the channel's next change, as a reaction does;
+ * one that changes nothing writes no change. The limit of different emoji
+ * counts Zeke's and Slack's rows.
  */
 export const setSlackReaction = (
   linked: LinkedChannel,
@@ -746,10 +958,16 @@ export const setSlackReaction = (
     readonly emoji: string;
     readonly on: boolean;
     readonly reactor: SlackAuthorRef;
+    readonly eventTs: string | null;
+    readonly readFromSlack: boolean;
   },
-): Effect.Effect<SlackReactionOutcome, DatabaseError, Database> =>
+): Effect.Effect<SlackReactionOutcome, DatabaseError | SlackLinkChanged, Database> =>
   Effect.gen(function* () {
-    if (!isSlackTs(input.slackTs) || reactionEmojiOf(input.emoji) !== input.emoji) {
+    if (
+      !isSlackTs(input.slackTs) ||
+      reactionEmojiOf(input.emoji) !== input.emoji ||
+      (input.eventTs !== null && !isSlackTs(input.eventTs))
+    ) {
       return { kind: "unmapped" } as const;
     }
     const drizzle = drizzleOf(yield* Database);
@@ -772,37 +990,34 @@ export const setSlackReaction = (
         // reactor's match read before this write.
         const { slackPersonId } = input.reactor;
         const matchedUserId = channel.authorUserId;
-        const mine =
-          matchedUserId === null
-            ? sql`exists (select 1 from ${slackReactions} as reaction
-                where reaction.message_id = message.id and reaction.emoji = ${input.emoji}
-                  and reaction.slack_person_id = ${slackPersonId}::uuid)`
-            : sql`exists (select 1 from ${messageReactions} as reaction
-                where reaction.message_id = message.id and reaction.emoji = ${input.emoji}
-                  and reaction.user_id = ${matchedUserId})`;
         const [facts] = yield* tx
           .execute<{
             readonly kind: string;
-            readonly mine: boolean;
+            readonly removed: boolean | null;
+            readonly event_ts: string | null;
             readonly emoji_count: string | number | null;
           }>(
-            sql`select message.kind, ${mine} as mine,
+            sql`select message.kind, own.removed, own.event_ts,
               case when ${input.on} and not exists (
                 select 1 from ${messageReactions} as reaction
                 where reaction.message_id = message.id and reaction.emoji = ${input.emoji}
                 union all
                 select 1 from ${slackReactions} as reaction
                 where reaction.message_id = message.id and reaction.emoji = ${input.emoji}
+                  and not reaction.removed
               ) then (
                 select count(distinct every_reaction.emoji) from (
                   select reaction.emoji from ${messageReactions} as reaction
                   where reaction.message_id = message.id
                   union all
                   select reaction.emoji from ${slackReactions} as reaction
-                  where reaction.message_id = message.id
+                  where reaction.message_id = message.id and not reaction.removed
                 ) as every_reaction
               ) end as emoji_count
             from ${messages} as message
+            left join ${slackReactions} as own
+              on own.message_id = message.id and own.emoji = ${input.emoji}
+                and own.slack_person_id = ${slackPersonId}::uuid
             where message.workspace_id = ${linked.workspaceId}::uuid
               and message.channel_id = ${linked.channelId}::uuid
               and message.id = ${messageId}::uuid
@@ -813,34 +1028,57 @@ export const setSlackReaction = (
         if (facts === undefined || facts.kind !== "text") {
           return { kind: "gone" } as const;
         }
-        if (input.on === facts.mine) {
+        const present = facts.removed === false;
+        const lastEventTs = facts.event_ts;
+        if (!input.readFromSlack && input.eventTs !== null && lastEventTs !== null) {
+          if (input.eventTs === lastEventTs && input.on !== present) {
+            return { kind: "unknown-order" } as const;
+          }
+          if (!isSlackTsAfter(input.eventTs, lastEventTs)) {
+            return { kind: "unchanged" } as const;
+          }
+        }
+        const eventTs =
+          input.eventTs === null
+            ? lastEventTs
+            : lastEventTs === null || isSlackTsAfter(input.eventTs, lastEventTs)
+              ? input.eventTs
+              : lastEventTs;
+        if (input.on === present) {
+          // Nothing shows differently; the event is remembered all the same,
+          // a reaction taken back that Zeke never had as a removed row.
+          yield* tx
+            .execute(
+              sql`insert into ${slackReactions}
+                  (workspace_id, channel_id, message_id, emoji, slack_person_id, user_id,
+                    removed, event_ts)
+                values (${linked.workspaceId}::uuid, ${linked.channelId}::uuid, ${messageId}::uuid,
+                  ${input.emoji}, ${slackPersonId}::uuid, null, true, ${eventTs})
+                on conflict (message_id, emoji, slack_person_id)
+                do update set event_ts = excluded.event_ts`,
+            )
+            .pipe(Effect.mapError(toDatabaseError));
           return { kind: "unchanged" } as const;
         }
         if (input.on && Number(facts.emoji_count ?? 0) >= maxReactionsPerMessage) {
           return { kind: "full" } as const;
         }
-        const row =
-          matchedUserId === null
-            ? input.on
-              ? sql`insert into ${slackReactions}
-                  (workspace_id, channel_id, message_id, emoji, slack_person_id, created_at)
-                values (${linked.workspaceId}::uuid, ${linked.channelId}::uuid, ${messageId}::uuid,
-                  ${input.emoji}, ${slackPersonId}::uuid, clock_timestamp())
-                returning 1`
-              : sql`delete from ${slackReactions}
-                where message_id = ${messageId}::uuid and emoji = ${input.emoji}
-                  and slack_person_id = ${slackPersonId}::uuid
-                returning 1`
-            : input.on
-              ? sql`insert into ${messageReactions}
-                  (workspace_id, channel_id, message_id, emoji, user_id, created_at)
-                values (${linked.workspaceId}::uuid, ${linked.channelId}::uuid, ${messageId}::uuid,
-                  ${input.emoji}, ${matchedUserId}, clock_timestamp())
-                returning 1`
-              : sql`delete from ${messageReactions}
-                where message_id = ${messageId}::uuid and emoji = ${input.emoji}
-                  and user_id = ${matchedUserId}
-                returning 1`;
+        const row = input.on
+          ? sql`insert into ${slackReactions}
+              (workspace_id, channel_id, message_id, emoji, slack_person_id, user_id,
+                removed, event_ts, created_at)
+            values (${linked.workspaceId}::uuid, ${linked.channelId}::uuid, ${messageId}::uuid,
+              ${input.emoji}, ${slackPersonId}::uuid, ${matchedUserId}, false, ${eventTs},
+              clock_timestamp())
+            on conflict (message_id, emoji, slack_person_id)
+            do update set user_id = excluded.user_id, removed = false,
+              event_ts = excluded.event_ts, created_at = excluded.created_at
+            returning 1`
+          : sql`update ${slackReactions}
+            set removed = true, event_ts = ${eventTs}
+            where message_id = ${messageId}::uuid and emoji = ${input.emoji}
+              and slack_person_id = ${slackPersonId}::uuid
+            returning 1`;
         const [stamped] = yield* tx
           .execute<{ readonly change: string | number }>(
             sql`with written as (${row})
@@ -863,6 +1101,7 @@ export const setSlackReaction = (
           messageId,
           place: placeOf(linked, channel.visibility),
           reactorUserId: matchedUserId,
+          added: input.on,
         } as const;
       }),
     );
@@ -881,16 +1120,23 @@ export const setSlackReaction = (
       message: yield* toChannelMessage(drizzle, scope, saved),
       place: written.place,
       reactorUserId: written.reactorUserId,
+      added: written.added,
     };
     return outcome;
   }).pipe(Effect.withSpan("setSlackReaction"));
 
 /**
  * The address of the Slack picture of the workspace's Slack person
- * `personId`, for the server to fetch and answer to `member` (any active
- * member: whoever reads the messages of a linked channel sees its authors'
- * pictures), or `undefined` when there is no such person or no picture.
- * One statement by the primary key.
+ * `personId`, for the server to fetch and answer to `member`, or
+ * `undefined` when there is no such person, no picture, or `member` may
+ * not see it. Whoever may see the People list (`canSeeSlackPeople`: not
+ * a guest) sees every Slack person's picture. A guest sees only the
+ * picture of a Slack person who wrote a message, or has a reaction, in a
+ * channel the guest is in, the only channels a guest reads: one
+ * statement, the person by the primary key, then `exists` through
+ * `messages_slack_author_idx` and `slack_reactions_slack_person_idx`,
+ * each row checked against the guest's `channel_members` row by its
+ * primary key, stopping at the first.
  */
 export const findSlackPersonPicture = (
   member: WorkspaceMember,
@@ -901,10 +1147,30 @@ export const findSlackPersonPicture = (
       return undefined;
     }
     const drizzle = drizzleOf(yield* Database);
+    const inGuestsChannel = (channelId: SQLWrapper) => sql`exists (
+      select 1 from ${channelMembers}
+      where ${channelMembers.channelId} = ${channelId} and ${channelMembers.userId} = ${member.userId})`;
+    const seen = canSeeSlackPeople(member.role)
+      ? undefined
+      : sql`(exists (
+          select 1 from ${messages} as authored
+          where authored.slack_author_id = ${slackPeople.id}
+            and authored.workspace_id = ${member.workspaceId}::uuid
+            and authored.deleted_at is null
+            and ${inGuestsChannel(sql`authored.channel_id`)}
+        ) or exists (
+          select 1 from ${slackReactions} as reacted
+          where reacted.slack_person_id = ${slackPeople.id}
+            and reacted.workspace_id = ${member.workspaceId}::uuid
+            and not reacted.removed
+            and ${inGuestsChannel(sql`reacted.channel_id`)}
+        ))`;
     const [row] = yield* drizzle
       .select({ imageUrl: slackPeople.imageUrl })
       .from(slackPeople)
-      .where(and(eq(slackPeople.id, personId), eq(slackPeople.workspaceId, member.workspaceId)))
+      .where(
+        and(eq(slackPeople.id, personId), eq(slackPeople.workspaceId, member.workspaceId), seen),
+      )
       .pipe(Effect.mapError(toDatabaseError));
     return row?.imageUrl ?? undefined;
   }).pipe(Effect.withSpan("findSlackPersonPicture"));

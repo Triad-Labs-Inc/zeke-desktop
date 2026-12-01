@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "737a5e49-abef-4025-ade8-37643f5f82b6",
+  "id": "d6dbfcb2-2304-47f0-a0b9-e028eff5ac77",
   "prevIds": [
     "80486c90-ca8f-4005-b48c-d3542f7d6dac"
   ],
@@ -263,6 +263,27 @@
       "statementTarget": [
         "index",
         "public",
+        "slack_messages",
+        "slack_messages_skipped_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_messages_skipped_idx",
+        "n|idx|public.slack_messages_skipped_idx",
+        "e|idx|public.slack_messages_skipped_idx",
+        "n|rel|public.slack_messages_skipped_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_messages",
+        "n|sch|public",
+        "n|col|public.slack_messages.workspace_id",
+        "n|col|public.slack_messages.slack_channel_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
         "slack_people",
         "slack_people_authors_due_idx"
       ],
@@ -284,18 +305,19 @@
         "index",
         "public",
         "slack_reactions",
-        "slack_reactions_slack_person_id_idx"
+        "slack_reactions_slack_person_idx"
       ],
       "writes": [
-        "s|idx|public.slack_reactions_slack_person_id_idx",
-        "n|idx|public.slack_reactions_slack_person_id_idx",
-        "e|idx|public.slack_reactions_slack_person_id_idx",
-        "n|rel|public.slack_reactions_slack_person_id_idx"
+        "s|idx|public.slack_reactions_slack_person_idx",
+        "n|idx|public.slack_reactions_slack_person_idx",
+        "e|idx|public.slack_reactions_slack_person_idx",
+        "n|rel|public.slack_reactions_slack_person_idx"
       ],
       "reads": [
         "n|tbl|public.slack_reactions",
         "n|sch|public",
-        "n|col|public.slack_reactions.slack_person_id"
+        "n|col|public.slack_reactions.slack_person_id",
+        "n|col|public.slack_reactions.user_id"
       ]
     },
     {
@@ -436,6 +458,29 @@
         "n|col|public.slack_reactions.slack_person_id",
         "n|col|public.slack_people.id",
         "e|uniqueness|public.slack_people.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_reactions"
+      ],
+      "writes": [
+        "s|fk|public.slack_reactions.slack_reactions_user_id_users_id_fkey",
+        "n|fk|public.slack_reactions.slack_reactions_user_id_users_id_fkey",
+        "e|fk|public.slack_reactions.slack_reactions_user_id_users_id_fkey",
+        "n|con|public.slack_reactions.slack_reactions_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.slack_reactions",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.slack_reactions.user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
       ]
     },
     {
@@ -826,6 +871,38 @@
       "row": {
         "schema": "public",
         "table": "slack_messages",
+        "name": "skipped_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_messages",
+        "name": "version_ts",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_messages",
         "name": "created_at",
         "type": "timestamp with time zone",
         "typeSchema": null,
@@ -990,6 +1067,54 @@
         "type": "uuid",
         "typeSchema": null,
         "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_reactions",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_reactions",
+        "name": "removed",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_reactions",
+        "name": "event_ts",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
         "dimensions": 0,
         "default": null,
         "generated": null,
@@ -1168,6 +1293,37 @@
       "op": "create",
       "row": {
         "schema": "public",
+        "table": "slack_messages",
+        "name": "slack_messages_skipped_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "slack_channel_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"skipped_at\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
         "table": "slack_people",
         "name": "slack_people_authors_due_idx",
         "nameExplicit": true,
@@ -1193,11 +1349,18 @@
       "row": {
         "schema": "public",
         "table": "slack_reactions",
-        "name": "slack_reactions_slack_person_id_idx",
+        "name": "slack_reactions_slack_person_idx",
         "nameExplicit": true,
         "columns": [
           {
             "value": "slack_person_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "user_id",
             "isExpression": false,
             "asc": true,
             "nullsFirst": false,
@@ -1339,6 +1502,26 @@
       "row": {
         "schema": "public",
         "table": "slack_reactions",
+        "name": "slack_reactions_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_reactions",
         "name": "slack_reactions_message_fkey",
         "nameExplicit": true,
         "columns": [
@@ -1459,7 +1642,7 @@
         "schema": "public",
         "table": "slack_messages",
         "name": "slack_messages_shape_check",
-        "value": "\"message_id\" is not null or \"deleted_at\" is not null",
+        "value": "\"message_id\" is not null or \"deleted_at\" is not null or \"skipped_at\" is not null",
         "entityType": "checks"
       }
     },
@@ -1470,6 +1653,16 @@
         "table": "slack_messages",
         "name": "slack_messages_ts_check",
         "value": "\"slack_ts\" ~ '^[0-9]{1,12}\\.[0-9]{1,9}$'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_messages",
+        "name": "slack_messages_version_check",
+        "value": "\"version_ts\" is null or \"version_ts\" ~ '^[0-9]{1,12}\\.[0-9]{1,9}$'",
         "entityType": "checks"
       }
     },
@@ -1500,6 +1693,16 @@
         "table": "slack_reactions",
         "name": "slack_reactions_emoji_check",
         "value": "octet_length(\"emoji\") between 1 and 128",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_reactions",
+        "name": "slack_reactions_event_ts_check",
+        "value": "\"event_ts\" is null or \"event_ts\" ~ '^[0-9]{1,12}\\.[0-9]{1,9}$'",
         "entityType": "checks"
       }
     }

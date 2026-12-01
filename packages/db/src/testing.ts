@@ -12,7 +12,7 @@
 
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import { isAlwaysInGeneral } from "@zeke/shared/workspacePermissions";
-import { and, eq, inArray, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import {
   Database,
@@ -27,7 +27,9 @@ import {
   messageFiles,
   messages,
   slackChannelReads,
+  slackChannels,
   slackInbox,
+  slackMessages,
   slackOAuthAttempts,
   slackPauses,
   slackPeople,
@@ -652,3 +654,59 @@ export const endSlackInboxLeasesForTests = (
       .where(inArray(slackInbox.id, [...ids]))
       .pipe(Effect.mapError(toDatabaseError));
   });
+
+/**
+ * Marks Slack channel `slackChannelId` private in Zeke's rows, leaving its
+ * links as they are: what a channel read does before a link is turned
+ * off. For tests only: shipped code turns a public channel's link off in
+ * the same write.
+ */
+export const markSlackChannelPrivateForTests = (input: {
+  readonly workspaceId: string;
+  readonly slackChannelId: string;
+}): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackChannels)
+      .set({ isPrivate: true })
+      .where(
+        and(
+          eq(slackChannels.workspaceId, input.workspaceId),
+          eq(slackChannels.slackChannelId, input.slackChannelId),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** The `ts`es of a workspace's Slack messages Zeke did not carry (files alone). For tests only. */
+export const skippedSlackMessagesForTests = (
+  workspaceId: string,
+): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .select({ slackTs: slackMessages.slackTs })
+      .from(slackMessages)
+      .where(and(eq(slackMessages.workspaceId, workspaceId), isNotNull(slackMessages.skippedAt)))
+      .orderBy(slackMessages.slackTs)
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.map((row) => row.slackTs);
+  });
+
+/**
+ * The failure of a statement Postgres refuses for its data (a check
+ * constraint), as an operation would fail with it. For tests only.
+ */
+export const constraintFailureForTests: Effect.Effect<DatabaseError, never, Database> = Effect.gen(
+  function* () {
+    const drizzle = drizzleOf(yield* Database);
+    // `slack_pauses_method_check` refuses the method before anything is written.
+    return yield* drizzle
+      .execute(
+        sql`insert into ${slackPauses} (workspace_id, method, paused_until)
+          values (gen_random_uuid(), ${"Not A Method"}, now())`,
+      )
+      .pipe(Effect.mapError(toDatabaseError), Effect.flip, Effect.orDie);
+  },
+);

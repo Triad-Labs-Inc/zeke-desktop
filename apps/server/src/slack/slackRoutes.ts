@@ -494,6 +494,24 @@ const EventCallback = Schema.Struct({
  */
 const queuedEventTypes = new Set(["message", "reaction_added", "reaction_removed"]);
 
+/**
+ * The Slack channel a queued event is about: a message's `channel`, a
+ * reaction's `item.channel`. Only an event of a linked channel is stored.
+ */
+const QueuedEventChannel = Schema.Struct({
+  event: Schema.Union([
+    Schema.Struct({ channel: Schema.String }),
+    Schema.Struct({ item: Schema.Struct({ channel: Schema.String }) }),
+  ]),
+});
+
+const decodeQueuedEventChannel = Schema.decodeUnknownOption(QueuedEventChannel);
+
+const queuedEventChannelOf = (json: unknown) =>
+  Option.map(decodeQueuedEventChannel(json), ({ event }) =>
+    "channel" in event ? event.channel : event.item.channel,
+  );
+
 const UrlVerification = Schema.Struct({
   type: Schema.Literal("url_verification"),
   challenge: Schema.String.check(Schema.isMaxLength(512)),
@@ -781,11 +799,18 @@ const slackEvents = Effect.gen(function* () {
   // An archive or unarchive comes as a `message` of its subtype: a channel event, worked here.
   if (queuedEventTypes.has(eventType) && Option.isNone(channelEventOf(json))) {
     const { event_id: eventId, event_time: eventTime } = envelope.value;
-    if (eventId === undefined || eventTime === undefined || !Number.isSafeInteger(eventTime)) {
+    const slackChannelId = queuedEventChannelOf(json);
+    if (
+      eventId === undefined ||
+      eventTime === undefined ||
+      !Number.isSafeInteger(eventTime) ||
+      Option.isNone(slackChannelId)
+    ) {
       return received;
     }
     const kept = yield* slack.receiveEvent({
       teamId,
+      slackChannelId: slackChannelId.value,
       eventId,
       eventType,
       eventTime,
