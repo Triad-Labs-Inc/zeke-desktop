@@ -1,0 +1,220 @@
+import type { SlackAuthorView } from "@zeke/shared";
+import { createContext, type ReactNode, use, useMemo, useState } from "react";
+import { avatarTint } from "../lib/avatarTint.ts";
+import { initialOf } from "../lib/initials.ts";
+import { cn } from "../lib/utils.ts";
+import { SlackMark } from "./slack-mark.tsx";
+import { Avatar, AvatarFallback } from "./ui/avatar.tsx";
+import { Button, PlainButton } from "./ui/button.tsx";
+import { createPopoverController, Popover, PopoverContent } from "./ui/popover.tsx";
+
+/**
+ * How someone only in Slack, and a Slack app, look in a message (the
+ * board's "People from Slack"): their Slack name with a small "Slack" tag
+ * (an app: "Slack app", with no mark, and a square picture), their
+ * company after the name when they are of another company, no online dot
+ * (Zeke does not know whether they are there), and, from the name or the
+ * picture, their profile card. A member matched to a Slack person shows as
+ * that member, with none of this.
+ *
+ * Rows stay plain values: a row takes the author as one string
+ * ({@link slackAuthorKeyOf}) and its name and picture are plain buttons;
+ * each list has one profile card ({@link SlackProfiles}), opened against
+ * the button pressed, as its emoji picker is.
+ */
+
+/** A row's Slack author as one string, for a memoised row; `null` for none. */
+export const slackAuthorKeyOf = (author: SlackAuthorView | undefined) =>
+  author === undefined ? null : JSON.stringify(author);
+
+/** A row's Slack author back from {@link slackAuthorKeyOf}. */
+export const slackAuthorOfKey = (key: string | null): SlackAuthorView | null =>
+  key === null ? null : (JSON.parse(key) as SlackAuthorView);
+
+/** The tint of someone only in Slack: from their Slack person's id, never a member's. */
+const tintOf = (author: SlackAuthorView) => avatarTint(`slack:${author.slackPersonId}`);
+
+/**
+ * What opens the list's profile card, or nothing for "Invite to Zeke":
+ * the app shell sets it for someone who may invite, else `null`.
+ */
+export const SlackInviteContext = createContext<(() => void) | null>(null);
+
+interface ProfilePayload {
+  readonly author: SlackAuthorView;
+  readonly opener: HTMLElement;
+}
+
+const SlackProfileContext = createContext<((payload: ProfilePayload) => void) | null>(null);
+
+/** The small tag after the name: "Slack" with Slack's mark, or "Slack app". */
+export function SlackTag({ kind }: { kind: SlackAuthorView["kind"] }) {
+  return (
+    <span className="inline-flex h-[18px] shrink-0 items-center gap-1 self-center rounded-sm bg-muted px-1.5 text-[11px]/[14px] font-medium text-muted-foreground">
+      {kind === "person" ? <SlackMark className="size-[9px] text-slack-mark" /> : null}
+      {kind === "person" ? "Slack" : "Slack app"}
+    </span>
+  );
+}
+
+/** Their initial on their tint, round for a person, square for an app. */
+function SlackAvatar({ author, size }: { author: SlackAuthorView; size?: "default" | "profile" }) {
+  const square = author.kind === "app";
+  return (
+    <Avatar
+      aria-hidden="true"
+      className={cn(square && "rounded-lg", size === "profile" && "size-11 text-[17px]")}
+    >
+      <AvatarFallback className={cn(square ? "rounded-lg bg-muted" : tintOf(author))}>
+        {initialOf(author.name)}
+      </AvatarFallback>
+    </Avatar>
+  );
+}
+
+/** The picture at the start of a message's group: a button that opens their profile card. */
+export function SlackAuthorAvatar({ author }: { author: SlackAuthorView }) {
+  const open = use(SlackProfileContext);
+  return (
+    <PlainButton
+      variant="inline"
+      size="inline"
+      // Named by the name beside it; this is the same card.
+      tabIndex={-1}
+      aria-hidden="true"
+      className="h-8 shrink-0 rounded-full"
+      onClick={(event) => open?.({ author, opener: event.currentTarget })}
+    >
+      <SlackAvatar author={author} />
+    </PlainButton>
+  );
+}
+
+/** The name at the start of a message's group, its company and its tag. */
+export function SlackAuthorName({ author }: { author: SlackAuthorView }) {
+  const open = use(SlackProfileContext);
+  return (
+    <>
+      <PlainButton
+        variant="inline"
+        size="inline"
+        aria-haspopup="dialog"
+        className="truncate font-semibold hover:underline"
+        onClick={(event) => open?.({ author, opener: event.currentTarget })}
+      >
+        {author.name}
+      </PlainButton>
+      {author.company === null ? null : (
+        <span className="shrink-0 truncate text-sm text-muted-foreground">· {author.company}</span>
+      )}
+      <SlackTag kind={author.kind} />
+    </>
+  );
+}
+
+/** The first word of a name, for the card's sentence. */
+const firstNameOf = (name: string) => name.trim().split(/\s+/)[0] ?? name;
+
+/** A profile card's content: who they are, and "Invite to Zeke" for someone who may invite. */
+export function SlackProfileCard({
+  author,
+  onInvite,
+}: {
+  author: SlackAuthorView;
+  onInvite: (() => void) | null;
+}) {
+  const isPerson = author.kind === "person";
+  return (
+    <div className="flex flex-col gap-3.5">
+      <div className="flex items-center gap-3">
+        <SlackAvatar author={author} size="profile" />
+        <div className="flex min-w-0 flex-col">
+          <p className="truncate font-display text-base/[22px] font-bold">{author.name}</p>
+          <p className="flex items-center gap-[5px] text-[13px]/[18px] text-muted-foreground">
+            {isPerson ? <SlackMark className="size-2.5 text-slack-mark" /> : null}
+            <span className="truncate">
+              {isPerson ? "Only in Slack" : "Slack app"}
+              {author.company === null ? "" : ` · ${author.company}`}
+            </span>
+          </p>
+        </div>
+      </div>
+      <p className="text-[13px]/[19px] text-muted-foreground">
+        {isPerson
+          ? `${firstNameOf(author.name)} writes from Slack and sees your replies there. No direct messages from Zeke yet.`
+          : "An app in Slack. Its buttons and menus work only in Slack."}
+      </p>
+      {isPerson && onInvite !== null ? (
+        <Button variant="outline" className="h-8 w-full" onClick={onInvite}>
+          Invite to Zeke
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * A list's one profile card, and the context its rows open it through.
+ * Wrap the list's rows: the card renders after them.
+ */
+export function SlackProfiles({ children }: { children: ReactNode }) {
+  const [controller] = useState(() => createPopoverController<ProfilePayload>());
+  const open = useMemo(
+    () => (payload: ProfilePayload) => void controller.open({ payload, anchor: payload.opener }),
+    [controller],
+  );
+  const invite = use(SlackInviteContext);
+  return (
+    <>
+      <SlackProfileContext value={open}>{children}</SlackProfileContext>
+      <Popover controller={controller}>
+        <PopoverContent<ProfilePayload>
+          aria-label="Profile"
+          side="bottom"
+          align="start"
+          finalFocus={() => {
+            const opener = controller.getPayload()?.opener;
+            return opener?.isConnected === true ? opener : undefined;
+          }}
+          className="w-[300px] rounded-xl p-[18px]"
+        >
+          {(state) =>
+            state.open && state.payload !== undefined ? (
+              <SlackProfileCard
+                author={state.payload.author}
+                onInvite={
+                  invite === null
+                    ? null
+                    : () => {
+                        controller.close();
+                        invite();
+                      }
+                }
+              />
+            ) : null
+          }
+        </PopoverContent>
+      </Popover>
+    </>
+  );
+}
+
+/** "Open in Slack" under an app's message whose buttons and menus work only there. */
+export function OpenInSlack({
+  url,
+  onOpenLink,
+}: {
+  url: string;
+  onOpenLink: (url: string) => void;
+}) {
+  return (
+    <PlainButton
+      variant="inline"
+      size="inline"
+      className="self-start text-[13px]/5 text-muted-foreground underline decoration-1 [text-underline-position:from-font]"
+      onClick={() => onOpenLink(url)}
+    >
+      Open in Slack
+    </PlainButton>
+  );
+}

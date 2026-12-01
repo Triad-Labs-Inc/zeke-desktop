@@ -67,10 +67,20 @@ import {
 import { MessageText } from "./message-text.tsx";
 import { FileTileList } from "./file-tile.tsx";
 import { filesKeyOf, filesNotCarriedOverHeight, filesOfKey } from "../lib/messageFiles.ts";
+
+/** The height of "Open in Slack" under an app's message, for the row's estimate. */
+const openInSlackHeight = 20;
 import { FilesNotCarriedOver, MessageFiles } from "./message-files.tsx";
 import { useFilesHeight } from "../lib/filesWidth.ts";
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
+import {
+  OpenInSlack,
+  SlackAuthorAvatar,
+  SlackAuthorName,
+  slackAuthorKeyOf,
+  slackAuthorOfKey,
+} from "./slack-profile.tsx";
 import { AvatarGroup } from "./ui/avatar.tsx";
 import { Button } from "./ui/button.tsx";
 import {
@@ -229,6 +239,8 @@ export function MessageRows({
         readerId={viewerId}
         authorId={message.author?.userId ?? null}
         authorName={message.author?.name ?? null}
+        slackAuthorKey={slackAuthorKeyOf(message.slackAuthor)}
+        openInSlack={message.openInSlack ?? null}
         sentAt={message.sentAt}
         when={when}
         startsGroup={startsGroup}
@@ -524,6 +536,8 @@ const MessageRow = memo(function MessageRow({
   readerId,
   authorId,
   authorName,
+  slackAuthorKey,
+  openInSlack,
   sentAt,
   when,
   startsGroup,
@@ -581,6 +595,10 @@ const MessageRow = memo(function MessageRow({
   authorId: string | null;
   /** `null` for an account that no longer exists. */
   authorName: string | null;
+  /** Someone only in Slack, or a Slack app, as `slackAuthorKeyOf` writes them; `null` for a member. */
+  slackAuthorKey: string | null;
+  /** An app's message's Slack address, for "Open in Slack"; `null` for none. */
+  openInSlack: string | null;
   sentAt: string;
   /** The time beside the name at the start of a group (`MessageLayout.when`). */
   when: string;
@@ -644,7 +662,8 @@ const MessageRow = memo(function MessageRow({
     [editedAt, deleting],
   );
   const onBand = threadIsOpen || isEditing;
-  const name = authorName ?? deletedAccountName;
+  const slackAuthor = useMemo(() => slackAuthorOfKey(slackAuthorKey), [slackAuthorKey]);
+  const name = authorName ?? slackAuthor?.name ?? deletedAccountName;
   const mentions = useMemo(() => mentionNamesOf(mentionsKey, readerId), [mentionsKey, readerId]);
   const editFailedShown = editStatus === "failed" && !isEditing;
   const draftLineShown = !editFailedShown && draftNotSaved && !isEditing;
@@ -666,6 +685,7 @@ const MessageRow = memo(function MessageRow({
     (showsText || isEditing ? 0 : 22) +
     filesHeight +
     (filesNotCopied > 0 ? filesNotCarriedOverHeight : 0) +
+    (openInSlack === null ? 0 : openInSlackHeight) +
     (hasThreadLine ? threadLineHeight : 0) +
     (showsReactions ? reactionsHeight : 0);
   return (
@@ -706,7 +726,11 @@ const MessageRow = memo(function MessageRow({
         )}
       >
         {startsGroup ? (
-          <InitialAvatar userId={authorId} name={authorName} />
+          slackAuthor === null ? (
+            <InitialAvatar userId={authorId} name={authorName} />
+          ) : (
+            <SlackAuthorAvatar author={slackAuthor} />
+          )
         ) : (
           <>
             {/* Not shown, so a screen reader reads who wrote each message. */}
@@ -733,14 +757,18 @@ const MessageRow = memo(function MessageRow({
         <div className="flex max-w-[720px] min-w-0 flex-1 flex-col">
           {startsGroup && !isEditing ? (
             <p className="flex min-w-0 items-baseline gap-2">
-              <span
-                className={cn(
-                  "truncate font-semibold",
-                  authorName === null && "font-normal text-muted-foreground italic",
-                )}
-              >
-                {name}
-              </span>
+              {slackAuthor === null ? (
+                <span
+                  className={cn(
+                    "truncate font-semibold",
+                    authorName === null && "font-normal text-muted-foreground italic",
+                  )}
+                >
+                  {name}
+                </span>
+              ) : (
+                <SlackAuthorName author={slackAuthor} />
+              )}
               <time dateTime={sentAt} className="shrink-0 text-xs/[22px] text-muted-foreground">
                 {when}
               </time>
@@ -783,6 +811,7 @@ const MessageRow = memo(function MessageRow({
             sentAt={sentAt}
           />
           <FilesNotCarriedOver count={filesNotCopied} />
+          {openInSlack === null ? null : <OpenInSlack url={openInSlack} onOpenLink={onOpenLink} />}
           {editFailedShown ? (
             <FailedChangeLine
               messageId={messageId}

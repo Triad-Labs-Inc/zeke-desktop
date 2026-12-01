@@ -56,6 +56,14 @@ const dayNumber = (date: Date) =>
   date.getFullYear() * 10_000 + (date.getMonth() + 1) * 100 + date.getDate();
 
 /**
+ * Who wrote a message, for grouping: the member's user id, someone only in
+ * Slack's Slack person (never a user id), or `null` for an account deleted.
+ */
+const authorKeyOf = (message: MessageViewEncoded) =>
+  message.author?.userId ??
+  (message.slackAuthor === undefined ? null : `slack:${message.slackAuthor.slackPersonId}`);
+
+/**
  * The layout of `messages`, oldest first, in one pass. A message starts a
  * group when it is the first of its day, when its author differs from the
  * one before, when more than {@link groupWindowMs} passed since the one
@@ -110,9 +118,9 @@ export function layoutMessages(
       previous.message.event !== null ||
       message.deleted ||
       previous.message.deleted ||
-      message.author === null ||
-      previous.message.author === null ||
-      message.author.userId !== previous.message.author.userId ||
+      authorKeyOf(message) === null ||
+      authorKeyOf(previous.message) === null ||
+      authorKeyOf(message) !== authorKeyOf(previous.message) ||
       time - previous.time > groupWindowMs ||
       (hasFiles(previous.message) && hasFiles(message) && message.text === "");
     layout.push({
