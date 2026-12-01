@@ -51,9 +51,11 @@ import { WorkspaceId, workspacePath } from "./Workspaces.ts";
  * The Slack workspace's channels: `GET workspaceSlackChannelsPath` pages
  * them ({@link SlackChannelsPage}), for everyone but guests, each with its
  * link to a Zeke channel and whether that link needs attention;
- * `POST workspaceSlackLinksPath` links one ({@link LinkSlackChannelRequest})
- * and `DELETE workspaceSlackLinkPath` unlinks it, both for owners and
- * admins. Refresh reads the channels from Slack again too. No answer
+ * `GET workspaceSlackLinkChoicesPath` answers where one may be linked
+ * ({@link SlackLinkChoices}), `POST workspaceSlackLinksPath` links it
+ * ({@link LinkSlackChannelRequest}) and `DELETE workspaceSlackLinkPath`
+ * unlinks it, all for owners and admins; a link and an unlink answer the
+ * row as it is then. Refresh reads the channels from Slack again too. No answer
  * carries a Slack id: a channel's `id` is Zeke's own.
  */
 
@@ -97,6 +99,14 @@ export const workspaceSlackChannelsPath = (workspaceId: string) =>
 /** `POST` links a Slack channel to a Zeke channel (owners and admins). */
 export const workspaceSlackLinksPath = (workspaceId: string) =>
   `${workspaceSlackPath(workspaceId)}/links`;
+
+/**
+ * `GET` answers the Zeke channels an owner or admin may link the Slack
+ * channel `?slackChannelId=` (the Channels tab's row) to
+ * ({@link SlackLinkChoices}).
+ */
+export const workspaceSlackLinkChoicesPath = (workspaceId: string, slackChannelId: string) =>
+  `${workspaceSlackPath(workspaceId)}/link-choices?${new URLSearchParams({ slackChannelId }).toString()}`;
 
 /** `DELETE` turns one link off (owners and admins). */
 export const workspaceSlackLinkPath = (workspaceId: string, linkId: string) =>
@@ -434,6 +444,12 @@ export const SlackChannelLinked = Schema.TaggedStruct("SlackChannelLinked", {
   channelId: ChannelId,
   /** Whether that channel was made with the link. */
   created: Schema.Boolean,
+  /**
+   * The Channels tab's row as it is after the link, for the person who
+   * linked, or `null` when the tab no longer lists it for them. Missing
+   * from a server before it: the app loads the tab again instead.
+   */
+  channel: Schema.optionalKey(Schema.NullOr(SlackChannel)),
 });
 
 export type SlackChannelLinked = typeof SlackChannelLinked.Type;
@@ -445,9 +461,32 @@ export type SlackChannelLinked = typeof SlackChannelLinked.Type;
  */
 export const SlackChannelUnlinked = Schema.TaggedStruct("SlackChannelUnlinked", {
   channelId: Schema.NullOr(ChannelId),
+  /** The Channels tab's row as it is after the unlink, as {@link SlackChannelLinked} says. */
+  channel: Schema.optionalKey(Schema.NullOr(SlackChannel)),
 });
 
 export type SlackChannelUnlinked = typeof SlackChannelUnlinked.Type;
+
+/** A Zeke channel the link dialog offers, with how many people are in it. */
+export const SlackLinkChoice = Schema.Struct({
+  id: ChannelId,
+  name: Schema.String,
+  visibility: Schema.Literals(["public", "private"]),
+  memberCount: Schema.Number,
+});
+
+export type SlackLinkChoice = typeof SlackLinkChoice.Type;
+
+/**
+ * `GET workspaceSlackLinkChoicesPath`: the named channels the person is in
+ * that may take the link, by name: in no active link, private ones only
+ * for a private Slack channel.
+ */
+export const SlackLinkChoices = Schema.TaggedStruct("SlackLinkChoices", {
+  channels: Schema.Array(SlackLinkChoice),
+});
+
+export type SlackLinkChoices = typeof SlackLinkChoices.Type;
 
 /**
  * This server has no Slack app set up: its four Slack secrets are not
@@ -552,4 +591,3 @@ export class SlackLinkNotFound extends Schema.TaggedError<
   SlackLinkNotFound,
   { readonly brand: unique symbol }
 >()("SlackLinkNotFound", { message: Schema.String }) {}
-

@@ -9,6 +9,7 @@ import {
   type EncryptedSlackToken,
   endSlackConnectAttempt,
   findSlackAccountToken,
+  findSlackChannelRow,
   findSlackConnectFinish,
   findSlackLinkToRead,
   findSlackConnection,
@@ -17,6 +18,7 @@ import {
   finishSlackConnect,
   holdSlackConnectResult,
   linkSlackChannel,
+  listSlackLinkChoices,
   listDueSlackChannelsReads,
   listDueSlackPeopleReads,
   listSlackChannels,
@@ -58,7 +60,9 @@ import {
   MemberNotFound,
   SlackAlreadyConnected,
   SlackChannelNotFound,
+  type SlackChannel,
   type SlackChannelsPage,
+  type SlackLinkChoices,
   type SlackConnection,
   SlackConnectNotFound,
   type SlackConnectStarted,
@@ -526,7 +530,10 @@ export class Slack extends Context.Service<
       member: WorkspaceMember,
       request: LinkSlackChannelRequest,
     ) => Effect.Effect<
-      SlackLinkMade,
+      SlackLinkMade & {
+        /** The tab's row after the link, `null` if not listed for them, `undefined` if unread. */
+        readonly channel: SlackChannel | null | undefined;
+      },
       | SlackNotSetUp
       | SlackChannelNotFound
       | SlackLinkTaken
@@ -547,8 +554,22 @@ export class Slack extends Context.Service<
         readonly channelId: string;
         readonly visibility: ChannelVisibility;
         readonly seenByActor: boolean;
+        /** The tab's row after the unlink, as `link` answers it. */
+        readonly channel: SlackChannel | null | undefined;
       },
       SlackLinkNotFound | WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
+    >;
+
+    /**
+     * The Zeke channels an owner or admin may link the Slack channel (the
+     * tab's row) to, read when the link dialog opens.
+     */
+    readonly linkChoices: (
+      member: WorkspaceMember,
+      slackChannelId: string,
+    ) => Effect.Effect<
+      SlackLinkChoices,
+      SlackChannelNotFound | WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
     >;
 
     /**
@@ -639,6 +660,7 @@ export class Slack extends Context.Service<
     channels: () => Effect.fail(workspacesUnavailable),
     link: () => Effect.fail(workspacesUnavailable),
     unlink: () => Effect.fail(workspacesUnavailable),
+    linkChoices: () => Effect.fail(workspacesUnavailable),
     channelChanged: () => Effect.fail(workspacesUnavailable),
     personChanged: () => Effect.fail(workspacesUnavailable),
     withAccountToken: () => Effect.fail(workspacesUnavailable),
@@ -1069,6 +1091,18 @@ export class Slack extends Context.Service<
         };
       });
 
+    /**
+     * The Channels tab's row as `member` sees it after their link or
+     * unlink committed, for the answer: `null` when it is no longer theirs
+     * to see, `undefined` when it could not be read (the app loads the tab
+     * again, as for a server before the answer carried it).
+     */
+    const rowAfterChange = (member: WorkspaceMember, slackChannelRowId: string) =>
+      run(findSlackChannelRow(member, slackChannelRowId)).pipe(
+        Effect.map((row): SlackChannel | null => row ?? null),
+        Effect.orElseSucceed(() => undefined),
+      );
+
     /** A read of the workspace's people after a request, within the background's time. */
     const readPeopleSoon = (workspaceId: string) =>
       setUp === undefined
@@ -1387,14 +1421,27 @@ export class Slack extends Context.Service<
               ),
             );
           }
-          return made;
+          return { ...made, channel: yield* rowAfterChange(member, request.slackChannelId) };
         }),
 
       unlink: (member, linkId) =>
-        run(unlinkSlackChannel(member, linkId)).pipe(
+        Effect.gen(function* () {
+          const ended = yield* run(unlinkSlackChannel(member, linkId)).pipe(
+            Effect.catchTags({
+              ...writeFailures,
+              SlackLinkMissing: () => Effect.fail(linkNotFound),
+            }),
+          );
+          return { ...ended, channel: yield* rowAfterChange(member, ended.slackChannelRowId) };
+        }),
+
+      linkChoices: (member, slackChannelId) =>
+        run(listSlackLinkChoices(member, slackChannelId)).pipe(
+          Effect.map((channels) => ({ _tag: "SlackLinkChoices" as const, channels })),
           Effect.catchTags({
-            ...writeFailures,
-            SlackLinkMissing: () => Effect.fail(linkNotFound),
+            ...databaseFailures,
+            WorkspaceRoleNotAllowed: writeFailures.WorkspaceRoleNotAllowed,
+            SlackChannelMissing: () => Effect.fail(slackChannelNotFound),
           }),
         ),
 

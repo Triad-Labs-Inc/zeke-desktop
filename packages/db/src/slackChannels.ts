@@ -1035,35 +1035,15 @@ const listedChannels = <T extends PgSelect>(
 const earlierLinks = alias(slackLinks, "earlier_links");
 
 /**
- * One page of the Channels tab, for everyone but guests
- * (`canSeeSlackPeople`, the People tab's rule): the channels
- * {@link listedChannels} lists, by name, after `after`, at most `limit`,
- * those whose name holds `query` when it is not empty, each with its
- * active link and why the link needs attention, or why Zeke turned its
- * link off. The page walks
+ * The rows {@link listedChannels} lists for `member` that `filter` keeps,
+ * by name, at most `limit`, each with its active link and why the link
+ * needs attention, or why Zeke turned its link off. The page walks
  * `slack_channels_listed_idx` in order; each row adds its link's and Zeke
- * channel's primary-key reads and one membership check. Also answers the
- * next page's cursor.
+ * channel's primary-key reads and one membership check.
  */
-export const listSlackChannels = (
-  member: WorkspaceMember,
-  input: {
-    readonly query: string;
-    readonly after: SlackChannelsCursor | null;
-    readonly limit: number;
-  },
-): Effect.Effect<
-  { readonly channels: ReadonlyArray<SlackChannelRow>; readonly next: SlackChannelsCursor | null },
-  WorkspaceRoleNotAllowed | DatabaseError,
-  Database
-> =>
+const selectChannelRows = (member: WorkspaceMember, filter: SQL | undefined, limit: number) =>
   Effect.gen(function* () {
-    if (!canSeeSlackPeople(member.role)) {
-      return yield* new WorkspaceRoleNotAllowed();
-    }
     const drizzle = drizzleOf(yield* Database);
-    const query = input.query.replaceAll("\u0000", "").trim();
-    const after = input.after;
     const rows = yield* listedChannels(
       drizzle
         .select({
@@ -1092,50 +1072,102 @@ export const listSlackChannels = (
         .from(slackChannels)
         .$dynamic(),
       member,
+      filter,
+    )
+      .orderBy(asc(slackChannels.name), asc(slackChannels.id))
+      .limit(limit)
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.map((row): SlackChannelRow => ({
+      id: row.id,
+      name: row.name,
+      isPrivate: row.isPrivate,
+      isShared: row.isShared,
+      isArchived: row.isArchived,
+      memberCount: row.memberCount,
+      link:
+        row.linkId === null
+          ? null
+          : {
+              id: row.linkId,
+              channel:
+                row.channelId !== null &&
+                row.channelName !== null &&
+                row.channelVisibility !== null &&
+                (row.channelVisibility === "public" || row.inChannel)
+                  ? {
+                      id: row.channelId,
+                      name: row.channelName,
+                      visibility: row.channelVisibility,
+                    }
+                  : null,
+              attention: attentionOf(row),
+            },
+      unlinkedReason: row.unlinkedNowPrivate ? ("now-private" as const) : null,
+    }));
+  });
+
+/**
+ * One page of the Channels tab, for everyone but guests
+ * (`canSeeSlackPeople`, the People tab's rule): the channels
+ * {@link listedChannels} lists, by name, after `after`, at most `limit`,
+ * those whose name holds `query` when it is not empty
+ * ({@link selectChannelRows}). Also answers the next page's cursor.
+ */
+export const listSlackChannels = (
+  member: WorkspaceMember,
+  input: {
+    readonly query: string;
+    readonly after: SlackChannelsCursor | null;
+    readonly limit: number;
+  },
+): Effect.Effect<
+  { readonly channels: ReadonlyArray<SlackChannelRow>; readonly next: SlackChannelsCursor | null },
+  WorkspaceRoleNotAllowed | DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    if (!canSeeSlackPeople(member.role)) {
+      return yield* new WorkspaceRoleNotAllowed();
+    }
+    const query = input.query.replaceAll("\u0000", "").trim();
+    const after = input.after;
+    const rows = yield* selectChannelRows(
+      member,
       and(
         query === "" ? undefined : sql`${slackChannels.name} ilike ${containsPattern(query)}`,
         after === null || !uuidShape.test(after.id)
           ? undefined
           : sql`(${slackChannels.name}, ${slackChannels.id}) > (${after.name}, ${after.id}::uuid)`,
       ),
-    )
-      .orderBy(asc(slackChannels.name), asc(slackChannels.id))
-      .limit(input.limit + 1)
-      .pipe(Effect.mapError(toDatabaseError));
+      input.limit + 1,
+    );
     const page = rows.slice(0, input.limit);
     const last = page.at(-1);
     return {
-      channels: page.map((row) => ({
-        id: row.id,
-        name: row.name,
-        isPrivate: row.isPrivate,
-        isShared: row.isShared,
-        isArchived: row.isArchived,
-        memberCount: row.memberCount,
-        link:
-          row.linkId === null
-            ? null
-            : {
-                id: row.linkId,
-                channel:
-                  row.channelId !== null &&
-                  row.channelName !== null &&
-                  row.channelVisibility !== null &&
-                  (row.channelVisibility === "public" || row.inChannel)
-                    ? {
-                        id: row.channelId,
-                        name: row.channelName,
-                        visibility: row.channelVisibility,
-                      }
-                    : null,
-                attention: attentionOf(row),
-              },
-        unlinkedReason: row.unlinkedNowPrivate ? ("now-private" as const) : null,
-      })),
+      channels: page,
       next:
         rows.length > input.limit && last !== undefined ? { name: last.name, id: last.id } : null,
     };
   }).pipe(Effect.withSpan("listSlackChannels"));
+
+/**
+ * The Channels tab's row `slackChannelRowId` as `member` sees it now, or
+ * `undefined` when the tab does not list it for them (a guest, or a
+ * private channel that is not theirs): what a link or an unlink answers,
+ * so the tab shows the change at once. One statement, by the row's
+ * primary key.
+ */
+export const findSlackChannelRow = (
+  member: WorkspaceMember,
+  slackChannelRowId: string,
+): Effect.Effect<SlackChannelRow | undefined, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!canSeeSlackPeople(member.role) || !uuidShape.test(slackChannelRowId)) {
+      return undefined;
+    }
+    const [row] = yield* selectChannelRows(member, eq(slackChannels.id, slackChannelRowId), 1);
+    return row;
+  }).pipe(Effect.withSpan("findSlackChannelRow"));
 
 /**
  * How many channels the Channels tab lists for `member` (the rows

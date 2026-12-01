@@ -2,6 +2,7 @@ import { channelNameFromSlack, channelNameMaxLength } from "@zeke/shared/channel
 import { canManageSlack } from "@zeke/shared/workspacePermissions";
 import { and, asc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
+import { alias } from "drizzle-orm/pg-core";
 import {
   Database,
   type DatabaseError,
@@ -30,7 +31,7 @@ import {
   slackWorkspaces,
   workspaceMembers,
 } from "./schema.ts";
-import { isSlackIdShape } from "./slackChannels.ts";
+import { findSlackChannelRow, isSlackIdShape } from "./slackChannels.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import {
   activeMember,
@@ -638,6 +639,79 @@ const linkNew = (member: WorkspaceMember, slackChannelRowId: string) =>
     );
   });
 
+/** A Zeke channel the link dialog offers, with how many people are in it. */
+export interface SlackLinkChoice {
+  readonly id: string;
+  readonly name: string;
+  readonly visibility: "public" | "private";
+  readonly memberCount: number;
+}
+
+/** The most channels the link dialog lists. */
+export const slackLinkChoicesMax = 500;
+
+/**
+ * The Zeke channels the link dialog offers `member` (an owner or admin)
+ * for the Slack channel `slackChannelRowId`, read when the dialog opens,
+ * never from the window's own lists: named channels the person is in
+ * (never a conversation), in no active link, private ones only when the
+ * Slack channel is private, by name, at most {@link slackLinkChoicesMax},
+ * each with how many people are in it. {@link SlackChannelMissing} when
+ * the tab does not list that Slack channel for them, or it is linked, or
+ * not linkable now (deleted, archived, gone). Two statements: the Slack
+ * channel's row, then the channels with their counts.
+ */
+export const listSlackLinkChoices = (
+  member: WorkspaceMember,
+  slackChannelRowId: string,
+): Effect.Effect<
+  ReadonlyArray<SlackLinkChoice>,
+  WorkspaceRoleNotAllowed | SlackChannelMissing | DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    if (!canManageSlack(member.role)) {
+      return yield* new WorkspaceRoleNotAllowed();
+    }
+    const row = yield* findSlackChannelRow(member, slackChannelRowId);
+    if (row === undefined || row.link !== null || row.isArchived) {
+      return yield* new SlackChannelMissing();
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const counts = alias(channelMembers, "counted_members");
+    const rows = yield* drizzle
+      .select({
+        id: channels.id,
+        name: channels.name,
+        visibility: channels.visibility,
+        memberCount: sql<number>`(select count(*)::int from ${channelMembers} as "counted_members"
+          where ${counts.channelId} = ${channels.id})`,
+      })
+      .from(channels)
+      .innerJoin(
+        channelMembers,
+        and(
+          eq(channelMembers.channelId, channels.id),
+          eq(channelMembers.workspaceId, channels.workspaceId),
+          eq(channelMembers.userId, member.userId),
+        ),
+      )
+      .where(
+        and(
+          eq(channels.workspaceId, member.workspaceId),
+          eq(channels.kind, "channel"),
+          row.isPrivate ? eq(channels.visibility, "private") : undefined,
+          sql`not exists (select 1 from ${slackLinks}
+            where ${slackLinks.channelId} = ${channels.id} and ${slackLinks.status} = 'active')`,
+        ),
+      )
+      .orderBy(asc(channels.name))
+      .limit(slackLinkChoicesMax)
+      .pipe(Effect.mapError(toDatabaseError));
+    // A named channel always has its name.
+    return rows.map((choice) => ({ ...choice, name: choice.name ?? "" }));
+  }).pipe(Effect.withSpan("listSlackLinkChoices"));
+
 /**
  * Turns the workspace's active link `linkId` off: an owner or admin only.
  * The Zeke channel and its messages stay, as a normal channel; the row
@@ -655,6 +729,8 @@ export const unlinkSlackChannel = (
     readonly visibility: ChannelVisibility;
     /** Whether the person who unlinked can see that channel: a private one only if in it. */
     readonly seenByActor: boolean;
+    /** The Channels tab's row of the Slack channel that was linked. */
+    readonly slackChannelRowId: string;
   },
   NotAWorkspaceMember | WorkspaceRoleNotAllowed | SlackLinkMissing | DatabaseError,
   Database
@@ -681,11 +757,21 @@ export const unlinkSlackChannel = (
               eq(slackLinks.status, "active"),
             ),
           )
-          .returning({ channelId: slackLinks.channelId })
+          .returning({ channelId: slackLinks.channelId, slackChannelId: slackLinks.slackChannelId })
           .pipe(Effect.mapError(toDatabaseError));
         if (ended === undefined) {
           return yield* new SlackLinkMissing();
         }
+        const [slackChannel] = yield* tx
+          .select({ id: slackChannels.id })
+          .from(slackChannels)
+          .where(
+            and(
+              eq(slackChannels.workspaceId, member.workspaceId),
+              eq(slackChannels.slackChannelId, ended.slackChannelId),
+            ),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
         const [channel] = yield* tx
           .select({
             visibility: channels.visibility,
@@ -709,6 +795,8 @@ export const unlinkSlackChannel = (
           channelId: ended.channelId,
           visibility,
           seenByActor: visibility === "public" || channel?.isInChannel === true,
+          // The foreign key keeps the row while a link names it.
+          slackChannelRowId: slackChannel?.id ?? "",
         };
       }),
     );
@@ -1059,7 +1147,10 @@ export const findLinkedChannel = (input: {
       )
       .innerJoin(
         channels,
-        and(eq(channels.id, slackLinks.channelId), eq(channels.workspaceId, slackLinks.workspaceId)),
+        and(
+          eq(channels.id, slackLinks.channelId),
+          eq(channels.workspaceId, slackLinks.workspaceId),
+        ),
       )
       .where(
         and(eq(slackLinks.slackChannelId, input.slackChannelId), eq(slackLinks.status, "active")),

@@ -36,10 +36,7 @@ import {
   workspaces,
 } from "./schema.ts";
 import { lockSlackOf } from "./slackLock.ts";
-import {
-  markSlackChannelsPersonReadDue,
-  markSlackChannelsReadDue,
-} from "./slackChannelReads.ts";
+import { markSlackChannelsPersonReadDue, markSlackChannelsReadDue } from "./slackChannelReads.ts";
 import { forgetSlackChannelsOf } from "./slackChannels.ts";
 import { unlinkAllSlackLinks } from "./slackLinks.ts";
 import { endSlackMatchesOf, matchSlackAccountOf } from "./slackPeople.ts";

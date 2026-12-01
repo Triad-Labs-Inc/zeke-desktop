@@ -215,7 +215,9 @@ export const makeChannelsReader = (deps: {
     lease: SlackChannelsLease,
     tokens: ReadonlyArray<SlackReadToken>,
     steps: {
-      readonly waitOrPause: (seconds: number) => Effect.Effect<boolean, DatabaseError | TimeoutError>;
+      readonly waitOrPause: (
+        seconds: number,
+      ) => Effect.Effect<boolean, DatabaseError | TimeoutError>;
       readonly timeForMore: (
         gap: Duration.Duration,
       ) => Effect.Effect<boolean, DatabaseError | TimeoutError>;

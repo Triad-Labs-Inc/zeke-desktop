@@ -14,6 +14,7 @@ import {
   endSlackChannelsRead,
   findChannelAccess,
   findLinkedChannel,
+  findSlackChannelRow,
   findSlackLinkToRead,
   findWorkspaceMember,
   finishSlackConnect,
@@ -26,6 +27,7 @@ import {
   listDueSlackChannelsReads,
   listPublicChannels,
   listSlackChannels,
+  listSlackLinkChoices,
   listSlackLinksToRead,
   markSlackAccountDead,
   markSlackAppUninstalled,
@@ -639,6 +641,7 @@ describe("unlinking", () => {
             channelId: made.channelId,
             visibility: "public",
             seenByActor: true,
+            slackChannelRowId: rowNamed(rows, "design").id,
           });
           const missing = yield* unlinkSlackChannel(owner, made.linkId).pipe(Effect.flip);
           assert.instanceOf(missing, SlackLinkMissing);
@@ -1340,8 +1343,9 @@ describe("a private Slack channel", () => {
           yield* readUsual(team);
           const owner = yield* team.memberOf(team.owner);
           const closed = yield* createChannel(owner, { name: "closed", visibility: "private" });
+          const hiring = rowNamed(yield* tabOf(team, team.owner), "hiring");
           const made = yield* linkSlackChannel(owner, {
-            slackChannelRowId: rowNamed(yield* tabOf(team, team.owner), "hiring").id,
+            slackChannelRowId: hiring.id,
             target: { kind: "existing", channelId: closed.id },
           });
           const ended = yield* unlinkSlackChannel(yield* team.memberOf(team.admin), made.linkId);
@@ -1349,6 +1353,7 @@ describe("a private Slack channel", () => {
             channelId: closed.id,
             visibility: "private",
             seenByActor: false,
+            slackChannelRowId: hiring.id,
           });
         }),
       ),
@@ -2203,5 +2208,68 @@ describe("Slack's rate limit on boundary reads", () => {
         assert.lengthOf(yield* listed(), 1);
       }),
     ),
+  );
+});
+
+const names = (choices: ReadonlyArray<{ readonly name: string }>) =>
+  choices.map((choice) => choice.name);
+
+describe("the link dialog's choices and a row after a change", () => {
+  it.live(
+    "offer the person's channels in no link, private ones for a private Slack channel, with their counts",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          yield* readUsual(team);
+          const owner = yield* team.memberOf(team.owner);
+          const launch = yield* createChannel(owner, { name: "launch", visibility: "public" });
+          yield* addToChannel(team, team.owner, launch.id, team.member);
+          yield* createChannel(owner, { name: "board", visibility: "private" });
+          // Another admin's private channel: not the owner's to offer.
+          const admin = yield* team.memberOf(team.admin);
+          yield* createChannel(admin, { name: "admins", visibility: "private" });
+          const rows = yield* tabOf(team, team.owner);
+          const forDesign = yield* listSlackLinkChoices(owner, rowNamed(rows, "design").id);
+          assert.deepStrictEqual(names(forDesign), ["board", "general", "launch"]);
+          assert.strictEqual(forDesign.find((choice) => choice.name === "launch")?.memberCount, 2);
+          // A private Slack channel: private channels only.
+          assert.deepStrictEqual(
+            names(yield* listSlackLinkChoices(owner, rowNamed(rows, "hiring").id)),
+            ["board"],
+          );
+          // A linked channel is offered no more, and a linked Slack channel has no choices.
+          const made = yield* linkSlackChannel(owner, {
+            slackChannelRowId: rowNamed(rows, "general").id,
+            target: { kind: "existing", channelId: launch.id },
+          });
+          assert.deepStrictEqual(
+            names(yield* listSlackLinkChoices(owner, rowNamed(rows, "design").id)),
+            ["board", "general"],
+          );
+          assert.instanceOf(
+            yield* listSlackLinkChoices(owner, rowNamed(rows, "general").id).pipe(Effect.flip),
+            SlackChannelMissing,
+          );
+          // The row as the tab shows it now.
+          const row = yield* findSlackChannelRow(owner, rowNamed(rows, "general").id);
+          assert.strictEqual(row?.link?.id, made.linkId);
+          assert.strictEqual(row?.link?.channel?.name, "launch");
+          // A private Slack channel the person is not in is no row of theirs.
+          assert.isUndefined(yield* findSlackChannelRow(admin, rowNamed(rows, "hiring").id));
+          assert.instanceOf(
+            yield* listSlackLinkChoices(admin, rowNamed(rows, "hiring").id).pipe(Effect.flip),
+            SlackChannelMissing,
+          );
+          // A member chooses nothing.
+          assert.instanceOf(
+            yield* listSlackLinkChoices(
+              yield* team.memberOf(team.member),
+              rowNamed(rows, "design").id,
+            ).pipe(Effect.flip),
+            WorkspaceRoleNotAllowed,
+          );
+        }),
+      ),
   );
 });

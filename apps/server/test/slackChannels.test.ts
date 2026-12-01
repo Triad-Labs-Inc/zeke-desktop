@@ -12,6 +12,7 @@ import {
   SlackChannelNotFound,
   SlackChannelsPage,
   SlackChannelUnlinked,
+  SlackLinkChoices,
   slackChannelsReloadMaxSize,
   SlackConnectFinished,
   SlackConnection,
@@ -23,6 +24,7 @@ import {
   workspaceChannelsPath,
   WorkspaceNotFound,
   workspaceSlackChannelsPath,
+  workspaceSlackLinkChoicesPath,
   workspaceSlackLinkPath,
   workspaceSlackLinksPath,
   workspaceSlackPath,
@@ -469,6 +471,9 @@ describe("linking", () => {
           );
           assert.isFalse(general.created);
           assert.strictEqual(general.channelId, zekeGeneral?.id);
+          // The answer carries the row as the tab shows it now.
+          assert.deepStrictEqual(general.channel?.link?.channel?.id, zekeGeneral?.id);
+          assert.strictEqual(general.channel?.id, named(rows, "general").id);
           assert.strictEqual(slackChangedFor(team).length, told + 1);
           assert.include(team.slack.calls, "conversations.history");
 
@@ -760,6 +765,52 @@ describe("linking", () => {
   );
 });
 
+describe("the link dialog's choices", () => {
+  it.live(
+    "come from the server for an owner or admin, never for a member, and a Slack channel not theirs is not found",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          yield* connectBoth(team);
+          const rows = yield* tab(team, team.ada);
+          const choices = (session: TestSession, slackChannelId: string) =>
+            team.fetchSlack(workspaceSlackLinkChoicesPath(team.workspaceId, slackChannelId), {
+              headers: bearer(session.token),
+            });
+          const forDesign = yield* expectJson(
+            yield* choices(team.ada, named(rows, "design").id),
+            200,
+            SlackLinkChoices,
+          );
+          assert.deepStrictEqual(
+            forDesign.channels.map((channel) => [channel.name, channel.visibility]),
+            [["general", "public"]],
+          );
+          assert.isAbove(forDesign.channels[0]?.memberCount ?? 0, 0);
+          // A private Slack channel: none of Ada's channels is private.
+          assert.deepStrictEqual(
+            (yield* expectJson(
+              yield* choices(team.ada, named(rows, "hiring").id),
+              200,
+              SlackLinkChoices,
+            )).channels,
+            [],
+          );
+          yield* expectJson(
+            yield* choices(team.linus, named(rows, "design").id),
+            403,
+            WorkspaceActionNotAllowed,
+          );
+          // Linus's own private channel is not Ada's: the not-found answer.
+          const secret = named(yield* tab(team, team.linus), "secret");
+          yield* expectJson(yield* choices(team.ada, secret.id), 404, SlackChannelNotFound);
+          yield* expectJson(yield* choices(team.ada, "not-an-id"), 404, SlackChannelNotFound);
+        }),
+      ),
+    timeout,
+  );
+});
+
 describe("unlinking", () => {
   it.live(
     "keeps the channel, takes the mark away, and linking the same two again reuses the link",
@@ -785,6 +836,7 @@ describe("unlinking", () => {
             SlackChannelUnlinked,
           );
           assert.strictEqual(ended.channelId, made.channelId);
+          assert.isNull(ended.channel?.link);
           assert.strictEqual(slackChangedFor(team).length, told + 1);
           // A private channel the admin who unlinks is not in is not named.
           const hiring = yield* expectJson(
@@ -798,6 +850,8 @@ describe("unlinking", () => {
             SlackChannelUnlinked,
           );
           assert.isNull(hidden.channelId);
+          // Grace is not in "hiring" in Slack: the row is no longer hers to see.
+          assert.isNull(hidden.channel);
           yield* expectJson(yield* unlink(team, team.ada, made.linkId), 404, SlackLinkNotFound);
           // Without the JSON content type, a page on another site could send it.
           const plain = yield* team.fetchSlack(

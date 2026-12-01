@@ -7,6 +7,7 @@ import {
   MatchSlackPersonRequest,
   SlackChannelLinked,
   SlackChannelsPage,
+  SlackLinkChoices,
   slackChannelsPageSize,
   slackChannelsQueryMaxLength,
   slackChannelsReloadMaxSize,
@@ -61,8 +62,9 @@ import { slackEventsMaxBodySize } from "./slackSignature.ts";
  *   `POST slack/refresh`, an owner's or admin's; `GET
  *   slack/channels?query&cursor`, a `SlackChannelsPage` for everyone but
  *   guests (`limit`, up to `slackChannelsReloadMaxSize`, as for people);
- *   `POST slack/links` with `LinkSlackChannelRequest` and `DELETE
- *   slack/links/<linkId>`, an owner's or admin's. Sign-in, then
+ *   `GET slack/link-choices?slackChannelId`, `POST slack/links` with
+ *   `LinkSlackChannelRequest` and `DELETE slack/links/<linkId>`, an
+ *   owner's or admin's. Sign-in, then
  *   membership, then the body, then the role (in `@zeke/db`), as every
  *   workspace route.
  * - `POST /api/slack/connect/finish` with `FinishSlackConnectRequest` and
@@ -87,6 +89,7 @@ const encodeFinished = HttpServerResponse.schemaJson(SlackConnectFinished);
 const encodePeoplePage = HttpServerResponse.schemaJson(SlackPeoplePage);
 const encodePersonMatched = HttpServerResponse.schemaJson(SlackPersonMatched);
 const encodeChannelsPage = HttpServerResponse.schemaJson(SlackChannelsPage);
+const encodeLinkChoices = HttpServerResponse.schemaJson(SlackLinkChoices);
 const encodeChannelLinked = HttpServerResponse.schemaJson(SlackChannelLinked);
 const encodeChannelUnlinked = HttpServerResponse.schemaJson(SlackChannelUnlinked);
 
@@ -306,6 +309,7 @@ const linkChannel = (rawWorkspaceId: string) =>
         linkId: made.linkId,
         channelId: made.channelId,
         created: made.created,
+        ...(made.channel === undefined ? {} : { channel: made.channel }),
       },
       privateResponse,
     );
@@ -319,10 +323,27 @@ const unlinkChannel = (rawWorkspaceId: string, linkId: string) =>
     const ended = yield* (yield* Slack).unlink(member, linkId);
     yield* tellSlackChanged(member.workspaceId, true);
     return yield* encodeChannelUnlinked(
-      // A private channel the person is not in is not theirs to name.
-      { _tag: "SlackChannelUnlinked", channelId: ended.seenByActor ? ended.channelId : null },
+      {
+        _tag: "SlackChannelUnlinked",
+        // A private channel the person is not in is not theirs to name.
+        channelId: ended.seenByActor ? ended.channelId : null,
+        ...(ended.channel === undefined ? {} : { channel: ended.channel }),
+      },
       privateResponse,
     );
+  });
+
+/**
+ * `GET /api/workspaces/<id>/slack/link-choices?slackChannelId=`: the Zeke
+ * channels an owner or admin may link that Slack channel to.
+ */
+const linkChoices = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const slackChannelId = new URL(request.originalUrl).searchParams.get("slackChannelId") ?? "";
+    const choices = yield* (yield* Slack).linkChoices(member, slackChannelId);
+    return yield* encodeLinkChoices(choices, privateResponse);
   });
 
 /**
@@ -344,6 +365,11 @@ export const routeWorkspaceSlack = (
   if (item === "channels") {
     return second === undefined && third === undefined && method === "GET"
       ? answerFailures(listChannels(rawWorkspaceId))
+      : undefined;
+  }
+  if (item === "link-choices") {
+    return second === undefined && third === undefined && method === "GET"
+      ? answerFailures(linkChoices(rawWorkspaceId))
       : undefined;
   }
   if (item === "links") {
