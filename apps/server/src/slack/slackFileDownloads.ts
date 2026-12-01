@@ -13,7 +13,7 @@ import {
   type WorkspacesUnavailable,
 } from "@zeke/shared";
 import { slackFileTryLaterSentence, slackFileUnreachableSentence } from "@zeke/shared/slackFiles";
-import { Duration, Effect, Predicate, Result } from "effect";
+import { Duration, Effect, Exit, Predicate, Result } from "effect";
 import type { TimeoutError } from "effect/Cause";
 import { channelNotFound } from "../Channels.ts";
 import { fileNotFound } from "../MessageFiles.ts";
@@ -55,7 +55,9 @@ import { type SlackFileReaderSource, slackFileReadersFor } from "./slackFileRead
  * A pause of either method already running answers "try later" before
  * any call. No reader that reads it answers that nobody can reach it.
  * Everything before the stream has {@link SlackFileDownloadTiming.budget}
- * (20 seconds), else "try later"; the stream itself has no deadline and no
+ * (20 seconds), else "try later", and a body Slack's file host answered
+ * just as it ran out is cancelled, so its connection is not left open;
+ * the stream itself has no deadline and no
  * cap besides its exact length, and nothing of it is held: a person on a
  * slow link may take as long as they need.
  *
@@ -116,6 +118,8 @@ export const makeSlackFileDownloads = (deps: SlackFileDownloadDeps) => {
   const open = (
     access: ChannelAccess,
     input: { readonly messageId: string; readonly position: number },
+    /** Told each body Slack's file host answered, the moment it did. */
+    onAnswer: (body: ReadableStream<Uint8Array>) => void,
   ) =>
     Effect.gen(function* () {
       const found = yield* deps.run(findSlackFileToDownload(access, input)).pipe(
@@ -164,7 +168,11 @@ export const makeSlackFileDownloads = (deps: SlackFileDownloadDeps) => {
           continue;
         }
         const bytes = yield* reader
-          .use((token) => slackApi.downloadFile(token, judged.url, judged.size))
+          .use((token) =>
+            slackApi
+              .downloadFile(token, judged.url, judged.size)
+              .pipe(Effect.tap((answer) => Effect.sync(() => onAnswer(answer.body)))),
+          )
           .pipe(Effect.result);
         if (Result.isFailure(bytes)) {
           const failure = bytes.failure;
@@ -194,16 +202,29 @@ export const makeSlackFileDownloads = (deps: SlackFileDownloadDeps) => {
     access: ChannelAccess,
     input: { readonly messageId: string; readonly position: number },
   ): Effect.Effect<SlackFileDownload, SlackFileDownloadFailure> =>
-    open(access, input).pipe(
-      Effect.timeoutOrElse({
-        duration: timing.budget,
-        orElse: () =>
-          Effect.logWarning("A Slack file to download took too long to start.").pipe(
-            Effect.andThen(Effect.fail(tryLater(unavailableWaitSeconds))),
-          ),
-      }),
-      Effect.catchTags(databaseFailures),
-    );
+    Effect.suspend(() => {
+      // The body Slack's file host answered, once it did: when the budget
+      // runs out just then, `open` is interrupted and its answer dropped,
+      // so the body is cancelled here, or its connection stays open.
+      let answered: ReadableStream<Uint8Array> | undefined;
+      return open(access, input, (body) => {
+        answered = body;
+      }).pipe(
+        Effect.timeoutOrElse({
+          duration: timing.budget,
+          orElse: () =>
+            Effect.logWarning("A Slack file to download took too long to start.").pipe(
+              Effect.andThen(Effect.fail(tryLater(unavailableWaitSeconds))),
+            ),
+        }),
+        Effect.onExit((exit) =>
+          Exit.isSuccess(exit) || answered === undefined
+            ? Effect.void
+            : Effect.sync(() => void answered?.cancel().catch(() => {})),
+        ),
+        Effect.catchTags(databaseFailures),
+      );
+    });
 
   return { downloadFile };
 };

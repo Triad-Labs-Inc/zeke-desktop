@@ -1,5 +1,4 @@
 import { WorkspaceActionNotAllowed } from "@zeke/shared";
-import { slackFilesPerMessage } from "@zeke/shared/slackFiles";
 import { Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -23,7 +22,8 @@ import { Slack } from "./Slack.ts";
  * of another site made (`sec-fetch-site: cross-site`, which a browser
  * sends and the desktop app's main process never does) is refused, since a
  * cookie also signs a request in and a `GET` needs no preflight; then the
- * message id and the position, read strictly; then the file. Every file
+ * position, read as digits; then the file (the message id's shape and
+ * the position's range are the database's checks). Every file
  * the person may not download is the one 404 `FileNotFound` body. Nobody
  * connected to Slack able to read it is 409 `SlackFileUnreachable`; Slack
  * asking to wait, or out of reach, 429 `SlackFileTryLater` with
@@ -47,17 +47,12 @@ const crossSiteRefused = new WorkspaceActionNotAllowed({
   message: "A Slack file is downloaded from the Zeke app, not from another site's page.",
 });
 
-/** A message id as the server writes them: a UUID, any case. */
-const uuidShape = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** A file's place among a Slack message's files: one digit, below `slackFilesPerMessage`. */
-const positionOf = (raw: string): number | undefined => {
-  if (!/^[0-9]$/.test(raw)) {
-    return undefined;
-  }
-  const position = Number(raw);
-  return position < slackFilesPerMessage ? position : undefined;
-};
+/**
+ * A file's place among a Slack message's files, as digits: the range,
+ * like the message id's shape, is `findSlackFileToDownload`'s to check.
+ */
+const positionOf = (raw: string): number | undefined =>
+  /^\d+$/.test(raw) ? Number(raw) : undefined;
 
 const downloadSlackFile = (
   rawWorkspaceId: string,
@@ -72,7 +67,7 @@ const downloadSlackFile = (
       return yield* crossSiteRefused;
     }
     const position = positionOf(rawPosition);
-    if (!uuidShape.test(messageId) || position === undefined) {
+    if (position === undefined) {
       return yield* fileNotFound;
     }
     const file = yield* (yield* Slack).downloadFile(access, { messageId, position });

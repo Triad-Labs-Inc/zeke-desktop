@@ -243,6 +243,12 @@ const fetchSlackFile = (
             redirect: "manual",
             signal,
           });
+          if (signal.aborted) {
+            // Given up (a deadline ran out) just as the host answered: free
+            // the connection, whose answer nobody will read.
+            await response.body?.cancel().catch(() => {});
+            return { kind: "refused" } as const;
+          }
           if (response.status >= 300 && response.status < 400) {
             const location = response.headers.get("location");
             await response.body?.cancel().catch(() => {});
@@ -273,7 +279,13 @@ const fetchSlackFile = (
             await response.body.cancel().catch(() => {});
             return { kind: "refused" } as const;
           }
-          return { kind: "body", body: response.body, length } as const;
+          // Given up after this answer but before Effect took it: the
+          // answer is dropped, so its body is cancelled here.
+          const body = response.body;
+          signal.addEventListener("abort", () => void body.cancel().catch(() => {}), {
+            once: true,
+          });
+          return { kind: "body", body, length } as const;
         }
         return { kind: "refused" } as const;
       },

@@ -407,6 +407,7 @@ describe("downloading a Slack file left in Slack", () => {
             [messageId, "1"],
             [messageId, "10"],
             [messageId, "01"],
+            [messageId, "99999999999999999999"],
             [messageId, "-1"],
             [messageId, "a"],
             ["not-a-uuid", "0"],
@@ -830,6 +831,49 @@ describe("downloading a Slack file left in Slack", () => {
       undefined,
       { fileDownload: { budget: Duration.millis(300) } },
     ),
+  );
+
+  it.live(
+    "a body the file host answers just as the budget runs out is cancelled, not left open",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* linkGeneral(team);
+            const { messageId, file } = yield* shared(team, linked, {
+              ts: live(1),
+              file: { id: "F0000LAT01", name: "late.bin", bytes: plainBytes(32) },
+            });
+            // A host that answers after Zeke gave up, as if the answer was
+            // already on its way when the budget ran out.
+            const cancelled = Promise.withResolvers<void>();
+            team.slack.answerFileAt(
+              fakeFileUrl(file),
+              (request) =>
+                new Promise<Response>((resolve) => {
+                  request.signal.addEventListener("abort", () => {
+                    setTimeout(() => {
+                      const body = new ReadableStream<Uint8Array>({
+                        cancel: () => cancelled.resolve(),
+                      });
+                      resolve(new Response(body, { status: 200 }));
+                    }, 10);
+                  });
+                }),
+            );
+            yield* expectJson(
+              yield* download(team, linked, team.grace, messageId),
+              429,
+              SlackFileTryLater,
+            );
+            // Cancelled within moments; a body left open never is.
+            yield* Effect.promise(() => cancelled.promise).pipe(
+              Effect.timeout(Duration.seconds(2)),
+            );
+          }),
+        undefined,
+        { fileDownload: { budget: Duration.millis(300) } },
+      ),
   );
 
   it.live(
