@@ -343,7 +343,7 @@ describe("messages from Slack", () => {
 });
 
 describe("changing a message from Slack", () => {
-  it("offers no Edit, Delete or reaction on it, even to its matched author and a moderator, and says to do it in Slack", async () => {
+  it("its own Slack author edits, deletes and reacts to it from Zeke, as on any of their messages", async () => {
     const user = userEvent.setup();
     const zeke = stubZeke({
       view: { ...emptyView, accounts: [adaAccount] },
@@ -358,6 +358,7 @@ describe("changing a message from Slack", () => {
             fromSlack(1, 31, undefined, "Written in Slack", {
               author: { userId: adaAccount.id, name: "Ada Lovelace" },
               isOwn: true,
+              canEdit: true,
               fromSlack: true,
               reactions: [
                 {
@@ -376,33 +377,19 @@ describe("changing a message from Slack", () => {
     const list = await screen.findByRole("region", { name: "Messages in #general" });
     const row = within(list).getAllByRole("listitem")[0]!;
     const pill = within(row).getByRole("button", { name: /1 reaction/ });
-    expect(pill.hasAttribute("disabled") || pill.getAttribute("aria-disabled") === "true").toBe(
-      true,
-    );
-    expect(within(row).queryByRole("button", { name: "Add reaction" })).toBeNull();
+    expect(pill.getAttribute("aria-disabled")).not.toBe("true");
+    await user.click(pill);
     await user.hover(row);
     const bar = within(row).getByRole("toolbar", { name: "Message actions" });
-    expect(within(bar).queryByRole("button", { name: /reaction/i })).toBeNull();
     await user.click(within(bar).getByRole("button", { name: "More" }));
     const menu = await screen.findByRole("menu");
     const items = within(menu).getAllByRole("menuitem");
-    // Its matched author would edit and delete it: both are there, off, saying why.
-    expect(items.map((item) => item.textContent)).toEqual([
-      `Edit message, ${slackMessageRefusal}`,
-      "Copy text",
-      `Delete message…, ${slackMessageRefusal}`,
-    ]);
-    expect(items.map((item) => item.getAttribute("aria-disabled"))).toEqual(["true", null, "true"]);
-    await user.keyboard("{Escape}");
-    await user.hover(row);
-    await user.keyboard("e");
-    await user.keyboard("{Backspace}");
-    expect(screen.queryByRole("alertdialog")).toBeNull();
+    // Their shortcuts show beside them, as on any of the person's messages.
     expect(
-      zeke.messageCalls.filter((call) =>
-        ["editMessage", "deleteMessage", "setReaction"].includes(call.name),
-      ),
-    ).toEqual([]);
+      items.map((item) => item.textContent?.replace(/(E|\u2066Backspace\u2069)$/, "")),
+    ).toEqual(["Edit message", "Copy text", "Delete message…"]);
+    expect(items.map((item) => item.getAttribute("aria-disabled"))).toEqual([null, null, null]);
+    expect(zeke.messageCalls.map((call) => call.name)).toContain("setReaction");
   });
 });
 

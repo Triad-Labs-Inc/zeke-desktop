@@ -82,6 +82,7 @@ import {
   slackAuthorKeyOf,
   slackAuthorOfKey,
 } from "./slack-profile.tsx";
+import { SlackNotSentLine } from "./slack-not-sent.tsx";
 import { AvatarGroup } from "./ui/avatar.tsx";
 import { Button } from "./ui/button.tsx";
 import {
@@ -177,6 +178,7 @@ export function MessageRows({
   reacting,
   onOpenLink,
   onOpenInSlack,
+  onRetrySlack,
   onOpenThread,
 }: {
   messages: ReadonlyArray<MessageViewEncoded>;
@@ -196,6 +198,8 @@ export function MessageRows({
   onOpenLink: (url: string) => void;
   /** "Open in Slack" on a message: the main process opens the address it holds for it. */
   onOpenInSlack: (messageId: string) => void;
+  /** Try again on "Not sent to Slack" under one of the person's messages. */
+  onRetrySlack: (messageId: string) => Promise<unknown>;
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
 }) {
   const reactionFailures = useMemo(
@@ -238,12 +242,12 @@ export function MessageRows({
     const pendingDelete = deletes.get(message.id);
     const canEdit = offersEdit(message, deletes);
     const canDelete = deleteAsOf(message, deleting.moderates) !== null;
-    // Until Zeke sends changes to Slack, a message from Slack takes none
-    // here: the More menu shows, off with the reason, what the person
-    // would otherwise do (`canEdit` and `deleteAsOf` are off for it).
+    // A message from Slack is changed from Zeke only by its own Slack
+    // author (`canEdit`, which Zeke then sends to Slack as them); a
+    // moderator's Delete shows off, with the reason (`deleteAsOf` is off).
     const fromSlack = message.fromSlack === true;
-    const editInSlack = fromSlack && message.isOwn;
-    const deleteInSlack = fromSlack && (message.isOwn || deleting.moderates);
+    const editInSlack = false;
+    const deleteInSlack = fromSlack && !message.isOwn && deleting.moderates;
     return message.event === null ? (
       <MessageRow
         key={message.id}
@@ -284,13 +288,15 @@ export function MessageRows({
         onCancelDelete={deleting.onCancel}
         reactionsKey={reactionsKeyOf(message.reactions)}
         reactionFailuresKey={reactionFailures.get(message.id) ?? null}
-        canReact={reacting.canReact && !fromSlack}
+        canReact={reacting.canReact}
         onAddReaction={reacting.onAddReaction}
         onReact={reacting.onReact}
         onRetryReaction={reacting.onRetry}
         onDismissReaction={reacting.onDismiss}
         onOpenLink={onOpenLink}
         onOpenInSlack={onOpenInSlack}
+        slackNotSent={message.slackNotSent === true}
+        onRetrySlack={onRetrySlack}
         onOpenThread={onOpenThread}
         {...threadOf(message)}
       />
@@ -573,6 +579,8 @@ const MessageRow = memo(function MessageRow({
   startsNew,
   onOpenLink,
   onOpenInSlack,
+  slackNotSent,
+  onRetrySlack,
   onOpenThread,
   openThreadId,
   replyExcerpt,
@@ -639,6 +647,9 @@ const MessageRow = memo(function MessageRow({
   startsNew: boolean;
   onOpenLink: (url: string) => void;
   onOpenInSlack: (messageId: string) => void;
+  /** Something the person wrote about it did not reach Slack (`MessageView.slackNotSent`). */
+  slackNotSent: boolean;
+  onRetrySlack: (messageId: string) => Promise<unknown>;
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
   /** When its text was last edited, `null` when never. */
   editedAt: string | null;
@@ -730,6 +741,7 @@ const MessageRow = memo(function MessageRow({
     filesHeight +
     (filesNotCopied > 0 ? filesNotCarriedOverHeight : 0) +
     (opensInSlack ? openInSlackHeight : 0) +
+    (slackNotSent && !deleting ? slackNotSentHeight : 0) +
     (hasThreadLine ? threadLineHeight : 0) +
     (showsReactions ? reactionsHeight : 0);
   return (
@@ -858,6 +870,9 @@ const MessageRow = memo(function MessageRow({
           <FilesNotCarriedOver count={filesNotCopied} />
           {opensInSlack ? (
             <OpenInSlack messageId={messageId} onOpenInSlack={onOpenInSlack} />
+          ) : null}
+          {slackNotSent && !deleting ? (
+            <SlackNotSentLine messageId={messageId} onRetry={onRetrySlack} />
           ) : null}
           {editFailedShown ? (
             <FailedChangeLine
@@ -1144,6 +1159,9 @@ const copyText = (text: string) => {
 
 /** The height of "Open in Slack" under an app's message, for the row's estimate. */
 const openInSlackHeight = 20;
+
+/** The height of "Not sent to Slack" with its Try again, for the row's estimate. */
+const slackNotSentHeight = 28;
 
 /**
  * The height of {@link ReactionPills} in one line: 6 pixels above it and

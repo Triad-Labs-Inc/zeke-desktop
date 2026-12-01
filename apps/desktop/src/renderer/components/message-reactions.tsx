@@ -1,5 +1,4 @@
 import type { ChannelMessagesViewEncoded, MessageViewEncoded } from "@zeke/shared";
-import { slackMessageRefusal } from "@zeke/shared/workspacePermissions";
 import { SmilePlusIcon } from "lucide-react";
 import {
   type FocusEvent as ReactFocusEvent,
@@ -395,8 +394,7 @@ export function ListReactionTooltip({
           }
           const message = rows.find((row) => row.id === shown.messageId);
           const reactions = message?.reactions ?? [];
-          // A message from Slack takes no reaction here yet: the pill says why.
-          const off = message?.fromSlack === true ? slackMessageRefusal : canReact ? blocked : null;
+          const off = canReact ? blocked : null;
           if (shown.emoji === null) {
             return (
               <span id={describedId}>

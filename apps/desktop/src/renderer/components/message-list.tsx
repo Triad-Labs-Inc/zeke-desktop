@@ -336,6 +336,7 @@ function MessageList({
                           reacting={listReacting}
                           onOpenLink={messages.openLink}
                           onOpenInSlack={actions.openInSlack}
+                          onRetrySlack={actions.retrySlackSync}
                           onOpenThread={actions.openThread}
                         />
                         <UnsentRows

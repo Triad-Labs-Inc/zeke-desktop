@@ -605,6 +605,7 @@ function ThreadReplies({
                         reacting={listReacting}
                         onOpenLink={messages.openLink}
                         onOpenInSlack={actions.openInSlack}
+                        onRetrySlack={actions.retrySlackSync}
                         onOpenThread={actions.openThread}
                       />
                     </ol>
@@ -645,6 +646,7 @@ function ThreadReplies({
                         reacting={listReacting}
                         onOpenLink={messages.openLink}
                         onOpenInSlack={actions.openInSlack}
+                        onRetrySlack={actions.retrySlackSync}
                         onOpenThread={actions.openThread}
                       />
                       <UnsentRows
