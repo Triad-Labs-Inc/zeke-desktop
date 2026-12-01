@@ -2822,19 +2822,27 @@ the steps are the header of
   (`appLinks.ts`, read strictly by `slackCode.ts`) or the person pastes
   the code. A code affects only its own attempt (`slackLists.ts`): a
   link of an attempt this run started goes once, with the account that
-  started it; a pasted code, or one of an unknown attempt, goes with the
-  waiting connection's account, else each signed-in account in turn (a
-  code finishes only for its own person, so the others change nothing),
-  and only the answer, which names the workspace, ends a waiting
-  connection. A code that arrives before the accounts are confirmed waits
-  in memory (`pendingCode`, retried on `Accounts.follow`); the code that
-  just finished is remembered, so its repeat says nothing. A code the
-  server does not find says so, unless it is of an attempt this run
-  started for the workspace on screen, now connected (`isQuietNotFound`).
+  started it; any other code (pasted, or a link of an attempt this run
+  does not know) goes with each signed-in account in turn, the one whose
+  workspace is on screen first, then the waiting connection's, then the
+  others, stopping at the first answer that is not "not found" (the
+  server finishes a code only for its own person, the others change
+  nothing and learn nothing, and every account of a run is on one
+  server: the header of `Slack.ts` says why that is safe). Only the
+  answer, which names the workspace, ends a waiting connection. A code
+  waits in memory (`pendingCode`, retried on `Accounts.follow`) while an
+  account it may need is unconfirmed: its attempt's account, or for any
+  other code any stored account `checking` or `unreachable`; it is read
+  and cleared under the finish lock, so it goes once. The code that just
+  finished is remembered, so its repeat says nothing. A link the server
+  does not find says nothing while the workspace on screen is connected
+  (Slack's page opening the app again after a restart); a pasted code
+  always says it does not work (`isQuietNotFound`).
 - The code, Slack's address and every token stay in the main process:
   the view carries none, and a finish that could not reach the server
-  keeps its code in memory only, for Try again, which the window offers
-  only from the view's `canRetryFinish`. The main process opens only
+  keeps its code in memory only, for Try again on that workspace's page
+  (`heldCodes`, one per workspace), which the window offers only from the
+  view's `canRetryFinish`. The main process opens only
   Slack's authorize address (`isSlackAuthorizeUrl`, also the Schema's
   check), and only while the workspace that asked is still on screen.
 - The card takes a code from Slack's page whenever an owner or admin can

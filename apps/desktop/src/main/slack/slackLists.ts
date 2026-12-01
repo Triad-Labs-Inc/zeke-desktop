@@ -32,11 +32,19 @@ import type { SlackFinishCode } from "./slackCode.ts";
  *   for its account and workspace, ends `started`; a refused code of no
  *   known attempt leaves a waiting connection waiting.
  * - Codes are held in memory only, never in the view or on the disk: one
- *   that arrived before the accounts were confirmed (`pendingCode`), one
- *   whose finish could not reach the server, for Try again (`heldCode`),
- *   and the last one that finished (`lastFinishedCode`), so the page's
- *   link and the pasted code, or a second press of Open Zeke, never say
- *   that a code which just worked does not work.
+ *   that arrived before the accounts were confirmed (`pendingCode`), those
+ *   whose finish could not reach the server, for Try again (`heldCodes`,
+ *   one per workspace: its attempt's, or for a code of no known attempt
+ *   the one on screen when it was sent, so a code for one workspace never
+ *   takes another's Try again away), and the last one that finished
+ *   (`lastFinishedCode`), so the page's link and the pasted code, or a
+ *   second press of Open Zeke, never say that a code which just worked
+ *   does not work.
+ * - A link the server does not find says nothing while the workspace on
+ *   screen is connected (`isQuietNotFound`): after a restart, a second
+ *   press of Open Zeke on Slack's page still open sends a code this run
+ *   cannot know finished. A pasted code always says so, since a mistyped
+ *   paste must not pass in silence.
  * - Disconnects are kept per workspace (`disconnecting`).
  */
 
@@ -72,9 +80,24 @@ export interface FinishOut {
   readonly attempt: KnownAttempt | undefined;
 }
 
-/** A code held for later, with the attempt it belongs to when known. */
-export interface HeldCode extends SlackFinishCode {
+/** How a code reached the app: Slack's page opened a link, or the person pasted it. */
+export type CodeVia = "link" | "paste";
+
+/** A code as it arrived. */
+export interface ReceivedCode extends SlackFinishCode {
+  readonly via: CodeVia;
+}
+
+/** A code being sent, or held for Try again. */
+export interface HeldCode extends ReceivedCode {
+  /** The attempt it belongs to, when this run started it. */
   readonly attempt: KnownAttempt | undefined;
+  /**
+   * The workspace whose page offers its Try again, as a
+   * {@link workspaceKey}: its attempt's, else the one on screen when it
+   * was sent; `undefined` with neither.
+   */
+  readonly key: string | undefined;
 }
 
 export interface SlackState {
@@ -85,10 +108,10 @@ export interface SlackState {
   readonly started: StartedConnect | undefined;
   readonly knownAttempts: ReadonlyArray<KnownAttempt>;
   readonly finishing: FinishOut | undefined;
-  /** A finish code waiting for Try again after the server could not be reached. */
-  readonly heldCode: HeldCode | undefined;
+  /** Finish codes waiting for Try again after the server could not be reached, one per workspace. */
+  readonly heldCodes: ReadonlyArray<HeldCode>;
   /** A finish code that arrived before an account could send it. */
-  readonly pendingCode: SlackFinishCode | undefined;
+  readonly pendingCode: ReceivedCode | undefined;
   /** The last code that finished, so a repeat of it is ignored. */
   readonly lastFinishedCode: string | undefined;
   /** The workspaces a disconnect is out for, as {@link workspaceKey}s. */
@@ -105,7 +128,7 @@ export const noSlack: SlackState = {
   started: undefined,
   knownAttempts: [],
   finishing: undefined,
-  heldCode: undefined,
+  heldCodes: [],
   pendingCode: undefined,
   lastFinishedCode: undefined,
   disconnecting: [],
@@ -119,7 +142,7 @@ const keptAcrossTargets = (state: SlackState) => ({
   started: state.started,
   knownAttempts: state.knownAttempts,
   finishing: state.finishing,
-  heldCode: state.heldCode,
+  heldCodes: state.heldCodes,
   pendingCode: state.pendingCode,
   lastFinishedCode: state.lastFinishedCode,
   disconnecting: state.disconnecting,
@@ -129,6 +152,36 @@ const keptAcrossTargets = (state: SlackState) => ({
 /** One key per workspace through one account. */
 export const workspaceKey = (accountId: string, workspaceId: string) =>
   `${accountId}/${workspaceId}`;
+
+/**
+ * The workspace a code is for, as a {@link workspaceKey}: its attempt's
+ * when this run started it, else the one on screen (a pasted code is
+ * pasted on its page).
+ */
+export const codeKeyOf = (state: SlackState, attempt: KnownAttempt | undefined) => {
+  if (attempt !== undefined) {
+    return workspaceKey(attempt.accountId, attempt.workspaceId);
+  }
+  return state.target === undefined
+    ? undefined
+    : workspaceKey(state.target.accountId, state.target.workspaceId);
+};
+
+/** The code held for Try again on the target's page, if any. */
+export const heldCodeOnScreen = (state: SlackState): HeldCode | undefined => {
+  const { target } = state;
+  if (target === undefined) {
+    return undefined;
+  }
+  const key = workspaceKey(target.accountId, target.workspaceId);
+  return state.heldCodes.find((held) => held.key === key);
+};
+
+/** The state without the code held for workspace `key`. */
+export const withoutHeldCode = (state: SlackState, key: string | undefined): SlackState =>
+  key === undefined || !state.heldCodes.some((held) => held.key === key)
+    ? state
+    : { ...state, heldCodes: state.heldCodes.filter((held) => held.key !== key) };
 
 /** A load to run: `workspaceId`'s connection, with `token`. */
 export interface StartedSlackLoad {
@@ -254,31 +307,38 @@ const isStartOf = (state: SlackState, attempt: KnownAttempt | undefined) =>
 /**
  * A finish succeeded through `accountId` for `workspaceId`: the start of
  * that account and workspace ends (it is connected), its attempt is
- * forgotten, and the code is remembered so a repeat of it is ignored.
+ * forgotten, the codes held for it (and the one sent) are dropped, and the
+ * code is remembered so a repeat of it is ignored.
  */
 export const withFinished = (
   state: SlackState,
-  code: string,
+  code: HeldCode,
   accountId: string,
   workspaceId: string,
-): SlackState => ({
-  ...state,
-  started: startedFor(state, accountId, workspaceId) ? undefined : state.started,
-  knownAttempts: state.knownAttempts.filter(
-    (known) => known.accountId !== accountId || known.workspaceId !== workspaceId,
-  ),
-  finishing: undefined,
-  heldCode: undefined,
-  lastFinishedCode: code,
-  notice: null,
-});
+): SlackState => {
+  const connected = workspaceKey(accountId, workspaceId);
+  return {
+    ...state,
+    started: startedFor(state, accountId, workspaceId) ? undefined : state.started,
+    knownAttempts: state.knownAttempts.filter(
+      (known) => known.accountId !== accountId || known.workspaceId !== workspaceId,
+    ),
+    finishing: undefined,
+    heldCodes: state.heldCodes.filter(
+      (held) => held.key !== connected && held.key !== code.key && held.code !== code.code,
+    ),
+    lastFinishedCode: code.code,
+    notice: null,
+  };
+};
 
 /**
  * A finish of `code` was refused, or could not reach the server
  * (`unreachable`). A start ends only when the code was its own attempt's
  * and the server refused it: an unreachable server keeps it waiting, with
- * the code held for Try again; a code of no known attempt changes no
- * start.
+ * the code held for Try again on its workspace's page (in place of an
+ * older one held there; other workspaces' stay); a code of no known
+ * attempt changes no start.
  */
 export const withFinishFailed = (
   state: SlackState,
@@ -287,29 +347,36 @@ export const withFinishFailed = (
   notice: string | null,
 ): SlackState => {
   const own = isStartOf(state, code.attempt);
+  const others = withoutHeldCode(state, code.key).heldCodes;
   return {
     ...state,
     started: own && !unreachable ? undefined : state.started,
     finishing: undefined,
-    heldCode: unreachable ? code : undefined,
+    heldCodes: unreachable && code.key !== undefined ? [...others, code] : others,
     notice,
   };
 };
 
 /**
  * Whether a code the server did not find (`SlackConnectNotFound`) says
- * nothing: only a code of an attempt this run started for the workspace
- * on screen, once that workspace is connected (finished meanwhile, on
- * another computer or by the same code again). The code that just
- * finished is ignored before it is sent (`lastFinishedCode`). A code of
- * no known attempt, or of another workspace's, says it does not work,
- * whatever the workspace on screen is.
+ * nothing: only a code that came as a link (never a pasted one), while the
+ * workspace on screen is connected, and not of an attempt this run started
+ * for another workspace. Such a link is Slack's page opening the app again
+ * for a connection that finished meanwhile: on another computer, by the
+ * same code before a restart (this run cannot know it finished), or by the
+ * code pasted first. The code that just finished this run is ignored
+ * before it is sent (`lastFinishedCode`). A pasted code always says it does
+ * not work: a mistyped paste must not pass in silence.
  */
-export const isQuietNotFound = (state: SlackState, attempt: KnownAttempt | undefined) =>
-  attempt !== undefined &&
+export const isQuietNotFound = (
+  state: SlackState,
+  code: { readonly via: CodeVia; readonly attempt: KnownAttempt | undefined },
+) =>
+  code.via === "link" &&
   state.target !== undefined &&
-  attempt.accountId === state.target.accountId &&
-  attempt.workspaceId === state.target.workspaceId &&
+  (code.attempt === undefined ||
+    (code.attempt.accountId === state.target.accountId &&
+      code.attempt.workspaceId === state.target.workspaceId)) &&
   state.connection?.workspace?.status === "connected";
 
 /** Marks a disconnect out, or no longer out, for one workspace. */
@@ -351,17 +418,13 @@ export const slackForView = (state: SlackState): SlackWorkspaceView | null => {
   if (target === undefined) {
     return null;
   }
-  const held = state.heldCode?.attempt;
   return {
     accountId: target.accountId,
     workspaceId: target.workspaceId,
     status: state.status,
     connection: state.connection,
     connecting: connectingOf(state, target),
-    canRetryFinish:
-      state.heldCode !== undefined &&
-      (held === undefined ||
-        (held.accountId === target.accountId && held.workspaceId === target.workspaceId)),
+    canRetryFinish: heldCodeOnScreen(state) !== undefined,
     disconnecting: state.disconnecting.includes(workspaceKey(target.accountId, target.workspaceId)),
   };
 };

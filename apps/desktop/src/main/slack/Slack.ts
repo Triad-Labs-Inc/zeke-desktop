@@ -25,14 +25,17 @@ import { type SlackCallFailure, ServerApi, ServerUnreachable } from "../ServerAp
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import { readPastedSlackCode, type SlackFinishCode } from "./slackCode.ts";
 import {
+  codeKeyOf,
   finishLoad,
   followSelection,
   type HeldCode,
+  heldCodeOnScreen,
   isOnScreen,
   type KnownAttempt,
   isQuietNotFound,
   knownAttemptOf,
   noSlack,
+  type ReceivedCode,
   type SlackState,
   slackForView,
   type StartedSlackLoad,
@@ -42,6 +45,8 @@ import {
   withDisconnecting,
   withFinished,
   withFinishFailed,
+  withoutHeldCode,
+  workspaceKey,
 } from "./slackLists.ts";
 
 /**
@@ -55,17 +60,39 @@ import {
  * Connecting: the server answers Slack's address and the attempt's id; the
  * address opens in the system browser. Slack's page then opens the app
  * with a finish code and that id (`<scheme>://slack#code=…&attempt=…`,
- * `receiveCode`), or the person pastes the code (`pasteCode`). A code of
- * an attempt this run started is sent once, with the account that started
- * it, and affects only that attempt; a pasted code, or one of an attempt
- * this run does not know, is sent with the account of the connection
- * waiting here if there is one, else tried with each signed-in account in
- * turn (a code finishes only for its own person, so the others change
- * nothing), and the server's answer names the workspace it connected. A
- * code that arrives before the accounts are confirmed (a cold start from
- * the link, offline, a check after a 401) waits in memory and is sent once
- * they are (`Accounts.follow`). The code never reaches the window or a log
- * line.
+ * `receiveCode`), or the person pastes the code (`pasteCode`).
+ *
+ * Which accounts a code is sent with (`sendersFor`):
+ *
+ * - A link of an attempt this run started: only the account that started
+ *   it, once.
+ * - Any other code (pasted, or a link of an attempt this run does not
+ *   know: started before a restart or on another computer): every
+ *   signed-in account in turn, the account whose workspace is on screen
+ *   first, then the account of the connection waiting here, then the
+ *   others, stopping at the first answer that is not "not found". The
+ *   server's answer names the workspace it connected.
+ *
+ * Sending a code with several accounts is safe. The server finishes an
+ * attempt only for the person who started it, with that person's own
+ * session (`POST /api/slack/connect/finish`); for anyone else the code is
+ * "not found", exactly as an unknown code, and changes nothing. The code
+ * tells another account nothing it did not have: the request carries only
+ * the code, and the answer to another person is that one "not found". And
+ * every account goes to one server: a run talks to the one server of
+ * `serverAddress.ts`, and accounts are kept per server, so a code never
+ * leaves the server whose page showed it.
+ *
+ * A code waits in memory (`pendingCode`) while an account it may need is
+ * not confirmed: for an attempt this run started, its account; for any
+ * other code, any stored account that is being checked or could not be
+ * reached (`Accounts` checks an unreachable one again by itself), since
+ * the code may be that account's and the others would answer "not found".
+ * It is sent at the next accounts change that leaves none unconfirmed
+ * (`Accounts.follow`): a cold start from the link, offline, a check after
+ * a 401. It is read and cleared under the finish lock, so one code is sent
+ * once however many changes arrive together. The code never reaches the
+ * window or a log line.
  *
  * `Live` calls `refreshQuietly` on a `SlackChanged` notice, and after each
  * live open and passed check; the window asks again on focus while it
@@ -118,6 +145,15 @@ const rankIn = (preferred: ReadonlyArray<string | undefined>, accountId: string)
   const index = preferred.indexOf(accountId);
   return index === -1 ? preferred.length : index;
 };
+
+/** `sessions` in the order of `preferred`, the others after them as they were. */
+export const sessionsInOrder = (
+  sessions: ReadonlyArray<SignedInSession>,
+  preferred: ReadonlyArray<string | undefined>,
+) =>
+  [...sessions].toSorted(
+    (left, right) => rankIn(preferred, left.accountId) - rankIn(preferred, right.accountId),
+  );
 
 /** The connection's fields, without the server's tag. */
 const fieldsOf = ({ available, workspace, account }: SlackConnection) => ({
@@ -269,9 +305,8 @@ const makeSlack = ({ build }: SlackSettings) =>
           return;
         }
         yield* updateState((current) => ({
-          ...current,
+          ...withoutHeldCode(current, workspaceKey(accountId, workspaceId)),
           started: { accountId, workspaceId, attemptId: undefined, stage: "opening" },
-          heldCode: undefined,
         }));
         const answer = yield* server
           .startSlackConnect(session.token, workspaceId, build)
@@ -319,17 +354,15 @@ const makeSlack = ({ build }: SlackSettings) =>
       });
 
     /**
-     * Who to send `code` with now: the account of its attempt, or of the
-     * connection waiting here, alone; else every signed-in account, the one
-     * on screen first. `wait` while an account it needs is not confirmed
-     * yet (none can send, or the one it needs is being checked).
+     * Who to send a code with now (the header's rules): the account of its
+     * attempt alone; else every signed-in account, the one on screen
+     * first, then the waiting connection's. `wait` while an account it may
+     * need is not confirmed yet.
      */
     const sendersFor = (attempt: KnownAttempt | undefined) =>
       Effect.gen(function* (): Effect.fn.Return<Senders> {
-        const current = yield* Ref.get(state);
-        const accountId = attempt?.accountId ?? current.started?.accountId;
-        if (accountId !== undefined) {
-          const lookup = yield* findSession(accounts, accountId);
+        if (attempt !== undefined) {
+          const lookup = yield* findSession(accounts, attempt.accountId);
           if (lookup.found) {
             return { kind: "send", sessions: [lookup.session] };
           }
@@ -337,32 +370,32 @@ const makeSlack = ({ build }: SlackSettings) =>
             ? { kind: "wait" }
             : { kind: "refuse", notice: lookup.notice };
         }
-        const sessions = yield* accounts.signedInSessions;
-        if (sessions.length > 0) {
-          const preferred = [current.target?.accountId];
-          return {
-            kind: "send",
-            sessions: [...sessions].toSorted(
-              (left, right) =>
-                rankIn(preferred, left.accountId) - rankIn(preferred, right.accountId),
-            ),
-          };
-        }
         const someUnconfirmed = (yield* accounts.view).accounts.some((account) =>
           isUnconfirmed(account.status),
         );
-        return someUnconfirmed
-          ? { kind: "wait" }
-          : { kind: "refuse", notice: slackNotices.signInAgain };
+        if (someUnconfirmed) {
+          return { kind: "wait" };
+        }
+        const sessions = yield* accounts.signedInSessions;
+        if (sessions.length === 0) {
+          return { kind: "refuse", notice: slackNotices.signInAgain };
+        }
+        const current = yield* Ref.get(state);
+        return {
+          kind: "send",
+          sessions: sessionsInOrder(sessions, [
+            current.target?.accountId,
+            current.started?.accountId,
+          ]),
+        };
       });
 
     /** Sends `code` with each of `sessions` until one finishes it or refuses it for good. */
     const sendCode = (code: HeldCode, sessions: ReadonlyArray<SignedInSession>) =>
       Effect.gen(function* () {
         yield* updateState((current) => ({
-          ...current,
+          ...withoutHeldCode(current, code.key),
           notice: null,
-          heldCode: undefined,
           finishing: { attempt: code.attempt },
         }));
         let failure: SlackCallFailure | undefined;
@@ -374,7 +407,7 @@ const makeSlack = ({ build }: SlackSettings) =>
             const finished = answer.success;
             yield* updateState((current) =>
               withConnection(
-                withFinished(current, code.code, session.accountId, finished.workspaceId),
+                withFinished(current, code, session.accountId, finished.workspaceId),
                 session.accountId,
                 finished.workspaceId,
                 fieldsOf(finished.connection),
@@ -406,8 +439,7 @@ const makeSlack = ({ build }: SlackSettings) =>
           return;
         }
         const quiet =
-          last instanceof SlackConnectNotFound &&
-          isQuietNotFound(yield* Ref.get(state), code.attempt);
+          last instanceof SlackConnectNotFound && isQuietNotFound(yield* Ref.get(state), code);
         yield* updateState((latest) =>
           withFinishFailed(
             latest,
@@ -420,9 +452,10 @@ const makeSlack = ({ build }: SlackSettings) =>
 
     /**
      * Finishes with `code`, unless it is the code that just finished. Held
-     * while no account can send it yet; sent once one can.
+     * while an account it may need is not confirmed; sent once it is. Run
+     * under the finish lock.
      */
-    const finishWith = (code: SlackFinishCode) =>
+    const finishLocked = (code: ReceivedCode) =>
       Effect.gen(function* () {
         const current = yield* Ref.get(state);
         if (code.code === current.lastFinishedCode) {
@@ -438,21 +471,37 @@ const makeSlack = ({ build }: SlackSettings) =>
           }));
           return;
         }
-        yield* updateState((latest) => ({ ...latest, pendingCode: undefined }));
         if (senders.kind === "refuse") {
           yield* setNotice(senders.notice);
           return;
         }
-        yield* sendCode({ ...code, attempt }, senders.sessions);
-      }).pipe(Semaphore.withPermit(finishLock));
+        yield* sendCode({ ...code, attempt, key: codeKeyOf(current, attempt) }, senders.sessions);
+      });
 
-    /** Sends the code that waited for the accounts, once one can. */
+    /**
+     * Finishes with a code that just arrived. The same code waiting for the
+     * accounts stops waiting, so it is not sent twice; another code waiting
+     * keeps waiting (it may be another account's), unless this one waits
+     * too and takes its place.
+     */
+    const finishWith = (code: ReceivedCode) =>
+      updateState((current) =>
+        current.pendingCode?.code === code.code ? { ...current, pendingCode: undefined } : current,
+      ).pipe(Effect.andThen(finishLocked(code)), Semaphore.withPermit(finishLock));
+
+    /**
+     * Sends the code that waited for the accounts, once they allow it. Read
+     * and cleared under the lock, so changes that arrive together send it
+     * once: the first takes it, the others find none.
+     */
     const finishPending = Effect.gen(function* () {
-      const pending = (yield* Ref.get(state)).pendingCode;
+      const pending = yield* modifyState(
+        (current) => [current.pendingCode, { ...current, pendingCode: undefined }] as const,
+      );
       if (pending !== undefined) {
-        yield* finishWith(pending);
+        yield* finishLocked(pending);
       }
-    });
+    }).pipe(Semaphore.withPermit(finishLock));
 
     const pasteCode = (text: string) =>
       Effect.gen(function* () {
@@ -461,20 +510,20 @@ const makeSlack = ({ build }: SlackSettings) =>
           yield* setNotice(slackNotices.notACode);
           return;
         }
-        yield* finishWith(code);
+        yield* finishWith({ ...code, via: "paste" });
       });
 
+    /** Sends again the code held for the workspace on screen. */
     const tryAgain = Effect.gen(function* () {
-      const held = (yield* Ref.get(state)).heldCode;
+      const held = heldCodeOnScreen(yield* Ref.get(state));
       if (held !== undefined) {
-        yield* finishWith(held);
+        yield* finishWith({ code: held.code, attemptId: held.attemptId, via: held.via });
       }
     });
 
     const cancelConnect = updateState((current) => ({
-      ...current,
+      ...withoutHeldCode(current, codeKeyOf(current, undefined)),
       started: undefined,
-      heldCode: undefined,
       pendingCode: undefined,
       notice: null,
     }));
@@ -541,7 +590,7 @@ const makeSlack = ({ build }: SlackSettings) =>
       refresh,
       refreshQuietly,
       connect,
-      receiveCode: finishWith,
+      receiveCode: (code) => finishWith({ ...code, via: "link" }),
       pasteCode,
       tryAgain,
       cancelConnect,
