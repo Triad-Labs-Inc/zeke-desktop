@@ -1,4 +1,5 @@
 import { localDatabaseUrl, makeAuthDatabase, makeDatabase } from "@zeke/db";
+import { makeScopedAuthDatabaseForTests, makeScopedDatabaseForTests } from "@zeke/db/testing";
 import { localServerOrigin } from "@zeke/shared";
 import { RuntimeContext } from "alchemy";
 import { makeSignature } from "better-auth/crypto";
@@ -123,9 +124,16 @@ export const makeTestFetch = (auth: Auth["Service"], services: TestServices = {}
  * `database` is for `@zeke/db/testing`.
  */
 export const makeSignInServer = Effect.gen(function* () {
-  const betterAuth = yield* makeTestBetterAuth();
+  // One pool each for the test's whole scope: a pool per request, as the
+  // Worker opens, cost a new Postgres connection for every request a test
+  // made (`makeScopedDatabaseForTests` says more).
+  const betterAuth = yield* makeBetterAuth(
+    yield* makeScopedAuthDatabaseForTests(localDatabaseUrl),
+    testSecrets,
+    localServerOrigin,
+  );
   const auth = authFromBetterAuth(betterAuth);
-  const database = yield* makeTestDatabase();
+  const database = yield* makeScopedDatabaseForTests(localDatabaseUrl);
   const recordedRooms = makeRecordingRooms();
   const fileStore = makeMemoryFileStore();
   const services = {

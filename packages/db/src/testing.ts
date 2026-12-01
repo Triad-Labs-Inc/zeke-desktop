@@ -50,6 +50,8 @@ import {
   workspaces,
   messageReactions,
 } from "./schema.ts";
+export { makeScopedAuthDatabaseForTests } from "./authDatabase.ts";
+export { makeScopedDatabaseForTests } from "./Database.ts";
 import { maxSlackHistoryHolds } from "./slackHistory.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import { addToGeneralChannel, peopleKey, restoreConversations } from "./workspaces.ts";
