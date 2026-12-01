@@ -120,7 +120,7 @@ export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
       return done;
     });
 
-  /** Calls Slack with the person's token; answers the call's result, or the mark's next step. */
+  /** Calls Slack with the person's token, answering the call's result. */
   const callAs = <A>(
     key: SlackReadMarkKey,
     token: EncryptedSlackToken,
