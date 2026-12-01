@@ -172,8 +172,8 @@ import { activeMember, uuidShape } from "./workspaces.ts";
  * event whose copy stopped (an unlink, nobody left who can read) is
  * settled within hours.
  *
- * Lock order (the header of `slackConnections.ts`): the channel row, a
- * step's authors and reactors for share, the Slack channel's row for
+ * Lock order (the header of `slackConnections.ts`): the channel row for
+ * update, then a step's authors and reactors for share, the Slack channel's row for
  * share and the link row (`lockLinkedWithAuthors`, steps 2, 8, 10 and
  * 12), then the copy row (13), then `slack_messages` (15), the channel's
  * messages and reactions (16), then `slack_history_holds` and their
