@@ -1,7 +1,15 @@
 import { canManageSlack } from "@zeke/shared/workspacePermissions";
 import { maxPastedSlackCodeLength } from "@zeke/shared/desktopSlackLinks";
 import { EllipsisIcon } from "lucide-react";
-import { type FormEvent, type RefObject, useEffect, useId, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { windowLocale } from "../lib/days.ts";
 import { type SlackController, type SlackWorkspace, slackOf } from "../lib/useSlack.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
@@ -45,7 +53,9 @@ import { StatusDot } from "./ui/status-dot.tsx";
  * so it survives them: once Slack is disconnected the focus goes to the
  * card's Connect button. Once a connection started here finishes, the
  * connected row takes the focus, and the page says once, politely, that
- * Slack is connected.
+ * Slack is connected: only for the workspace whose connection it was, so
+ * switching to another connected workspace meanwhile moves and says
+ * nothing.
  *
  * The person's own Slack account has no row here yet: connecting one's
  * own account comes in a later layer.
@@ -53,6 +63,15 @@ import { StatusDot } from "./ui/status-dot.tsx";
  * The channels and people of the connection come later; nothing is drawn
  * for them yet.
  */
+/**
+ * How long the polite region stays empty before a sentence: a sentence
+ * said again is announced again only after the region changed.
+ */
+const announceGapMillis = 100;
+
+/** One workspace of one account, as one value to compare. */
+const keyOf = (view: SlackWorkspace) => `${view.accountId} ${view.workspaceId}`;
+
 export function SlackSettings({
   slack,
   workspaces,
@@ -63,29 +82,39 @@ export function SlackSettings({
   const selected = findSelectedEntry(workspaces.view);
   const [confirming, setConfirming] = useState(false);
   const [announcement, setAnnouncement] = useState("");
+  const announceTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(announceTimerRef.current), []);
+  // Empties the region first, so the same sentence said again is announced again.
+  const announce = useCallback((sentence: string) => {
+    setAnnouncement("");
+    window.clearTimeout(announceTimerRef.current);
+    announceTimerRef.current = window.setTimeout(
+      () => setAnnouncement(sentence),
+      announceGapMillis,
+    );
+  }, []);
+  const announceConnected = useCallback(() => announce("Slack is connected."), [announce]);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const connectButtonRef = useRef<HTMLButtonElement>(null);
   // Set when Disconnect is confirmed: the card that replaces the rows
   // takes the focus they held.
   const focusCardOnMountRef = useRef(false);
-  // Set while a connection started here is on its way: the rows that
-  // replace the card when it finishes take the focus.
-  const focusRowsOnMountRef = useRef(false);
+  // The workspace (`keyOf`) whose connection started here is on its way,
+  // or `null`: the rows of that workspace take the focus once it finishes,
+  // whether they replace the card or were there already (Connect again).
+  const focusRowsWhenConnectedRef = useRef<string | null>(null);
   const view =
     selected === undefined
       ? undefined
       : slackOf(slack.view, selected.accountId, selected.workspace.id);
   const connecting = view?.connecting ?? "idle";
-  const isConnected = view?.connection?.workspace?.status === "connected";
-  // Children's effects run first: the rows that mount when a connection
-  // finishes still find the mark this effect set on an earlier render.
+  const viewKey = view === undefined ? null : keyOf(view);
+  // Children's effects run first: the rows, in the render where the
+  // connection finishes, still find the mark this effect set on an earlier
+  // render, and it is cleared after them, connected or not.
   useEffect(() => {
-    if (connecting !== "idle") {
-      focusRowsOnMountRef.current = true;
-    } else if (!isConnected) {
-      focusRowsOnMountRef.current = false;
-    }
-  }, [connecting, isConnected]);
+    focusRowsWhenConnectedRef.current = connecting === "idle" ? null : viewKey;
+  }, [connecting, viewKey, focusRowsWhenConnectedRef]);
   if (selected === undefined) {
     return null;
   }
@@ -140,8 +169,8 @@ export function SlackSettings({
           slack={slack}
           canManage={canManage}
           menuButtonRef={menuButtonRef}
-          focusOnMountRef={focusRowsOnMountRef}
-          onConnected={() => setAnnouncement("Slack is connected.")}
+          focusWhenConnectedRef={focusRowsWhenConnectedRef}
+          onConnected={announceConnected}
           onDisconnect={() => setConfirming(true)}
         />
       ) : (
@@ -397,15 +426,17 @@ const reconnectLines = {
 
 /**
  * The workspace's row while Slack is connected. When a connection started
- * here has just finished (`focusOnMountRef`), it takes the focus (its
- * heading) and asks the page to say so (`onConnected`).
+ * here for this very workspace has just finished
+ * (`focusWhenConnectedRef`), and the row no longer needs connecting again,
+ * it takes the focus (its heading) and asks the page to say so
+ * (`onConnected`).
  */
 function ConnectedRows({
   view,
   slack,
   canManage,
   menuButtonRef,
-  focusOnMountRef,
+  focusWhenConnectedRef,
   onConnected,
   onDisconnect,
 }: {
@@ -413,29 +444,33 @@ function ConnectedRows({
   slack: SlackController;
   canManage: boolean;
   menuButtonRef: RefObject<HTMLButtonElement | null>;
-  focusOnMountRef: RefObject<boolean>;
+  focusWhenConnectedRef: RefObject<string | null>;
   onConnected: () => void;
   /** Disconnect Slack… was chosen: the confirmation opens. */
   onDisconnect: () => void;
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
-  useEffect(() => {
-    if (!focusOnMountRef.current) {
-      return;
-    }
-    focusOnMountRef.current = false;
-    headingRef.current?.focus();
-    onConnected();
-  }, [focusOnMountRef, onConnected]);
   const workspace = view.connection?.workspace;
   const account = view.connection?.account ?? null;
+  // Only an owner or admin can connect again; for anyone else the
+  // workspace's connection is what counts, and it still works.
+  const needsReconnect = canManage && account?.status === "revoked";
+  const key = keyOf(view);
+  // A Connect again that failed or was cancelled leaves the row needing
+  // it: nothing to say then.
+  const justConnected = view.connecting === "idle" && !needsReconnect;
+  useEffect(() => {
+    if (!justConnected || focusWhenConnectedRef.current !== key) {
+      return;
+    }
+    focusWhenConnectedRef.current = null;
+    headingRef.current?.focus();
+    onConnected();
+  }, [justConnected, key, focusWhenConnectedRef, onConnected]);
   if (workspace === undefined || workspace === null) {
     return null;
   }
   const day = connectedDay(workspace.connectedAt);
-  // Only an owner or admin can connect again; for anyone else the
-  // workspace's connection is what counts, and it still works.
-  const needsReconnect = canManage && account?.status === "revoked";
   const waiting = view.connecting === "waiting" || view.connecting === "finishing";
   return (
     <div className="flex flex-col">

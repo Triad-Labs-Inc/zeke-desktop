@@ -394,6 +394,33 @@ describe("The Slack connection of the selected workspace", () => {
       }),
   );
 
+  it.effect(
+    "a refused code of this workspace's own attempt says nothing once it is connected",
+    () =>
+      Effect.gen(function* () {
+        const { world, routes, engine } = adaWorld();
+        yield* run(world, (slack) =>
+          Effect.gen(function* () {
+            yield* slack.connect(ada.id, engine);
+            const link = routes.approveLink();
+            // Finished on another computer meanwhile: the code is spent there.
+            const attempt = routes.attempts.at(-1);
+            if (attempt !== undefined) attempt.used = true;
+            routes.connections.set(engine, {
+              teamName: "Example Team",
+              status: "connected",
+              connectedByName: "Ada",
+              disconnectedBy: null,
+            });
+            yield* slack.refresh;
+            yield* slack.receiveCode(link);
+            assert.isNull((yield* slack.view).notice);
+            assert.strictEqual(requestsTo(world, "POST", "/api/slack/connect/finish").length, 1);
+          }),
+        );
+      }),
+  );
+
   it.effect("a code nobody here started says so, and disconnecting is the owner's", () =>
     Effect.gen(function* () {
       const { world, routes, engine } = adaWorld();
@@ -408,10 +435,9 @@ describe("The Slack connection of the selected workspace", () => {
             disconnectedBy: null,
           });
           yield* slack.refresh;
-          // Connected already: a code that does not work is most likely the
-          // one that connected it, arriving again. Nothing to say.
+          // Connected already, the code still says so: it may be anyone's.
           yield* slack.receiveCode(bare("NobodysFinishCode000000000000000000000000002"));
-          assert.isNull((yield* slack.view).notice);
+          assert.strictEqual((yield* slack.view).notice, slackNotices.codeNotValid);
 
           yield* slack.disconnect(ada.id, engine);
           const view = yield* slack.view;

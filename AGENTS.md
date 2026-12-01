@@ -2826,7 +2826,9 @@ the steps are the header of
   and only the answer, which names the workspace, ends a waiting
   connection. A code that arrives before the accounts are confirmed waits
   in memory (`pendingCode`, retried on `Accounts.follow`); the code that
-  just finished is remembered, so its repeat says nothing.
+  just finished is remembered, so its repeat says nothing. A code the
+  server does not find says so, unless it is of an attempt this run
+  started for the workspace on screen, now connected (`isQuietNotFound`).
 - The code, Slack's address and every token stay in the main process:
   the view carries none, and a finish that could not reach the server
   keeps its code in memory only, for Try again, which the window offers

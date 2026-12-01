@@ -4,6 +4,7 @@ import { userEvent } from "@testing-library/user-event";
 import type { SlackViewEncoded, WorkspaceRole, WorkspacesViewEncoded } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
+import { SlackSettings } from "../src/renderer/components/slack-settings.tsx";
 import {
   adaAccount,
   emptyView,
@@ -97,6 +98,52 @@ async function openSlack(user: ReturnType<typeof userEvent.setup>) {
   await user.click(within(group).getByRole("button", { name: "Slack" }));
   return screen.findByRole("main", { name: "Slack" });
 }
+
+/** What the page's polite regions say now. */
+const saidIn = (page: HTMLElement) =>
+  within(page)
+    .getAllByRole("status")
+    .map((region) => region.textContent);
+
+const babbageId = "00000000-0000-4000-8000-000000000002";
+
+/** Two workspaces Ada owns, with `workspaceId` selected. */
+const twoWorkspacesWith = (workspaceId: string): WorkspacesViewEncoded => ({
+  ...emptyWorkspaces,
+  accounts: [
+    {
+      accountId: adaAccount.id,
+      status: "loaded",
+      workspaces: [
+        { id: engineId, name: "Analytical Engine", role: "owner" },
+        { id: babbageId, name: "Difference Engine", role: "owner" },
+      ],
+    },
+  ],
+  selected: { accountId: adaAccount.id, workspaceId },
+});
+
+/** `view`'s workspace, moved to another workspace id. */
+const inWorkspace = (view: SlackViewEncoded, workspaceId: string): SlackViewEncoded => ({
+  ...view,
+  workspace: view.workspace === null ? null : { ...view.workspace, workspaceId },
+});
+
+/** A controller that only shows `view`, for the page drawn alone. */
+const controller = <View,>(view: View) => ({
+  view,
+  notice: null,
+  act: () => Promise.resolve(true),
+});
+
+/** `view`'s workspace with `connecting` set. */
+const whileConnecting = (
+  view: SlackViewEncoded,
+  connecting: SlackWorkspace["connecting"],
+): SlackViewEncoded => ({
+  ...view,
+  workspace: view.workspace === null ? null : { ...view.workspace, connecting },
+});
 
 describe("Settings › Slack", () => {
   it("lists Slack under the workspace's name, and connects from the card for an owner", async () => {
@@ -342,16 +389,86 @@ describe("Settings › Slack", () => {
     act(() => zeke.pushSlack(connected()));
     const heading = await within(page).findByRole("heading", { name: "Example Team on Slack" });
     await waitFor(() => expect(document.activeElement).toBe(heading));
-    const said = within(page)
-      .getAllByRole("status")
-      .map((region) => region.textContent);
-    expect(said).toContain("Slack is connected.");
+    await waitFor(() => expect(saidIn(page)).toContain("Slack is connected."));
     // A later view of the same connection moves nothing.
     within(page).getByRole("button", { name: "More Slack actions" }).focus();
     act(() => zeke.pushSlack(connected()));
     expect(document.activeElement).toBe(
       within(page).getByRole("button", { name: "More Slack actions" }),
     );
+  });
+
+  it("after Connect again, focuses the row and says so each time its connection comes back", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("owner"),
+      slack: connected("revoked"),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openSlack(user);
+    const heading = within(page).getByRole("heading", { name: "Example Team on Slack" });
+    const changes: Array<string | null> = [];
+    const regions = within(page).getAllByRole("status");
+    const observer = new MutationObserver(() =>
+      changes.push(regions.map((region) => region.textContent).join("")),
+    );
+    for (const region of regions) {
+      observer.observe(region, { childList: true, characterData: true, subtree: true });
+    }
+    for (let round = 0; round < 2; round += 1) {
+      within(page).getByRole("button", { name: "More Slack actions" }).focus();
+      await user.click(within(page).getByRole("button", { name: "Connect again" }));
+      act(() => zeke.pushSlack(whileConnecting(connected("revoked"), "waiting")));
+      // Still waiting: nothing moves and nothing is said.
+      expect(document.activeElement).not.toBe(heading);
+      act(() => zeke.pushSlack(connected()));
+      await waitFor(() => expect(document.activeElement).toBe(heading));
+      await waitFor(() => expect(saidIn(page)).toContain("Slack is connected."));
+      act(() => zeke.pushSlack(connected("revoked")));
+    }
+    observer.disconnect();
+    // Said twice: the region was emptied in between, so the second is announced.
+    expect(changes.filter((text) => text === "Slack is connected.")).toHaveLength(2);
+  });
+
+  it("a view of another connected workspace after a Connect again moves and says nothing", async () => {
+    // Settings closes when the selection moves, so the page is drawn
+    // alone here, with views the main process could send.
+    stubZeke({ view: oneAccount, workspaces: twoWorkspacesWith(engineId) });
+    const page = (workspaceId: string, slack: SlackViewEncoded) => (
+      <main aria-label="Slack">
+        <SlackSettings
+          slack={controller(slack)}
+          workspaces={controller(twoWorkspacesWith(workspaceId))}
+        />
+      </main>
+    );
+    const outcomes: Array<{ focused: boolean; said: boolean }> = [];
+    for (const comesBack of [false, true]) {
+      const { rerender, unmount } = render(page(engineId, connected("revoked")));
+      const main = screen.getByRole("main", { name: "Slack" });
+      rerender(page(engineId, whileConnecting(connected("revoked"), "waiting")));
+      within(main).getByRole("button", { name: "More Slack actions" }).focus();
+      rerender(
+        comesBack
+          ? page(engineId, connected())
+          : page(babbageId, inWorkspace(connected(), babbageId)),
+      );
+      const heading = within(main).getByRole("heading", { name: "Example Team on Slack" });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      outcomes.push({
+        focused: document.activeElement === heading,
+        said: saidIn(main).includes("Slack is connected."),
+      });
+      unmount();
+    }
+    // Another workspace: nothing. The control, the workspace whose
+    // connection it was: the focus and the sentence.
+    expect(outcomes).toEqual([
+      { focused: false, said: false },
+      { focused: true, said: true },
+    ]);
   });
 
   it("offers Try again when the server could not be reached, saying so once", async () => {

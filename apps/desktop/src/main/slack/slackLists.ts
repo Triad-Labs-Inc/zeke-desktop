@@ -296,6 +296,22 @@ export const withFinishFailed = (
   };
 };
 
+/**
+ * Whether a code the server did not find (`SlackConnectNotFound`) says
+ * nothing: only a code of an attempt this run started for the workspace
+ * on screen, once that workspace is connected (finished meanwhile, on
+ * another computer or by the same code again). The code that just
+ * finished is ignored before it is sent (`lastFinishedCode`). A code of
+ * no known attempt, or of another workspace's, says it does not work,
+ * whatever the workspace on screen is.
+ */
+export const isQuietNotFound = (state: SlackState, attempt: KnownAttempt | undefined) =>
+  attempt !== undefined &&
+  state.target !== undefined &&
+  attempt.accountId === state.target.accountId &&
+  attempt.workspaceId === state.target.workspaceId &&
+  state.connection?.workspace?.status === "connected";
+
 /** Marks a disconnect out, or no longer out, for one workspace. */
 export const withDisconnecting = (
   state: SlackState,

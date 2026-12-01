@@ -30,6 +30,7 @@ import {
   type HeldCode,
   isOnScreen,
   type KnownAttempt,
+  isQuietNotFound,
   knownAttemptOf,
   noSlack,
   type SlackState,
@@ -404,13 +405,9 @@ const makeSlack = ({ build }: SlackSettings) =>
         if (last === undefined) {
           return;
         }
-        const current = yield* Ref.get(state);
-        // A code that does not work while the workspace on screen is
-        // connected is most likely the one that connected it, arriving
-        // twice: nothing to say.
         const quiet =
           last instanceof SlackConnectNotFound &&
-          current.connection?.workspace?.status === "connected";
+          isQuietNotFound(yield* Ref.get(state), code.attempt);
         yield* updateState((latest) =>
           withFinishFailed(
             latest,
