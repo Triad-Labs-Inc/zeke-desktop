@@ -17,6 +17,8 @@ const avatarVariants = cva(
   {
     variants: {
       size: {
+        // The person's own row in Settings › Slack.
+        lg: "size-9 text-sm",
         // A message's author, and a person on the Members page or in a
         // channel's people.
         default: "size-8 text-[13px]",

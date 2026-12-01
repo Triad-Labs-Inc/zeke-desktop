@@ -1,5 +1,10 @@
 import { Schema } from "effect";
 import { slackFinishCodeMaxLength } from "./desktopSlackLinks.ts";
+export {
+  slackPeopleCursorMaxLength,
+  slackPeoplePageSize,
+  slackPeopleQueryMaxLength,
+} from "./slackPeopleLimits.ts";
 import { WorkspaceId, workspacePath } from "./Workspaces.ts";
 
 /**
@@ -226,15 +231,6 @@ export const SlackConnectFinished = Schema.TaggedStruct("SlackConnectFinished", 
 });
 
 export type SlackConnectFinished = typeof SlackConnectFinished.Type;
-
-/** The most people one page of {@link SlackPeoplePage} holds. */
-export const slackPeoplePageSize = 50;
-
-/** The longest search a people page takes. */
-export const slackPeopleQueryMaxLength = 100;
-
-/** The longest cursor a people page takes back; the server's are far shorter. */
-export const slackPeopleCursorMaxLength = 1024;
 
 /**
  * How a Slack person is matched to a member: by the same email, because

@@ -148,6 +148,7 @@ export function AppShell() {
           notificationSettings={notificationSettings}
           slack={slack}
           workspaces={workspaces}
+          members={members}
         />
       ) : null}
       <JoinDialog

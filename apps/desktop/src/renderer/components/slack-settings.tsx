@@ -1,4 +1,8 @@
-import { canManageSlack } from "@zeke/shared/workspacePermissions";
+import {
+  canManageSlack,
+  canMatchSlackPeople,
+  canSeeSlackPeople,
+} from "@zeke/shared/workspacePermissions";
 import { maxPastedSlackCodeLength } from "@zeke/shared/desktopSlackLinks";
 import { EllipsisIcon } from "lucide-react";
 import {
@@ -11,11 +15,15 @@ import {
   useState,
 } from "react";
 import { windowLocale } from "../lib/days.ts";
+import type { AccountsController } from "../lib/useAccounts.ts";
+import type { MembersController } from "../lib/useMembers.ts";
 import { type SlackController, type SlackWorkspace, slackOf } from "../lib/useSlack.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
+import { InitialAvatar } from "./person-avatar.tsx";
 import { SlackMark } from "./slack-mark.tsx";
+import { SlackPeople } from "./slack-people.tsx";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -36,32 +44,32 @@ import {
 import { Input } from "./ui/input.tsx";
 import { Label } from "./ui/label.tsx";
 import { StatusDot } from "./ui/status-dot.tsx";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs.tsx";
 
 /**
  * Settings › Slack, for the selected workspace: before Slack is connected,
  * a card that connects it (owners and admins; others are told to ask
  * one), and while it is connected, the workspace's row with its ⋯ menu
- * (Disconnect Slack…, which asks first). When the owner's or admin's own
- * token stopped working (Slack ended it, or this server can no longer read
- * it), the row says the connection needs connecting again, with Connect
- * again. The card always takes the code Slack's page shows, so the page's
+ * (Refresh from Slack, and Disconnect Slack…, which asks first) and the
+ * person's own Slack account, which every member connects and disconnects
+ * for themselves. When the person's own token stopped working (Slack ended
+ * it, or this server can no longer read it), their row says why, with
+ * Connect again. The card, and the account's row while it is not
+ * connected, always take the code Slack's page shows, so the page's
  * fallback works even after Zeke was restarted; while a connection waits
- * for the browser, the card says so. Every failure says why, with Try
- * again where trying again can help.
+ * for the browser, its card or row says so. Every failure says why, with
+ * Try again where trying again can help.
  *
  * The confirmation of Disconnect lives here, not in the connected rows,
  * so it survives them: once Slack is disconnected the focus goes to the
- * card's Connect button. Once a connection started here finishes, the
- * connected row takes the focus, and the page says once, politely, that
- * Slack is connected: only for the workspace whose connection it was, so
- * switching to another connected workspace meanwhile moves and says
- * nothing.
+ * card's Connect button. Once a connection started here finishes, the row
+ * it connected (the workspace's, or the person's own) takes the focus, and
+ * the page says once, politely, what is connected: only for the workspace
+ * whose connection it was, so switching to another connected workspace
+ * meanwhile moves and says nothing.
  *
- * The person's own Slack account has no row here yet: connecting one's
- * own account comes in a later layer.
- *
- * The channels and people of the connection come later; nothing is drawn
- * for them yet.
+ * Under them, for everyone but guests, the connection's tabs: People
+ * (`slack-people.tsx`) for now; Channels comes first once it exists.
  */
 /**
  * How long the polite region stays empty before a sentence: a sentence
@@ -72,12 +80,20 @@ const announceGapMillis = 100;
 /** One workspace of one account, as one value to compare. */
 const keyOf = (view: SlackWorkspace) => `${view.accountId} ${view.workspaceId}`;
 
+/** A connection of one workspace of one account, and what it is for. */
+const connectionKeyOf = (view: SlackWorkspace, purpose: "workspace" | "own") =>
+  `${keyOf(view)} ${purpose}`;
+
 export function SlackSettings({
   slack,
   workspaces,
+  accounts,
+  members,
 }: {
   slack: SlackController;
   workspaces: WorkspacesController;
+  accounts: AccountsController;
+  members: MembersController;
 }) {
   const selected = findSelectedEntry(workspaces.view);
   const [confirming, setConfirming] = useState(false);
@@ -94,31 +110,37 @@ export function SlackSettings({
     );
   }, []);
   const announceConnected = useCallback(() => announce("Slack is connected."), [announce]);
+  const announceOwnConnected = useCallback(
+    () => announce("Your Slack account is connected."),
+    [announce],
+  );
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const connectButtonRef = useRef<HTMLButtonElement>(null);
   // Set when Disconnect is confirmed: the card that replaces the rows
   // takes the focus they held.
   const focusCardOnMountRef = useRef(false);
-  // The workspace (`keyOf`) whose connection started here is on its way,
-  // or `null`: the rows of that workspace take the focus once it finishes,
-  // whether they replace the card or were there already (Connect again).
+  // The connection (`connectionKeyOf`) started here that is on its way, or
+  // `null`: the row it connects takes the focus once it finishes, the
+  // workspace's (which replaces the card) or the person's own.
   const focusRowsWhenConnectedRef = useRef<string | null>(null);
   const view =
     selected === undefined
       ? undefined
       : slackOf(slack.view, selected.accountId, selected.workspace.id);
   const connecting = view?.connecting ?? "idle";
-  const viewKey = view === undefined ? null : keyOf(view);
+  const connectionKey = view === undefined ? null : connectionKeyOf(view, view.connectingPurpose);
   // Children's effects run first: the rows, in the render where the
   // connection finishes, still find the mark this effect set on an earlier
   // render, and it is cleared after them, connected or not.
   useEffect(() => {
-    focusRowsWhenConnectedRef.current = connecting === "idle" ? null : viewKey;
-  }, [connecting, viewKey, focusRowsWhenConnectedRef]);
+    focusRowsWhenConnectedRef.current = connecting === "idle" ? null : connectionKey;
+  }, [connecting, connectionKey, focusRowsWhenConnectedRef]);
   if (selected === undefined) {
     return null;
   }
   const canManage = canManageSlack(selected.workspace.role);
+  const personName =
+    accounts.view?.accounts.find((account) => account.id === selected.accountId)?.name ?? "";
   // The polite region is drawn before anything is said in it, so the
   // sentence is announced when it appears.
   const liveRegion = (
@@ -164,15 +186,27 @@ export function SlackSettings({
         </div>
       ) : null}
       {connected ? (
-        <ConnectedRows
-          view={view}
-          slack={slack}
-          canManage={canManage}
-          menuButtonRef={menuButtonRef}
-          focusWhenConnectedRef={focusRowsWhenConnectedRef}
-          onConnected={announceConnected}
-          onDisconnect={() => setConfirming(true)}
-        />
+        <>
+          <ConnectedRows
+            view={view}
+            slack={slack}
+            canManage={canManage}
+            personName={personName}
+            menuButtonRef={menuButtonRef}
+            focusWhenConnectedRef={focusRowsWhenConnectedRef}
+            onConnected={announceConnected}
+            onOwnConnected={announceOwnConnected}
+            onDisconnect={() => setConfirming(true)}
+          />
+          {canSeeSlackPeople(selected.workspace.role) ? (
+            <ConnectionTabs
+              view={view}
+              slack={slack}
+              members={members}
+              canMatch={canMatchSlackPeople(selected.workspace.role)}
+            />
+          ) : null}
+        </>
       ) : (
         <ConnectCard
           view={view}
@@ -418,63 +452,79 @@ function WaitingForBrowser({ view, slack }: { view: SlackWorkspace; slack: Slack
   );
 }
 
-/** What the row says when the person's own token stopped working, by its reason. */
-const reconnectLines = {
-  slack: "Slack ended this connection's access. Connect again to keep syncing.",
-  unreadable: "Zeke can no longer read this connection. Connect again.",
-} as const;
+/**
+ * Moves the focus to `heading` and asks the page to say so (`onConnected`)
+ * once a connection started here for this very row (`connectionKey`) has
+ * just finished and `connectedNow` holds: the row is connected.
+ */
+function useFocusWhenConnected({
+  connectedNow,
+  connectionKey,
+  focusWhenConnectedRef,
+  heading,
+  onConnected,
+}: {
+  connectedNow: boolean;
+  connectionKey: string;
+  focusWhenConnectedRef: RefObject<string | null>;
+  heading: RefObject<HTMLHeadingElement | null>;
+  onConnected: () => void;
+}) {
+  useEffect(() => {
+    if (!connectedNow || focusWhenConnectedRef.current !== connectionKey) {
+      return;
+    }
+    focusWhenConnectedRef.current = null;
+    heading.current?.focus();
+    onConnected();
+  }, [connectedNow, connectionKey, focusWhenConnectedRef, heading, onConnected]);
+}
 
 /**
- * The workspace's row while Slack is connected. When a connection started
- * here for this very workspace has just finished
- * (`focusWhenConnectedRef`), and the row no longer needs connecting again,
- * it takes the focus (its heading) and asks the page to say so
- * (`onConnected`).
+ * The workspace's row and the person's own account, while Slack is
+ * connected. When a connection started here for this very workspace has
+ * just finished (`focusWhenConnectedRef`), the row it connected takes the
+ * focus (its heading) and asks the page to say so (`onConnected`,
+ * `onOwnConnected`).
  */
 function ConnectedRows({
   view,
   slack,
   canManage,
+  personName,
   menuButtonRef,
   focusWhenConnectedRef,
   onConnected,
+  onOwnConnected,
   onDisconnect,
 }: {
   view: SlackWorkspace;
   slack: SlackController;
   canManage: boolean;
+  personName: string;
   menuButtonRef: RefObject<HTMLButtonElement | null>;
   focusWhenConnectedRef: RefObject<string | null>;
   onConnected: () => void;
+  onOwnConnected: () => void;
   /** Disconnect Slack… was chosen: the confirmation opens. */
   onDisconnect: () => void;
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const workspace = view.connection?.workspace;
-  const account = view.connection?.account ?? null;
-  // Only an owner or admin can connect again; for anyone else the
-  // workspace's connection is what counts, and it still works.
-  const needsReconnect = canManage && account?.status === "revoked";
-  const key = keyOf(view);
-  // A Connect again that failed or was cancelled leaves the row needing
-  // it: nothing to say then.
-  const justConnected = view.connecting === "idle" && !needsReconnect;
-  useEffect(() => {
-    if (!justConnected || focusWhenConnectedRef.current !== key) {
-      return;
-    }
-    focusWhenConnectedRef.current = null;
-    headingRef.current?.focus();
-    onConnected();
-  }, [justConnected, key, focusWhenConnectedRef, onConnected]);
+  useFocusWhenConnected({
+    connectedNow: view.connecting === "idle",
+    connectionKey: connectionKeyOf(view, "workspace"),
+    focusWhenConnectedRef,
+    heading: headingRef,
+    onConnected,
+  });
   if (workspace === undefined || workspace === null) {
     return null;
   }
   const day = connectedDay(workspace.connectedAt);
-  const waiting = view.connecting === "waiting" || view.connecting === "finishing";
   return (
     <div className="flex flex-col">
-      <div className="flex items-center gap-3.5 border-y py-4">
+      <div className="flex items-center gap-3.5 border-t py-4">
         <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border">
           <SlackMark className="size-[18px] text-foreground" />
         </div>
@@ -487,28 +537,15 @@ function ConnectedRows({
             {workspace.teamName} on Slack
           </h2>
           <p className="text-[13px]/[18px] text-muted-foreground">
-            {needsReconnect
-              ? reconnectLines[account.revokedReason ?? "slack"]
-              : workspace.connectedByName === null
-                ? `Connected on ${day}.`
-                : `Connected on ${day} by ${workspace.connectedByName}.`}
+            {workspace.connectedByName === null
+              ? `Connected on ${day}.`
+              : `Connected on ${day} by ${workspace.connectedByName}.`}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-1.5 text-[13px]/[18px]">
-          <StatusDot variant={needsReconnect ? "attention" : "connected"} />
-          {needsReconnect ? "Needs connecting again" : "Connected"}
+          <StatusDot variant="connected" />
+          Connected
         </div>
-        {needsReconnect ? (
-          <Button
-            size="md"
-            disabled={view.connecting !== "idle"}
-            onClick={() =>
-              slack.act(() => window.zeke.connectSlack(view.accountId, view.workspaceId))
-            }
-          >
-            Connect again
-          </Button>
-        ) : null}
         {canManage ? (
           <DropdownMenu>
             <DropdownMenuTrigger
@@ -525,6 +562,16 @@ function ConnectedRows({
               <EllipsisIcon aria-hidden="true" className="text-muted-foreground" />
             </DropdownMenuTrigger>
             <DropdownMenuContent>
+              <DropdownMenuItem
+                disabled={view.refreshing}
+                onSelect={() =>
+                  void slack.act(() =>
+                    window.zeke.refreshSlackPeople(view.accountId, view.workspaceId),
+                  )
+                }
+              >
+                Refresh from Slack
+              </DropdownMenuItem>
               <DropdownMenuItem variant="destructive" onSelect={onDisconnect}>
                 Disconnect Slack…
               </DropdownMenuItem>
@@ -532,20 +579,189 @@ function ConnectedRows({
           </DropdownMenu>
         ) : null}
       </div>
-      {needsReconnect ? (
-        <div className="pt-4">
-          {waiting ? (
-            <WaitingForBrowser view={view} slack={slack} />
-          ) : (
-            <CodeForm
-              slack={slack}
-              disabled={view.connecting === "opening"}
-              label="Have a code from Slack's page?"
-              help="If you approved Zeke Sync in your browser and Zeke did not open, paste the code Slack's page shows."
-            />
-          )}
-        </div>
-      ) : null}
+      <OwnAccountRow
+        view={view}
+        slack={slack}
+        personName={personName}
+        focusWhenConnectedRef={focusWhenConnectedRef}
+        onConnected={onOwnConnected}
+      />
     </div>
+  );
+}
+
+/** What the person's own row says, by the account's state and why a revoked one stopped. */
+const ownAccountLines = {
+  none: "Not connected. You can read linked channels; connect to write in them.",
+  connected: "Connected. What you write in a linked channel is posted to Slack as you.",
+  slack: "Slack disconnected your account. Zeke no longer posts to Slack as you.",
+  unreadable: "Zeke can no longer read this connection. Connect again.",
+} as const;
+
+/**
+ * "Your Slack account", for every member: connect it to write in linked
+ * channels as yourself, or disconnect it (which asks first). A revoked
+ * account says why (Slack ended it, or this server can no longer read
+ * it) and offers Connect again. When Zeke read the people from Slack and
+ * found none matched to this person, the row says so: Zeke looks for them
+ * by their email. Once their own connection started here finishes, the
+ * row takes the focus.
+ */
+function OwnAccountRow({
+  view,
+  slack,
+  personName,
+  focusWhenConnectedRef,
+  onConnected,
+}: {
+  view: SlackWorkspace;
+  slack: SlackController;
+  personName: string;
+  focusWhenConnectedRef: RefObject<string | null>;
+  onConnected: () => void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const disconnectButton = useRef<HTMLButtonElement>(null);
+  const account = view.connection?.account ?? null;
+  const people = view.connection?.people ?? null;
+  useFocusWhenConnected({
+    connectedNow: view.connecting === "idle" && account?.status === "connected",
+    connectionKey: connectionKeyOf(view, "own"),
+    focusWhenConnectedRef,
+    heading: headingRef,
+    onConnected,
+  });
+  const waiting =
+    view.connectingPurpose === "own" &&
+    (view.connecting === "waiting" || view.connecting === "finishing");
+  const connect = () =>
+    void slack.act(() => window.zeke.connectOwnSlack(view.accountId, view.workspaceId));
+  const line =
+    account === null
+      ? ownAccountLines.none
+      : account.status === "connected"
+        ? ownAccountLines.connected
+        : ownAccountLines[account.revokedReason ?? "slack"];
+  const notFound =
+    account?.status !== "connected" &&
+    people !== null &&
+    people.readAt !== null &&
+    !people.ownPersonFound;
+  return (
+    <div className="flex flex-col border-y">
+      <div className="flex items-center gap-3.5 py-4">
+        <InitialAvatar userId={view.accountId} name={personName} size="lg" />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <h2 ref={headingRef} tabIndex={-1} className="text-sm/5 font-medium outline-none">
+            Your Slack account
+          </h2>
+          <p className="text-[13px]/[18px] text-muted-foreground">{line}</p>
+          {notFound ? (
+            <p className="text-[13px]/[18px] text-muted-foreground">
+              Zeke found no one in Slack with your email.
+            </p>
+          ) : null}
+        </div>
+        {account?.status === "revoked" ? (
+          <div className="flex shrink-0 items-center gap-1.5 text-[13px]/[18px]">
+            <StatusDot variant="attention" />
+            Needs connecting again
+          </div>
+        ) : null}
+        {account?.status === "connected" ? (
+          <Button
+            ref={disconnectButton}
+            variant="outline"
+            size="md"
+            disabled={view.disconnectingAccount}
+            onClick={() => setConfirming(true)}
+          >
+            Disconnect
+          </Button>
+        ) : (
+          <Button size="md" disabled={view.connecting !== "idle"} onClick={connect}>
+            {account === null ? "Connect" : "Connect again"}
+          </Button>
+        )}
+      </div>
+      {waiting ? (
+        <div className="pb-4">
+          <WaitingForBrowser view={view} slack={slack} />
+        </div>
+      ) : account?.status === "connected" ? null : (
+        <div className="pb-4">
+          <CodeForm
+            slack={slack}
+            disabled={view.connecting !== "idle"}
+            label="Have a code from Slack's page?"
+            help="If you approved Zeke Sync in your browser and Zeke did not open, paste the code Slack's page shows."
+          />
+        </div>
+      )}
+      <AlertDialog open={confirming} onOpenChange={setConfirming}>
+        <AlertDialogContent finalFocus={() => disconnectButton.current}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Disconnect your Slack account?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Zeke stops posting to Slack as you. You can still read linked channels, but not write
+              in them.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              action={() =>
+                slack.act(() => window.zeke.disconnectOwnSlack(view.accountId, view.workspaceId))
+              }
+            >
+              Disconnect
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}
+
+/**
+ * The connection's tabs, each with its count. Only People exists so far;
+ * Channels goes first in the list once it does.
+ */
+function ConnectionTabs({
+  view,
+  slack,
+  members,
+  canMatch,
+}: {
+  view: SlackWorkspace;
+  slack: SlackController;
+  members: MembersController;
+  canMatch: boolean;
+}) {
+  const count = view.connection?.people?.count ?? null;
+  return (
+    <Tabs defaultValue="people">
+      <TabsList aria-label="Slack connection">
+        <TabsTrigger value="people">
+          People
+          {count === null ? null : (
+            <>
+              <span
+                aria-hidden="true"
+                className="text-[13px]/[18px] font-normal text-muted-foreground"
+              >
+                {count}
+              </span>
+              <span className="sr-only"> ({count})</span>
+            </>
+          )}
+        </TabsTrigger>
+      </TabsList>
+      <TabsContent value="people">
+        <SlackPeople view={view} slack={slack} members={members} canMatch={canMatch} />
+      </TabsContent>
+    </Tabs>
   );
 }
