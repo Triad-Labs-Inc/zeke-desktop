@@ -286,6 +286,7 @@ describe("@zeke/db exports", () => {
       "ageSlackInboxRowsForTests",
       "ageSlackJobsForTests",
       "allowSlackRematchForTests",
+      "analyzeMessagesForTests",
       "channelRowsForTests",
       "closeSlackChannelForTests",
       "constraintFailureForTests",

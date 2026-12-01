@@ -93,8 +93,21 @@ export const rebuildUnreadIndexForTests = Effect.promise(async () => {
   try {
     await client.query("select pg_advisory_lock($1)", [unreadIndexLock]);
     try {
-      await client.query("reindex index concurrently messages_unread_idx");
-      await client.query("analyze messages");
+      // A concurrent reindex waits for older transactions while it holds the
+      // table's lock, so an `analyze messages` elsewhere can deadlock with
+      // it: Postgres ends one of them, and each side tries again.
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          await client.query("reindex index concurrently messages_unread_idx");
+          await client.query("analyze messages");
+          break;
+        } catch (error) {
+          if (attempt >= 5) {
+            throw error;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+      }
     } finally {
       await client.query("select pg_advisory_unlock($1)", [unreadIndexLock]);
     }
