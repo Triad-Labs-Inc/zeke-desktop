@@ -37,12 +37,15 @@ import { pageQuery } from "../src/messageRows.ts";
 import { mainListPageFilter } from "../src/messages.ts";
 import { messageReactions, messages, type WorkspaceRole } from "../src/schema.ts";
 import { threadPageFilter } from "../src/threads.ts";
+import { addWorkspaceMemberForTests, insertMessagesForTests } from "../src/testing.ts";
 import {
-  addWorkspaceMemberForTests,
-  analyzeMessagesForTests,
-  insertMessagesForTests,
-} from "../src/testing.ts";
-import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
+  atLocalDatabase,
+  analyzePlanDatabase,
+  atPlanDatabase,
+  insertUser,
+  planTestTimeout,
+  timeout,
+} from "./testDatabase.ts";
 
 /**
  * Reactions against the real local Postgres: who may react where, the
@@ -741,7 +744,7 @@ describe("the pages that read reactions", () => {
   it.live(
     "read each page row's reactions through the primary key, after the page's limit",
     () =>
-      atLocalDatabase(
+      atPlanDatabase(
         Effect.gen(function* () {
           const team = yield* makeTeam;
           const parent = yield* team.send(team.ada, team.generalId, "parent");
@@ -767,8 +770,7 @@ describe("the pages that read reactions", () => {
                 from messages where channel_id = ${team.generalId}::uuid and sequence % 3 = 0`,
             );
           }
-          yield* analyzeMessagesForTests;
-          yield* drizzle.execute(sql`analyze message_reactions`);
+          yield* analyzePlanDatabase;
           const access = yield* team.accessOf(team.linus, team.generalId);
           const latestSequence = 3_001;
           const plans = yield* inTransaction(drizzle, (tx) =>
@@ -834,13 +836,13 @@ describe("the pages that read reactions", () => {
           }
         }),
       ),
-    timeout,
+    planTestTimeout,
   );
 
   it.live(
     "look up the names of ten people per emoji, however many reacted",
     () =>
-      atLocalDatabase(
+      atPlanDatabase(
         Effect.gen(function* () {
           const team = yield* makeTeam;
           const parent = yield* team.send(team.ada, team.generalId, "Popular");
@@ -863,8 +865,7 @@ describe("the pages that read reactions", () => {
                 from generate_series(1, ${reactors}) as g`,
             );
             yield* team.react(team.linus, team.generalId, parent.message.id, "👍");
-            yield* drizzle.execute(sql`analyze message_reactions`);
-            yield* drizzle.execute(sql`analyze users`);
+            yield* analyzePlanDatabase;
             const access = yield* team.accessOf(team.linus, team.generalId);
             const latestSequence = parent.message.sequence;
             const explained = yield* drizzle.execute(
@@ -897,6 +898,6 @@ describe("the pages that read reactions", () => {
           );
         }),
       ),
-    timeout,
+    planTestTimeout,
   );
 });

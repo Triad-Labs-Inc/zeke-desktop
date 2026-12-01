@@ -183,11 +183,16 @@ export const inTransaction = <A, E>(
  * prepared them.
  */
 export const makeDatabase = <E, R>(connectionString: Effect.Effect<Redacted.Redacted, E, R>) =>
-  Drizzle.Postgres(connectionString, { client: { prepare: false } }).pipe(
-    Effect.map((drizzle) => {
-      const handle = Database.of(new DatabaseHandle());
-      Object.freeze(handle);
-      drizzleClients.set(handle, drizzle);
-      return handle;
-    }),
-  );
+  Drizzle.Postgres(connectionString, { client: { prepare: false } }).pipe(Effect.map(databaseOver));
+
+/**
+ * The handle for `drizzle`. For this package only: `index.ts` does not
+ * export it, so outside code builds a handle only through
+ * {@link makeDatabase} (and tests through `@zeke/db/testing`).
+ */
+export const databaseOver = (drizzle: EffectPgDatabase): Database["Service"] => {
+  const handle = Database.of(new DatabaseHandle());
+  Object.freeze(handle);
+  drizzleClients.set(handle, drizzle);
+  return handle;
+};

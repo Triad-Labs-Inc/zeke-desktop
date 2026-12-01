@@ -113,8 +113,8 @@ describe("the workspace isolation rule", () => {
           const ada = yield* signIn("Ada");
           const grace = yield* signIn("Grace");
 
-          // The pool belongs to a request's scope; outside a request each call
-          // gets its own.
+          // Outside a request, a call is run in a scope of its own, as a
+          // request's handler runs it; the test's pool serves them all.
           const adas = yield* Effect.scoped(workspaces.create(ada.user, "Analytical Engines"));
 
           const member = yield* Effect.scoped(workspaces.memberOf(ada.user, adas.id));

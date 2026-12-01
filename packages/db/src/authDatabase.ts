@@ -36,18 +36,41 @@ export const makeAuthDatabase = (
   Drizzle(
     Effect.gen(function* () {
       const url = yield* connectionString;
-      const pool = yield* Effect.acquireRelease(
-        Effect.sync(() => {
-          const openedPool = new Pool({ connectionString: Redacted.value(url), max: 1 });
-          // `pg` emits `error` when an idle connection drops. The query that
-          // needed it fails on its own; without a listener the event would
-          // crash the process.
-          openedPool.on("error", () => {});
-          return openedPool;
-        }),
-        (openedPool) => Effect.promise(() => openedPool.end()),
-      );
+      const pool = yield* openAuthPool(Redacted.value(url), 1);
       return drizzle({ client: pool, relations: authRelations });
     }),
-    { provider: "pg", schema: authTables, usePlural: true },
+    authAdapterConfig,
+  );
+
+/**
+ * Better Auth's database for tests: the same Layer over one pool that stays
+ * open for the caller's scope, in place of one pool per request. Every
+ * request of a route test signs in through Better Auth, and a new
+ * connection per request made Postgres fork a backend and run a SCRAM
+ * handshake thousands of times per run. For tests only: exported through
+ * `@zeke/db/testing`.
+ */
+export const makeScopedAuthDatabaseForTests = (url: string) =>
+  // One connection, as a request has: a route that needed two at once
+  // would hang here as it would in the Worker.
+  openAuthPool(url, 1).pipe(
+    Effect.map((pool) =>
+      Drizzle(drizzle({ client: pool, relations: authRelations }), authAdapterConfig),
+    ),
+  );
+
+const authAdapterConfig = { provider: "pg", schema: authTables, usePlural: true } as const;
+
+/** A `pg` pool of at most `max` connections, ended when the scope closes. */
+const openAuthPool = (url: string, max: number) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const openedPool = new Pool({ connectionString: url, max });
+      // `pg` emits `error` when an idle connection drops. The query that
+      // needed it fails on its own; without a listener the event would
+      // crash the process.
+      openedPool.on("error", () => {});
+      return openedPool;
+    }),
+    (openedPool) => Effect.promise(() => openedPool.end()),
   );

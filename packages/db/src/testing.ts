@@ -13,7 +13,7 @@
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import { isAlwaysInGeneral } from "@zeke/shared/workspacePermissions";
 import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
-import { Effect, Schedule } from "effect";
+import { Effect } from "effect";
 import {
   Database,
   type DatabaseError,
@@ -54,6 +54,9 @@ import { maxSlackHistoryHolds } from "./slackHistory.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import { addToGeneralChannel, peopleKey, restoreConversations } from "./workspaces.ts";
 
+export { makeScopedAuthDatabaseForTests } from "./authDatabase.ts";
+export { makeScopedDatabaseForTests } from "./scopedTestDatabase.ts";
+
 /**
  * Deletes every workspace `userId` created or is a member of, with all of
  * their members and files. For tests only.
@@ -91,7 +94,7 @@ export const deleteWorkspacesOfUserForTests = (
       .limit(1)
       .pipe(Effect.mapError(toDatabaseError));
     if (longChannels.length > 0) {
-      yield* analyzeMessagesForTests;
+      yield* analyzeMessages;
     }
     // A sent file's foreign key refuses its message's deletion (shipped code
     // must remove files first), and an unsent upload has no key to cascade
@@ -1306,15 +1309,10 @@ export const closeSlackChannelForTests = (input: {
   });
 
 /**
- * `analyze messages`, tried again a few times: on a database other test
- * files share, a `reindex index concurrently` of a plan test waits for
- * older transactions while holding the table's lock an analyze needs, and
- * Postgres ends one of the two as a deadlock. Analyzing again is harmless.
- * For tests only.
+ * `analyze messages`, before a clean-up deletes a long channel (see
+ * {@link deleteWorkspacesOfUserForTests}).
  */
-export const analyzeMessagesForTests: Effect.Effect<void, DatabaseError, Database> = Effect.gen(
-  function* () {
-    const drizzle = drizzleOf(yield* Database);
-    yield* drizzle.execute(sql`analyze ${messages}`).pipe(Effect.mapError(toDatabaseError));
-  },
-).pipe(Effect.retry({ times: 5, schedule: Schedule.spaced("200 millis") }));
+const analyzeMessages: Effect.Effect<void, DatabaseError, Database> = Effect.gen(function* () {
+  const drizzle = drizzleOf(yield* Database);
+  yield* drizzle.execute(sql`analyze ${messages}`).pipe(Effect.mapError(toDatabaseError));
+});

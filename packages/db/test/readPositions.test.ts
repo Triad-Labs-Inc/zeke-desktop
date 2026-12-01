@@ -26,9 +26,10 @@ import { channelMembers, users, type WorkspaceRole } from "../src/schema.ts";
 import { addWorkspaceMemberForTests, insertMessagesForTests } from "../src/testing.ts";
 import {
   atLocalDatabase,
+  analyzePlanDatabase,
+  atPlanDatabase,
   insertUser,
   planTestTimeout,
-  rebuildUnreadIndexForTests,
   timeout,
 } from "./testDatabase.ts";
 
@@ -246,7 +247,7 @@ describe("the unread count", () => {
   it.live(
     "is read through messages_unread_idx, which holds no copied row, so a copied band is never walked",
     () =>
-      atLocalDatabase(
+      atPlanDatabase(
         Effect.gen(function* () {
           const team = yield* makeTeam;
           const parent = yield* team.send(team.owner, team.generalId, "parent");
@@ -276,8 +277,7 @@ describe("the unread count", () => {
           });
           yield* team.send(team.owner, team.generalId, "after the band");
           const drizzle = drizzleOf(yield* Database);
-          // As the plan tests do: a fresh index and statistics (`testDatabase.ts`).
-          yield* rebuildUnreadIndexForTests;
+          yield* analyzePlanDatabase;
           const member = yield* team.memberOf(team.member);
           // As in `threads.test.ts`: index scans only, so the plan shows which
           // index serves the count, whatever statistics the database has

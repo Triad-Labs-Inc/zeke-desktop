@@ -64,7 +64,14 @@ import {
   deleteMessageAsBeforeFilesForTests,
   insertRemovingFilesForTests,
 } from "../src/testing.ts";
-import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
+import {
+  atLocalDatabase,
+  analyzePlanDatabase,
+  atPlanDatabase,
+  insertUser,
+  planTestTimeout,
+  timeout,
+} from "./testDatabase.ts";
 
 /**
  * The rows of message files against the real local Postgres: starting an
@@ -1073,7 +1080,7 @@ describe("copying a conversation's history", () => {
   it.live(
     "copies in one pass, with no loop over the history",
     () =>
-      atLocalDatabase(
+      atPlanDatabase(
         Effect.gen(function* () {
           const team = yield* makeTeam;
           const access = yield* team.accessOf(team.ada, team.generalId);
@@ -1089,7 +1096,7 @@ describe("copying a conversation's history", () => {
           assert.notInclude(plan, "SubPlan");
         }),
       ),
-    timeout,
+    planTestTimeout,
   );
 });
 
@@ -1154,7 +1161,7 @@ describe("the plans", () => {
   it.live(
     "use the files' indexes",
     () =>
-      atLocalDatabase(
+      atPlanDatabase(
         Effect.gen(function* () {
           const team = yield* makeTeam;
           const file = yield* team.upload(team.ada, team.generalId);
@@ -1176,7 +1183,7 @@ describe("the plans", () => {
           yield* rowsOf(2_000, false);
           yield* rowsOf(500, true);
           const drizzle = drizzleOf(yield* Database);
-          yield* drizzle.execute(sql`analyze message_files`);
+          yield* analyzePlanDatabase;
           const access = yield* team.accessOf(team.linus, team.generalId);
           const plans = yield* inTransaction(drizzle, (tx) =>
             Effect.gen(function* () {
@@ -1220,6 +1227,6 @@ describe("the plans", () => {
           assert.notInclude(plans.slackCopies, "message_files_uploader_idx");
         }),
       ),
-    timeout,
+    planTestTimeout,
   );
 });

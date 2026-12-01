@@ -27,12 +27,15 @@ import {
 } from "../src/index.ts";
 import { changedAfterQuery, channelSequencesQuery } from "../src/messages.ts";
 import { messageMentions, threadReads, type WorkspaceRole } from "../src/schema.ts";
+import { addWorkspaceMemberForTests, insertMessagesForTests } from "../src/testing.ts";
 import {
-  addWorkspaceMemberForTests,
-  analyzeMessagesForTests,
-  insertMessagesForTests,
-} from "../src/testing.ts";
-import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
+  atLocalDatabase,
+  analyzePlanDatabase,
+  atPlanDatabase,
+  insertUser,
+  planTestTimeout,
+  timeout,
+} from "./testDatabase.ts";
 
 /**
  * Editing a message against the real local Postgres: who may, what the
@@ -845,7 +848,7 @@ describe("the messages changed after a number", () => {
   it.live(
     "and the latest change are read through messages_channel_id_change_idx",
     () =>
-      atLocalDatabase(
+      atPlanDatabase(
         Effect.gen(function* () {
           const team = yield* makeTeam;
           yield* insertMessagesForTests({
@@ -870,7 +873,7 @@ describe("the messages changed after a number", () => {
           yield* drizzle.execute(
             sql`update messages set change = sequence where channel_id = ${otherTeam.generalId}::uuid`,
           );
-          yield* analyzeMessagesForTests;
+          yield* analyzePlanDatabase;
           const access = yield* team.accessOf(team.ada, team.generalId);
           const member = yield* team.memberOf(team.ada);
           const plans = yield* inTransaction(drizzle, (tx) =>
@@ -904,6 +907,6 @@ describe("the messages changed after a number", () => {
           assert.isTrue(page.hasMore);
         }),
       ),
-    timeout,
+    planTestTimeout,
   );
 });

@@ -32,13 +32,16 @@ import {
 import { pageQuery } from "../src/messageRows.ts";
 import { mainListPageFilter } from "../src/messages.ts";
 import { messages, type WorkspaceRole } from "../src/schema.ts";
-import {
-  addWorkspaceMemberForTests,
-  analyzeMessagesForTests,
-  insertMessagesForTests,
-} from "../src/testing.ts";
+import { addWorkspaceMemberForTests, insertMessagesForTests } from "../src/testing.ts";
 import { threadPageFilter } from "../src/threads.ts";
-import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
+import {
+  atLocalDatabase,
+  analyzePlanDatabase,
+  atPlanDatabase,
+  insertUser,
+  planTestTimeout,
+  timeout,
+} from "./testDatabase.ts";
 
 /**
  * Threads against the real local Postgres: replies take the channel's
@@ -546,7 +549,7 @@ describe("the channel's pages", () => {
   it.live(
     "can read the main list through the partial index and a thread through the thread index",
     () =>
-      atLocalDatabase(
+      atPlanDatabase(
         Effect.gen(function* () {
           const team = yield* makeTeam;
           const parent = yield* team.send(team.member, team.generalId, "parent");
@@ -559,11 +562,16 @@ describe("the channel's pages", () => {
               ...(parentMessageId === undefined ? {} : { parentMessageId }),
             });
           // The thread is a small part of the channel, and the channel's
-          // newest rows are mostly another thread's plain replies.
+          // newest rows are mostly another thread's plain replies: enough of
+          // them that walking the channel's index back to the thread's
+          // replies costs clearly more than the thread's index. With 1,000
+          // the two came within a tenth of each other, and the thread
+          // index's cost moves with how the random parent ids sort, so the
+          // planner's choice flipped from run to run.
           yield* rows(team.generalId, 300, parent.message.id);
           yield* rows(team.generalId, 2_000);
           const busy = yield* team.send(team.member, team.generalId, "busy parent");
-          yield* rows(team.generalId, 1_000, busy.message.id);
+          yield* rows(team.generalId, 3_000, busy.message.id);
           // Other channels and another workspace hold rows of both kinds too.
           const other = yield* team.channel(team.member, "other", "public");
           const otherParent = yield* team.send(team.member, other, "other parent");
@@ -579,10 +587,9 @@ describe("the channel's pages", () => {
             parentMessageId: farParent.message.id,
           });
           const drizzle = drizzleOf(yield* Database);
-          // Statistics fresh for this fixture, whatever other tests wrote.
-          yield* analyzeMessagesForTests;
+          yield* analyzePlanDatabase;
           const access = yield* team.accessOf(team.member, team.generalId);
-          const latestSequence = 3_302;
+          const latestSequence = 5_302;
           // Inside a transaction that allows index scans only, so the plan
           // cannot fall back to reading the table and sorting it when the
           // statistics guess a handful of rows: it shows which index serves
@@ -659,7 +666,7 @@ describe("the channel's pages", () => {
           assert.strictEqual(thread.replies[0]?.reply?.parentExcerptCut, false);
         }),
       ),
-    30_000,
+    planTestTimeout,
   );
 });
 

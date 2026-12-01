@@ -1,4 +1,7 @@
-import { inArray } from "drizzle-orm";
+import { inArray, sql } from "drizzle-orm";
+import { drizzle as drizzleOnClient } from "drizzle-orm/node-postgres";
+import { migrate } from "drizzle-orm/node-postgres/migrator";
+import { fileURLToPath } from "node:url";
 import { Client } from "pg";
 import { Context, Effect, Redacted } from "effect";
 import { drizzleOf } from "../src/Database.ts";
@@ -14,9 +17,9 @@ import { deleteWorkspacesOfUserForTests } from "../src/testing.ts";
 export const timeout = 10_000;
 
 /**
- * The plan tests' budget: `rebuildUnreadIndexForTests` waits for every
- * older transaction of the shared database, which other packages' tests
- * keep busy while `pnpm check` runs them side by side.
+ * The plan tests' budget: {@link atPlanDatabase} creates a database and
+ * applies every migration before the test starts, which takes a few seconds
+ * on CI while the other packages' tests share its few CPUs.
  */
 export const planTestTimeout = 60_000;
 
@@ -33,12 +36,124 @@ class InsertedUsers extends Context.Service<InsertedUsers, Array<string>>()(
 export const atDatabase = <A, E>(
   url: string,
   effect: Effect.Effect<A, E, Database | InsertedUsers>,
+) => provideDatabase(url, effect, { deleteUsers: true });
+
+export const atLocalDatabase = <A, E>(effect: Effect.Effect<A, E, Database | InsertedUsers>) =>
+  atDatabase(localDatabaseUrl, effect);
+
+/**
+ * Runs `effect` on a database of its own: created on the local Postgres for
+ * this test, with every committed migration applied by drizzle's migrator
+ * (as `pnpm db:migrate` applies them; Alchemy's runner, which a `prod`
+ * deploy uses, is `alchemyMigrations.test.ts`'s), and dropped afterwards
+ * (`with (force)`), also when `effect` fails or an assertion in it throws.
+ * A run that was killed leaves its databases behind: the first plan test of
+ * each worker drops those over an hour old ({@link dropStalePlanDatabases}).
+ *
+ * For plan tests. On the shared database every other test file inserts and
+ * deletes rows while a plan test runs, so its indexes bloat and its
+ * statistics lag, and the planner can choose another plan than a fresh
+ * database would: the plan tests flaked under `pnpm check`. Here nothing
+ * else writes, and a plan test calls {@link analyzePlanDatabase} before it
+ * explains.
+ */
+export const atPlanDatabase = <A, E>(effect: Effect.Effect<A, E, Database | InsertedUsers>) => {
+  // Its creation time is in its name, for dropStalePlanDatabases.
+  const name = `${planDatabasePrefix}${Date.now()}_${crypto.randomUUID().replaceAll("-", "")}`;
+  const url = new URL(localDatabaseUrl);
+  url.pathname = `/${name}`;
+  const migrateIt = Effect.promise(async () => {
+    const client = new Client({ connectionString: url.toString() });
+    await client.connect();
+    try {
+      await migrate(drizzleOnClient({ client }), { migrationsFolder });
+    } finally {
+      await client.end();
+    }
+  });
+  return Effect.acquireUseRelease(
+    Effect.promise(async () => {
+      staleDropped ??= dropStalePlanDatabases();
+      await staleDropped;
+      await asAdmin(`create database "${name}"`);
+    }),
+    // The whole database goes afterwards: no user needs deleting first.
+    () =>
+      migrateIt.pipe(
+        Effect.andThen(provideDatabase(url.toString(), effect, { deleteUsers: false })),
+      ),
+    () => Effect.promise(() => asAdmin(`drop database if exists "${name}" with (force)`)),
+  );
+};
+
+/**
+ * `vacuum (analyze)` of the whole plan database: fresh statistics of every
+ * table, and the visibility maps index-only scans read, right before a plan
+ * test explains. Analyzing only the table a test wrote is not enough: a
+ * table never analyzed is planned from a guess, and whether autovacuum has
+ * analyzed a new database's tables by then is up to its timing. Only in
+ * {@link atPlanDatabase}: on the shared database it would wait for every
+ * other test.
+ */
+export const analyzePlanDatabase = Effect.gen(function* () {
+  yield* drizzleOf(yield* Database).execute(sql`vacuum (analyze)`);
+});
+
+const planDatabasePrefix = "zeke_plan_";
+
+let staleDropped: Promise<void> | undefined;
+
+/**
+ * Drops the plan databases a killed run left: only names of the form
+ * `zeke_plan_<milliseconds>_<id>` whose time is over an hour ago, so a run
+ * beside this one keeps its own, and nothing else on the server is touched.
+ * A drop that fails (another worker dropping the same one) is left to the
+ * next run.
+ */
+const dropStalePlanDatabases = async () => {
+  const client = new Client({ connectionString: localDatabaseUrl });
+  await client.connect();
+  try {
+    const result = await client.query<{ datname: string }>(
+      "select datname from pg_database where datname like 'zeke\\_plan\\_%'",
+    );
+    const anHourAgo = Date.now() - 60 * 60_000;
+    for (const { datname } of result.rows) {
+      const made = /^zeke_plan_(\d+)_[0-9a-f]{32}$/.exec(datname)?.[1];
+      if (made !== undefined && Number(made) < anHourAgo) {
+        await client.query(`drop database if exists "${datname}" with (force)`).catch(() => {});
+      }
+    }
+  } finally {
+    await client.end();
+  }
+};
+
+const migrationsFolder = fileURLToPath(new URL("../migrations", import.meta.url));
+
+/** Runs one statement as the local superuser, on the local database. */
+const asAdmin = async (statement: string) => {
+  const client = new Client({ connectionString: localDatabaseUrl });
+  await client.connect();
+  try {
+    await client.query(statement);
+  } finally {
+    await client.end();
+  }
+};
+
+const provideDatabase = <A, E>(
+  url: string,
+  effect: Effect.Effect<A, E, Database | InsertedUsers>,
+  options: { readonly deleteUsers: boolean },
 ) =>
   Effect.gen(function* () {
     const database = yield* makeDatabase(Effect.succeed(Redacted.make(url)));
     const insertedUsers: Array<string> = [];
     const cleanUp = Effect.suspend(() =>
-      insertedUsers.length === 0 ? Effect.void : deleteUsers(...insertedUsers),
+      !options.deleteUsers || insertedUsers.length === 0
+        ? Effect.void
+        : deleteUsers(...insertedUsers),
     ).pipe(Effect.orDie);
     return yield* effect.pipe(
       Effect.ensuring(cleanUp),
@@ -47,9 +162,6 @@ export const atDatabase = <A, E>(
     );
     // The connection pool belongs to this scope and closes with it.
   }).pipe(Effect.scoped);
-
-export const atLocalDatabase = <A, E>(effect: Effect.Effect<A, E, Database | InsertedUsers>) =>
-  atDatabase(localDatabaseUrl, effect);
 
 /**
  * Inserts a user straight into `users`, as the foreign keys need one. The
@@ -81,44 +193,3 @@ const deleteUsers = (...userIds: ReadonlyArray<string>) =>
     const drizzle = drizzleOf(yield* Database);
     yield* drizzle.delete(users).where(inArray(users.id, [...userIds]));
   });
-
-/** The advisory lock the plan tests take around rebuilding `messages_unread_idx`. */
-const unreadIndexLock = 7_310_514;
-
-/**
- * Rebuilds `messages_unread_idx` and refreshes the statistics of
- * `messages`, for a plan test: on a database other tests churn at the same
- * time the partial index grows bloated and the planner can take another.
- * `concurrently`, since a plain reindex blocks every write to `messages`
- * (it deadlocked a race test running beside it), and under one session
- * advisory lock, held on a connection of its own, so two test files never
- * rebuild it at once.
- */
-export const rebuildUnreadIndexForTests = Effect.promise(async () => {
-  const client = new Client({ connectionString: localDatabaseUrl });
-  await client.connect();
-  try {
-    await client.query("select pg_advisory_lock($1)", [unreadIndexLock]);
-    try {
-      // A concurrent reindex waits for older transactions while it holds the
-      // table's lock, so an `analyze messages` elsewhere can deadlock with
-      // it: Postgres ends one of them, and each side tries again.
-      for (let attempt = 1; ; attempt += 1) {
-        try {
-          await client.query("reindex index concurrently messages_unread_idx");
-          await client.query("analyze messages");
-          break;
-        } catch (error) {
-          if (attempt >= 5) {
-            throw error;
-          }
-          await new Promise((resolve) => setTimeout(resolve, 200));
-        }
-      }
-    } finally {
-      await client.query("select pg_advisory_unlock($1)", [unreadIndexLock]);
-    }
-  } finally {
-    await client.end();
-  }
-});
