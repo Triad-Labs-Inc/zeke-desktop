@@ -44,7 +44,15 @@ import { activeMember, uuidShape } from "./workspaces.ts";
  *   deleted, and strictly before every such message past the position: a
  *   message Slack has at an earlier `ts` that Zeke numbered later (it
  *   arrived late) is never marked read for someone who did not read it.
- *   Both sides look at `slackReadMarkWindow` rows at most.
+ *   Both sides look at `slackReadMarkWindow` rows at most, and a full
+ *   window past the position marks nothing (an earlier unread message may
+ *   lie beyond it).
+ * - Nothing is marked while a Slack message event of that channel at or
+ *   before the target waits in `slack_inbox` (`queued`: held for the
+ *   link's boundary or a thread, or retried): Zeke has not stored it, so
+ *   the person has not read it. Read through `slack_inbox_workspace_id_idx`
+ *   on the consumer only, never on the mark route; the next read after it
+ *   lands marks.
  * - Never backwards: nothing at or before `marked_ts` (what Zeke set, or
  *   found Slack already at, as that Slack user) is ever sent again, and
  *   the consumer reads Slack's own cursor first.
@@ -205,9 +213,12 @@ export const claimSlackReadMark = (
             .pipe(Effect.mapError(toDatabaseError));
           return { kind: "run" } as const;
         }
-        return yield* promise(
-          row.dueIn !== null ? row.nextCallIn : Math.max(timing.delaySeconds, row.nextCallIn),
-        );
+        if (row.dueIn !== null) {
+          // This message is the promised one, early for the spacing: it waits it out.
+          return yield* promise(row.nextCallIn);
+        }
+        // Nothing promised: this message is promised for the next mark.
+        return yield* promise(Math.max(timing.delaySeconds, row.nextCallIn));
       }),
     );
   }).pipe(Effect.withSpan("claimSlackReadMark"));
@@ -321,18 +332,35 @@ export const readSlackReadMarkFacts = (
             join slack_messages as mapped on mapped.message_id = unread_rows.id
             join synced on mapped.slack_channel_id = synced.slack_channel_id
             where mapped.channel_id = ${key.channelId}::uuid
+          ),
+          target as (
+            select mapped.slack_ts
+            from read_rows
+            join slack_messages as mapped on mapped.message_id = read_rows.id
+            join synced on mapped.slack_channel_id = synced.slack_channel_id
+            where mapped.channel_id = ${key.channelId}::uuid
+              and ((select ts from first_unread) is null
+                or mapped.slack_ts::numeric < (select ts from first_unread))
+              -- A full window past the position may hide an earlier unread one.
+              and (select count(*) from unread_rows) < ${window}
+            order by mapped.slack_ts::numeric desc
+            limit 1
+          ),
+          held as (
+            select 1 from slack_inbox as held_row, target, synced
+            where held_row.workspace_id = ${key.workspaceId}::uuid
+              and held_row.state = 'queued'
+              and held_row.event_type = 'message'
+              and held_row.payload -> 'event' ->> 'channel' = synced.slack_channel_id
+              and case when held_row.payload -> 'event' ->> 'ts' ~ '^[0-9]{1,12}[.][0-9]{1,9}$'
+                then (held_row.payload -> 'event' ->> 'ts')::numeric <= target.slack_ts::numeric
+                else true end
+            limit 1
           )
           select synced.slack_channel_id, synced.slack_user_id, synced.scopes, synced.refused,
             synced.token_ciphertext, synced.token_iv, synced.token_key_version,
-            (select mapped.slack_ts
-              from read_rows
-              join slack_messages as mapped on mapped.message_id = read_rows.id
-              join synced on mapped.slack_channel_id = synced.slack_channel_id
-              where mapped.channel_id = ${key.channelId}::uuid
-                and ((select ts from first_unread) is null
-                  or mapped.slack_ts::numeric < (select ts from first_unread))
-              order by mapped.slack_ts::numeric desc
-              limit 1) as target_ts,
+            case when exists (select 1 from held) then null
+              else (select slack_ts from target) end as target_ts,
             mark.marked_ts, mark.slack_user_id as marked_slack_user_id
           from person
           left join synced on true

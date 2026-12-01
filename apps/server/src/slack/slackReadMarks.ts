@@ -40,7 +40,10 @@ import type { SlackWork } from "./slackWork.ts";
  *    refused one, this server has them off (`SLACK_READ_MARKS=off`), no
  *    Slack message is read, or Zeke marked that far already;
  * 2. reads Slack's own cursor (`conversations.info`'s `last_read`): a
- *    person who read further in Slack keeps it, never moved back;
+ *    person who read further in Slack keeps it, never moved back; a 429 or
+ *    a pause there skips the mark, never marking blind; once an answer
+ *    carries no `last_read`, that workspace's marks go only by what Zeke
+ *    set (`withoutLastRead`);
  * 3. marks (`conversations.mark`).
  *
  * Slack's `Retry-After` pauses the method for every consumer
@@ -97,6 +100,16 @@ export const readMarkKeyString = (key: SlackReadMarkKey) =>
 
 export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
   const { run, slackApi } = deps;
+  /**
+   * The workspaces whose `conversations.info` answered without `last_read`
+   * for a user token: their marks stop reading Slack's cursor and go only
+   * by what Zeke set (`marked_ts`), saving a Tier 3 call each. Kept in
+   * memory, per Worker: whether Slack answers it is the same for every
+   * call, a fresh Worker (a deploy) asks once again and learns of a change
+   * in Slack, and it needs no table. Whether real Slack answers `last_read`
+   * at all is untested (AGENTS.md).
+   */
+  const withoutLastRead = new Set<string>();
 
   type Step = { readonly kind: "done" } | { readonly kind: "wait"; readonly seconds: number };
   const done: Step = { kind: "done" };
@@ -147,26 +160,32 @@ export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
       if (facts.markedTs !== null && !isSlackTsAfter(targetTs, facts.markedTs)) {
         return done;
       }
+      const readsCursor = !withoutLastRead.has(key.workspaceId);
       const paused = Math.max(
-        yield* run(slackPauseLeft(key.workspaceId, "conversations.info")),
+        readsCursor ? yield* run(slackPauseLeft(key.workspaceId, "conversations.info")) : 0,
         yield* run(slackPauseLeft(key.workspaceId, "conversations.mark")),
       );
       if (paused > 0) {
         return { kind: "wait", seconds: paused } as const;
       }
-      const info = yield* callAs(key, account.token, (token) =>
-        slackApi.channelInfo(token, slackChannelId),
-      );
-      if (Result.isFailure(info)) {
-        return yield* stepOf(key, "conversations.info", info.failure);
-      }
-      const slackAt = info.success.lastRead;
-      if (slackAt !== null && isSlackTs(slackAt) && !isSlackTsAfter(targetTs, slackAt)) {
-        // The person read this far in Slack already: Zeke never moves it back.
-        yield* run(
-          saveSlackReadMark(key, { slackUserId: account.slackUserId, ts: slackAt, called: true }),
+      if (readsCursor) {
+        // A 429 or Slack out of reach here skips the mark: it never marks blind.
+        const info = yield* callAs(key, account.token, (token) =>
+          slackApi.channelInfo(token, slackChannelId),
         );
-        return done;
+        if (Result.isFailure(info)) {
+          return yield* stepOf(key, "conversations.info", info.failure);
+        }
+        const slackAt = info.success.lastRead;
+        if (slackAt === null) {
+          withoutLastRead.add(key.workspaceId);
+        } else if (isSlackTs(slackAt) && !isSlackTsAfter(targetTs, slackAt)) {
+          // The person read this far in Slack already: Zeke never moves it back.
+          yield* run(
+            saveSlackReadMark(key, { slackUserId: account.slackUserId, ts: slackAt, called: true }),
+          );
+          return done;
+        }
       }
       const marked = yield* callAs(key, account.token, (token) =>
         slackApi.markRead(token, { slackChannelId, ts: targetTs }),

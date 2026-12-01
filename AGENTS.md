@@ -3885,11 +3885,18 @@ Reading a synced channel in Zeke marks it read in Slack as the reader
   the position, and before every mapped one past it (Zeke numbers a late
   Slack message after newer ones; marking past it would mark it read for
   someone who did not read it). Both sides walk at most
-  `slackReadMarkWindow` rows of `messages_main_list_idx`.
+  `slackReadMarkWindow` rows of `messages_main_list_idx`, and a full
+  window past the position marks nothing. A queued `slack_inbox` message
+  event of that Slack channel at or before the target marks nothing
+  either (Zeke has not stored it): read through
+  `slack_inbox_workspace_id_idx` on the consumer, never on the route.
 - Never back: nothing at or before `marked_ts` (per Slack user) goes
   again, and each mark reads Slack's `last_read` first
   (`conversations.info`, shared with live events' reads: Tier 3 counts
-  the whole app per workspace, hence the minute's spacing).
+  the whole app per workspace, hence the minute's spacing). A 429 or a
+  pause there skips the mark: never mark blind. An answer without
+  `last_read` stops those reads for that workspace in that Worker
+  (`withoutLastRead`, memory only), and marks go by `marked_ts` alone.
 - `missing_scope` sets `slack_accounts.read_marks_refused_at`, which
   only a finish clears; the view's `account.readMarks` says why marks
   are off (`readMarkStateOf` in `Slack.ts`).
@@ -4432,8 +4439,9 @@ maintainer to confirm, following `docs/operations/slack-app.md` and
   100 MiB copy through a real Worker into R2 (`FixedLengthStream` for the
   upload's body is used only on Workers).
 - Read marks: whether `conversations.info` answers `last_read` for a
-  user token (without it Zeke falls back to the `ts` it set itself, and
-  a read further on in Slack can be moved back), and that
+  user token (without it Zeke falls back to the `ts` it set itself,
+  stops asking that workspace for the Worker's life, and a read further
+  on in Slack can be moved back), and that
   `conversations.mark` clears Slack's unread dot for that person.
 - Every Slack screen (Settings › Slack and its tabs, the link dialog,
   the tags and profile cards, "Copying history", the locked message box,

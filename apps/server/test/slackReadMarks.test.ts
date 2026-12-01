@@ -5,6 +5,7 @@ import {
   findWorkspaceMember,
   listMessagesBefore,
   pauseSlackMethod,
+  slackReadMarkWindow,
 } from "@zeke/db";
 import {
   loseSlackReadMarksForTests,
@@ -13,8 +14,10 @@ import {
 } from "@zeke/db/testing";
 import {
   ChannelList,
+  channelMessagesPath,
   channelReadPath,
   ChannelReadPosition,
+  MessageSent,
   SlackChannelLinked,
   SlackChannelsPage,
   SlackConnection,
@@ -408,6 +411,133 @@ describe("read marks, Zeke to Slack", () => {
           // Once the pause is over, it reads Slack's cursor, then marks.
           yield* runDue(team);
           assert.strictEqual(team.slack.readMarkOf(team.slack.people.linus.id, general), tsA);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a Slack message Zeke has not stored yet holds the mark back, even under a newer Zeke post",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          // Dana's message waits in the inbox (held, or not taken yet).
+          const held = "1700000001.000100";
+          const body = slackEvents.message(team.slack.teams.test.id, general, {
+            type: "message",
+            user: dana,
+            text: `Note ${held}`,
+            ts: held,
+          });
+          const delivered = yield* team.fetchSlack(
+            slackEventsPath,
+            yield* signedEventRequest(body),
+          );
+          assert.strictEqual(delivered.status, 200);
+          const waiting = team.queued.splice(0);
+          // Linus posts from Zeke: mapped at a newer Slack ts than Dana's.
+          const posted = yield* team.fetchSlack(
+            channelMessagesPath(team.workspaceId, linked.channelId),
+            jsonRequest("POST", team.linus.token, {
+              clientMessageId: crypto.randomUUID(),
+              text: "From Zeke",
+            }),
+          );
+          const sent = yield* expectJson(posted, 200, MessageSent);
+          yield* team.takeOutbound();
+          // Ada reads it: Dana's message is not in Zeke, so nothing is marked.
+          yield* read(team, linked, team.ada, sent.message.sequence);
+          yield* team.takeReadMarks();
+          yield* runDue(team);
+          assert.lengthOf(marksOf(team), 0);
+          // Once it lands and Ada reads it, the mark goes.
+          team.queued.push(...waiting);
+          yield* team.takeQueued();
+          const shown = yield* mainList(team, linked, team.ada);
+          yield* read(team, linked, team.ada, sequenceOf(shown, held));
+          yield* team.takeReadMarks();
+          yield* runDue(team);
+          const [mark] = marksOf(team);
+          assert.strictEqual(mark?.userId, team.slack.people.ada.id);
+          assert.isTrue(Number(mark?.form["ts"]) > Number(held));
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a window past the position full of messages marks nothing, since an earlier one may lie beyond it",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const tses = Array.from(
+            { length: slackReadMarkWindow + 2 },
+            (_, index) => `1800000${String(index).padStart(3, "0")}.000100`,
+          );
+          for (const ts of tses) {
+            const body = slackEvents.message(team.slack.teams.test.id, general, {
+              type: "message",
+              user: dana,
+              text: `Note ${ts}`,
+              ts,
+            });
+            const response = yield* team.fetchSlack(
+              slackEventsPath,
+              yield* signedEventRequest(body),
+            );
+            assert.strictEqual(response.status, 200);
+          }
+          yield* team.takeQueued();
+          // The newest page holds the last ones; live messages take sequences one by one.
+          const shown = yield* mainList(team, linked);
+          const last = sequenceOf(shown, tses.at(-1) ?? "");
+          const sequenceAt = (index: number) => last - (tses.length - 1 - index);
+          assert.strictEqual(sequenceOf(shown, tses.at(-5) ?? ""), sequenceAt(tses.length - 5));
+          // Read only the first: more than the window lies past it.
+          yield* read(team, linked, team.linus, sequenceAt(0));
+          yield* team.takeReadMarks();
+          yield* runDue(team);
+          assert.lengthOf(marksOf(team), 0);
+          // Read up to one within a window of the end: the mark goes.
+          yield* read(team, linked, team.linus, sequenceAt(5));
+          yield* team.takeReadMarks();
+          yield* runDue(team);
+          assert.strictEqual(marksOf(team)[0]?.form["ts"], tses[5]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "once Slack answers without its cursor, marks go by what Zeke set and stop asking for it",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const linus = team.slack.people.linus.id;
+          team.slack.omitLastRead();
+          yield* danaWrites(team, tsA, tsB);
+          const shown = yield* mainList(team, linked);
+          const infoCalls = () =>
+            team.slack.calls.filter((method) => method === "conversations.info").length;
+          const before = infoCalls();
+          yield* read(team, linked, team.linus, sequenceOf(shown, tsA));
+          yield* team.takeReadMarks();
+          yield* runDue(team);
+          assert.strictEqual(team.slack.readMarkOf(linus, general), tsA);
+          assert.strictEqual(infoCalls(), before + 1);
+          yield* read(team, linked, team.linus, sequenceOf(shown, tsB));
+          yield* team.takeReadMarks();
+          yield* runDue(team);
+          assert.strictEqual(team.slack.readMarkOf(linus, general), tsB);
+          // No second read of the cursor; never back past what Zeke set.
+          assert.strictEqual(infoCalls(), before + 1);
+          yield* read(team, linked, team.linus, sequenceOf(shown, tsB));
+          yield* team.takeReadMarks();
+          yield* runDue(team);
+          assert.lengthOf(marksOf(team), 2);
         }),
       ),
     timeout,

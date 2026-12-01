@@ -26,11 +26,12 @@ const ownAccountLines = {
  * is broad, so the line that says they are on says that too.
  */
 export const readMarkLines: Record<SlackReadMarkState, string> = {
-  on: "Read marks sync to Slack: a channel you read here is marked read there. Slack's permission for this also allows archiving, renaming and inviting to channels; Zeke never does those, and whoever set up Zeke Sync can turn read marks off.",
+  on: "Read marks sync to Slack: a channel you read here is marked read there. Slack's permission for this also allows archiving, renaming and inviting to channels; Zeke never does those. To turn read marks off, disconnect and connect again without allowing them.",
   "server-off": "Read marks are off: this server does not ask Slack for them.",
   "not-granted":
     "Read marks are off: you did not allow them when you connected. Disconnect and connect again to allow them.",
-  refused: "Read marks are off: Slack refused them for your account.",
+  refused:
+    "Read marks are off: Slack refused them for your account. Disconnect and connect again to try again.",
 };
 
 /**

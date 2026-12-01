@@ -79,7 +79,9 @@ import type { SlackSetUp } from "../src/Slack.ts";
  * - `conversations.mark`, as the token's person, in a channel they are in:
  *   `channels:write` (or `groups:write` for a private one), else
  *   `missing_scope`; it sets their read cursor, which `conversations.info`
- *   then answers as `last_read`, and is kept in {@link FakeSlack.written}
+ *   then answers as `last_read` (`0000000000.000000` before any, or left
+ *   out after {@link FakeSlack.omitLastRead}), and is kept in
+ *   {@link FakeSlack.written}
  *   (https://docs.slack.dev/reference/methods/conversations.mark).
  * - A call can be made to do its work and then lose its answer (a 500,
  *   {@link FakeSlack.loseAnswerNext}).
@@ -448,6 +450,8 @@ export const makeFakeSlack = () => {
   }> = [];
   /** Each person's read cursor by channel (`<user>:<channel>`), as `conversations.mark` sets it. */
   const readMarks = new Map<string, string>();
+  /** Whether `conversations.info` leaves `last_read` out, as Slack may for a user token. */
+  const lastReadOmitted = { value: false };
   let posted = 0;
   let omitTeamName = false;
   let enterpriseInstall = false;
@@ -667,7 +671,9 @@ export const makeFakeSlack = () => {
               channel,
               known.userId,
               true,
-              readMarks.get(`${known.userId}:${channel.id}`),
+              lastReadOmitted.value
+                ? undefined
+                : (readMarks.get(`${known.userId}:${channel.id}`) ?? "0000000000.000000"),
             ),
           });
         }
@@ -1202,6 +1208,8 @@ export const makeFakeSlack = () => {
     written,
     /** A person's read cursor in a channel, as `conversations.mark` last set it. */
     readMarkOf: (userId: string, channelId: string) => readMarks.get(`${userId}:${channelId}`),
+    /** `conversations.info` answers without `last_read` from now on. */
+    omitLastRead: () => void (lastReadOmitted.value = true),
     /** The person reads the channel in Slack itself, up to `ts`. */
     readInSlack: (userId: string, channelId: string, ts: string) =>
       void readMarks.set(`${userId}:${channelId}`, ts),

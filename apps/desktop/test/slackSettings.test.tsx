@@ -765,8 +765,13 @@ describe("Settings › Slack › read marks", () => {
       expect(page.textContent).toContain(readMarkLines[state]);
       cleanup();
     }
-    // The broad permission is said where read marks are on.
-    expect(readMarkLines.on).toContain("archiving, renaming and inviting to channels");
+    // The broad permission, and how to turn them off, are said where read marks are on.
+    expect(readMarkLines.on).toBe(
+      "Read marks sync to Slack: a channel you read here is marked read there. Slack's permission for this also allows archiving, renaming and inviting to channels; Zeke never does those. To turn read marks off, disconnect and connect again without allowing them.",
+    );
+    expect(readMarkLines.refused).toBe(
+      "Read marks are off: Slack refused them for your account. Disconnect and connect again to try again.",
+    );
     // A server from before read marks says nothing about them.
     stubZeke({
       view: oneAccount,

@@ -33,7 +33,11 @@ state, and roll back. Creating the Slack app step by step is
    asks and never marks. To turn them off, set `off` and delete
    `channels:write` and `groups:write` from `user` and the whole
    `user_optional` block in the app's settings in Slack, both at once (see
-   [Scopes](#scopes)). Any other value stops the start.
+   [Scopes](#scopes)). Any other value stops the start. Set it in
+   Infisical beside the secrets; the server reads it from Alchemy's
+   settings, so a stray `SLACK_READ_MARKS` in the shell that runs
+   `alchemy dev` or a deploy counts too
+   ([slack-app.md](slack-app.md#give-the-server-its-secrets)).
 4. **Run the server at the app's address.** Development:
    `pnpm db:up`, `pnpm db:migrate`, then `pnpm dev:tunnel`, which serves
    `pnpm alchemy dev` at `https://<your tunnel address>` and never prints
@@ -218,7 +222,17 @@ read in Zeke.
   copied history counts), never past a message the person has not read
   (a message Slack has earlier but Zeke numbered later stops the mark
   before it), and never back: nothing at or before what Zeke set, or
-  found Slack already at, goes again.
+  found Slack already at, goes again (if Slack does not answer its
+  cursor, Zeke goes only by what it set itself, and stops asking that
+  workspace until the Worker restarts).
+- Nothing is marked while a Slack message of that channel at or before
+  the target waits in `slack_inbox` (held for the link's boundary or a
+  thread, or retried): Zeke has not stored it, so nobody read it. Nor
+  while more than 200 main-list messages lie past the position, since an
+  earlier unread one may lie beyond them.
+- Slack's cursor is one `ts`: every message at or before it counts as
+  read in Slack, so messages Zeke skipped (files Zeke does not show, a
+  message it could not read) below the target are marked read there too.
 - Slack's `missing_scope` turns read marks off for that account until the
   person connects again. A rate limit pauses the method for everyone
   (`slack_pauses`); Slack out of reach waits a minute.
@@ -391,10 +405,11 @@ copied." in the logs shows the consumer running.
 - **"Read marks are off: you did not allow them when you connected."**
   The person declined the optional scopes; they disconnect and connect
   again to allow them.
-- **"Read marks are off: Slack refused them for your account."** Slack
-  answered `missing_scope` (the scopes were removed from the app, or an
-  admin restricts them). Logged as "Slack refused read marks for an
-  account; they are off for it." Connecting again clears it.
+- **"Read marks are off: Slack refused them for your account. Disconnect
+  and connect again to try again."** Slack answered `missing_scope` (the
+  scopes were removed from the app, or an admin restricts them). Logged
+  as "Slack refused read marks for an account; they are off for it."
+  Connecting again clears it.
 - **Marks that do not arrive.** `select count(*) from slack_read_marks
 where due_at < now() - interval '10 minutes'` counts promised marks
   whose queue message was lost; the hourly sweep sends them again ("The
@@ -456,7 +471,8 @@ again picks it up. What each costs:
    Slack turns event subscriptions off after an hour of failures (turn
    them back on). Stored tokens stay encrypted; queued revocations wait.
 2. **People.** The People tab stops changing; matches stay.
-3. **Channels and links** (ship with layer 4). Links stay saved but
+3. **Channels and links** (shipped together with layer 4: rolling back
+   one rolls back both). Links stay saved but
    nothing syncs; the next channel read after coming back corrects what
    changed in Slack.
 4. **Messages from Slack.** The older Worker answers Slack's message
@@ -478,9 +494,10 @@ again picks it up. What each costs:
    days.
 8. **Read marks.** Marks stop; the older consumer drops their queue
    messages, and the hourly sweep sends promised ones again once the layer
-   is back. An account whose read marks Slack refused, connected again
-   meanwhile, stays "refused" until it connects again under the newer
-   Worker.
+   is back. `slack_accounts.read_marks_refused_at` stays set when the
+   person connects again under the older (layer 6 or 7) Worker, whose
+   finish does not know the column: their read marks stay "refused" until
+   they connect again under a Worker with layer 8.
 
 ## Scopes
 
