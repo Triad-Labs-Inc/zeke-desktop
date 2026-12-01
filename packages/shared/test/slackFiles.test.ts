@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { isSlackFileAddress, slackFileLinkOf, slackFileStateWords } from "../src/slackFiles.ts";
+import {
+  isSlackFileAddress,
+  slackFileLinkOf,
+  slackFileStateWords,
+  slackFileTryLaterWords,
+} from "../src/slackFiles.ts";
 
 describe("Slack's file hosts", () => {
   it("takes only https on files.slack.com, with no port or credentials", () => {
@@ -44,5 +49,18 @@ describe("the words of Slack files", () => {
   it("says where a card's file is", () => {
     expect(slackFileStateWords("copying")).toBe("Copying from Slack…");
     expect(slackFileStateWords("in-slack")).toBe("In Slack");
+  });
+});
+
+describe("Slack asking to wait", () => {
+  it("says the wait the server answered, in whole minutes or hours", () => {
+    const wait = "Slack asked Zeke to wait.";
+    expect(slackFileTryLaterWords(5)).toBe(`${wait} Try again in a minute.`);
+    expect(slackFileTryLaterWords(60)).toBe(`${wait} Try again in a minute.`);
+    expect(slackFileTryLaterWords(61)).toBe(`${wait} Try again in 2 minutes.`);
+    expect(slackFileTryLaterWords(180)).toBe(`${wait} Try again in 3 minutes.`);
+    expect(slackFileTryLaterWords(3600)).toBe(`${wait} Try again in an hour.`);
+    expect(slackFileTryLaterWords(3601)).toBe(`${wait} Try again in 2 hours.`);
+    expect(slackFileTryLaterWords(undefined)).toBe(`${wait} Try again later.`);
   });
 });

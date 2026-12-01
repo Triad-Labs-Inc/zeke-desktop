@@ -40,6 +40,7 @@ import { IpcChannel } from "../src/ipc.ts";
 import {
   ada,
   grace,
+  json,
   makeWorld,
   requestUrl,
   scheme,
@@ -1708,6 +1709,381 @@ describe("Slack pictures through the app's scheme", () => {
       );
       assert.deepStrictEqual(statuses, [200, 200, 200]);
       assert.deepStrictEqual(asked, [people.shown, people.shown]);
+    }),
+  );
+});
+
+/** A message from Slack of Grace's in "general", with one Slack file left in Slack at position 0. */
+const addSlackMessage = (
+  setup: AdaWorld,
+  file: {
+    readonly name: string;
+    readonly size: number | null;
+    readonly state?: "copying" | "in-slack";
+    readonly downloadable?: boolean;
+  },
+) => {
+  const message = setup.messageRoutes.post(setup.general, grace, "");
+  message.slackFiles = [
+    {
+      position: 0,
+      name: file.name,
+      size: file.size,
+      state: file.state ?? "in-slack",
+      link: null,
+      downloadable: file.downloadable ?? true,
+    },
+  ];
+  return message;
+};
+
+/**
+ * The fake server's download of Slack files left in Slack: what a test
+ * puts at `<messageId> <position>` answers; anything else is the one 404.
+ */
+const installSlackFileRoute = (setup: AdaWorld) => {
+  const answers = new Map<string, () => Response | Promise<Response>>();
+  const server = setup.world.server;
+  const answering = server.answer;
+  server.answer = async (input, init) => {
+    const url = requestUrl(input);
+    const match =
+      /^\/api\/workspaces\/[^/]+\/channels\/[^/]+\/messages\/([^/]+)\/slack-files\/([^/]+)\/download$/.exec(
+        url.pathname,
+      );
+    if (match === null) {
+      return answering(input, init);
+    }
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    server.requests.push({
+      method: init?.method ?? "GET",
+      path: url.pathname,
+      headers,
+      body: undefined,
+    });
+    const bearer = headers["authorization"]?.replace(/^Bearer /, "");
+    if (bearer === undefined || !server.sessions.has(bearer)) {
+      return json(401, { _tag: "NotSignedIn", message: "Sign in." });
+    }
+    const answer = answers.get(`${decodeURIComponent(match[1] ?? "")} ${match[2]}`);
+    return answer === undefined
+      ? json(404, { _tag: "FileNotFound", message: "This file is not here." })
+      : answer();
+  };
+  return answers;
+};
+
+/** The requests the fake server took for Slack files' downloads. */
+const slackFileRequests = (setup: AdaWorld) =>
+  setup.world.server.requests.filter((request) => request.path.includes("/slack-files/"));
+
+/** The Slack file at position 0 of `message`, as the window names it. */
+const slackPlaceOf = (setup: AdaWorld, message: FakeMessage) => ({
+  accountId: ada.id,
+  workspaceId: setup.engine,
+  channelId: setup.general.id,
+  messageId: message.id,
+  position: 0,
+});
+
+/** Waits until the waiting for "general" holds three messages, then runs `use`. */
+const runWithSlack = <A, E>(
+  setup: AdaWorld,
+  use: (
+    files: MessageFiles["Service"],
+  ) => Effect.Effect<A, E, MessageFiles | SlackPictures | Messages | Accounts | Cache | Workspaces>,
+) =>
+  run(setup, (files) =>
+    Effect.gen(function* () {
+      yield* waitForMessages((view) => (view.channel?.messages.length ?? 0) >= 3);
+      return yield* use(files);
+    }),
+  );
+
+const octetStream = (bytes: Uint8Array, length: number | null = bytes.length) =>
+  new Response(bytes.slice(), {
+    status: 200,
+    headers: {
+      "content-type": "application/octet-stream",
+      ...(length === null ? {} : { "content-length": String(length) }),
+    },
+  });
+
+describe("Downloads of Slack files left in Slack", () => {
+  it.effect(
+    "streams one through the server to the Downloads folder, quarantined, under a safe name, sized by its length",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const bytes = patternBytes(2 * 1024 * 1024 + 5);
+        // Slack's word for the size was wrong; the server's length counts.
+        const message = addSlackMessage(setup, { name: "../plans:2026.mov", size: 9 });
+        const answers = installSlackFileRoute(setup);
+        answers.set(`${message.id} 0`, () => octetStream(bytes));
+        const view = yield* runWithSlack(setup, () =>
+          Effect.gen(function* () {
+            const handlers = yield* makeMessageFilesIpcHandlers;
+            yield* handlers[IpcChannel.downloadSlackFile]({ place: slackPlaceOf(setup, message) });
+            const done = yield* waitForFiles((current) =>
+              current.slackDownloads.some((download) => download.status === "done"),
+            );
+            // Show in Finder shows that copy again.
+            yield* handlers[IpcChannel.showDownloadedSlackFile]({
+              accountId: ada.id,
+              messageId: message.id,
+              position: 0,
+            });
+            return done;
+          }),
+        );
+        const saved = path.join(setup.downloads.folder, "plans_2026.mov");
+        assert.deepStrictEqual(view.slackDownloads, [
+          {
+            accountId: ada.id,
+            messageId: message.id,
+            position: 0,
+            status: "done",
+            received: bytes.length,
+            size: bytes.length,
+            savedName: "plans_2026.mov",
+          },
+        ]);
+        assert.isTrue(readFileSync(saved).equals(Buffer.from(bytes)));
+        assert.deepStrictEqual(setup.downloads.shown, [saved, saved]);
+        assert.strictEqual(setup.downloads.marked.length, 1);
+        assert.notStrictEqual(setup.downloads.marked[0], saved);
+        // Asked as the person, for the bytes as they are.
+        const [request] = slackFileRequests(setup);
+        assert.strictEqual(request?.headers["accept-encoding"], "identity");
+        assert.strictEqual(request?.headers["authorization"], `Bearer ${setup.token}`);
+        assert.notInclude(logged.join("\n"), "plans");
+        assert.notInclude(logged.join("\n"), message.id);
+        assertQuietLogs(setup);
+      }),
+  );
+
+  it.effect(
+    "takes Slack's word for the size when the length was dropped, and fails without either",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const bytes = patternBytes(4000);
+        const sized = addSlackMessage(setup, { name: "sized.bin", size: bytes.length });
+        const unsized = addSlackMessage(setup, { name: "unsized.bin", size: null });
+        const answers = installSlackFileRoute(setup);
+        answers.set(`${sized.id} 0`, () => octetStream(bytes, null));
+        answers.set(`${unsized.id} 0`, () => octetStream(bytes, null));
+        const view = yield* run(setup, (files) =>
+          Effect.gen(function* () {
+            yield* waitForMessages((current) => (current.channel?.messages.length ?? 0) >= 4);
+            yield* files.downloadSlackFile(slackPlaceOf(setup, sized));
+            yield* files.downloadSlackFile(slackPlaceOf(setup, unsized));
+            return yield* waitForFiles(
+              (current) =>
+                current.slackDownloads.length === 2 &&
+                current.slackDownloads.every((download) => download.status !== "downloading"),
+            );
+          }),
+        );
+        const statusOf = (messageId: string) =>
+          view.slackDownloads.find((download) => download.messageId === messageId)?.status;
+        assert.strictEqual(statusOf(sized.id), "done");
+        assert.strictEqual(statusOf(unsized.id), "failed");
+        assert.deepStrictEqual(readdirSync(setup.downloads.folder), ["sized.bin"]);
+      }),
+  );
+
+  it.effect("fails, saving nothing, when the bytes do not add up to the length", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const message = addSlackMessage(setup, { name: "short.bin", size: 100 });
+      const answers = installSlackFileRoute(setup);
+      answers.set(`${message.id} 0`, () => octetStream(patternBytes(60), 100));
+      const view = yield* runWithSlack(setup, (files) =>
+        Effect.gen(function* () {
+          yield* files.downloadSlackFile(slackPlaceOf(setup, message));
+          return yield* waitForFiles((current) => current.slackDownloads[0]?.status === "failed");
+        }),
+      );
+      assert.strictEqual(view.slackDownloads[0]?.status, "failed");
+      assert.deepStrictEqual(readdirSync(setup.downloads.folder), []);
+    }),
+  );
+
+  it.effect("says gone, unreachable, try later or failed as the server answered", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const cases = [
+        ["gone", () => json(404, { _tag: "FileNotFound", message: "Not here." })],
+        [
+          "unreachable",
+          () => json(409, { _tag: "SlackFileUnreachable", message: "Nobody can reach it." }),
+        ],
+        [
+          "later",
+          () => json(429, { _tag: "SlackFileTryLater", message: "Wait.", retryAfterSeconds: 30 }),
+        ],
+        ["too-fast", () => json(429, { _tag: "DownloadingTooFast", message: "Too fast." })],
+        ["failed", () => json(503, { _tag: "WorkspacesUnavailable", message: "Not now." })],
+        // A proxy's 429 is not our server's.
+        ["failed", () => new Response("Too many", { status: 429 })],
+      ] as const;
+      const answers = installSlackFileRoute(setup);
+      const placed = cases.map(([status, answer], index) => {
+        const message = addSlackMessage(setup, { name: `case ${index}.bin`, size: 10 });
+        answers.set(`${message.id} 0`, answer);
+        return { status, message };
+      });
+      const view = yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          yield* waitForMessages(
+            (current) => (current.channel?.messages.length ?? 0) >= 2 + placed.length,
+          );
+          for (const { message } of placed) {
+            yield* files.downloadSlackFile(slackPlaceOf(setup, message));
+          }
+          return yield* waitForFiles(
+            (current) =>
+              current.slackDownloads.length === placed.length &&
+              current.slackDownloads.every((download) => download.status !== "downloading"),
+          );
+        }),
+      );
+      for (const { status, message } of placed) {
+        const download = view.slackDownloads.find((each) => each.messageId === message.id);
+        assert.strictEqual(download?.status, status);
+        // Slack's wait reaches the window, for the card's words.
+        assert.strictEqual(download?.retryAfterSeconds, status === "later" ? 30 : undefined);
+      }
+      assert.deepStrictEqual(readdirSync(setup.downloads.folder), []);
+    }),
+  );
+
+  it.effect("a refused token fails the download and has the account checked again", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const message = addSlackMessage(setup, { name: "token.bin", size: 10 });
+      const answers = installSlackFileRoute(setup);
+      answers.set(`${message.id} 0`, () => json(401, { _tag: "NotSignedIn", message: "No." }));
+      const view = yield* runWithSlack(setup, (files) =>
+        Effect.gen(function* () {
+          const before = setup.world.server.requests.filter((request) =>
+            request.path.endsWith("/api/me"),
+          ).length;
+          yield* files.downloadSlackFile(slackPlaceOf(setup, message));
+          yield* waitForFiles((current) => current.slackDownloads[0]?.status === "failed");
+          yield* waitUntil(
+            () =>
+              setup.world.server.requests.filter((request) => request.path.endsWith("/api/me"))
+                .length > before,
+            "the account was checked again",
+          );
+          return yield* (yield* MessageFiles).view;
+        }),
+      );
+      assert.strictEqual(view.slackDownloads[0]?.status, "failed");
+    }),
+  );
+
+  it.effect("starts one download per file however often it is pressed", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const message = addSlackMessage(setup, { name: "once.bin", size: 10 });
+      const answers = installSlackFileRoute(setup);
+      const gate = Promise.withResolvers<void>();
+      let reached = 0;
+      answers.set(`${message.id} 0`, async () => {
+        reached += 1;
+        await gate.promise;
+        return octetStream(patternBytes(10));
+      });
+      yield* runWithSlack(setup, (files) =>
+        Effect.gen(function* () {
+          yield* files.downloadSlackFile(slackPlaceOf(setup, message));
+          yield* waitUntil(() => reached === 1, "the download started");
+          yield* files.downloadSlackFile(slackPlaceOf(setup, message));
+          yield* files.downloadSlackFile(slackPlaceOf(setup, message));
+          yield* settleALot;
+          gate.resolve();
+          yield* waitForFiles((view) => view.slackDownloads[0]?.status === "done");
+        }),
+      );
+      assert.strictEqual(slackFileRequests(setup).length, 1);
+      assert.deepStrictEqual(readdirSync(setup.downloads.folder), ["once.bin"]);
+    }),
+  );
+
+  it.effect("saves nothing for an account signed out while it was written", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const message = addSlackMessage(setup, { name: "out.bin", size: 10 });
+      const answers = installSlackFileRoute(setup);
+      answers.set(`${message.id} 0`, () => octetStream(patternBytes(10)));
+      const gate = Promise.withResolvers<void>();
+      setup.downloads.markGate = gate.promise;
+      const leftover = () => readdirSync(setup.downloads.folder);
+      yield* runWithSlack(setup, (files) =>
+        Effect.gen(function* () {
+          yield* files.downloadSlackFile(slackPlaceOf(setup, message));
+          yield* waitUntil(() => leftover().length === 1, "the download was written");
+          yield* settleALot;
+          yield* (yield* Accounts).signOut(ada.id);
+          yield* settleALot;
+          gate.resolve();
+          yield* waitUntil(() => leftover().length === 0, "the temporary file went");
+          yield* settleALot;
+        }),
+      );
+      assert.deepStrictEqual(leftover(), []);
+      assert.deepStrictEqual(setup.downloads.shown, []);
+    }),
+  );
+
+  it.effect("asks for nothing the window does not show with Download, or names badly", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const copying = addSlackMessage(setup, { name: "copying.bin", size: 10, state: "copying" });
+      const notDownloadable = addSlackMessage(setup, {
+        name: "remote.bin",
+        size: 10,
+        downloadable: false,
+      });
+      const deleted = addSlackMessage(setup, { name: "deleted.bin", size: 10 });
+      deleted.deletedAt = new Date().toISOString();
+      const shown = addSlackMessage(setup, { name: "shown.bin", size: 10 });
+      installSlackFileRoute(setup);
+      const view = yield* run(setup, () =>
+        Effect.gen(function* () {
+          yield* waitForMessages((current) => (current.channel?.messages.length ?? 0) >= 5);
+          const handlers = yield* makeMessageFilesIpcHandlers;
+          for (const message of [copying, notDownloadable, deleted]) {
+            yield* handlers[IpcChannel.downloadSlackFile]({ place: slackPlaceOf(setup, message) });
+          }
+          // A position the message has not, and places that do not decode.
+          const place = slackPlaceOf(setup, shown);
+          for (const bad of [
+            { ...place, position: 1 },
+            { ...place, position: 10 },
+            { ...place, position: 1.5 },
+            { ...place, position: "0" },
+            { ...place, messageId: "../x" },
+            { ...place, accountId: "" },
+          ]) {
+            yield* handlers[IpcChannel.downloadSlackFile]({ place: bad });
+          }
+          yield* handlers[IpcChannel.downloadSlackFile]({});
+          yield* handlers[IpcChannel.showDownloadedSlackFile]({
+            accountId: ada.id,
+            messageId: shown.id,
+            position: -1,
+          });
+          yield* settleALot;
+          return yield* (yield* MessageFiles).view;
+        }),
+      );
+      assert.deepStrictEqual(view.slackDownloads, []);
+      assert.deepStrictEqual(slackFileRequests(setup), []);
+      assert.deepStrictEqual(setup.downloads.shown, []);
     }),
   );
 });

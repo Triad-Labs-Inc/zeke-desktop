@@ -4,6 +4,8 @@ import {
   MessageFilePlaceView,
   MessageFilesView,
   type MessageFilesViewEncoded,
+  MessageId,
+  SlackFilePlaceView,
 } from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
 import { IpcChannel, type MessageFilesChannel } from "../../ipc.ts";
@@ -16,7 +18,8 @@ import { MessageFiles } from "./MessageFiles.ts";
  *
  * The window is not trusted. Every argument is decoded before use (ids
  * are UUIDs, the account id as `AccountId`), and a bad one changes
- * nothing. A download names ids only: the name it is saved under comes
+ * nothing. A download names ids only (a Slack file by its message and its
+ * position, a whole number from 0 to 9): the name it is saved under comes
  * from the message the main process holds. A log line here never repeats
  * what the window sent.
  */
@@ -27,6 +30,14 @@ export const encodeMessageFilesView = Schema.encodeSync(MessageFilesView);
 const decodePlace = Schema.decodeUnknownOption(Schema.Struct({ place: MessageFilePlaceView }));
 const decodeFile = Schema.decodeUnknownOption(
   Schema.Struct({ accountId: AccountId, fileId: FileId }),
+);
+const decodeSlackPlace = Schema.decodeUnknownOption(Schema.Struct({ place: SlackFilePlaceView }));
+const decodeSlackFile = Schema.decodeUnknownOption(
+  Schema.Struct({
+    accountId: AccountId,
+    messageId: MessageId,
+    position: SlackFilePlaceView.fields.position,
+  }),
 );
 
 const refused = (what: string) =>
@@ -60,6 +71,27 @@ export const makeMessageFilesIpcHandlers = Effect.gen(function* () {
         Option.isSome(request)
           ? files.showDownloadedFile(request.value.accountId, request.value.fileId)
           : refused("a download to show"),
+      );
+    },
+    [IpcChannel.downloadSlackFile]: (input) => {
+      const request = decodeSlackPlace(input);
+      return answer(
+        Option.isSome(request)
+          ? // Started, never waited for: the view says how it goes.
+            files.downloadSlackFile(request.value.place)
+          : refused("a Slack file to download"),
+      );
+    },
+    [IpcChannel.showDownloadedSlackFile]: (input) => {
+      const request = decodeSlackFile(input);
+      return answer(
+        Option.isSome(request)
+          ? files.showDownloadedSlackFile(
+              request.value.accountId,
+              request.value.messageId,
+              request.value.position,
+            )
+          : refused("a Slack file's download to show"),
       );
     },
     [IpcChannel.retryMessageFile]: (input) => {

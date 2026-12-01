@@ -162,6 +162,7 @@ describe("what the window knows of a file", () => {
       downloads: [
         { accountId: "a-2", fileId: "f-1", status: "done" as const, received: 1, size: 1 },
       ],
+      slackDownloads: [],
       refused: [
         { accountId: "a-1", fileId: "f-3", rendition: "preview" as const },
         { accountId: "a-2", fileId: "f-3", rendition: "image" as const },

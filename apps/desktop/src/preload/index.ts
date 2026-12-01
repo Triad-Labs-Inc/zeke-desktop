@@ -483,6 +483,9 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.showDownloadedFile, { accountId, fileId }),
   retryMessageFile: (accountId, fileId) =>
     ipcRenderer.invoke(IpcChannel.retryMessageFile, { accountId, fileId }),
+  downloadSlackFile: (place) => ipcRenderer.invoke(IpcChannel.downloadSlackFile, { place }),
+  showDownloadedSlackFile: (accountId, messageId, position) =>
+    ipcRenderer.invoke(IpcChannel.showDownloadedSlackFile, { accountId, messageId, position }),
   onMessageFilesChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: MessageFilesViewEncoded) => listener(view);
     ipcRenderer.on(IpcChannel.messageFilesChanged, handler);

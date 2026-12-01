@@ -318,6 +318,9 @@ A pnpm workspace run by Turborepo.
   channels; `slackInbound.ts`, the live queue's consumer of Slack's
   events; `slackOutbound.ts`, its consumer of the jobs Zeke's writes
   leave for Slack; `slackFiles.ts`, the file copy of Slack's files;
+  `slackFileDownloads.ts` and `slackFileReaders.ts`, downloading a file
+  left in Slack, and whose token reads it (its route is
+  `src/slackFileRoutes.ts`);
   `slackReadMarks.ts`, its consumer of read marks;
   `slackInbox.ts`, storing events, the inbox's sweep and the authors'
   rewrite's passes, spread into the service;
@@ -563,7 +566,12 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    (`findSlackFileHolders`; the event's ids are lookup keys only), and
    each drop goes through that message's link the same way. Its uploads
    to Slack act for nobody too, claimed by the job's id
-   (`claimSlackJobForUploads`). Read marks
+   (`claimSlackJobForUploads`). Downloading a file left in Slack
+   (`packages/db/src/slackFileDownloads.ts`) takes the person's
+   `ChannelAccess`; the other people's connected accounts whose tokens
+   read it for them (the message's Slack author's, then the linked
+   channel's readers) are chosen from our rows through that file's own
+   active link, and Slack's `files.info` then decides what each may see. Read marks
    (`slack_read_marks`, `packages/db/src/slackReadMarks.ts`) run for
    nobody, by the ids of one person in one channel that the mark route's
    own queue message carries (or the sweep, from our rows), read that
@@ -676,6 +684,14 @@ UI SDK traps:
   in `test/fakeZeke.tsx`. The select's list and the dropdown menu work
   there with the same shims (the menu's arrow keys need
   `scrollIntoView`).
+- A disabled menu item's reason goes in `DropdownMenuItem`'s
+  `description` (a wrapping line under the label, read as the item's
+  description), never in a `DropdownMenuShortcut`: a second column runs
+  off the menu. The content keeps to `--available-width` and
+  `--available-height`, and UI SDK flips and shifts it on screen
+  (`collisionPadding`). Its typeahead matches the label alone (UI SDK's
+  `label`): pass `label` on an item whose children hold more than its
+  text, such as a `DropdownMenuShortcut`.
 - An alert dialog's confirming button (`AlertDialogAction`) takes the call
   as its `action`: the dialog stays open, the button pending, until the
   returned Promise settles.
@@ -1313,7 +1329,10 @@ touching either side.
   `deletedSequence`, never an emoji or an id); one that changed nothing
   tells nothing. The room also counts each member's reaction requests for
   the Worker (`admitReaction`, `live/reactionLimits.ts`), in memory, as
-  its rate limits are; a request it refuses writes and tells nothing.
+  its rate limits are; a request it refuses writes and tells nothing. It
+  counts each member's Slack file downloads the same way
+  (`admitSlackDownload`, `releaseSlackDownload`,
+  `live/slackDownloadLimits.ts`).
   Messages the Slack history copy wrote tell the same notice with
   `copied`, `countsChanged` and the lowest sequence written as
   `deletedSequence`, never a mention.
@@ -3857,6 +3876,35 @@ identity`) and held to `files.info`'s size.
   copies when one holds the `ts`, else at the channel's end, copied
   messages that count and notify for nobody. One with nothing to show
   is marked `empty`; one Slack would not answer moves to the back.
+- A file left in Slack too large to copy, or whose copy failed
+  (`slackFileDownloadReasons`), is `downloadable` on the page, and its
+  card's press downloads it through the server
+  (`GET …/messages/<id>/slack-files/<position>/download`,
+  `slackFileRoutes.ts`): streamed from Slack, never stored or buffered,
+  for anyone who can read the channel, whether or not they connected
+  Slack. The token is the author's own account's first, then the linked
+  channel's readers (`slackFileReaders.ts`; a Zeke Sync bot would go
+  first), each person once, at most four; `files.info` and the download
+  go as the copy's (`judgeSlackFile`, `fetchSlackFile`), and a pause of
+  `files.info` or `files.download` answers 429 `SlackFileTryLater` before
+  any call. Before that, the workspace's room counts the person's start
+  (`Rooms.admitSlackDownload`, `live/slackDownloadLimits.ts`, in memory
+  as `admitReaction`: at most `slackDownloadStartLimit` a minute, refused
+  ones counted, and one download per person and file, held as a lease
+  until the stream ends, is cancelled or fails, or 15 minutes pass), else
+  429 `DownloadingTooFast`; the lease ends inside `exactLength`
+  (`whenStreamEnds`), so the Worker still sees a `FixedLengthStream`. A
+  request any other page made (`sec-fetch-site` other than
+  `same-origin` or `none`) is refused, since a cookie also signs a `GET`
+  in. Everything before the stream has 20 seconds; the stream has
+  no deadline, so a deploy that replaces the Worker cuts a long one (Try
+  again starts it over), and there is no `Range` yet. The answer is
+  always `application/octet-stream`, an attachment, held to `files.info`'s
+  size (`exactLength`). Every file the person may not download is the one
+  404 `FileNotFound`; nobody able to read it is 409 `SlackFileUnreachable`.
+  In the app it is `MessageFiles.downloadSlackFile`, by account, message
+  and position (`slackDownloads` in its view), with a message file's
+  download's steps.
 - From Zeke: a post with files is a post job like any (fenced by
   `claimedAs`, after the author's earlier posts, `slackPending` on Try
   again). The live queue hands its uploads to the history queue
@@ -4479,6 +4527,12 @@ maintainer to confirm, following `docs/operations/slack-app.md` and
   or GovSlack host would leave every file in Slack, and `slackFileHosts`
   would need it), and `FixedLengthStream`, used for an upload's body only
   on Workers, on a real 100 MiB upload.
+- Downloading a file left in Slack has run only in tests, against the
+  stand-in's file host (a 300 MB body made as it is read): streaming a
+  real file of hundreds of megabytes through a deployed Worker
+  (`FixedLengthStream` on a response, a slow link, a deploy during it),
+  `files.info` answering another member's token for a file they did not
+  share, and the card's states in a real window.
 - Read marks: whether `conversations.info` answers `last_read` for a
   user token (without it Zeke falls back to the `ts` it set itself,
   stops asking that workspace for the Worker's life, and a read further
@@ -4488,6 +4542,13 @@ maintainer to confirm, following `docs/operations/slack-app.md` and
   the tags and profile cards, "Copying history", the locked message box,
   "Not sent to Slack", "Copying from Slack…" and "In Slack" cards, and
   the read marks line) in a real window, in both themes.
+
+The message More menu's descriptions (a disabled item's reason under
+it, `DropdownMenuItem`'s `description`) have run only in jsdom: the menu
+near the window's top right and right edge (flipped and shifted on
+screen, the description wrapping inside its 232 pixels), and VoiceOver
+reading the description after the item's name, are for a maintainer to
+confirm in a real window on a Mac.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

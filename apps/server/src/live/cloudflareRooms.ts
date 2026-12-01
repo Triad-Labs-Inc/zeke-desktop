@@ -51,10 +51,11 @@ export const isMissingRoomMethod =
  * Background work goes to the request's `waitUntil`, so the Worker answers
  * at once and is not cut off before the room has been told.
  *
- * A room still on code from before `admitReaction` (a deploy in progress)
- * admits the reaction: that one failure, told apart by
- * {@link isMissingRoomMethod}, lets reactions through uncounted for those
- * few minutes; every other failure refuses them (`Rooms.admitReaction`).
+ * A room still on code from before `admitReaction` or `admitSlackDownload`
+ * (a deploy in progress) admits the reaction or the download: that one failure, told apart by
+ * {@link isMissingRoomMethod}, lets them through uncounted for those
+ * few minutes; every other failure refuses them (`Rooms.admitReaction`,
+ * `Rooms.admitSlackDownload`).
  */
 export const roomsFromNamespace = (rooms: Cloudflare.DurableObject<Room>) =>
   Rooms.make({
@@ -77,5 +78,22 @@ export const roomsFromNamespace = (rooms: Cloudflare.DurableObject<Room>) =>
               ),
           ),
         ),
+    admitSlackDownload: (workspaceId, lease) =>
+      rooms
+        .getByName(workspaceId)
+        .admitSlackDownload(lease)
+        .pipe(
+          inWorker,
+          Effect.catchCauseIf(
+            (cause) => isMissingRoomMethod("admitSlackDownload")(Cause.squash(cause)),
+            () =>
+              Effect.logWarning(
+                "A room cannot count Slack file downloads yet: it runs older code.",
+              ).pipe(Effect.as(true)),
+          ),
+        ),
+    // A room on older code has no lease to end: its failure is logged by `Rooms`.
+    releaseSlackDownload: (workspaceId, lease) =>
+      rooms.getByName(workspaceId).releaseSlackDownload(lease).pipe(inWorker),
     inBackground: (effect) => Cloudflare.waitUntil(effect).pipe(inWorker),
   });

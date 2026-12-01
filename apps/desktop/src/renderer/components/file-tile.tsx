@@ -233,7 +233,7 @@ export function FileCard({
 }
 
 /** The download icon at a card's right, shown while it is pointed at or focused. */
-function DownloadMark() {
+export function DownloadMark() {
   return (
     <span
       aria-hidden="true"

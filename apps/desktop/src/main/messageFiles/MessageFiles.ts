@@ -1,9 +1,17 @@
 import {
+  ChannelNotFound,
+  DownloadingTooFast,
   type FileDownloadStatus,
+  FileNotFound,
   type FileRendition,
   type MessageFilePlace,
   type MessageFilesView,
   NotSignedIn,
+  SlackFileTryLater,
+  SlackFileUnreachable,
+  type SlackFileDownloadStatus,
+  type SlackFilePlaceView,
+  WorkspaceNotFound,
   previewSourceOf,
   wholeImageAsPreviewMaxSize,
   wholeImageMaxPixels,
@@ -16,8 +24,14 @@ import { describeFailure } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
 import type { ChannelKey } from "../channelKey.ts";
 import { Messages } from "../messages/Messages.ts";
-import type { HeldFile } from "../messages/messagesState.ts";
-import { type FileReadFailure, ServerApi, ServerUnreachable } from "../ServerApi.ts";
+import type { HeldFile, HeldSlackFile } from "../messages/messagesState.ts";
+import {
+  type FileBody,
+  type FileReadFailure,
+  ServerApi,
+  ServerUnreachable,
+  type SlackFileReadFailure,
+} from "../ServerApi.ts";
 import {
   followRefusals,
   noTokenDoubts,
@@ -43,7 +57,9 @@ import {
   noFiles,
   previewFetchesAtOnce,
   safeDownloadName,
+  slackDownloadKeyOf,
   withDownload,
+  withSlackDownload,
   withLoaded,
   withoutAccounts,
   withRefused,
@@ -93,6 +109,13 @@ import {
  *   per file at a time, then shows in Finder; it is never opened. On
  *   macOS one that cannot be marked quarantined fails, and nothing is
  *   saved: a script saved unmarked would run with no Gatekeeper prompt.
+ * - A Slack file left in Slack downloads the same way, through the server,
+ *   which streams it from Slack (`ServerApi.readSlackFile`): only one the
+ *   window shows with Download (`Messages.heldSlackFile`), one at a time
+ *   per account, message and position, of the size the answer's
+ *   `content-length` says (else Slack's word for it from the message,
+ *   else it fails: the bytes must add up to a known size), under a safe
+ *   name made from its stored one.
  *
  * It follows `Accounts` (an account signed out or removed is forgotten,
  * its downloads stopped) and hears from `Messages` when the server
@@ -160,6 +183,33 @@ const classifyReadFailure = (failure: FileReadFailure): "gone" | "refused" | "co
     : failure instanceof ServerUnreachable
       ? "connection"
       : "gone";
+
+/**
+ * Where a failed read of a Slack file leaves its download: gone for the
+ * person (the file, its channel or its workspace), unreachable through
+ * Slack, Slack asking to wait, the person's own limits, the token refused, or else failed (the
+ * connection, an unexpected answer), which a press tries again.
+ */
+const slackDownloadStatusOf = (
+  failure: SlackFileReadFailure,
+): "gone" | "unreachable" | "later" | "too-fast" | "refused" | "failed" =>
+  failure instanceof FileNotFound ||
+  failure instanceof ChannelNotFound ||
+  failure instanceof WorkspaceNotFound
+    ? "gone"
+    : failure instanceof SlackFileUnreachable
+      ? "unreachable"
+      : failure instanceof SlackFileTryLater
+        ? "later"
+        : failure instanceof DownloadingTooFast
+          ? "too-fast"
+          : failure instanceof NotSignedIn
+            ? "refused"
+            : "failed";
+
+/** A Slack file's key in the downloads' fiber map and saved paths, apart from a file's. */
+const slackFiberKeyOf = (accountId: string, messageId: string, position: number) =>
+  `slack ${slackDownloadKeyOf(accountId, messageId, position)}`;
 
 /**
  * Which rendition a whole image serves: a tile's (`preview`, for an image
@@ -519,8 +569,17 @@ const makeMessageFiles = Effect.gen(function* () {
       }),
     );
 
-  /** Sends one download's progress to the window, at most every `downloadProgressInterval`. */
-  const progressOf = (place: MessageFilePlace, size: number) => {
+  /**
+   * Sends one download's progress to the window, at most every
+   * `downloadProgressInterval`: a message file's or a Slack file's, read
+   * from the state by `read` and written back by `write`. Progress only
+   * moves forward, and only while the download is on its way.
+   */
+  const progressOf = <D extends { readonly status: string; readonly received: number }>(
+    size: number,
+    read: (current: FilesState) => D | undefined,
+    write: (current: FilesState, download: D) => FilesState,
+  ) => {
     // When the window was last sent this download's progress.
     let lastPush = 0;
     return (received: number) => {
@@ -531,14 +590,73 @@ const makeMessageFiles = Effect.gen(function* () {
       lastPush = now;
       runForkHere(
         update((current) => {
-          const download = current.downloads.get(fileKeyOf(place.accountId, place.fileId));
-          return download?.status !== "downloading" || download.received >= received
+          const download = read(current);
+          return download === undefined ||
+            download.status !== "downloading" ||
+            download.received >= received
             ? current
-            : withDownload(current, { ...download, received });
+            : write(current, { ...download, received });
         }),
       );
     };
   };
+
+  /**
+   * The Downloads folder for a download, sweeping at the run's first one
+   * the temporary files a crash left; `undefined` when the system names none.
+   */
+  const downloadsFolderForRun = Effect.gen(function* () {
+    const folder = yield* downloadsFolder.folder;
+    if (folder === undefined) {
+      yield* Effect.logWarning("A file could not be downloaded: the system names no folder.");
+      return undefined;
+    }
+    if (!staleDownloadsSwept) {
+      staleDownloadsSwept = true;
+      // The files' times are the wall clock's.
+      yield* Effect.forkIn(
+        Effect.promise(() => removeStaleDownloads(folder, Date.now())),
+        scope,
+      );
+    }
+    return folder;
+  });
+
+  /**
+   * Writes `body` of exactly `size` bytes into `folder` under a safe name
+   * made from `name` (`writeDownload`): marked quarantined before it takes
+   * its name, and never saved once `accountId` is signed out or removed,
+   * or the download stopped.
+   */
+  const saveDownload = (input: {
+    readonly accountId: string;
+    readonly folder: string;
+    readonly name: string;
+    readonly size: number;
+    readonly body: FileBody;
+    readonly progress: (received: number) => void;
+  }) =>
+    Effect.promise((signal) => {
+      // Stopped (the account signed out): the body ends, and the
+      // temporary file goes.
+      signal.addEventListener("abort", input.body.cancel);
+      return writeDownload({
+        folder: input.folder,
+        name: safeDownloadName(input.name),
+        size: input.size,
+        body: input.body.body,
+        progress: input.progress,
+        beforePlacing: (temporary) =>
+          runPromiseHere(downloadsFolder.markDownloaded(temporary)).then((marked) => {
+            if (!marked) {
+              throw new Error("not marked");
+            }
+          }),
+        // Signed out (or removed) while it was written: never saved.
+        stillWanted: () =>
+          signal.aborted ? Promise.resolve(false) : runPromiseHere(isShownAccount(input.accountId)),
+      });
+    });
 
   const runDownload = (place: MessageFilePlace, held: HeldFile, session: SignedInSession) =>
     Effect.gen(function* () {
@@ -546,18 +664,9 @@ const makeMessageFiles = Effect.gen(function* () {
       const setStatus = (status: FileDownloadStatus, received: number, savedName?: string) =>
         setDownload(place.accountId, place.fileId, size, status, received, savedName);
       yield* setStatus("downloading", 0);
-      const folder = yield* downloadsFolder.folder;
+      const folder = yield* downloadsFolderForRun;
       if (folder === undefined) {
-        yield* Effect.logWarning("A file could not be downloaded: the system names no folder.");
         return yield* setStatus("failed", 0);
-      }
-      if (!staleDownloadsSwept) {
-        staleDownloadsSwept = true;
-        // The files' times are the wall clock's.
-        yield* Effect.forkIn(
-          Effect.promise(() => removeStaleDownloads(folder, Date.now())),
-          scope,
-        );
       }
       const opened = yield* server
         .readFile(session.token, place.workspaceId, place.channelId, place.fileId, "file")
@@ -586,28 +695,17 @@ const makeMessageFiles = Effect.gen(function* () {
         );
         return yield* setStatus("failed", 0);
       }
-      const outcome = yield* Effect.promise((signal) => {
-        // Stopped (the account signed out): the body ends, and the
-        // temporary file goes.
-        signal.addEventListener("abort", body.cancel);
-        return writeDownload({
-          folder,
-          name: safeDownloadName(held.file.name),
+      const outcome = yield* saveDownload({
+        accountId: place.accountId,
+        folder,
+        name: held.file.name,
+        size,
+        body,
+        progress: progressOf(
           size,
-          body: body.body,
-          progress: progressOf(place, size),
-          beforePlacing: (temporary) =>
-            runPromiseHere(downloadsFolder.markDownloaded(temporary)).then((marked) => {
-              if (!marked) {
-                throw new Error("not marked");
-              }
-            }),
-          // Signed out (or removed) while it was written: never saved.
-          stillWanted: () =>
-            signal.aborted
-              ? Promise.resolve(false)
-              : runPromiseHere(isShownAccount(place.accountId)),
-        });
+          (current) => current.downloads.get(fileKeyOf(place.accountId, place.fileId)),
+          withDownload,
+        ),
       });
       if (!outcome.ok) {
         yield* Effect.logWarning(`A file could not be downloaded (${outcome.problem}).`);
@@ -617,6 +715,138 @@ const makeMessageFiles = Effect.gen(function* () {
       savedPaths.set(fileKeyOf(place.accountId, place.fileId), outcome.path);
       yield* setStatus("done", size, path.basename(outcome.path));
       return yield* downloadsFolder.showInFolder(outcome.path);
+    });
+
+  /**
+   * Writes where the download of a Slack file stands: the one way its
+   * status is set.
+   */
+  const setSlackDownload = (
+    place: SlackFilePlaceView,
+    size: number,
+    status: SlackFileDownloadStatus,
+    received: number,
+    /** For `done`, the copy's name; for `later`, the wait the server answered. */
+    extra: { readonly savedName?: string; readonly retryAfterSeconds?: number } = {},
+  ) =>
+    update((current) =>
+      withSlackDownload(current, {
+        accountId: place.accountId,
+        messageId: place.messageId,
+        position: place.position,
+        size,
+        status,
+        received,
+        ...(extra.savedName === undefined ? {} : { savedName: extra.savedName }),
+        ...(extra.retryAfterSeconds === undefined
+          ? {}
+          : { retryAfterSeconds: extra.retryAfterSeconds }),
+      }),
+    );
+
+  const runSlackDownload = (
+    place: SlackFilePlaceView,
+    held: HeldSlackFile,
+    session: SignedInSession,
+  ) =>
+    Effect.gen(function* () {
+      const heldSize = held.size ?? 0;
+      yield* setSlackDownload(place, heldSize, "downloading", 0);
+      const folder = yield* downloadsFolderForRun;
+      if (folder === undefined) {
+        return yield* setSlackDownload(place, heldSize, "failed", 0);
+      }
+      const opened = yield* server
+        .readSlackFile(
+          session.token,
+          place.workspaceId,
+          place.channelId,
+          place.messageId,
+          place.position,
+        )
+        .pipe(Effect.result);
+      if (Result.isFailure(opened)) {
+        const status = slackDownloadStatusOf(opened.failure);
+        if (status === "failed" || status === "refused") {
+          yield* Effect.logWarning(
+            `A Slack file could not be downloaded: ${describeFailure(opened.failure)}`,
+          );
+        }
+        if (status === "refused") {
+          yield* refuse(session, true);
+        }
+        return yield* setSlackDownload(
+          place,
+          heldSize,
+          status === "refused" ? "failed" : status,
+          0,
+          opened.failure instanceof SlackFileTryLater
+            ? { retryAfterSeconds: opened.failure.retryAfterSeconds }
+            : {},
+        );
+      }
+      yield* worked(session);
+      const body = opened.success;
+      // The server's length is the file's; with none (a proxy dropped it),
+      // Slack's word from the message, which the bytes must add up to.
+      const size = body.size ?? held.size ?? undefined;
+      if (size === undefined || !Number.isSafeInteger(size) || size < 0) {
+        body.cancel();
+        yield* Effect.logWarning("A Slack file could not be downloaded: its length is not known.");
+        return yield* setSlackDownload(place, heldSize, "failed", 0);
+      }
+      yield* setSlackDownload(place, size, "downloading", 0);
+      const outcome = yield* saveDownload({
+        accountId: place.accountId,
+        folder,
+        name: held.name,
+        size,
+        body,
+        progress: progressOf(
+          size,
+          (current) =>
+            current.slackDownloads.get(
+              slackDownloadKeyOf(place.accountId, place.messageId, place.position),
+            ),
+          withSlackDownload,
+        ),
+      });
+      if (!outcome.ok) {
+        yield* Effect.logWarning(`A Slack file could not be downloaded (${outcome.problem}).`);
+        return yield* setSlackDownload(place, size, "failed", 0);
+      }
+      savedPaths.set(
+        slackFiberKeyOf(place.accountId, place.messageId, place.position),
+        outcome.path,
+      );
+      yield* setSlackDownload(place, size, "done", size, {
+        savedName: path.basename(outcome.path),
+      });
+      return yield* downloadsFolder.showInFolder(outcome.path);
+    });
+
+  const downloadSlackFile = (place: SlackFilePlaceView) =>
+    Effect.gen(function* () {
+      const key = slackFiberKeyOf(place.accountId, place.messageId, place.position);
+      if (yield* FiberMap.has(downloads, key)) {
+        return;
+      }
+      const held = yield* messages.heldSlackFile(place, place.messageId, place.position);
+      if (held === undefined) {
+        yield* Effect.logWarning(
+          "The window asked to download a Slack file it does not show; nothing was done.",
+        );
+        return;
+      }
+      // The person asked: a token refused by itself is tried all the same.
+      const session = yield* sessionFor(place.accountId, true);
+      if (session === undefined) {
+        yield* setSlackDownload(place, held.size ?? 0, "failed", 0);
+        return;
+      }
+      yield* FiberMap.run(downloads, key, runSlackDownload(place, held, session), {
+        onlyIfMissing: true,
+      });
     });
 
   const downloadFile = (place: MessageFilePlace) =>
@@ -684,6 +914,13 @@ const makeMessageFiles = Effect.gen(function* () {
         savedPaths.delete(key);
       }
     }
+    for (const download of current.slackDownloads.values()) {
+      if (!shown.has(download.accountId)) {
+        const key = slackFiberKeyOf(download.accountId, download.messageId, download.position);
+        yield* FiberMap.remove(downloads, key);
+        savedPaths.delete(key);
+      }
+    }
     yield* update((files) => withoutAccounts(files, (accountId) => !shown.has(accountId)));
   });
 
@@ -717,6 +954,14 @@ const makeMessageFiles = Effect.gen(function* () {
           yield* downloadsFolder.showInFolder(saved);
         }
       }),
+    downloadSlackFile,
+    showDownloadedSlackFile: (accountId, messageId, position) =>
+      Effect.gen(function* () {
+        const saved = savedPaths.get(slackFiberKeyOf(accountId, messageId, position));
+        if (saved !== undefined) {
+          yield* downloadsFolder.showInFolder(saved);
+        }
+      }),
     retryFile: (accountId, fileId) =>
       update((current) =>
         withRetried(current, (entry) => entry.accountId === accountId && entry.fileId === fileId),
@@ -740,6 +985,18 @@ export class MessageFiles extends Context.Service<
     downloadFile(place: MessageFilePlace): Effect.Effect<void>;
     /** Shows this run's download of the file in Finder again. */
     showDownloadedFile(accountId: string, fileId: string): Effect.Effect<void>;
+    /**
+     * Saves the Slack file left in Slack at `place` to the Downloads
+     * folder, streamed from Slack through the server, and shows it in
+     * Finder; nothing while its download is out already.
+     */
+    downloadSlackFile(place: SlackFilePlaceView): Effect.Effect<void>;
+    /** Shows this run's download of that Slack file in Finder again. */
+    showDownloadedSlackFile(
+      accountId: string,
+      messageId: string,
+      position: number,
+    ): Effect.Effect<void>;
     /** Try again: the file's picture that waited for the connection loads again now. */
     retryFile(accountId: string, fileId: string): Effect.Effect<void>;
   }

@@ -94,6 +94,22 @@ export const readAtMost = (body: ReadableStream<Uint8Array>, maxBytes: number) =
     return Option.some(bytes);
   });
 
+/**
+ * The headers every download answers with, whatever the file: a message
+ * file's (`fileRoutes.ts`) and a Slack file's streamed from Slack
+ * (`slackFileRoutes.ts`). `nosniff`, a sandboxing Content Security Policy
+ * that allows nothing and no page to frame it, `private, no-store,
+ * no-transform` (Cloudflare neither compresses it nor drops its length;
+ * access can be taken away, so no cache keeps a copy), and `same-origin`
+ * for other sites' pages.
+ */
+export const downloadHeaders = {
+  "x-content-type-options": "nosniff",
+  "content-security-policy": "default-src 'none'; sandbox; frame-ancestors 'none'",
+  "cache-control": "private, no-store, no-transform",
+  "cross-origin-resource-policy": "same-origin",
+} as const;
+
 /** Whether a character may stand in a quoted `filename="…"`: printable ASCII but `"` and `\`. */
 const isPlainNameCharacter = (character: string) => {
   const code = character.charCodeAt(0);
@@ -118,4 +134,47 @@ export const contentDispositionOf = (disposition: "inline" | "attachment", name:
     (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
   );
   return `${disposition}; filename="${plain}"; filename*=UTF-8''${encoded}`;
+};
+
+/**
+ * `body`, calling `onEnd` once when it ends: read to its end, errored, or
+ * cancelled by its reader (a person who stopped the download, a length
+ * check that errored). The end waits for `onEnd` before it is passed on,
+ * so a request stays alive until it is done; a cancel cancels `body`
+ * first. Nothing is buffered: one chunk is read per pull.
+ */
+export const whenStreamEnds = (
+  body: ReadableStream<Uint8Array>,
+  onEnd: () => Promise<void>,
+): ReadableStream<Uint8Array> => {
+  const reader = body.getReader();
+  let ended = false;
+  const end = async () => {
+    if (!ended) {
+      ended = true;
+      await onEnd();
+    }
+  };
+  return new ReadableStream<Uint8Array>({
+    pull: async (controller) => {
+      let read: Awaited<ReturnType<typeof reader.read>>;
+      try {
+        read = await reader.read();
+      } catch (error) {
+        await end();
+        controller.error(error);
+        return;
+      }
+      if (read.done) {
+        await end();
+        controller.close();
+      } else {
+        controller.enqueue(read.value);
+      }
+    },
+    cancel: async (reason) => {
+      await reader.cancel(reason).catch(() => {});
+      await end();
+    },
+  });
 };

@@ -273,7 +273,8 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
 /**
  * A Slack file as the window gets it: its Slack address only when it opens
  * Slack (`slackFileLinkOf`), which `openSlackFile` checks again before
- * opening it.
+ * opening it, and whether its card downloads it (left in Slack, and the
+ * server said so; a server from before downloads says nothing, so not).
  */
 const slackFileViewOf = (file: SlackFile) => ({
   position: file.position,
@@ -281,6 +282,7 @@ const slackFileViewOf = (file: SlackFile) => ({
   size: file.size,
   state: file.state,
   link: file.link === null ? null : slackFileLinkOf(file.link),
+  downloadable: file.state === "in-slack" && file.downloadable === true,
 });
 
 /**

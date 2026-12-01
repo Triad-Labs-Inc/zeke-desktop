@@ -317,6 +317,42 @@ export const heldSlackFileLinkIn = (
   return message.slackFiles?.find((file) => file.position === position)?.link ?? undefined;
 };
 
+/** A Slack file left in Slack that the window shows with Download, and its message. */
+export interface HeldSlackFile {
+  readonly name: string;
+  /** Slack's word for its size when the message was written; `null` when it gave none. */
+  readonly size: number | null;
+  readonly message: { readonly id: string };
+}
+
+/**
+ * The Slack file at `position` of message `messageId` when its card offers
+ * Download: left in Slack and `downloadable`, of a message not deleted in
+ * the main list or the open thread of `key`, the channel on screen;
+ * `undefined` otherwise. For `MessageFiles.downloadSlackFile`, which saves
+ * only a file the window shows that way. The window names the message and
+ * the position, never a name or an address.
+ */
+export const heldSlackFileIn = (
+  state: MessagesState,
+  key: ChannelKey,
+  messageId: string,
+  position: number,
+): HeldSlackFile | undefined => {
+  if (state.channel === undefined || !isOnScreen(state, key)) {
+    return undefined;
+  }
+  const message = heldMessage(state, messageId);
+  if (message === undefined || message.deleted) {
+    return undefined;
+  }
+  const file = message.slackFiles?.find((candidate) => candidate.position === position);
+  if (file === undefined || file.state !== "in-slack" || !file.downloadable) {
+    return undefined;
+  }
+  return { name: file.name, size: file.size, message: { id: message.id } };
+};
+
 /**
  * The Slack address of message `messageId` for "Open in Slack", as the
  * state holds it in the main list or the open thread of `key`, the

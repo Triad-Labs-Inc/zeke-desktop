@@ -17,6 +17,7 @@ import type {
   SlackViewEncoded,
   MessageSendOutcome,
   MessageFilePlaceView,
+  SlackFilePlaceView,
   MessageFilesViewEncoded,
   MessagesViewEncoded,
   NotificationSettingsViewEncoded,
@@ -362,12 +363,20 @@ export const noMessageFilesView: MessageFilesViewEncoded = {
   waiting: [],
   attempts: [],
   downloads: [],
+  slackDownloads: [],
   refused: [],
 };
 
 /** One call about the files of saved messages, as the window made it. */
 export type MessageFileCallRecord =
   | { readonly name: "downloadMessageFile"; readonly place: MessageFilePlaceView }
+  | { readonly name: "downloadSlackFile"; readonly place: SlackFilePlaceView }
+  | {
+      readonly name: "showDownloadedSlackFile";
+      readonly accountId: string;
+      readonly messageId: string;
+      readonly position: number;
+    }
   | {
       readonly name: "showDownloadedFile" | "retryMessageFile";
       readonly accountId: string;
@@ -1064,6 +1073,14 @@ export function stubZeke(
       messageFileCalls.push({ name: "retryMessageFile", accountId, fileId });
       return Promise.resolve(currentMessageFiles);
     },
+    downloadSlackFile: (place) => {
+      messageFileCalls.push({ name: "downloadSlackFile", place });
+      return Promise.resolve(currentMessageFiles);
+    },
+    showDownloadedSlackFile: (accountId, messageId, position) => {
+      messageFileCalls.push({ name: "showDownloadedSlackFile", accountId, messageId, position });
+      return Promise.resolve(currentMessageFiles);
+    },
     onMessageFilesChanged: (listener) => {
       messageFileListeners.add(listener);
       return () => messageFileListeners.delete(listener);
@@ -1224,4 +1241,25 @@ export function installDialogShims() {
       textContent: "[popover] { display: block; }",
     }),
   );
+}
+
+/** The text of the elements an `aria-labelledby` or `aria-describedby` names, or `null` for none. */
+const textOfIds = (ids: string | null) =>
+  ids === null
+    ? null
+    : ids
+        .split(" ")
+        .map((id) => document.getElementById(id)?.textContent ?? "")
+        .join(" ");
+
+/**
+ * A menu item as a person hears it: its name, then ", " and its
+ * description when it has one (`DropdownMenuItem`'s `description`, read
+ * through its `aria-labelledby` and `aria-describedby`), for comparing a
+ * whole menu in order.
+ */
+export function menuItemWords(item: Element): string {
+  const name = textOfIds(item.getAttribute("aria-labelledby")) ?? item.textContent ?? "";
+  const description = textOfIds(item.getAttribute("aria-describedby"));
+  return description === null ? name : `${name}, ${description}`;
 }

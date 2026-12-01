@@ -190,6 +190,11 @@ export {
   FileName,
   FileNotFound,
   FileNotReady,
+  SlackFileTryLater,
+  SlackFileUnreachable,
+  DownloadingTooFast,
+  slackDownloadStartLimit,
+  slackDownloadWindowSeconds,
   FilePieceStored,
   filePiecePath,
   FilePreviewStored,
@@ -284,6 +289,9 @@ export {
   MessageFilePlaceView,
   MessageFilesView,
   type MessageFilesViewEncoded,
+  SlackFileDownloadStatus,
+  SlackFileDownloadView,
+  SlackFilePlaceView,
 } from "./DesktopMessageFiles.ts";
 export {
   type FileRendition,

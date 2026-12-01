@@ -243,6 +243,12 @@ const fetchSlackFile = (
             redirect: "manual",
             signal,
           });
+          if (signal.aborted) {
+            // Given up (a deadline ran out) just as the host answered: free
+            // the connection, whose answer nobody will read.
+            await response.body?.cancel().catch(() => {});
+            return { kind: "refused" } as const;
+          }
           if (response.status >= 300 && response.status < 400) {
             const location = response.headers.get("location");
             await response.body?.cancel().catch(() => {});
@@ -273,7 +279,13 @@ const fetchSlackFile = (
             await response.body.cancel().catch(() => {});
             return { kind: "refused" } as const;
           }
-          return { kind: "body", body: response.body, length } as const;
+          // Given up after this answer but before Effect took it: the
+          // answer is dropped, so its body is cancelled here.
+          const body = response.body;
+          signal.addEventListener("abort", () => void body.cancel().catch(() => {}), {
+            once: true,
+          });
+          return { kind: "body", body, length } as const;
         }
         return { kind: "refused" } as const;
       },
@@ -321,7 +333,7 @@ const sendSlackUpload = (
     }
     const status = yield* Effect.tryPromise({
       try: async (signal) => {
-        const sized = withLength(body, length);
+        const sized = exactLength(body, length);
         const response = await fetch(address, {
           method: "POST",
           headers: { "content-type": "application/octet-stream" },
@@ -353,13 +365,39 @@ const sendSlackUpload = (
   });
 
 /**
- * `body` with its length known to the Worker's `fetch`, which then sends
- * a `content-length` (`FixedLengthStream`, a Workers global); elsewhere
- * (the tests' Node) the stream as it is.
+ * `body` held to exactly `length` bytes, with that length known to the
+ * Worker: a Worker's `fetch` then sends a `content-length`, and a
+ * response streams with it (`FixedLengthStream`, a Workers global, which
+ * errors when the body holds more or fewer bytes). Elsewhere (the tests'
+ * Node) a plain transform that errors the same way: at the first byte
+ * past `length`, or at the end when fewer came. Nothing is buffered.
  */
-const withLength = (body: ReadableStream<Uint8Array>, length: number) => {
+export const exactLength = (
+  body: ReadableStream<Uint8Array>,
+  length: number,
+): ReadableStream<Uint8Array> => {
   const Fixed: unknown = Reflect.get(globalThis, "FixedLengthStream");
-  return isLengthStream(Fixed) ? body.pipeThrough(new Fixed(length)) : body;
+  if (isLengthStream(Fixed)) {
+    return body.pipeThrough(new Fixed(length));
+  }
+  let received = 0;
+  return body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform: (chunk, controller) => {
+        received += chunk.byteLength;
+        if (received > length) {
+          controller.error(new Error("The body holds more bytes than its length."));
+          return;
+        }
+        controller.enqueue(chunk);
+      },
+      flush: (controller) => {
+        if (received !== length) {
+          controller.error(new Error("The body holds fewer bytes than its length."));
+        }
+      },
+    }),
+  );
 };
 
 /** Whether `value` is the Workers' `FixedLengthStream`: a constructor. */

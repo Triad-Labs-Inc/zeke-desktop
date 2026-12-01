@@ -1,5 +1,6 @@
 import {
   ChannelNameTaken,
+  DownloadingTooFast,
   ChannelNotFound,
   ConversationPersonGone,
   FileNotFound,
@@ -11,6 +12,8 @@ import {
   ReactingTooFast,
   refusalStatuses,
   ReplyNotAllowed,
+  SlackFileTryLater,
+  SlackFileUnreachable,
   SlackAccountNeeded,
   SlackAlreadyConnected,
   SlackChannelNotFound,
@@ -95,6 +98,25 @@ export const withSentence = <Failure>(refusal: Failure, body: unknown) => {
     : refusal;
 };
 
+const RetryAfterBody = Schema.Struct({
+  retryAfterSeconds: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+
+/**
+ * The `SlackFileTryLater` our server sent, with the wait of its body
+ * (`retryAfterSeconds`), so the window can say how long; `refusal`, the
+ * shared value, when the body has none it reads.
+ */
+export const withRetryAfter = (refusal: SlackFileTryLater, body: unknown): SlackFileTryLater => {
+  const wait = Schema.decodeUnknownOption(RetryAfterBody)(body);
+  return Option.isSome(wait)
+    ? new SlackFileTryLater({
+        message: refusal.message,
+        retryAfterSeconds: wait.value.retryAfterSeconds,
+      })
+    : refusal;
+};
+
 /**
  * Our server's refusals, one value each. A call lists the ones its route
  * can answer, and a refusal fails with the one whose tag is in its body
@@ -145,6 +167,22 @@ export const nameTaken = new ChannelNameTaken({ message: "Another channel has th
  * the person's here (another's, another channel's, one removed or swept).
  */
 export const noSuchFile = new FileNotFound({ message: "No such file." });
+
+/** Only a Slack file's download answers it: nobody connected to Slack can reach the file. */
+export const slackFileUnreachable = new SlackFileUnreachable({
+  message: "Nobody can reach this file in Slack.",
+});
+
+/** Only a Slack file's download answers it: too many starts, or the file already on its way. */
+export const downloadingTooFast = new DownloadingTooFast({
+  message: "You are downloading too fast.",
+});
+
+/** Only a Slack file's download answers it: Slack asked to wait. */
+export const slackFileTryLater = new SlackFileTryLater({
+  message: "Slack asked to wait.",
+  retryAfterSeconds: 60,
+});
 
 /** Only the file routes and a send with files answer it: the upload is at another step. */
 export const fileNotReady = new FileNotReady({ message: "This file is not at that step." });

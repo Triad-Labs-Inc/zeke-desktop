@@ -4,6 +4,7 @@ import { userEvent } from "@testing-library/user-event";
 import type { ChannelsViewEncoded, MessagesViewEncoded, WorkspacesViewEncoded } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
+import { act } from "react";
 import {
   adaAccount,
   emptyChannels,
@@ -11,6 +12,7 @@ import {
   emptyView,
   emptyWorkspaces,
   installDialogShims,
+  noMessageFilesView,
   stubZeke,
 } from "./fakeZeke.tsx";
 
@@ -116,8 +118,12 @@ const own = (text: string, slackNotSent: boolean): ChannelMessages["messages"][n
   ...(slackNotSent ? { slackNotSent: true as const } : {}),
 });
 
+type SlackFileEncoded = NonNullable<ChannelMessages["messages"][number]["slackFiles"]>[number];
+
 const fromSlack = (
-  slackFiles: NonNullable<ChannelMessages["messages"][number]["slackFiles"]>,
+  slackFiles: ReadonlyArray<
+    Omit<SlackFileEncoded, "downloadable"> & { readonly downloadable?: boolean }
+  >,
   text = "",
 ): ChannelMessages["messages"][number] => ({
   ...own(text, false),
@@ -127,7 +133,7 @@ const fromSlack = (
   isOwn: false,
   canEdit: false,
   fromSlack: true,
-  slackFiles,
+  slackFiles: slackFiles.map((file) => ({ downloadable: false, ...file })),
 });
 
 const showing = (shown: ChannelMessages["messages"]) =>
@@ -217,6 +223,165 @@ describe("files from Slack", () => {
     // start with no line of text (64 less 22), the gap of 6 and the card's 56.
     expect(row.querySelector(".wrap-anywhere")).toBeNull();
     expect(row.style.containIntrinsicSize).toBe(`auto ${102 - 22 + 6 + 56}px`);
+  });
+});
+
+/** The Slack file at position 2 of "m-2", as the main process says its download stands. */
+const slackDownload = (
+  status: "downloading" | "done" | "failed" | "unreachable" | "later" | "too-fast" | "gone",
+  received = 0,
+  savedName?: string,
+  retryAfterSeconds?: number,
+) => ({
+  ...noMessageFilesView,
+  slackDownloads: [
+    {
+      accountId: adaAccount.id,
+      messageId: "m-2",
+      position: 2,
+      status,
+      received,
+      size: 1000,
+      ...(savedName === undefined ? {} : { savedName }),
+      ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+    },
+  ],
+});
+
+const recording = {
+  position: 2,
+  name: "recording.mov",
+  size: 300_000_000,
+  state: "in-slack" as const,
+  link: "https://acme.slack.com/files/U1/F1/x",
+  downloadable: true,
+};
+
+describe("downloading a Slack file left in Slack", () => {
+  it("downloads it on a press that names the message and the position only, and opens it in Slack from its own button", async () => {
+    const user = userEvent.setup();
+    const zeke = showing([fromSlack([recording])]);
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const card = within(within(list).getByRole("list", { name: "Files from Slack" })).getByRole(
+      "listitem",
+    );
+    expect(card.textContent).toBe("recording.mov300 MB · In Slack");
+    await user.click(within(card).getByRole("button", { name: "Download recording.mov" }));
+    expect(zeke.messageFileCalls).toEqual([
+      {
+        name: "downloadSlackFile",
+        place: {
+          accountId: adaAccount.id,
+          workspaceId: engineId,
+          channelId: "c-general",
+          messageId: "m-2",
+          position: 2,
+        },
+      },
+    ]);
+    await user.click(within(card).getByRole("button", { name: "Open recording.mov in Slack" }));
+    expect(zeke.messageCalls.filter((call) => call.name === "openSlackFile")).toEqual([
+      { name: "openSlackFile", arguments: [adaAccount.id, engineId, "c-general", "m-2", 2] },
+    ]);
+    // One more press than the download's, and nothing else asked.
+    expect(zeke.messageFileCalls).toHaveLength(1);
+  });
+
+  it("says how its download stands, offers Try again, Show in Finder, and nothing once unreachable or gone", async () => {
+    const user = userEvent.setup();
+    const zeke = showing([fromSlack([recording])]);
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const card = () =>
+      within(within(list).getByRole("list", { name: "Files from Slack" })).getByRole("listitem");
+
+    act(() => zeke.pushMessageFiles(slackDownload("downloading", 400)));
+    expect(card().textContent).toContain("Downloading… 40%");
+    const busy = within(card()).getByRole("button", { name: "Downloading recording.mov" });
+    expect(busy.getAttribute("aria-disabled")).toBe("true");
+
+    act(() => zeke.pushMessageFiles(slackDownload("failed")));
+    expect(card().textContent).toContain("Download failed. Try again");
+    await user.click(
+      within(card()).getByRole("button", { name: "Try again: download recording.mov" }),
+    );
+
+    act(() => zeke.pushMessageFiles(slackDownload("later", 0, undefined, 150)));
+    expect(card().textContent).toContain("Slack asked Zeke to wait. Try again in 3 minutes.");
+    await user.click(
+      within(card()).getByRole("button", { name: "Try again: download recording.mov" }),
+    );
+    act(() => zeke.pushMessageFiles(slackDownload("too-fast")));
+    expect(card().textContent).toContain("You are downloading too fast. Try again in a moment.");
+    await user.click(
+      within(card()).getByRole("button", { name: "Try again: download recording.mov" }),
+    );
+    expect(zeke.messageFileCalls.map((call) => call.name)).toEqual([
+      "downloadSlackFile",
+      "downloadSlackFile",
+      "downloadSlackFile",
+    ]);
+
+    act(() => zeke.pushMessageFiles(slackDownload("done", 1000, "recording (1).mov")));
+    await user.click(
+      within(card()).getByRole("button", { name: "Show in Finder: recording (1).mov" }),
+    );
+    expect(zeke.messageFileCalls.at(-1)).toEqual({
+      name: "showDownloadedSlackFile",
+      accountId: adaAccount.id,
+      messageId: "m-2",
+      position: 2,
+    });
+    expect(
+      within(card()).getByRole("button", { name: "Download recording.mov again" }),
+    ).toBeTruthy();
+
+    act(() => zeke.pushMessageFiles(slackDownload("unreachable")));
+    expect(card().textContent).toContain("Nobody connected to Slack can reach this file any more.");
+    // Only Open in Slack is left to press.
+    expect(
+      within(card())
+        .getAllByRole("button")
+        .map((button) => button.ariaLabel),
+    ).toEqual(["Open recording.mov in Slack"]);
+
+    act(() => zeke.pushMessageFiles(slackDownload("gone")));
+    expect(card().textContent).toContain("This file is no longer available.");
+    expect(within(card()).queryByRole("button")).toBeNull();
+  });
+
+  it("says once in the list's polite region how a download its press started ended", async () => {
+    const user = userEvent.setup();
+    const zeke = showing([fromSlack([recording])]);
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    await user.click(within(list).getByRole("button", { name: "Download recording.mov" }));
+    act(() => zeke.pushMessageFiles(slackDownload("downloading", 10)));
+    act(() => zeke.pushMessageFiles(slackDownload("done", 1000, "recording.mov")));
+    const region = document.querySelector("[data-download-announcements]");
+    expect(region?.textContent).toBe("recording.mov downloaded.");
+    // Pushed again, it says nothing more.
+    act(() => zeke.pushMessageFiles(slackDownload("done", 1000, "recording.mov")));
+    expect(region?.querySelectorAll("p")).toHaveLength(1);
+  });
+
+  it("keeps a file that cannot be downloaded as it was, and the card's height either way", async () => {
+    showing([fromSlack([{ ...recording, downloadable: false }])]);
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const row = within(list).getAllByRole("listitem")[0]!;
+    expect(within(row).queryByRole("button", { name: "Download recording.mov" })).toBeNull();
+    expect(within(row).getByRole("button", { name: "Open recording.mov in Slack" })).toBeTruthy();
+    expect(row.style.containIntrinsicSize).toBe(`auto ${102 - 22 + 6 + 56}px`);
+    cleanup();
+    showing([fromSlack([recording])]);
+    render(<App />);
+    const again = await screen.findByRole("region", { name: "Messages in #general" });
+    const downloadable = within(again).getAllByRole("listitem")[0]!;
+    expect(downloadable.style.containIntrinsicSize).toBe(`auto ${102 - 22 + 6 + 56}px`);
+    const card = downloadable.querySelector("[data-file-card]");
+    expect(card?.className).toContain("h-14");
   });
 });
 

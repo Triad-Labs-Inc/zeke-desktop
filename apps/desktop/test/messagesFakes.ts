@@ -169,6 +169,7 @@ export interface FakeMessage {
     readonly size: number | null;
     readonly state: "copying" | "in-slack";
     readonly link: string | null;
+    readonly downloadable?: boolean;
   }>;
 }
 

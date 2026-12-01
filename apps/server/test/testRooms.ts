@@ -2,6 +2,12 @@ import { Effect } from "effect";
 import type * as Headers from "effect/http/Headers";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { admitReactionOf, type ReactionWindow } from "../src/live/reactionLimits.ts";
+import {
+  admitSlackDownloadOf,
+  noSlackDownloads,
+  releaseSlackDownloadOf,
+  type SlackDownloadLimits,
+} from "../src/live/slackDownloadLimits.ts";
 import type { RoomCheck, RoomCommand } from "../src/live/roomProtocol.ts";
 import { Rooms, type RoomTransport } from "../src/Rooms.ts";
 
@@ -24,6 +30,11 @@ export interface RecordedRooms {
   readonly online: Array<string>;
   /** The workspace and user of every reaction a route asked a room to count. */
   readonly reactionAsks: Array<{ readonly workspaceId: string; readonly userId: string }>;
+  /**
+   * The rooms' Slack download limits, by workspace: a test clears it to
+   * start a new minute, as the room would after its window.
+   */
+  readonly slackDownloads: Map<string, SlackDownloadLimits>;
 }
 
 /**
@@ -42,6 +53,13 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
   const reactionAsks: RecordedRooms["reactionAsks"] = [];
   // The room's own limit, per workspace, by the wall clock.
   const reactionWindows = new Map<string, Map<string, ReactionWindow>>();
+  // The room's Slack download limits, per workspace, by the wall clock.
+  const slackDownloads = new Map<string, SlackDownloadLimits>();
+  const slackDownloadsOf = (workspaceId: string) => {
+    const limits = slackDownloads.get(workspaceId) ?? noSlackDownloads();
+    slackDownloads.set(workspaceId, limits);
+    return limits;
+  };
   const rooms = Rooms.make({
     forward: (workspaceId, request) =>
       Effect.sync(() => {
@@ -62,8 +80,12 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
         reactionWindows.set(workspaceId, windows);
         return admitReactionOf(windows, userId, Date.now());
       }),
+    admitSlackDownload: (workspaceId, lease) =>
+      Effect.sync(() => admitSlackDownloadOf(slackDownloadsOf(workspaceId), lease, Date.now())),
+    releaseSlackDownload: (workspaceId, lease) =>
+      Effect.sync(() => releaseSlackDownloadOf(slackDownloadsOf(workspaceId), lease)),
     inBackground: (effect) => effect,
     ...transport,
   });
-  return { rooms, told, checks, connects, onlineAsks, online, reactionAsks };
+  return { rooms, told, checks, connects, onlineAsks, online, reactionAsks, slackDownloads };
 };

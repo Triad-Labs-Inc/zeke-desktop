@@ -249,9 +249,13 @@ describe("Delete message… in More", () => {
     const list = await mainList();
     const user = userEvent.setup();
     const menu = await openMore(user, rowOf(list, "onboarding"));
-    const item = within(menu).getByRole("menuitem", { name: /Delete message/ });
+    const item = within(menu).getByRole("menuitem", {
+      name: "Delete message…",
+      description: "You are offline",
+    });
     expect(item.getAttribute("aria-disabled")).toBe("true");
-    expect(item.textContent).toContain("You are offline");
+    // The key's hint shows only while the item is on.
+    expect(item.textContent).not.toContain("Backspace");
     await user.click(item);
     await user.keyboard("{Escape}");
     await user.hover(rowOf(list, "onboarding"));

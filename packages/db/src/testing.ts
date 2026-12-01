@@ -1094,6 +1094,27 @@ export const slackFilesForTests = (workspaceId: string) =>
     return rows;
   });
 
+/**
+ * Sets the Slack file at `position` of message `messageId` queued (no
+ * reason) or left in Slack for `reason`, whatever it was. For tests only.
+ */
+export const setSlackFileStateForTests = (input: {
+  readonly messageId: string;
+  readonly position: number;
+  readonly state: "queued" | "in-slack";
+  readonly reason: "too-large" | "not-hosted" | "unreadable" | "unlinked" | null;
+}) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackFiles)
+      .set({ state: input.state, reason: input.reason, fileId: null })
+      .where(
+        and(eq(slackFiles.messageId, input.messageId), eq(slackFiles.position, input.position)),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
 /** Makes a workspace's queued Slack files due now, their leases ended. For tests only. */
 export const makeSlackFilesDueForTests = (workspaceId: string) =>
   Effect.gen(function* () {

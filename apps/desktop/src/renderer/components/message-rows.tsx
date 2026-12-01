@@ -4,7 +4,6 @@ import {
   type MessageViewEncoded,
   type OlderMessagesStatus,
   slackMessageRefusal,
-  slackModeratorRefusal,
 } from "@zeke/shared";
 import { savesEmptyText } from "@zeke/shared/messageText";
 import { ChevronRightIcon, MessageSquareIcon, TrashIcon } from "lucide-react";
@@ -44,7 +43,12 @@ import {
 import type { MessagesController } from "../lib/useMessages.ts";
 import { cn } from "../lib/utils.ts";
 import { useMessageBar } from "../lib/messageBar.ts";
-import { type RowsBlocked, RowsBlockedContext, useRowsBlocked } from "../lib/rowsBlocked.ts";
+import {
+  type RowsBlocked,
+  RowsBlockedContext,
+  slackModeratorMenuReason,
+  useRowsBlocked,
+} from "../lib/rowsBlocked.ts";
 import { reactionFailuresByMessage, reactionsKeyOf } from "../lib/messageReactions.ts";
 import {
   MessageActionBar,
@@ -271,13 +275,14 @@ export function MessageRows({
     const editInSlack = fromSlack && message.isOwn && !message.canEdit;
     // Delete off with its reason: a message from Slack is changed in Slack;
     // in a channel synced with Slack, someone else's message from Zeke is
-    // its author's to delete (`slackModeratorRefusal`).
+    // its author's to delete (the menu's short `slackModeratorMenuReason`
+    // for the server's `slackModeratorRefusal`).
     const deleteRefusal = canDelete
       ? null
       : fromSlack && (message.isOwn || deleting.moderates || deleting.slackModerated)
         ? slackMessageRefusal
         : deleting.slackModerated && !message.isOwn && message.event === null
-          ? slackModeratorRefusal
+          ? slackModeratorMenuReason
           : null;
     return message.event === null ? (
       <MessageRow
@@ -724,7 +729,8 @@ const MessageRow = memo(function MessageRow({
    * Why the More menu shows Delete off on it, or `null` for none: it came
    * from Slack and the person would otherwise delete it (the member
    * matched to its author, or a moderator), or, in a channel synced with
-   * Slack, it is someone else's and the person would moderate.
+   * Slack, it is someone else's and the person would moderate (the
+   * menu's short line, `slackModeratorMenuReason`).
    */
   deleteRefusal: string | null;
   /** Where the person's delete of it stands, or `null` for none. */
@@ -1032,13 +1038,14 @@ const MessageRow = memo(function MessageRow({
  * person may react (`canReact`), the quick reactions, a divider and Add
  * reaction (`BarReactions`), then "Reply in thread" with an
  * `openThreadId`, then More, whose menu has "Edit message" on the
- * person's own (`canEdit`; off, with the reason, while editing is
- * blocked, which it reads from the list's `RowsBlockedContext`), then
+ * person's own (`canEdit`; off, with the reason as its description under
+ * it, while editing is blocked, which it reads from the list's
+ * `RowsBlockedContext`; its key's hint only while on), then
  * "Copy text", which copies the text the row shows: an edit not saved yet
  * (`pendingText`) when there is one, then, on a message the person may
  * delete (`canDelete`), a separator and "Delete message…" in the
  * destructive colour, with its key's hint (Backspace, ⌫ on a Mac); off
- * with the reason while deleting is blocked, as Edit is. It opens the
+ * with the reason under it while deleting is blocked, as Edit is. It opens the
  * list's confirmation. On a message from Slack, each of Edit and Delete
  * the person would otherwise have (`editInSlack`, `deleteRefusal`) is
  * there, off, saying to do it in Slack: its matched author sees both, a
@@ -1121,27 +1128,21 @@ function RowBar({
       <MessageMoreMenu messageId={messageId}>
         {canEdit ? (
           <DropdownMenuItem
+            // The children hold the shortcut too: typeahead takes the label alone.
+            label="Edit message"
             disabled={editBlocked !== null}
+            description={editBlocked}
             aria-keyshortcuts={editBlocked === null ? "E" : undefined}
             onSelect={() => onEdit(messageId)}
           >
             Edit message
-            {editBlocked === null ? (
-              <DropdownMenuShortcut>E</DropdownMenuShortcut>
-            ) : (
-              // Read with the item's name: a disabled item shows no tooltip.
-              <DropdownMenuShortcut aria-hidden={false}>
-                <span className="sr-only">, </span>
-                {editBlocked}
-              </DropdownMenuShortcut>
-            )}
+            {editBlocked === null ? <DropdownMenuShortcut>E</DropdownMenuShortcut> : null}
           </DropdownMenuItem>
         ) : null}
         {/* A message from Slack never has `canEdit`; the check keeps the two items apart regardless. */}
         {!canEdit && editInSlack ? (
-          <DropdownMenuItem disabled>
+          <DropdownMenuItem disabled description={slackMessageRefusal}>
             Edit message
-            <SlackRefusalShortcut />
           </DropdownMenuItem>
         ) : null}
         <DropdownMenuItem onSelect={() => copyText(copiedText())}>Copy text</DropdownMenuItem>
@@ -1151,7 +1152,9 @@ function RowBar({
             <DropdownMenuSeparator className="mx-0 my-0" />
             <DropdownMenuItem
               variant="destructive"
+              label="Delete message…"
               disabled={deleteBlocked !== null}
+              description={deleteBlocked}
               // Delete works too (`useListDeleting`); the hint shows Backspace alone.
               aria-keyshortcuts={
                 deleteBlocked === null ? `${deleteKey.ariaKeyshortcuts} Delete` : undefined
@@ -1161,36 +1164,19 @@ function RowBar({
               Delete message…
               {deleteBlocked === null ? (
                 <DropdownMenuShortcut>{deleteKey.text}</DropdownMenuShortcut>
-              ) : (
-                // Read with the item's name: a disabled item shows no tooltip.
-                <DropdownMenuShortcut aria-hidden={false}>
-                  <span className="sr-only">, </span>
-                  {deleteBlocked}
-                </DropdownMenuShortcut>
-              )}
+              ) : null}
             </DropdownMenuItem>
           </>
         ) : deleteRefusal !== null ? (
           <>
             <DropdownMenuSeparator className="mx-0 my-0" />
-            <DropdownMenuItem variant="destructive" disabled>
+            <DropdownMenuItem variant="destructive" disabled description={deleteRefusal}>
               Delete message…
-              <SlackRefusalShortcut refusal={deleteRefusal} />
             </DropdownMenuItem>
           </>
         ) : null}
       </MessageMoreMenu>
     </MessageActionBar>
-  );
-}
-
-/** Why an item is off in a channel synced with Slack, read with the item's name: a disabled item shows no tooltip. */
-function SlackRefusalShortcut({ refusal = slackMessageRefusal }: { refusal?: string }) {
-  return (
-    <DropdownMenuShortcut aria-hidden={false}>
-      <span className="sr-only">, </span>
-      {refusal}
-    </DropdownMenuShortcut>
   );
 }
 

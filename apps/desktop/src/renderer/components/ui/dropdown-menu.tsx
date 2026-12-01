@@ -10,7 +10,7 @@ import {
   MenuTrigger as MenuTriggerPrimitive,
 } from "@ui-sdk/react/menu";
 import { CheckIcon } from "lucide-react";
-import type { ComponentProps, ReactNode } from "react";
+import { type ComponentProps, type ReactNode, useId } from "react";
 import { cn } from "../../lib/utils.ts";
 
 // shadcn's dropdown menu over ui-sdk's Menu. ui-sdk's parts set their own
@@ -42,11 +42,17 @@ type DropdownMenuContentProps = Omit<ComponentProps<typeof MenuContentPrimitive>
  * The list. ui-sdk resets a top-layer element's inset, size, border and
  * background, so these classes set them again. Its items read its `size`
  * (`data-size`, through the `menu` group).
+ *
+ * ui-sdk flips the list to the other side of its trigger and shifts it
+ * along to stay on screen, `collisionPadding` from the window's edges, and
+ * says the room it has (`--available-width`, `--available-height`): the
+ * list never grows past either, and an item's description wraps inside.
  */
 function DropdownMenuContent({
   className,
   align = "end",
   sideOffset = 4,
+  collisionPadding = 8,
   size = "default",
   ...props
 }: DropdownMenuContentProps) {
@@ -54,9 +60,10 @@ function DropdownMenuContent({
     <MenuContentPrimitive
       align={align}
       sideOffset={sideOffset}
+      collisionPadding={collisionPadding}
       data-size={size}
       className={cn(
-        "group/menu window-no-drag z-50 max-h-(--available-height) min-w-36 overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground outline-hidden",
+        "group/menu window-no-drag z-50 max-h-(--available-height) max-w-(--available-width) min-w-36 overflow-x-hidden overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground outline-hidden",
         // Apart, never merged: `cn` cannot tell a custom shadow from a colour.
         size === "sm" ? "shadow-menu-sm" : "shadow-md",
         className,
@@ -66,32 +73,90 @@ function DropdownMenuContent({
   );
 }
 
-type DropdownMenuItemProps = Omit<ComponentProps<typeof MenuItemPrimitive>, "className"> & {
+type DropdownMenuItemProps = Omit<
+  ComponentProps<typeof MenuItemPrimitive>,
+  "className" | "children"
+> & {
   className?: string;
+  children?: ReactNode;
   /** `destructive` is ui-sdk's own `destructive` prop, shown in shadcn's way. */
   variant?: "default" | "destructive";
+  /**
+   * A muted line under the label, such as why a disabled item is off: a
+   * disabled item shows no tooltip. It wraps, and the screen reader reads
+   * it as the item's description. Never a `DropdownMenuShortcut`, a second
+   * column that runs off the menu.
+   */
+  description?: ReactNode;
 };
 
 /**
  * One action. ui-sdk marks the item under the pointer or the keyboard with
  * `data-highlighted`, and a destructive one with `data-destructive`. In a
  * `size="sm"` content it is 30 high.
+ *
+ * With a `description`, the item is a column (`data-described`) that grows
+ * to hold it, at least 30 high in a `size="sm"` content: the label, then
+ * the description. The label names the item (`aria-labelledby`), the
+ * description describes it (`aria-describedby`), and typeahead matches the
+ * label alone (ui-sdk's `label`: the one passed, else the children when
+ * they are text alone; children that also hold a `DropdownMenuShortcut`
+ * need `label` passed, or typeahead reads the shortcut too). A
+ * disabled item fades its label only; the description stays at the full
+ * muted colour, muted on a destructive item too, so it can be read. A
+ * disabled item stays focusable, and Enter or a press does nothing.
  */
-function DropdownMenuItem({ className, variant = "default", ...props }: DropdownMenuItemProps) {
+function DropdownMenuItem({
+  className,
+  variant = "default",
+  description,
+  label,
+  children,
+  ...props
+}: DropdownMenuItemProps) {
+  const labelId = useId();
+  const descriptionId = useId();
+  const described = description !== undefined && description !== null;
+  const typeaheadLabel =
+    described && label === undefined && typeof children === "string" ? children : label;
   return (
     <MenuItemPrimitive
       destructive={variant === "destructive"}
+      {...(typeaheadLabel === undefined ? {} : { label: typeaheadLabel })}
+      data-described={described ? "" : undefined}
+      aria-labelledby={described ? labelId : undefined}
+      aria-describedby={described ? descriptionId : undefined}
       className={cn(
-        "relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-[13px]/4 outline-hidden select-none",
-        "group-data-[size=sm]/menu:h-7.5 group-data-[size=sm]/menu:py-0 group-data-[size=sm]/menu:text-[13px]/[18px]",
+        "relative flex cursor-default rounded-sm px-2 py-1.5 text-[13px]/4 outline-hidden select-none",
+        described
+          ? "flex-col items-stretch gap-0.5 group-data-[size=sm]/menu:min-h-7.5 group-data-[size=sm]/menu:text-[13px]/[18px]"
+          : "items-center gap-2 group-data-[size=sm]/menu:h-7.5 group-data-[size=sm]/menu:py-0 group-data-[size=sm]/menu:text-[13px]/[18px]",
         "data-highlighted:bg-accent data-highlighted:text-accent-foreground",
         "data-destructive:text-destructive data-destructive:data-highlighted:bg-destructive/10 data-destructive:data-highlighted:text-destructive",
-        "data-disabled:pointer-events-none data-disabled:opacity-50",
+        described
+          ? "data-disabled:pointer-events-none"
+          : "data-disabled:pointer-events-none data-disabled:opacity-50",
         "[&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0",
         className,
       )}
       {...props}
-    />
+    >
+      {described ? (
+        <>
+          <span id={labelId} className="flex items-center gap-2 in-data-disabled:opacity-50">
+            {children}
+          </span>
+          <span
+            id={descriptionId}
+            className="text-xs/4 whitespace-normal text-muted-foreground [overflow-wrap:anywhere]"
+          >
+            {description}
+          </span>
+        </>
+      ) : (
+        children
+      )}
+    </MenuItemPrimitive>
   );
 }
 

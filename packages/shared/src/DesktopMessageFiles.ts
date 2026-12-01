@@ -4,6 +4,7 @@ import { AccountId } from "./DesktopAccounts.ts";
 import { FileId } from "./MessageFiles.ts";
 import { MessageId } from "./Messages.ts";
 import { fileRenditions } from "./messageFileUrls.ts";
+import { slackFilesPerMessage } from "./slackFiles.ts";
 import { WorkspaceId } from "./Workspaces.ts";
 
 /**
@@ -75,6 +76,66 @@ export const FileDownloadView = Schema.Struct({
 export type FileDownloadView = typeof FileDownloadView.Type;
 
 /**
+ * The ids that name one Slack file left in Slack of a message from Slack,
+ * by its place among the Slack message's files (`SlackFileView.position`),
+ * for its card's Download (`downloadSlackFile`).
+ */
+export const SlackFilePlaceView = Schema.Struct({
+  accountId: AccountId,
+  workspaceId: WorkspaceId,
+  channelId: ChannelId,
+  messageId: MessageId,
+  position: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(0),
+    Schema.isLessThanOrEqualTo(slackFilesPerMessage - 1),
+  ),
+});
+
+export type SlackFilePlaceView = typeof SlackFilePlaceView.Type;
+
+/**
+ * Where the download of a Slack file left in Slack stands: as a file's
+ * ({@link FileDownloadStatus}), and also
+ *
+ * - `unreachable`: nobody connected to Slack can reach it any more; the
+ *   card says so and offers nothing.
+ * - `too-fast`: the person started too many downloads in a minute, or
+ *   this one is already on its way from another of their apps; another
+ *   press tries again.
+ * - `later`: Slack asked Zeke to wait (`retryAfterSeconds`, how long);
+ *   another press tries again.
+ */
+export const SlackFileDownloadStatus = Schema.Literals([
+  "downloading",
+  "done",
+  "failed",
+  "unreachable",
+  "later",
+  "too-fast",
+  "gone",
+]);
+
+export type SlackFileDownloadStatus = typeof SlackFileDownloadStatus.Type;
+
+/** One download of a Slack file this run, by its account, message and position. */
+export const SlackFileDownloadView = Schema.Struct({
+  accountId: AccountId,
+  messageId: MessageId,
+  position: Schema.Int,
+  status: SlackFileDownloadStatus,
+  /** The bytes written so far: 0 to `size`. */
+  received: Schema.Int,
+  /** The bytes the server said it sends; 0 until known. */
+  size: Schema.Int,
+  /** For `done`: the name the latest copy was saved under, as for a file's. */
+  savedName: Schema.optionalKey(Schema.String),
+  /** For `later`: the seconds the server said to wait, for the card's words. */
+  retryAfterSeconds: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+});
+
+export type SlackFileDownloadView = typeof SlackFileDownloadView.Type;
+
+/**
  * What the main process knows of the files of saved messages.
  *
  * - `unavailable`: files the server answered it no longer has for the
@@ -91,6 +152,8 @@ export type FileDownloadView = typeof FileDownloadView.Type;
  *   (`?attempt=<n>`) of a picture that failed, so the `<img>` asks again.
  *   Per file, so a retry renders that file's tile alone.
  * - `downloads`: this run's downloads (see {@link FileDownloadStatus}).
+ * - `slackDownloads`: this run's downloads of Slack files left in Slack
+ *   (see {@link SlackFileDownloadStatus}).
  * - `refused`: pictures the main process will not hand the window this
  *   run, for what their own header says (no size, or one past the
  *   rendition's bound, `wholeImageMaxPixels`; a preview past the most a
@@ -115,6 +178,7 @@ export const MessageFilesView = Schema.Struct({
     }),
   ),
   downloads: Schema.Array(FileDownloadView),
+  slackDownloads: Schema.Array(SlackFileDownloadView),
   refused: Schema.Array(
     Schema.Struct({
       accountId: AccountId,

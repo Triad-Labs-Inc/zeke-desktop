@@ -6,6 +6,12 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { type MessageLimiter, readClientMessage } from "./clientMessages.ts";
 import { admitReactionOf, type ReactionWindow } from "./reactionLimits.ts";
 import {
+  admitSlackDownloadOf,
+  noSlackDownloads,
+  releaseSlackDownloadOf,
+  type SlackDownloadLease,
+} from "./slackDownloadLimits.ts";
+import {
   connectionHeader,
   decodeConnectRequest,
   endedSessionKeyPrefix,
@@ -54,13 +60,15 @@ import {
  *   alarm forgets it, and notes without a connection are dropped on
  *   construction (`rebuildRoom`).
  *
- * The rate limits live in memory only, the connections' and each person's
- * reaction requests' (`reactionLimits.ts`); hibernation just resets them. So
+ * The rate limits live in memory only, the connections', each person's
+ * reaction requests' (`reactionLimits.ts`) and Slack file downloads'
+ * (`slackDownloadLimits.ts`); hibernation just resets them. So
  * does `sweptAt`, the time of the last sweep for silent connections: each
  * wake sweeps first.
  *
  * Only the Worker reaches a room: the upgrade it forwards, and the `tell`,
- * `check`, `onlineUsers` and `admitReaction` RPC methods. Nothing here logs a message's text, an id or a
+ * `check`, `onlineUsers`, `admitReaction`, `admitSlackDownload` and
+ * `releaseSlackDownload` RPC methods. Nothing here logs a message's text, an id or a
  * notice.
  */
 
@@ -100,6 +108,7 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
       const sockets = new Map<string, Cloudflare.WebSocket>();
       const limiters = new Map<string, MessageLimiter>();
       const reactionWindows = new Map<string, ReactionWindow>();
+      const slackDownloads = noSlackDownloads();
 
       // `ping` is answered by the runtime itself, without waking the room.
       yield* roomState.setWebSocketAutoResponse(
@@ -292,6 +301,21 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
           Effect.gen(function* () {
             return admitReactionOf(reactionWindows, userId, yield* Clock.currentTimeMillis);
           }),
+
+        /**
+         * Whether one more download of a Slack file may start for the
+         * lease's person (`slackDownloadLimits.ts`); counts it, and holds
+         * the lease when it may. Asked by the Worker before reading Slack,
+         * with a user id read from the session.
+         */
+        admitSlackDownload: (lease: SlackDownloadLease) =>
+          Effect.gen(function* () {
+            return admitSlackDownloadOf(slackDownloads, lease, yield* Clock.currentTimeMillis);
+          }),
+
+        /** Ends a download's lease: its stream ended or was cancelled. */
+        releaseSlackDownload: (lease: SlackDownloadLease) =>
+          Effect.sync(() => releaseSlackDownloadOf(slackDownloads, lease)),
 
         /** The check route's fresh note for one person and session. */
         check: (input: RoomCheck) =>

@@ -54,6 +54,7 @@ import {
   tellThreadRead,
 } from "./tellRooms.ts";
 import { Slack } from "./Slack.ts";
+import { routeSlackFiles } from "./slackFileRoutes.ts";
 
 /**
  * The message routes, under `/api/workspaces/<id>/channels/<channelId>`;
@@ -148,6 +149,9 @@ import { Slack } from "./Slack.ts";
  *   with no body but `content-type: application/json`: Try again for what
  *   the person wrote about it that did not reach Slack; answers
  *   `SlackSyncRetried`, and the room hears the message's new change.
+ * - `GET messages/<messageId>/slack-files/<position>/download`: a Slack
+ *   file left in Slack, streamed from Slack and stored nowhere
+ *   (`slackFileRoutes.ts`).
  * - `GET messages/<messageId>/replies`, with an optional `before` and
  *   `limit` (no `after`): answers a `ThreadPage`, built by
  *   `threadRepliesPath`. A message id that is not a uuid, not a message of
@@ -756,6 +760,9 @@ export const routeMessages = (
     return answerFailures(
       listThreadReplies(rawWorkspaceId, rawChannelId, decodeSegment(rawMessageId)),
     );
+  }
+  if (item === "slack-files") {
+    return routeSlackFiles(method, rawWorkspaceId, rawChannelId, decodeSegment(rawMessageId), rest);
   }
   if (item === "slack-retry" && rest.length === 0 && method === "POST") {
     return answerFailures(retrySlack(rawWorkspaceId, rawChannelId, decodeSegment(rawMessageId)));

@@ -500,7 +500,10 @@ export type MessageReaction = typeof MessageReaction.Type;
  * (`in-slack`), with its Slack address for "Open in Slack" when Slack gave
  * one that opens Slack. `position` is its place among the Slack message's
  * files, which a copied file keeps among the message's own. `size` is
- * Slack's word for it, `null` when Slack gave none.
+ * Slack's word for it, `null` when Slack gave none. `downloadable` says a
+ * file left in Slack may be downloaded through the server
+ * (`slackFileDownloadReasons`); missing reads as not, as a server from
+ * before it answers.
  */
 export const SlackFile = Schema.Struct({
   position: Schema.Int.check(
@@ -511,6 +514,7 @@ export const SlackFile = Schema.Struct({
   size: Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   state: Schema.Literals(slackFileStates),
   link: Schema.NullOr(Schema.String.check(Schema.isMaxLength(slackFileLinkMaxLength))),
+  downloadable: Schema.optionalKey(Schema.Boolean),
 });
 
 export type SlackFile = typeof SlackFile.Type;

@@ -9,6 +9,7 @@ import type {
   DraftPlace,
   MessageFilePlaceView,
   MessageFilesViewEncoded,
+  SlackFilePlaceView,
   ComposerChoicesViewEncoded,
   ChannelsViewEncoded,
   ChannelVisibility,
@@ -198,6 +199,8 @@ export const IpcChannel = {
   downloadMessageFile: "message-files:download",
   showDownloadedFile: "message-files:show-downloaded",
   retryMessageFile: "message-files:retry",
+  downloadSlackFile: "message-files:download-slack-file",
+  showDownloadedSlackFile: "message-files:show-downloaded-slack-file",
   /** Main to window: a file turned out gone, its picture waits or loads again, a download moved on. */
   messageFilesChanged: "message-files:changed",
   /** Whether the sender's window is full screen; answered only for the app's page. */
@@ -455,6 +458,8 @@ export const messageFilesChannels = [
   IpcChannel.downloadMessageFile,
   IpcChannel.showDownloadedFile,
   IpcChannel.retryMessageFile,
+  IpcChannel.downloadSlackFile,
+  IpcChannel.showDownloadedSlackFile,
 ] as const;
 
 export type MessageFilesChannel = (typeof messageFilesChannels)[number];
@@ -1298,6 +1303,21 @@ export interface ZekeApi {
   showDownloadedFile(accountId: string, fileId: string): Promise<MessageFilesViewEncoded>;
   /** Try again on a picture that waits for the connection: it loads again now. */
   retryMessageFile(accountId: string, fileId: string): Promise<MessageFilesViewEncoded>;
+  /**
+   * Saves the Slack file left in Slack at `place` (one the window shows
+   * with Download, named by its message and its position) to the
+   * Downloads folder, streamed from Slack through the server, and shows it
+   * in Finder. As `downloadMessageFile` otherwise: nothing while it is
+   * out, another copy once done, Try again once it failed or Slack asked
+   * to wait.
+   */
+  downloadSlackFile(place: SlackFilePlaceView): Promise<MessageFilesViewEncoded>;
+  /** Shows this run's download of that Slack file in Finder again. */
+  showDownloadedSlackFile(
+    accountId: string,
+    messageId: string,
+    position: number,
+  ): Promise<MessageFilesViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onMessageFilesChanged(listener: (view: MessageFilesViewEncoded) => void): () => void;
 

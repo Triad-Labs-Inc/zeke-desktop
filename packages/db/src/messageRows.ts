@@ -1,6 +1,7 @@
 import { messagePageMaxLimit, SlackFile, threadExcerptLength } from "@zeke/shared";
 import { maxReactionPeopleNamed } from "@zeke/shared/reactionEmoji";
 import { fileKinds } from "@zeke/shared/messageFileRules";
+import { slackFileDownloadReasons } from "@zeke/shared/slackFiles";
 import { canReadChannel } from "@zeke/shared/workspacePermissions";
 import {
   and,
@@ -232,6 +233,8 @@ export interface SlackFileDetails {
   readonly state: "copying" | "in-slack";
   /** Its Slack address for "Open in Slack", only one that opens Slack. */
   readonly link: string | null;
+  /** Left in Slack for a reason that may be downloaded through Zeke (`slackFileDownloadReasons`). */
+  readonly downloadable?: boolean;
 }
 
 /**
@@ -406,6 +409,11 @@ const ownColumns = {
 
 /** The excerpt's length as SQL: a constant, so it is written into the statement. */
 const excerptLength = sql.raw(String(threadExcerptLength));
+
+/** The reasons a Slack file left in Slack may be downloaded, as an SQL list of fixed words. */
+const downloadReasons = sql.raw(
+  `(${slackFileDownloadReasons.map((reason) => `'${reason}'`).join(", ")})`,
+);
 
 export interface MessageRow {
   readonly id: string;
@@ -904,7 +912,8 @@ export const selectMessages = (
         select json_agg(json_build_object(
             'position', shown.position, 'name', shown.name, 'size', shown.size,
             'state', case when shown.state = 'queued' then 'copying' else 'in-slack' end,
-            'link', shown.link)
+            'link', shown.link,
+            'downloadable', shown.state = 'in-slack' and shown.reason in ${downloadReasons})
           order by shown.position)
         from ${slackFiles} as shown
         where shown.message_id = ${page.id} and shown.state <> 'copied'

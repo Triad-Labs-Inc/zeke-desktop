@@ -190,7 +190,9 @@ export type SlackAuthorView = typeof SlackAuthorView.Type;
  * (`slackFileLinkOf`), else `null`; the card offers "Open in Slack" only
  * with one. The window never opens it itself: the card names the message
  * and the file's `position` (`openSlackFile`), and the main process opens
- * the address it holds, checked again.
+ * the address it holds, checked again. `downloadable` says the card's
+ * press downloads it through the server (`downloadSlackFile`, by the
+ * message and the position too).
  */
 export const SlackFileView = Schema.Struct({
   position: Schema.Int,
@@ -198,6 +200,7 @@ export const SlackFileView = Schema.Struct({
   size: Schema.NullOr(Schema.Number),
   state: Schema.Literals(slackFileStates),
   link: Schema.NullOr(Schema.String),
+  downloadable: Schema.Boolean,
 });
 
 export type SlackFileView = typeof SlackFileView.Type;

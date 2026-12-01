@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type {
   ChannelsViewEncoded,
@@ -7,14 +7,11 @@ import type {
   SlackViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
-import {
-  slackAccountNeededRefusal,
-  slackMessageRefusal,
-  slackModeratorRefusal,
-} from "@zeke/shared/workspacePermissions";
+import { slackAccountNeededRefusal, slackMessageRefusal } from "@zeke/shared/workspacePermissions";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import { slackLockedReason } from "../src/renderer/components/slack-connect-bar.tsx";
+import { slackModeratorMenuReason } from "../src/renderer/lib/rowsBlocked.ts";
 import {
   adaAccount,
   emptyChannels,
@@ -22,6 +19,7 @@ import {
   emptyView,
   emptyWorkspaces,
   installDialogShims,
+  menuItemWords,
   stubZeke,
 } from "./fakeZeke.tsx";
 
@@ -266,7 +264,7 @@ describe("a channel whose Slack side is not synced any more", () => {
     await user.click(within(bar).getByRole("button", { name: "More" }));
     const menu = await screen.findByRole("menu");
     const items = within(menu).getAllByRole("menuitem");
-    expect(items.map((item) => item.textContent)).toEqual([
+    expect(items.map(menuItemWords)).toEqual([
       `Edit message, ${slackMessageRefusal}`,
       "Copy text",
       `Delete message…, ${slackMessageRefusal}`,
@@ -349,10 +347,15 @@ describe("the locked box, more", () => {
     });
     render(<App />);
     await screen.findByText(slackLockedReason);
-    act(() => {
-      window.dispatchEvent(new Event("focus"));
+    // The focus listener is added in an effect after the box renders, so on
+    // a loaded machine the first focus can come before it: focus again until
+    // the reload is asked (this test counts nothing; the next one does).
+    await waitFor(() => {
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(zeke.slackCalls.map((call) => call.name)).toContain("reloadSlack");
     });
-    expect(zeke.slackCalls.map((call) => call.name)).toContain("reloadSlack");
     // The person connected in the browser: the answer unlocks the box.
     act(() => zeke.pushSlack(slack("connected")));
     expect(await screen.findByRole("textbox", { name: "Message #general" })).toBeTruthy();
@@ -385,10 +388,20 @@ describe("the locked box, more", () => {
     render(<App />);
     await screen.findByRole("complementary", { name: "Thread" });
     expect(screen.getAllByText(slackLockedReason)).toHaveLength(2);
+    const reloads = () => zeke.slackCalls.filter((call) => call.name === "reloadSlack").length;
+    // The listener is added in an effect after the boxes render: focus until
+    // it answers, then count what one more focus asks.
+    await waitFor(() => {
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(reloads()).toBeGreaterThan(0);
+    });
+    const before = reloads();
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });
-    expect(zeke.slackCalls.filter((call) => call.name === "reloadSlack")).toHaveLength(1);
+    expect(reloads()).toBe(before + 1);
   });
 
   it("keeps what was typed when the link is turned off meanwhile, and drops Slack's cap", async () => {
@@ -411,6 +424,59 @@ describe("the locked box, more", () => {
     const still = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message #general" });
     expect(still.value).toBe("a".repeat(4001));
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("the More menu in a locked channel", () => {
+  it("shows Edit and Delete off, each described by the locked box's reason, in the list and the thread", async () => {
+    const user = userEvent.setup();
+    const parent = { ...own("Thread start", false), id: "m-parent" };
+    const view = messages([parent]);
+    stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels,
+      messages: {
+        ...view,
+        channel: {
+          ...view.channel!,
+          thread: {
+            parentMessageId: parent.id,
+            parent,
+            replies: [],
+            status: "loaded",
+            hasOlder: false,
+            olderStatus: "idle",
+            unsent: [],
+          },
+        },
+      },
+      slack: slack(null),
+    });
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const panel = await screen.findByRole("complementary", { name: "Thread" });
+    for (const place of [list, panel]) {
+      const row = within(place)
+        .getAllByRole("listitem")
+        .find((item) => item.textContent?.includes("Thread start"))!;
+      await user.hover(row);
+      const bar = within(row).getByRole("toolbar", { name: "Message actions" });
+      await user.click(within(bar).getByRole("button", { name: "More" }));
+      const menu = await screen.findByRole("menu");
+      expect(within(menu).getAllByRole("menuitem").map(menuItemWords)).toEqual([
+        `Edit message, ${slackLockedReason}`,
+        "Copy text",
+        `Delete message…, ${slackLockedReason}`,
+      ]);
+      for (const name of ["Edit message", "Delete message…"]) {
+        const item = within(menu).getByRole("menuitem", { name, description: slackLockedReason });
+        expect(item.getAttribute("aria-disabled")).toBe("true");
+        expect(item.getAttribute("aria-keyshortcuts")).toBeNull();
+      }
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    }
   });
 });
 
@@ -646,15 +712,13 @@ describe("what did not reach Slack, more", () => {
       const bar = within(row).getByRole("toolbar", { name: "Message actions" });
       await user.click(within(bar).getByRole("button", { name: "More" }));
       const menu = await screen.findByRole("menu");
-      const items = within(menu)
-        .getAllByRole("menuitem")
-        .map((item) => item.textContent);
+      const items = within(menu).getAllByRole("menuitem").map(menuItemWords);
       await user.keyboard("{Escape}");
       return items;
     };
     expect(await menuOf("From Zeke")).toEqual([
       "Copy text",
-      `Delete message…, ${slackModeratorRefusal}`,
+      `Delete message…, ${slackModeratorMenuReason}`,
     ]);
     expect(await menuOf("From Slack")).toEqual([
       "Copy text",

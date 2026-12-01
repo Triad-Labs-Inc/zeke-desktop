@@ -5,6 +5,7 @@ import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import type * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { connectionHeader, encodeConnectRequest } from "./live/roomProtocol.ts";
 import type { RoomCheck, RoomCommand, RoomMember } from "./live/roomProtocol.ts";
+import type { SlackDownloadLease } from "./live/slackDownloadLimits.ts";
 
 /**
  * The answer when a room cannot be reached: 503, like any other part of
@@ -31,6 +32,12 @@ const onlineTimeout = Duration.seconds(2);
  * reaction is refused as too fast (`admitReaction`).
  */
 const admitTimeout = Duration.seconds(1);
+
+/**
+ * How long a download's end waits for the room to release its lease:
+ * past it the lease ends by itself (`slackDownloadLimits.ts`).
+ */
+const releaseTimeout = Duration.seconds(2);
 
 /** How long the room may take to accept a WebSocket. */
 const connectTimeout = Duration.seconds(10);
@@ -65,6 +72,20 @@ export interface RoomTransport {
    * failure here refuses the reaction.
    */
   readonly admitReaction: (workspaceId: string, userId: string) => Effect.Effect<boolean, unknown>;
+  /**
+   * Counts one start of a Slack file's download and holds its lease when
+   * it may go. A room still on code from before the limit answers yes, as
+   * for `admitReaction`.
+   */
+  readonly admitSlackDownload: (
+    workspaceId: string,
+    lease: SlackDownloadLease,
+  ) => Effect.Effect<boolean, unknown>;
+  /** Ends a Slack file download's lease. */
+  readonly releaseSlackDownload: (
+    workspaceId: string,
+    lease: SlackDownloadLease,
+  ) => Effect.Effect<void, unknown>;
   /**
    * Runs `effect` after the current request without delaying its response,
    * and keeps the request alive until it ends (a Worker's `waitUntil`).
@@ -162,6 +183,34 @@ export class Rooms extends Context.Service<
     readonly admitReaction: (workspaceId: string, userId: string) => Effect.Effect<boolean>;
 
     /**
+     * Counts one start of a download of a Slack file left in Slack by the
+     * lease's person (read from the session) in the workspace's room,
+     * before Slack is read, and answers whether it may go: within
+     * `slackDownloadStartLimit`, with no download of that file of theirs
+     * on its way (`live/slackDownloadLimits.ts`). It never fails: a room
+     * that cannot be asked, or takes more than a second, answers no, and
+     * the route refuses with 429 `DownloadingTooFast`, for the reason
+     * `admitReaction` gives. Only a room on code from before the limit
+     * lets downloads through.
+     */
+    readonly admitSlackDownload: (
+      workspaceId: string,
+      lease: SlackDownloadLease,
+    ) => Effect.Effect<boolean>;
+
+    /**
+     * Ends an admitted download's lease, when its stream ended or was
+     * cancelled, or when it failed before streaming. It needs no service
+     * and never fails, so a stream's end can run it outside the request's
+     * fiber; a failure or a wait past two seconds is logged as a fixed
+     * sentence, and the lease then ends by itself.
+     */
+    readonly releaseSlackDownload: (
+      workspaceId: string,
+      lease: SlackDownloadLease,
+    ) => Effect.Effect<void>;
+
+    /**
      * Runs `work` after the current request, without delaying its answer:
      * what a write does for the rooms once it is saved (`tellRooms.ts`).
      * It returns at once and never fails; `work` has ten seconds, and
@@ -183,6 +232,8 @@ export class Rooms extends Context.Service<
     tell: () => Effect.void,
     onlineUsers: () => Effect.succeed([]),
     admitReaction: () => Effect.succeed(true),
+    admitSlackDownload: () => Effect.succeed(true),
+    releaseSlackDownload: () => Effect.void,
     inBackground: () => Effect.void,
   });
 
@@ -262,6 +313,36 @@ export class Rooms extends Context.Service<
           ),
           Effect.catchCause(() =>
             Effect.logWarning("Asking a room to count a reaction failed.").pipe(Effect.as(false)),
+          ),
+        ),
+
+      admitSlackDownload: (workspaceId, lease) =>
+        transport.admitSlackDownload(workspaceId, lease).pipe(
+          Effect.timeoutOption(admitTimeout),
+          Effect.flatMap((answer) =>
+            Option.isNone(answer)
+              ? Effect.logWarning(
+                  "Asking a room to count a Slack file download failed: it timed out.",
+                ).pipe(Effect.as(false))
+              : Effect.succeed(answer.value),
+          ),
+          Effect.catchCause(() =>
+            Effect.logWarning("Asking a room to count a Slack file download failed.").pipe(
+              Effect.as(false),
+            ),
+          ),
+        ),
+
+      releaseSlackDownload: (workspaceId, lease) =>
+        transport.releaseSlackDownload(workspaceId, lease).pipe(
+          Effect.timeoutOption(releaseTimeout),
+          Effect.flatMap((done) =>
+            Option.isNone(done)
+              ? Effect.logWarning("Ending a Slack file download in a room failed: it timed out.")
+              : Effect.void,
+          ),
+          Effect.catchCause(() =>
+            Effect.logWarning("Ending a Slack file download in a room failed."),
           ),
         ),
 

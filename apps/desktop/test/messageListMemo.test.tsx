@@ -282,6 +282,7 @@ const downloading = (received: number) => ({
       size: 1000,
     },
   ],
+  slackDownloads: [],
   refused: [],
 });
 
@@ -330,6 +331,7 @@ const withSlackFiles = (copied: boolean): MessageEncoded[] =>
               size: 300_000_000,
               state: "in-slack" as const,
               link: "https://acme.slack.com/files/U1/F1/x",
+              downloadable: true,
             },
             ...(copied && index === loaded - 4
               ? []
@@ -340,12 +342,29 @@ const withSlackFiles = (copied: boolean): MessageEncoded[] =>
                     size: null,
                     state: "copying" as const,
                     link: null,
+                    downloadable: false,
                   },
                 ]),
           ],
         }
       : message,
   );
+
+/** A Slack file's download on its way, alone. */
+const slackProgress = (received: number) => ({
+  ...onlyProgress(0),
+  downloads: [],
+  slackDownloads: [
+    {
+      accountId: adaAccount.id,
+      messageId: "m-1",
+      position: 0,
+      status: "downloading" as const,
+      received,
+      size: 1000,
+    },
+  ],
+});
 
 describe("Adding a message to the list", () => {
   it("renders only the new row when a push adds one message", async () => {
@@ -548,6 +567,20 @@ describe("Adding a message to the list", () => {
     // One copy landed: that row alone renders.
     act(() => zeke.pushMessages(messagesView(withSlackFiles(true))));
     expect(renders).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders only the downloading Slack file's card, and no row, as its download moves on", async () => {
+    const zeke = renderList(withSlackFiles(false));
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    act(() => zeke.pushMessageFiles(slackProgress(100)));
+    expect(within(list).getByText("Downloading… 10%")).toBeTruthy();
+    const rows = vi.mocked(formatTime);
+    rows.mockClear();
+    act(() => zeke.pushMessageFiles(slackProgress(400)));
+    act(() => zeke.pushMessageFiles(slackProgress(700)));
+    expect(within(list).getByText("Downloading… 70%")).toBeTruthy();
+    // The card read its own state from the files store; no row rendered.
+    expect(rows).not.toHaveBeenCalled();
   });
 
   it("renders no row when the emoji picker opens", async () => {
