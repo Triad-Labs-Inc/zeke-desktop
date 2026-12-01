@@ -27,6 +27,7 @@ import { addWorkspaceMemberForTests, insertMessagesForTests } from "../src/testi
 import {
   atLocalDatabase,
   insertUser,
+  planTestTimeout,
   rebuildUnreadIndexForTests,
   timeout,
 } from "./testDatabase.ts";
@@ -309,7 +310,7 @@ describe("the unread count", () => {
           assert.strictEqual(general?.unreadCount, 1);
         }),
       ),
-    timeout,
+    planTestTimeout,
   );
 });
 

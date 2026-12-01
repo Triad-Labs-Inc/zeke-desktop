@@ -13,6 +13,13 @@ import { deleteWorkspacesOfUserForTests } from "../src/testing.ts";
 
 export const timeout = 10_000;
 
+/**
+ * The plan tests' budget: `rebuildUnreadIndexForTests` waits for every
+ * older transaction of the shared database, which other packages' tests
+ * keep busy while `pnpm check` runs them side by side.
+ */
+export const planTestTimeout = 60_000;
+
 /** The ids of the users {@link insertUser} inserted during one {@link atDatabase}. */
 class InsertedUsers extends Context.Service<InsertedUsers, Array<string>>()(
   "@zeke/db/test/InsertedUsers",
