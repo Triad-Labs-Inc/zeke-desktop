@@ -94,7 +94,7 @@ export const deleteWorkspacesOfUserForTests = (
       .limit(1)
       .pipe(Effect.mapError(toDatabaseError));
     if (longChannels.length > 0) {
-      yield* analyzeMessagesForTests;
+      yield* analyzeMessages;
     }
     // A sent file's foreign key refuses its message's deletion (shipped code
     // must remove files first), and an unsent upload has no key to cascade
@@ -1309,12 +1309,10 @@ export const closeSlackChannelForTests = (input: {
   });
 
 /**
- * `analyze messages`: fresh statistics for a plan test's rows, or before a
- * clean-up deletes a long channel. For tests only.
+ * `analyze messages`, before a clean-up deletes a long channel (see
+ * {@link deleteWorkspacesOfUserForTests}).
  */
-export const analyzeMessagesForTests: Effect.Effect<void, DatabaseError, Database> = Effect.gen(
-  function* () {
-    const drizzle = drizzleOf(yield* Database);
-    yield* drizzle.execute(sql`analyze ${messages}`).pipe(Effect.mapError(toDatabaseError));
-  },
-);
+const analyzeMessages: Effect.Effect<void, DatabaseError, Database> = Effect.gen(function* () {
+  const drizzle = drizzleOf(yield* Database);
+  yield* drizzle.execute(sql`analyze ${messages}`).pipe(Effect.mapError(toDatabaseError));
+});
