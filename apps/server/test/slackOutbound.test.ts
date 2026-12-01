@@ -993,4 +993,64 @@ describe("what members write in a channel synced with Slack", () => {
       ),
     timeout,
   );
+
+  it.live(
+    "a post Slack refused keeps no text to match: the same text typed in Slack later is a new message",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          team.slack.refuseCalls("chat.postMessage", "restricted_action");
+          const saved = yield* sent(team, linked, team.linus, "thanks");
+          yield* team.takeOutbound();
+          const [failed] = yield* jobs(team);
+          assert.strictEqual(failed?.failure, "refused");
+          assert.isNull(failed?.sentText ?? null);
+          team.slack.refuseCalls("chat.postMessage", null);
+          yield* deliverAndTake(
+            team,
+            message(team, { user: team.slack.people.linus.id, text: "thanks", ts: nowTs(5) }),
+          );
+          const shown = written(yield* mainList(team, linked));
+          assert.deepStrictEqual(
+            shown.map((entry) => [entry.text, entry.slackNotSent]),
+            [
+              ["thanks", true],
+              ["thanks", false],
+            ],
+          );
+          assert.isNull(yield* slackTsOf(team, saved.id));
+          assert.strictEqual((yield* jobs(team))[0]?.state, "failed");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a failed post that may have gone is matched only within hours of its call",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          team.slack.loseAnswerNext("chat.postMessage");
+          const saved = yield* sent(team, linked, team.linus, "Long ago");
+          yield* team.takeOutbound();
+          // Its lookups are long over: given up, its text kept.
+          yield* onDatabase(team.database, ageSlackJobsForTests(team.workspaceId, 4 * 60 * 60));
+          yield* onDatabase(team.database, makeSlackJobsDueForTests(team.workspaceId));
+          team.outbound.push(...(yield* jobs(team)).map((job) => job.id));
+          yield* team.takeOutbound();
+          const [failed] = yield* jobs(team);
+          assert.strictEqual(failed?.failure, "unavailable");
+          assert.isNotNull(failed?.sentText ?? null);
+          yield* deliverAndTake(
+            team,
+            message(team, { user: team.slack.people.linus.id, text: "Long ago", ts: nowTs(5) }),
+          );
+          assert.isNull(yield* slackTsOf(team, saved.id));
+          assert.strictEqual(written(yield* mainList(team, linked)).length, 2);
+        }),
+      ),
+    timeout,
+  );
 });

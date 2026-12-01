@@ -292,7 +292,9 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
       ) {
         return yield* failure;
       }
-      return Result.fail(yield* outcomeOf(job, method, failure, kind));
+      const outcome = yield* outcomeOf(job, method, failure, kind);
+      // Slack answered this call: a refusal says the post did not go.
+      return Result.fail(outcome.kind === "failed" ? { ...outcome, slackAnswered: true } : outcome);
     });
 
   /**

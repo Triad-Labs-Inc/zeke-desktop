@@ -3741,7 +3741,10 @@ them, with their own token (layer 6). The steps are the header of
   counts as a try. Not found, or not finished, by five minutes, it fails
   `unavailable`, keeping its sent text and its progress; Try again goes
   on with the read, then posts (`author_retried`, kept through a 429).
-  Slack's event of a failed post still adopts it. Only a 429 or Slack's
+  A failed post keeps its sent text only while a call may really have
+  gone (never after Slack itself answered), and Slack's event still
+  adopts it within three hours of its call (`failedEchoHours`); a same
+  text typed later is the person's own message. Only a 429 or Slack's
   pause, which no call passed, puts it back to `queued`.
 - A failure (`slack_outbound.failure`) stamps its message, so the
   author's read says `slackNotSent` and the window shows "Not sent to

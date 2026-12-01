@@ -681,7 +681,16 @@ export type SlackJobOutcome =
     }
   /** The call went and no answer came back: try again in `delaySeconds`, as a call that may have gone. */
   | { readonly kind: "unknown"; readonly delaySeconds: number }
-  | { readonly kind: "failed"; readonly reason: (typeof slackOutboundFailures)[number] };
+  | {
+      readonly kind: "failed";
+      readonly reason: (typeof slackOutboundFailures)[number];
+      /**
+       * Slack itself answered this run's call of the job (a refusal, a dead
+       * token): the post surely did not go then, and its sent text is not
+       * kept.
+       */
+      readonly slackAnswered?: boolean;
+    };
 
 /** Where a settled job is, and the change its message took when it failed (for the room). */
 export interface SlackJobSettled {
@@ -758,6 +767,14 @@ export const settleSlackJob = (
       }
     }
     const reason = outcome.kind === "failed" ? outcome.reason : "unavailable";
+    // The sent text stays only while a call of the post may really have
+    // gone: given up as unavailable, or failed from `posting` or `unknown`
+    // with no answer of Slack to this run's call. Then Try again looks for
+    // it first, and Slack's late event adopts it (`listSlackPostsOut`).
+    const mayHaveGone =
+      job.kind === "post" &&
+      (reason === "unavailable" ||
+        (job.state !== "queued" && !(outcome.kind === "failed" && outcome.slackAnswered === true)));
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         const visibility = yield* lockChannelRow(tx, job.workspaceId, job.channelId);
@@ -768,10 +785,10 @@ export const settleSlackJob = (
             failure: reason,
             doneAt: sql`now()`,
             leaseUntil: null,
-            // Kept while a call of the post may have gone: Try again looks
-            // for it in Slack first (`retrySlackJobs`).
-            sentText: sql`case when ${slackOutbound.kind} = 'post'
-              and ${slackOutbound.postingAt} is not null then ${slackOutbound.sentText} end`,
+            sentText: mayHaveGone
+              ? sql`case when ${slackOutbound.postingAt} is not null
+                  then ${slackOutbound.sentText} end`
+              : null,
           })
           .where(mine)
           .returning({ id: slackOutbound.id })
@@ -950,6 +967,15 @@ export const saveLostPostProgress = (
       .pipe(Effect.mapError(toDatabaseError));
   }).pipe(Effect.withSpan("saveLostPostProgress"));
 
+/**
+ * How long after its call a failed post's event may still be worked and
+ * adopted: Slack's retries of a delivery end within minutes ("after 5
+ * minutes", https://docs.slack.dev/apis/events-api#retries), and the inbox
+ * may work a stored event later, after its own backoff; a few hours covers
+ * both. A same text typed after that is the person's own message.
+ */
+const failedEchoHours = 3;
+
 /** A post whose call may be out, as an event from its Slack user is checked against. */
 export interface SlackPostOut {
   readonly id: string;
@@ -992,8 +1018,13 @@ export const listSlackPostsOut = (
           eq(slackOutbound.slackUserId, slackUserId),
           eq(slackOutbound.kind, "post"),
           sql`${slackOutbound.sentText} is not null`,
-          sql`${slackOutbound.state} in ('posting', 'unknown', 'failed')`,
           sql`${slackOutbound.postingAt} is not null`,
+          // A failed post only within the reach of Slack's retries of an
+          // event: a message typed later with the same text is the
+          // person's own, never that post.
+          sql`(${slackOutbound.state} in ('posting', 'unknown')
+            or (${slackOutbound.state} = 'failed'
+              and ${slackOutbound.postingAt} > now() - make_interval(hours => ${failedEchoHours})))`,
         ),
       )
       .orderBy(slackOutbound.postingAt)
@@ -1037,7 +1068,9 @@ export const adoptSlackPost = (
               and(
                 eq(slackOutbound.id, input.jobId),
                 eq(slackOutbound.linkId, linked.linkId),
-                sql`${slackOutbound.state} in ('posting', 'unknown', 'failed')`,
+                sql`(${slackOutbound.state} in ('posting', 'unknown')
+                  or (${slackOutbound.state} = 'failed'
+                    and ${slackOutbound.postingAt} > now() - make_interval(hours => ${failedEchoHours})))`,
               ),
             )
             // Read, not locked: the lock order takes the map before the job.
