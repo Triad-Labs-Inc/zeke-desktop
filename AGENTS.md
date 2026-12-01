@@ -3303,7 +3303,15 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   from Slack for a reaction (which does not say whether its channel is
   private) goes into a public Zeke channel only after
   `conversations.info` says the channel is public; private turns the
-  link off, unreadable copies nothing.
+  link off, unreadable copies nothing. A known limit, accepted so a
+  reaction costs no Slack call: a reaction on a message Zeke already has,
+  in a channel Slack made private whose convert event was missed and
+  that Zeke's rows still hold as public, is written to the public Zeke
+  channel (who reacted, with which emoji; never text) until the next
+  channel read or private message turns the link off.
+- A guest's check of a Slack person's picture walks at most 500 of the
+  person's messages and as many reactions (`slackPictureStatement`); a
+  person found in none of them is refused, as one with no picture.
 - Until Zeke sends changes to Slack (layer 6), a message from Slack (one
   with `slack_author_id`) is edited, deleted and reacted to only in
   Slack: `editMessage`, `deleteMessage` and `setReaction` refuse it with

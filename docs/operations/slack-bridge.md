@@ -156,7 +156,11 @@ the Slack app and giving the server its secrets is
   Slack channel linked to a public Zeke channel turns that link off
   ("now private") and is not copied; before copying a message it read
   for a reaction into a public channel, Zeke asks Slack whether the
-  channel is private now (`conversations.info`). An archive or a delete
+  channel is private now (`conversations.info`). A known limit: a
+  reaction on a message Zeke already has, in a channel made private
+  whose convert message was missed, still shows in the public Zeke
+  channel (who reacted with which emoji, never text) until the next
+  channel read turns the link off. An archive or a delete
   that lands while Zeke is still reading Slack for a message stops that
   message.
 - **Connecting another Slack workspace.** Disconnecting and connecting
@@ -283,10 +287,14 @@ What to look at:
   happen again). The logs say why in fixed sentences ("A Slack read was
   rate limited; the event waits.", "A Slack event could not be handled;
   it is tried again later.").
-- **Messages from "Slack user" or "Slack app".** The app shows that when
-  Slack gave the author no name: their author could not be read
-  from Slack: nobody connected could read the channel ("Needs
-  attention" in Settings › Slack › Channels), or `users:read` is missing.
+- **Messages from "Deleted account".** A message from Slack whose author
+  Zeke could not read from Slack is kept with no author, and the app
+  shows it as "Deleted account". The causes: nobody connected can read
+  the channel ("Needs attention" in Settings › Slack › Channels), or the
+  connection is missing `users:read`. ("Slack user" is only the app's
+  fallback for a Slack author with no name, which should almost never
+  show: the server names such a person by their Slack id, and an app
+  "Slack app".)
 
 ## When something is wrong
 
