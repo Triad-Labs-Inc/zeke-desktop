@@ -799,6 +799,10 @@ describe("the reads that pass over tombstones", () => {
             sql`update messages set deleted_at = now(), text = ''
               where channel_id = ${team.generalId}::uuid and sequence % 7 = 0`,
           );
+          // As the unread count's plan test does: on a database other tests
+          // churn at the same time, the partial index grows bloated and the
+          // planner can take another; rebuild it and refresh the statistics.
+          yield* drizzle.execute(sql`reindex index messages_unread_idx`);
           yield* drizzle.execute(sql`analyze messages`);
           const access = yield* team.accessOf(team.linus, team.generalId);
           const member = yield* team.memberOf(team.linus);
