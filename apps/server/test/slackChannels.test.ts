@@ -1175,8 +1175,10 @@ describe("Slack's channel events", () => {
           assert.isNull(yield* attention("design"));
           assert.strictEqual(yield* attention("northwind"), "no-member");
 
-          // Linus, the only one connected in "design", leaves it.
+          // Linus, the only one connected in "design", leaves it. Slack's
+          // own list says so too: the leave reads his channels again.
           const told = slackChangedFor(team).length;
+          team.slack.changeChannel(ids.design, { members: [] });
           yield* sendEvent(team, {
             type: "member_left_channel",
             user: team.slack.people.linus.id,
@@ -1186,6 +1188,7 @@ describe("Slack's channel events", () => {
           });
           assert.strictEqual(yield* attention("design"), "no-member");
           assert.strictEqual(slackChangedFor(team).length, told + 1);
+          team.slack.changeChannel(ids.design, { members: [team.slack.people.linus.id] });
           yield* sendEvent(team, {
             type: "member_joined_channel",
             user: team.slack.people.linus.id,
@@ -1195,6 +1198,7 @@ describe("Slack's channel events", () => {
           });
           assert.isNull(yield* attention("design"));
           // `channel_left` names nobody: it is the authorizing person who left.
+          team.slack.changeChannel(ids.design, { members: [] });
           yield* sendEvent(
             team,
             { type: "channel_left", channel: ids.design },
@@ -1203,6 +1207,7 @@ describe("Slack's channel events", () => {
           assert.strictEqual(yield* attention("design"), "no-member");
 
           // A private channel's archive comes as a message subtype.
+          team.slack.changeChannel(ids.hiring, { isArchived: true });
           yield* sendEvent(team, {
             type: "message",
             subtype: "group_archive",
@@ -1211,6 +1216,8 @@ describe("Slack's channel events", () => {
             user: team.slack.people.ada.id,
           });
           assert.strictEqual(yield* attention("hiring"), "archived");
+          // An unarchive starts a read, which Slack's own answer settles.
+          team.slack.changeChannel(ids.hiring, { isArchived: false });
           yield* sendEvent(team, {
             type: "message",
             subtype: "group_unarchive",
@@ -1219,6 +1226,7 @@ describe("Slack's channel events", () => {
             user: team.slack.people.ada.id,
           });
           assert.isNull(yield* attention("hiring"));
+          team.slack.changeChannel(ids.hiring, { name: "recruiting" });
           yield* sendEvent(team, {
             type: "group_rename",
             channel: { id: ids.hiring, name: "recruiting", created: 1_360_782_804 },
@@ -1229,6 +1237,15 @@ describe("Slack's channel events", () => {
           assert.strictEqual(renamed?.name, "recruiting");
 
           // Sharing a private channel gives it a new id; the link follows.
+          team.slack.removeChannel(ids.hiring);
+          team.slack.addChannel({
+            id: "C0000HIR01",
+            teamId: team.slack.teams.test.id,
+            name: "recruiting",
+            isPrivate: true,
+            isShared: true,
+            members: [team.slack.people.ada.id],
+          });
           yield* sendEvent(team, {
             type: "channel_id_changed",
             old_channel_id: ids.hiring,

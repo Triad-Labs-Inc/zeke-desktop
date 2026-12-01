@@ -22,6 +22,7 @@ import {
   freshRead,
   isSlackIdShape,
   markPersonReadDue,
+  readStartsNow,
   restartChannelsRead,
   type SlackChannelInput,
   SlackChannelsNotConnected,
@@ -98,9 +99,10 @@ import {
  * does when it renames a linked channel: the channel list shows both.
  *
  * Lock order: the one list in the header of `slackConnections.ts`. A save
- * takes the workspace's Slack lock, then the `slack_channel_reads` row,
- * then `slack_channels` rows, `slack_channel_members` rows and last the
- * `slack_links` rows it unlinks. The lease's
+ * takes the workspace's Slack lock, then the `slack_channel_reads` row
+ * (and a person read's own row), then `slack_channels` rows,
+ * `slack_channel_members` rows and last the `slack_links` rows it unlinks;
+ * the end of a read deletes departures before memberships. The lease's
  * one-statement steps (claim, pause, release, skip, the sweep's due reads)
  * take a `slack_channel_reads` row alone.
  */
@@ -596,7 +598,7 @@ export const saveSlackChannelsPersonPage = (input: {
               ? // Made due again meanwhile: a fresh read of them, from their first page.
                 tx
                   .update(slackChannelPersonReads)
-                  .set({ cursor: null, startedAt: sql`now()`, dueAgain: false })
+                  .set({ cursor: null, startedAt: readStartsNow, dueAgain: false })
                   .where(ofPerson)
               : tx.delete(slackChannelPersonReads).where(ofPerson)
         ).pipe(Effect.mapError(toDatabaseError));
@@ -655,9 +657,11 @@ export const skipSlackChannelsMember = (input: {
 /**
  * Ends the read, in one transaction, while the run holds its lease:
  * unless a person was skipped, every channel of the team the read did not
- * see turns `gone`, and those it saw stop being so; membership rows of
- * people who are not connected now go. The read is no longer due, and
- * the lease is given back. Answers whether it ended.
+ * see turns `gone`, and those it saw stop being so; departures old enough
+ * to matter no more go, then membership rows of people who are not
+ * connected now. The read is no longer due, and the lease is given back.
+ * Answers whether it ended. Lock order: the read's row, the channel rows,
+ * the departures, the memberships.
  */
 export const endSlackChannelsRead = (input: {
   readonly lease: SlackChannelsLease;
@@ -691,6 +695,20 @@ export const endSlackChannelsRead = (input: {
             )
             .pipe(Effect.mapError(toDatabaseError));
         }
+        // A leave a day old, and older than every person read under way, is
+        // older than any page or late join still to come. Departures before
+        // memberships (the lock order).
+        yield* tx
+          .delete(slackChannelDepartures)
+          .where(
+            and(
+              eq(slackChannelDepartures.workspaceId, lease.workspaceId),
+              sql`${slackChannelDepartures.leftAt} < least(now() - interval '1 day', (
+                select min(${slackChannelPersonReads.startedAt}) from ${slackChannelPersonReads}
+                where ${slackChannelPersonReads.workspaceId} = ${lease.workspaceId}))`,
+            ),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
         yield* tx
           .delete(slackChannelMembers)
           .where(
@@ -700,19 +718,6 @@ export const endSlackChannelsRead = (input: {
                 where ${slackAccounts.workspaceId} = ${slackChannelMembers.workspaceId}
                   and ${slackAccounts.slackUserId} = ${slackChannelMembers.slackUserId}
                   and ${slackAccounts.status} = 'connected')`,
-            ),
-          )
-          .pipe(Effect.mapError(toDatabaseError));
-        // A leave a day old, and older than every person read under way, is
-        // older than any page or late join still to come.
-        yield* tx
-          .delete(slackChannelDepartures)
-          .where(
-            and(
-              eq(slackChannelDepartures.workspaceId, lease.workspaceId),
-              sql`${slackChannelDepartures.leftAt} < least(now() - interval '1 day', (
-                select min(${slackChannelPersonReads.startedAt}) from ${slackChannelPersonReads}
-                where ${slackChannelPersonReads.workspaceId} = ${lease.workspaceId}))`,
             ),
           )
           .pipe(Effect.mapError(toDatabaseError));

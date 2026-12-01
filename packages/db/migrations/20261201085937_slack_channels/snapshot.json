@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "80486c90-ca8f-4005-b48c-d3542f7d6dac",
+  "id": "bb9d142b-614e-4158-a70c-31f31999b63f",
   "prevIds": [
     "840a7e40-70a7-4320-8325-0a51aaa08945"
   ],
@@ -1261,7 +1261,55 @@
       "row": {
         "schema": "public",
         "table": "slack_channels",
-        "name": "marked_public_at",
+        "name": "public_event_time",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_channels",
+        "name": "unarchive_event_time",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_channels",
+        "name": "renamed_event_time",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_channels",
+        "name": "shared_event_time",
         "type": "timestamp with time zone",
         "typeSchema": null,
         "notNull": false,
@@ -2062,7 +2110,7 @@
         "schema": "public",
         "table": "slack_links",
         "name": "slack_links_unlinked_reason_check",
-        "value": "\"unlinked_reason\" is null or (\"status\" = 'unlinked' and \"unlinked_reason\" in ('now-private', 'same-slack-channel'))",
+        "value": "\"unlinked_reason\" is null or (\"status\" = 'unlinked' and \"unlinked_reason\" in ('now-private'))",
         "entityType": "checks"
       }
     },

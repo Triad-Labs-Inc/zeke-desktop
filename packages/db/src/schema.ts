@@ -1589,17 +1589,21 @@ export const slackPeopleReads = pgTable(
  *   complete read did not (deleted, or private and nobody who connected is
  *   in it any more). A row is never deleted: a link may name it.
  * - `marked_private_at`, `deleted_marked_at`, `archive_marked_at`,
- *   `renamed_marked_at` and `shared_marked_at`: when Slack's event last
- *   said it became private, was deleted, was archived or unarchived, was
- *   renamed, or was shared or unshared. A page read that started before
- *   then keeps what the event said: it may have been fetched before the
- *   change, and a stale page must never make a private channel public, a
- *   deleted one live again, or undo a rename or a share.
- * - `marked_public_at`: when it was last made public, by Slack's
- *   `channel_convert_to_public` (its `event_time`) or by a page whose read
- *   started then and found it public. A private channel's event Slack
- *   dispatched before then is older than that, and never makes it private
- *   again.
+ *   `renamed_marked_at` and `shared_marked_at` (our clock: when Zeke
+ *   received the event): when Slack's event last said it became private,
+ *   was deleted, was archived, was renamed, or was shared or unshared. A
+ *   page whose read started at or before then keeps what the event said:
+ *   it may have been fetched before the change, and a stale page must
+ *   never make a private channel public, a deleted or archived one live
+ *   again, or undo a rename or a share. A read an event starts begins
+ *   after its marks, so its pages say what is true.
+ * - `public_event_time`, `unarchive_event_time`, `renamed_event_time` and
+ *   `shared_event_time` (Slack's clock: the events' `event_time`, whole
+ *   seconds): the newest `channel_convert_to_public`, unarchive, rename
+ *   and share or unshare Slack dispatched. An event Slack dispatched
+ *   before one of these is older and changes nothing; one in the same
+ *   second takes the safe side and starts a read. Never compared with
+ *   our clock.
  *
  * Which connected people are in each channel is `slack_channel_members`.
  */
@@ -1625,7 +1629,10 @@ export const slackChannels = pgTable(
     archiveMarkedAt: timestamp("archive_marked_at", { withTimezone: true }),
     renamedMarkedAt: timestamp("renamed_marked_at", { withTimezone: true }),
     sharedMarkedAt: timestamp("shared_marked_at", { withTimezone: true }),
-    markedPublicAt: timestamp("marked_public_at", { withTimezone: true }),
+    publicEventTime: timestamp("public_event_time", { withTimezone: true }),
+    unarchiveEventTime: timestamp("unarchive_event_time", { withTimezone: true }),
+    renamedEventTime: timestamp("renamed_event_time", { withTimezone: true }),
+    sharedEventTime: timestamp("shared_event_time", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [

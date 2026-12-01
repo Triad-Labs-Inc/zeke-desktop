@@ -61,7 +61,10 @@ CREATE TABLE "slack_channels" (
 	"archive_marked_at" timestamp with time zone,
 	"renamed_marked_at" timestamp with time zone,
 	"shared_marked_at" timestamp with time zone,
-	"marked_public_at" timestamp with time zone,
+	"public_event_time" timestamp with time zone,
+	"unarchive_event_time" timestamp with time zone,
+	"renamed_event_time" timestamp with time zone,
+	"shared_event_time" timestamp with time zone,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "slack_channels_workspace_slack_channel_key" UNIQUE("workspace_id","slack_channel_id"),
 	CONSTRAINT "slack_channels_lengths_check" CHECK (char_length("name") between 1 and 100 and char_length("slack_channel_id") <= 64)
@@ -83,7 +86,7 @@ CREATE TABLE "slack_links" (
 	"last_seen_ts" text,
 	CONSTRAINT "slack_links_pair_key" UNIQUE("channel_id","slack_channel_id"),
 	CONSTRAINT "slack_links_status_check" CHECK ("status" in ('active', 'unlinked')),
-	CONSTRAINT "slack_links_unlinked_reason_check" CHECK ("unlinked_reason" is null or ("status" = 'unlinked' and "unlinked_reason" in ('now-private', 'same-slack-channel'))),
+	CONSTRAINT "slack_links_unlinked_reason_check" CHECK ("unlinked_reason" is null or ("status" = 'unlinked' and "unlinked_reason" in ('now-private'))),
 	CONSTRAINT "slack_links_unlinked_check" CHECK (("status" = 'unlinked') = ("unlinked_at" is not null))
 );
 --> statement-breakpoint
