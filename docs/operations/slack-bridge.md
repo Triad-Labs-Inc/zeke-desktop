@@ -394,7 +394,8 @@ copied_count, moved_at from slack_history_copies where state <> 'done'`.
   note is under 15 minutes old a history step for the same workspace and
   method steps aside for a minute without calling Slack, so live
   messages stay current and the copy slows down. A live read that
-  succeeds clears the note.
+  succeeds clears the note. The lookup of a post whose answer was lost
+  (Zeke to Slack) counts as a live read: it notes and clears the same way.
 - **A paused copy.** `waiting` on the copy row says why it is not moving,
   and the Channels tab and the line's panel say "Paused" with the reason;
   each goes on by itself:

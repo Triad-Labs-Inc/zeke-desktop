@@ -1,5 +1,6 @@
 import {
   claimSlackJobs,
+  clearSlackLiveReadWaiting,
   type Database,
   type DatabaseError,
   findSlackJobLink,
@@ -9,6 +10,7 @@ import {
   isSlackTs,
   isSlackTsAfter,
   mapSlackPost,
+  noteSlackLiveReadWaiting,
   pauseSlackMethod,
   readSlackJobFacts,
   saveLostPostProgress,
@@ -313,6 +315,11 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
    * token or no account fails): never "not found" for a read that did not
    * happen. A 429 on a try that read no page counts as a try, so a read
    * that never gets through ends.
+   *
+   * It is a live read, as `readSlack`'s are for events: waiting on Slack's
+   * pause or a 429 notes the method (`noteSlackLiveReadWaiting`), so the
+   * history copy leaves the slow tier's next call to it, and a page that
+   * answers clears the note.
    */
   const findLostPost = (
     job: SlackJob,
@@ -330,6 +337,7 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
       const method = job.threadTs === null ? "conversations.history" : "conversations.replies";
       const paused = yield* deps.run(slackPauseLeft(job.workspaceId, method));
       if (paused > 0) {
+        yield* deps.run(noteSlackLiveReadWaiting(job.workspaceId, method));
         return {
           kind: "outcome",
           outcome: { kind: "retry", delaySeconds: paused, counted: false, nothingWent: true },
@@ -376,6 +384,9 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
             return yield* failure;
           }
           const outcome = yield* outcomeOf(job, method, failure, "read");
+          if (Predicate.isTagged(failure, "SlackRateLimited")) {
+            yield* deps.run(noteSlackLiveReadWaiting(job.workspaceId, method));
+          }
           // A try that read no page at all counts, so it cannot go on for ever.
           return {
             kind: "outcome",
@@ -385,6 +396,9 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
         }
         if (Option.isNone(answer.success)) {
           return { kind: "outcome", outcome: { kind: "failed", reason: "account" } } as const;
+        }
+        if (page === 0) {
+          yield* deps.run(clearSlackLiveReadWaiting(job.workspaceId, method));
         }
         const read = answer.success.value;
         let reached: string | null = null;

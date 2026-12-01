@@ -3484,8 +3484,8 @@ channel, newest first, through the history queue. Running it is
 - Slack's slow tier (1 call a minute, 15 messages a call, on
   `conversations.history` and `conversations.replies`, for an unlisted
   app) is shared through `slack_pauses` with layer 3's boundary read and
-  layer 4's live reads. Live reads win: a live read that finds the
-  method paused notes it (`slack_live_reads_waiting`), and a copy step
+  layer 4's live reads and layer 6's lookup of a lost post (a live read
+  too). Live reads win: a live read that finds the method paused notes it (`slack_live_reads_waiting`), and a copy step
   steps aside while the note is fresh. Never let the copy spend a shared
   call ahead of a waiting live read.
 - A reply belongs to the copy by its parent's `ts`; the copy reads every

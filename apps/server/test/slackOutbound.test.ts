@@ -5,8 +5,11 @@ import {
   findChannelAccess,
   findWorkspaceMember,
   listMessagesBefore,
+  clearSlackLiveReadWaiting,
   listMessagesChangedAfter,
+  pauseSlackMethod,
   settleSlackJob,
+  slackLiveReadWaiting,
   startSlackPosting,
 } from "@zeke/db";
 import {
@@ -817,6 +820,55 @@ describe("what members write in a channel synced with Slack", () => {
           yield* team.takeOutbound();
           assert.strictEqual((yield* jobs(team))[0]?.state, "done");
           assert.isNotNull(yield* slackTsOf(team, saved.id));
+          assert.strictEqual(writesOf(team, "chat.postMessage").length, 1);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a lost post's read is a live read: Slack's 429 or pause notes it for the history copy to step aside, and a page read clears it",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const method = "conversations.history";
+          const liveWaiting = () =>
+            onDatabase(team.database, slackLiveReadWaiting(team.workspaceId, method));
+          const historyCalls = () => team.slack.calls.filter((call) => call === method).length;
+          const again = (id: string) =>
+            Effect.gen(function* () {
+              team.outbound.splice(0);
+              team.outbound.push(id);
+              yield* team.takeOutbound();
+            });
+          team.slack.loseAnswerNext("chat.postMessage");
+          const saved = yield* sent(team, linked, team.linus, "Lost and looked for");
+          yield* team.takeOutbound();
+          const [job] = yield* jobs(team);
+          const jobId = job?.id ?? "";
+          assert.isFalse(yield* liveWaiting());
+          // A 429 on the read: the method is noted as a live read waiting.
+          team.slack.rateLimitNext(method, 20);
+          yield* onDatabase(team.database, makeSlackJobsDueForTests(team.workspaceId));
+          yield* again(jobId);
+          assert.strictEqual((yield* jobs(team))[0]?.state, "unknown");
+          assert.isTrue(yield* liveWaiting());
+          // Slack's pause, with no call: noted again.
+          yield* onDatabase(team.database, clearSlackLiveReadWaiting(team.workspaceId, method));
+          yield* onDatabase(team.database, makeSlackJobsDueForTests(team.workspaceId));
+          yield* onDatabase(team.database, pauseSlackMethod(team.workspaceId, method, 60));
+          const before = historyCalls();
+          yield* again(jobId);
+          assert.strictEqual(historyCalls(), before);
+          assert.strictEqual((yield* jobs(team))[0]?.state, "unknown");
+          assert.isTrue(yield* liveWaiting());
+          // The pause over, a page answers: the note is cleared.
+          yield* onDatabase(team.database, makeSlackJobsDueForTests(team.workspaceId));
+          yield* again(jobId);
+          assert.strictEqual((yield* jobs(team))[0]?.state, "done");
+          assert.isNotNull(yield* slackTsOf(team, saved.id));
+          assert.isFalse(yield* liveWaiting());
           assert.strictEqual(writesOf(team, "chat.postMessage").length, 1);
         }),
       ),
