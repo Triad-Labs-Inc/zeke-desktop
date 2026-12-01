@@ -3017,8 +3017,10 @@ the steps are the header of
   and `channel_convert_to_public` only note their time and start a
   fresh read: only Slack's own answer unarchives or makes public. An
   archive, rename or share Slack dispatched strictly before the newest
-  of its kind changes nothing; a rename or share in the same second, or
-  undated, starts a fresh read, and a share's doubt keeps it shared. A
+  of its kind changes nothing; an archive, rename or share in the same
+  second, or undated (an `event_time` past the year 3000 counts as
+  undated), starts a fresh read, and a share's doubt keeps it shared. A
+  private mark is never set without a fresh read after it. A
   link to a new channel reads who to add again under the Slack lock.
 - A private Slack channel is for the people in it in Slack, admins
   included: the tab, its count and the link dialog list one only for

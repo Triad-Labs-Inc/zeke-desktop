@@ -471,9 +471,20 @@ const channelOf = (workspaceId: string, slackChannelId: string) =>
 
 /** Slack's `event_time` (whole seconds), or `null` when it did not say or said nonsense. */
 const eventSecondsOf = (seconds: number | null | undefined) =>
-  seconds === null || seconds === undefined || !Number.isSafeInteger(seconds) || seconds <= 0
+  seconds === null ||
+  seconds === undefined ||
+  !Number.isSafeInteger(seconds) ||
+  seconds <= 0 ||
+  seconds > maxEventSeconds
     ? null
     : seconds;
+
+/**
+ * The latest `event_time` Zeke believes (the year 3000): Postgres'
+ * `to_timestamp` refuses values far past it, and nothing Slack sends is
+ * that late. Anything later counts as undated, which takes the safe side.
+ */
+const maxEventSeconds = 32_503_680_000;
 
 /**
  * Where an event Slack dispatched at `event` seconds stands against the
@@ -534,13 +545,15 @@ interface EventPlan {
  * doubt towards "is in", "is public" or "is linkable". Each kind is a few
  * statements by the channel's unique key:
  *
- * - Any event Slack sent as a private channel's (`inPrivate`) makes the
- *   row private (a row held as public also starts a fresh read): a
- *   channel made private with nobody connected in it sends no convert
- *   message, and its next event is the first Zeke hears of it. Not when
- *   Slack dispatched it strictly before the newest
- *   `channel_convert_to_public` it sent (`public_event_time`): it is from
- *   while the channel was still private. In the same second it counts.
+ * - Any event Slack sent as a private channel's (`inPrivate`) makes a
+ *   row held as public private: a channel made private with nobody
+ *   connected in it sends no convert message, and its next event is the
+ *   first Zeke hears of it. Not when Slack dispatched it strictly before
+ *   the newest `channel_convert_to_public` it sent (`public_event_time`):
+ *   it is from while the channel was still private. In the same second it
+ *   counts. For a row held private, only one in the same second as that
+ *   conversion, or undated, marks it again. Every private mark starts a
+ *   fresh read after it, which may make the row public again.
  * - `madePrivate`: the row turns private, and its active link to a public
  *   Zeke channel is turned off ({@link unlinkNowPrivateLinks}), unless
  *   Slack dispatched it strictly before the newest conversion to public.
@@ -553,7 +566,8 @@ interface EventPlan {
  * - an archive, `deleted`: the row archived or deleted at once, noting
  *   when (`archive_marked_at`, `deleted_marked_at`), so a page whose read
  *   started before cannot undo it. An archive dispatched strictly before
- *   the newest unarchive changes nothing.
+ *   the newest unarchive changes nothing; one in the same second, or
+ *   undated, archives and starts a fresh read.
  * - `renamed`, `shared`: the row's field, noting when on both clocks
  *   (`renamed_marked_at` and `renamed_event_time`, `shared_*`). One
  *   dispatched strictly before the newest of its kind changes nothing; one
@@ -680,11 +694,13 @@ export const applySlackChannelEvent = (input: {
               ),
             );
         /**
-         * The row private, noting when. A row held as public starts a
-         * fresh read, after the mark; its public link goes last.
+         * The row private, noting when, and a fresh read, which starts
+         * after the mark: a mark with no read after it would keep the row
+         * private over every page until the next day's read. Its public
+         * link goes last.
          */
         const makePrivate = (slackChannelId: string, wasPublic: boolean) => {
-          if (wasPublic) wantRead("restart");
+          wantRead("restart");
           // Shown changed only when it was public: a fresh mark alone shows nothing.
           plan.channelWrites.push(
             setField(slackChannelId, { isPrivate: true, markedPrivateAt: sql`now()` }).pipe(
@@ -703,10 +719,16 @@ export const applySlackChannelEvent = (input: {
           slackChannelId !== undefined &&
           row !== undefined &&
           "inPrivate" in event &&
-          event.inPrivate &&
-          orderOf(seconds, row.publicEventTime) !== "older"
+          event.inPrivate
         ) {
-          makePrivate(slackChannelId, !row.isPrivate);
+          const order = orderOf(seconds, row.publicEventTime);
+          // A row held public turns private, unless the event is older than
+          // its conversion to public. A row held private needs nothing when
+          // the event is newer than that conversion; in the same second, or
+          // undated, it may be public in truth: a fresh mark and a read.
+          if (row.isPrivate ? order === "tie" || order === "unknown" : order !== "older") {
+            makePrivate(slackChannelId, !row.isPrivate);
+          }
         }
 
         switch (event.kind) {
@@ -748,7 +770,11 @@ export const applySlackChannelEvent = (input: {
               }
               break;
             }
-            if (orderOf(seconds, row.unarchiveEventTime) === "older") break;
+            const sinceUnarchive = orderOf(seconds, row.unarchiveEventTime);
+            if (sinceUnarchive === "older") break;
+            // Archived either way; with no order against the unarchive, a
+            // fresh read says which came last.
+            if (sinceUnarchive === "tie" || sinceUnarchive === "unknown") wantRead("restart");
             plan.channelWrites.push(
               setField(event.slackChannelId, { isArchived: true, archiveMarkedAt: sql`now()` }),
             );
@@ -790,7 +816,6 @@ export const applySlackChannelEvent = (input: {
             }
             if (orderOf(seconds, row.publicEventTime) === "older") break;
             // A fresh read even for a row held private: it may be public in truth.
-            wantRead("restart");
             makePrivate(event.slackChannelId, !row.isPrivate);
             break;
           case "madePublic":
@@ -1021,7 +1046,10 @@ export const applySlackChannelEvent = (input: {
  * left it. The person reads correct whatever that removed wrongly.
  *
  * One Slack channel never has two active links. Lock order: the channel
- * rows, then departures, then memberships, then links.
+ * rows (an id that changes, or a row deleted, cascades in the same
+ * statement into its memberships and links: the foreign keys follow the
+ * id, so that cascade is part of the channel step), then departures, then
+ * memberships, then links.
  */
 const mergeChannelIds = (
   tx: Transaction,
@@ -1113,7 +1141,9 @@ const mergeChannelIds = (
       .set({ isShared: true, sharedMarkedAt: sql`now()`, updatedAt: sql`now()` })
       .where(channelOf(workspaceId, newChannelId))
       .pipe(Effect.mapError(toDatabaseError));
-    // The old row's members join the new one; those who left go after.
+    // Departures before memberships (the lock order): the old id's leaves
+    // move, the old row's members join the new one, and those who left go.
+    yield* moveDepartures(tx, workspaceId, event);
     yield* tx
       .insert(slackChannelMembers)
       .select(
@@ -1135,7 +1165,7 @@ const mergeChannelIds = (
       )
       .onConflictDoNothing()
       .pipe(Effect.mapError(toDatabaseError));
-    yield* mergeDepartures(tx, workspaceId, event);
+    yield* dropMembersWhoLeft(tx, workspaceId, newChannelId);
     const active = links.filter((link) => link.status === "active");
     const keeper = active[0];
     const losers = active.slice(1).map((link) => link.id);
@@ -1170,11 +1200,20 @@ const mergeChannelIds = (
 
 /**
  * Inside {@link mergeChannelIds}: the old id's departures become the new
- * id's (the later of two for one person, on each clock), and every
- * membership of the new id no newer than a departure of it goes (a tie:
- * the leave wins). Both compare Zeke's clock with Zeke's clock.
+ * id's ({@link moveDepartures}), then every membership of the new id no
+ * newer than a departure of it goes ({@link dropMembersWhoLeft}).
  */
 const mergeDepartures = (
+  tx: Transaction,
+  workspaceId: string,
+  event: { readonly oldChannelId: string; readonly newChannelId: string },
+) =>
+  moveDepartures(tx, workspaceId, event).pipe(
+    Effect.andThen(dropMembersWhoLeft(tx, workspaceId, event.newChannelId)),
+  );
+
+/** The old id's departures become the new id's: the later of two for one person, on each clock. */
+const moveDepartures = (
   tx: Transaction,
   workspaceId: string,
   event: { readonly oldChannelId: string; readonly newChannelId: string },
@@ -1221,12 +1260,20 @@ const mergeDepartures = (
         ),
       )
       .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Every membership of `slackChannelId` no newer than a departure of it
+ * goes (a tie: the leave wins), Zeke's clock against Zeke's clock.
+ */
+const dropMembersWhoLeft = (tx: Transaction, workspaceId: string, slackChannelId: string) =>
+  Effect.gen(function* () {
     yield* tx
       .delete(slackChannelMembers)
       .where(
         and(
           eq(slackChannelMembers.workspaceId, workspaceId),
-          eq(slackChannelMembers.slackChannelId, newChannelId),
+          eq(slackChannelMembers.slackChannelId, slackChannelId),
           sql`exists (select 1 from ${slackChannelDepartures}
             where ${slackChannelDepartures.workspaceId} = ${slackChannelMembers.workspaceId}
               and ${slackChannelDepartures.slackChannelId} = ${slackChannelMembers.slackChannelId}

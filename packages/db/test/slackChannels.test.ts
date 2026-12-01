@@ -1849,6 +1849,7 @@ describe("a stale page", () => {
         yield* applySlackChannelEvent({
           teamId: team.teamId,
           event: { kind: "archived", slackChannelId: "C0000GEN01", archived: true },
+          eventTime: 1_700_000_100,
         });
         // Fetched before both events.
         yield* saveSlackChannelsMemberPage({
@@ -2909,12 +2910,12 @@ describe("archives, renames and shares by Slack's own clock", () => {
       expected: false,
     },
     {
-      name: "an archive in the same second as an unarchive archives",
+      name: "an archive in the same second as an unarchive archives and starts a read",
       before: archive(false),
       event: archive(true),
       at: 200,
       changed: true,
-      readDue: false,
+      readDue: true,
       stored: (team) => storedChannel(team, "C0000DES01").pipe(Effect.map((row) => row.isArchived)),
       expected: true,
     },
@@ -3250,6 +3251,17 @@ describe("an account that ends", () => {
   );
 });
 
+/** When the workspace's read started (Postgres' text of it). */
+const readStartOf = (team: Team) =>
+  Effect.gen(function* () {
+    const [row] = yield* drizzleOf(yield* Database)
+      .select({ startedAt: sql<string>`${slackChannelReads.startedAt}::text` })
+      .from(slackChannelReads)
+      .where(eq(slackChannelReads.workspaceId, team.workspaceId));
+    assert.isDefined(row);
+    return row.startedAt;
+  });
+
 /** Ends whatever read is due, so a test can tell whether an event makes one due again. */
 const endAnyRead = (team: Team) =>
   Effect.gen(function* () {
@@ -3419,6 +3431,7 @@ describe("the invariant over interleavings of events and pages", () => {
               });
               // A read whose pages Slack answered before any of the changes.
               const stale = stalePage ? yield* startFullRead(team, []) : undefined;
+              const staleStart = stale === undefined ? undefined : yield* readStartOf(team);
               for (const { change, at } of timed(scenario, order)) {
                 yield* applySlackChannelEvent({
                   teamId: team.teamId,
@@ -3426,22 +3439,41 @@ describe("the invariant over interleavings of events and pages", () => {
                   eventTime: at,
                 });
               }
-              if (stale !== undefined) {
-                const saved = yield* saveSlackChannelsMemberPage({
+              if (stale !== undefined && staleStart !== undefined) {
+                // An event that restarts the read fences that run out. A run
+                // that started as early and was not fenced must still lose to
+                // the events: the restarted read's run, started back then.
+                const probe = yield* saveSlackChannelsMemberPage({
                   lease: stale,
                   slackUserId: "U0000MEM01",
                   channels: scenario.initial.memberIn ? [initialPage] : [],
                   nextCursor: null,
                 });
-                if (saved.saved) {
-                  yield* saveSlackChannelsMemberPage({
-                    lease: stale,
+                let lease = stale;
+                if (!probe.saved) {
+                  lease = yield* claim(team);
+                  yield* drizzleOf(yield* Database)
+                    .update(slackChannelReads)
+                    .set({ startedAt: sql`${staleStart}::timestamptz` })
+                    .where(eq(slackChannelReads.workspaceId, team.workspaceId));
+                  assert.isTrue(
+                    (yield* saveSlackChannelsMemberPage({
+                      lease,
+                      slackUserId: "U0000MEM01",
+                      channels: scenario.initial.memberIn ? [initialPage] : [],
+                      nextCursor: null,
+                    })).saved,
+                  );
+                }
+                assert.isTrue(
+                  (yield* saveSlackChannelsMemberPage({
+                    lease,
                     slackUserId: "U0000OWN01",
                     channels: [initialPage],
                     nextCursor: null,
-                  });
-                  yield* endSlackChannelsRead({ lease: stale });
-                }
+                  })).saved,
+                );
+                assert.isTrue(yield* endSlackChannelsRead({ lease }));
               }
 
               const expected = order === "same second" ? safeOf(scenario) : scenario.final;
@@ -3487,29 +3519,49 @@ describe("the invariant over interleavings of events and pages", () => {
 
               // What is true in Slack, read afresh, corrects the safe side's doubts.
               const truth = scenario.final;
-              if (truth.isDeleted) return;
               const finalPage = pageOf(truth);
+              // A deleted channel is in no page at all.
+              const ownPages = truth.isDeleted ? [] : [finalPage];
+              const memberPages = truth.memberIn && !truth.isDeleted ? [finalPage] : [];
               yield* requestSlackChannelsRefresh(yield* team.memberOf(team.owner));
-              yield* read(team, truth.isPrivate || truth.isArchived ? [] : [finalPage], [
-                ["U0000MEM01", truth.memberIn ? [finalPage] : []],
-                ["U0000OWN01", [finalPage]],
-              ]);
+              yield* read(
+                team,
+                truth.isPrivate || truth.isArchived || truth.isDeleted ? [] : [finalPage],
+                [
+                  ["U0000MEM01", memberPages],
+                  ["U0000OWN01", ownPages],
+                ],
+              );
               if ((yield* personReadsDue(team)).length > 0) {
                 yield* readPeople(
                   team,
                   new Map([
-                    ["U0000MEM01", truth.memberIn ? [finalPage] : []],
-                    ["U0000OWN01", [finalPage]],
+                    ["U0000MEM01", memberPages],
+                    ["U0000OWN01", ownPages],
                   ]),
                 );
               }
               const after = yield* storedChannel(team, "C0000INV01");
-              assert.strictEqual(after.isPrivate, truth.isPrivate);
+              const memberIn = yield* isMemberRow(team, "C0000INV01", "U0000MEM01");
+              if (truth.isDeleted) {
+                assert.isTrue(after.isDeleted || after.gone, "a deleted channel came back");
+                assert.isUndefined(
+                  yield* findLinkedChannel({ teamId: team.teamId, slackChannelId: "C0000INV01" }),
+                );
+                assert.isFalse(memberIn);
+                return;
+              }
+              if (truth.memberIn) {
+                assert.isTrue(memberIn, "the read did not put back someone who is in");
+              } else {
+                assert.isFalse(memberIn);
+              }
+              if (truth.isPrivate) {
+                assert.isTrue(after.isPrivate);
+              } else {
+                assert.isFalse(after.isPrivate, "the read did not make a public channel public");
+              }
               assert.strictEqual(after.isArchived, truth.isArchived);
-              assert.strictEqual(
-                yield* isMemberRow(team, "C0000INV01", "U0000MEM01"),
-                truth.memberIn,
-              );
             }),
           ),
         );
@@ -3660,5 +3712,98 @@ describe("a page of a person whose account is being ended", () => {
         }),
       ),
     timeout,
+  );
+});
+
+describe("a private channel's event in the same second as a conversion to public", () => {
+  it.live(
+    "on a row still held private, starts a read after its mark, which can make it public",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          yield* readUsual(team);
+          assert.isTrue((yield* storedChannel(team, "G0000HIR01")).isPrivate);
+          yield* applySlackChannelEvent({
+            teamId: team.teamId,
+            event: { kind: "madePublic", slackChannelId: "G0000HIR01" },
+            eventTime: 1_700_000_200,
+          });
+          yield* endAnyRead(team);
+          // A newer one needs nothing: the conversion to public came first.
+          const newer = yield* applySlackChannelEvent({
+            teamId: team.teamId,
+            event: {
+              kind: "renamed",
+              slackChannelId: "G0000HIR01",
+              name: "hiring",
+              inPrivate: true,
+            },
+            eventTime: 1_700_000_300,
+          });
+          assert.isFalse(newer?.readDue);
+          yield* endAnyRead(team);
+          const tied = yield* applySlackChannelEvent({
+            teamId: team.teamId,
+            event: {
+              kind: "renamed",
+              slackChannelId: "G0000HIR01",
+              name: "hiring",
+              inPrivate: true,
+            },
+            eventTime: 1_700_000_200,
+          });
+          assert.isTrue(tied?.readDue);
+          assert.isFalse(tied?.changed);
+          // The read it started says public, and counts over the fresh mark.
+          const lease = yield* claim(team);
+          assert.isTrue(lease.due);
+          const hiring = channel("G0000HIR01", "hiring");
+          assert.isTrue(
+            (yield* saveSlackChannelsListPage({ lease, channels: [hiring], nextCursor: null }))
+              .saved,
+          );
+          assert.isFalse((yield* storedChannel(team, "G0000HIR01")).isPrivate);
+        }),
+      ),
+  );
+});
+
+describe("an event time past any real one", () => {
+  it.live("counts as undated, never fails the event, and takes the safe side", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam;
+        yield* team.connect(team.member, "U0000MEM01", "own");
+        const design = channel("C0000DES01", "design");
+        yield* read(
+          team,
+          [design],
+          [
+            ["U0000MEM01", []],
+            ["U0000OWN01", [design]],
+          ],
+        );
+        yield* applySlackChannelEvent({
+          teamId: team.teamId,
+          event: { kind: "memberLeft", slackChannelId: "C0000DES01", slackUserId: "U0000MEM01" },
+          eventTime: 1_700_000_100,
+        });
+        const absurd = yield* applySlackChannelEvent({
+          teamId: team.teamId,
+          event: { kind: "memberJoined", slackChannelId: "C0000DES01", slackUserId: "U0000MEM01" },
+          eventTime: 1_000_000_000_000_000,
+        });
+        assert.isTrue(absurd?.readDue);
+        assert.isFalse(yield* isMemberRow(team, "C0000DES01", "U0000MEM01"));
+        const renamed = yield* applySlackChannelEvent({
+          teamId: team.teamId,
+          event: { kind: "renamed", slackChannelId: "C0000DES01", name: "design-team" },
+          eventTime: 1_000_000_000_000_000,
+        });
+        assert.isTrue(renamed?.readDue);
+        assert.strictEqual((yield* namedChannel(team, "C0000DES01")).name, "design-team");
+      }),
+    ),
   );
 });

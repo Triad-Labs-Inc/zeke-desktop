@@ -140,8 +140,9 @@ import {
  * order: a channel event (`applySlackChannelEvent` decides first, then
  * writes the read's row, the person reads, the channels, departures and
  * memberships, the links); a channel id that changes (`mergeChannelIds`,
- * inside that event: the channel rows, the departures moved, the
- * memberships, the links); the end of a read (`endSlackChannelsRead`: the
+ * inside that event: the channel rows, whose id update or delete cascades
+ * into their memberships and links within that step, then the departures
+ * moved, the memberships, the links); the end of a read (`endSlackChannelsRead`: the
  * read's row, the channel rows, the departures, the memberships); and a
  * connection to another Slack workspace (`forgetSlackChannelsOf`: the
  * read's row, the person reads, the channel rows locked, the departures,
