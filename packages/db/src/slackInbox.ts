@@ -265,6 +265,7 @@ export const settleSlackInboxRow = (
 ): Effect.Effect<SlackInboxSettled, DatabaseError, Database> =>
   Effect.gen(function* () {
     if (!uuidShape.test(id)) {
+      // "done" here means no longer this consumer's: nothing to come back for.
       return "done";
     }
     const drizzle = drizzleOf(yield* Database);
@@ -298,6 +299,7 @@ export const settleSlackInboxRow = (
         .where(and(eq(slackInbox.id, id), eq(slackInbox.state, "queued")))
         .returning({ state: slackInbox.state })
         .pipe(Effect.mapError(toDatabaseError));
+      // No row updated: it is no longer this consumer's ("done" for the caller).
       return held === undefined ? "done" : held.state;
     }
     const [row] = yield* drizzle
@@ -312,6 +314,7 @@ export const settleSlackInboxRow = (
       .where(and(eq(slackInbox.id, id), eq(slackInbox.state, "queued")))
       .returning({ state: slackInbox.state })
       .pipe(Effect.mapError(toDatabaseError));
+    // No row updated: it is no longer this consumer's ("done" for the caller).
     return row === undefined ? "done" : row.state;
   }).pipe(Effect.withSpan("settleSlackInboxRow"));
 

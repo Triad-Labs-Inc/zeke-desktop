@@ -142,6 +142,10 @@ const slackTsPattern = /^\d{1,12}\.\d{1,9}$/;
 
 export const isSlackTs = (ts: string) => slackTsPattern.test(ts);
 
+/** The later of two Slack `ts`es, either of which may be missing; `null` when both are. */
+const laterSlackTs = (a: string | null, b: string | null) =>
+  a === null ? b : b === null || isSlackTsAfter(a, b) ? a : b;
+
 /** Whether Slack `ts` `a` is after `b`: whole seconds, then the fraction, as numbers. */
 export const isSlackTsAfter = (a: string, b: string) => {
   const [aSeconds = "0", aFraction = ""] = a.split(".");
@@ -1038,15 +1042,13 @@ export const setSlackReaction = (
             return { kind: "unchanged" } as const;
           }
         }
-        const eventTs =
-          input.eventTs === null
-            ? lastEventTs
-            : lastEventTs === null || isSlackTsAfter(input.eventTs, lastEventTs)
-              ? input.eventTs
-              : lastEventTs;
+        const eventTs = laterSlackTs(input.eventTs, lastEventTs);
         if (input.on === present) {
-          // Nothing shows differently; the event is remembered all the same,
-          // a reaction taken back that Zeke never had as a removed row.
+          // Nothing shows differently; the event is remembered all the same.
+          // The insert's values only ever land for a reaction Zeke has no
+          // row of, and then this is a take-back (`on` false, since `on`
+          // true would be `present`): a removed row, counting as nobody, is
+          // what remembers it. An existing row only moves its `event_ts`.
           yield* tx
             .execute(
               sql`insert into ${slackReactions}
@@ -1133,11 +1135,19 @@ export const setSlackReaction = (
  * a guest) sees every Slack person's picture. A guest sees only the
  * picture of a Slack person who wrote a message, or has a reaction, in a
  * channel the guest is in, the only channels a guest reads: one
- * statement, the person by the primary key, then `exists` through
- * `messages_slack_author_idx` and `slack_reactions_slack_person_idx`,
- * each row checked against the guest's `channel_members` row by its
- * primary key, stopping at the first.
+ * statement, the person by the primary key, then at most
+ * {@link guestPictureWalk} of their messages (through
+ * `messages_slack_author_idx`) and as many of their reactions (through
+ * `slack_reactions_slack_person_idx`), each checked against the guest's
+ * `channel_members` row by its primary key, stopping at the first. The
+ * walk is capped so a busy app's thousands of messages never make one
+ * picture a long read; a person found in none of the rows walked is
+ * refused (the same answer as no picture), which a guest of a quiet
+ * channel beside a busy one may see as an initial in place of a picture.
  */
+/** The most messages, and reactions, of one Slack person a guest's picture check walks. */
+const guestPictureWalk = 500;
+
 export const findSlackPersonPicture = (
   member: WorkspaceMember,
   personId: string,
@@ -1147,33 +1157,46 @@ export const findSlackPersonPicture = (
       return undefined;
     }
     const drizzle = drizzleOf(yield* Database);
-    const inGuestsChannel = (channelId: SQLWrapper) => sql`exists (
-      select 1 from ${channelMembers}
-      where ${channelMembers.channelId} = ${channelId} and ${channelMembers.userId} = ${member.userId})`;
-    const seen = canSeeSlackPeople(member.role)
-      ? undefined
-      : sql`(exists (
-          select 1 from ${messages} as authored
-          where authored.slack_author_id = ${slackPeople.id}
-            and authored.workspace_id = ${member.workspaceId}::uuid
-            and authored.deleted_at is null
-            and ${inGuestsChannel(sql`authored.channel_id`)}
-        ) or exists (
-          select 1 from ${slackReactions} as reacted
-          where reacted.slack_person_id = ${slackPeople.id}
-            and reacted.workspace_id = ${member.workspaceId}::uuid
-            and not reacted.removed
-            and ${inGuestsChannel(sql`reacted.channel_id`)}
-        ))`;
     const [row] = yield* drizzle
-      .select({ imageUrl: slackPeople.imageUrl })
-      .from(slackPeople)
-      .where(
-        and(eq(slackPeople.id, personId), eq(slackPeople.workspaceId, member.workspaceId), seen),
+      .execute<{ readonly image_url: string | null }>(
+        slackPictureStatement(member, personId),
+        "objects",
       )
       .pipe(Effect.mapError(toDatabaseError));
-    return row?.imageUrl ?? undefined;
+    return row?.image_url ?? undefined;
   }).pipe(Effect.withSpan("findSlackPersonPicture"));
+
+/** The statement {@link findSlackPersonPicture} runs, for the tests of its plan. */
+export const slackPictureStatement = (member: WorkspaceMember, personId: string) => {
+  const inGuestsChannel = (channelId: SQLWrapper) => sql`exists (
+    select 1 from ${channelMembers}
+    where ${channelMembers.channelId} = ${channelId} and ${channelMembers.userId} = ${member.userId})`;
+  const seen = canSeeSlackPeople(member.role)
+    ? sql``
+    : sql`and (exists (
+        select 1 from (
+          select authored.channel_id from ${messages} as authored
+          where authored.slack_author_id = person.id
+            and authored.workspace_id = ${member.workspaceId}::uuid
+            and authored.deleted_at is null
+          limit ${guestPictureWalk}
+        ) as authored
+        where ${inGuestsChannel(sql`authored.channel_id`)}
+      ) or exists (
+        select 1 from (
+          select reacted.channel_id from ${slackReactions} as reacted
+          where reacted.slack_person_id = person.id
+            and reacted.workspace_id = ${member.workspaceId}::uuid
+            and not reacted.removed
+          limit ${guestPictureWalk}
+        ) as reacted
+        where ${inGuestsChannel(sql`reacted.channel_id`)}
+      ))`;
+  return sql`select person.image_url from ${slackPeople} as person
+    where person.id = ${personId}::uuid
+      and person.workspace_id = ${member.workspaceId}::uuid
+      ${seen}`;
+};
 
 /** A Slack user a message names, as {@link findSlackPeopleNamed} found them. */
 export interface SlackPersonNamed {
