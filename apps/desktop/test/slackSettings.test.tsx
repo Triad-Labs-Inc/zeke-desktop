@@ -7,8 +7,10 @@ import type {
   WorkspaceRole,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
+import { type SlackReadMarkState, slackReadMarkStates } from "@zeke/shared/slackReadMarks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
+import { readMarkLines } from "../src/renderer/components/slack-own-account.tsx";
 import { SlackSettings } from "../src/renderer/components/slack-settings.tsx";
 import {
   adaAccount,
@@ -744,6 +746,54 @@ describe("Settings › Slack › your own account", () => {
       name: "connectOwnSlack",
       arguments: [adaAccount.id, engineId],
     });
+  });
+});
+
+describe("Settings › Slack › read marks", () => {
+  it("says in one's own row whether read marks are on, and why not", async () => {
+    const user = userEvent.setup();
+    const withReadMarks = (readMarks: SlackReadMarkState | undefined) => {
+      const view = connected("connected");
+      const connection = view.workspace?.connection;
+      return slackView({
+        ...(connection === null || connection === undefined
+          ? {}
+          : {
+              connection: {
+                ...connection,
+                account:
+                  connection.account === null
+                    ? null
+                    : {
+                        ...connection.account,
+                        ...(readMarks === undefined ? {} : { readMarks }),
+                      },
+              },
+            }),
+      });
+    };
+    for (const state of slackReadMarkStates) {
+      stubZeke({
+        view: oneAccount,
+        workspaces: workspacesAs("member"),
+        slack: withReadMarks(state),
+      });
+      render(<App />);
+      const page = await openSlack(user);
+      expect(page.textContent).toContain(readMarkLines[state]);
+      cleanup();
+    }
+    // The broad permission is said where read marks are on.
+    expect(readMarkLines.on).toContain("archiving, renaming and inviting to channels");
+    // A server from before read marks says nothing about them.
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      slack: withReadMarks(undefined),
+    });
+    render(<App />);
+    const page = await openSlack(user);
+    expect(page.textContent).not.toContain("Read marks");
   });
 });
 
