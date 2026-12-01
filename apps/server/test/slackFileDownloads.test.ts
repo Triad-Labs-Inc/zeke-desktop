@@ -17,6 +17,7 @@ import {
 import {
   ChannelList,
   ChannelNotFound,
+  DownloadingTooFast,
   FileNotFound,
   MessagePage,
   channelMessagesPath,
@@ -24,6 +25,7 @@ import {
   SlackChannelsPage,
   SlackFileTryLater,
   SlackFileUnreachable,
+  slackDownloadStartLimit,
   slackEventsPath,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
@@ -411,6 +413,8 @@ describe("downloading a Slack file left in Slack", () => {
             assert.strictEqual(allowed.status, 200);
             yield* bodyBytes(allowed);
           }
+          // A new minute for the person's downloads (`slackDownloadStartLimit`).
+          team.recordedRooms.slackDownloads.clear();
           const bodies = new Set<string>();
           for (const [id, position] of [
             [messageId, "1"],
@@ -439,6 +443,7 @@ describe("downloading a Slack file left in Slack", () => {
             bodies.add(yield* notFoundBody(yield* download(team, linked, team.grace, messageId)));
           }
           // A copy that failed may still be downloaded.
+          team.recordedRooms.slackDownloads.clear();
           yield* onDatabase(
             team.database,
             setSlackFileStateForTests({
@@ -1065,6 +1070,116 @@ describe("downloading a Slack file left in Slack", () => {
         // The first bytes arrived long before the file was made.
         assert.isBelow(made, chunks / 2);
         yield* Effect.promise(() => reader.cancel());
+      }),
+    ),
+  );
+
+  it.live(
+    "one download of a file at a time per person, released when its stream ends and when it is cancelled",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          // Each download's body stays open until the test ends it.
+          const opened: Array<ReadableStreamDefaultController<Uint8Array>> = [];
+          const { messageId } = yield* shared(team, linked, {
+            ts: live(1),
+            file: {
+              id: "F0000ONE02",
+              name: "held.bin",
+              bytes: new Uint8Array(0),
+              size: 4,
+              body: () =>
+                new ReadableStream<Uint8Array>({
+                  start(controller) {
+                    opened.push(controller);
+                  },
+                }),
+            },
+          });
+          const first = yield* download(team, linked, team.grace, messageId);
+          assert.strictEqual(first.status, 200);
+          // On its way: the same file again is refused, before Slack is asked.
+          const callsBefore = team.slack.calls.length;
+          const refused = yield* expectJson(
+            yield* download(team, linked, team.grace, messageId),
+            429,
+            DownloadingTooFast,
+          );
+          assert.strictEqual(
+            refused.message,
+            "You are downloading too fast. Try again in a moment.",
+          );
+          assert.strictEqual(team.slack.calls.length, callsBefore);
+          // Someone else may download it meanwhile.
+          const other = yield* download(team, linked, team.ada, messageId);
+          assert.strictEqual(other.status, 200);
+          yield* Effect.promise(() => other.body?.cancel() ?? Promise.resolve());
+
+          // Its stream ends: the lease with it.
+          opened[0]?.enqueue(new Uint8Array([1, 2, 3, 4]));
+          opened[0]?.close();
+          assert.deepStrictEqual([...(yield* bodyBytes(first))], [1, 2, 3, 4]);
+          const second = yield* download(team, linked, team.grace, messageId);
+          assert.strictEqual(second.status, 200);
+
+          // The person stops it: the lease ends too.
+          yield* Effect.promise(() => second.body?.cancel() ?? Promise.resolve());
+          const third = yield* download(team, linked, team.grace, messageId);
+          assert.strictEqual(third.status, 200);
+          yield* Effect.promise(() => third.body?.cancel() ?? Promise.resolve());
+        }),
+      ),
+  );
+
+  it.live("at most slackDownloadStartLimit starts a minute per person, refused ones counted", () =>
+    withSlackTeam((team) =>
+      Effect.gen(function* () {
+        const linked = yield* linkGeneral(team);
+        const { messageId } = yield* shared(team, linked, {
+          ts: live(1),
+          file: { id: "F0000MNY01", name: "many.bin", bytes: plainBytes(8) },
+        });
+        for (let start = 0; start < slackDownloadStartLimit; start += 1) {
+          const response = yield* download(team, linked, team.grace, messageId);
+          assert.strictEqual(response.status, 200);
+          yield* bodyBytes(response);
+        }
+        const callsBefore = team.slack.calls.length;
+        yield* expectJson(
+          yield* download(team, linked, team.grace, messageId),
+          429,
+          DownloadingTooFast,
+        );
+        // A file not found counts too, and is refused as well.
+        yield* expectJson(
+          yield* download(team, linked, team.grace, crypto.randomUUID()),
+          429,
+          DownloadingTooFast,
+        );
+        assert.strictEqual(team.slack.calls.length, callsBefore);
+        // Another person keeps their own count.
+        assert.strictEqual((yield* download(team, linked, team.ada, messageId)).status, 200);
+      }),
+    ),
+  );
+
+  it.live("a download that fails before its stream releases its lease", () =>
+    withSlackTeam((team) =>
+      Effect.gen(function* () {
+        const linked = yield* linkGeneral(team);
+        const { messageId, file } = yield* shared(team, linked, {
+          ts: live(1),
+          file: { id: "F0000FLD01", name: "fails.bin", bytes: plainBytes(8) },
+        });
+        team.slack.answerFileAt(fakeFileUrl(file), () => new Response("", { status: 503 }));
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          yield* expectJson(
+            yield* download(team, linked, team.grace, messageId),
+            429,
+            SlackFileTryLater,
+          );
+        }
       }),
     ),
   );

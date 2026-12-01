@@ -99,6 +99,9 @@ export type SlackFilePlaceView = typeof SlackFilePlaceView.Type;
  *
  * - `unreachable`: nobody connected to Slack can reach it any more; the
  *   card says so and offers nothing.
+ * - `too-fast`: the person started too many downloads in a minute, or
+ *   this one is already on its way from another of their apps; another
+ *   press tries again.
  * - `later`: Slack asked Zeke to wait (`retryAfterSeconds`, how long);
  *   another press tries again.
  */
@@ -108,6 +111,7 @@ export const SlackFileDownloadStatus = Schema.Literals([
   "failed",
   "unreachable",
   "later",
+  "too-fast",
   "gone",
 ]);
 

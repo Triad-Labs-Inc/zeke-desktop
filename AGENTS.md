@@ -1307,7 +1307,10 @@ touching either side.
   `deletedSequence`, never an emoji or an id); one that changed nothing
   tells nothing. The room also counts each member's reaction requests for
   the Worker (`admitReaction`, `live/reactionLimits.ts`), in memory, as
-  its rate limits are; a request it refuses writes and tells nothing.
+  its rate limits are; a request it refuses writes and tells nothing. It
+  counts each member's Slack file downloads the same way
+  (`admitSlackDownload`, `releaseSlackDownload`,
+  `live/slackDownloadLimits.ts`).
   Messages the Slack history copy wrote tell the same notice with
   `copied`, `countsChanged` and the lowest sequence written as
   `deletedSequence`, never a mention.
@@ -3862,7 +3865,16 @@ identity`) and held to `files.info`'s size.
   first), each person once, at most four; `files.info` and the download
   go as the copy's (`judgeSlackFile`, `fetchSlackFile`), and a pause of
   `files.info` or `files.download` answers 429 `SlackFileTryLater` before
-  any call. Everything before the stream has 20 seconds; the stream has
+  any call. Before that, the workspace's room counts the person's start
+  (`Rooms.admitSlackDownload`, `live/slackDownloadLimits.ts`, in memory
+  as `admitReaction`: at most `slackDownloadStartLimit` a minute, refused
+  ones counted, and one download per person and file, held as a lease
+  until the stream ends, is cancelled or fails, or 15 minutes pass), else
+  429 `DownloadingTooFast`; the lease ends inside `exactLength`
+  (`whenStreamEnds`), so the Worker still sees a `FixedLengthStream`. A
+  request any other page made (`sec-fetch-site` other than
+  `same-origin` or `none`) is refused, since a cookie also signs a `GET`
+  in. Everything before the stream has 20 seconds; the stream has
   no deadline, so a deploy that replaces the Worker cuts a long one (Try
   again starts it over), and there is no `Range` yet. The answer is
   always `application/octet-stream`, an attachment, held to `files.info`'s

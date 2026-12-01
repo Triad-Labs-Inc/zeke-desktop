@@ -1923,6 +1923,7 @@ describe("Downloads of Slack files left in Slack", () => {
           "later",
           () => json(429, { _tag: "SlackFileTryLater", message: "Wait.", retryAfterSeconds: 30 }),
         ],
+        ["too-fast", () => json(429, { _tag: "DownloadingTooFast", message: "Too fast." })],
         ["failed", () => json(503, { _tag: "WorkspacesUnavailable", message: "Not now." })],
         // A proxy's 429 is not our server's.
         ["failed", () => new Response("Too many", { status: 429 })],

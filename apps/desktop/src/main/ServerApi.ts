@@ -32,6 +32,7 @@ import {
   FileNotFound,
   FileNotReady,
   SlackFileTryLater,
+  type DownloadingTooFast,
   type SlackFileUnreachable,
   FilePieceStored,
   filePiecePath,
@@ -207,6 +208,7 @@ import {
   tooManyReactions,
   tooManyUploads,
   withRetryAfter,
+  downloadingTooFast,
   withSentence,
 } from "./serverRefusals.ts";
 
@@ -428,9 +430,11 @@ export type FileReadFailure = WorkspaceCallFailure | ChannelNotFound | FileNotFo
 /**
  * Every way reading a Slack file left in Slack can fail: a file read's
  * failures, nobody connected to Slack able to reach it
- * (`SlackFileUnreachable`), and Slack asking to wait (`SlackFileTryLater`).
+ * (`SlackFileUnreachable`), Slack asking to wait (`SlackFileTryLater`),
+ * and the person's own limits (`DownloadingTooFast`).
  */
-export type SlackFileReadFailure = FileReadFailure | SlackFileUnreachable | SlackFileTryLater;
+export type SlackFileReadFailure =
+  FileReadFailure | SlackFileUnreachable | SlackFileTryLater | DownloadingTooFast;
 
 /** Every way reading a Slack person's picture can fail. */
 export type SlackPictureReadFailure = WorkspaceCallFailure | SlackPersonNotFound;
@@ -2029,6 +2033,7 @@ const makeServerApi = ({
           noSuchFile,
           slackFileUnreachable,
           slackFileTryLater,
+          downloadingTooFast,
         ],
         slackFileHeadersTimeout,
         (failure, body) =>

@@ -130,6 +130,13 @@ export const isSlackFileDownloadReason = (reason: SlackFileReason | null): boole
 export const slackFileUnreachableSentence =
   "Nobody connected to Slack can reach this file any more.";
 
+/**
+ * What the server says, and the window shows, when the person started too
+ * many downloads of Slack files in a minute, or one already on its way
+ * (`DownloadingTooFast`).
+ */
+export const downloadingTooFastSentence = "You are downloading too fast. Try again in a moment.";
+
 /** What the server says when Slack asked Zeke to wait before reading the file again. */
 export const slackFileTryLaterSentence = "Slack asked Zeke to wait.";
 

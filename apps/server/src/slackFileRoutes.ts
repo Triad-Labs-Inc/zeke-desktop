@@ -1,12 +1,14 @@
-import { WorkspaceActionNotAllowed } from "@zeke/shared";
+import { DownloadingTooFast, WorkspaceActionNotAllowed } from "@zeke/shared";
+import { downloadingTooFastSentence } from "@zeke/shared/slackFiles";
 import { Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { contentDispositionOf, downloadHeaders } from "./files/fileBodies.ts";
+import { contentDispositionOf, downloadHeaders, whenStreamEnds } from "./files/fileBodies.ts";
 import { answerFailures } from "./jsonRoutes.ts";
 import { fileNotFound } from "./MessageFiles.ts";
 import { signedInAccess } from "./signedInRequests.ts";
 import { exactLength } from "./slack/slackApi.ts";
+import { Rooms } from "./Rooms.ts";
 import { Slack } from "./Slack.ts";
 
 /**
@@ -23,8 +25,12 @@ import { Slack } from "./Slack.ts";
  * than `same-origin` or `none`, which a browser sends and the desktop
  * app's main process never does), since a cookie also signs a request in
  * and a `GET` needs no preflight; then the position, read as digits;
- * then the file (the message id's shape and
- * the position's range are the database's checks). Every file
+ * then the person's limits, counted by the workspace's room
+ * (`Rooms.admitSlackDownload`: at most `slackDownloadStartLimit` starts a
+ * minute and one download of a file at a time, else 429
+ * `DownloadingTooFast`), released when the stream ends, is cancelled, or
+ * fails before it starts; then the file (the message id's shape and the
+ * position's range are the database's checks). Every file
  * the person may not download is the one 404 `FileNotFound` body. Nobody
  * connected to Slack able to read it is 409 `SlackFileUnreachable`; Slack
  * asking to wait, or out of reach, 429 `SlackFileTryLater` with
@@ -42,6 +48,11 @@ import { Slack } from "./Slack.ts";
  *
  * Nothing here logs a file's name, an id or an address.
  */
+
+/** Too many starts in a minute, or this file already on its way for the person. */
+const downloadingTooFast = new DownloadingTooFast({
+  message: downloadingTooFastSentence,
+});
 
 /** Another page asked: the person's cookie is not reason enough to read Slack. */
 const crossSiteRefused = new WorkspaceActionNotAllowed({
@@ -86,8 +97,27 @@ const downloadSlackFile = (
     if (position === undefined) {
       return yield* fileNotFound;
     }
-    const file = yield* (yield* Slack).downloadFile(access, { messageId, position });
-    return HttpServerResponse.raw(exactLength(file.body, file.size), {
+    // One start counted, and one download of this file at a time, per
+    // person, before Slack is asked (`live/slackDownloadLimits.ts`).
+    const rooms = yield* Rooms;
+    const lease = {
+      userId: access.userId,
+      fileKey: `${access.channelId} ${messageId} ${position}`,
+      leaseId: crypto.randomUUID(),
+    };
+    if (!(yield* rooms.admitSlackDownload(access.workspaceId, lease))) {
+      return yield* downloadingTooFast;
+    }
+    const release = rooms.releaseSlackDownload(access.workspaceId, lease);
+    const file = yield* (yield* Slack)
+      .downloadFile(access, { messageId, position })
+      .pipe(Effect.onError(() => release));
+    // The lease ends with the stream, ended or cancelled. Inside the
+    // length check, so a stream it errors ends it too, and outside nothing
+    // else, so a Worker still sees a `FixedLengthStream` and sends its
+    // length.
+    const body = whenStreamEnds(file.body, () => Effect.runPromise(release));
+    return HttpServerResponse.raw(exactLength(body, file.size), {
       status: 200,
       headers: {
         ...downloadHeaders,

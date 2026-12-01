@@ -31,7 +31,11 @@ import {
   tileNotLoadedSentence,
   tileSourceOf,
 } from "../lib/messageFiles.ts";
-import { slackFileTryLaterWords, slackFileUnreachableSentence } from "@zeke/shared/slackFiles";
+import {
+  downloadingTooFastSentence,
+  slackFileTryLaterWords,
+  slackFileUnreachableSentence,
+} from "@zeke/shared/slackFiles";
 import { useReducedMotion } from "../lib/useReducedMotion.ts";
 import {
   createDownloadAnnouncer,
@@ -217,8 +221,8 @@ function SlackFileCard({
  * process saves it to the Downloads folder and shows it in Finder. While
  * it downloads, the card says how far with a thin bar; once done, it
  * offers Show in Finder and a press saves another copy; once failed, or
- * when Slack asked to wait (with how long the server said), it says so
- * and a press tries again. When
+ * when Slack asked to wait (with how long the server said), or when the
+ * person is downloading too fast, it says so and a press tries again. When
  * nobody connected to Slack can reach it the card says so, dimmed, and
  * its press does nothing; a file gone says so and offers nothing. "Open in
  * Slack", when the file has a Slack address, is a small button of its own
@@ -284,6 +288,17 @@ function DownloadableSlackFileCard({
   }
   if (status === "failed") {
     return <FailedDownloadCard name={file.name} onPress={save} trailing={openInSlack} />;
+  }
+  if (status === "too-fast") {
+    return (
+      <FailedDownloadCard
+        name={file.name}
+        detail={downloadingTooFastSentence}
+        problem={false}
+        onPress={save}
+        trailing={openInSlack}
+      />
+    );
   }
   if (status === "later") {
     return (

@@ -228,7 +228,7 @@ describe("files from Slack", () => {
 
 /** The Slack file at position 2 of "m-2", as the main process says its download stands. */
 const slackDownload = (
-  status: "downloading" | "done" | "failed" | "unreachable" | "later" | "gone",
+  status: "downloading" | "done" | "failed" | "unreachable" | "later" | "too-fast" | "gone",
   received = 0,
   savedName?: string,
   retryAfterSeconds?: number,
@@ -312,7 +312,13 @@ describe("downloading a Slack file left in Slack", () => {
     await user.click(
       within(card()).getByRole("button", { name: "Try again: download recording.mov" }),
     );
+    act(() => zeke.pushMessageFiles(slackDownload("too-fast")));
+    expect(card().textContent).toContain("You are downloading too fast. Try again in a moment.");
+    await user.click(
+      within(card()).getByRole("button", { name: "Try again: download recording.mov" }),
+    );
     expect(zeke.messageFileCalls.map((call) => call.name)).toEqual([
+      "downloadSlackFile",
       "downloadSlackFile",
       "downloadSlackFile",
     ]);

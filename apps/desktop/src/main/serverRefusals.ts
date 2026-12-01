@@ -1,5 +1,6 @@
 import {
   ChannelNameTaken,
+  DownloadingTooFast,
   ChannelNotFound,
   ConversationPersonGone,
   FileNotFound,
@@ -170,6 +171,11 @@ export const noSuchFile = new FileNotFound({ message: "No such file." });
 /** Only a Slack file's download answers it: nobody connected to Slack can reach the file. */
 export const slackFileUnreachable = new SlackFileUnreachable({
   message: "Nobody can reach this file in Slack.",
+});
+
+/** Only a Slack file's download answers it: too many starts, or the file already on its way. */
+export const downloadingTooFast = new DownloadingTooFast({
+  message: "You are downloading too fast.",
 });
 
 /** Only a Slack file's download answers it: Slack asked to wait. */

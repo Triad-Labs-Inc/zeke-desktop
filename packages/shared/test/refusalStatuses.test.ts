@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { ChannelNameTaken, ChannelNotFound, ConversationPersonGone } from "../src/Channels.ts";
 import { InviteNotFound } from "../src/Invites.ts";
 import {
+  DownloadingTooFast,
   FileNotFound,
   FileNotReady,
   SlackFileTryLater,
@@ -60,6 +61,7 @@ describe("refusalStatuses", () => {
       new FileNotReady({ message: "" }),
       new SlackFileUnreachable({ message: "" }),
       new SlackFileTryLater({ message: "", retryAfterSeconds: 0 }),
+      new DownloadingTooFast({ message: "" }),
       new TooManyUploads({ message: "" }),
       new TooManyOpenUploads({ message: "" }),
       new TooManyFileWrites({ message: "" }),

@@ -135,3 +135,46 @@ export const contentDispositionOf = (disposition: "inline" | "attachment", name:
   );
   return `${disposition}; filename="${plain}"; filename*=UTF-8''${encoded}`;
 };
+
+/**
+ * `body`, calling `onEnd` once when it ends: read to its end, errored, or
+ * cancelled by its reader (a person who stopped the download, a length
+ * check that errored). The end waits for `onEnd` before it is passed on,
+ * so a request stays alive until it is done; a cancel cancels `body`
+ * first. Nothing is buffered: one chunk is read per pull.
+ */
+export const whenStreamEnds = (
+  body: ReadableStream<Uint8Array>,
+  onEnd: () => Promise<void>,
+): ReadableStream<Uint8Array> => {
+  const reader = body.getReader();
+  let ended = false;
+  const end = async () => {
+    if (!ended) {
+      ended = true;
+      await onEnd();
+    }
+  };
+  return new ReadableStream<Uint8Array>({
+    pull: async (controller) => {
+      let read: Awaited<ReturnType<typeof reader.read>>;
+      try {
+        read = await reader.read();
+      } catch (error) {
+        await end();
+        controller.error(error);
+        return;
+      }
+      if (read.done) {
+        await end();
+        controller.close();
+      } else {
+        controller.enqueue(read.value);
+      }
+    },
+    cancel: async (reason) => {
+      await reader.cancel(reason).catch(() => {});
+      await end();
+    },
+  });
+};

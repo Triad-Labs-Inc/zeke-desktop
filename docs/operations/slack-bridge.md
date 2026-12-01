@@ -206,8 +206,12 @@ Files go both ways, within Zeke's limit of 100 MB a file.
   pauses as the copy. "Slack asked Zeke to wait" is such a pause; "Nobody
   connected to Slack can reach this file any more" means Slack said it
   was deleted, or every account tried was refused (have someone in the
-  channel connect Slack). A deploy during a long download cuts it; the
-  person presses Try again. There is no resuming (`Range`) yet.
+  channel connect Slack). "You are downloading too fast" is the person's
+  own limit, counted in memory by the workspace's room: at most 10
+  starts a minute and one download of a file at a time, so a loop cannot
+  spend the workspace's Slack rate limits; it clears by itself. A deploy
+  during a long download cuts it; the person presses Try again. There is
+  no resuming (`Range`) yet.
 - **From Zeke.** A message with files uploads them to Slack as its
   author. The uploads run on the history queue, one file a step
   (`files.getUploadURLExternal`, then the bytes, at most four minutes

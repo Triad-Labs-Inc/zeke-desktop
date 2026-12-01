@@ -324,6 +324,30 @@ export class SlackFileTryLater extends Schema.TaggedError<
 }) {}
 
 /**
+ * The most downloads of Slack files left in Slack one person may start in
+ * one workspace in any {@link slackDownloadWindowSeconds}; the next is
+ * refused with {@link DownloadingTooFast} until the window ends. Each
+ * start may cost up to four `files.info` calls and four downloads from
+ * Slack, and a rate limit Slack answers pauses those methods for the
+ * whole workspace, its history and file copies included.
+ */
+export const slackDownloadStartLimit = 10;
+
+/** The window {@link slackDownloadStartLimit} counts in. */
+export const slackDownloadWindowSeconds = 60;
+
+/**
+ * Past {@link slackDownloadStartLimit}, or a download of a Slack file the
+ * person already has on its way (one at a time per person and file): the
+ * server answers 429 with this tag, which the desktop app reads as a
+ * refusal that a press tries again, never as a server that is down.
+ */
+export class DownloadingTooFast extends Schema.TaggedError<
+  DownloadingTooFast,
+  { readonly brand: unique symbol }
+>()("DownloadingTooFast", { message: Schema.String }) {}
+
+/**
  * The person's own upload is not at the step this asks for: a piece,
  * a preview or completing an upload that is already complete, completing
  * one with pieces missing, a preview for a file that is not an image or

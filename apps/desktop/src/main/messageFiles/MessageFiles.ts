@@ -1,5 +1,6 @@
 import {
   ChannelNotFound,
+  DownloadingTooFast,
   type FileDownloadStatus,
   FileNotFound,
   type FileRendition,
@@ -186,12 +187,12 @@ const classifyReadFailure = (failure: FileReadFailure): "gone" | "refused" | "co
 /**
  * Where a failed read of a Slack file leaves its download: gone for the
  * person (the file, its channel or its workspace), unreachable through
- * Slack, Slack asking to wait, the token refused, or else failed (the
+ * Slack, Slack asking to wait, the person's own limits, the token refused, or else failed (the
  * connection, an unexpected answer), which a press tries again.
  */
 const slackDownloadStatusOf = (
   failure: SlackFileReadFailure,
-): "gone" | "unreachable" | "later" | "refused" | "failed" =>
+): "gone" | "unreachable" | "later" | "too-fast" | "refused" | "failed" =>
   failure instanceof FileNotFound ||
   failure instanceof ChannelNotFound ||
   failure instanceof WorkspaceNotFound
@@ -200,9 +201,11 @@ const slackDownloadStatusOf = (
       ? "unreachable"
       : failure instanceof SlackFileTryLater
         ? "later"
-        : failure instanceof NotSignedIn
-          ? "refused"
-          : "failed";
+        : failure instanceof DownloadingTooFast
+          ? "too-fast"
+          : failure instanceof NotSignedIn
+            ? "refused"
+            : "failed";
 
 /** A Slack file's key in the downloads' fiber map and saved paths, apart from a file's. */
 const slackFiberKeyOf = (accountId: string, messageId: string, position: number) =>
