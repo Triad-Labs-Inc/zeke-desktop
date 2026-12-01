@@ -141,6 +141,7 @@ export function ChannelsBody({
               canManage={canManage}
               managedId={canManage ? undefined : managedId}
               saving={tab.linking.includes(row.id)}
+              outdated={tab.outdated.includes(row.id)}
               failure={failures.get(row.id)}
               onSwitch={onSwitch}
               onSendAgain={onSendAgain}
@@ -179,6 +180,7 @@ function ChannelRows({
   canManage,
   managedId,
   saving,
+  outdated,
   failure,
   onSwitch,
   onSendAgain,
@@ -188,15 +190,18 @@ function ChannelRows({
   /** The line that says admins manage the links, for a member's switch. */
   managedId: string | undefined;
   saving: boolean;
+  /** Its link or unlink ended without the row as it is now: the switch may be out of date. */
+  outdated: boolean;
   failure: LinkFailure | undefined;
   onSwitch: (row: SlackChannelRow, on: boolean, element: HTMLElement | null) => void;
   onSendAgain: (slackChannelId: string, request: SlackLinkRequest) => void;
 }) {
   const switchRef = useRef<HTMLButtonElement>(null);
   const savingId = useId();
+  const outdatedId = useId();
   const link = row.link;
   const announceFailure = useAnnouncedLine(failure !== undefined);
-  const describedBy = [managedId, saving ? savingId : undefined]
+  const describedBy = [managedId, saving ? savingId : undefined, outdated ? outdatedId : undefined]
     .filter((id) => id !== undefined)
     .join(" ");
   return (
@@ -249,6 +254,12 @@ function ChannelRows({
               Saving…
             </span>
           ) : null}
+          {outdated ? (
+            // Said with the switch until the tab loads the row again.
+            <span id={outdatedId} className="sr-only">
+              Checking this link again…
+            </span>
+          ) : null}
           <Switch
             ref={switchRef}
             aria-label={`Link ${spacedChannelName(row.name)}`}
@@ -256,7 +267,7 @@ function ChannelRows({
             checked={link !== null}
             // Off-limits for a member, and while its link saves, it stays
             // focusable: the focus the dialog gave back to it stays.
-            unavailable={!canManage || saving}
+            unavailable={!canManage || saving || outdated}
             onCheckedChange={(on) => onSwitch(row, on, switchRef.current)}
           />
         </TableCell>

@@ -33,6 +33,11 @@ import { isOnScreen, type SlackState } from "./slackLists.ts";
  * - An action on a row marks it as being saved (`saving`) until its
  *   answer is in place; one that fails stays under its row
  *   (`failures`), until that row's next action.
+ * - An action whose answer did not bring the row as it is now (no row in
+ *   it, a refusal, an unreachable server) leaves the row `outdated`: it
+ *   may show its old state, so its action is not offered until a page
+ *   that started after brings the row (or shows it is gone). A reload
+ *   that fails keeps it so, and its Try again ends it.
  */
 
 /** One tab's pages for one search, with its rows' actions. */
@@ -49,6 +54,12 @@ export interface PagedList<Row, Failure, Extra> {
   readonly refused: boolean;
   /** The rows (by `id`) whose action is being saved. */
   readonly saving: ReadonlyArray<string>;
+  /**
+   * The rows (by `id`) whose action ended without bringing the row as it
+   * is now, each with the last load started then: only a later load's page
+   * ends it.
+   */
+  readonly outdated: ReadonlyArray<{ readonly id: string; readonly after: number }>;
   /** The actions that failed, one per row. */
   readonly failures: ReadonlyArray<Failure>;
   /** What the tab's pages say besides their rows (the People tab: who is matched). */
@@ -248,6 +259,7 @@ export const startTabLoad = <Row extends { readonly id: string }, Failure, Extra
         reloadWanted: false,
         refused: same ? list.refused : false,
         saving: list?.saving ?? [],
+        outdated: list?.outdated ?? [],
         failures: list?.failures ?? [],
         extra: list?.extra ?? kind.emptyExtra,
       },
@@ -288,10 +300,16 @@ export const finishTabLoad = <Row extends { readonly id: string }, Failure, Extr
   }
   const page = kind.readPage(answer.page);
   const known = new Set(list.load.more ? list.rows.map((row) => row.id) : []);
+  const inPage = new Set(page.rows.map((row) => row.id));
   return [
     reloadNow,
     withList(kind, state, {
       ...list,
+      // A first page started after says every row as it is now (those left
+      // out are gone); a next page only its own rows.
+      outdated: list.outdated.filter(
+        (entry) => entry.after >= number || (list.load?.more === true && !inPage.has(entry.id)),
+      ),
       status: "loaded",
       refused: false,
       rows: list.load.more
@@ -340,11 +358,32 @@ export const withRowSaving = <Row extends { readonly id: string }, Failure, Extr
     return {
       ...list,
       saving: saving ? [...others, rowId] : others,
+      outdated: saving ? list.outdated.filter((entry) => entry.id !== rowId) : list.outdated,
       failures: saving
         ? list.failures.filter((failure) => kind.failureRowId(failure) !== rowId)
         : list.failures,
     };
   });
+
+/**
+ * Row `rowId`'s action ended without bringing the row as it is now: it is
+ * no longer being saved, and it is `outdated` until a load started after
+ * this brings it (the rules at the top).
+ */
+export const withRowOutdated = <Row extends { readonly id: string }, Failure, Extra, Page>(
+  kind: TabKind<Row, Failure, Extra, Page>,
+  state: SlackState,
+  accountId: string,
+  workspaceId: string,
+  rowId: string,
+): SlackState => {
+  const after = kind.get(state).lastLoad;
+  return withTabList(kind, state, accountId, workspaceId, (list) => ({
+    ...list,
+    saving: list.saving.filter((id) => id !== rowId),
+    outdated: [...list.outdated.filter((entry) => entry.id !== rowId), { id: rowId, after }],
+  }));
+};
 
 /** A row's action failed: its row says why. */
 export const withRowFailed = <Row extends { readonly id: string }, Failure, Extra, Page>(
@@ -377,6 +416,7 @@ export const withRowReplaced = <Row extends { readonly id: string }, Failure, Ex
 ): SlackState =>
   withTabList(kind, state, accountId, workspaceId, (list) => ({
     ...list,
+    outdated: list.outdated.filter((entry) => entry.id !== rowId),
     rows:
       row === null
         ? list.rows.filter((each) => each.id !== rowId)

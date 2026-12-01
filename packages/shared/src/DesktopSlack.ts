@@ -99,6 +99,12 @@ export const SlackChannelsView = Schema.Struct({
   loadingMore: Schema.Boolean,
   /** The Slack channels (by `id`) whose link is being made or turned off. */
   linking: Schema.Array(Schema.String),
+  /**
+   * The Slack channels (by `id`) whose link or unlink ended without the
+   * server's row as it is now: their switch may be out of date, so it is
+   * not offered until the tab's reload brings the row.
+   */
+  outdated: Schema.Array(Schema.String),
   /** The last load was refused for the person's role (a guest now): the list is not theirs to see. */
   refused: Schema.Boolean,
   /**

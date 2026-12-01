@@ -1744,7 +1744,7 @@ describe("The Channels tab", () => {
   );
 
   it.effect(
-    "between the answer and the reload the switch stays being saved, never pressable in its old place",
+    "between the answer and the reload the switch is outdated, never pressable in its old place",
     () =>
       Effect.gen(function* () {
         const { world, routes, engine } = connectedWorld([ada]);
@@ -1758,11 +1758,12 @@ describe("The Channels tab", () => {
             const reload = holdRequests(world, channelsPath(engine), { count: 1 });
             yield* slack.linkChannel(ada.id, engine, design, { kind: "new" });
             const between = (yield* slack.view).workspace?.channels;
-            assert.deepStrictEqual(between?.linking, [design]);
+            assert.deepStrictEqual(between?.linking, []);
+            assert.deepStrictEqual(between?.outdated, [design]);
             assert.isNull(between?.channels[0]?.link);
             reload.release();
             const after = yield* waitForSlack(
-              (view) => view.workspace?.channels?.linking.length === 0,
+              (view) => view.workspace?.channels?.outdated.length === 0,
             );
             assert.strictEqual(
               after.workspace?.channels?.channels[0]?.link?.channel?.name,
@@ -1775,8 +1776,49 @@ describe("The Channels tab", () => {
             yield* slack.unlinkChannel(ada.id, engine, design, `link-${design}`);
             const unlinked = (yield* slack.view).workspace?.channels;
             assert.deepStrictEqual(unlinked?.linking, []);
+            assert.deepStrictEqual(unlinked?.outdated, []);
             assert.isNull(unlinked?.channels[0]?.link);
             held.release();
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "a row the answer did not bring stays outdated while the reload fails, and a reload that works ends it",
+    () =>
+      Effect.gen(function* () {
+        const { world, routes, engine } = connectedWorld([ada]);
+        routes.slackChannels.set(engine, [slackChannel(1, "design")]);
+        const design = slackChannelId(1);
+        yield* run(world, (slack) =>
+          Effect.gen(function* () {
+            yield* slack.searchChannels(ada.id, engine, "");
+            // The server cannot be reached: the link may or may not have
+            // happened, and the reload fails too.
+            world.server.mode = "down";
+            yield* slack.linkChannel(ada.id, engine, design, { kind: "new" });
+            const offline = yield* waitForSlack(
+              (view) => view.workspace?.channels?.status === "unreachable",
+            );
+            assert.deepStrictEqual(offline.workspace?.channels?.outdated, [design]);
+            assert.deepStrictEqual(offline.workspace?.channels?.linking, []);
+            assert.isTrue(offline.workspace?.channels?.linkFailures[0]?.canRetry);
+            // A Try again of the tab brings the row: the switch is offered again.
+            world.server.mode = "up";
+            yield* slack.searchChannels(ada.id, engine, "");
+            const back = yield* waitForSlack(
+              (view) => view.workspace?.channels?.status === "loaded",
+            );
+            assert.deepStrictEqual(back.workspace?.channels?.outdated, []);
+
+            // A refusal that cannot succeed: outdated until its reload is in.
+            routes.linkRefusal = { status: 409, tag: "SlackLinkTaken" };
+            const reload = holdRequests(world, channelsPath(engine), { count: 1 });
+            yield* slack.linkChannel(ada.id, engine, design, { kind: "new" });
+            assert.deepStrictEqual((yield* slack.view).workspace?.channels?.outdated, [design]);
+            reload.release();
+            yield* waitForSlack((view) => view.workspace?.channels?.outdated.length === 0);
           }),
         );
       }),

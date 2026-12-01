@@ -14,9 +14,11 @@ import { listForView, type PagedList, type TabKind } from "./slackPagedLists.ts"
  * runs it (`slackChannelsActions.ts`).
  *
  * - A link or an unlink marks its row as being saved until the row as the
- *   server answered it is in place: from the answer itself, or, from a
- *   server whose answer does not carry it, once the tab's reload is in.
- *   The switch never shows its old position, pressable, meanwhile.
+ *   server answered it is in place. An answer that does not carry it (an
+ *   older server, a refusal, an unreachable server) leaves the row
+ *   outdated until a reload started after brings it, however long that
+ *   takes (a reload that fails keeps it so). The switch never shows its
+ *   old position, pressable, meanwhile.
  * - A failure stays under its row until that row's next link or unlink.
  *   Only a failure to reach the server offers Try again (`canRetry`); a
  *   refusal that cannot succeed again (the channel linked by someone
@@ -55,5 +57,6 @@ export const channelsForView = (channels: ChannelsList | undefined): SlackChanne
         ...listForView(channels),
         channels: channels.rows,
         linking: channels.saving,
+        outdated: channels.outdated.map((entry) => entry.id),
         linkFailures: channels.failures,
       };

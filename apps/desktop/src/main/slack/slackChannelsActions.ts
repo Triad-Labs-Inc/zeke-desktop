@@ -12,7 +12,12 @@ import { type ServerApi, type SlackCallFailure, ServerUnreachable } from "../Ser
 import { channelsTab } from "./slackChannelsLists.ts";
 import { noticeFor, slackNotices } from "./slackNotices.ts";
 import { makeTabLoads, type TabDeps } from "./slackPagedActions.ts";
-import { withRowFailed, withRowReplaced, withRowSaving } from "./slackPagedLists.ts";
+import {
+  withRowFailed,
+  withRowOutdated,
+  withRowReplaced,
+  withRowSaving,
+} from "./slackPagedLists.ts";
 
 /**
  * The Channels tab's calls, for `Slack`: loading its pages (the shared
@@ -46,9 +51,10 @@ export const makeChannelsActions = (
   /**
    * Runs a link or an unlink of Slack channel `slackChannelId` on the
    * workspace on screen. Its row shows as being saved until the row as the
-   * server answered it is in place (from the answer, or once the tab's
-   * reload is in), so its switch is never pressable in its old position.
-   * The call answers as soon as the server does; the reloads run after it.
+   * server answered it is in place; an answer without it leaves the row
+   * outdated until the tab's reload brings it, however that reload goes,
+   * so its switch is never pressable in its old position. The call
+   * answers as soon as the server does; the reloads run after it.
    */
   const changeLink = (
     accountId: string,
@@ -74,14 +80,16 @@ export const makeChannelsActions = (
           ? server.linkSlackChannel(session.token, workspaceId, slackChannelId, request.target)
           : server.unlinkSlackChannel(session.token, workspaceId, request.linkId);
       const answer = yield* Effect.result(call);
-      /** The row is saved once the tab's reload is in: it shows the change then. */
-      const savedAfterReload = inBackground(loads.reload.pipe(Effect.andThen(saving(false))));
+      /** The row is outdated until a reload started now brings it. */
+      const outdatedUntilReload = updateState((current) =>
+        withRowOutdated(channelsTab, current, accountId, workspaceId, slackChannelId),
+      ).pipe(Effect.andThen(inBackground(loads.reload)));
       const reloadConnection = inBackground(deps.reloadConnection);
       if (Result.isSuccess(answer)) {
         const row = answer.success.channel;
         if (row === undefined) {
           // A server whose answer does not carry the row.
-          yield* savedAfterReload;
+          yield* outdatedUntilReload;
         } else {
           yield* updateState((current) =>
             withRowSaving(
@@ -104,7 +112,7 @@ export const makeChannelsActions = (
       yield* Effect.logWarning(`${what} a Slack channel failed: ${describeFailure(failure)}`);
       if (request.kind === "unlink" && failure instanceof SlackLinkNotFound) {
         // The link is off already, as the person asked.
-        yield* savedAfterReload;
+        yield* outdatedUntilReload;
         yield* reloadConnection;
         return;
       }
@@ -119,12 +127,9 @@ export const makeChannelsActions = (
         }),
       );
       yield* afterRefusal(session, workspaceId, failure);
-      if (canRetry) {
-        yield* saving(false);
-        return;
-      }
-      // A refusal that cannot succeed again: the row as it is now says why.
-      yield* savedAfterReload;
+      // Even unreachable, the request may have reached the server: the row
+      // as it is now says, once a reload brings it. Try again stays offered.
+      yield* outdatedUntilReload;
       yield* reloadConnection;
     });
 

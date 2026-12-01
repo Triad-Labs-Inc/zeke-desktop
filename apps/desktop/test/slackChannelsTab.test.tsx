@@ -177,6 +177,7 @@ const slackView = (channels: SlackWorkspace["channels"] = null): SlackViewEncode
 
 const loadedTab = (
   linking: ReadonlyArray<string> = [],
+  outdated: ReadonlyArray<string> = [],
 ): NonNullable<SlackWorkspace["channels"]> => ({
   query: "",
   status: "loaded",
@@ -184,6 +185,7 @@ const loadedTab = (
   hasMore: false,
   loadingMore: false,
   linking,
+  outdated,
   refused: false,
   linkFailures: [],
 });
@@ -454,6 +456,29 @@ describe("Settings › Slack › Channels", () => {
         .getByRole("switch")
         .getAttribute("aria-describedby"),
     ).toBeNull();
+    cleanup();
+
+    // A link whose answer did not bring the row: not offered until the tab loads it again.
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("admin"),
+      channels: channelsView(),
+      slack: slackView(loadedTab([], ["s3"])),
+    });
+    render(<App />);
+    const outdatedPage = await openSlack(user);
+    const outdatedTable = await within(outdatedPage).findByRole("table");
+    const outdated = within(rowNamed(outdatedTable, "design")).getByRole("switch");
+    expect(
+      outdated.getAttribute("aria-disabled") ?? outdated.getAttribute("data-disabled"),
+    ).not.toBe(null);
+    expect(
+      (outdated.getAttribute("aria-describedby") ?? "")
+        .split(" ")
+        .map((id) => document.getElementById(id)?.textContent),
+    ).toContain("Checking this link again…");
+    await user.click(outdated);
+    expect(screen.queryByRole("dialog", { name: "Link # design" })).toBeNull();
   });
 });
 
