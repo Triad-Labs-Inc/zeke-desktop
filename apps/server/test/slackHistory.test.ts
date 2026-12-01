@@ -15,6 +15,9 @@ import {
 import {
   ageSlackHistoryCopiesForTests,
   channelRowsForTests,
+  forgetPositionsForTests,
+  positionStateForTests,
+  slackJobsForTests,
   fillSlackHistoryHoldsForTests,
   holdSlackLockForTests,
   insertSlackPeopleForTests,
@@ -40,6 +43,7 @@ import {
   workspaceSlackLinksPath,
 } from "@zeke/shared";
 import { Deferred, Effect, Fiber } from "effect";
+import { sweepMessagePositions } from "../src/messagePositionsSweep.ts";
 import { CopyBroken, copyQueryFailure, type HistorySettings } from "../src/slack/slackHistory.ts";
 import { type FakeSlackMessage, signedEventRequest, slackEvents } from "./fakeSlack.ts";
 import {
@@ -2464,6 +2468,221 @@ describe("copying a linked Slack channel's history", () => {
             );
             const row = inbox.find((entry) => entry.id === held?.inboxId);
             assert.isTrue((row?.nextTryAt.getTime() ?? Infinity) <= Date.now() + 1000);
+          }),
+        undefined,
+        { history: smallSteps },
+      ),
+    timeout,
+  );
+});
+
+/** A Slack `ts` in microseconds (the six decimals of {@link at}). */
+const microsOf = (ts: string) => {
+  const [seconds = "0", fraction = "0"] = ts.split(".");
+  return BigInt(seconds) * 1_000_000n + BigInt(fraction);
+};
+
+/** Zeke's general channel's id, as Ada's channel list has it. */
+const generalOf = (team: SlackTeam) =>
+  Effect.gen(function* () {
+    const list = yield* expectJson(
+      yield* team.fetchSlack(workspaceChannelsPath(team.workspaceId), {
+        headers: bearer(team.ada.token),
+      }),
+      200,
+      ChannelList,
+    );
+    return list.channels.find((channel) => channel.isGeneral)?.id ?? "";
+  });
+
+/** Sends `text` as `session` in the channel, answering the saved message's id and Slack job. */
+const sendAs = (team: SlackTeam, session: TestSession, channelId: string, words: string) =>
+  onDatabase(
+    team.database,
+    Effect.gen(function* () {
+      const sent = yield* sendMessage(yield* accessOf(team, channelId, session), {
+        clientMessageId: crypto.randomUUID(),
+        text: words,
+        reply: null,
+      });
+      return { id: sent.message.id, slackJobId: sent.slackJobId };
+    }),
+  );
+
+/** Every row has a position, and ordering by position orders by sequence (rows come by sequence). */
+const assertSequenceOrder = (
+  rows: ReadonlyArray<{ readonly sequence: number; readonly position: number | null }>,
+) => {
+  assert.isTrue(rows.every((row) => row.position !== null));
+  assert.deepStrictEqual(
+    rows
+      .toSorted((left, right) => (left.position ?? 0) - (right.position ?? 0))
+      .map((row) => row.sequence),
+    rows.map((row) => row.sequence),
+  );
+};
+
+/** The history a test copies: two threads, one with a reply after the boundary. */
+const positionsHistory = [
+  text(1, "first"),
+  text(2, "a thread", { thread_ts: at(2), reply_count: 2 }),
+  text(3, "in the band", { thread_ts: at(2) }),
+  text(5, "newest", { thread_ts: at(5), reply_count: 1 }),
+  // After the boundary, before the link: above the band.
+  text(7, "after the boundary", { thread_ts: at(5) }),
+];
+
+describe("positions of a linked channel's messages", () => {
+  it.live(
+    "linked to an existing channel: copied history takes even slots by its time below the link's place, among Zeke's messages; replies after the boundary and live messages after it; nothing from before the link goes to Slack",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team, positionsHistory);
+            const generalId = yield* generalOf(team);
+            const before = [
+              yield* sendAs(team, team.ada, generalId, "zeke before one"),
+              yield* sendAs(team, team.ada, generalId, "zeke before two"),
+            ];
+            const linked = yield* link(team);
+            yield* deliver(team, event(team, text(10, "live one")));
+            yield* team.takeHistory();
+            yield* team.takeQueued();
+            const after = yield* sendAs(team, team.linus, linked.channelId, "zeke after");
+
+            const rows = yield* rowsOf(team, linked);
+            const [copy] = yield* copiesOf(team, linked);
+            const topRow = rows.find((row) => row.sequence === copy?.top);
+            assert.isDefined(copy?.topPosition);
+            assert.strictEqual(topRow?.position, copy?.topPosition);
+            const top = copy?.topPosition ?? 0;
+            const position = (words: string) =>
+              rows.find((row) => row.text === words)?.position ?? 0;
+            // Copied at or before the boundary: even, by Slack's time, below the link.
+            const band = rows.filter((row) => row.slackHistory);
+            assert.deepStrictEqual(
+              band.map((row) => row.text),
+              ["first", "a thread", "in the band", "newest"],
+            );
+            assert.isTrue(band.every((row) => (row.position ?? 0) % 2 === 0));
+            assert.isTrue(band.every((row) => (row.position ?? 0) < top));
+            assert.strictEqual(position("first"), Number(2n * microsOf(at(1))));
+            // Zeke's rows: odd; the copy's month-old history sits below what
+            // Zeke said before the link, by time.
+            for (const words of ["zeke before one", "zeke before two"]) {
+              assert.strictEqual(position(words) % 2, 1);
+              assert.isBelow(position("newest"), position(words));
+              assert.isBelow(position(words), top);
+            }
+            for (const words of ["after the boundary", "live one", "zeke after"]) {
+              assert.strictEqual(position(words) % 2, 1);
+              assert.isAbove(position(words), top);
+            }
+            // Within each thread, position order is sequence order.
+            for (const parentText of ["a thread", "newest"]) {
+              const parent = rows.find((row) => row.text === parentText);
+              assertSequenceOrder(
+                rows.filter((row) => row.id === parent?.id || row.parentMessageId === parent?.id),
+              );
+            }
+            // Zeke's own rows rise in sequence order.
+            assertSequenceOrder(rows.filter((row) => !row.slackHistory));
+
+            // Only the write after the link has a job to Slack: none of the
+            // messages from before it ever gets one.
+            const jobs = yield* onDatabase(team.database, slackJobsForTests(team.workspaceId));
+            assert.isDefined(after.slackJobId);
+            assert.deepStrictEqual(
+              jobs.map((job) => job.messageId),
+              [after.id],
+            );
+            for (const earlier of before) {
+              assert.isUndefined(earlier.slackJobId);
+            }
+          }),
+        undefined,
+        { history: smallSteps },
+      ),
+    timeout,
+  );
+
+  it.live(
+    "linked as a new channel: position order is sequence order over every row, as today's order",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team, positionsHistory);
+            const linked = yield* link(team, general, "new");
+            yield* deliver(team, event(team, text(10, "live one")));
+            yield* team.takeHistory();
+            yield* team.takeQueued();
+            yield* deliver(team, event(team, text(11, "live reply", { thread_ts: at(2) })));
+            yield* team.takeQueued();
+            yield* sendAs(team, team.linus, linked.channelId, "zeke after");
+            const rows = yield* rowsOf(team, linked);
+            assert.strictEqual(rows.length, 9);
+            assertSequenceOrder(rows);
+            assert.isTrue(
+              (yield* onDatabase(team.database, positionStateForTests(linked.channelId)))
+                .positionsReady,
+            );
+          }),
+        undefined,
+        { history: smallSteps },
+      ),
+    timeout,
+  );
+
+  it.live(
+    "the backfill of a linked channel from before positions gives the copied rows the slots the copy gives them, each copy its top position, and makes it ready",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team, positionsHistory);
+            const generalId = yield* generalOf(team);
+            yield* sendAs(team, team.ada, generalId, "zeke before");
+            const linked = yield* link(team);
+            yield* deliver(team, event(team, text(10, "live one")));
+            yield* team.takeHistory();
+            yield* team.takeQueued();
+            const copied = yield* rowsOf(team, linked);
+
+            yield* onDatabase(team.database, forgetPositionsForTests(linked.channelId));
+            const run = yield* sweepMessagePositions(team.database, {
+              batchSize: 2,
+              onlyWorkspaceIds: [team.workspaceId],
+            });
+            assert.strictEqual(run.channelsReady, 1);
+            const rows = yield* rowsOf(team, linked);
+            const band = (list: typeof rows) =>
+              list.filter((row) => row.slackHistory).map((row) => [row.id, row.position]);
+            assert.deepStrictEqual(band(rows), band(copied));
+            const [copy] = yield* copiesOf(team, linked);
+            assert.strictEqual(
+              copy?.topPosition,
+              rows.find((row) => row.sequence === copy?.top)?.position,
+            );
+            const zeke = rows.filter((row) => !row.slackHistory);
+            assertSequenceOrder(zeke);
+            assert.isTrue(zeke.every((row) => (row.position ?? 0) % 2 === 1));
+            assert.isTrue(
+              rows
+                .filter((row) => row.slackHistory)
+                .every((row) => (row.position ?? 0) < (copy?.topPosition ?? 0)),
+            );
+            assert.isTrue(
+              (yield* onDatabase(team.database, positionStateForTests(linked.channelId)))
+                .positionsReady,
+            );
+            // A live message after it places its own, above everything.
+            yield* deliver(team, event(team, text(12, "live after")));
+            yield* team.takeQueued();
+            const last = (yield* rowsOf(team, linked)).at(-1);
+            assert.strictEqual(last?.text, "live after");
+            assert.isAbove(last?.position ?? 0, Math.max(...rows.map((row) => row.position ?? 0)));
           }),
         undefined,
         { history: smallSteps },

@@ -10,6 +10,7 @@ import { Downloads } from "./Downloads.ts";
 import { connectReleaseDownloads } from "./downloads/releasesBucket.ts";
 import { sweepFiles, sweepSchedule } from "./files/fileRemoval.ts";
 import { runSweepsApart } from "./hourlySweeps.ts";
+import { sweepMessagePositions } from "./messagePositionsSweep.ts";
 import { connectMessageFiles } from "./files/messageFilesBucket.ts";
 import { FileStore } from "./FileStore.ts";
 import { handleRequest } from "./handleRequest.ts";
@@ -89,6 +90,7 @@ const makeDatabaseServices = (
       messageFiles: MessageFiles.fromDatabase(database),
       notificationSettings: NotificationSettings.fromDatabase(database),
       routingNotes: RoutingNotes.fromDatabase(database),
+      positionsSweep: sweepMessagePositions(database),
       slack: Slack.fromDatabase(database, {
         publicOrigin,
         setUp: slackSetUp,
@@ -114,6 +116,7 @@ const servicesWithoutDatabase = {
   messageFiles: MessageFiles.unavailable,
   notificationSettings: NotificationSettings.unavailable,
   routingNotes: RoutingNotes.unavailable,
+  positionsSweep: Effect.void,
   slack: Slack.unavailable,
 };
 
@@ -196,6 +199,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
       messageFiles,
       notificationSettings,
       routingNotes,
+      positionsSweep,
       slack,
     } =
       serverDatabase.kind === "none"
@@ -246,6 +250,8 @@ export default class Server extends Cloudflare.Worker<Server>()(
           ),
           slack.sweepInbox,
           slack.sweepHistory,
+          // Last: it spends what is left of its budget on messages' positions.
+          positionsSweep,
         ]),
       );
     }
