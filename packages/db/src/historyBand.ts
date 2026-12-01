@@ -149,6 +149,20 @@ export const copyOldestTs = (boundaryTs: string, nowMillis: number): string | un
 };
 
 /**
+ * Where a copy's replies stop (`slack_history_copies.replies_until`): the
+ * link's activation, by Postgres' clock at the link's write, as a Slack
+ * `ts`, five seconds late. A thread's reply posted before the link sent
+ * an event Zeke did not keep (only linked channels' events are stored),
+ * so the copy must take it; one posted after has a live event, which
+ * must write it (with its mentions and follows). The two clocks (Slack's
+ * `ts`, Postgres' `now()`) are both kept by NTP; the five seconds lean
+ * the other way on purpose: a reply posted in the seconds after the link
+ * is copied, so it reaches nobody as a mention, rather than lost for
+ * want of an event.
+ */
+export const historyRepliesUntil = sql`trunc(extract(epoch from now() + interval '5 seconds'), 6)::text`;
+
+/**
  * Inside a link's transaction, after the channel row's lock: reserves the
  * band for copying the Slack channel's messages from after `fromTs` (all
  * of them when `null`) up to the link's boundary, at most
@@ -188,6 +202,7 @@ export const reserveSlackHistory = (
         channelId: scope.channelId,
         top: noRoom ? latest + 1 : top,
         fromTs: input.fromTs,
+        repliesUntil: historyRepliesUntil,
         ...(noRoom ? { state: "failed" as const, failure: "no-room" as const } : {}),
       })
       .returning({ id: slackHistoryCopies.id })
@@ -288,6 +303,8 @@ export const resumeSlackHistoryCopies = (tx: Transaction, linkId: string) =>
       .set({
         state: "copying",
         failure: null,
+        // Replies posted while it was off sent no event Zeke kept.
+        repliesUntil: historyRepliesUntil,
         version: sql`${slackHistoryCopies.version} + 1`,
         movedAt: sql`now()`,
       })

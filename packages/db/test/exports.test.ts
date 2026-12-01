@@ -160,6 +160,7 @@ describe("@zeke/db exports", () => {
       "markThreadRead",
       "markUnsentFilesRemoving",
       "matchSlackPerson",
+      "namedMaxPeople",
       "nextSlackChannelsPersonRead",
       "pauseSlackChannelsRead",
       "pauseSlackLinkBoundaryReads",

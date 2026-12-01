@@ -96,13 +96,18 @@ import { activeMember, uuidShape } from "./workspaces.ts";
  * (`slackLinks.ts`), so a thread's replies can be newer than it and older
  * than the link: Slack sent no event for them that Zeke kept. So a reply
  * belongs to the copy by its parent's `ts`: the copy takes every reply of
- * every thread it reads. One at or before the boundary goes into the band
- * like any copied message; one after it takes the channel's next sequence
- * above the band (`SlackHistoryMessage.live`), in the thread's order, and
- * is a copied message in every other way: no mention row, no
- * `thread_reads`, its `created_at` its `ts`'s time, and it never moves
- * the link's `last_seen_ts`; the map makes a live event of the same reply
- * a no-op. A link made again walks on below its `fromTs`
+ * every thread it reads, up to the link's time (`replies_until`, see
+ * `historyRepliesUntil`; a later reply has a live event, which writes it
+ * after the thread is read). One at or before the boundary goes into the
+ * band like any copied message; one after it takes the channel's next
+ * sequence above the band (`SlackHistoryMessage.aboveBand`), in the
+ * thread's order, once its parent is known to be in Zeke, and is a copied
+ * message (no mention row, no `thread_reads`, its `created_at` its `ts`'s
+ * time, never moving the link's `last_seen_ts`) but for `slack_history`,
+ * which is false: the history line and the desktop's late inserts go by
+ * the band alone, and it sits among live messages, which the rooms tell
+ * apps of with a fact-free `ChannelMessage`. The map makes a live event of
+ * the same reply a no-op. A link made again walks on below its `fromTs`
  * to its `oldest_ts`, copying nothing there, to read the threads of
  * earlier messages that got replies while it was off (`latest_reply`
  * after `fromTs`, or unknown), from `fromTs` on.
@@ -189,6 +194,12 @@ export interface SlackHistoryCopy {
   readonly walkTs: string | null;
   /** Whether the main list is read down to where the copy stops. */
   readonly walkDone: boolean;
+  /**
+   * The newest reply `ts` the copy takes (the link's activation, see
+   * `historyRepliesUntil`), or `null` for every reply (a copy made before
+   * it was kept).
+   */
+  readonly repliesUntil: string | null;
   readonly threads: ReadonlyArray<SlackHistoryThread>;
   readonly version: number;
 }
@@ -247,6 +258,7 @@ export const findSlackHistoryCopy = (
         oldestTs: slackHistoryCopies.oldestTs,
         walkTs: slackHistoryCopies.walkTs,
         walkDone: slackHistoryCopies.walkDone,
+        repliesUntil: slackHistoryCopies.repliesUntil,
         threads: slackHistoryCopies.threads,
         version: slackHistoryCopies.version,
         waitedSeconds:
@@ -1032,7 +1044,7 @@ export interface SlackHistoryMessage {
    * written at the channel's next sequence, above the band, with every
    * other trait of a copied message.
    */
-  readonly live: boolean;
+  readonly aboveBand: boolean;
   /** Whether Slack shows replies under it: a parent deleted meanwhile is kept for them. */
   readonly hasReplies: boolean;
   /** Its standard emoji reactions, by who reacted. */
@@ -1175,7 +1187,7 @@ export const saveSlackHistoryStep = (
         const range = { ...copy, boundaryTs: copy.boundaryTs, oldestTs: copy.oldestTs };
         const wanted = input.messages.flatMap(
           (message): ReadonlyArray<{ message: SlackHistoryMessage; sequence: number | "next" }> => {
-            if (message.live) {
+            if (message.aboveBand) {
               return message.threadTs !== null && isSlackTsAfter(message.ts, range.boundaryTs)
                 ? [{ message, sequence: "next" }]
                 : [];
@@ -1330,10 +1342,22 @@ const writeCopied = (
         // as a parent deleted before the link: a tombstone with them.
         (deletedFirst.has(message.ts) && message.threadTs === null && message.hasReplies),
     );
+    // A reply above the band takes a sequence only once its parent is
+    // known to be in Zeke, so no sequence is handed out for a reply the
+    // parent filter below would drop.
+    const parentsHere = new Set(
+      waiting.filter(({ message }) => message.threadTs === null).map(({ message }) => message.ts),
+    );
+    const hasParent = (message: SlackHistoryMessage) =>
+      message.threadTs !== null &&
+      ((mapped.get(message.threadTs) ?? null) !== null || parentsHere.has(message.threadTs));
     for (const entry of waiting) {
       const message = deletedFirst.has(entry.message.ts)
         ? { ...entry.message, deleted: true }
         : entry.message;
+      if (entry.sequence === "next" && !hasParent(message)) {
+        continue;
+      }
       if (entry.sequence === "next") {
         liveSequence = (liveSequence ?? (yield* readLatestSequence(tx, scope))) + 1;
         fresh.push({ message, sequence: liveSequence });
@@ -1374,7 +1398,7 @@ const writeCopied = (
         change,
         deletedAt: message.deleted ? sql`now()` : null,
         // A reply after the boundary sits among live messages, above the band.
-        slackHistory: !message.live,
+        slackHistory: !message.aboveBand,
       };
     };
     const mentionsOf = (message: SlackHistoryMessage) =>
@@ -1499,7 +1523,12 @@ const writeCopied = (
       copied: inserted.size,
       change: summaries > 0 || inserted.size > 0 ? change : null,
       lowestMainSequence,
-      liveSequence: writtenMessages.some(({ message }) => message.live) ? liveSequence : null,
+      // The highest sequence written above the band, for the rooms' notice.
+      liveSequence: writtenMessages.reduce<number | null>(
+        (highest, { message, sequence }) =>
+          message.aboveBand && (highest === null || sequence > highest) ? sequence : highest,
+        null,
+      ),
       writtenTses: writtenMessages.map(({ message }) => message.ts),
     };
   });

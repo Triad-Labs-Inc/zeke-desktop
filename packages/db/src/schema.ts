@@ -2206,6 +2206,10 @@ export const slackReactions = pgTable(
  *   reply read.
  * - `untold_lowest` is the lowest main-list sequence written since the
  *   rooms were last told (null for none), so the next telling covers it.
+ * - `replies_until` is the Slack `ts` of the link's activation, five
+ *   seconds late (`historyRepliesUntil`): the copy takes a thread's
+ *   replies up to it, and leaves later ones to their live events. Null
+ *   for a copy made before it, which takes every reply.
  * - `version` counts the steps saved: a step saves only over the version
  *   it read, so a queue message delivered twice copies nothing twice.
  * - `moved_at` is when a step last saved; the hourly sweep sends a copy
@@ -2245,6 +2249,7 @@ export const slackHistoryCopies = pgTable(
     movedAt: timestamp("moved_at", { withTimezone: true }).defaultNow().notNull(),
     toldAt: timestamp("told_at", { withTimezone: true }),
     untoldLowest: bigint("untold_lowest", { mode: "number" }),
+    repliesUntil: text("replies_until"),
     doneAt: timestamp("done_at", { withTimezone: true }),
   },
   (table) => [

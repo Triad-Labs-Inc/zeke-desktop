@@ -352,9 +352,12 @@ by kind` per workspace stays under 1,000; past that a new event is tried
   older than the copied history was skipped." is a live reply to a
   thread older than 180 days: Zeke has no parent to put it under.
 - **Replies newer than the link's newest message.** A thread's replies
-  posted after the channel's newest top-level message, before the link,
-  are copied too: those after it are written as live messages, in the
-  thread's order, and can notify as a live reply would.
+  posted after the channel's newest top-level message but before the link
+  are copied too, after the rest of the history, in the thread's order:
+  as copied messages, they notify nobody and count as nobody's mention.
+  Replies posted after the link (`replies_until`, the link's time and five
+  seconds) come through their own Slack events once the copy has read
+  their thread, and notify as any live reply.
 - **A copy at 0% for a while** with `boundary_ts` null: its link has not
   read the Slack channel's newest message yet (the link shows "Needs
   attention" once a read failed). It starts in the first step after the

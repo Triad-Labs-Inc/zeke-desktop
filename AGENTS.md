@@ -3499,12 +3499,21 @@ channel, newest first, through the history queue. Running it is
   can be newer than it and older than the link, with no event Zeke kept.
   So a reply belongs to the copy by its parent's `ts`: the copy reads
   every reply of every thread it copies, to the thread's newest, from
-  the step after its parent's. One at or before the boundary goes into
-  the band; one after it at the channel's next sequence, above the band,
-  in the thread's order, as a copied message all the same (no mention
-  row, no `thread_reads`, dated by Slack, `<!here>` counting for nobody,
-  the rooms told a `ChannelMessage` with no facts, so nobody is
-  notified), never moving `last_seen_ts`. A link
+  the step after its parent's, up to the link's time (`replies_until`:
+  the link's activation by Postgres' clock, five seconds late,
+  `historyRepliesUntil`; later replies have live events, held for the
+  thread and written by the live path after the copied ones). One at or
+  before the boundary goes into the band; one after it, above the band:
+  a copied message (no mention row, no `thread_reads`, dated by Slack,
+  `<!here>` counting for nobody, never moving `last_seen_ts`) with two
+  exceptions: `slack_history` is false (the history line and the
+  desktop's late inserts go by the band alone, and it sits among live
+  messages), and the rooms hear it as a `ChannelMessage` with no facts
+  (`sent: null`, `tellHistoryRepliesWritten`, naming the highest one
+  written), so apps read it and nobody is notified. A copy that stops
+  tells the rows it had not told yet (`untold_lowest`) as one that ends
+  does. A saved replies cursor Slack refuses (`invalid_cursor`) reads
+  the thread again from its start. A link
   made again walks below its `fromTs` to `oldest_ts`, copying nothing
   there, for the threads of earlier messages with replies since
   (`latest_reply`), read from `fromTs` on.

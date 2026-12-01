@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "7c4418e6-0c18-499c-b1d6-45b3b265c00e",
+  "id": "adbce642-860f-49cf-a678-84a611a9597d",
   "prevIds": [
     "dd3d89f4-582f-4f93-ba37-4b751e7e35fa"
   ],
@@ -551,6 +551,22 @@
         "table": "slack_history_copies",
         "name": "untold_lowest",
         "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "replies_until",
+        "type": "text",
         "typeSchema": null,
         "notNull": false,
         "dimensions": 0,

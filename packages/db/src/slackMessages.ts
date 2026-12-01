@@ -1280,7 +1280,7 @@ export interface SlackPersonNamed {
 }
 
 /** The most Slack users a message's names are looked up for; the rest read as unknown. */
-const namedMaxPeople = 100;
+export const namedMaxPeople = 100;
 
 /**
  * The people of the linked channel's workspace that `slackUserIds` name, for

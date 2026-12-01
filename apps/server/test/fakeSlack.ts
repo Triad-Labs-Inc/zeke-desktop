@@ -273,6 +273,8 @@ export const makeFakeSlack = () => {
   const calls: Array<string> = [];
   /** Each `conversations.replies` call's cursor, `null` for a first page. */
   const repliesCursors: Array<string | null> = [];
+  /** Cursors carry the generation they were given in; `expireCursors` moves it on. */
+  const cursorGeneration = { value: 0 };
   const pictures = new Map<string, () => Response>();
   const picturesAsked: Array<string> = [];
   const rateLimited = new Map<string, number>();
@@ -544,10 +546,19 @@ export const makeFakeSlack = () => {
             const cursor = form.get("cursor");
             if (method === "conversations.replies") {
               repliesCursors.push(cursor);
+              // A cursor Slack no longer takes (one from before
+              // `expireCursors`, or one it never gave).
+              if (
+                cursor !== null &&
+                (!/^next:\d+@\d+$/.test(cursor) ||
+                  Number(cursor.split("@")[1]) !== cursorGeneration.value)
+              ) {
+                return json({ ok: false, error: "invalid_cursor" });
+              }
             }
             const offset =
               method === "conversations.replies" && cursor !== null && cursor.startsWith("next:")
-                ? Number(cursor.slice("next:".length))
+                ? Number(cursor.slice("next:".length).split("@")[0])
                 : 0;
             const chosen = matching.slice(offset, offset + limit);
             const more = matching.length > offset + limit;
@@ -557,7 +568,11 @@ export const makeFakeSlack = () => {
               has_more: more,
               pin_count: 0,
               ...(method === "conversations.replies"
-                ? { response_metadata: { next_cursor: more ? `next:${offset + limit}` : "" } }
+                ? {
+                    response_metadata: {
+                      next_cursor: more ? `next:${offset + limit}@${cursorGeneration.value}` : "",
+                    },
+                  }
                 : {}),
             });
           }
@@ -670,6 +685,8 @@ export const makeFakeSlack = () => {
     /** Every method called, in order: names only. */
     calls,
     repliesCursors,
+    /** Every `conversations.replies` cursor given so far stops working (`invalid_cursor`). */
+    expireCursors: () => void (cursorGeneration.value += 1),
     /** The Slack user whose token made each `users.list` call, in order. */
     listCallers,
     /**

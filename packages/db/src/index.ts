@@ -367,6 +367,7 @@ export {
   type SlackDeleteOutcome,
   type SlackEditOutcome,
   type SlackMapped,
+  namedMaxPeople,
   type SlackPersonNamed,
   type SlackReactionOutcome,
   SlackLinkChanged,
