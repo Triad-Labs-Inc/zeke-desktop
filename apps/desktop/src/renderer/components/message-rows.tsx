@@ -1128,6 +1128,8 @@ function RowBar({
       <MessageMoreMenu messageId={messageId}>
         {canEdit ? (
           <DropdownMenuItem
+            // The children hold the shortcut too: typeahead takes the label alone.
+            label="Edit message"
             disabled={editBlocked !== null}
             description={editBlocked}
             aria-keyshortcuts={editBlocked === null ? "E" : undefined}
@@ -1150,6 +1152,7 @@ function RowBar({
             <DropdownMenuSeparator className="mx-0 my-0" />
             <DropdownMenuItem
               variant="destructive"
+              label="Delete message…"
               disabled={deleteBlocked !== null}
               description={deleteBlocked}
               // Delete works too (`useListDeleting`); the hint shows Backspace alone.

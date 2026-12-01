@@ -99,7 +99,9 @@ type DropdownMenuItemProps = Omit<
  * to hold it, at least 30 high in a `size="sm"` content: the label, then
  * the description. The label names the item (`aria-labelledby`), the
  * description describes it (`aria-describedby`), and typeahead matches the
- * label alone (ui-sdk's `label`, the children when they are text). A
+ * label alone (ui-sdk's `label`: the one passed, else the children when
+ * they are text alone; children that also hold a `DropdownMenuShortcut`
+ * need `label` passed, or typeahead reads the shortcut too). A
  * disabled item fades its label only; the description stays at the full
  * muted colour, muted on a destructive item too, so it can be read. A
  * disabled item stays focusable, and Enter or a press does nothing.

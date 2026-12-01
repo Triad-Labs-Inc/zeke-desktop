@@ -668,7 +668,8 @@ UI SDK traps:
   off the menu. The content keeps to `--available-width` and
   `--available-height`, and UI SDK flips and shifts it on screen
   (`collisionPadding`). Its typeahead matches the label alone (UI SDK's
-  `label`).
+  `label`): pass `label` on an item whose children hold more than its
+  text, such as a `DropdownMenuShortcut`.
 - An alert dialog's confirming button (`AlertDialogAction`) takes the call
   as its `action`: the dialog stays open, the button pending, until the
   returned Promise settles.
