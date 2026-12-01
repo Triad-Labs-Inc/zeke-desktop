@@ -1805,10 +1805,9 @@ describe("copying a linked Slack channel's history", () => {
     timeout,
   );
 
-  // Enabled once the map is kept per Zeke channel (layer 4's last round):
-  // until then the second link's copy takes the first link's map rows for
-  // its own and skips what it should copy.
-  it.live.skip(
+  // The map is kept per Zeke channel: the first channel's rows are never
+  // the second link's, as a mapped message or a parent.
+  it.live(
     "linked to another channel after an unlink, the new channel's copy holds the whole history, a reply in an old thread and a new message included",
     () =>
       withSlackTeam(
@@ -1834,13 +1833,19 @@ describe("copying a linked Slack channel's history", () => {
             const [copy] = yield* copiesOf(team, second);
             assert.strictEqual(copy?.state, "done");
             const rows = yield* rowsOf(team, second);
+            // In Slack's order, a reply at its own time.
             assert.deepStrictEqual(shownTexts(rows), [
               "old thread",
               "old reply",
-              "reply while off",
               "three",
+              "reply while off",
               "new top",
             ]);
+            const parent = rows.find((row) => row.text === "old thread");
+            assert.deepStrictEqual(
+              rows.filter((row) => row.parentMessageId === parent?.id).map((row) => row.text),
+              ["old reply", "reply while off"],
+            );
           }),
         undefined,
         { history: smallSteps },
