@@ -241,6 +241,8 @@ describe("Settings › Slack › Channels", () => {
     );
     expect(rowNamed(table, "design").textContent).toContain("Not in ZekeNot linked");
     expect(rowNamed(table, "northwind").textContent).toContain("Shared with another company");
+    const shared = within(rowNamed(table, "northwind")).getByText("Shared with another company");
+    expect(shared.getAttribute("data-variant")).toBe("tag");
     // A private Zeke channel the person is not in is not named.
     expect(rowNamed(table, "board").textContent).toContain("A private channel");
     const switches = within(table).getAllByRole("switch");
