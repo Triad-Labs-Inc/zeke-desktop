@@ -2786,7 +2786,10 @@ the steps are the header of
 - A Slack workspace connects to one Zeke workspace at a time (the partial
   unique index on `slack_workspaces`), since events are routed by team.
 - A Slack write takes the workspace's Slack lock (`lockSlackOf`, an
-  advisory lock) after the actor's member row and before any Slack row:
+  advisory lock) after its member rows (the actor's; an admin's choice
+  of a member in the People tab locks that member's row in the same
+  statement, in user id order, so a removal cannot slip between the
+  check and the match) and before any Slack row:
   the first connection has no `slack_workspaces` row to lock, and two
   admins finishing at once for two Slack workspaces would each find none.
   Its place in the lock order is beside `lockMemberRows` in
@@ -2898,7 +2901,12 @@ the steps are the header of
   the next rematch for a race (it skips the Slack lock, so a rematch
   beside it can keep the match a moment; readers ask for an active
   member), and at the next
-  rematch once they are no longer active (a guest's end date). Matches
+  rematch once they are no longer active (a guest's end date). A match
+  that ended never comes back by itself: every write that makes someone
+  with no active row active (`setGuestAccessEnd` and `changeMemberRole`
+  for a lapsed guest, `acceptInvite`) ends their matches in the same
+  write, and the next rematch makes the account and email ones again;
+  an admin's choice locks the chosen member's row. Matches
   are worked out again lazily: after a read, after an event for that
   person, and before the People tab's first page without a search, once
   a minute at most (`rematched_at`, claimed in one statement before the

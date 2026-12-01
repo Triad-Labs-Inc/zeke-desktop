@@ -2,11 +2,14 @@ import { assert, describe, it } from "@effect/vitest";
 import { eq, sql } from "drizzle-orm";
 import { Deferred, Effect, Fiber } from "effect";
 import { Database, drizzleOf, inTransaction } from "../src/Database.ts";
-import { matchedUserIdsQuery } from "../src/slackPeople.ts";
+import { endSlackMatchesOf, matchedUserIdsQuery } from "../src/slackPeople.ts";
 import { lockSlackOf } from "../src/slackLock.ts";
 import {
+  acceptInvite,
+  changeMemberRole,
   claimSlackPeopleRead,
   createWorkspace,
+  createWorkspaceInvite,
   disconnectOwnSlackAccount,
   disconnectSlackWorkspace,
   findSlackConnection,
@@ -24,6 +27,7 @@ import {
   requestSlackPeopleRefresh,
   saveSlackPeoplePage,
   saveSlackPersonFromEvent,
+  setGuestAccessEnd,
   SlackAccountInUse,
   SlackAccountOnOtherTeam,
   SlackMatchMemberMissing,
@@ -1346,6 +1350,153 @@ describe("an admin's choice", () => {
           choice: { kind: "member", userId: guest },
         }).pipe(Effect.flip);
         assert.instanceOf(refused, SlackMatchMemberMissing);
+      }),
+    ),
+  );
+});
+
+describe("a match that ended with a member's access", () => {
+  it.live("an admin's choice waits for a removal of its member and is refused after it", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam;
+        const removed = yield* team.add("Removed", "member");
+        const teamId = newTeamId();
+        yield* connect(team, team.owner, {
+          purpose: "workspace",
+          teamId,
+          slackUserId: "U0000OWN01",
+        });
+        yield* readPages(team.workspaceId, [[person("U0000RMV01", { name: "Removed Example" })]]);
+        const [row] = yield* listAll(team, team.owner);
+        const ownerOf = yield* team.memberOf(team.owner);
+        const drizzle = drizzleOf(yield* Database);
+        const removing = yield* Deferred.make<void>();
+        // Another admin's removal of the member, as `removeWorkspaceMember`
+        // does it: their row locked, their matches ended, the row deleted,
+        // and the commit still to come while the choice runs.
+        const removal = yield* Effect.forkChild(
+          inTransaction(drizzle, (tx) =>
+            Effect.gen(function* () {
+              yield* tx.execute(
+                sql`select 1 from workspace_members
+                  where workspace_id = ${team.workspaceId}::uuid and user_id = ${removed}
+                  for update`,
+              );
+              yield* endSlackMatchesOf(tx, team.workspaceId, removed);
+              yield* tx.execute(
+                sql`delete from workspace_members
+                  where workspace_id = ${team.workspaceId}::uuid and user_id = ${removed}`,
+              );
+              yield* Deferred.succeed(removing, undefined);
+              yield* Effect.sleep("300 millis");
+            }),
+          ),
+        );
+        yield* Deferred.await(removing);
+        const refused = yield* matchSlackPerson(ownerOf, {
+          personId: row?.id ?? "",
+          choice: { kind: "member", userId: removed },
+        }).pipe(Effect.flip);
+        yield* Fiber.join(removal);
+        assert.instanceOf(refused, SlackMatchMemberMissing);
+
+        // Invited back later: nobody's hand matches them.
+        yield* addWorkspaceMemberForTests({
+          workspaceId: team.workspaceId,
+          userId: removed,
+          role: "member",
+        });
+        assert.isNull((yield* storedMatch(team.workspaceId, "U0000RMV01")).userId);
+      }),
+    ),
+  );
+
+  it.live("never comes back when a lapsed guest is extended, given a role or let in again", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam;
+        const extended = yield* team.add("Extended", "guest");
+        const promoted = yield* team.add("Promoted", "guest");
+        const invited = yield* team.add("Invited", "guest");
+        const withAccount = yield* team.add("With Account", "guest");
+        const stillActive = yield* team.add("Still Active", "guest");
+        const teamId = newTeamId();
+        yield* connect(team, team.owner, {
+          purpose: "workspace",
+          teamId,
+          slackUserId: "U0000OWN01",
+        });
+        yield* readPages(team.workspaceId, [
+          [
+            person("U0000EXT01", { name: "Extended Example" }),
+            person("U0000PRO01", { name: "Promoted Example" }),
+            person("U0000INV01", { name: "Invited Example" }),
+            person("U0000ACC01", { name: "Account Example" }),
+            person("U0000ACT01", { name: "Active Example" }),
+          ],
+        ]);
+        yield* connect(team, withAccount, { purpose: "own", teamId, slackUserId: "U0000ACC01" });
+        const ids = new Map((yield* listAll(team, team.owner)).map((row) => [row.name, row.id]));
+        const ownerOf = yield* team.memberOf(team.owner);
+        const byHand: ReadonlyArray<readonly [string, string]> = [
+          ["Extended Example", extended],
+          ["Promoted Example", promoted],
+          ["Invited Example", invited],
+          ["Active Example", stillActive],
+        ];
+        for (const [name, userId] of byHand) {
+          yield* matchSlackPerson(ownerOf, {
+            personId: ids.get(name) ?? "",
+            choice: { kind: "member", userId },
+          });
+        }
+        assert.strictEqual((yield* storedMatch(team.workspaceId, "U0000ACC01")).how, "account");
+
+        // Their end dates pass with no write, and no rematch runs meanwhile.
+        const drizzle = drizzleOf(yield* Database);
+        for (const userId of [extended, promoted, invited, withAccount]) {
+          yield* drizzle
+            .update(workspaceMembers)
+            .set({ accessEndsAt: sql`now() - interval '1 day'` })
+            .where(eq(workspaceMembers.userId, userId));
+        }
+        const nextWeek = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+        yield* setGuestAccessEnd(ownerOf, extended, nextWeek);
+        yield* setGuestAccessEnd(ownerOf, withAccount, null);
+        yield* changeMemberRole(ownerOf, promoted, "member");
+        const codeHash = `test-hash-${crypto.randomUUID()}`;
+        yield* createWorkspaceInvite(ownerOf, {
+          role: "member",
+          codeHash,
+          guestAccessEndsAt: null,
+        });
+        assert.isFalse((yield* acceptInvite({ codeHash, userId: invited })).alreadyMember);
+
+        // Each write ended the match that lapsed; an active guest's new
+        // date keeps theirs.
+        for (const slackUserId of ["U0000EXT01", "U0000PRO01", "U0000INV01", "U0000ACC01"]) {
+          assert.deepInclude(yield* storedMatch(team.workspaceId, slackUserId), {
+            userId: null,
+            how: "none",
+          });
+        }
+        yield* setGuestAccessEnd(ownerOf, stillActive, nextWeek);
+        assert.deepInclude(yield* storedMatch(team.workspaceId, "U0000ACT01"), {
+          userId: stillActive,
+          how: "admin",
+        });
+
+        // The next rematch brings back only what is true now: the account
+        // match, from the account row; nobody's hand.
+        yield* listAll(team, team.owner);
+        for (const slackUserId of ["U0000EXT01", "U0000PRO01", "U0000INV01"]) {
+          assert.isNull((yield* storedMatch(team.workspaceId, slackUserId)).userId);
+        }
+        assert.deepInclude(yield* storedMatch(team.workspaceId, "U0000ACC01"), {
+          userId: withAccount,
+          how: "account",
+        });
       }),
     ),
   );

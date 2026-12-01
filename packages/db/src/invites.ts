@@ -24,6 +24,7 @@ import {
   workspaceMembers,
   workspaces,
 } from "./schema.ts";
+import { endSlackMatchesOf } from "./slackPeople.ts";
 import {
   addToGeneralChannel,
   InvalidGuestAccessEnd,
@@ -432,6 +433,11 @@ export const acceptInvite = (input: {
           yield* addToGeneralChannel(tx, invite.workspaceId, input.userId);
         }
         yield* restoreConversations(tx, invite.workspaceId, input.userId);
+        // They had no active row: a Slack match to them is one that ended
+        // with their access (or a rematch's race with their removal), and
+        // must not come back with them (`endSlackMatchesOf`). Last, so the
+        // write holds no Slack row while it waits for a channel.
+        yield* endSlackMatchesOf(tx, invite.workspaceId, input.userId);
 
         if (isSingleUseInvite(invite.role)) {
           yield* tx

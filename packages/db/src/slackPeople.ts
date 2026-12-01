@@ -22,8 +22,8 @@ import {
 import { lockSlackOf } from "./slackLock.ts";
 import {
   activeMember,
-  lockActor,
-  type NotAWorkspaceMember,
+  lockMemberRows,
+  NotAWorkspaceMember,
   uuidShape,
   type WorkspaceMember,
   WorkspaceRoleNotAllowed,
@@ -61,6 +61,11 @@ import {
  *   once, or at the next rematch for a race with one.
  *   A later reader must still ask for an active member, never take
  *   `matched_user_id` alone: a guest's end date passes with no write.
+ *   So a match that ended that way never comes back by itself: every
+ *   write that makes someone with no active row active (an end date
+ *   extended or cleared, a lapsed guest's new role, accepting an invite)
+ *   ends their matches in the same write, and the next rematch makes
+ *   their account and email matches again from what is true then.
  * - A person Slack says is deleted (deactivated) is matched to nobody:
  *   every match of theirs ends, an admin's too, since the tab no longer
  *   lists them and the member could not be matched to anyone else. An
@@ -91,8 +96,10 @@ import {
  * Every write of `slack_people` takes the workspace's Slack lock
  * (`lockSlackOf` in `slackLock.ts`, the one the connection's writes take)
  * first, so two writes never take its rows in different orders. The lock
- * order is the one list in the header of `slackConnections.ts`: a member
- * row (`lockActor`), then the Slack lock, then the `slack_people_reads`
+ * order is the one list in the header of `slackConnections.ts`: member
+ * rows (the actor's, and for an admin's choice of a member that member's,
+ * locked together in user id order: {@link matchSlackPerson}), then the
+ * Slack lock, then the `slack_people_reads`
  * row, then `slack_people` rows; a finish of a connection takes the Slack
  * lock before its `slack_accounts` rows, and these after them. The
  * People tab's claim of a minute ({@link listSlackPeople}) is one
@@ -439,15 +446,20 @@ export const matchSlackAccountOf = (tx: Transaction, workspaceId: string, userId
   );
 
 /**
- * For a write that deletes `userId`'s member row (leaving, being removed),
- * inside its transaction, after `takeSlackTokensOf`: ends every match of
- * theirs, an admin's included, at once, or at the next rematch for a race.
- * One update through the people's matched-member index; it skips the
- * Slack lock, as that write does, and locks at most that one person's row,
- * after the member and account rows. So a rematch running beside it (which
- * read the member before the delete committed) can still leave a match to
- * the departed member, until the next rematch ends it: harmless, since
- * every reader asks for an active member.
+ * Ends every match of `userId`'s, an admin's included, inside a write that
+ * holds their member row: one that deletes it (leaving, being removed,
+ * after `takeSlackTokensOf`), and one that makes someone with no active row
+ * active (`setGuestAccessEnd` and `changeMemberRole` for a lapsed guest,
+ * `acceptInvite`), so a match that ended with their access never comes
+ * back with it (see the header). One update through the people's
+ * matched-member index; it skips the Slack lock, as those writes do, and
+ * locks at most that one person's row, after the member and account rows,
+ * as the writes' last step. A rematch running beside a delete (which read
+ * the member before it committed) can still leave an account or email
+ * match to the departed member, until the next rematch ends it or an
+ * invite accepted later ends it here: harmless meanwhile, since every
+ * reader asks for an active member. An admin's choice cannot: it locks
+ * the member's row ({@link matchSlackPerson}).
  */
 export const endSlackMatchesOf = (tx: Transaction, workspaceId: string, userId: string) =>
   tx
@@ -948,10 +960,24 @@ export const matchSlackPerson = (
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const actor = yield* lockActor(tx, member);
+        // The member a choice names is locked with the actor, in one
+        // statement in user id order, before the Slack lock (the lock order
+        // in `slackConnections.ts`): a removal of that member, which locks
+        // the same row, then either commits first (and the member reads as
+        // gone here) or waits for this match and ends it.
+        const named = input.choice.kind === "member" ? [input.choice.userId] : [];
+        const rows = yield* lockMemberRows(tx, member.workspaceId, [member.userId, ...named]);
+        const actor = rows.find((row) => row.userId === member.userId);
+        if (actor === undefined || !actor.isActive) {
+          return yield* new NotAWorkspaceMember();
+        }
         if (!canMatchSlackPeople(actor.role)) {
           return yield* new WorkspaceRoleNotAllowed();
         }
+        const namedActive = rows.some(
+          (row) =>
+            input.choice.kind === "member" && row.userId === input.choice.userId && row.isActive,
+        );
         if (!uuidShape.test(input.personId)) {
           return yield* new SlackPersonMissing();
         }
@@ -983,7 +1009,13 @@ export const matchSlackPerson = (
         ) {
           return yield* new SlackPersonMissing();
         }
-        const changed = yield* applyChoice(tx, member.workspaceId, person, input.choice);
+        const changed = yield* applyChoice(
+          tx,
+          member.workspaceId,
+          person,
+          input.choice,
+          namedActive,
+        );
         const [row] = yield* peopleWithMembers(tx)
           .where(eq(slackPeople.id, person.id))
           .pipe(Effect.mapError(toDatabaseError));
@@ -1007,6 +1039,8 @@ const applyChoice = (
     readonly adminUnmatched: boolean;
   },
   choice: SlackPersonChoice,
+  /** Whether the member `choice` names has a row, locked by the caller, and is active. */
+  namedActive: boolean,
 ): Effect.Effect<boolean, SlackMatchMemberMissing | SlackMemberMatched | DatabaseError> =>
   Effect.gen(function* () {
     const setPerson = (values: Partial<typeof slackPeople.$inferInsert>) =>
@@ -1050,19 +1084,9 @@ const applyChoice = (
     }
     const { userId } = choice;
     // An inactive member is refused even when the person is matched to them
-    // already (a guest whose end date passed with no write).
-    const [target] = yield* tx
-      .select({ userId: workspaceMembers.userId })
-      .from(workspaceMembers)
-      .where(
-        and(
-          eq(workspaceMembers.workspaceId, workspaceId),
-          eq(workspaceMembers.userId, userId),
-          activeMember,
-        ),
-      )
-      .pipe(Effect.mapError(toDatabaseError));
-    if (target === undefined) {
+    // already (a guest whose end date passed with no write). Their row is
+    // locked, so they stay as read until this write commits.
+    if (!namedActive) {
       return yield* new SlackMatchMemberMissing();
     }
     if (person.matchedUserId === userId && person.match !== "none") {

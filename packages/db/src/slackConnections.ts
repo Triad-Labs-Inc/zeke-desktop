@@ -109,7 +109,11 @@ import {
  * Lock order, extending the one beside `lockMemberRows`, kept by every
  * Slack write (here and in `slackPeople.ts`):
  *
- * 1. a member row (`lockActor`);
+ * 1. member rows (`lockMemberRows`): the actor's (`lockActor`), and for
+ *    an admin's choice of a member in the People tab
+ *    (`matchSlackPerson`) that member's too, in the same statement, in
+ *    user id order, so a removal of that member cannot slip between the
+ *    check and the match;
  * 2. the workspace's Slack lock ({@link lockSlackOf} in `slackLock.ts`,
  *    an advisory lock);
  * 3. `slack_oauth_attempts` rows, in `id` order;
@@ -123,7 +127,11 @@ import {
  * earlier one. The Slack lock is there because the
  * first connection has no `slack_workspaces` row to lock: two admins
  * finishing at once for two Slack workspaces would each find none, and
- * the second would take the workspace over. The events and
+ * the second would take the workspace over. A write that makes someone
+ * with no active row active (an end date extended, a lapsed guest's new
+ * role, an invite accepted) ends their `slack_people` matches after their
+ * member row, skipping the Slack lock, as a removal does
+ * (`endSlackMatchesOf`). The events and
  * {@link markSlackAccountDead} skip the member row and the Slack lock. A
  * member's leaving or removal ({@link takeSlackTokensOf}) holds member
  * rows but not the Slack lock, so a disconnect, the events and the sweep
