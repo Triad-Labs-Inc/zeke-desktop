@@ -1969,44 +1969,48 @@ describe("live sync's safe side: privacy, order and failures", () => {
             [null],
           );
           assert.deepStrictEqual(yield* mainList(team, linked), []);
-          yield* onDatabase(
-            team.database,
-            applySlackChannelEvent({
-              teamId,
-              event: { kind: "archived", slackChannelId: general, archived: false },
-              eventTime: Math.floor(Date.now() / 1000) + 1,
-            }),
-          );
-          // Made private (as a read sees it) while Slack answers: the write
-          // finds the link changed, tries again, and then turns it off.
-          team.slack.afterCall("users.info", asked() + 1, () =>
-            Effect.runPromise(
-              onDatabase(
-                team.database,
-                markSlackChannelPrivateForTests({
-                  workspaceId: team.workspaceId,
-                  slackChannelId: general,
-                }),
-              ),
-            ),
-          );
-          const changed = yield* deliverAndTake(
-            team,
-            message(team, { user: "U0000NEW02", text: "Private meanwhile", ts: live(2) }),
-          );
-          assert.isNumber(changed[0]?.retryInSeconds);
-          assert.deepStrictEqual(yield* mainList(team, linked), []);
-          yield* team.slackService.takeEvents(
-            yield* onDatabase(team.database, makeSlackEventsDueForTests(team.workspaceId)),
-          );
-          assert.deepStrictEqual(yield* mainList(team, linked), []);
-          assert.isUndefined(
-            yield* onDatabase(
-              team.database,
-              findLinkedChannel({ teamId, slackChannelId: general }),
-            ),
-          );
         }),
+      ).pipe(
+        // Only a channel read unarchives: the next case takes a team of its own.
+        Effect.andThen(
+          withSlackTeam((team) =>
+            Effect.gen(function* () {
+              const teamId = team.slack.teams.test.id;
+              const linked = yield* linkGeneral(team);
+              team.slack.addUser({ id: "U0000NEW02", teamId, realName: "Newcomer 02" });
+              const asked = () => team.slack.calls.filter((call) => call === "users.info").length;
+              // Made private (as a read sees it) while Slack answers: the write
+              // finds the link changed, tries again, and then turns it off.
+              team.slack.afterCall("users.info", asked() + 1, () =>
+                Effect.runPromise(
+                  onDatabase(
+                    team.database,
+                    markSlackChannelPrivateForTests({
+                      workspaceId: team.workspaceId,
+                      slackChannelId: general,
+                    }),
+                  ),
+                ),
+              );
+              const changed = yield* deliverAndTake(
+                team,
+                message(team, { user: "U0000NEW02", text: "Private meanwhile", ts: live(2) }),
+              );
+              assert.isNumber(changed[0]?.retryInSeconds);
+              assert.deepStrictEqual(yield* mainList(team, linked), []);
+              yield* team.slackService.takeEvents(
+                yield* onDatabase(team.database, makeSlackEventsDueForTests(team.workspaceId)),
+              );
+              assert.deepStrictEqual(yield* mainList(team, linked), []);
+              assert.isUndefined(
+                yield* onDatabase(
+                  team.database,
+                  findLinkedChannel({ teamId, slackChannelId: general }),
+                ),
+              );
+            }),
+          ),
+        ),
       ),
     timeout,
   );
