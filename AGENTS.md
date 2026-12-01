@@ -428,10 +428,32 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
   address. See `docs/operations/dev-tunnel.md`.
 - `pnpm check`: format check, lint, type-check, tests and build, as CI runs
   them. The database tests need `pnpm db:up` and `pnpm db:migrate` first.
-  Turborepo runs the database tests beside the desktop tests, whose jsdom
+  Turborepo starts every package's tests at once (no `^test` in
+  `turbo.json`), the database tests beside the desktop tests, whose jsdom
   workers fill every core: a database test of many serial round trips
   (a race run for twenty rounds, a loop up to a limit) takes several
-  times longer there than alone, so give it `timeout * 3`.
+  times longer there than alone, so give it `timeout * 3`. What keeps the
+  run short, and must stay so:
+  - The server, db and shared tests share each worker's module graph
+    (`isolate: false` in their `vitest.config.ts`), so no test there
+    mocks a module or stubs a global or an environment variable, and every
+    spy is restored after its test. The desktop tests stay isolated:
+    modules there keep state across files and tests mock modules.
+  - A route test's server holds one database pool and one Better Auth
+    pool for the test (`makeSignInServer`, with `makeScopedDatabaseForTests`
+    and `makeScopedAuthDatabaseForTests`): the shipped per-request pools
+    opened a Postgres connection per request, about 16,000 a run, and Postgres
+    spent as much CPU on them as the tests did.
+  - A plan test (`EXPLAIN`) runs in `atPlanDatabase`, a migrated database
+    of its own, and calls `analyzePlanDatabase` before it explains. Never
+    reindex or analyze the shared database for a plan: other files churn
+    it, and plans flaked. Give a plan a fixture where the index it asserts
+    wins clearly, not by a near tie that random ids can flip.
+  - CI's runner has two CPUs, so Vitest's default (one fewer worker than
+    CPUs) is one worker. The desktop tests take at least two; the server
+    and db tests at most four, as they share the one Postgres. CI's test
+    step keeps temporary files on tmpfs (`TMPDIR=/dev/shm`), where the
+    cache tests' disk syncs cost nothing.
 - `pnpm format`: rewrite files with Prettier.
 - `pnpm typecheck`: TypeScript 7 through `effect-tsgo tsc`, which adds
   Effect's diagnostics (a floating Effect is an error). Settings live in the
