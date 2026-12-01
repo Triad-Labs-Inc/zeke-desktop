@@ -113,7 +113,8 @@ import {
  * Slack write (here, in `slackPeople.ts`, `slackPeopleReads.ts`,
  * `slackChannels.ts`, `slackChannelReads.ts`, `slackLinks.ts`,
  * `historyBand.ts`, `slackMessages.ts`, `slackAuthors.ts`,
- * `slackHistory.ts`, `slackOutbound.ts` and `slackFiles.ts`):
+ * `slackHistory.ts`, `slackOutbound.ts`, `slackFiles.ts` and
+ * `slackReadMarks.ts`):
  *
  * 1. member rows (`lockMemberRows`): the actor's (`lockActor`), plus
  *    for an admin's choice of a member in the People tab
@@ -151,6 +152,10 @@ import {
  *     rows (whose "channel lock" is the channel row of step 2);
  * 17. `slack_history_holds` rows, then the `slack_inbox` rows they name
  *     (live events held for a history copy).
+ * 18. `slack_read_marks` rows (`slackReadMarks.ts`): a claim takes the
+ *     person's `channel_members` row (key share) first, then its row, the
+ *     order in which leaving the channel deletes it; no other Slack step
+ *     is taken in the same transaction.
  *
  * A write skips the steps it does not need and never goes back to an
  * earlier one. The channel writes that touch many of these, in that
