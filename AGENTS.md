@@ -3500,8 +3500,11 @@ channel, newest first, through the history queue. Running it is
   So a reply belongs to the copy by its parent's `ts`: the copy reads
   every reply of every thread it copies, to the thread's newest, from
   the step after its parent's. One at or before the boundary goes into
-  the band; one after it goes through the live write
-  (`writeCopiedReply`), in the thread's order, above the band. A link
+  the band; one after it at the channel's next sequence, above the band,
+  in the thread's order, as a copied message all the same (no mention
+  row, no `thread_reads`, dated by Slack, `<!here>` counting for nobody,
+  the rooms told a `ChannelMessage` with no facts, so nobody is
+  notified), never moving `last_seen_ts`. A link
   made again walks below its `fromTs` to `oldest_ts`, copying nothing
   there, for the threads of earlier messages with replies since
   (`latest_reply`), read from `fromTs` on.
@@ -3554,7 +3557,9 @@ channel, newest first, through the history queue. Running it is
   active at the step's write, read under share locks of their
   `slack_people` rows in `id` order (`lockLinkedWithAuthors`, as
   `lockLinked` reads a live author), never the server's earlier read
-  (`findSlackAuthors`, kept for the texts' mentions); a later match
+  (`findSlackAuthors`, which reads a page's authors and reactors by
+  Slack user or bot id, kept to choose which ones to read from Slack);
+  a later match
   change rewrites copied rows like any (`rewriteSlackAuthors` goes by
   `slack_author_id`).
 - A copy never writes into a link that no longer receives. Every write
@@ -3584,8 +3589,9 @@ channel, newest first, through the history queue. Running it is
   after the later of its earlier boundary and `last_seen_ts` (which live
   inserts move); an earlier copy the unlink stopped goes on in its own
   band.
-- Messages of files alone are skipped, as live does: nothing is kept for
-  the files layer.
+- A message of files alone is not copied, as live does, but it keeps a
+  skipped map row (`skipped_at`) for the files layer, and a reply to it
+  settles.
 
 ### Slack in the desktop app
 
