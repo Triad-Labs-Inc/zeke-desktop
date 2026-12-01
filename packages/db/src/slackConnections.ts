@@ -149,7 +149,8 @@ import {
  * writes the read's row, the person reads, the channels, departures and
  * memberships, the links); a channel id that changes (`mergeChannelIds`,
  * inside that event: the channel rows, then the departures moved, the
- * memberships, the links; the id update or delete cascades into
+ * memberships, the links, then the map and the history holds moved; the
+ * id update or delete cascades into
  * memberships and links ahead of the departures, which cannot deadlock:
  * every writer of departures or channel rows holds the Slack lock, and
  * the writes without it, an account ending, touch neither and take

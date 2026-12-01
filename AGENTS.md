@@ -3475,7 +3475,11 @@ channel, newest first, through the history queue. Running it is
   a second later). For a public Zeke channel each step asks Slack first
   whether the channel is private now (`conversations.info`, one call a
   step), and a link Zeke read as private to a public channel is turned
-  off before anything is read: both stop the copy as `now-private`.
+  off before anything is read: both stop the copy as `now-private`. A
+  Slack channel that takes a new id (`mergeChannelIds`) moves its link,
+  its map and its history holds: a step found under the old id writes
+  nothing (`changed`) and comes back, and every step reads the link's id
+  afresh, so nothing is copied twice.
 - A copied message is a message from Slack as live writes it, with
   `slack_history` set and its `created_at` the `ts`'s own time; its
   mentions show but count for nobody (no `message_mentions` row, no

@@ -1,7 +1,18 @@
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
 import { maxReactionsPerMessage } from "@zeke/shared/reactionEmoji";
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
-import { type AnyColumn, and, asc, eq, inArray, lt, notInArray, or, sql } from "drizzle-orm";
+import {
+  type AnyColumn,
+  and,
+  asc,
+  eq,
+  inArray,
+  lt,
+  notInArray,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import { Clock, Effect } from "effect";
 import {
   Database,
@@ -277,7 +288,7 @@ export type ClosedLinkFailure = Extract<
  * connected workspace, its Slack channel not deleted, archived or gone
  * (the rule of `findLinkedChannel`).
  */
-const linkReceives = (linkId: AnyColumn) => sql`exists (
+const linkReceives = (linkId: AnyColumn | SQL) => sql`exists (
   select 1 from ${slackLinks} as link
   join ${slackWorkspaces} as connected
     on connected.workspace_id = link.workspace_id and connected.status = 'connected'
@@ -406,7 +417,18 @@ const closedUnderLock = <C>(
       return { kind: "open", channel } as const;
     }
     // The lock answers nothing for a link turned off and for a Slack
-    // channel closed alike: which one is read again.
+    // channel closed alike, and for a link whose Slack channel took a new
+    // id since the step found it (`mergeChannelIds` moves the link and its
+    // map): that one still receives, and the step finds it again.
+    const [now] = yield* tx
+      .execute<{ readonly receives: boolean }>(
+        sql`select ${linkReceives(sql`${linked.linkId}::uuid`)} as receives`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    if (now?.receives === true) {
+      return { kind: "changed" } as const;
+    }
     const failure: ClosedLinkFailure = (yield* slackChannelOpen(tx, linked))
       ? "unlinked"
       : "slack-channel-closed";

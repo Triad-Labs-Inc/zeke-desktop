@@ -18,6 +18,7 @@ import {
   markSlackChannelPrivateForTests,
   setSlackLinkBoundaryForTests,
   skippedSlackMessagesForTests,
+  slackMessageMapForTests,
   slackHistoryCopiesForTests,
   slackHistoryHoldsForTests,
   slackInboxRowsForTests,
@@ -1568,6 +1569,84 @@ describe("copying a linked Slack channel's history", () => {
               (yield* rowsOf(team, linked)).filter((row) => row.slackHistory),
               [],
             );
+          }),
+        undefined,
+        { history: smallSteps },
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a Slack channel id that changes mid-copy: a step found with the old id writes nothing and comes back, and the copy goes on under the new id, nothing twice",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const teamId = team.slack.teams.test.id;
+            const { ada, linus } = team.slack.people;
+            const oldId = "C0000HIS01";
+            const newId = "C0000HIS02";
+            const messages = [1, 2, 3, 4, 5, 6].map((n) => text(n, `message ${n}`));
+            yield* setUp(team, messages, {
+              id: oldId,
+              isPrivate: true,
+              members: [ada.id, linus.id, dana],
+            });
+            const linked = yield* link(team, oldId, "new");
+            const [copyId = ""] = team.historyQueued;
+            assert.deepStrictEqual(yield* team.takeHistory(1), [{ kind: "next" }]);
+            const found = yield* onDatabase(team.database, findSlackHistoryCopy(copyId));
+            assert.strictEqual(found?.kind, "started");
+
+            // Shared with another company: Slack gives the channel a new id.
+            team.slack.removeChannel(oldId);
+            team.slack.addChannel({
+              id: newId,
+              teamId,
+              name: "history",
+              isPrivate: true,
+              isShared: true,
+              members: [ada.id, linus.id, dana],
+            });
+            for (const message of messages) {
+              team.slack.addMessage(newId, message);
+            }
+            yield* deliver(
+              team,
+              slackEvents.channel(teamId, {
+                type: "channel_id_changed",
+                old_channel_id: oldId,
+                new_channel_id: newId,
+                event_ts: `${base + 40}.000000`,
+              }),
+            );
+            if (found?.kind === "started") {
+              const saved = yield* onDatabase(
+                team.database,
+                saveSlackHistoryStep(found.linked, {
+                  copyId,
+                  version: found.copy.version,
+                  messages: [],
+                  skipped: [],
+                  walkTs: found.copy.walkTs,
+                  walkDone: false,
+                  threads: [],
+                  done: false,
+                }),
+              );
+              assert.deepStrictEqual(saved, { kind: "changed" });
+            }
+            yield* team.takeHistory();
+            const [copy] = yield* copiesOf(team, linked);
+            assert.strictEqual(copy?.state, "done");
+            const texts = shownTexts(yield* rowsOf(team, linked));
+            assert.deepStrictEqual(
+              texts,
+              messages.map((message) => message.text),
+            );
+            const map = yield* onDatabase(team.database, slackMessageMapForTests(team.workspaceId));
+            assert.isTrue(map.length >= messages.length);
+            assert.isTrue(map.every(([slackChannelId]) => slackChannelId === newId));
           }),
         undefined,
         { history: smallSteps },

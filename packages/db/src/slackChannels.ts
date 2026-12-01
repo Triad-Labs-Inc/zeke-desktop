@@ -21,6 +21,7 @@ import {
   slackChannelNameMaxLength,
   slackChannelReads,
   slackChannels,
+  slackHistoryHolds,
   slackLinks,
   slackMessages,
   slackWorkspaces,
@@ -1253,6 +1254,18 @@ const mergeChannelIds = (
               and "taken"."slack_channel_id" = ${newChannelId}
               and "taken"."channel_id" = ${slackMessages.channelId}
               and "taken"."slack_ts" = ${slackMessages.slackTs})`,
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    // The live events held for the history copy follow the map (step 17),
+    // so the copy's steps, which read the link's new id, release them.
+    yield* tx
+      .update(slackHistoryHolds)
+      .set({ slackChannelId: newChannelId })
+      .where(
+        and(
+          eq(slackHistoryHolds.workspaceId, workspaceId),
+          eq(slackHistoryHolds.slackChannelId, oldChannelId),
         ),
       )
       .pipe(Effect.mapError(toDatabaseError));
