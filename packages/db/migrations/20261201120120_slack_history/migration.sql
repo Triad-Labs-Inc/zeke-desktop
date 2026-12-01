@@ -19,7 +19,9 @@ CREATE TABLE "slack_history_copies" (
 	"told_at" timestamp with time zone,
 	"untold_lowest" bigint,
 	"replies_until" text NOT NULL,
+	"waiting" text,
 	"done_at" timestamp with time zone,
+	CONSTRAINT "slack_history_copies_waiting_check" CHECK ("waiting" is null or "waiting" in ('rate-limited', 'no-reader', 'channel-closed')),
 	CONSTRAINT "slack_history_copies_state_check" CHECK ("state" in ('queued', 'copying', 'done', 'failed')),
 	CONSTRAINT "slack_history_copies_failure_check" CHECK (("state" = 'failed') = ("failure" is not null)),
 	CONSTRAINT "slack_history_copies_top_check" CHECK ("top" >= 1),
@@ -37,11 +39,22 @@ CREATE TABLE "slack_history_holds" (
 	CONSTRAINT "slack_history_holds_kind_check" CHECK ("kind" in ('message', 'thread'))
 );
 --> statement-breakpoint
+CREATE TABLE "slack_live_reads_waiting" (
+	"workspace_id" uuid,
+	"method" text,
+	"since" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "slack_live_reads_waiting_pkey" PRIMARY KEY("workspace_id","method"),
+	CONSTRAINT "slack_live_reads_waiting_method_check" CHECK ("method" ~ '^[a-z]+\.[A-Za-z.]+$')
+);
+--> statement-breakpoint
 ALTER TABLE "messages" ADD COLUMN "slack_history" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "messages" ADD COLUMN "copied_from_slack" boolean DEFAULT false NOT NULL;--> statement-breakpoint
 CREATE INDEX "slack_history_copies_link_idx" ON "slack_history_copies" ("link_id","created_at");--> statement-breakpoint
+CREATE INDEX "slack_history_copies_channel_idx" ON "slack_history_copies" ("channel_id","workspace_id");--> statement-breakpoint
 CREATE INDEX "slack_history_copies_due_idx" ON "slack_history_copies" ("moved_at") WHERE "state" in ('queued', 'copying');--> statement-breakpoint
 CREATE INDEX "slack_history_holds_held_idx" ON "slack_history_holds" ("workspace_id","slack_channel_id","held_ts");--> statement-breakpoint
 ALTER TABLE "slack_history_copies" ADD CONSTRAINT "slack_history_copies_link_id_slack_links_id_fkey" FOREIGN KEY ("link_id") REFERENCES "slack_links"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "slack_history_copies" ADD CONSTRAINT "slack_history_copies_channel_fkey" FOREIGN KEY ("channel_id","workspace_id") REFERENCES "channels"("id","workspace_id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "slack_history_holds" ADD CONSTRAINT "slack_history_holds_inbox_id_slack_inbox_id_fkey" FOREIGN KEY ("inbox_id") REFERENCES "slack_inbox"("id") ON DELETE CASCADE;--> statement-breakpoint
-ALTER TABLE "slack_history_holds" ADD CONSTRAINT "slack_history_holds_workspace_id_workspaces_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "workspaces"("id") ON DELETE CASCADE;
+ALTER TABLE "slack_history_holds" ADD CONSTRAINT "slack_history_holds_workspace_id_workspaces_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "workspaces"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "slack_live_reads_waiting" ADD CONSTRAINT "slack_live_reads_waiting_workspace_id_workspaces_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "workspaces"("id") ON DELETE CASCADE;

@@ -642,6 +642,12 @@ export const Message = Schema.TaggedStruct("Message", {
    * not.
    */
   slackHistory: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Any message the Slack history copy wrote, in its band or above it,
+   * sent only as `true`: it never counts as unread nor carries the "NEW"
+   * line. Missing means not.
+   */
+  copiedFromSlack: Schema.optionalKey(Schema.Boolean),
 });
 
 export type Message = typeof Message.Type;

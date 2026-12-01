@@ -1280,14 +1280,19 @@ export const findLinkedChannel = (input: {
  * that our own queue message carried. The same rules as
  * {@link findLinkedChannel}: when the link no longer receives messages,
  * answers why instead, `unlinked` (the link is not active, or its
- * workspace is not connected) or `slack-channel-closed` (its Slack channel
- * is deleted, archived or `gone`), so a copy never writes into it. One
+ * workspace is not connected), `slack-channel-closed` (its Slack channel
+ * is deleted) or `slack-channel-paused` (archived, or `gone`: it may come
+ * back), so a copy never writes into it. One
  * statement through the primary keys and the connected team's row. Never
  * exported from the package.
  */
 export const findLinkedChannelOfLink = (
   linkId: string,
-): Effect.Effect<LinkedChannel | "unlinked" | "slack-channel-closed", DatabaseError, Database> =>
+): Effect.Effect<
+  LinkedChannel | "unlinked" | "slack-channel-closed" | "slack-channel-paused",
+  DatabaseError,
+  Database
+> =>
   Effect.gen(function* () {
     if (!uuidShape.test(linkId)) {
       return "unlinked";
@@ -1306,6 +1311,7 @@ export const findLinkedChannelOfLink = (
         slackChannelPrivate: sql<boolean>`coalesce(${slackChannels.isPrivate}, false)`,
         receives: sql<boolean>`coalesce(not (${slackChannels.gone} or ${slackChannels.isDeleted}
           or ${slackChannels.isArchived}), false)`,
+        deleted: sql<boolean>`coalesce(${slackChannels.isDeleted}, false)`,
       })
       .from(slackLinks)
       .innerJoin(
@@ -1334,6 +1340,11 @@ export const findLinkedChannelOfLink = (
     if (row === undefined) {
       return "unlinked";
     }
-    const { receives, ...fields } = row;
-    return receives ? new LinkedChannel(fields) : "slack-channel-closed";
+    const { receives, deleted, ...fields } = row;
+    if (receives) {
+      return new LinkedChannel(fields);
+    }
+    // A deleted Slack channel is for good; an archived one, or one the last
+    // read did not see, may come back.
+    return deleted ? "slack-channel-closed" : "slack-channel-paused";
   }).pipe(Effect.withSpan("findLinkedChannelOfLink"));

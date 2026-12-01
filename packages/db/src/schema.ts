@@ -16,7 +16,7 @@ import {
   previewKinds,
 } from "@zeke/shared/messageFileRules";
 import { slackUnlinkReasons } from "@zeke/shared/slackChannelLimits";
-import { slackHistoryFailures } from "@zeke/shared/slackHistoryFailures";
+import { slackHistoryFailures, slackHistoryWaitings } from "@zeke/shared/slackHistoryFailures";
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import { grantableRoles } from "@zeke/shared/workspacePermissions";
 import { defineRelationsPart, sql } from "drizzle-orm";
@@ -113,6 +113,9 @@ export const slackHistoryStates = ["queued", "copying", "done", "failed"] as con
 
 /** Why a Slack history copy failed (`slack_history_copies.failure`): the shared list says each. */
 export { slackHistoryFailures };
+
+/** Why a copy still to do is not moving (`slack_history_copies.waiting`). */
+export { slackHistoryWaitings };
 
 /**
  * What a held live event waits for (`slack_history_holds.kind`): the copy
@@ -770,10 +773,13 @@ const mainListCondition = (parentMessageId: AnyPgColumn, alsoInChannel: AnyPgCol
  * may leave it with too, as a message sent with files. Reads answer no
  * count for a deleted row. A Worker from before it writes the default, 0.
  *
- * `slack_history` is set on a message the Slack history copy wrote
- * (`slackHistory.ts`), so the window draws "History from Slack" above the
- * oldest one; false for every other message. A Worker from before it
- * writes the default.
+ * `slack_history` is set on a message the Slack history copy wrote into
+ * its band (`slackHistory.ts`), so the window draws "History from Slack"
+ * above the oldest one; false for every other message. `copied_from_slack`
+ * is set on every message the copy wrote, in its band or above it (a
+ * thread's reply after the boundary, posted before the link): history is
+ * never unread (`unreadCountOf`) and never carries the "NEW" line. A
+ * Worker from before them writes the defaults.
  */
 export const messages = pgTable(
   "messages",
@@ -808,6 +814,7 @@ export const messages = pgTable(
       onDelete: "set null",
     }),
     slackHistory: boolean("slack_history").default(false).notNull(),
+    copiedFromSlack: boolean("copied_from_slack").default(false).notNull(),
   },
   (table) => [
     // Like `channel_members`: the channel and the row always belong to the
@@ -2206,6 +2213,10 @@ export const slackReactions = pgTable(
  *   reply read.
  * - `untold_lowest` is the lowest main-list sequence written since the
  *   rooms were last told (null for none), so the next telling covers it.
+ * - `waiting` says why a copy still to do is not moving, for the window
+ *   (`slackHistoryWaitings`: Slack asked it to wait, nobody connected can
+ *   read the channel, the Slack channel is archived or not seen), null
+ *   while it moves; a step that saves clears it.
  * - `replies_until` is the Slack `ts` of the link's commit, five seconds
  *   late (`historyRepliesUntil`): the copy takes a thread's replies up to
  *   it, and leaves later ones to their live events.
@@ -2249,6 +2260,7 @@ export const slackHistoryCopies = pgTable(
     toldAt: timestamp("told_at", { withTimezone: true }),
     untoldLowest: bigint("untold_lowest", { mode: "number" }),
     repliesUntil: text("replies_until").notNull(),
+    waiting: text("waiting", { enum: slackHistoryWaitings }),
     doneAt: timestamp("done_at", { withTimezone: true }),
   },
   (table) => [
@@ -2259,6 +2271,12 @@ export const slackHistoryCopies = pgTable(
     }).onDelete("cascade"),
     // A link's copies, newest first: the channel list reads the newest.
     index("slack_history_copies_link_idx").on(table.linkId, table.createdAt),
+    // The channel's foreign key: a channel's removal finds its copies.
+    index("slack_history_copies_channel_idx").on(table.channelId, table.workspaceId),
+    check(
+      "slack_history_copies_waiting_check",
+      sql`${table.waiting} is null or ${table.waiting} in ${valueList(slackHistoryWaitings)}`,
+    ),
     // The sweep's copies still to do.
     index("slack_history_copies_due_idx")
       .on(table.movedAt)
@@ -2311,5 +2329,29 @@ export const slackHistoryHolds = pgTable(
       "slack_history_holds_kind_check",
       sql`${table.kind} in ${valueList(slackHistoryHoldKinds)}`,
     ),
+  ],
+);
+
+/**
+ * Live Slack reads waiting on a method of a workspace's Slack
+ * (`slackHistory.ts` says why): a live event that needed
+ * `conversations.history` or `conversations.replies` and found the method
+ * paused or rate limited notes it here, and its next read that answers
+ * clears it. While a row is here (and fresh), the history copy does not
+ * spend a call of that method: live reads win the slow tier's one call a
+ * minute.
+ */
+export const slackLiveReadsWaiting = pgTable(
+  "slack_live_reads_waiting",
+  {
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    method: text("method").notNull(),
+    since: timestamp("since", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.method] }),
+    check("slack_live_reads_waiting_method_check", sql`${table.method} ~ '^[a-z]+\\.[A-Za-z.]+$'`),
   ],
 );

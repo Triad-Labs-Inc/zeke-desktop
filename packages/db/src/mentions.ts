@@ -111,6 +111,51 @@ export const resolveMentions = (
     return mentionsNothing(mentions) ? null : mentions;
   });
 
+/**
+ * {@link resolveMentions} for many messages at once (a history copy's
+ * step): one statement for every person any of them claims, then each
+ * message's mentions built from it, in the order of `claimsOf`. None when
+ * no person is claimed.
+ */
+export const resolveMentionsOfMany = (
+  tx: Transaction,
+  access: ChannelScope,
+  claimsOf: ReadonlyArray<MentionClaims>,
+  kind: ChannelKind,
+): Effect.Effect<ReadonlyArray<StoredMentions | null>, DatabaseError> =>
+  Effect.gen(function* () {
+    const claimed = [...new Set(claimsOf.flatMap((claims) => claims.userIds))];
+    const active = new Set<string>();
+    if (claimed.length > 0) {
+      const rows = yield* tx
+        .select({ userId: workspaceMembers.userId })
+        .from(workspaceMembers)
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, access.workspaceId),
+            inArray(workspaceMembers.userId, claimed),
+            activeMember,
+          ),
+        )
+        .pipe(Effect.mapError(toDatabaseError));
+      for (const row of rows) {
+        active.add(row.userId);
+      }
+    }
+    const isChannel = kind === "channel";
+    return claimsOf.map((claims) => {
+      if (mentionsNothing(claims)) {
+        return null;
+      }
+      const mentions: StoredMentions = {
+        userIds: claims.userIds.filter((userId) => active.has(userId)),
+        channel: isChannel && claims.channel,
+        here: isChannel && claims.here,
+      };
+      return mentionsNothing(mentions) ? null : mentions;
+    });
+  });
+
 /** The message whose `message_mentions` rows are written. */
 interface MentionedMessage {
   readonly messageId: string;

@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { channelNameMaxLength, channelNamePattern } from "./channelNames.ts";
-import { slackHistoryFailures } from "./slackHistoryFailures.ts";
+import { slackHistoryFailures, slackHistoryWaitings } from "./slackHistoryFailures.ts";
 import { WorkspaceRole, workspacePath } from "./Workspaces.ts";
 
 /**
@@ -93,6 +93,12 @@ export const SlackHistory = Schema.Struct({
   percent: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(100)),
   since: Schema.NullOr(Schema.String),
   failure: Schema.optionalKey(SlackHistoryFailure),
+  /**
+   * Why a copy still `copying` is not moving now (Slack asked it to wait,
+   * nobody can read the channel, the channel is archived): it goes on by
+   * itself. Optional, so an answer from a server before it still reads.
+   */
+  waiting: Schema.optionalKey(Schema.Literals(slackHistoryWaitings)),
 });
 
 export type SlackHistory = typeof SlackHistory.Type;

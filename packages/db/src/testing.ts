@@ -498,6 +498,7 @@ export const slackInboxRowsForTests = (workspaceId: string) =>
         state: slackInbox.state,
         attempts: slackInbox.attempts,
         payload: slackInbox.payload,
+        nextTryAt: slackInbox.nextTryAt,
       })
       .from(slackInbox)
       .where(eq(slackInbox.workspaceId, workspaceId))
@@ -809,6 +810,7 @@ export const slackHistoryCopiesForTests = (channelId: string) =>
         id: slackHistoryCopies.id,
         state: slackHistoryCopies.state,
         failure: slackHistoryCopies.failure,
+        waiting: slackHistoryCopies.waiting,
         top: slackHistoryCopies.top,
         boundaryTs: slackHistoryCopies.boundaryTs,
         fromTs: slackHistoryCopies.fromTs,
@@ -821,6 +823,29 @@ export const slackHistoryCopiesForTests = (channelId: string) =>
       .where(eq(slackHistoryCopies.channelId, channelId))
       .orderBy(slackHistoryCopies.createdAt)
       .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Adds `count` Slack people to the workspace, only in Slack, matched to
+ * nobody, for tests of pages with many people. Answers their row ids.
+ * For tests only.
+ */
+export const insertSlackPeopleForTests = (workspaceId: string, count: number) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .execute<{ readonly id: string }>(
+        sql`insert into ${slackPeople}
+            (workspace_id, slack_user_id, name, sort_key, kind, is_external, deleted, match,
+              admin_unmatched)
+          select ${workspaceId}::uuid, 'UMANY' || lpad(n::text, 6, '0'), 'Person ' || n,
+            'person ' || n, 'person', false, false, 'none', false
+          from generate_series(1, ${count}) as n
+          returning id`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.map((row) => row.id);
   });
 
 /**

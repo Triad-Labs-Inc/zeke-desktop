@@ -53,8 +53,12 @@ import { activeMember, WorkspaceRoleNotAllowed } from "./workspaces.ts";
  * even "This message was deleted.") with a sequence past their read
  * position, written by someone else. Tombstones are walked past, like the
  * person's own messages. A message whose author's account is gone (a null
- * author) counts as someone else's. The `limit` keeps the count small
- * however far behind the person is.
+ * author) counts as someone else's. A message the Slack history copy
+ * wrote (`copied_from_slack`) never counts: history is never unread. The
+ * `limit` keeps the count small however far behind the person is; copied
+ * rows past the position are walked past, as tombstones are (someone
+ * behind the band when a channel was linked walks its copied rows once,
+ * until the desktop app marks the channel read).
  */
 export const unreadCountOf = (row: {
   readonly workspaceId: AnyColumn;
@@ -70,6 +74,7 @@ export const unreadCountOf = (row: {
       and ${messages.sequence} > ${row.lastReadSequence}
       and ${messages.kind} = 'text'
       and ${isNotDeleted}
+      and not ${messages.copiedFromSlack}
       and ${messages.authorUserId} is distinct from ${row.userId}
     limit ${sql.raw(String(unreadCountCap))}
   ) as unread)`.mapWith(Number);

@@ -3,10 +3,21 @@ import { Effect } from "effect";
 import { type Transaction, toDatabaseError } from "./Database.ts";
 import type { ChannelScope } from "./channels.ts";
 import { readLatestSequence } from "./messageRows.ts";
-import { channelMembers, messages, slackHistoryCopies, slackHistoryFailures } from "./schema.ts";
+import {
+  channelMembers,
+  messages,
+  slackHistoryCopies,
+  slackHistoryFailures,
+  slackHistoryHolds,
+  slackHistoryWaitings,
+  slackInbox,
+  slackLinks,
+} from "./schema.ts";
 
 const slackHistoryFailureValues: ReadonlyArray<(typeof slackHistoryFailures)[number]> =
   slackHistoryFailures;
+const slackHistoryWaitingValues: ReadonlyArray<(typeof slackHistoryWaitings)[number]> =
+  slackHistoryWaitings;
 
 /**
  * The sequences a Slack history copy writes into, reserved when a channel
@@ -35,9 +46,10 @@ const slackHistoryFailureValues: ReadonlyArray<(typeof slackHistoryFailures)[num
  * than the band reaches (`oldestTs`).
  *
  * Read positions: everyone whose position was at the channel's latest
- * sequence moves to the band's top, so copied history is never unread;
- * someone behind keeps their position, and their unread count then counts
- * the copied messages too, capped as every count is.
+ * sequence moves to the band's top. Someone behind keeps their position,
+ * and copied history is still never unread for them: every copied row,
+ * in the band or above it, carries `copied_from_slack`, which the unread
+ * count leaves out (`unreadCountOf` in `readPositions.ts`).
  *
  * A band is 2^44, so a channel can be linked about 500 times before its
  * sequences would leave the integers JavaScript holds exactly; past that
@@ -271,11 +283,10 @@ export const failedCopy = (failure: (typeof slackHistoryFailures)[number]) => ({
  * order): their history copies still to do (or waiting for a boundary)
  * end `failed` with `failure`, so no step copies more (a step finds them
  * done with, `findSlackHistoryCopy`). Every write that turns a link off
- * calls it, in the same transaction. The live events that waited for
- * them are left to the hourly sweep, which sends them again once due, and
- * the live layer then drops what it cannot place (or a copy resumed by
- * linking the pair again wakes them first). One statement through
- * `slack_history_copies_link_idx` (step 13).
+ * calls it, in the same transaction. The live events held for them leave
+ * their hold rows and are due now, and the live layer then drops what it
+ * cannot place. One statement through `slack_history_copies_link_idx`
+ * (step 13), then the holds and their inbox rows (17).
  */
 export const stopSlackHistoryCopies = (
   tx: Transaction,
@@ -284,16 +295,48 @@ export const stopSlackHistoryCopies = (
 ) =>
   linkIds.length === 0
     ? Effect.void
-    : tx
-        .update(slackHistoryCopies)
-        .set(failedCopy(failure))
-        .where(
-          and(
-            inArray(slackHistoryCopies.linkId, [...linkIds]),
-            inArray(slackHistoryCopies.state, ["queued", "copying"]),
-          ),
-        )
-        .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+    : Effect.gen(function* () {
+        yield* tx
+          .update(slackHistoryCopies)
+          .set(failedCopy(failure))
+          .where(
+            and(
+              inArray(slackHistoryCopies.linkId, [...linkIds]),
+              inArray(slackHistoryCopies.state, ["queued", "copying"]),
+            ),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        // Their held events leave their hold rows and are due now (step 17).
+        const released = yield* tx
+          .execute<{ readonly inbox_id: string }>(
+            sql`delete from ${slackHistoryHolds} as hold
+              using ${slackLinks} as link
+              where link.id in (${sql.join(
+                linkIds.map((id) => sql`${id}::uuid`),
+                sql`, `,
+              )})
+                and hold.workspace_id = link.workspace_id
+                and hold.slack_channel_id = link.slack_channel_id
+              returning hold.inbox_id`,
+            "objects",
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        if (released.length > 0) {
+          yield* tx
+            .update(slackInbox)
+            .set({ nextTryAt: sql`now()` })
+            .where(
+              and(
+                inArray(
+                  slackInbox.id,
+                  released.map((row) => row.inbox_id),
+                ),
+                eq(slackInbox.state, "queued"),
+              ),
+            )
+            .pipe(Effect.mapError(toDatabaseError));
+        }
+      });
 
 /**
  * The failures a copy comes back from when the same pair is linked again:
@@ -374,6 +417,8 @@ export interface SlackHistoryStatus {
   readonly since: string | null;
   /** Why a `failed` copy stopped; absent otherwise. */
   readonly failure?: (typeof slackHistoryFailures)[number];
+  /** Why a copy still to do is not moving now; absent while it moves. */
+  readonly waiting?: (typeof slackHistoryWaitings)[number];
 }
 
 /**
@@ -383,7 +428,8 @@ export interface SlackHistoryStatus {
  */
 export const latestHistoryOf = (linkId: AnyColumn) =>
   sql<unknown>`(select json_build_object(
-      'state', copy.state, 'failure', copy.failure, 'boundaryTs', copy.boundary_ts,
+      'state', copy.state, 'failure', copy.failure, 'waiting', copy.waiting,
+      'boundaryTs', copy.boundary_ts,
       'fromTs', copy.from_ts,
       'oldestTs', copy.oldest_ts, 'walkTs', copy.walk_ts, 'walkDone', copy.walk_done)
     from ${slackHistoryCopies} as copy
@@ -401,6 +447,7 @@ const isStoredCopy = (
   readonly walkTs: string | null;
   readonly walkDone?: boolean;
   readonly failure?: unknown;
+  readonly waiting?: unknown;
 } =>
   typeof value === "object" &&
   value !== null &&
@@ -420,6 +467,20 @@ export const historyStatusOf = (value: unknown): SlackHistoryStatus | null => {
   if (!isStoredCopy(value)) {
     return null;
   }
+  const status = historyStatusWithoutWaiting(value);
+  const waiting = slackHistoryWaitingValues.find((known) => known === value.waiting);
+  return status.state === "copying" && waiting !== undefined ? { ...status, waiting } : status;
+};
+
+const historyStatusWithoutWaiting = (value: {
+  readonly state: string;
+  readonly boundaryTs: string | null;
+  readonly fromTs: string | null;
+  readonly oldestTs: string | null;
+  readonly walkTs: string | null;
+  readonly walkDone?: boolean;
+  readonly failure?: unknown;
+}): SlackHistoryStatus => {
   const walk = value.walkTs === null ? undefined : tsMicros(value.walkTs);
   const since = walk === undefined ? null : new Date(Number(walk / 1000n)).toISOString();
   if (value.state === "done") {

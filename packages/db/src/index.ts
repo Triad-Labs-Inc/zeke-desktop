@@ -329,8 +329,13 @@ export {
 } from "./slackAuthors.ts";
 export { copyLowerTs, type SlackHistoryStatus } from "./historyBand.ts";
 export {
+  clearSlackLiveReadWaiting,
   type ClosedLinkFailure,
   failSlackHistoryCopy,
+  giveUpSlackHistoryCopy,
+  markSlackHistoryWaiting,
+  noteSlackLiveReadWaiting,
+  slackLiveReadWaiting,
   findSlackAuthors,
   findSlackHistoryCopy,
   holdSlackEventForHistory,
