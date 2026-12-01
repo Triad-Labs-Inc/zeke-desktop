@@ -111,8 +111,8 @@ import {
  *
  * Lock order, extending the one beside `lockMemberRows`, kept by every
  * Slack write (here, in `slackPeople.ts`, `slackPeopleReads.ts`,
- * `slackChannels.ts`, `slackChannelReads.ts`, `slackLinks.ts` and
- * `slackMessages.ts`):
+ * `slackChannels.ts`, `slackChannelReads.ts`, `slackLinks.ts`,
+ * `slackMessages.ts` and `slackAuthors.ts`):
  *
  * 1. member rows (`lockMemberRows`): the actor's (`lockActor`), plus
  *    for an admin's choice of a member in the People tab
@@ -196,8 +196,10 @@ import {
  * channel's messages and reactions (15), as a send does after its member
  * row. A write of a Slack person for an event (an app, a person read with
  * `users.info`) is its own transaction (3, 8) before it, holding no
- * channel row. The
- * inbox (`slack_inbox`) and the pauses (`slack_pauses`) are written one
+ * channel row. The rewrite of a person's messages after their match
+ * changed (`slackAuthors.ts`) locks one channel row at a time, then that
+ * channel's messages and reactions (2, 15), and clears the person's flag
+ * in a transaction of its own (3, 8). The inbox (`slack_inbox`) and the pauses (`slack_pauses`) are written one
  * statement at a time, never inside another write.
  *
  * Revoking. Every path that drops a token moves it to

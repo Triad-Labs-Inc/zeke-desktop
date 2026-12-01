@@ -20,6 +20,10 @@ import {
   SlackChannelLinked,
   SlackChannelsPage,
   slackEventsPath,
+  SlackPeoplePage,
+  SlackPersonMatched,
+  workspaceSlackPeoplePath,
+  workspaceSlackPersonMatchPath,
   workspaceChannelsPath,
   workspaceSlackChannelsPath,
   workspaceSlackLinksPath,
@@ -167,6 +171,26 @@ const repliesOf = (team: SlackTeam, linked: Linked, parentMessageId: string) =>
       return (yield* listThreadReplies(access, { parentMessageId, before: undefined, limit: 50 }))
         .replies;
     }),
+  );
+
+const slackPersonId = (team: SlackTeam, name: string) =>
+  Effect.gen(function* () {
+    const page = yield* expectJson(
+      yield* team.fetchSlack(workspaceSlackPeoplePath(team.workspaceId), {
+        headers: bearer(team.ada.token),
+      }),
+      200,
+      SlackPeoplePage,
+    );
+    const person = page.people.find((entry) => entry.name === name);
+    assert.isDefined(person);
+    return person?.id ?? "";
+  });
+
+const matchPerson = (team: SlackTeam, personId: string, userId: string | null) =>
+  team.fetchSlack(
+    workspaceSlackPersonMatchPath(team.workspaceId, personId),
+    jsonRequest("PUT", team.ada.token, { userId }),
   );
 
 const only = (messages: ReadonlyArray<ChannelMessage>) => {
@@ -702,6 +726,118 @@ describe("Slack's messages in a linked channel", () => {
           );
           assert.strictEqual(team.slack.calls.length, before);
         }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a match rewrites the person's messages as the member, reactions too, and undoing it shows them only in Slack again",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const teamId = team.slack.teams.test.id;
+          yield* deliverAndTake(
+            team,
+            message(team, { user: dana, text: "first", ts: live(1) }),
+            message(team, { user: dana, text: "second", ts: live(2) }),
+            slackEvents.reaction(teamId, {
+              type: "reaction_added",
+              user: dana,
+              reaction: "eyes",
+              channel: general,
+              ts: live(1),
+            }),
+          );
+          const danaId = yield* slackPersonId(team, "Dana Okafor");
+          team.queuedAuthors.splice(0);
+          team.recordedRooms.told.splice(0);
+          yield* expectJson(
+            yield* matchPerson(team, danaId, team.grace.user.id),
+            200,
+            SlackPersonMatched,
+          );
+          assert.deepStrictEqual(team.queuedAuthors, [team.workspaceId]);
+          yield* team.takeAuthors();
+          const matched = yield* mainList(team, linked, team.grace);
+          assert.deepStrictEqual(
+            matched.map((entry) => [entry.text, entry.author?.userId, entry.slackAuthor ?? null]),
+            [
+              ["first", team.grace.user.id, null],
+              ["second", team.grace.user.id, null],
+            ],
+          );
+          assert.deepStrictEqual(
+            matched[0]?.reactions.map((reaction) => [reaction.emoji, reaction.reacted]),
+            [["👀", true]],
+          );
+          const told = team.recordedRooms.told.flatMap((entry) =>
+            entry.command.kind === "MessagesChanged" ? [entry.command] : [],
+          );
+          assert.strictEqual(told.length, 1);
+          assert.isTrue(told[0]?.countsChanged);
+
+          yield* expectJson(yield* matchPerson(team, danaId, null), 200, SlackPersonMatched);
+          yield* team.takeAuthors();
+          const unmatched = yield* mainList(team, linked, team.grace);
+          assert.deepStrictEqual(
+            unmatched.map((entry) => [entry.author, entry.slackAuthor?.name]),
+            [
+              [null, "Dana Okafor"],
+              [null, "Dana Okafor"],
+            ],
+          );
+          // A member's reactions stay theirs: Zeke cannot tell which came from Slack.
+          assert.deepStrictEqual(
+            unmatched[0]?.reactions.map((reaction) => [reaction.emoji, reaction.reacted]),
+            [["👀", true]],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "the rewrite goes in bounded passes, and the hourly sweep sends a pass whose queue message was lost",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* linkGeneral(team);
+            yield* deliverAndTake(
+              team,
+              ...[1, 2, 3, 4, 5].map((n) =>
+                message(team, { user: dana, text: `note ${n}`, ts: live(n) }),
+              ),
+            );
+            const danaId = yield* slackPersonId(team, "Dana Okafor");
+            yield* expectJson(
+              yield* matchPerson(team, danaId, team.grace.user.id),
+              200,
+              SlackPersonMatched,
+            );
+            team.queuedAuthors.splice(0);
+            yield* team.slackService.rewriteAuthors(team.workspaceId);
+            const authorsAfterOnePass = (yield* mainList(team, linked)).map(
+              (entry) => entry.author?.userId ?? null,
+            );
+            assert.strictEqual(
+              authorsAfterOnePass.filter((userId) => userId === team.grace.user.id).length,
+              2,
+            );
+            // The pass sent the next; it is lost, and the sweep finds the work.
+            assert.deepStrictEqual(team.queuedAuthors.splice(0), [team.workspaceId]);
+            yield* team.slackService.sweepInbox;
+            assert.deepStrictEqual(team.queuedAuthors, [team.workspaceId]);
+            assert.isAtLeast(yield* team.takeAuthors(), 2);
+            const authors = (yield* mainList(team, linked)).map((entry) => entry.author?.userId);
+            assert.deepStrictEqual(authors, Array(5).fill(team.grace.user.id));
+            // Done: the sweep has nothing more to send.
+            yield* team.slackService.sweepInbox;
+            assert.deepStrictEqual(team.queuedAuthors, []);
+          }),
+        undefined,
+        { authorsPassRows: 2 },
       ),
     timeout,
   );

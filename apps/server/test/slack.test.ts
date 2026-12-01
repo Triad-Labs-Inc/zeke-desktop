@@ -759,7 +759,7 @@ describe("a dead token", () => {
             tellChanged: (workspaceId, linksChanged) =>
               team.rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }),
             rooms: team.rooms,
-            work: { enqueue: () => Effect.void },
+            work: { enqueue: () => Effect.void, enqueueAuthors: () => Effect.void },
           });
           const member = yield* onDatabase(
             team.database,

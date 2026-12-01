@@ -25,6 +25,7 @@ import {
   listSlackPeople,
   listSlackLinksToRead,
   listSlackReadTokens,
+  listSlackAuthorsDue,
   listStuckSlackInboxRows,
   markSlackAccountDead,
   markSlackLinkBoundaryFailed,
@@ -35,6 +36,7 @@ import {
   pruneSlackInbox,
   queueSlackTokenRevoke,
   requestSlackChannelsRefresh,
+  rewriteSlackAuthors,
   requestSlackPeopleRefresh,
   saveSlackLinkBoundary,
   saveSlackPersonFromEvent,
@@ -133,7 +135,8 @@ import {
   writeFailures,
 } from "./Workspaces.ts";
 import { toPersonInput } from "./slack/slackUsers.ts";
-import type { Rooms } from "./Rooms.ts";
+import { Rooms } from "./Rooms.ts";
+import { tellAuthorsChanged } from "./tellRooms.ts";
 import { type InboxResult, makeSlackInbound } from "./slack/slackInbound.ts";
 import type { SlackWork } from "./slack/slackWork.ts";
 
@@ -300,6 +303,12 @@ const inboxSweepRows = 500;
 
 /** The most events done with one hourly sweep deletes. */
 const inboxPruneRows = 5000;
+
+/** The most workspaces whose rewrite of authors one hourly sweep sends again. */
+const authorsSweepWorkspaces = 100;
+
+/** The most messages and reactions one pass of the authors' rewrite changes. */
+const authorsPassRows = 2000;
 
 /** The name shown when Slack named no workspace in either answer. */
 const unnamedTeam = "Your Slack workspace";
@@ -685,6 +694,15 @@ export class Slack extends Context.Service<
      * failure; never fails.
      */
     readonly sweepInbox: Effect.Effect<void>;
+
+    /**
+     * One pass of the rewrite of Slack people's messages whose match
+     * changed (`rewriteSlackAuthors` in `@zeke/db`) for the workspace,
+     * the live queue's work: tells each channel it changed
+     * `MessagesChanged`, and sends the queue another pass while more
+     * waits. Logs a failure; never fails.
+     */
+    readonly rewriteAuthors: (workspaceId: string) => Effect.Effect<void>;
   }
 >()("@zeke/server/Slack") {
   /** For a server without a database: nothing is set up, and nothing can be read. */
@@ -715,6 +733,7 @@ export class Slack extends Context.Service<
     takeEvents: (rowIds) =>
       Effect.succeed(rowIds.map((rowId) => ({ rowId, retryInSeconds: null }))),
     sweepInbox: Effect.void,
+    rewriteAuthors: () => Effect.void,
   });
 
   /**
@@ -739,6 +758,8 @@ export class Slack extends Context.Service<
       /** Where stored events go: the live queue (`slack/slackWork.ts`). */
       readonly work: SlackWork;
       readonly peopleRead?: PeopleReadSettings;
+      /** The most rows one pass of the authors' rewrite changes (tests make it small). */
+      readonly authorsPassRows?: number;
       /** Paces reads of Slack's channels (tests make it instant). */
       readonly channelsRead?: ChannelsReadSettings;
       /**
@@ -1162,10 +1183,21 @@ export class Slack extends Context.Service<
       );
 
     /** A read of the workspace's people after a request, within the background's time. */
+    /**
+     * Sends the live queue a pass of the authors' rewrite for the
+     * workspace, after a write that may have changed someone's match: a
+     * pass with nothing to do is one indexed read.
+     */
+    const authorsSoon = (workspaceId: string) => options.work.enqueueAuthors([workspaceId]);
+
     const readPeopleSoon = (workspaceId: string) =>
       setUp === undefined
         ? Effect.succeed<PeopleReadOutcome>({ ended: false })
-        : peopleReader.read(workspaceId, backgroundReadBudget);
+        : peopleReader
+            .read(workspaceId, backgroundReadBudget)
+            .pipe(
+              Effect.tap((outcome) => (outcome.ended ? authorsSoon(workspaceId) : Effect.void)),
+            );
 
     const completeCallback = (input: {
       readonly code: string | null;
@@ -1343,6 +1375,8 @@ export class Slack extends Context.Service<
             }),
           );
           yield* revokeQueuedSoon(finished.revokeIds);
+          // Connecting one's own account matches them to their Slack person.
+          yield* authorsSoon(member.workspaceId);
           return {
             workspaceId: member.workspaceId,
             connection: yield* connection(member),
@@ -1386,6 +1420,9 @@ export class Slack extends Context.Service<
               WorkspaceRoleNotAllowed: writeFailures.WorkspaceRoleNotAllowed,
             }),
           );
+          if (page.rematched) {
+            yield* authorsSoon(member.workspaceId);
+          }
           return {
             _tag: "SlackPeoplePage" as const,
             people: page.people,
@@ -1396,6 +1433,7 @@ export class Slack extends Context.Service<
 
       matchPerson: (member, input) =>
         run(matchSlackPerson(member, input)).pipe(
+          Effect.tap(() => authorsSoon(member.workspaceId)),
           Effect.catchTags({
             ...writeFailures,
             SlackPersonMissing: () => Effect.fail(personNotFound),
@@ -1530,6 +1568,9 @@ export class Slack extends Context.Service<
             return [];
           }
           const saved = yield* run(saveSlackPersonFromEvent({ teamId, person: person.value }));
+          if (saved?.shownChanged === true) {
+            yield* authorsSoon(saved.workspaceId);
+          }
           return saved?.shownChanged === true ? [saved.workspaceId] : [];
         }).pipe(Effect.catchTags(databaseFailures)),
 
@@ -1599,7 +1640,43 @@ export class Slack extends Context.Service<
         if (pruned > 0) {
           yield* Effect.logInfo(`The Slack sweep removed ${pruned} events done with.`);
         }
+        // Any rewrite of authors a lost queue message left waiting.
+        const authorsDue = yield* run(
+          listSlackAuthorsDue({ limit: authorsSweepWorkspaces, ...only }),
+        );
+        yield* options.work.enqueueAuthors(authorsDue);
       }).pipe(Effect.catchTags(databaseFailures), Effect.ignore),
+
+      rewriteAuthors: (workspaceId) =>
+        Effect.gen(function* () {
+          const pass = yield* run(
+            rewriteSlackAuthors(workspaceId, {
+              maxRows: options.authorsPassRows ?? authorsPassRows,
+            }),
+          );
+          yield* Effect.forEach(
+            pass.channels,
+            (place) =>
+              tellAuthorsChanged(place, place.change).pipe(
+                Effect.provideService(Rooms, options.rooms),
+              ),
+            { discard: true },
+          );
+          if (pass.more) {
+            yield* authorsSoon(workspaceId);
+          }
+        }).pipe(
+          Effect.catchTags({
+            DatabaseError: (error) =>
+              Effect.logWarning(
+                `A rewrite of Slack authors stopped: ${error.reason} failed; the sweep sends it again.`,
+              ),
+            TimeoutError: () =>
+              Effect.logWarning(
+                "A rewrite of Slack authors stopped: timed out; the sweep sends it again.",
+              ),
+          }),
+        ),
 
       sweep: Effect.gen(function* () {
         yield* run(
@@ -1639,6 +1716,7 @@ export class Slack extends Context.Service<
           const outcome = yield* peopleReader.read(workspaceId, sweepReadBudget);
           if (outcome.ended) {
             note(workspaceId, false);
+            yield* authorsSoon(workspaceId);
           }
         }
         const channelsDue = yield* run(

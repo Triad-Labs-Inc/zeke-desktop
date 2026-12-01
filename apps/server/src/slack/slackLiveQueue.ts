@@ -34,8 +34,10 @@ const liveQueueSettings = {
   retryDelay: "30 seconds",
 } as const;
 
-const LiveMessage = Schema.Struct({ rowId: Schema.String });
-const decodeLiveMessage = Schema.decodeUnknownOption(LiveMessage);
+const EventMessage = Schema.Struct({ rowId: Schema.String });
+const AuthorsMessage = Schema.Struct({ authorsOf: Schema.String });
+const decodeEventMessage = Schema.decodeUnknownOption(EventMessage);
+const decodeAuthorsMessage = Schema.decodeUnknownOption(AuthorsMessage);
 
 /** Declares the queue and answers it with the producer the events address sends to. */
 export const connectSlackLiveQueue = Effect.gen(function* () {
@@ -53,6 +55,19 @@ export const connectSlackLiveQueue = Effect.gen(function* () {
               ),
             ),
           ),
+    enqueueAuthors: (workspaceIds) =>
+      workspaceIds.length === 0
+        ? Effect.void
+        : writer
+            .sendBatch(workspaceIds.map((workspaceId) => ({ body: { authorsOf: workspaceId } })))
+            .pipe(
+              Effect.provide(RuntimeContext.phantom),
+              Effect.catch(() =>
+                Effect.logWarning(
+                  "A rewrite of Slack authors could not be sent to the queue; the sweep sends it.",
+                ),
+              ),
+            ),
   };
   return { queue, work };
 });
@@ -61,23 +76,37 @@ export const connectSlackLiveQueue = Effect.gen(function* () {
  * Consumes the queue with `take` (the Slack service's `takeEvents`):
  * each batch's row ids go to it together, and a message whose row is due
  * again is retried with that delay (a second more, so it arrives once the
- * row is due).
+ * row is due). A workspace's rewrite of Slack authors runs one pass per
+ * workspace named in the batch (`rewriteAuthors`, the Slack service's,
+ * which sends its own next message while more waits, so a long rewrite
+ * never runs out of the queue's retries).
  */
 export const consumeSlackLiveQueue = (
   queue: Cloudflare.Queues.Queue,
   take: (rowIds: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<InboxResult>>,
+  rewriteAuthors: (workspaceId: string) => Effect.Effect<void>,
 ) =>
   Cloudflare.Queues.consumeQueueMessages(queue, liveQueueSettings, (stream) =>
     Effect.gen(function* () {
       const messages = Array.from(yield* Stream.runCollect(stream));
       const byRow = new Map<string, Array<Cloudflare.Queues.Message>>();
+      const authorsOf = new Set<string>();
       for (const message of messages) {
-        const decoded = decodeLiveMessage(message.body);
+        const authors = decodeAuthorsMessage(message.body);
+        if (Option.isSome(authors)) {
+          authorsOf.add(authors.value.authorsOf);
+          message.ack();
+          continue;
+        }
+        const decoded = decodeEventMessage(message.body);
         if (Option.isNone(decoded)) {
           message.ack();
           continue;
         }
         byRow.set(decoded.value.rowId, [...(byRow.get(decoded.value.rowId) ?? []), message]);
+      }
+      for (const workspaceId of authorsOf) {
+        yield* rewriteAuthors(workspaceId);
       }
       const results = yield* take([...byRow.keys()]);
       for (const result of results) {

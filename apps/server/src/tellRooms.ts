@@ -330,6 +330,29 @@ export const tellMessageDeleted = (
   });
 
 /**
+ * A Slack person's messages in a channel took their new match
+ * (`rewriteSlackAuthors` in `@zeke/db`): the channel's latest change is
+ * now `change`, routed as an edit's notice is, never an id or a name. With
+ * `countsChanged`, since whose messages they are decides what counts as
+ * unread for whom. One notice per channel per pass of the rewrite, however
+ * many rows it changed there.
+ */
+export const tellAuthorsChanged = (place: MessagePlace, change: number) =>
+  Effect.gen(function* () {
+    yield* (yield* Rooms).tell(place.workspaceId, {
+      kind: "MessagesChanged",
+      channelId: place.channelId,
+      change,
+      isPublic: place.visibility === "public",
+      mentioned: null,
+      mentionsRemoved: false,
+      countsChanged: true,
+      deletedSequence: null,
+      reacted: null,
+    });
+  });
+
+/**
  * The person moved their read position in a channel: their own other
  * computers hear it (`ChannelRead`), so the channel's unread mark clears
  * there too. Nobody else hears it.

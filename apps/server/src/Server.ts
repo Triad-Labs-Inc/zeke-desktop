@@ -180,7 +180,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
         ? servicesWithoutDatabase
         : yield* makeDatabaseServices(serverDatabase, rooms, slackLive?.work ?? noSlackWork);
     if (slackLive !== undefined) {
-      yield* consumeSlackLiveQueue(slackLive.queue, slack.takeEvents);
+      yield* consumeSlackLiveQueue(slackLive.queue, slack.takeEvents, slack.rewriteAuthors);
     }
 
     // Message files: their private bucket (`files/messageFilesBucket.ts`)

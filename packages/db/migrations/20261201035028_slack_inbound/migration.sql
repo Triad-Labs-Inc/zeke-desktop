@@ -52,12 +52,14 @@ CREATE TABLE "slack_reactions" (
 );
 --> statement-breakpoint
 ALTER TABLE "messages" ADD COLUMN "slack_author_id" uuid;--> statement-breakpoint
-CREATE INDEX "messages_slack_author_idx" ON "messages" ("slack_author_id") WHERE "slack_author_id" is not null;--> statement-breakpoint
+ALTER TABLE "slack_people" ADD COLUMN "authors_due" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+CREATE INDEX "messages_slack_author_idx" ON "messages" ("slack_author_id","author_user_id") WHERE "slack_author_id" is not null;--> statement-breakpoint
 CREATE UNIQUE INDEX "slack_inbox_event_id_idx" ON "slack_inbox" ("event_id");--> statement-breakpoint
 CREATE INDEX "slack_inbox_due_idx" ON "slack_inbox" ("next_try_at") WHERE "state" = 'queued';--> statement-breakpoint
 CREATE INDEX "slack_inbox_done_idx" ON "slack_inbox" ("done_at") WHERE "state" <> 'queued';--> statement-breakpoint
 CREATE INDEX "slack_inbox_workspace_id_idx" ON "slack_inbox" ("workspace_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "slack_messages_message_id_idx" ON "slack_messages" ("message_id") WHERE "message_id" is not null;--> statement-breakpoint
+CREATE INDEX "slack_people_authors_due_idx" ON "slack_people" ("workspace_id") WHERE "authors_due";--> statement-breakpoint
 CREATE INDEX "slack_reactions_slack_person_id_idx" ON "slack_reactions" ("slack_person_id");--> statement-breakpoint
 ALTER TABLE "messages" ADD CONSTRAINT "messages_slack_author_id_slack_people_id_fkey" FOREIGN KEY ("slack_author_id") REFERENCES "slack_people"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "slack_inbox" ADD CONSTRAINT "slack_inbox_workspace_id_workspaces_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "workspaces"("id") ON DELETE CASCADE;--> statement-breakpoint

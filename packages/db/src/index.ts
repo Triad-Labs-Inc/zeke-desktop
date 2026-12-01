@@ -50,7 +50,9 @@
 // linked channel that come from Slack (`slackMessages.ts`) are written with
 // a `LinkedChannel`; the Slack events waiting for that work
 // (`slackInbox.ts`) are stored for a signed event's team and then handled
-// for nobody, by their row ids.
+// for nobody, by their row ids. The rewrite of a Slack person's messages
+// after their match changed (`slackAuthors.ts`) acts for nobody, on people
+// our own writes flagged.
 //
 // Who may do what is decided by the functions in
 // `@zeke/shared/workspacePermissions`, which every operation on members,
@@ -314,6 +316,13 @@ export {
   slackPauseLeft,
   storeSlackEvent,
 } from "./slackInbox.ts";
+export {
+  listSlackAuthorsDue,
+  rewriteSlackAuthors,
+  type SlackAuthorsChannel,
+  type SlackAuthorsPass,
+  slackAuthorsBatchRows,
+} from "./slackAuthors.ts";
 export {
   deleteSlackMessage,
   editSlackMessage,

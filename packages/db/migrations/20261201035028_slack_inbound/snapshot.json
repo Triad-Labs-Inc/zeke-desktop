@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "80d60b35-27d8-4d43-87ad-9ec83d7af987",
+  "id": "8707f062-657c-4037-879e-3d2fde6e15bc",
   "prevIds": [
     "5a1c712a-8d54-4e41-9643-fd974cf23dcd"
   ],
@@ -102,6 +102,24 @@
       ]
     },
     {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_people",
+        "authors_due"
+      ],
+      "writes": [
+        "s|col|public.slack_people.authors_due",
+        "n|col|public.slack_people.authors_due",
+        "e|col|public.slack_people.authors_due"
+      ],
+      "reads": [
+        "n|tbl|public.slack_people",
+        "n|sch|public"
+      ]
+    },
+    {
       "statementType": "create_index",
       "statementTarget": [
         "index",
@@ -118,7 +136,8 @@
       "reads": [
         "n|tbl|public.messages",
         "n|sch|public",
-        "n|col|public.messages.slack_author_id"
+        "n|col|public.messages.slack_author_id",
+        "n|col|public.messages.author_user_id"
       ]
     },
     {
@@ -219,6 +238,26 @@
         "n|tbl|public.slack_messages",
         "n|sch|public",
         "n|col|public.slack_messages.message_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_people",
+        "slack_people_authors_due_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_people_authors_due_idx",
+        "n|idx|public.slack_people_authors_due_idx",
+        "e|idx|public.slack_people_authors_due_idx",
+        "n|rel|public.slack_people_authors_due_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_people",
+        "n|sch|public",
+        "n|col|public.slack_people.workspace_id"
       ]
     },
     {
@@ -832,6 +871,22 @@
       "op": "create",
       "row": {
         "schema": "public",
+        "table": "slack_people",
+        "name": "authors_due",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
         "table": "slack_reactions",
         "name": "workspace_id",
         "type": "uuid",
@@ -934,6 +989,13 @@
         "columns": [
           {
             "value": "slack_author_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "author_user_id",
             "isExpression": false,
             "asc": true,
             "nullsFirst": false,
@@ -1062,6 +1124,30 @@
         ],
         "isUnique": true,
         "where": "\"message_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_people",
+        "name": "slack_people_authors_due_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"authors_due\"",
         "with": "",
         "method": "btree",
         "concurrently": false,

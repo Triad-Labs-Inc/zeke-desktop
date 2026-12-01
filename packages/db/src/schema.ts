@@ -840,10 +840,11 @@ export const messages = pgTable(
       .on(table.deletedAt)
       .where(sql`${table.deletedAt} is not null and ${table.fileCount} > 0`),
     // The messages that came from Slack, by their Slack author: the
-    // foreign key's lookup, and a person's messages when their match
-    // changes. Only rows from Slack are in it.
+    // foreign key's lookup, and a person's messages whose author is not
+    // their match yet (`slackAuthors.ts`), found among the index's
+    // entries without reading the rows. Only rows from Slack are in it.
     index("messages_slack_author_idx")
-      .on(table.slackAuthorId)
+      .on(table.slackAuthorId, table.authorUserId)
       .where(sql`${table.slackAuthorId} is not null`),
     check("messages_sequence_check", sql`${table.sequence} >= 1`),
     check("messages_change_check", sql`${table.change} >= 1`),
@@ -1504,9 +1505,20 @@ export const slackPeople = pgTable(
     matchedUserId: text("matched_user_id").references(() => users.id, { onDelete: "set null" }),
     match: text("match", { enum: slackMatchKinds }).notNull(),
     adminUnmatched: boolean("admin_unmatched").notNull(),
+    /**
+     * Their match changed since the messages they wrote from Slack last
+     * took it: every write of `matched_user_id` sets it when the value
+     * changes, and the rewrite of those messages' `author_user_id`
+     * (`slackAuthors.ts`) clears it once none is left behind.
+     */
+    authorsDue: boolean("authors_due").default(false).notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
+    // The rewrite finds the people whose messages wait for their match.
+    index("slack_people_authors_due_idx")
+      .on(table.workspaceId)
+      .where(sql`${table.authorsDue}`),
     // The upsert of a read or an event finds its row by it.
     uniqueIndex("slack_people_slack_user_idx").on(table.workspaceId, table.slackUserId),
     uniqueIndex("slack_people_bot_idx")

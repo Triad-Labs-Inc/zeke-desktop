@@ -56,6 +56,10 @@ export interface SlackTeam extends Team {
   readonly queued: Array<string>;
   /** Hands every queued row id to the live queue's consumer, as one batch. */
   readonly takeQueued: () => Effect.Effect<ReadonlyArray<InboxResult>>;
+  /** The workspaces whose rewrite of Slack authors was sent to the live queue and not run yet. */
+  readonly queuedAuthors: Array<string>;
+  /** Runs every queued pass of the authors' rewrite, and the passes they send; answers how many ran. */
+  readonly takeAuthors: () => Effect.Effect<number>;
 }
 
 /**
@@ -67,12 +71,13 @@ export const withSlackTeam = <A, E>(
   use: (team: SlackTeam) => Effect.Effect<A, E>,
   /** `null` for a server without the Slack app's secrets. */
   setUp: SlackSetUp | null = fakeSlackSetUp,
-  options: { readonly pageSize?: number } = {},
+  options: { readonly pageSize?: number; readonly authorsPassRows?: number } = {},
 ) =>
   withTeam((team) =>
     Effect.gen(function* () {
       const slack = makeFakeSlack();
       const queued: Array<string> = [];
+      const queuedAuthors: Array<string> = [];
       const logLines: Array<string> = [];
       const collectLogs = Logger.make((logOptions) => {
         logLines.push(JSON.stringify(Logger.formatStructured.log(logOptions)));
@@ -86,8 +91,15 @@ export const withSlackTeam = <A, E>(
           tellChanged: (workspaceId, linksChanged) =>
             team.rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }),
           rooms: team.rooms,
-          work: { enqueue: (rowIds) => Effect.sync(() => void queued.push(...rowIds)) },
+          work: {
+            enqueue: (rowIds) => Effect.sync(() => void queued.push(...rowIds)),
+            enqueueAuthors: (workspaceIds) =>
+              Effect.sync(() => void queuedAuthors.push(...workspaceIds)),
+          },
           peopleRead: { pageGap: Duration.zero, pageSize: options.pageSize ?? 200 },
+          ...(options.authorsPassRows === undefined
+            ? {}
+            : { authorsPassRows: options.authorsPassRows }),
           channelsRead: {
             listGap: Duration.zero,
             membersGap: Duration.zero,
@@ -128,6 +140,17 @@ export const withSlackTeam = <A, E>(
         return { service, fetchSlack: fetchWith(service) };
       };
       const takeQueued = () => slackService.takeEvents(queued.splice(0));
+      // As the live queue does: each pass that leaves more sends the next.
+      const takeAuthors = () =>
+        Effect.gen(function* () {
+          let passes = 0;
+          while (queuedAuthors.length > 0) {
+            const workspaceId = queuedAuthors.shift() ?? "";
+            yield* slackService.rewriteAuthors(workspaceId);
+            passes += 1;
+          }
+          return passes;
+        });
       return yield* use({
         ...team,
         slack,
@@ -137,6 +160,8 @@ export const withSlackTeam = <A, E>(
         withSetUp,
         queued,
         takeQueued,
+        queuedAuthors,
+        takeAuthors,
       }).pipe(Effect.provide(Logger.layer([collectLogs])));
     }),
   );

@@ -181,6 +181,16 @@ export class SlackPeopleNotConnected extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("SlackPeopleNotConnected", {}) {}
 
+/**
+ * The value of `authors_due` for an update that gives `matched_user_id`
+ * the value `newMatch`: set when that changes it, kept otherwise, so the
+ * person's messages from Slack take the new match (`slackAuthors.ts`).
+ * Every write of `matched_user_id` sets it this way (an update of an
+ * aliased row writes the same in plain SQL).
+ */
+const authorsDueIf = (newMatch: SQL) =>
+  sql`${slackPeople.authorsDue} or ${slackPeople.matchedUserId} is distinct from ${newMatch}`;
+
 /** How often the People tab's first page works the matches out again, at most. */
 export const rematchGapSeconds = 60;
 
@@ -301,6 +311,9 @@ const upsertRows = (tx: Transaction, rows: ReadonlyArray<PersonRow>, emailTold: 
         // A told email other than the stored one (or none now) ends an email
         // match at once, not at the next rematch.
         matchedUserId: sql`case when excluded.kind = 'person' and not excluded.is_external and not excluded.deleted ${emailMatchKept} then ${slackPeople.matchedUserId} end`,
+        authorsDue: authorsDueIf(
+          sql`case when excluded.kind = 'person' and not excluded.is_external and not excluded.deleted ${emailMatchKept} then ${slackPeople.matchedUserId} end`,
+        ),
         match: sql`case when excluded.kind = 'person' and not excluded.is_external and not excluded.deleted ${emailMatchKept} then ${slackPeople.match} else 'none' end`,
         updatedAt: sql`now()`,
       },
@@ -391,7 +404,7 @@ const matchAccounts = (
       // The member's match elsewhere first: a member has one person at most.
       yield* tx
         .update(slackPeople)
-        .set({ matchedUserId: null, match: "none", updatedAt: sql`now()` })
+        .set({ matchedUserId: null, match: "none", authorsDue: true, updatedAt: sql`now()` })
         .where(
           and(
             eq(slackPeople.matchedUserId, userId),
@@ -402,7 +415,12 @@ const matchAccounts = (
         .pipe(Effect.mapError(toDatabaseError));
       yield* tx
         .update(slackPeople)
-        .set({ matchedUserId: userId, match: "account", updatedAt: sql`now()` })
+        .set({
+          matchedUserId: userId,
+          match: "account",
+          authorsDue: authorsDueIf(sql`${userId}`),
+          updatedAt: sql`now()`,
+        })
         .where(eq(slackPeople.id, personId))
         .pipe(Effect.mapError(toDatabaseError));
     }
@@ -419,7 +437,7 @@ const endAccountMatchElsewhere = (tx: Transaction, workspaceId: string, userId: 
   tx
     .execute(
       sql`update ${slackPeople} as person
-        set matched_user_id = null, match = 'none', updated_at = now()
+        set matched_user_id = null, match = 'none', updated_at = now(), authors_due = true
         where person.matched_user_id = ${userId}
           and person.workspace_id = ${workspaceId}::uuid
           and person.match = 'account'
@@ -464,7 +482,7 @@ export const matchSlackAccountOf = (tx: Transaction, workspaceId: string, userId
 export const endSlackMatchesOf = (tx: Transaction, workspaceId: string, userId: string) =>
   tx
     .update(slackPeople)
-    .set({ matchedUserId: null, match: "none", updatedAt: sql`now()` })
+    .set({ matchedUserId: null, match: "none", authorsDue: true, updatedAt: sql`now()` })
     .where(and(eq(slackPeople.matchedUserId, userId), eq(slackPeople.workspaceId, workspaceId)))
     .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
 
@@ -508,7 +526,8 @@ export const rematch = (tx: Transaction, workspaceId: string, slackUserId?: stri
     const ended = yield* tx
       .execute<{ readonly id: string }>(
         sql`update ${slackPeople} as person
-          set matched_user_id = null, match = 'none', updated_at = now()
+          set matched_user_id = null, match = 'none', updated_at = now(),
+            authors_due = person.authors_due or person.matched_user_id is not null
           where person.workspace_id = ${workspaceId}::uuid ${onePerson}
             and person.match <> 'none'
             and (
@@ -596,7 +615,8 @@ const matchEmails = (
             order by ${workspaceMembers.userId}, person.slack_user_id
           )
           update ${slackPeople} as person
-          set matched_user_id = candidates.user_id, match = 'email', updated_at = now()
+          set matched_user_id = candidates.user_id, match = 'email', updated_at = now(),
+            authors_due = true
           from candidates
           where person.id = candidates.id
           returning person.id`,
@@ -852,6 +872,8 @@ export const listSlackPeople = (
     readonly people: ReadonlyArray<SlackPersonRow>;
     readonly next: SlackPeopleCursor | null;
     readonly matchedUserIds: ReadonlyArray<string>;
+    /** Whether the matches were worked out again and something changed. */
+    readonly rematched: boolean;
   },
   WorkspaceRoleNotAllowed | DatabaseError,
   Database
@@ -862,6 +884,7 @@ export const listSlackPeople = (
     }
     const drizzle = drizzleOf(yield* Database);
     const query = input.query.replaceAll("\u0000", "").trim();
+    let rematched = false;
     if (input.after === null && query === "") {
       // One statement on the read's row alone claims the minute, so a burst
       // of loads (every app of the workspace after one SlackChanged) writes
@@ -884,7 +907,7 @@ export const listSlackPeople = (
         .returning({ workspaceId: slackPeopleReads.workspaceId })
         .pipe(Effect.mapError(toDatabaseError));
       if (claimed.length > 0) {
-        yield* inTransaction(drizzle, (tx) =>
+        rematched = yield* inTransaction(drizzle, (tx) =>
           lockSlackOf(tx, member.workspaceId).pipe(Effect.andThen(rematch(tx, member.workspaceId))),
         );
       }
@@ -921,6 +944,7 @@ export const listSlackPeople = (
           ? { sortKey: last.sortKey, id: last.id }
           : null,
       matchedUserIds: matched.flatMap((row) => (row.userId === null ? [] : [row.userId])),
+      rematched,
     };
   }).pipe(Effect.withSpan("listSlackPeople"));
 
@@ -1066,10 +1090,21 @@ const applyChoice = (
   namedActive: boolean,
 ): Effect.Effect<boolean, SlackMatchMemberMissing | SlackMemberMatched | DatabaseError> =>
   Effect.gen(function* () {
-    const setPerson = (values: Partial<typeof slackPeople.$inferInsert>) =>
+    // Every choice writes `matched_user_id`, so `authors_due` follows it.
+    const setPerson = (values: {
+      readonly matchedUserId: string | null;
+      readonly match: "admin" | "none";
+      readonly adminUnmatched: boolean;
+    }) =>
       tx
         .update(slackPeople)
-        .set({ ...values, updatedAt: sql`now()` })
+        .set({
+          ...values,
+          authorsDue: authorsDueIf(
+            values.matchedUserId === null ? sql`null` : sql`${values.matchedUserId}::uuid`,
+          ),
+          updatedAt: sql`now()`,
+        })
         .where(eq(slackPeople.id, person.id))
         .pipe(Effect.mapError(toDatabaseError));
     // The member this person was matched to, if the choice takes them away:
