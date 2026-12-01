@@ -10,11 +10,7 @@ import {
 import { maxMentionedPeople } from "./mentionTokens.ts";
 import { isReactionEmoji, isShownEmoji } from "./reactionEmoji.ts";
 import { maxFilesPerMessage } from "./messageFileRules.ts";
-import {
-  slackFileLinkMaxLength,
-  slackFilesPerMessage,
-  slackFileStates,
-} from "./slackFiles.ts";
+import { slackFileLinkMaxLength, slackFilesPerMessage, slackFileStates } from "./slackFiles.ts";
 import { FileId, MessageFile } from "./MessageFiles.ts";
 import { maxRecentRepliers } from "./threadSummaries.ts";
 import { ChannelNotify } from "./NotificationSettings.ts";

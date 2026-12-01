@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  isSlackFileAddress,
-  slackFileLinkOf,
-  slackFileStateWords,
-} from "../src/slackFiles.ts";
+import { isSlackFileAddress, slackFileLinkOf, slackFileStateWords } from "../src/slackFiles.ts";
 
 describe("Slack's file hosts", () => {
   it("takes only https on files.slack.com, with no port or credentials", () => {
