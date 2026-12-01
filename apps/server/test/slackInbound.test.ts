@@ -2467,6 +2467,44 @@ describe("a Slack person's name and their threads", () => {
   );
 
   it.live(
+    "someone only in Slack turning to another company, and back, stamps their messages again, so apps read whether their company shows",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const teamId = team.slack.teams.test.id;
+          const linked = yield* linkGeneral(team);
+          yield* deliverAndTake(
+            team,
+            message(team, { user: dana, text: "one", ts: live(1) }),
+            message(team, { user: dana, text: "two", ts: live(2) }),
+          );
+          const stampedBy = (user: Parameters<typeof slackEvents.userChange>[1]) =>
+            Effect.gen(function* () {
+              const before = yield* mainList(team, linked);
+              team.queuedAuthors.splice(0);
+              assert.strictEqual(yield* deliver(team, slackEvents.userChange(teamId, user)), 200);
+              yield* team.takeAuthors();
+              const after = yield* mainList(team, linked);
+              return ["one", "two"].every((text) => changeOf(after, text) > changeOf(before, text));
+            });
+          // The same name, now of another company's Slack (Slack Connect).
+          assert.isTrue(
+            yield* stampedBy({
+              id: dana,
+              teamId: team.slack.teams.partner.id,
+              realName: "Dana Okafor",
+            }),
+          );
+          // And back.
+          assert.isTrue(yield* stampedBy({ id: dana, teamId, realName: "Dana Okafor" }));
+          // Nothing changed: nothing stamped.
+          assert.isFalse(yield* stampedBy({ id: dana, teamId, realName: "Dana Okafor" }));
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
     "someone only in Slack is among a thread's recent repliers, as slack: and their Slack person's id with their Slack name, and leaves it when their reply is deleted",
     () =>
       withSlackTeam((team) =>
