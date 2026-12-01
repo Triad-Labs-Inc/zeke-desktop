@@ -1263,6 +1263,13 @@ export const insertSlackMessagesForTests = (input: {
       .pipe(Effect.mapError(toDatabaseError));
   });
 
+/** The column each way of closing a Slack channel sets, for {@link closeSlackChannelForTests}. */
+const closedChannelColumns = {
+  archived: { isArchived: true },
+  deleted: { isDeleted: true },
+  gone: { gone: true },
+} as const;
+
 /**
  * Marks a workspace's Slack channel as closed in our rows, as the channel
  * events would: archived, deleted, or no longer seen (`gone`). For tests
@@ -1277,13 +1284,7 @@ export const closeSlackChannelForTests = (input: {
     const drizzle = drizzleOf(yield* Database);
     yield* drizzle
       .update(slackChannels)
-      .set(
-        input.how === "archived"
-          ? { isArchived: true }
-          : input.how === "deleted"
-            ? { isDeleted: true }
-            : { gone: true },
-      )
+      .set(closedChannelColumns[input.how])
       .where(
         and(
           eq(slackChannels.workspaceId, input.workspaceId),

@@ -39,18 +39,18 @@ import { activeMember, uuidShape } from "./workspaces.ts";
  *   so the newest read wins. The first mark after a quiet time waits
  *   `slackReadMarkDelaySeconds`, as Slack asks.
  * - What is marked ({@link readSlackReadMarkFacts}): the newest top-level
- *   Slack message at or below the person's read position (a reply also
- *   sent to the channel counts as read and as unread, but is never the
- *   target: `conversations.mark` documents a message's `ts`, and Slack's
- *   documents never say a reply's works for the channel's cursor), among
- *   the main-list messages of the channel that the map holds for its link (so only
+ *   Slack message at or below the person's read position (a reply also sent
+ *   to the channel counts as read and as unread, but is never the target:
+ *   `conversations.mark` documents a message's `ts`, and Slack's documents
+ *   never say a reply's works for the channel's cursor), among the main-list
+ *   messages of the channel that the map holds for its link (so only
  *   messages that exist in Slack; copied history counts) and that are not
  *   deleted, and strictly before every such message past the position: a
  *   message Slack has at an earlier `ts` that Zeke numbered later (it
- *   arrived late) is never marked read for someone who did not read it.
- *   Both sides look at `slackReadMarkWindow` rows at most, and a full
- *   window past the position marks nothing (an earlier unread message may
- *   lie beyond it).
+ *   arrived late) is never marked read for someone who did not read it. Both
+ *   sides look at `slackReadMarkWindow` rows at most, and a full window past
+ *   the position marks nothing (an earlier unread message may lie beyond
+ *   it).
  * - Nothing is marked while a Slack message event of that channel at or
  *   before the target waits in `slack_inbox` (`queued`: held for the
  *   link's boundary or a thread, or retried): Zeke has not stored it, so

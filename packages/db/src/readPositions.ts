@@ -97,17 +97,17 @@ export const unreadCountOf = (row: {
  * `sequence` must be a whole number of 0 or more, which the server checks
  * first; another value is a defect here.
  *
- * The same statement answers `slackReadMark`: whether the channel may need
- * a read mark in Slack for the person: the position moved (the row as the
- * statement found it, `before`, joined by its primary key), the channel
- * has an active link of a connected workspace, and their own connected
- * account there granted the scopes of read marks (`grantsReadMarks`) and
- * Slack has not refused one. It costs the row's primary key again, one
- * probe of `slack_links_active_channel_idx`, which finds no row for a
- * channel not linked, and the account's primary key. Under a concurrent
- * mark `before` can be the older row, which can only say "moved" once
- * more: an extra queue message the consumer drops, never a lost one. The server
- * then hands the queue a mark, and its consumer checks everything again
+ * The same statement answers `slackReadMark`: whether the channel may need a
+ * read mark in Slack for the person: the position moved (the row as the
+ * statement found it, `before`, joined by its primary key), the channel has
+ * an active link of a connected workspace, and their own connected account
+ * there granted the scopes of read marks (`grantsReadMarks`) and Slack has
+ * not refused one. It costs the row's primary key again, one probe of
+ * `slack_links_active_channel_idx`, which finds no row for a channel not
+ * linked, and the account's primary key. Under a concurrent mark `before`
+ * can be the older row, which can only say "moved" once more: an extra queue
+ * message the consumer drops, never a lost one. The server then hands the
+ * queue a mark, and its consumer checks everything again
  * (`slackReadMarks.ts`); nothing here writes for Slack.
  */
 export const markChannelRead = (
@@ -168,15 +168,15 @@ export const markChannelRead = (
     return { lastReadSequence: row.lastReadSequence, slackReadMark: row.slackReadMark };
   }).pipe(Effect.withSpan("markChannelRead"));
 
+/** The person's `channel_members` row as the mark found it, before its update. */
+const before = alias(channelMembers, "before");
+
 /**
  * Whether the person of `access` may need a read mark in Slack for its
  * channel (see {@link markChannelRead}). The scopes are read as
  * `grantsReadMarks` reads them: Slack's comma-separated list holding both
  * of `slackReadMarkScopes`.
  */
-/** The person's `channel_members` row as the mark found it, before its update. */
-const before = alias(channelMembers, "before");
-
 const mayMarkInSlack = (access: ChannelAccess) =>
   sql<boolean>`exists (
     select 1 from slack_links as link
