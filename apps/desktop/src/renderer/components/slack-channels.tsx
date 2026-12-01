@@ -1,6 +1,7 @@
 import type { SlackLinkRequest } from "@zeke/shared";
 import { spacedChannelName } from "@zeke/shared/channelNames";
 import { useRef, useState } from "react";
+import type { WorkspaceChannels } from "../lib/useChannels.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { useSlackTabLoads } from "../lib/useSlackTabLoads.ts";
 import { ChannelsBody, type SlackChannelRow } from "./slack-channel-rows.tsx";
@@ -32,11 +33,13 @@ import { LinkDialog, StopSyncingDialog } from "./slack-link-dialog.tsx";
 export function SlackChannels({
   view,
   slack,
+  zekeChannels,
   canManage,
   query,
 }: {
   view: SlackWorkspace;
   slack: SlackController;
+  zekeChannels: WorkspaceChannels | undefined;
   canManage: boolean;
   query: string;
 }) {

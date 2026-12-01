@@ -6,7 +6,11 @@ import {
   NotSignedIn,
   WorkspaceNotFound,
 } from "@zeke/shared";
-import { changesKnownAfterFeed, isMainListMessage, lateMessagePlace } from "../cache/messageRuns.ts";
+import {
+  changesKnownAfterFeed,
+  isMainListMessage,
+  lateMessagePlace,
+} from "../cache/messageRuns.ts";
 import type { ChannelKey } from "../channelKey.ts";
 import { isSameChannel } from "../channelKey.ts";
 import { latestChangeOf, raiseLatestChange } from "./latestKnown.ts";

@@ -96,7 +96,9 @@ const authorKeyOf = (message: MessageViewEncoded) =>
  * it did not write carries "History from Slack" above it, and starts a
  * group: the oldest copied message. So does the first message, unless
  * `olderToLoad` says older ones may still come above it (the copy may
- * have written more there): the line waits for them.
+ * have written more there): the line waits for them. Only the main list
+ * draws the line (`slackHistoryLine`): a thread's copied replies carry
+ * none.
  */
 export function layoutMessages(
   messages: ReadonlyArray<MessageViewEncoded>,
@@ -104,6 +106,7 @@ export function layoutMessages(
   days: DayStyle = "lines",
   newAfterSequence: number | null = null,
   olderToLoad = false,
+  slackHistoryLine = false,
 ): MessageLayout[] {
   const layout: MessageLayout[] = [];
   let previous: { message: MessageViewEncoded; time: number; day: number } | undefined;
@@ -124,6 +127,7 @@ export function layoutMessages(
       newLineDrawn = true;
     }
     const startsSlackHistory =
+      slackHistoryLine &&
       message.slackHistory === true &&
       (previous === undefined ? !olderToLoad : previous.message.slackHistory !== true);
     const startsGroup =

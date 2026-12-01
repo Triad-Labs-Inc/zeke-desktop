@@ -1314,14 +1314,14 @@ describe("messages from Slack in the cache", () => {
   });
 });
 
-describe("late inserts in the cache (the Slack history copy)", () => {
-  /** A message the history copy wrote, read in the catch-up of changes with change `change`. */
-  const copied = (message: Message, change: number): Message => ({
-    ...message,
-    change,
-    slackHistory: true,
-  });
+/** A message the history copy wrote, read in the catch-up of changes with change `change`. */
+const copied = (message: Message, change: number): Message => ({
+  ...message,
+  change,
+  slackHistory: true,
+});
 
+describe("late inserts in the cache (the Slack history copy)", () => {
   it("add a changed message the run does not hold inside its span, leave one below it, and keep it a copy", () => {
     const { database } = openFile();
     database.saveMessages(engine, generalId, pageAt([written(10), written(100)], 100, 0));

@@ -888,12 +888,7 @@ const makeMessages = Effect.gen(function* () {
       yield* catchUp;
     });
 
-  const messagesChanged = (
-    key: ChannelKey,
-    change: number,
-    reactionOnly = false,
-    copied = false,
-  ) =>
+  const messagesChanged = (key: ChannelKey, change: number, reactionOnly = false, copied = false) =>
     Effect.gen(function* () {
       // Not told to the window: the number is not in the view.
       const current = yield* Ref.updateAndGet(state, (latest) =>

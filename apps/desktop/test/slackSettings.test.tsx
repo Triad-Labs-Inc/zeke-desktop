@@ -462,6 +462,7 @@ describe("Settings › Slack", () => {
             refresh: () => Promise.resolve(),
           }}
           members={controller(membersOf())}
+          channels={controller({ _tag: "ChannelsView" as const, workspace: null, notice: null })}
         />
       </main>
     );
@@ -932,6 +933,7 @@ const pageFor = (workspaceId: string, slack: SlackViewEncoded) => (
         refresh: () => Promise.resolve(),
       }}
       members={controller(membersOf())}
+      channels={controller({ _tag: "ChannelsView" as const, workspace: null, notice: null })}
     />
   </main>
 );
@@ -1085,6 +1087,7 @@ const adminPage = (slack: SlackViewEncoded) => (
         refresh: () => Promise.resolve(),
       }}
       members={controller(membersOf())}
+      channels={controller({ _tag: "ChannelsView" as const, workspace: null, notice: null })}
     />
   </main>
 );

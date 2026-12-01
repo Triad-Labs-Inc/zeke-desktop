@@ -628,7 +628,11 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
     if (message.reply === null || message.reply.alsoInChannel) {
       return undefined;
     }
-    const row = statements.parent.get(runId, message.reply.parentSequence, message.reply.parentMessageId);
+    const row = statements.parent.get(
+      runId,
+      message.reply.parentSequence,
+      message.reply.parentMessageId,
+    );
     return row === undefined ? undefined : knownFromOf(row);
   };
 

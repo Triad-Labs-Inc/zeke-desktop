@@ -169,6 +169,7 @@ export function MessageRows({
   days = "lines",
   newAfterSequence = null,
   olderToLoad = false,
+  slackHistoryLine = false,
   viewerId,
   threadOf,
   editing,
@@ -185,6 +186,8 @@ export function MessageRows({
   newAfterSequence?: number | null;
   /** Whether older messages may still load above (the main list's `hasOlder`). */
   olderToLoad?: boolean;
+  /** Whether "History from Slack" sits above the oldest copied message: the main list only. */
+  slackHistoryLine?: boolean;
   viewerId: string;
   threadOf: (message: MessageViewEncoded) => RowThread;
   editing: ListEditing;
@@ -204,8 +207,9 @@ export function MessageRows({
   // "Today" and "Yesterday" are worked out from the clock whenever the
   // messages change, which every load and push does.
   const layout = useMemo(
-    () => layoutMessages(messages, undefined, days, newAfterSequence, olderToLoad),
-    [messages, days, newAfterSequence, olderToLoad],
+    () =>
+      layoutMessages(messages, undefined, days, newAfterSequence, olderToLoad, slackHistoryLine),
+    [messages, days, newAfterSequence, olderToLoad, slackHistoryLine],
   );
   // Why Edit, Delete and reacting are off, read by the one bar mounted
   // (`RowBar`), so a connection that drops or returns renders no row and

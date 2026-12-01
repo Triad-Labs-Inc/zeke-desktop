@@ -328,6 +328,7 @@ function MessageList({
                           messages={view.messages}
                           newAfterSequence={newAfterSequence}
                           olderToLoad={view.hasOlder}
+                          slackHistoryLine
                           viewerId={entry.accountId}
                           threadOf={threadOf}
                           editing={listEditing}

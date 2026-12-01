@@ -870,14 +870,14 @@ describe("a thread's summary", () => {
   });
 });
 
-describe("a late insert (the Slack history copy)", () => {
-  /** Message `sequence`, written by the history copy and read with change `change`. */
-  const copied = (sequence: number, change: number): Message => ({
-    ...message(sequence),
-    change,
-    slackHistory: true,
-  });
+/** Message `sequence`, written by the history copy and read with change `change`. */
+const copied = (sequence: number, change: number): Message => ({
+  ...message(sequence),
+  change,
+  slackHistory: true,
+});
 
+describe("a late insert (the Slack history copy)", () => {
   it("is added inside the run, says older messages exist below it, and keeps its mark", () => {
     const loaded = loadedWith(page([message(10), message(100)], 100, false));
     expect(loaded.channel?.hasOlder).toBe(false);
@@ -905,7 +905,10 @@ describe("a late insert (the Slack history copy)", () => {
 
   it("is added to the open thread when the thread is known there", () => {
     const loaded = loadedWith(page([parentWith(10, 1, 11), message(20)], 20, false));
-    const opened = { ...loaded, thread: { ...newThread(uuid(10), loaded.channel?.messages ?? [], "loaded"), knownFrom: 11 } };
+    const opened = {
+      ...loaded,
+      thread: { ...newThread(uuid(10), loaded.channel?.messages ?? [], "loaded"), knownFrom: 11 },
+    };
     const reply = { ...replyAt(15, 10, false), change: 1, slackHistory: true };
     const other = { ...replyAt(16, 12, false), change: 2 };
     const changed = withChangedMessagesIn(opened, general, [reply, other], { from: 0, reached: 2 });
@@ -916,7 +919,9 @@ describe("a late insert (the Slack history copy)", () => {
 
   it("past a page of them, the newest page replaces the run", () => {
     const loaded = loadedWith(page([message(1), message(500)], 500, false));
-    const many = Array.from({ length: maxLateMessagesAdded }, (_, index) => copied(2 + index, index + 1));
+    const many = Array.from({ length: maxLateMessagesAdded }, (_, index) =>
+      copied(2 + index, index + 1),
+    );
     const changed = withChangedMessagesIn(loaded, general, many, {
       from: 0,
       reached: maxLateMessagesAdded,

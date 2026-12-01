@@ -96,7 +96,7 @@ const written = (
 ): MessageEncoded => ({
   id: `m-${sequence}`,
   sequence,
-  author: { userId: "u-grace", name: "Grace Hopper", image: null },
+  author: { userId: "u-grace", name: "Grace Hopper" },
   isOwn: false,
   text,
   sentAt,
@@ -165,7 +165,7 @@ const show = async (
 describe("where the copied Slack history starts", () => {
   it("lays the line above the oldest copied message, once nothing older can load above it", () => {
     const placed = (shown: ReadonlyArray<MessageEncoded>, olderToLoad: boolean) =>
-      layoutMessages(shown, now, "lines", null, olderToLoad)
+      layoutMessages(shown, now, "lines", null, olderToLoad, true)
         .filter((entry) => entry.startsSlackHistory)
         .map((entry) => entry.message.sequence);
     expect(placed(messages, true)).toEqual([5]);
@@ -173,7 +173,7 @@ describe("where the copied Slack history starts", () => {
     expect(placed(messages.slice(1), true)).toEqual([]);
     expect(placed(messages.slice(1), false)).toEqual([5]);
     expect(
-      layoutMessages(messages, now, "lines", null, false).find(
+      layoutMessages(messages, now, "lines", null, false, true).find(
         (entry) => entry.message.sequence === 5,
       )?.startsGroup,
     ).toBe(true);
@@ -196,9 +196,9 @@ describe("where the copied Slack history starts", () => {
     );
     expect(panel.textContent).toContain("Copying history · 62%");
     expect(
-      within(panel).getByRole("progressbar", { name: "History copied so far" }).getAttribute(
-        "aria-valuenow",
-      ),
+      within(panel)
+        .getByRole("progressbar", { name: "History copied so far" })
+        .getAttribute("aria-valuenow"),
     ).toBe("62");
   });
 
@@ -209,6 +209,87 @@ describe("where the copied Slack history starts", () => {
     const panel = await screen.findByRole("dialog", { name: /History from Slack/ });
     expect(panel.textContent).toContain("History copied");
     expect(within(panel).queryByRole("progressbar")).toBeNull();
+  });
+
+  it("draws no History from Slack line in a thread of copied messages", async () => {
+    const parent = written(5, "2026-06-05T09:00:00.000Z", "Oldest from Slack", true);
+    const replies = [
+      written(7, "2026-06-05T10:00:00.000Z", "A copied reply", true),
+      written(8, "2026-06-05T11:00:00.000Z", "Another copied reply", true),
+    ];
+    const view = messagesView(messages, false);
+    stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels: channelsWith({ state: "done", percent: 100, since: null }),
+      messages:
+        view.channel === null
+          ? view
+          : {
+              ...view,
+              channel: {
+                ...view.channel,
+                thread: {
+                  parentMessageId: parent.id,
+                  parent,
+                  replies,
+                  status: "loaded",
+                  hasOlder: false,
+                  olderStatus: "idle",
+                  unsent: [],
+                },
+              },
+            },
+    });
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const panel = await screen.findByRole("complementary", { name: /^Thread/ });
+    expect(await within(panel).findByText("Another copied reply")).toBeTruthy();
+    // The main list's line only: the panel's parent and replies carry none.
+    expect(within(panel).queryByRole("button", { name: /History from Slack/ })).toBeNull();
+    expect(panel.querySelector("[data-slack-history-line]")).toBeNull();
+    expect(within(list).getAllByRole("button", { name: /History from Slack/ })).toHaveLength(1);
+  });
+
+  it.each([
+    ["now-private", "History stopped copying: this channel became private in Slack."],
+    ["unlinked", "History stopped copying when the channel was unlinked. Link it again to go on."],
+    ["slack-channel-closed", "History stopped copying: the Slack channel was archived or deleted."],
+    ["no-room", "History could not be copied: this channel was linked too many times."],
+  ] as const)("says why a copy stopped (%s), never History copied", async (failure, sentence) => {
+    const user = userEvent.setup();
+    const list = await show({ state: "failed", percent: 0, since: null, failure });
+    await user.click(within(list).getByRole("button", { name: "History from Slack, from 5 June" }));
+    const panel = await screen.findByRole("dialog", { name: /History from Slack/ });
+    expect(panel.textContent).toContain(sentence);
+    expect(panel.textContent).not.toContain("History copied");
+  });
+
+  it("says nothing of the copy once the channel is no longer linked", async () => {
+    const user = userEvent.setup();
+    stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels: (() => {
+        const view = channelsWith(null);
+        return view.workspace === null
+          ? view
+          : {
+              ...view,
+              workspace: {
+                ...view.workspace,
+                channels: view.workspace.channels.map((channel) => ({ ...channel, slack: null })),
+              },
+            };
+      })(),
+      messages: messagesView(messages, false),
+    });
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    await user.click(within(list).getByRole("button", { name: "History from Slack, from 5 June" }));
+    const panel = await screen.findByRole("dialog", { name: /History from Slack/ });
+    expect(panel.textContent).toContain("Copied from Slack");
+    expect(panel.textContent).not.toContain("History copied");
   });
 
   it("waits while older messages may still load above the copied ones", async () => {

@@ -41,6 +41,22 @@ export const historyLineDay = (sentAt: string, now: Date = new Date()) => {
 /** "Copying history · 62%", the words of a copy still running. */
 export const copyingHistoryLabel = (percent: number) => `Copying history · ${percent}%`;
 
+/** Why a copy stopped before it was done, in words, from its `failure`. */
+export const stoppedHistoryLine = (failure: SlackHistory["failure"]): string => {
+  switch (failure) {
+    case "now-private":
+      return "History stopped copying: this channel became private in Slack.";
+    case "unlinked":
+      return "History stopped copying when the channel was unlinked. Link it again to go on.";
+    case "slack-channel-closed":
+      return "History stopped copying: the Slack channel was archived or deleted.";
+    case "no-room":
+      return "History could not be copied: this channel was linked too many times.";
+    default:
+      return "History could not be copied.";
+  }
+};
+
 /** The line above the oldest copied message: `sentAt` is when that message was sent. */
 export function SlackHistoryLine({ sentAt }: { sentAt: string }) {
   const linked = use(SlackHistoryContext);
@@ -79,12 +95,11 @@ export function SlackHistoryLine({ sentAt }: { sentAt: string }) {
               </p>
             </div>
           )}
-          {history === null || history.state === "done" ? (
+          {/* Nothing about the copy once no link remains: what was copied stays. */}
+          {linked === null || history === null ? null : history.state === "done" ? (
             <p className="text-xs/4 text-muted-foreground">History copied</p>
           ) : history.state === "failed" ? (
-            <p className="text-xs/4 text-muted-foreground">
-              History could not be copied: this channel was linked too many times.
-            </p>
+            <p className="text-xs/4 text-muted-foreground">{stoppedHistoryLine(history.failure)}</p>
           ) : (
             <div className="flex flex-col gap-1.5">
               <Progress tone="clay" value={history.percent} aria-label="History copied so far" />

@@ -292,7 +292,8 @@ describe("Settings › Slack › Channels", () => {
     const user = userEvent.setup();
     render(<App />);
     const page = await openSlack(user);
-    act(() => zeke.pushSlack(slackView({ ...loadedTab(), channels: tabRows })));
+    const base = loadedTab();
+    act(() => zeke.pushSlack(slackView(base === null ? null : { ...base, channels: tabRows })));
     const table = await within(page).findByRole("table");
     expect(rowNamed(table, "general").textContent).toBe("#general#generalCopying history · 62%");
     // The channel list hears the copy go on (the rooms tell it): its number wins.
