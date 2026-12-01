@@ -50,11 +50,12 @@ import {
   workspaces,
   messageReactions,
 } from "./schema.ts";
-export { makeScopedAuthDatabaseForTests } from "./authDatabase.ts";
-export { makeScopedDatabaseForTests } from "./scopedTestDatabase.ts";
 import { maxSlackHistoryHolds } from "./slackHistory.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import { addToGeneralChannel, peopleKey, restoreConversations } from "./workspaces.ts";
+
+export { makeScopedAuthDatabaseForTests } from "./authDatabase.ts";
+export { makeScopedDatabaseForTests } from "./scopedTestDatabase.ts";
 
 /**
  * Deletes every workspace `userId` created or is a member of, with all of

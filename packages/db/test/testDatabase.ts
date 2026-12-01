@@ -50,25 +50,29 @@ export const atLocalDatabase = <A, E>(effect: Effect.Effect<A, E, Database | Ins
  * deletes rows while a plan test runs, so its indexes bloat and its
  * statistics lag, and the planner can choose another plan than a fresh
  * database would: the plan tests flaked under `pnpm check`. Here nothing
- * else writes, so a plan test only needs to `analyze` what it inserted.
+ * else writes, and a plan test calls {@link analyzePlanDatabase} before it
+ * explains.
  */
 export const atPlanDatabase = <A, E>(effect: Effect.Effect<A, E, Database | InsertedUsers>) => {
   const name = `zeke_plan_${crypto.randomUUID().replaceAll("-", "")}`;
   const url = new URL(localDatabaseUrl);
   url.pathname = `/${name}`;
+  const migrateIt = Effect.promise(async () => {
+    const client = new Client({ connectionString: url.toString() });
+    await client.connect();
+    try {
+      await migrate(drizzleOnClient({ client }), { migrationsFolder });
+    } finally {
+      await client.end();
+    }
+  });
   return Effect.acquireUseRelease(
-    Effect.promise(async () => {
-      await asAdmin(`create database "${name}"`);
-      const client = new Client({ connectionString: url.toString() });
-      await client.connect();
-      try {
-        await migrate(drizzleOnClient({ client }), { migrationsFolder });
-      } finally {
-        await client.end();
-      }
-    }),
+    Effect.promise(() => asAdmin(`create database "${name}"`)),
     // The whole database goes afterwards: no user needs deleting first.
-    () => provideDatabase(url.toString(), effect, { deleteUsers: false }),
+    () =>
+      migrateIt.pipe(
+        Effect.andThen(provideDatabase(url.toString(), effect, { deleteUsers: false })),
+      ),
     () => Effect.promise(() => asAdmin(`drop database if exists "${name}" with (force)`)),
   );
 };
@@ -77,10 +81,10 @@ export const atPlanDatabase = <A, E>(effect: Effect.Effect<A, E, Database | Inse
  * `vacuum (analyze)` of the whole plan database: fresh statistics of every
  * table, and the visibility maps index-only scans read, right before a plan
  * test explains. Analyzing only the table a test wrote is not enough: a
- * table never analyzed is planned from a guess, and autovacuum analyzes the
- * tables of a new database at a moment of its own, so the same test planned
- * differently from run to run. Only in {@link atPlanDatabase}: on the
- * shared database it would wait for every other test.
+ * table never analyzed is planned from a guess, and whether autovacuum has
+ * analyzed a new database's tables by then is up to its timing. Only in
+ * {@link atPlanDatabase}: on the shared database it would wait for every
+ * other test.
  */
 export const analyzePlanDatabase = Effect.gen(function* () {
   yield* drizzleOf(yield* Database).execute(sql`vacuum (analyze)`);
