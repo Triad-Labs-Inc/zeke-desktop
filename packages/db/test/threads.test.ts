@@ -562,11 +562,16 @@ describe("the channel's pages", () => {
               ...(parentMessageId === undefined ? {} : { parentMessageId }),
             });
           // The thread is a small part of the channel, and the channel's
-          // newest rows are mostly another thread's plain replies.
+          // newest rows are mostly another thread's plain replies: enough of
+          // them that walking the channel's index back to the thread's
+          // replies costs clearly more than the thread's index. With 1,000
+          // the two came within a tenth of each other, and the thread
+          // index's cost moves with how the random parent ids sort, so the
+          // planner's choice flipped from run to run.
           yield* rows(team.generalId, 300, parent.message.id);
           yield* rows(team.generalId, 2_000);
           const busy = yield* team.send(team.member, team.generalId, "busy parent");
-          yield* rows(team.generalId, 1_000, busy.message.id);
+          yield* rows(team.generalId, 3_000, busy.message.id);
           // Other channels and another workspace hold rows of both kinds too.
           const other = yield* team.channel(team.member, "other", "public");
           const otherParent = yield* team.send(team.member, other, "other parent");
@@ -584,7 +589,7 @@ describe("the channel's pages", () => {
           const drizzle = drizzleOf(yield* Database);
           yield* analyzePlanDatabase;
           const access = yield* team.accessOf(team.member, team.generalId);
-          const latestSequence = 3_302;
+          const latestSequence = 5_302;
           // Inside a transaction that allows index scans only, so the plan
           // cannot fall back to reading the table and sorting it when the
           // statistics guess a handful of rows: it shows which index serves
