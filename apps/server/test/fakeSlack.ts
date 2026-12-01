@@ -275,6 +275,12 @@ export const makeFakeSlack = () => {
   const repliesCursors: Array<string | null> = [];
   /** Cursors carry the generation they were given in; `expireCursors` moves it on. */
   const cursorGeneration = { value: 0 };
+  /**
+   * The most messages a history or replies call answers, whatever `limit`
+   * asks: 15 on Slack's slow tier for an unlisted app
+   * (https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps).
+   */
+  const messagesPerCall = { value: Number.POSITIVE_INFINITY };
   const pictures = new Map<string, () => Response>();
   const picturesAsked: Array<string> = [];
   const rateLimited = new Map<string, number>();
@@ -514,7 +520,10 @@ export const makeFakeSlack = () => {
             const latest = form.get("latest");
             const oldest = form.get("oldest");
             const inclusive = form.get("inclusive") === "true";
-            const limit = Math.max(1, Number(form.get("limit") ?? "100"));
+            const limit = Math.min(
+              messagesPerCall.value,
+              Math.max(1, Number(form.get("limit") ?? "100")),
+            );
             // `ts` may name any message of the thread: the thread is its parent's.
             const named = full.find((message) => message.ts === form.get("ts"));
             const thread = named?.["thread_ts"] ?? form.get("ts");
@@ -687,6 +696,8 @@ export const makeFakeSlack = () => {
     repliesCursors,
     /** Every `conversations.replies` cursor given so far stops working (`invalid_cursor`). */
     expireCursors: () => void (cursorGeneration.value += 1),
+    /** History and replies calls answer at most `count` messages, as on Slack's slow tier. */
+    capMessagesPerCall: (count: number) => void (messagesPerCall.value = count),
     /** The Slack user whose token made each `users.list` call, in order. */
     listCallers,
     /**

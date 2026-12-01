@@ -415,6 +415,47 @@ describe("copying a linked Slack channel's history", () => {
   );
 
   it.live(
+    "on Slack's slow tier, takes the 15 messages a call answers and still copies every message and reply once",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            team.slack.capMessagesPerCall(15);
+            const replies = Array.from({ length: 20 }, (_, index) =>
+              text(41 + index, `reply ${index}`, { thread_ts: at(1) }),
+            );
+            const top = Array.from({ length: 40 }, (_, index) =>
+              index === 0
+                ? text(1, "message 0", { thread_ts: at(1), reply_count: 20 })
+                : text(1 + index, `message ${index}`),
+            );
+            // The thread's replies are newer than every top-level message
+            // but the boundary is the newest top-level one: the copy reads
+            // them to the thread's newest all the same.
+            yield* setUp(team, [...top, ...replies]);
+            const linked = yield* link(team);
+            const steps = yield* team.takeHistory();
+            assert.deepStrictEqual(steps.at(-1), { kind: "ended" });
+
+            const rows = yield* rowsOf(team, linked);
+            const texts = rows.filter((row) => row.deletedAt === null).map((row) => row.text);
+            assert.strictEqual(texts.length, 60);
+            assert.strictEqual(new Set(texts).size, 60);
+            const [copy] = yield* copiesOf(team, linked);
+            assert.strictEqual(copy?.state, "done");
+            // 200 asked a page, 15 answered: the walk went on from what came.
+            assert.isAtLeast(
+              team.slack.calls.filter((method) => method === "conversations.history").length,
+              3,
+            );
+          }),
+        undefined,
+        { history: { ...smallSteps, pageSize: 200, repliesPageSize: 200 } },
+      ),
+    timeout,
+  );
+
+  it.live(
     "goes on where it stopped after a lost message, saves a step once when two run at once, and writes nothing twice",
     () =>
       withSlackTeam(
