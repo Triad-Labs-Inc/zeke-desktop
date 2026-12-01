@@ -45,7 +45,7 @@ import type { LinkedChannel } from "./slackLinks.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import type { SlackReadToken } from "./slackPeopleReads.ts";
 import { findReplyParent } from "./threads.ts";
-import { activeMember } from "./workspaces.ts";
+import { activeMember, uuidShape, type WorkspaceMember } from "./workspaces.ts";
 
 /**
  * Messages that come from a linked Slack channel (`slack_messages`, and
@@ -842,6 +842,30 @@ export const setSlackReaction = (
     };
     return outcome;
   }).pipe(Effect.withSpan("setSlackReaction"));
+
+/**
+ * The address of the Slack picture of the workspace's Slack person
+ * `personId`, for the server to fetch and answer to `member` (any active
+ * member: whoever reads the messages of a linked channel sees its authors'
+ * pictures), or `undefined` when there is no such person or no picture.
+ * One statement by the primary key.
+ */
+export const findSlackPersonPicture = (
+  member: WorkspaceMember,
+  personId: string,
+): Effect.Effect<string | undefined, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!uuidShape.test(personId)) {
+      return undefined;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .select({ imageUrl: slackPeople.imageUrl })
+      .from(slackPeople)
+      .where(and(eq(slackPeople.id, personId), eq(slackPeople.workspaceId, member.workspaceId)))
+      .pipe(Effect.mapError(toDatabaseError));
+    return row?.imageUrl ?? undefined;
+  }).pipe(Effect.withSpan("findSlackPersonPicture"));
 
 /** A Slack user a message names, as {@link findSlackPeopleNamed} found them. */
 export interface SlackPersonNamed {

@@ -29,6 +29,7 @@
     "./slackChannelLimits": "./src/slackChannelLimits.ts",
     "./slackEmojiNames": "./src/slackEmojiNames.ts",
     "./slackPeopleLimits": "./src/slackPeopleLimits.ts",
+    "./slackPictures": "./src/slackPictures.ts",
     "./slackText": "./src/slackText.ts",
     "./threadSummaries": "./src/threadSummaries.ts",
     "./unreadCounts": "./src/unreadCounts.ts",

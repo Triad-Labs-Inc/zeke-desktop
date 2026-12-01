@@ -25,6 +25,7 @@ import {
   SlackPersonMatched,
   StartSlackConnectRequest,
 } from "@zeke/shared";
+import { fileContentTypes } from "@zeke/shared/messageFileRules";
 import { Effect, Option, Schema } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -266,6 +267,30 @@ const matchPerson = (rawWorkspaceId: string, personId: string) =>
     );
   });
 
+/**
+ * The headers of a Slack picture's answer: its kind, read from its bytes,
+ * `nosniff`, a policy that runs nothing, and kept by nobody but the app
+ * that asked (which keeps it in memory for the run).
+ */
+const pictureHeaders = {
+  "x-content-type-options": "nosniff",
+  "content-security-policy": "default-src 'none'; sandbox; frame-ancestors 'none'",
+  "cache-control": "private, max-age=3600, no-transform",
+  "cross-origin-resource-policy": "same-origin",
+};
+
+/** `GET /api/workspaces/<id>/slack/people/<personId>/picture`. */
+const personPicture = (rawWorkspaceId: string, personId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    const picture = yield* (yield* Slack).picture(member, personId);
+    return HttpServerResponse.uint8Array(picture.bytes, {
+      status: 200,
+      contentType: fileContentTypes[picture.kind],
+      headers: pictureHeaders,
+    });
+  });
+
 /** `GET /api/workspaces/<id>/slack/channels?query&cursor&limit`. */
 const listChannels = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
@@ -386,6 +411,11 @@ export const routeWorkspaceSlack = (
   if (item === "people") {
     if (second === undefined) {
       return method === "GET" ? answerFailures(listPeople(rawWorkspaceId)) : undefined;
+    }
+    if (third === "picture") {
+      return method === "GET"
+        ? answerFailures(personPicture(rawWorkspaceId, decodeSegment(second)))
+        : undefined;
     }
     return third === "match" && method === "PUT"
       ? answerFailures(matchPerson(rawWorkspaceId, decodeSegment(second)))

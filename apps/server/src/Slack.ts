@@ -14,6 +14,7 @@ import {
   findSlackLinkToRead,
   findSlackConnection,
   findSlackPeopleSummary,
+  findSlackPersonPicture,
   findWorkspaceMember,
   finishSlackConnect,
   holdSlackConnectResult,
@@ -114,6 +115,7 @@ import {
   SlackNotInChannel,
   SlackRateLimited,
   SlackRefused,
+  type SlackPicture,
   SlackTokenRevoked,
   SlackUnavailable,
 } from "./slack/slackApi.ts";
@@ -210,6 +212,9 @@ const otherTeam = new SlackOtherTeam({
 });
 
 const personNotFound = new SlackPersonNotFound({ message: "No such person from Slack." });
+
+/** No such person, no picture, or one Zeke will not serve: one answer for all. */
+const noPicture = new SlackPersonNotFound({ message: "No picture of that person from Slack." });
 
 const matchTaken = new SlackMatchTaken({
   message: "That member is matched to another person from Slack. Undo that match first.",
@@ -495,6 +500,20 @@ export class Slack extends Context.Service<
     >;
 
     /**
+     * The Slack picture of the workspace's Slack person `personId`, for
+     * any active member (`slackPictures.ts` in `@zeke/shared` says why
+     * only the server fetches it): fetched from Slack's picture hosts
+     * alone (`SlackApi.picture`), each time it is asked; the desktop app
+     * keeps it in memory for the run. `SlackPersonNotFound` for no such
+     * person, no picture, or a picture Zeke will not serve.
+     */
+    readonly picture: (
+      member: WorkspaceMember,
+      personId: string,
+    ) => Effect.Effect<SlackPicture, SlackPersonNotFound | WorkspacesUnavailable>;
+
+
+    /**
      * An owner's or admin's choice for a Slack person: a member, "Not in
      * Zeke" or "Match automatically". Answers the person, whether
      * anything changed (a choice that changes nothing writes nothing), and
@@ -716,6 +735,7 @@ export class Slack extends Context.Service<
     revokeQueuedSoon: () => Effect.void,
     disconnectOwn: () => Effect.fail(workspacesUnavailable),
     people: () => Effect.fail(workspacesUnavailable),
+    picture: () => Effect.fail(workspacesUnavailable),
     matchPerson: () => Effect.fail(workspacesUnavailable),
     refreshPeople: () => Effect.fail(workspacesUnavailable),
     channels: () => Effect.fail(workspacesUnavailable),
@@ -1429,6 +1449,17 @@ export class Slack extends Context.Service<
             nextCursor: page.next === null ? null : encodePeopleCursor(page.next),
             matchedUserIds: page.matchedUserIds,
           };
+        }),
+
+      picture: (member, personId) =>
+        Effect.gen(function* () {
+          const address = yield* run(findSlackPersonPicture(member, personId)).pipe(
+            Effect.catchTags(databaseFailures),
+          );
+          if (address === undefined) {
+            return yield* noPicture;
+          }
+          return yield* slackApi.picture(address).pipe(Effect.mapError(() => noPicture));
         }),
 
       matchPerson: (member, input) =>

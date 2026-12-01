@@ -329,6 +329,7 @@ export {
   findSlackAuthor,
   findSlackMessages,
   findSlackPeopleNamed,
+  findSlackPersonPicture,
   isSlackTs,
   listSlackChannelReaders,
   saveSlackApp,

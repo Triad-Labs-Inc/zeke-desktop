@@ -24,6 +24,9 @@ import {
   SlackPersonMatched,
   workspaceSlackPeoplePath,
   workspaceSlackPersonMatchPath,
+  workspaceSlackPersonPicturePath,
+  SlackPersonNotFound,
+  WorkspaceNotFound,
   workspaceChannelsPath,
   workspaceSlackChannelsPath,
   workspaceSlackLinksPath,
@@ -955,6 +958,131 @@ describe("Slack's messages in a linked channel", () => {
           assert.strictEqual(otherRows.length, 2);
           assert.isTrue(otherRows.some((row) => row.id === otherStuck));
           assert.isTrue(yield* onDatabase(team.database, hasSlackPausesForTests(other.id)));
+        }),
+      ),
+    timeout,
+  );
+});
+
+/** A PNG's signature and `IHDR` chunk saying `width` by `height`: enough for a kind and a size. */
+const tinyPng = (width: number, height: number) => {
+  const bytes = new Uint8Array(33);
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(16, width);
+  view.setUint32(20, height);
+  bytes.set([8, 6, 0, 0, 0], 24);
+  return bytes;
+};
+
+const pictureResponse =
+  (bytes: Uint8Array<ArrayBuffer>, headers: Record<string, string> = {}) =>
+  () =>
+    new Response(bytes, { status: 200, headers: { "content-type": "image/png", ...headers } });
+
+describe("Slack pictures", () => {
+  it.live(
+    "the server answers a Slack author's picture to members only, from Slack's picture hosts only, bounded and by its bytes",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          yield* linkGeneral(team);
+          const teamId = team.slack.teams.test.id;
+          const good = "https://avatars.slack-edge.com/2026-01-01/pic_72.png";
+          const hops = "https://secure.gravatar.com/avatar/0000.jpg?s=72";
+          const elsewhere = "https://pictures.example.com/pic.png";
+          const people = [
+            { id: "U0000PIC01", name: "Pic Good", image: good },
+            { id: "U0000PIC02", name: "Pic Elsewhere", image: elsewhere },
+            { id: "U0000PIC03", name: "Pic Hops", image: hops },
+            { id: "U0000PIC04", name: "Pic Away", image: "https://a.slack-edge.com/away.png" },
+            { id: "U0000PIC05", name: "Pic Large", image: "https://a.slack-edge.com/large.png" },
+            { id: "U0000PIC06", name: "Pic Long", image: "https://a.slack-edge.com/long.png" },
+            { id: "U0000PIC07", name: "Pic Svg", image: "https://a.slack-edge.com/pic.svg" },
+          ];
+          for (const person of people) {
+            team.slack.addUser({
+              id: person.id,
+              teamId,
+              realName: person.name,
+              image: person.image,
+            });
+          }
+          team.slack.addPicture(good, pictureResponse(tinyPng(72, 72)));
+          // Gravatar sends a picture it lacks on to Slack's own host: followed.
+          team.slack.addPicture(
+            hops,
+            () => new Response("", { status: 302, headers: { location: good } }),
+          );
+          team.slack.addPicture(
+            "https://a.slack-edge.com/away.png",
+            () => new Response("", { status: 302, headers: { location: elsewhere } }),
+          );
+          team.slack.addPicture(
+            "https://a.slack-edge.com/large.png",
+            pictureResponse(tinyPng(72, 72), { "content-length": String(300 * 1024) }),
+          );
+          const long = new Uint8Array(300 * 1024);
+          long.set(tinyPng(72, 72));
+          team.slack.addPicture("https://a.slack-edge.com/long.png", pictureResponse(long));
+          team.slack.addPicture(
+            "https://a.slack-edge.com/pic.svg",
+            pictureResponse(new TextEncoder().encode("<svg xmlns='http://www.w3.org/2000/svg'/>")),
+          );
+          yield* deliverAndTake(
+            team,
+            ...people.map((person, index) =>
+              message(team, { user: person.id, text: "Hello", ts: live(index + 1) }),
+            ),
+          );
+          const page = yield* expectJson(
+            yield* team.fetchSlack(workspaceSlackPeoplePath(team.workspaceId), {
+              headers: bearer(team.ada.token),
+            }),
+            200,
+            SlackPeoplePage,
+          );
+          const idOf = (name: string) => page.people.find((entry) => entry.name === name)?.id ?? "";
+          const pictureOf = (name: string, session: TestSession = team.linus) =>
+            team.fetchSlack(workspaceSlackPersonPicturePath(team.workspaceId, idOf(name)), {
+              headers: bearer(session.token),
+            });
+
+          for (const session of [team.linus, team.mary]) {
+            const answer = yield* pictureOf("Pic Good", session);
+            assert.strictEqual(answer.status, 200);
+            assert.strictEqual(answer.headers.get("content-type"), "image/png");
+            assert.strictEqual(answer.headers.get("x-content-type-options"), "nosniff");
+            assert.match(answer.headers.get("cache-control") ?? "", /^private/);
+            assert.deepStrictEqual(
+              new Uint8Array(yield* Effect.promise(() => answer.arrayBuffer())),
+              tinyPng(72, 72),
+            );
+          }
+          assert.strictEqual((yield* pictureOf("Pic Hops")).status, 200);
+          yield* expectJson(yield* pictureOf("Pic Good", team.eve), 404, WorkspaceNotFound);
+          const unsigned = yield* team.fetchSlack(
+            workspaceSlackPersonPicturePath(team.workspaceId, idOf("Pic Good")),
+          );
+          assert.strictEqual(unsigned.status, 401);
+          for (const name of ["Pic Elsewhere", "Pic Away", "Pic Large", "Pic Long", "Pic Svg"]) {
+            yield* expectJson(yield* pictureOf(name), 404, SlackPersonNotFound);
+          }
+          // Someone with no picture, an unknown id and an id that is not one.
+          yield* expectJson(yield* pictureOf("Dana Okafor"), 404, SlackPersonNotFound);
+          for (const personId of [crypto.randomUUID(), "not-an-id"]) {
+            const answer = yield* team.fetchSlack(
+              workspaceSlackPersonPicturePath(team.workspaceId, personId),
+              { headers: bearer(team.linus.token) },
+            );
+            yield* expectJson(answer, 404, SlackPersonNotFound);
+          }
+          // Nothing outside Slack's picture hosts was ever asked.
+          assert.isFalse(team.slack.picturesAsked.includes(elsewhere));
+          assert.isFalse(
+            team.slack.picturesAsked.some((address) => address.includes("example.invalid")),
+          );
+          assert.notInclude(team.logLines.join("\n"), "slack-edge");
         }),
       ),
     timeout,

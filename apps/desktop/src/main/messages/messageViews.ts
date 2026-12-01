@@ -248,6 +248,7 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
             name: message.slackAuthor.name,
             kind: message.slackAuthor.kind,
             company: message.slackAuthor.company,
+            hasPicture: message.slackAuthor.hasPicture,
           },
         }),
     ...(deleted || message.openInSlack === undefined || message.openInSlack === null

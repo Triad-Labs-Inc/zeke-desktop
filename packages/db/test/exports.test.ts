@@ -97,6 +97,7 @@ describe("@zeke/db exports", () => {
       "findSlackMessages",
       "findSlackPeopleNamed",
       "findSlackPeopleSummary",
+      "findSlackPersonPicture",
       "findWorkspaceMember",
       "finishSlackConnect",
       "forgetFiles",

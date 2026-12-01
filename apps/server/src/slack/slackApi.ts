@@ -1,3 +1,5 @@
+import { detectFileKind, type FileKind } from "@zeke/shared/messageFileRules";
+import { slackPictureMaxBytes } from "@zeke/shared/slackPictures";
 import { Duration, Effect, Option, Redacted, Schema } from "effect";
 
 /**
@@ -57,6 +59,149 @@ export class SlackRefused extends Schema.TaggedError<
   SlackRefused,
   { readonly brand: unique symbol }
 >()("SlackRefused", { code: Schema.String }) {}
+
+/**
+ * A Slack picture Zeke will not serve: its address is not one of Slack's
+ * picture hosts, it moved elsewhere, it is too large, it is not an image
+ * of the four kinds, or the host did not answer. One failure for all: the
+ * window shows the initial instead.
+ */
+export class SlackPictureRefused extends Schema.TaggedError<
+  SlackPictureRefused,
+  { readonly brand: unique symbol }
+>()("SlackPictureRefused", {}) {}
+
+/**
+ * The hosts Slack serves people's and apps' pictures from, as its own
+ * documents show them: `avatars.slack-edge.com`
+ * (https://docs.slack.dev/reference/objects/user-object), `a.slack-edge.com`
+ * (https://docs.slack.dev/reference/methods/users.list) and
+ * `secure.gravatar.com` (https://docs.slack.dev/reference/events/user_change).
+ * The server fetches a picture only from these, over `https`.
+ */
+export const slackPictureHosts: ReadonlySet<string> = new Set([
+  "avatars.slack-edge.com",
+  "a.slack-edge.com",
+  "secure.gravatar.com",
+]);
+
+/** Whether `address` is an `https` address of one of {@link slackPictureHosts}. */
+export const isSlackPictureAddress = (address: string) => {
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    return false;
+  }
+  return (
+    url.protocol === "https:" &&
+    url.port === "" &&
+    url.username === "" &&
+    url.password === "" &&
+    slackPictureHosts.has(url.hostname)
+  );
+};
+
+/** The most redirects a picture may take, each to one of {@link slackPictureHosts}. */
+const pictureRedirects = 2;
+
+/** How long fetching one picture may take, redirects included. */
+const pictureTimeout = Duration.seconds(5);
+
+/** A Slack picture's bytes, and its kind read from them. */
+export interface SlackPicture {
+  readonly bytes: Uint8Array;
+  readonly kind: FileKind;
+}
+
+/**
+ * Reads a body of at most `limit` bytes, or `undefined` when it holds more
+ * (the rest is never read).
+ */
+const readBounded = async (response: Response, limit: number) => {
+  const reader = response.body?.getReader();
+  if (reader === undefined) {
+    return undefined;
+  }
+  const chunks: Array<Uint8Array> = [];
+  let received = 0;
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) {
+      break;
+    }
+    received += chunk.value.length;
+    if (received > limit) {
+      await reader.cancel();
+      return undefined;
+    }
+    chunks.push(chunk.value);
+  }
+  const bytes = new Uint8Array(received);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.length;
+  }
+  return bytes;
+};
+
+/**
+ * Fetches a Slack picture (see {@link SlackApi.picture}): no credentials,
+ * redirects followed by hand only to {@link slackPictureHosts} over
+ * `https`, at most {@link pictureRedirects}; a `content-length` past the
+ * bound is refused before the body, and a body past it is cut off and
+ * refused; the kind comes from the first bytes alone.
+ */
+const fetchPicture = (fetch: typeof globalThis.fetch, address: string) =>
+  Effect.tryPromise({
+    try: async (signal) => {
+      let url = address;
+      for (let hop = 0; hop <= pictureRedirects; hop += 1) {
+        if (!isSlackPictureAddress(url)) {
+          return undefined;
+        }
+        const response = await fetch(url, {
+          method: "GET",
+          headers: { accept: "image/png, image/jpeg, image/gif, image/webp" },
+          credentials: "omit",
+          redirect: "manual",
+          signal,
+        });
+        if (response.status >= 300 && response.status < 400) {
+          const location = response.headers.get("location");
+          await response.body?.cancel();
+          if (location === null) {
+            return undefined;
+          }
+          url = new URL(location, url).href;
+          continue;
+        }
+        if (response.status !== 200) {
+          await response.body?.cancel();
+          return undefined;
+        }
+        const length = Number(response.headers.get("content-length") ?? "0");
+        if (length > slackPictureMaxBytes) {
+          await response.body?.cancel();
+          return undefined;
+        }
+        const bytes = await readBounded(response, slackPictureMaxBytes);
+        const kind = bytes === undefined ? null : detectFileKind(bytes);
+        return bytes === undefined || kind === null ? undefined : { bytes, kind };
+      }
+      return undefined;
+    },
+    catch: () => new SlackPictureRefused(),
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: pictureTimeout,
+      orElse: () => Effect.fail(new SlackPictureRefused()),
+    }),
+    Effect.flatMap((picture) =>
+      picture === undefined ? Effect.fail(new SlackPictureRefused()) : Effect.succeed(picture),
+    ),
+  );
 
 export type SlackCallFailure =
   | SlackTokenRevoked
@@ -289,6 +434,14 @@ export interface SlackUserGrant {
 /** The methods of Slack's Web API that Zeke calls, over one `fetch`. */
 export interface SlackApi {
   /**
+   * A person's or an app's Slack picture at `address`, as Slack gave it in
+   * `users.info`, `users.list` or `bots.info`: an image of at most
+   * `slackPictureMaxBytes`, PNG, JPEG, GIF or WebP by its first bytes,
+   * fetched only from {@link slackPictureHosts}. Not a Web API call, and no
+   * token: Slack's picture addresses need none.
+   */
+  readonly picture: (address: string) => Effect.Effect<SlackPicture, SlackPictureRefused>;
+  /**
    * `oauth.v2.access`: exchanges the code Slack sent the browser back with
    * for the person's user token, with the same `redirect_uri` the
    * authorize address named (https://docs.slack.dev/reference/methods/oauth.v2.access).
@@ -446,6 +599,7 @@ const pageForm = (page: { readonly cursor: string | null; readonly limit: number
 
 /** Slack's Web API over `fetch`: `globalThis.fetch` in the Worker, the stand-in in tests. */
 export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
+  picture: (address) => fetchPicture(fetch, address),
   exchangeCode: ({ code, redirectUri, clientId, clientSecret }) =>
     callSlack(
       fetch,

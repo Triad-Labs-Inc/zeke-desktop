@@ -133,6 +133,8 @@ export interface FakeSlackUser {
   readonly deleted?: boolean;
   /** For a person of another team: the team whose `users.list` lists them too. */
   readonly sharedWith?: string;
+  /** Their picture's address (`image_48` and `image_72`); an unreachable one when left out. */
+  readonly image?: string;
 }
 
 /**
@@ -158,8 +160,8 @@ export const slackUserObject = (user: FakeSlackUser, withEmail = true) => ({
     display_name_normalized: user.displayName ?? "",
     ...(withEmail && user.email !== undefined ? { email: user.email } : {}),
     image_24: "https://avatars.example.invalid/24.png",
-    image_48: "https://avatars.example.invalid/48.png",
-    image_72: "https://avatars.example.invalid/72.png",
+    image_48: user.image ?? "https://avatars.example.invalid/48.png",
+    image_72: user.image ?? "https://avatars.example.invalid/72.png",
     image_192: "https://avatars.example.invalid/192.png",
     ...(user.botId === undefined ? {} : { bot_id: user.botId }),
     ...(user.appId === undefined ? {} : { api_app_id: user.appId }),
@@ -266,6 +268,8 @@ export const makeFakeSlack = () => {
   const codes = new Map<string, PendingCode>();
   const tokens = new Map<string, IssuedToken>();
   const calls: Array<string> = [];
+  const pictures = new Map<string, () => Response>();
+  const picturesAsked: Array<string> = [];
   const rateLimited = new Map<string, number>();
   const rateLimitedCalls = new Map<string, { readonly call: number; readonly seconds: number }>();
   const users: Array<FakeSlackUser> = [];
@@ -566,7 +570,10 @@ export const makeFakeSlack = () => {
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     if (!request.url.startsWith(slackApiBase)) {
-      throw new TypeError("The stand-in for Slack answers only Slack's Web API.");
+      // Slack's picture hosts: what a test put there, else not found.
+      picturesAsked.push(request.url);
+      const picture = pictures.get(request.url);
+      return picture === undefined ? new Response("", { status: 404 }) : picture();
     }
     const method = request.url.slice(slackApiBase.length);
     calls.push(method);
@@ -629,6 +636,12 @@ export const makeFakeSlack = () => {
      */
     afterCall: (method: string, call: number, run: () => Promise<unknown>) =>
       void afterCalls.set(method, { call, run }),
+    /** Every address outside the Web API asked for, in order: Slack's picture hosts. */
+    picturesAsked,
+    /** Answers `address` (a picture host's) with what `respond` makes, each time it is asked. */
+    addPicture: (address: string, respond: () => Response) => {
+      pictures.set(address, respond);
+    },
     /**
      * The person approves the app at Slack: answers the code Slack sends
      * the browser back with, for `redirectUri`, granting `scopes` (those of

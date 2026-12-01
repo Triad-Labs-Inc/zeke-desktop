@@ -85,6 +85,17 @@ export const workspaceSlackRefreshPath = (workspaceId: string) =>
 export const workspaceSlackPeoplePath = (workspaceId: string) =>
   `${workspaceSlackPath(workspaceId)}/people`;
 
+/**
+ * `GET` answers the Slack picture of someone only in Slack, or of a Slack
+ * app, by their id (`slackPictures.ts` says why only the server fetches
+ * it): any active member, guests too. One image of at most
+ * `slackPictureMaxBytes`, PNG, JPEG, GIF or WebP by its first bytes; 404
+ * `SlackPersonNotFound` for a person who is not there, has no picture, or
+ * whose picture Slack did not give.
+ */
+export const workspaceSlackPersonPicturePath = (workspaceId: string, personId: string) =>
+  `${workspaceSlackPeoplePath(workspaceId)}/${encodeURIComponent(personId)}/picture`;
+
 /** `PUT` matches one Slack person to a member, or undoes it (owners and admins). */
 export const workspaceSlackPersonMatchPath = (workspaceId: string, personId: string) =>
   `${workspaceSlackPeoplePath(workspaceId)}/${encodeURIComponent(personId)}/match`;

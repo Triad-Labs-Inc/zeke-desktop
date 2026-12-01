@@ -290,6 +290,14 @@ export {
   wholeImageMaxPixels,
 } from "./messageFileUrls.ts";
 export {
+  readSlackPictureUrl,
+  slackPictureHost,
+  slackPictureMaxBytes,
+  slackPictureMaxSide,
+  type SlackPicturePlace,
+  slackPictureUrl,
+} from "./slackPictures.ts";
+export {
   ComposerChoicesView,
   type ComposerChoicesViewEncoded,
   RecentEmoji,
@@ -598,6 +606,7 @@ export {
   SlackTooManyAttempts,
   workspaceSlackPeoplePath,
   workspaceSlackPersonMatchPath,
+  workspaceSlackPersonPicturePath,
   workspaceSlackRefreshPath,
 } from "./Slack.ts";
 export {
