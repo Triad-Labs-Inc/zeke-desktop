@@ -207,8 +207,7 @@ export function MessageRows({
   // "Today" and "Yesterday" are worked out from the clock whenever the
   // messages change, which every load and push does.
   const layout = useMemo(
-    () =>
-      layoutMessages(messages, undefined, days, newAfterSequence, olderToLoad, slackHistoryLine),
+    () => layoutMessages(messages, { days, newAfterSequence, olderToLoad, slackHistoryLine }),
     [messages, days, newAfterSequence, olderToLoad, slackHistoryLine],
   );
   // Why Edit, Delete and reacting are off, read by the one bar mounted

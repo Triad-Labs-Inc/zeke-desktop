@@ -165,7 +165,7 @@ const show = async (
 describe("where the copied Slack history starts", () => {
   it("lays the line above the oldest copied message, once nothing older can load above it", () => {
     const placed = (shown: ReadonlyArray<MessageEncoded>, olderToLoad: boolean) =>
-      layoutMessages(shown, now, "lines", null, olderToLoad, true)
+      layoutMessages(shown, { now, olderToLoad, slackHistoryLine: true })
         .filter((entry) => entry.startsSlackHistory)
         .map((entry) => entry.message.sequence);
     expect(placed(messages, true)).toEqual([5]);
@@ -173,7 +173,7 @@ describe("where the copied Slack history starts", () => {
     expect(placed(messages.slice(1), true)).toEqual([]);
     expect(placed(messages.slice(1), false)).toEqual([5]);
     expect(
-      layoutMessages(messages, now, "lines", null, false, true).find(
+      layoutMessages(messages, { now, slackHistoryLine: true }).find(
         (entry) => entry.message.sequence === 5,
       )?.startsGroup,
     ).toBe(true);

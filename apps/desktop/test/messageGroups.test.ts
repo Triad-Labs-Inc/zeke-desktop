@@ -40,7 +40,7 @@ const message = (
 
 /** What `layoutMessages` says about each message, as [starts a group, day label]. */
 const shape = (messages: MessageViewEncoded[]) =>
-  layoutMessages(messages, now).map((row) => [row.startsGroup, row.dayLabel]);
+  layoutMessages(messages, { now }).map((row) => [row.startsGroup, row.dayLabel]);
 
 describe("dayLabel", () => {
   it("says Today and Yesterday by this computer's days, not UTC's", () => {
@@ -131,8 +131,7 @@ describe("layoutMessages", () => {
         message("2026-11-25T17:00:00.000Z"),
         message("2026-11-25T17:01:00.000Z"),
       ],
-      now,
-      "in-times",
+      { now, days: "in-times" },
     );
     expect(rows.map((row) => [row.startsGroup, row.dayLabel, row.when])).toEqual([
       [true, null, "23 Nov at 2:00"],
@@ -141,7 +140,7 @@ describe("layoutMessages", () => {
       [false, null, "Today at 9:01"],
     ]);
     // The channel's list keeps the time alone beside the name.
-    expect(layoutMessages([message("2026-11-24T17:00:00.000Z")], now)[0]?.when).toBe("9:00");
+    expect(layoutMessages([message("2026-11-24T17:00:00.000Z")], { now })[0]?.when).toBe("9:00");
   });
 
   it("starts a group when the author changes, and never groups deleted accounts", () => {
@@ -201,7 +200,7 @@ describe("layoutMessages", () => {
   });
 
   it("lays out nothing for no messages", () => {
-    expect(layoutMessages([], now)).toEqual([]);
+    expect(layoutMessages([], { now })).toEqual([]);
   });
 });
 
@@ -216,7 +215,10 @@ describe("the NEW line", () => {
     };
     const unread = message("2026-11-25T17:02:00.000Z", grace);
     const next = message("2026-11-25T17:03:00.000Z", grace);
-    const rows = layoutMessages([first, own, line, unread, next], now, "lines", first.sequence);
+    const rows = layoutMessages([first, own, line, unread, next], {
+      now,
+      newAfterSequence: first.sequence,
+    });
     expect(rows.map((row) => row.startsNew)).toEqual([false, false, false, true, false]);
     // Grace's message right after her history line starts a group anyway;
     // the next one, a minute later, does not.
@@ -227,7 +229,7 @@ describe("the NEW line", () => {
     const first = message("2026-11-25T17:00:00.000Z", grace);
     const second = message("2026-11-25T17:01:00.000Z", grace);
     expect(
-      layoutMessages([first, second], now, "lines", first.sequence).map((row) => [
+      layoutMessages([first, second], { now, newAfterSequence: first.sequence }).map((row) => [
         row.startsGroup,
         row.startsNew,
       ]),
@@ -235,7 +237,7 @@ describe("the NEW line", () => {
       [true, false],
       [true, true],
     ]);
-    expect(layoutMessages([first, second], now).some((row) => row.startsNew)).toBe(false);
+    expect(layoutMessages([first, second], { now }).some((row) => row.startsNew)).toBe(false);
   });
 
   it("never sits above a deleted message, which stands apart as another author would", () => {
@@ -255,7 +257,7 @@ describe("the NEW line", () => {
       },
     };
     const next = message("2026-11-25T17:02:00.000Z", grace);
-    const rows = layoutMessages([first, deleted, next], now, "lines", first.sequence);
+    const rows = layoutMessages([first, deleted, next], { now, newAfterSequence: first.sequence });
     expect(rows.map((row) => row.startsNew)).toEqual([false, false, true]);
     expect(rows.map((row) => row.startsGroup)).toEqual([true, true, true]);
   });

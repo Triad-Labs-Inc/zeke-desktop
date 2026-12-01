@@ -28,6 +28,19 @@ const notAllowedToSeeChannels = "Only owners, admins and members can see the cha
  * again, empty, or the table, with Show more after it, which moves the
  * focus to the first new row once its page is in, as the People tab does.
  */
+/**
+ * A row's history copy, the freshest known: the channel list's, which the
+ * rooms update while the copy runs, else the tab's own, as old as its load.
+ */
+const historyOfRow = (
+  row: SlackChannelRow,
+  copies: ReadonlyMap<string, SlackHistory | null>,
+): SlackHistory | null => {
+  const channelId = row.link?.channel?.id;
+  const tabs = row.link?.history ?? null;
+  return channelId === undefined ? tabs : (copies.get(channelId) ?? tabs);
+};
+
 export function ChannelsBody({
   tab,
   query,
@@ -143,11 +156,7 @@ export function ChannelsBody({
               key={row.id}
               row={row}
               canManage={canManage}
-              history={
-                row.link?.channel?.id === undefined
-                  ? (row.link?.history ?? null)
-                  : (copies.get(row.link.channel.id) ?? row.link.history ?? null)
-              }
+              history={historyOfRow(row, copies)}
               managedId={canManage ? undefined : managedId}
               saving={tab.linking.includes(row.id)}
               outdated={tab.outdated.includes(row.id)}

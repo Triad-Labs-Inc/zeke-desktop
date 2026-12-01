@@ -102,11 +102,20 @@ const authorKeyOf = (message: MessageViewEncoded) =>
  */
 export function layoutMessages(
   messages: ReadonlyArray<MessageViewEncoded>,
-  now: Date = new Date(),
-  days: DayStyle = "lines",
-  newAfterSequence: number | null = null,
-  olderToLoad = false,
-  slackHistoryLine = false,
+  {
+    now = new Date(),
+    days = "lines",
+    newAfterSequence = null,
+    olderToLoad = false,
+    slackHistoryLine = false,
+  }: {
+    /** The clock "Today" and "Yesterday" are worked out from. */
+    readonly now?: Date;
+    readonly days?: DayStyle;
+    readonly newAfterSequence?: number | null;
+    readonly olderToLoad?: boolean;
+    readonly slackHistoryLine?: boolean;
+  } = {},
 ): MessageLayout[] {
   const layout: MessageLayout[] = [];
   let previous: { message: MessageViewEncoded; time: number; day: number } | undefined;
