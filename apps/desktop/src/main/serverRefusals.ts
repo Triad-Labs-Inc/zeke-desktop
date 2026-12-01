@@ -15,6 +15,7 @@ import {
   SlackConnectNotFound,
   SlackNotSetUp,
   SlackTeamTaken,
+  SlackTooManyAttempts,
   TooManyFileWrites,
   TooManyOpenUploads,
   TooManyReactions,
@@ -150,6 +151,11 @@ export const slackTeamTaken = new SlackTeamTaken({ message: "That Slack workspac
 /** Only finishing a Slack connection answers it: this workspace has another Slack workspace. */
 export const slackAlreadyConnected = new SlackAlreadyConnected({
   message: "This workspace has another Slack workspace.",
+});
+
+/** Only starting a Slack connection answers it: too many approved attempts wait to finish. */
+export const slackTooManyAttempts = new SlackTooManyAttempts({
+  message: "Too many Slack connections wait to finish.",
 });
 
 /** What every route under a workspace can refuse with: a role that may not, or a bad request. */

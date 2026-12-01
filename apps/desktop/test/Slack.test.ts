@@ -51,20 +51,185 @@ const adaWorld = (users: ReadonlyArray<TestUser> = [ada]) => {
   return { world, routes, tokens, engine };
 };
 
+/**
+ * Runs `use` once the accounts are confirmed and the Slack view loaded,
+ * or at once with `midCheck` (the accounts still being checked, as at a
+ * cold start).
+ */
 const run = <A, E>(
   world: TestWorld,
   use: (slack: Slack["Service"]) => Effect.Effect<A, E, Services>,
   slackViews = makeSlackListener(),
+  { midCheck = false }: { midCheck?: boolean } = {},
 ) =>
   Effect.gen(function* () {
-    yield* waitForView((view) => view.accounts.every((account) => account.status !== "checking"));
-    yield* waitForWorkspaces(noneLoading);
-    yield* waitForSlack(slackSettled);
+    if (!midCheck) {
+      yield* waitForView((view) => view.accounts.every((account) => account.status !== "checking"));
+      yield* waitForWorkspaces(noneLoading);
+      yield* waitForSlack(slackSettled);
+    }
     return yield* use(yield* Slack);
   }).pipe(Effect.provide(slackLayer(world, makeWorkspacesWorld(), slackViews)));
 
+/** A code of no attempt this run knows: pasted, or a link from an earlier run. */
+const bare = (code: string) => ({ code, attemptId: undefined });
+
 const requestsTo = (world: TestWorld, method: string, path: string) =>
   world.server.requests.filter((request) => request.method === method && request.path === path);
+
+describe("Finishing with a code", () => {
+  it.effect("a link that arrives while the accounts are checked waits, then finishes", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = adaWorld();
+      const check = holdRequests(world, "/api/me");
+      routes.attempts.push({
+        id: "00000000-0000-4000-8000-0000000000c1",
+        workspaceId: engine,
+        userId: ada.id,
+        code: "ColdStartFinishCode0000000000000000000000001",
+        used: false,
+      });
+      yield* run(
+        world,
+        (slack) =>
+          Effect.gen(function* () {
+            yield* waitForView((view) => view.accounts.some((a) => a.status === "checking"));
+            yield* slack.receiveCode({
+              code: "ColdStartFinishCode0000000000000000000000001",
+              attemptId: "00000000-0000-4000-8000-0000000000c1",
+            });
+            assert.strictEqual((yield* slack.view).notice, slackNotices.notReady);
+            assert.deepStrictEqual(requestsTo(world, "POST", "/api/slack/connect/finish"), []);
+            check.release();
+            const view = yield* waitForSlack(
+              (current) => current.workspace?.connection?.workspace?.status === "connected",
+            );
+            assert.isNull(view.notice);
+            assert.strictEqual(requestsTo(world, "POST", "/api/slack/connect/finish").length, 1);
+          }),
+        makeSlackListener(),
+        { midCheck: true },
+      );
+    }),
+  );
+
+  it.effect(
+    "the same code twice (the page's link and the pasted code) says nothing the second time",
+    () =>
+      Effect.gen(function* () {
+        const { world, routes, engine } = adaWorld();
+        yield* run(world, (slack) =>
+          Effect.gen(function* () {
+            yield* slack.connect(ada.id, engine);
+            const link = routes.approveLink();
+            yield* slack.receiveCode(link);
+            yield* slack.pasteCode(link.code);
+            yield* slack.receiveCode(link);
+            const view = yield* slack.view;
+            assert.isNull(view.notice);
+            assert.strictEqual(view.workspace?.connection?.workspace?.status, "connected");
+            assert.strictEqual(requestsTo(world, "POST", "/api/slack/connect/finish").length, 1);
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "a late link of one workspace's attempt finishes that one, and leaves another waiting",
+    () =>
+      Effect.gen(function* () {
+        const { world, routes, tokens, engine } = adaWorld([ada, grace]);
+        const other = world.server.addWorkspace("Difference Engine", [[ada, "owner"]]);
+        yield* run(world, (slack) =>
+          Effect.gen(function* () {
+            yield* slack.connect(ada.id, engine);
+            const first = routes.approveLink();
+            yield* (yield* Workspaces).select(ada.id, other);
+            yield* waitForSlack(
+              (view) => view.workspace?.workspaceId === other && view.workspace.status === "loaded",
+            );
+            yield* slack.connect(ada.id, other);
+            assert.strictEqual((yield* slack.view).workspace?.connecting, "waiting");
+
+            // A stale link, of no attempt this run made, changes nothing here.
+            yield* slack.receiveCode({
+              code: "StaleFinishCode000000000000000000000000001",
+              attemptId: "00000000-0000-4000-8000-0000000000ff",
+            });
+            assert.strictEqual((yield* slack.view).workspace?.connecting, "waiting");
+
+            yield* slack.receiveCode(first);
+            const view = yield* slack.view;
+            assert.strictEqual(view.workspace?.workspaceId, other);
+            assert.strictEqual(view.workspace?.connecting, "waiting");
+            assert.strictEqual(routes.connections.get(engine)?.status, "connected");
+            assert.isUndefined(routes.connections.get(other));
+            // Sent once, with the account that started it.
+            const finishes = requestsTo(world, "POST", "/api/slack/connect/finish");
+            assert.strictEqual(finishes.at(-1)?.headers["authorization"], `Bearer ${tokens[0]}`);
+          }),
+        );
+      }),
+  );
+
+  it.effect("a workspace switch during a finish leaves the workspace on screen alone", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = adaWorld();
+      const other = world.server.addWorkspace("Difference Engine", [[ada, "owner"]]);
+      yield* run(world, (slack) =>
+        Effect.gen(function* () {
+          yield* slack.connect(ada.id, engine);
+          const finishing = holdRequests(world, "/api/slack/connect/finish");
+          const fiber = yield* Effect.forkChild(slack.receiveCode(routes.approveLink()));
+          yield* waitForSlack((view) => view.workspace?.connecting === "finishing");
+          yield* (yield* Workspaces).select(ada.id, other);
+          yield* waitForSlack(
+            (view) => view.workspace?.workspaceId === other && view.workspace.status === "loaded",
+          );
+          assert.strictEqual((yield* slack.view).workspace?.connecting, "idle");
+          finishing.release();
+          yield* Fiber.join(fiber);
+          const onOther = yield* slack.view;
+          assert.strictEqual(onOther.workspace?.workspaceId, other);
+          assert.isNull(onOther.workspace?.connection?.workspace ?? null);
+          assert.isNull(onOther.notice);
+          yield* (yield* Workspaces).select(ada.id, engine);
+          const back = yield* waitForSlack(
+            (view) =>
+              view.workspace?.workspaceId === engine &&
+              view.workspace.connection?.workspace?.status === "connected",
+          );
+          assert.strictEqual(back.workspace?.connecting, "idle");
+        }),
+      );
+    }),
+  );
+
+  it.effect("a disconnect out for one workspace shows only on that workspace", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = adaWorld();
+      const other = world.server.addWorkspace("Difference Engine", [[ada, "owner"]]);
+      routes.connections.set(engine, {
+        teamName: "Example Team",
+        status: "connected",
+        connectedByName: "Ada",
+        disconnectedBy: null,
+      });
+      yield* run(world, (slack) =>
+        Effect.gen(function* () {
+          const held = holdRequests(world, `/api/workspaces/${engine}/slack/disconnect`);
+          const fiber = yield* Effect.forkChild(slack.disconnect(ada.id, engine));
+          yield* waitForSlack((view) => view.workspace?.disconnecting === true);
+          yield* (yield* Workspaces).select(ada.id, other);
+          const onOther = yield* waitForSlack((view) => view.workspace?.workspaceId === other);
+          assert.isFalse(onOther.workspace?.disconnecting);
+          held.release();
+          yield* Fiber.join(fiber);
+        }),
+      );
+    }),
+  );
+});
 
 describe("The Slack connection of the selected workspace", () => {
   it.effect("loads with the account's token, and the window is never sent a token", () =>
@@ -102,7 +267,7 @@ describe("The Slack connection of the selected workspace", () => {
             );
             assert.strictEqual((yield* slack.view).workspace?.connecting, "waiting");
 
-            yield* slack.receiveCode(routes.approve());
+            yield* slack.receiveCode(routes.approveLink());
             const view = yield* slack.view;
             assert.strictEqual(view.workspace?.connecting, "idle");
             assert.strictEqual(view.workspace?.connection?.workspace?.status, "connected");
@@ -195,29 +360,35 @@ describe("The Slack connection of the selected workspace", () => {
     () =>
       Effect.gen(function* () {
         const { world, routes, tokens, engine } = adaWorld([ada, grace]);
+        // Grace, an owner of her own workspace, approved at Slack on
+        // another computer (or before Zeke restarted): nothing here knows
+        // the attempt.
+        const graces = world.server.addWorkspace("Difference Engine", [
+          [grace, "owner"],
+          [ada, "member"],
+        ]);
         routes.attempts.push({
-          workspaceId: engine,
+          id: "00000000-0000-4000-8000-0000000000a2",
+          workspaceId: graces,
           userId: grace.id,
           code: "GraceFinishCode00000000000000000000000000001",
           used: false,
         });
         yield* run(world, (slack) =>
           Effect.gen(function* () {
-            yield* slack.receiveCode("GraceFinishCode00000000000000000000000000001");
+            yield* slack.pasteCode("GraceFinishCode00000000000000000000000000001");
             const finishes = requestsTo(world, "POST", "/api/slack/connect/finish");
             assert.deepStrictEqual(
               finishes.map((request) => request.headers["authorization"]),
               [`Bearer ${tokens[0]}`, `Bearer ${tokens[1]}`],
             );
-            assert.isNull((yield* slack.view).notice);
-            assert.strictEqual(routes.connections.get(engine)?.connectedByName, "Grace");
-            // The view on screen is Ada's, read again: Grace's own account
-            // is not Ada's.
-            const view = yield* waitForSlack(
-              (current) => current.workspace?.connection?.workspace?.status === "connected",
-            );
-            assert.strictEqual(view.workspace?.accountId, ada.id);
-            assert.isNull(view.workspace?.connection?.account ?? null);
+            const view = yield* slack.view;
+            assert.isNull(view.notice);
+            assert.strictEqual(routes.connections.get(graces)?.connectedByName, "Grace");
+            // Ada's workspace on screen is left as it was.
+            assert.strictEqual(view.workspace?.workspaceId, engine);
+            assert.isNull(view.workspace?.connection?.workspace ?? null);
+            assert.strictEqual(view.workspace?.connecting, "idle");
           }),
         );
       }),
@@ -226,16 +397,21 @@ describe("The Slack connection of the selected workspace", () => {
   it.effect("a code nobody here started says so, and disconnecting is the owner's", () =>
     Effect.gen(function* () {
       const { world, routes, engine } = adaWorld();
-      routes.connections.set(engine, {
-        teamName: "Example Team",
-        status: "connected",
-        connectedByName: "Ada",
-        disconnectedBy: null,
-      });
       yield* run(world, (slack) =>
         Effect.gen(function* () {
-          yield* slack.receiveCode("NobodysFinishCode000000000000000000000000001");
+          yield* slack.receiveCode(bare("NobodysFinishCode000000000000000000000000001"));
           assert.strictEqual((yield* slack.view).notice, slackNotices.codeNotValid);
+          routes.connections.set(engine, {
+            teamName: "Example Team",
+            status: "connected",
+            connectedByName: "Ada",
+            disconnectedBy: null,
+          });
+          yield* slack.refresh;
+          // Connected already: a code that does not work is most likely the
+          // one that connected it, arriving again. Nothing to say.
+          yield* slack.receiveCode(bare("NobodysFinishCode000000000000000000000000002"));
+          assert.isNull((yield* slack.view).notice);
 
           yield* slack.disconnect(ada.id, engine);
           const view = yield* slack.view;

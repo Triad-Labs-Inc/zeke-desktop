@@ -13,7 +13,7 @@ import type { MessagesController } from "../lib/useMessages.ts";
 import type { NotificationSettingsController } from "../lib/useNotificationSettings.ts";
 import type { ReleaseNotesController } from "../lib/useReleaseNotes.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
-import type { SlackController } from "../lib/useSlack.ts";
+import { isSlackConnected, type SlackController } from "../lib/useSlack.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { readyVersionOf } from "../lib/updates.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
@@ -63,7 +63,10 @@ export function SettingsPage({
 }) {
   const titleId = useId();
   const title = useRef<HTMLHeadingElement>(null);
-  const { label, description, width } = settingsSectionOf(section);
+  const { label, description: sectionDescription, width } = settingsSectionOf(section);
+  // Slack's line is about the channels of a connection: only once there is one.
+  const description =
+    section === "slack" && !isSlackConnected(slack.view) ? undefined : sectionDescription;
   const subpage = settings.subpage;
   const releaseNotesButton = useRef<HTMLButtonElement>(null);
   const previousSubpage = useRef(subpage);
@@ -128,9 +131,7 @@ export function SettingsPage({
               onOpenReleaseNotes={() => settings.showSubpage("release-notes")}
             />
           ) : null}
-          {section === "slack" ? (
-            <SlackSettings slack={slack} workspaces={workspaces} accounts={accounts} />
-          ) : null}
+          {section === "slack" ? <SlackSettings slack={slack} workspaces={workspaces} /> : null}
           {section === "updates" && subpage === "release-notes" ? (
             <ReleaseNotesList
               releaseNotes={releaseNotes}

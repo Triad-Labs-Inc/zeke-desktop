@@ -7,27 +7,40 @@ import {
   SlackConnectNotFound,
   SlackNotSetUp,
   SlackTeamTaken,
+  SlackTooManyAttempts,
   type SlackView,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
 import { Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
 import { Accounts, type SignedInSession, SystemBrowser } from "../accounts/Accounts.ts";
-import { describeFailure, findSession, sessionNotices } from "../accounts/accountSessions.ts";
+import {
+  describeFailure,
+  findSession,
+  isUnconfirmed,
+  sessionNotices,
+} from "../accounts/accountSessions.ts";
 import { refusalSentence } from "../serverRefusals.ts";
 import { type SlackCallFailure, ServerApi, ServerUnreachable } from "../ServerApi.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
-import { readPastedSlackCode } from "./slackCode.ts";
+import { readPastedSlackCode, type SlackFinishCode } from "./slackCode.ts";
 import {
   finishLoad,
   followSelection,
+  type HeldCode,
   isOnScreen,
+  type KnownAttempt,
+  knownAttemptOf,
   noSlack,
   type SlackState,
   slackForView,
   type StartedSlackLoad,
   startLoad,
+  withAttemptStarted,
   withConnection,
+  withDisconnecting,
+  withFinished,
+  withFinishFailed,
 } from "./slackLists.ts";
 
 /**
@@ -38,12 +51,20 @@ import {
  * kept as `unreachable`, a 401 handed to `Accounts`, and actions that name
  * the workspace and do nothing once it is off screen.
  *
- * Connecting: the server answers Slack's address, which opens in the
- * system browser; Slack's page then opens the app with a finish code
- * (`<scheme>://slack#code=…`, `receiveCode`), or the person pastes it
- * (`pasteCode`), and the app finishes with the token of the account that
- * started, so only that person's app can finish it. The code never
- * reaches the window or a log line.
+ * Connecting: the server answers Slack's address and the attempt's id; the
+ * address opens in the system browser. Slack's page then opens the app
+ * with a finish code and that id (`<scheme>://slack#code=…&attempt=…`,
+ * `receiveCode`), or the person pastes the code (`pasteCode`). A code of
+ * an attempt this run started is sent once, with the account that started
+ * it, and affects only that attempt; a pasted code, or one of an attempt
+ * this run does not know, is sent with the account of the connection
+ * waiting here if there is one, else tried with each signed-in account in
+ * turn (a code finishes only for its own person, so the others change
+ * nothing), and the server's answer names the workspace it connected. A
+ * code that arrives before the accounts are confirmed (a cold start from
+ * the link, offline, a check after a 401) waits in memory and is sent once
+ * they are (`Accounts.follow`). The code never reaches the window or a log
+ * line.
  *
  * `Live` calls `refreshQuietly` on a `SlackChanged` notice, and after each
  * live open and passed check; the window asks again on focus while it
@@ -72,6 +93,8 @@ export const slackNotices = {
   browserNotOpened: "Zeke could not open your browser. Try again.",
   notDone: "Zeke could not do that. Try again.",
   notACode: "That is not a code from Slack's page. Copy the whole code and paste it again.",
+  tooManyAttempts:
+    "Several Slack connections are waiting to finish. Finish one, or start again in ten minutes.",
 } as const;
 
 /** The notice for a failed Slack call. */
@@ -81,10 +104,10 @@ const noticeFor = (failure: SlackCallFailure) => {
   if (failure instanceof SlackConnectNotFound) return slackNotices.codeNotValid;
   if (failure instanceof SlackTeamTaken) return slackNotices.teamTaken;
   if (failure instanceof SlackAlreadyConnected) return slackNotices.alreadyConnected;
+  if (failure instanceof SlackTooManyAttempts) return slackNotices.tooManyAttempts;
   if (failure instanceof WorkspaceActionNotAllowed) {
     return refusalSentence(failure) ?? slackNotices.notAllowed;
   }
-  if (failure instanceof WorkspaceNotFound) return slackNotices.notDone;
   if (failure instanceof ServerUnreachable) return slackNotices.unreachable;
   return slackNotices.notDone;
 };
@@ -101,6 +124,15 @@ const fieldsOf = ({ available, workspace, account }: SlackConnection) => ({
   workspace,
   account,
 });
+
+/**
+ * Who a code is sent with: the one account its attempt was started by (or
+ * that of the connection waiting here), or every signed-in account in turn.
+ */
+type Senders =
+  | { readonly kind: "send"; readonly sessions: ReadonlyArray<SignedInSession> }
+  | { readonly kind: "wait" }
+  | { readonly kind: "refuse"; readonly notice: string };
 
 const makeSlack = ({ build }: SlackSettings) =>
   Effect.gen(function* () {
@@ -221,7 +253,9 @@ const makeSlack = ({ build }: SlackSettings) =>
       Effect.gen(function* () {
         /** Whether the connection in progress is still this start's. */
         const isThisStart = (current: SlackState) =>
-          current.started?.accountId === accountId && current.started.workspaceId === workspaceId;
+          current.started?.accountId === accountId &&
+          current.started.workspaceId === workspaceId &&
+          current.started.stage === "opening";
         /**
          * Ends this start's connection, and only it: a connection started
          * for another workspace meanwhile keeps going.
@@ -235,7 +269,7 @@ const makeSlack = ({ build }: SlackSettings) =>
         }
         yield* updateState((current) => ({
           ...current,
-          started: { accountId, workspaceId, stage: "opening" },
+          started: { accountId, workspaceId, attemptId: undefined, stage: "opening" },
           heldCode: undefined,
         }));
         const answer = yield* server
@@ -267,74 +301,84 @@ const makeSlack = ({ build }: SlackSettings) =>
           return;
         }
         const opened = yield* browser.open(answer.success.authorizeUrl).pipe(Effect.result);
+        const attempt: KnownAttempt = {
+          attemptId: answer.success.attemptId,
+          accountId,
+          workspaceId,
+        };
         yield* updateState((current) => {
           if (!isThisStart(current)) {
             // Another connection started while the browser opened.
             return current;
           }
           return Result.isSuccess(opened)
-            ? { ...current, started: { accountId, workspaceId, stage: "waiting" } }
+            ? withAttemptStarted(current, attempt)
             : { ...current, started: undefined, notice: slackNotices.browserNotOpened };
         });
       });
 
     /**
-     * The sessions to finish a code with, in order: the account that
-     * started here, then the account on screen, then every other signed-in
-     * account (a code from another account's attempt is refused for the
-     * rest, and changes nothing).
+     * Who to send `code` with now: the account of its attempt, or of the
+     * connection waiting here, alone; else every signed-in account, the one
+     * on screen first. `wait` while an account it needs is not confirmed
+     * yet (none can send, or the one it needs is being checked).
      */
-    const finishSessions = Effect.gen(function* () {
-      const current = yield* Ref.get(state);
-      const sessions = yield* accounts.signedInSessions;
-      const preferred = [current.started?.accountId, current.target?.accountId];
-      return [...sessions].toSorted(
-        (left, right) => rankIn(preferred, left.accountId) - rankIn(preferred, right.accountId),
-      );
-    });
+    const sendersFor = (attempt: KnownAttempt | undefined) =>
+      Effect.gen(function* (): Effect.fn.Return<Senders> {
+        const current = yield* Ref.get(state);
+        const accountId = attempt?.accountId ?? current.started?.accountId;
+        if (accountId !== undefined) {
+          const lookup = yield* findSession(accounts, accountId);
+          if (lookup.found) {
+            return { kind: "send", sessions: [lookup.session] };
+          }
+          return lookup.notice === slackNotices.notReady
+            ? { kind: "wait" }
+            : { kind: "refuse", notice: lookup.notice };
+        }
+        const sessions = yield* accounts.signedInSessions;
+        if (sessions.length > 0) {
+          const preferred = [current.target?.accountId];
+          return {
+            kind: "send",
+            sessions: [...sessions].toSorted(
+              (left, right) =>
+                rankIn(preferred, left.accountId) - rankIn(preferred, right.accountId),
+            ),
+          };
+        }
+        const someUnconfirmed = (yield* accounts.view).accounts.some((account) =>
+          isUnconfirmed(account.status),
+        );
+        return someUnconfirmed
+          ? { kind: "wait" }
+          : { kind: "refuse", notice: slackNotices.signInAgain };
+      });
 
-    /** Finishes with `code`, trying each signed-in account as {@link finishSessions} orders them. */
-    const finishWith = (code: string) =>
+    /** Sends `code` with each of `sessions` until one finishes it or refuses it for good. */
+    const sendCode = (code: HeldCode, sessions: ReadonlyArray<SignedInSession>) =>
       Effect.gen(function* () {
         yield* updateState((current) => ({
           ...current,
           notice: null,
           heldCode: undefined,
-          started:
-            current.started === undefined
-              ? current.target === undefined
-                ? undefined
-                : {
-                    accountId: current.target.accountId,
-                    workspaceId: current.target.workspaceId,
-                    stage: "finishing",
-                  }
-              : { ...current.started, stage: "finishing" },
+          finishing: { attempt: code.attempt },
         }));
-        const sessions = yield* finishSessions;
-        if (sessions.length === 0) {
-          yield* updateState((current) => ({
-            ...current,
-            started: undefined,
-            notice: slackNotices.signInAgain,
-          }));
-          return;
-        }
         let failure: SlackCallFailure | undefined;
         for (const session of sessions) {
-          const answer = yield* server.finishSlackConnect(session.token, code).pipe(Effect.result);
+          const answer = yield* server
+            .finishSlackConnect(session.token, code.code)
+            .pipe(Effect.result);
           if (Result.isSuccess(answer)) {
             const finished = answer.success;
-            yield* updateState((current) => ({
-              ...withConnection(
-                current,
+            yield* updateState((current) =>
+              withConnection(
+                withFinished(current, code.code, session.accountId, finished.workspaceId),
                 session.accountId,
                 finished.workspaceId,
                 fieldsOf(finished.connection),
               ),
-              started: undefined,
-              notice: null,
-            }));
+            );
             // Finished through another account: the view on screen, which is
             // this account's, is read again.
             const { target } = yield* Ref.get(state);
@@ -360,23 +404,62 @@ const makeSlack = ({ build }: SlackSettings) =>
         if (last === undefined) {
           return;
         }
-        const waitsForTryAgain = last instanceof ServerUnreachable;
-        yield* updateState((current) => ({
-          ...current,
-          // A finish that did not reach the server keeps its code for Try
-          // again; any other answer ends the attempt here.
-          started:
-            waitsForTryAgain && current.started !== undefined
-              ? { ...current.started, stage: "waiting" }
-              : undefined,
-          heldCode: waitsForTryAgain ? code : undefined,
-          notice: noticeFor(last),
-        }));
+        const current = yield* Ref.get(state);
+        // A code that does not work while the workspace on screen is
+        // connected is most likely the one that connected it, arriving
+        // twice: nothing to say.
+        const quiet =
+          last instanceof SlackConnectNotFound &&
+          current.connection?.workspace?.status === "connected";
+        yield* updateState((latest) =>
+          withFinishFailed(
+            latest,
+            code,
+            last instanceof ServerUnreachable,
+            quiet ? null : noticeFor(last),
+          ),
+        );
+      });
+
+    /**
+     * Finishes with `code`, unless it is the code that just finished. Held
+     * while no account can send it yet; sent once one can.
+     */
+    const finishWith = (code: SlackFinishCode) =>
+      Effect.gen(function* () {
+        const current = yield* Ref.get(state);
+        if (code.code === current.lastFinishedCode) {
+          return;
+        }
+        const attempt = knownAttemptOf(current, code.attemptId);
+        const senders = yield* sendersFor(attempt);
+        if (senders.kind === "wait") {
+          yield* updateState((latest) => ({
+            ...latest,
+            pendingCode: code,
+            notice: slackNotices.notReady,
+          }));
+          return;
+        }
+        yield* updateState((latest) => ({ ...latest, pendingCode: undefined }));
+        if (senders.kind === "refuse") {
+          yield* setNotice(senders.notice);
+          return;
+        }
+        yield* sendCode({ ...code, attempt }, senders.sessions);
       }).pipe(Semaphore.withPermit(finishLock));
+
+    /** Sends the code that waited for the accounts, once one can. */
+    const finishPending = Effect.gen(function* () {
+      const pending = (yield* Ref.get(state)).pendingCode;
+      if (pending !== undefined) {
+        yield* finishWith(pending);
+      }
+    });
 
     const pasteCode = (text: string) =>
       Effect.gen(function* () {
-        const code = readPastedSlackCode(text)?.code;
+        const code = readPastedSlackCode(text);
         if (code === undefined) {
           yield* setNotice(slackNotices.notACode);
           return;
@@ -395,6 +478,7 @@ const makeSlack = ({ build }: SlackSettings) =>
       ...current,
       started: undefined,
       heldCode: undefined,
+      pendingCode: undefined,
       notice: null,
     }));
 
@@ -405,21 +489,24 @@ const makeSlack = ({ build }: SlackSettings) =>
         if (session === undefined) {
           return;
         }
-        yield* updateState((current) => ({ ...current, disconnecting: true }));
+        yield* updateState((current) => withDisconnecting(current, accountId, workspaceId, true));
         const answer = yield* server
           .disconnectSlack(session.token, workspaceId)
           .pipe(Effect.result);
         if (Result.isSuccess(answer)) {
-          yield* updateState((current) => ({
-            ...withConnection(current, accountId, workspaceId, fieldsOf(answer.success)),
-            disconnecting: false,
-          }));
+          yield* updateState((current) =>
+            withConnection(
+              withDisconnecting(current, accountId, workspaceId, false),
+              accountId,
+              workspaceId,
+              fieldsOf(answer.success),
+            ),
+          );
           return;
         }
         yield* Effect.logWarning(`Disconnecting Slack failed: ${describeFailure(answer.failure)}`);
         yield* updateState((current) => ({
-          ...current,
-          disconnecting: false,
+          ...withDisconnecting(current, accountId, workspaceId, false),
           notice: isOnScreen(current, accountId, workspaceId)
             ? noticeFor(answer.failure)
             : current.notice,
@@ -447,6 +534,9 @@ const makeSlack = ({ build }: SlackSettings) =>
     });
 
     yield* workspaces.follow(selectionChanged);
+    // A code that waited for the accounts goes once they change; forked,
+    // since a follower must not wait for the server.
+    yield* accounts.follow(Effect.forkIn(finishPending, scope).pipe(Effect.asVoid));
     yield* selectionChanged;
 
     return Slack.of({
@@ -472,8 +562,8 @@ export class Slack extends Context.Service<
     readonly refreshQuietly: Effect.Effect<void>;
     /** Starts connecting the workspace on screen: opens Slack in the system browser. */
     connect(accountId: string, workspaceId: string): Effect.Effect<void>;
-    /** A finish code from a `<scheme>://slack` link (`appLinks.ts`). */
-    receiveCode(code: string): Effect.Effect<void>;
+    /** A finish code, with its attempt, from a `<scheme>://slack` link (`appLinks.ts`). */
+    receiveCode(code: SlackFinishCode): Effect.Effect<void>;
     /** A finish code pasted in the window, read with `readPastedSlackCode`. */
     pasteCode(text: string): Effect.Effect<void>;
     /** Finishes again with the code a finish could not send. */

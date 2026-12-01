@@ -63,7 +63,10 @@ const slackView = (
   notice,
 });
 
-const connected = (account: "connected" | "revoked" | null = "connected") =>
+const connected = (
+  account: "connected" | "revoked" | null = "connected",
+  revokedReason: "slack" | "unreadable" = "slack",
+) =>
   slackView({
     connection: {
       available: true,
@@ -79,7 +82,7 @@ const connected = (account: "connected" | "revoked" | null = "connected") =>
           ? null
           : {
               status: account,
-              revokedReason: account === "revoked" ? "slack" : null,
+              revokedReason: account === "revoked" ? revokedReason : null,
               connectedAt: "2026-12-02T10:00:00.000Z",
             },
     },
@@ -110,9 +113,8 @@ describe("Settings › Slack", () => {
     expect(
       within(sections).getByRole("button", { name: "Slack" }).getAttribute("aria-current"),
     ).toBe("page");
-    expect(page.textContent).toContain(
-      "Choose which Slack channels appear in Zeke. Messages go both ways.",
-    );
+    // The line about the channels waits for a connection.
+    expect(page.textContent).not.toContain("Choose which Slack channels appear in Zeke.");
     const card = within(page).getByRole("region", { name: "Bring your Slack channels into Zeke" });
     expect(card.textContent).toContain(
       "You choose which channels. Nothing is copied until you link one.",
@@ -157,9 +159,11 @@ describe("Settings › Slack", () => {
     const user = userEvent.setup();
     render(<App />);
     const page = await openSlack(user);
-    expect(within(page).getByRole("status").textContent).toContain(
-      "Your browser is open at Slack.",
-    );
+    expect(
+      within(page)
+        .getByText(/^Your browser is open at Slack\./)
+        .getAttribute("role"),
+    ).toBe("status");
     expect(within(page).getByRole("alert").textContent).toContain(notACode);
     // No code is held: Try again would do nothing, so there is none.
     expect(within(page).queryByRole("button", { name: "Try again" })).toBeNull();
@@ -208,7 +212,7 @@ describe("Settings › Slack", () => {
     });
   });
 
-  it("shows the connected workspace and the person's account, and disconnects after asking", async () => {
+  it("shows the connected workspace, and disconnects after asking", async () => {
     const zeke = stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("owner"),
@@ -221,8 +225,10 @@ describe("Settings › Slack", () => {
     expect(within(page).getByRole("heading", { name: "Example Team on Slack" })).toBeDefined();
     expect(page.textContent).toContain("Connected on 2 December by Grace.");
     expect(page.textContent).toContain(
-      "Connected. What you write in a linked channel is posted to Slack as you.",
+      "Choose which Slack channels appear in Zeke. Messages go both ways.",
     );
+    // The person's own account is a later layer's: no row for it here.
+    expect(page.textContent).not.toContain("Your Slack account");
     expect(
       within(page).queryByRole("region", { name: "Bring your Slack channels into Zeke" }),
     ).toBeNull();
@@ -291,13 +297,61 @@ describe("Settings › Slack", () => {
     );
   });
 
-  it("gives a member no ⋯ menu, and says so when Slack ended the person's own account", async () => {
+  it("gives a member no ⋯ menu and no Connect again", async () => {
     stubZeke({ view: oneAccount, workspaces: workspacesAs("member"), slack: connected("revoked") });
     const user = userEvent.setup();
     render(<App />);
     const page = await openSlack(user);
     expect(within(page).queryByRole("button", { name: "More Slack actions" })).toBeNull();
-    expect(page.textContent).toContain("Slack disconnected your account.");
+    expect(within(page).queryByRole("button", { name: "Connect again" })).toBeNull();
+    expect(page.textContent).toContain("Connected on 2 December by Grace.");
+  });
+
+  it("says an owner's connection needs connecting again, by why, with Connect again", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("owner"),
+      slack: connected("revoked", "unreadable"),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openSlack(user);
+    expect(page.textContent).toContain("Zeke can no longer read this connection. Connect again.");
+    expect(page.textContent).toContain("Needs connecting again");
+    await user.click(within(page).getByRole("button", { name: "Connect again" }));
+    expect(zeke.slackCalls).toContainEqual({
+      name: "connectSlack",
+      arguments: [adaAccount.id, engineId],
+    });
+    act(() => zeke.pushSlack(connected("revoked", "slack")));
+    await waitFor(() =>
+      expect(page.textContent).toContain("Slack ended this connection's access."),
+    );
+  });
+
+  it("moves the focus to the connected row once a connection finishes, and says so once", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("owner"),
+      slack: slackView({ connecting: "finishing" }),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openSlack(user);
+    expect(page.textContent).toContain("Finishing connecting Slack…");
+    act(() => zeke.pushSlack(connected()));
+    const heading = await within(page).findByRole("heading", { name: "Example Team on Slack" });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    const said = within(page)
+      .getAllByRole("status")
+      .map((region) => region.textContent);
+    expect(said).toContain("Slack is connected.");
+    // A later view of the same connection moves nothing.
+    (within(page).getByRole("button", { name: "More Slack actions" }) as HTMLElement).focus();
+    act(() => zeke.pushSlack(connected()));
+    expect(document.activeElement).toBe(
+      within(page).getByRole("button", { name: "More Slack actions" }),
+    );
   });
 
   it("offers Try again when the server could not be reached, saying so once", async () => {

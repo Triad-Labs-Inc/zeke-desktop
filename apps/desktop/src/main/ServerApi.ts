@@ -127,6 +127,7 @@ import {
   SlackConnectStarted,
   type SlackNotSetUp,
   type SlackTeamTaken,
+  type SlackTooManyAttempts,
   StartSlackConnectRequest,
   workspaceSlackConnectPath,
   workspaceSlackDisconnectPath,
@@ -155,6 +156,7 @@ import {
   slackConnectNotFound,
   slackNotSetUp,
   slackTeamTaken,
+  slackTooManyAttempts,
   tooManyFileWrites,
   tooManyOpenUploads,
   tooManyReactions,
@@ -298,8 +300,8 @@ export type MembersCallFailure =
 /**
  * Every way a Slack call can fail: a workspace call's failures, Slack not
  * set up on the server, a finish code that does not work, a Slack
- * workspace connected elsewhere or this one connected to another, and a
- * request the app could not encode.
+ * workspace connected elsewhere or this one connected to another, too many
+ * attempts waiting to finish, and a request the app could not encode.
  */
 export type SlackCallFailure =
   | WorkspaceCallFailure
@@ -307,6 +309,7 @@ export type SlackCallFailure =
   | SlackConnectNotFound
   | SlackTeamTaken
   | SlackAlreadyConnected
+  | SlackTooManyAttempts
   | RequestNotEncoded;
 
 /**
@@ -1453,7 +1456,7 @@ const makeServerApi = ({
         return yield* sendReadingRefusals(
           workspaceSlackConnectPath(workspaceId),
           jsonRequest("POST", body, bearer(token)),
-          [noSuchWorkspace, slackNotSetUp],
+          [noSuchWorkspace, slackNotSetUp, slackTooManyAttempts],
           decodeSlackConnectStarted,
         );
       }),

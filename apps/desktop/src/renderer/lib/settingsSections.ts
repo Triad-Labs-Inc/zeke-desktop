@@ -6,7 +6,10 @@ import { SlackMark } from "../components/slack-mark.tsx";
 export interface SettingsSectionEntry {
   readonly label: string;
   readonly icon: ComponentType<SVGProps<SVGSVGElement>>;
-  /** The line under the page title, for a section that needs one. */
+  /**
+   * The line under the page title, for a section that needs one. Slack's
+   * shows only while the selected workspace is connected (`settings-page.tsx`).
+   */
   readonly description?: string;
   /**
    * `workspace` for a section of the selected workspace's, listed under
