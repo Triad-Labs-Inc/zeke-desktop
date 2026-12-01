@@ -20,6 +20,7 @@ import {
   type SlackAuthorRef,
   type SlackChannelReader,
   type SlackInboxOutcome,
+  slackInboxRowsWaiting,
   slackPauseLeft,
 } from "@zeke/db";
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
@@ -820,6 +821,23 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       }
       if (claimed.length > 0) {
         yield* Effect.logInfo(`The Slack inbox took ${claimed.length} events.`);
+      }
+      // A row still to do that was not claimed (leased by a batch that
+      // crashed, or not due yet) keeps its message until it can be.
+      const unclaimed = rowIds.filter((rowId) => !due.has(rowId));
+      if (unclaimed.length > 0) {
+        const waiting = yield* deps
+          .run(slackInboxRowsWaiting(unclaimed))
+          .pipe(
+            Effect.catch(() =>
+              Effect.logWarning("The Slack inbox could not be read; the queue tries again.").pipe(
+                Effect.as(new Map(unclaimed.map((rowId) => [rowId, 30]))),
+              ),
+            ),
+          );
+        for (const [rowId, seconds] of waiting) {
+          due.set(rowId, seconds);
+        }
       }
       return rowIds.map((rowId) => ({ rowId, retryInSeconds: due.get(rowId) ?? null }));
     });

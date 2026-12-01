@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   type ChannelMessage,
+  claimSlackInboxRows,
   createWorkspace,
   findChannelAccess,
   findLinkedChannel,
@@ -14,6 +15,7 @@ import {
 import {
   addOldSlackInboxRowForTests,
   ageSlackInboxRowsForTests,
+  endSlackInboxLeasesForTests,
   endGuestAccessForTests,
   hasSlackPausesForTests,
   holdSlackPersonMatchForTests,
@@ -47,6 +49,7 @@ import {
   slackClientMessageId,
   uuidV5,
 } from "../src/slack/slackInbound.ts";
+import { queueRetryDelay, queueRetryMaxSeconds } from "../src/slack/slackLiveQueue.ts";
 import { type FakeSlackMessage, signedEventRequest, slackEvents } from "./fakeSlack.ts";
 import {
   connectUntilCode,
@@ -982,6 +985,36 @@ describe("Slack's messages in a linked channel", () => {
   );
 
   it.live(
+    "a row a crashed batch left leased keeps its queue message until the lease ends, and a done row is acked",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          assert.strictEqual(
+            yield* deliver(team, message(team, { user: dana, text: "hello", ts: live(1) })),
+            200,
+          );
+          const ids = team.queued.splice(0);
+          // A batch claims the row, then its Worker stops before it settles.
+          const crashed = yield* onDatabase(team.database, claimSlackInboxRows(ids));
+          assert.strictEqual(crashed.length, 1);
+          const [leased] = yield* team.slackService.takeEvents(ids);
+          assert.isAbove(leased?.retryInSeconds ?? 0, 4 * 60);
+          assert.isAtMost(leased?.retryInSeconds ?? 0, 5 * 60);
+          assert.deepStrictEqual(yield* mainList(team, linked), []);
+          // Once the lease ends, the same message claims it.
+          yield* onDatabase(team.database, endSlackInboxLeasesForTests(ids));
+          const [taken] = yield* team.slackService.takeEvents(ids);
+          assert.isNull(taken?.retryInSeconds ?? null);
+          assert.strictEqual(only(yield* mainList(team, linked)).text, "hello");
+          const [again] = yield* team.slackService.takeEvents(ids);
+          assert.isNull(again?.retryInSeconds ?? null);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
     "the rewrite goes in bounded passes, and the hourly sweep sends a pass whose queue message was lost",
     () =>
       withSlackTeam(
@@ -1498,6 +1531,13 @@ describe("Slack pictures", () => {
 });
 
 describe("the consumer's parts", () => {
+  it("retries a queue message at most a day ahead, a second after the row is due", () => {
+    assert.strictEqual(queueRetryDelay(0), 1);
+    assert.strictEqual(queueRetryDelay(29.2), 31);
+    assert.strictEqual(queueRetryDelay(100_000), queueRetryMaxSeconds);
+    assert.strictEqual(queueRetryMaxSeconds, 86_400);
+  });
+
   it("compares Slack timestamps as numbers", () => {
     assert.isTrue(isTsAfter("1700000001.000001", "1700000000.999999"));
     assert.isFalse(isTsAfter("1700000000.000010", "1700000000.00001"));

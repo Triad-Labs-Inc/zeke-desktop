@@ -18,7 +18,10 @@ import { uuidShape } from "./workspaces.ts";
  * 2. The queue's consumer claims the rows of a batch
  *    ({@link claimSlackInboxRows}): only rows still `queued`, due, and
  *    held by no other consumer's lease, so a row sent to the queue twice
- *    is worked on once.
+ *    is worked on once. A row still to do that it could not claim (a
+ *    lease left by a batch that crashed, or not due yet) keeps its queue
+ *    message, tried again once it can be claimed
+ *    ({@link slackInboxRowsWaiting}).
  * 3. It settles each ({@link settleSlackInboxRow}): `done`, tried again
  *    later, or `failed` after {@link slackInboxMaxAttempts}; or held (an
  *    event of a link whose boundary is not read yet), which gives the
@@ -166,6 +169,35 @@ export const claimSlackInboxRows = (
         (a.id < b.id ? -1 : 1),
     );
   }).pipe(Effect.withSpan("claimSlackInboxRows"));
+
+/**
+ * For the rows of `ids` still to do that a claim did not take: how many
+ * seconds until one can be claimed (its lease ends, or it is due), at
+ * least 1. A row leased by a batch that crashed, or not due yet, keeps
+ * its queue message this way, rather than waiting for the hourly sweep.
+ * One statement by the primary key.
+ */
+export const slackInboxRowsWaiting = (
+  ids: ReadonlyArray<string>,
+): Effect.Effect<ReadonlyMap<string, number>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const wanted = ids.filter((id) => uuidShape.test(id));
+    if (wanted.length === 0) {
+      return new Map();
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .select({
+        id: slackInbox.id,
+        seconds: sql<number>`greatest(1, ceil(extract(epoch from (greatest(
+          ${slackInbox.nextTryAt}, coalesce(${slackInbox.leaseUntil}, ${slackInbox.nextTryAt})
+        ) - now()))))::int`,
+      })
+      .from(slackInbox)
+      .where(and(inArray(slackInbox.id, wanted), eq(slackInbox.state, "queued")))
+      .pipe(Effect.mapError(toDatabaseError));
+    return new Map(rows.map((row) => [row.id, Number(row.seconds)]));
+  }).pipe(Effect.withSpan("slackInboxRowsWaiting"));
 
 /** How a row's work ended. */
 export type SlackInboxOutcome =

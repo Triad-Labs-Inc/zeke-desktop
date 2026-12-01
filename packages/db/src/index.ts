@@ -306,6 +306,7 @@ export {
 } from "./slackLinks.ts";
 export {
   claimSlackInboxRows,
+  slackInboxRowsWaiting,
   listStuckSlackInboxRows,
   pauseSlackMethod,
   pruneSlackInbox,

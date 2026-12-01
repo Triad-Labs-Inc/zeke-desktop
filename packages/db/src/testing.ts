@@ -636,3 +636,19 @@ export const holdSlackPersonMatchForTests = <E>(input: {
       }),
     );
   });
+
+/** Ends the leases of the stored Slack events `ids`, as if their batch's lease ran out. For tests only. */
+export const endSlackInboxLeasesForTests = (
+  ids: ReadonlyArray<string>,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (ids.length === 0) {
+      return;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackInbox)
+      .set({ leaseUntil: sql`now() - interval '1 second'` })
+      .where(inArray(slackInbox.id, [...ids]))
+      .pipe(Effect.mapError(toDatabaseError));
+  });

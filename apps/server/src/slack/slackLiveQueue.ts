@@ -22,6 +22,9 @@ import type { SlackWork } from "./slackWork.ts";
  *   (https://developers.cloudflare.com/queues/configuration/batching-retries/).
  *   The inbox counts the attempts itself (`slackInboxMaxAttempts`), so
  *   the queue's `maxRetries` is set above it and never drops a row first.
+ * - A row the batch could not claim (a lease a crashed batch left, a row
+ *   not due yet) is retried until it can be, never acked and left to the
+ *   sweep; a delay is at most {@link queueRetryMaxSeconds}.
  * - The hourly sweep sends again any row whose message was lost.
  */
 export const slackLiveQueueName = "zeke-desktop-slack-live";
@@ -33,6 +36,19 @@ const liveQueueSettings = {
   maxWaitTime: "1 second",
   retryDelay: "30 seconds",
 } as const;
+
+/**
+ * The longest delay a queue message may be retried with: 24 hours
+ * (https://developers.cloudflare.com/queues/platform/limits/). The inbox
+ * keeps a row's delay within it too (`settleSlackInboxRow`); a row due
+ * later would come back sooner, find itself not due, and be retried for
+ * what is left (`slackInboxRowsWaiting`).
+ */
+export const queueRetryMaxSeconds = 24 * 60 * 60;
+
+/** The queue's delay for a row due in `seconds`: a second more, so it arrives due, at most the cap. */
+export const queueRetryDelay = (seconds: number) =>
+  Math.min(Math.max(Math.ceil(seconds) + 1, 1), queueRetryMaxSeconds);
 
 const EventMessage = Schema.Struct({ rowId: Schema.String });
 const AuthorsMessage = Schema.Struct({ authorsOf: Schema.String });
@@ -114,7 +130,7 @@ export const consumeSlackLiveQueue = (
           continue;
         }
         for (const message of byRow.get(result.rowId) ?? []) {
-          message.retry({ delaySeconds: Math.ceil(result.retryInSeconds) + 1 });
+          message.retry({ delaySeconds: queueRetryDelay(result.retryInSeconds) });
         }
       }
     }),
