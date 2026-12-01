@@ -55,6 +55,9 @@
 // our own writes flagged. A link's history copy (`slackHistory.ts`) is run a
 // step at a time for nobody, by the id of our own copy row, with a
 // `LinkedChannel` built only from an active link of a connected workspace.
+// A Slack file left in Slack is downloaded (`slackFileDownloads.ts`) with
+// the person's `ChannelAccess`; the connected accounts whose tokens read
+// it are chosen from our rows through that file's own active link.
 //
 // Who may do what is decided by the functions in
 // `@zeke/shared/workspacePermissions`, which every operation on members,
@@ -376,6 +379,11 @@ export {
   type SlackFileSettled,
   startSlackFileCopy,
 } from "./slackFiles.ts";
+export {
+  findSlackAuthorReader,
+  findSlackFileToDownload,
+  type SlackFileToDownload,
+} from "./slackFileDownloads.ts";
 export {
   deleteSlackMessage,
   dropSlackFiles,

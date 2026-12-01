@@ -2,6 +2,7 @@ import type {
   MessageFilePlaceView,
   MessageFilesViewEncoded,
   MessagesViewEncoded,
+  SlackFilePlaceView,
 } from "@zeke/shared";
 import { fileKinds, type FileKind, maxImageSide } from "@zeke/shared/messageFileRules";
 import { largeViewMaxPixels, previewSourceOf } from "@zeke/shared/messageFileUrls";
@@ -234,7 +235,8 @@ export const filesHeightOf = (files: ReadonlyArray<MessageFileValues>, width: nu
  * way into Zeke (`copying`) or left in Slack (`in-slack`). The row never
  * carries its Slack address: `opensInSlack` (the view's `link` is not
  * `null`) says whether the card offers "Open in Slack", which names the
- * message and the `position`.
+ * message and the `position`. `downloadable` says its card's press
+ * downloads it through the server.
  */
 export interface SlackFileValues {
   readonly position: number;
@@ -242,6 +244,7 @@ export interface SlackFileValues {
   readonly size: number | null;
   readonly state: SlackFileState;
   readonly opensInSlack: boolean;
+  readonly downloadable: boolean;
 }
 
 /** A message's Slack files as one string, `null` for none, as {@link filesKeyOf} writes its files. */
@@ -253,7 +256,14 @@ export const slackFilesKeyOf = (
   files === undefined || files.length === 0
     ? null
     : JSON.stringify(
-        files.map((file) => [file.position, file.name, file.size, file.state, file.link !== null]),
+        files.map((file) => [
+          file.position,
+          file.name,
+          file.size,
+          file.state,
+          file.link !== null,
+          file.downloadable,
+        ]),
       );
 
 const isSlackFileState = (value: unknown): value is SlackFileState =>
@@ -278,17 +288,19 @@ export const slackFilesOfKey = (key: string | null): ReadonlyArray<SlackFileValu
     if (!Array.isArray(entry)) {
       return [];
     }
-    const [position, name, size, state, opensInSlack] = entry as ReadonlyArray<unknown>;
+    const [position, name, size, state, opensInSlack, downloadable] =
+      entry as ReadonlyArray<unknown>;
     if (
       typeof position !== "number" ||
       typeof name !== "string" ||
       !(size === null || typeof size === "number") ||
       !isSlackFileState(state) ||
-      typeof opensInSlack !== "boolean"
+      typeof opensInSlack !== "boolean" ||
+      typeof downloadable !== "boolean"
     ) {
       return [];
     }
-    files.push({ position, name, size, state, opensInSlack });
+    files.push({ position, name, size, state, opensInSlack, downloadable });
   }
   return files;
 };
@@ -325,6 +337,28 @@ export const filesNotCarriedOverHeight = 20;
 
 export type FileDownloadEncoded = MessageFilesViewEncoded["downloads"][number];
 
+export type SlackFileDownloadEncoded = MessageFilesViewEncoded["slackDownloads"][number];
+
+/**
+ * The key a Slack file left in Slack has in the files store, where a file
+ * has its id: never a UUID, so never a file's.
+ */
+export const slackFileStateKey = (messageId: string, position: number) =>
+  `slack ${messageId} ${position}`;
+
+/** The ids `downloadSlackFile` takes for the Slack file at `position` of a message. */
+export const slackFilePlaceOf = (
+  place: MessagePlace,
+  messageId: string,
+  position: number,
+): SlackFilePlaceView => ({
+  accountId: place.accountId,
+  workspaceId: place.workspaceId,
+  channelId: place.channelId,
+  messageId,
+  position,
+});
+
 /** The channel on screen, as a list of messages hands it to its files. */
 export interface MessagePlace {
   readonly accountId: string;
@@ -350,6 +384,8 @@ export interface FileState {
   readonly attempt: number;
   /** This run's download of it, if any. */
   readonly download: FileDownloadEncoded | undefined;
+  /** For a Slack file's key ({@link slackFileStateKey}): this run's download of it, if any. */
+  readonly slackDownload: SlackFileDownloadEncoded | undefined;
   /**
    * The main process refused its tile's picture for what the picture's own
    * header says (`refused`, `preview`): the tile is a placeholder, and
@@ -381,6 +417,11 @@ export const fileStateOf = (
       view?.waiting.some((entry) => matches(entry) && entry.rendition === "preview") ?? false,
     attempt: view?.attempts.find(matches)?.attempt ?? 0,
     download: view?.downloads.find(matches),
+    slackDownload: view?.slackDownloads.find(
+      (entry) =>
+        entry.accountId === accountId &&
+        slackFileStateKey(entry.messageId, entry.position) === fileId,
+    ),
     tileRefused:
       view?.refused.some((entry) => matches(entry) && entry.rendition === "preview") ?? false,
     wholeRefused:
@@ -400,6 +441,18 @@ const sameDownload = (
     left.size === right.size &&
     left.savedName === right.savedName);
 
+const sameSlackDownload = (
+  left: SlackFileDownloadEncoded | undefined,
+  right: SlackFileDownloadEncoded | undefined,
+) =>
+  left === right ||
+  (left !== undefined &&
+    right !== undefined &&
+    left.status === right.status &&
+    left.received === right.received &&
+    left.size === right.size &&
+    left.savedName === right.savedName);
+
 /** Whether two states of one file say the same. */
 export const sameFileState = (left: FileState, right: FileState): boolean =>
   left.unavailable === right.unavailable &&
@@ -407,7 +460,8 @@ export const sameFileState = (left: FileState, right: FileState): boolean =>
   left.attempt === right.attempt &&
   left.tileRefused === right.tileRefused &&
   left.wholeRefused === right.wholeRefused &&
-  sameDownload(left.download, right.download);
+  sameDownload(left.download, right.download) &&
+  sameSlackDownload(left.slackDownload, right.slackDownload);
 
 /** The ids `messageFileUrl` and `downloadMessageFile` take for a file of a message. */
 export const filePlaceOf = (

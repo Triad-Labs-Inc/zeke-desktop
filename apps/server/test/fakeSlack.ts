@@ -74,8 +74,13 @@ import type { SlackSetUp } from "../src/Slack.ts";
  *   the files, as the docs' example does
  *   (https://docs.slack.dev/reference/methods/files.getUploadURLExternal,
  *   https://docs.slack.dev/reference/methods/files.completeUploadExternal).
- *   Every request outside the Web API is kept, with whether it carried a
- *   token ({@link FakeSlack.fileRequests}).
+ *   Every request outside the Web API is kept, with the `Authorization`
+ *   it carried ({@link FakeSlack.fileRequests}). A file can also stream a
+ *   body a test makes as it is read, name another address for its bytes,
+ *   or say another `content-type`; and any address on Slack's file hosts
+ *   can be answered as a test says ({@link FakeSlack.answerFileAt}).
+ *   Each Web API call's person is kept ({@link FakeSlack.callers}), and a
+ *   test can mint a token for a bot of its own ({@link FakeSlack.issueToken}).
  * - `conversations.mark`, as the token's person, in a channel they are in:
  *   `channels:write` (or `groups:write` for a private one), else
  *   `missing_scope`; it sets their read cursor, which `conversations.info`
@@ -312,6 +317,12 @@ export interface FakeSlackFile {
   readonly contentLength?: number;
   /** The download sends this many bytes, then goes silent until Zeke gives up. */
   readonly stallAfter?: number;
+  /** The address `files.info` gives for its bytes, in place of the stand-in's own. */
+  readonly downloadUrl?: string;
+  /** Its bytes as a stream made afresh for each download, in place of `bytes`. */
+  readonly body?: () => ReadableStream<Uint8Array>;
+  /** The download's `content-type`; `application/octet-stream` unless given. */
+  readonly contentType?: string;
 }
 
 /** The address the stand-in serves file `file`'s bytes at. */
@@ -346,7 +357,9 @@ export const slackFileObject = (file: FakeSlackFile) => ({
   display_as_bot: false,
   username: "",
   url_private: file.isExternal === true ? "https://docs.example.invalid/file" : fakeFileUrl(file),
-  ...(file.isExternal === true ? {} : { url_private_download: fakeFileUrl(file) }),
+  ...(file.isExternal === true
+    ? {}
+    : { url_private_download: file.downloadUrl ?? fakeFileUrl(file) }),
   ...(file.thumb === undefined ? {} : { thumb_480: fakeThumbUrl(file) }),
   permalink: `https://example-team.slack.com/files/U0000ADA01/${file.id}/${encodeURIComponent(file.name)}`,
   has_rich_preview: false,
@@ -431,8 +444,14 @@ export const makeFakeSlack = () => {
   const fileRequests: Array<{
     readonly url: string;
     readonly withToken: boolean;
+    /** The `Authorization` header it carried. */
+    readonly authorization: string | null;
     readonly acceptEncoding: string | null;
   }> = [];
+  /** Answers a test gives at addresses of Slack's file hosts, before anything else. */
+  const fileAnswers = new Map<string, (request: Request) => Response | Promise<Response>>();
+  /** Every Web API call's method and the person of its token, `null` for none or unknown. */
+  const callers: Array<{ readonly method: string; readonly userId: string | null }> = [];
   /** Uploads started with `files.getUploadURLExternal`, by their address. */
   const uploads = new Map<
     string,
@@ -1120,8 +1139,13 @@ export const makeFakeSlack = () => {
     fileRequests.push({
       url: request.url,
       withToken,
+      authorization: request.headers.get("authorization"),
       acceptEncoding: request.headers.get("accept-encoding"),
     });
+    const given = fileAnswers.get(request.url);
+    if (given !== undefined) {
+      return given(request);
+    }
     const url = new URL(request.url);
     if (url.hostname !== "files.slack.com") {
       return new Response("not found", { status: 404 });
@@ -1168,7 +1192,12 @@ export const makeFakeSlack = () => {
           file.extraBytes === undefined
             ? file.bytes
             : new Uint8Array([...file.bytes, ...new Uint8Array(file.extraBytes)]);
-        const headers: Record<string, string> = { "content-type": "application/octet-stream" };
+        const headers: Record<string, string> = {
+          "content-type": file.contentType ?? "application/octet-stream",
+        };
+        if (file.body !== undefined) {
+          return new Response(file.body(), { status: 200, headers });
+        }
         if (file.contentLength !== undefined) {
           headers["content-length"] = String(file.contentLength);
         }
@@ -1208,6 +1237,11 @@ export const makeFakeSlack = () => {
     }
     const method = request.url.slice(slackApiBase.length);
     calls.push(method);
+    const callerToken = bearerToken(request);
+    callers.push({
+      method,
+      userId: callerToken === undefined ? null : (tokens.get(callerToken)?.userId ?? null),
+    });
     // A call held until the next call of the same method arrives.
     for (const release of releases.splice(0)) {
       release();
@@ -1298,8 +1332,26 @@ export const makeFakeSlack = () => {
     addFile: (file: FakeSlackFile) => void files.set(file.id, file),
     /** Deletes file `slackFileId`: `files.info` answers `file_not_found`. */
     removeFile: (slackFileId: string) => void files.delete(slackFileId),
-    /** Every request outside the Web API (file hosts and others): its address and whether it carried a token. */
+    /** Every request outside the Web API (file hosts and others): its address and the token it carried. */
     fileRequests,
+    /** Every Web API call's method and its token's person, in order. */
+    callers,
+    /** The person a token was issued to, if it was. */
+    ownerOf: (token: string) => tokens.get(token)?.userId,
+    /** Answers `address` on Slack's file hosts with what `respond` makes, every time it is asked. */
+    answerFileAt: (address: string, respond: (request: Request) => Response | Promise<Response>) =>
+      void fileAnswers.set(address, respond),
+    /** A new token of `userId` in the test team, granted `scopes` (comma-separated). */
+    issueToken: (userId: string, scopes: string) => {
+      const token = `fake-other-token-${crypto.randomUUID()}`;
+      tokens.set(token, {
+        teamId: teams.test.id,
+        userId,
+        scopes: scopes.split(","),
+        revoked: false,
+      });
+      return token;
+    },
     /** The bytes an upload sent, by the file's Slack id, once they arrived. */
     uploadedBytes: (slackFileId: string) =>
       [...uploads.values()].find((upload) => upload.id === slackFileId)?.bytes,

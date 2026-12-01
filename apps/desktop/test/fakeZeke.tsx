@@ -17,6 +17,7 @@ import type {
   SlackViewEncoded,
   MessageSendOutcome,
   MessageFilePlaceView,
+  SlackFilePlaceView,
   MessageFilesViewEncoded,
   MessagesViewEncoded,
   NotificationSettingsViewEncoded,
@@ -362,12 +363,20 @@ export const noMessageFilesView: MessageFilesViewEncoded = {
   waiting: [],
   attempts: [],
   downloads: [],
+  slackDownloads: [],
   refused: [],
 };
 
 /** One call about the files of saved messages, as the window made it. */
 export type MessageFileCallRecord =
   | { readonly name: "downloadMessageFile"; readonly place: MessageFilePlaceView }
+  | { readonly name: "downloadSlackFile"; readonly place: SlackFilePlaceView }
+  | {
+      readonly name: "showDownloadedSlackFile";
+      readonly accountId: string;
+      readonly messageId: string;
+      readonly position: number;
+    }
   | {
       readonly name: "showDownloadedFile" | "retryMessageFile";
       readonly accountId: string;
@@ -1062,6 +1071,14 @@ export function stubZeke(
     },
     retryMessageFile: (accountId, fileId) => {
       messageFileCalls.push({ name: "retryMessageFile", accountId, fileId });
+      return Promise.resolve(currentMessageFiles);
+    },
+    downloadSlackFile: (place) => {
+      messageFileCalls.push({ name: "downloadSlackFile", place });
+      return Promise.resolve(currentMessageFiles);
+    },
+    showDownloadedSlackFile: (accountId, messageId, position) => {
+      messageFileCalls.push({ name: "showDownloadedSlackFile", accountId, messageId, position });
       return Promise.resolve(currentMessageFiles);
     },
     onMessageFilesChanged: (listener) => {

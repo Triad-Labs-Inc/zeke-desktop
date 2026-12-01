@@ -144,6 +144,8 @@ import {
   heldMessage,
   type HeldFile,
   heldFileIn,
+  type HeldSlackFile,
+  heldSlackFileIn,
   heldOpenInSlackIn,
   heldSlackFileLinkIn,
   heldSlackAuthorIn,
@@ -3073,6 +3075,10 @@ const makeMessages = Effect.gen(function* () {
       Ref.get(state).pipe(Effect.map((current) => newestPostsIn(current, key))),
     heldFile: (key, messageId, fileId) =>
       Ref.get(state).pipe(Effect.map((current) => heldFileIn(current, key, messageId, fileId))),
+    heldSlackFile: (key, messageId, position) =>
+      Ref.get(state).pipe(
+        Effect.map((current) => heldSlackFileIn(current, key, messageId, position)),
+      ),
     heldSlackAuthor: (accountId, workspaceId, slackPersonId) =>
       Ref.get(state).pipe(
         Effect.map((current) => heldSlackAuthorIn(current, accountId, workspaceId, slackPersonId)),
@@ -3216,6 +3222,16 @@ export class Messages extends Context.Service<
       messageId: string,
       fileId: string,
     ): Effect.Effect<HeldFile | undefined>;
+    /**
+     * The Slack file at `position` of message `messageId` of `key` when the
+     * window shows it with Download (`heldSlackFileIn`), or `undefined`:
+     * the main process saves only such a file. No request.
+     */
+    heldSlackFile(
+      key: ChannelKey,
+      messageId: string,
+      position: number,
+    ): Effect.Effect<HeldSlackFile | undefined>;
     /**
      * Whether the window shows a message by the Slack author
      * `slackPersonId` with a picture, in the channel on screen through

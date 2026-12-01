@@ -101,6 +101,14 @@ after its start, like any other. Its preview, when it has one, is
 Slack's own small picture of the image (at most 256 KiB, a preview kind
 by its bytes).
 
+A file left in Slack (too large to copy, or its copy failed) is never in
+the bucket: its download streams from Slack's file host through the
+Worker to the person (`apps/server/src/slack/slackFileDownloads.ts`),
+held to the size `files.info` said, with the same download headers as a
+message file, and nothing of it is stored or buffered. It has no length
+cap besides Slack's own and no deadline once it streams; no byte ranges
+yet.
+
 ## Who can read
 
 Only through the Worker, checked on every request: the person's session,

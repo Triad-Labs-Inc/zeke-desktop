@@ -94,6 +94,22 @@ export const readAtMost = (body: ReadableStream<Uint8Array>, maxBytes: number) =
     return Option.some(bytes);
   });
 
+/**
+ * The headers every download answers with, whatever the file: a message
+ * file's (`fileRoutes.ts`) and a Slack file's streamed from Slack
+ * (`slackFileRoutes.ts`). `nosniff`, a sandboxing Content Security Policy
+ * that allows nothing and no page to frame it, `private, no-store,
+ * no-transform` (Cloudflare neither compresses it nor drops its length;
+ * access can be taken away, so no cache keeps a copy), and `same-origin`
+ * for other sites' pages.
+ */
+export const downloadHeaders = {
+  "x-content-type-options": "nosniff",
+  "content-security-policy": "default-src 'none'; sandbox; frame-ancestors 'none'",
+  "cache-control": "private, no-store, no-transform",
+  "cross-origin-resource-policy": "same-origin",
+} as const;
+
 /** Whether a character may stand in a quoted `filename="…"`: printable ASCII but `"` and `\`. */
 const isPlainNameCharacter = (character: string) => {
   const code = character.charCodeAt(0);

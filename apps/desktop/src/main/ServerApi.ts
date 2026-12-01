@@ -31,6 +31,8 @@ import {
   fileContentTypes,
   FileNotFound,
   FileNotReady,
+  type SlackFileTryLater,
+  type SlackFileUnreachable,
   FilePieceStored,
   filePiecePath,
   FilePreviewStored,
@@ -164,6 +166,7 @@ import {
   workspaceSlackRefreshPath,
 } from "@zeke/shared";
 import { Context, type DateTime, type Duration, Effect, Layer, Schema } from "effect";
+import { messageSlackFileDownloadPath } from "@zeke/shared/slackFiles";
 import { fileKinds, type FileKind } from "@zeke/shared/messageFileRules";
 import type { SignInCodeContents } from "./accounts/signInCode.ts";
 import {
@@ -174,6 +177,8 @@ import {
   fileNotReady,
   noSuchChannel,
   noSuchFile,
+  slackFileTryLater,
+  slackFileUnreachable,
   noSuchInvite,
   noSuchMember,
   noSuchMessage,
@@ -419,6 +424,13 @@ export type FileCallFailure =
  */
 export type FileReadFailure = WorkspaceCallFailure | ChannelNotFound | FileNotFound;
 
+/**
+ * Every way reading a Slack file left in Slack can fail: a file read's
+ * failures, nobody connected to Slack able to reach it
+ * (`SlackFileUnreachable`), and Slack asking to wait (`SlackFileTryLater`).
+ */
+export type SlackFileReadFailure = FileReadFailure | SlackFileUnreachable | SlackFileTryLater;
+
 /** Every way reading a Slack person's picture can fail. */
 export type SlackPictureReadFailure = WorkspaceCallFailure | SlackPersonNotFound;
 
@@ -506,6 +518,13 @@ export interface NewInvite {
 
 /** How long one request may take before the server counts as unreachable. */
 const requestTimeout = "15 seconds";
+
+/**
+ * How long a Slack file's download may take before its headers come: the
+ * server reads Slack first, with a budget of its own of 20 seconds, then
+ * waits for Slack's file host.
+ */
+const slackFileHeadersTimeout = "45 seconds";
 
 /**
  * How long one piece of a file may take: a piece is up to 8 MiB, which
@@ -1020,6 +1039,22 @@ export class ServerApi extends Context.Service<
     ): Effect.Effect<FileBody, FileReadFailure>;
 
     /**
+     * Starts reading the Slack file left in Slack at `position` of message
+     * `messageId`, which the server streams from Slack
+     * (`GET …/messages/<id>/slack-files/<position>/download`), as
+     * {@link readFile} does: the answer's headers, with the body still to
+     * read. Its headers may wait longer than another request's, since the
+     * server asks Slack first.
+     */
+    readSlackFile(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+      position: number,
+    ): Effect.Effect<FileBody, SlackFileReadFailure>;
+
+    /**
      * Starts reading the Slack picture of the workspace's Slack person
      * `slackPersonId`, at `GET …/slack/people/<id>/picture`, as
      * {@link readFile} does: the answer's headers, with the body still to
@@ -1395,6 +1430,7 @@ const makeServerApi = ({
     path: string,
     token: string,
     refusals: ReadonlyArray<Refusal>,
+    headersTimeout: Duration.Input = requestTimeout,
   ): Effect.Effect<FileBody, NotSignedIn | ServerUnreachable | Refusal> =>
     Effect.gen(function* () {
       if (serverAddress === undefined) {
@@ -1427,7 +1463,7 @@ const makeServerApi = ({
         catch: () => new ServerUnreachable({ reason: "network" }),
       }).pipe(
         Effect.timeoutOrElse({
-          duration: requestTimeout,
+          duration: headersTimeout,
           orElse: () => Effect.fail(new ServerUnreachable({ reason: "timeout" })),
         }),
         Effect.onError(() => Effect.sync(cancel)),
@@ -1972,6 +2008,21 @@ const makeServerApi = ({
           : filePreviewPath(workspaceId, channelId, fileId),
         token,
         [...notAllowedOrInvalid, noSuchWorkspace, noSuchChannel, noSuchFile],
+      ),
+
+    readSlackFile: (token, workspaceId, channelId, messageId, position) =>
+      openFileBody(
+        messageSlackFileDownloadPath(workspaceId, channelId, messageId, position),
+        token,
+        [
+          ...notAllowedOrInvalid,
+          noSuchWorkspace,
+          noSuchChannel,
+          noSuchFile,
+          slackFileUnreachable,
+          slackFileTryLater,
+        ],
+        slackFileHeadersTimeout,
       ),
 
     readSlackPicture: (token, workspaceId, slackPersonId) =>

@@ -21,6 +21,8 @@ export const refusalStatuses = {
   ReactingTooFast: 429,
   FileNotFound: 404,
   FileNotReady: 409,
+  SlackFileUnreachable: 409,
+  SlackFileTryLater: 429,
   TooManyUploads: 429,
   TooManyOpenUploads: 409,
   TooManyFileWrites: 409,

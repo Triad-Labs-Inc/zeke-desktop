@@ -196,6 +196,18 @@ Files go both ways, within Zeke's limit of 100 MB a file.
   and is not tried again if it fails. A copied file is an ordinary message file (no
   uploader): the files sweep and
   [message-files.md](message-files.md) apply to it.
+- **Downloading a file left in Slack.** A file too large to copy, or whose
+  copy failed, still downloads from its card: the Worker reads it from
+  Slack with a connected account's token (the message's author's own
+  first, then those of the channel's readers, four at most) and streams
+  it to the person, storing nothing, so a member who never connected
+  Slack can download a file over 100 MB. It costs one `files.info` per
+  account tried and one read of Slack's file host, and honours the same
+  pauses as the copy. "Slack asked Zeke to wait" is such a pause; "Nobody
+  connected to Slack can reach this file any more" means Slack said it
+  was deleted, or every account tried was refused (have someone in the
+  channel connect Slack). A deploy during a long download cuts it; the
+  person presses Try again. There is no resuming (`Range`) yet.
 - **From Zeke.** A message with files uploads them to Slack as its
   author. The uploads run on the history queue, one file a step
   (`files.getUploadURLExternal`, then the bytes, at most four minutes

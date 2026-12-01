@@ -28,7 +28,12 @@ import {
   spanOf,
   unsatisfiedRangeOf,
 } from "./downloads/byteRanges.ts";
-import { contentDispositionOf, limitPiece, readAtMost } from "./files/fileBodies.ts";
+import {
+  contentDispositionOf,
+  downloadHeaders,
+  limitPiece,
+  readAtMost,
+} from "./files/fileBodies.ts";
 import { deleteFileObjects } from "./files/fileRemoval.ts";
 import { fileKeys, FileStore } from "./FileStore.ts";
 import {
@@ -422,17 +427,6 @@ const removeUpload = (rawWorkspaceId: string, rawChannelId: string, rawFileId: s
       privateResponse,
     );
   });
-
-/**
- * The headers every download answers with, whatever the file. See the top
- * of this file for why each.
- */
-const downloadHeaders = {
-  "x-content-type-options": "nosniff",
-  "content-security-policy": "default-src 'none'; sandbox; frame-ancestors 'none'",
-  "cache-control": "private, no-store, no-transform",
-  "cross-origin-resource-policy": "same-origin",
-};
 
 /** `GET …/files/<fileId>` and `GET …/files/<fileId>/preview`. */
 const readFile = (

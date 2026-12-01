@@ -27,6 +27,8 @@ import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { Slack, type SlackSetUp } from "../src/Slack.ts";
 import type { FileCopyTiming, FileStepResult } from "../src/slack/slackFiles.ts";
+import type { SlackFileDownloadTiming } from "../src/slack/slackFileDownloads.ts";
+import type { SlackFileReaderSource } from "../src/slack/slackFileReaders.ts";
 import type { HistorySettings, HistoryStepResult } from "../src/slack/slackHistory.ts";
 import type { InboxResult } from "../src/slack/slackInbound.ts";
 import type { OutboundResult } from "../src/slack/slackOutbound.ts";
@@ -125,6 +127,10 @@ export const withSlackTeam = <A, E>(
     readonly authorsPassRows?: number;
     readonly history?: HistorySettings;
     readonly fileCopy?: FileCopyTiming;
+    readonly fileDownload?: SlackFileDownloadTiming;
+    readonly fileReaderSources?: (
+      sources: ReadonlyArray<SlackFileReaderSource>,
+    ) => ReadonlyArray<SlackFileReaderSource>;
   } = {},
 ) =>
   withTeam((team) =>
@@ -162,6 +168,10 @@ export const withSlackTeam = <A, E>(
           fileStore: files.store,
           ...(options.history === undefined ? {} : { history: options.history }),
           ...(options.fileCopy === undefined ? {} : { fileCopy: options.fileCopy }),
+          ...(options.fileDownload === undefined ? {} : { fileDownload: options.fileDownload }),
+          ...(options.fileReaderSources === undefined
+            ? {}
+            : { fileReaderSources: options.fileReaderSources }),
           peopleRead: { pageGap: Duration.zero, pageSize: options.pageSize ?? 200 },
           ...(options.authorsPassRows === undefined
             ? {}

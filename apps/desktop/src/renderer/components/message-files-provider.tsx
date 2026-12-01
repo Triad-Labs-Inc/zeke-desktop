@@ -62,6 +62,9 @@ export function MessageFilesProvider({
         act(() => window.zeke.showDownloadedFile(accountId, fileId).then(tagged)),
       retry: (accountId, fileId) =>
         act(() => window.zeke.retryMessageFile(accountId, fileId).then(tagged)),
+      downloadSlackFile: (place) => act(() => window.zeke.downloadSlackFile(place).then(tagged)),
+      showSlackFileInFinder: (accountId, messageId, position) =>
+        act(() => window.zeke.showDownloadedSlackFile(accountId, messageId, position).then(tagged)),
       openLarge: setLarge,
     }),
     [act],

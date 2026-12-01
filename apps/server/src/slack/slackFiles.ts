@@ -148,34 +148,58 @@ const stopped = (settle: SlackFileSettle) => Effect.fail(new CopyStopped(settle)
 const tryAgain = (copy: SlackFileCopy) =>
   stopped({ kind: "retry", delaySeconds: backoffSeconds(copy.attempts), counted: true });
 
+/**
+ * Whether Slack's `files.info` answer `info` is a file whose bytes Zeke
+ * may read for the Slack file `slackFileId` of the linked channel, shared
+ * by the copy and the download (`slackFileDownloads.ts`): the same id; a
+ * file Slack still holds and lets this token's person read (not a
+ * tombstone, not one to check again, `file_access`); hosted by Slack (not
+ * remote, `external`, nor hidden past a plan's limit); shared in the
+ * linked Slack channel, so an id read from one channel's message never
+ * reads a file of another one; of a safe size of at least one byte; with
+ * the address of its bytes (which `fetchSlackFile` reads only on Slack's
+ * file hosts). Else why not.
+ */
+export const judgeSlackFile = (
+  info: SlackFileInfo,
+  slackFileId: string,
+  linked: LinkedChannel,
+):
+  | { readonly kind: "readable"; readonly size: number; readonly url: string }
+  | { readonly kind: "refused"; readonly reason: "unreadable" | "not-hosted" } => {
+  if (info.id !== slackFileId || info.mode === "tombstone" || info.mode === "file_access") {
+    return { kind: "refused", reason: "unreadable" };
+  }
+  if (info.isExternal || info.mode === "external" || info.mode === "hidden_by_limit") {
+    return { kind: "refused", reason: "not-hosted" };
+  }
+  if (!info.channelIds.includes(linked.slackChannelId)) {
+    return { kind: "refused", reason: "not-hosted" };
+  }
+  const size = info.size;
+  if (size === null || !Number.isSafeInteger(size) || size < 1) {
+    return { kind: "refused", reason: "unreadable" };
+  }
+  if (info.downloadUrl === null) {
+    return { kind: "refused", reason: "not-hosted" };
+  }
+  return { kind: "readable", size, url: info.downloadUrl };
+};
+
 /** The file Slack describes, as the copy may take it, or why it stays in Slack. */
 const judge = (
   info: SlackFileInfo,
   copy: SlackFileCopy,
   linked: LinkedChannel,
 ): { readonly kind: "copy"; readonly size: number; readonly url: string } | SlackFileSettle => {
-  if (info.id !== copy.slackFileId || info.mode === "tombstone" || info.mode === "file_access") {
-    return { kind: "in-slack", reason: "unreadable" };
+  const judged = judgeSlackFile(info, copy.slackFileId, linked);
+  if (judged.kind === "refused") {
+    return { kind: "in-slack", reason: judged.reason };
   }
-  if (info.isExternal || info.mode === "external" || info.mode === "hidden_by_limit") {
-    return { kind: "in-slack", reason: "not-hosted" };
-  }
-  // Only a file Slack says is shared in this channel: an id read from one
-  // channel's message never copies a file of another one.
-  if (!info.channelIds.includes(linked.slackChannelId)) {
-    return { kind: "in-slack", reason: "not-hosted" };
-  }
-  const size = info.size;
-  if (size === null || !Number.isSafeInteger(size) || size < 1) {
-    return { kind: "in-slack", reason: "unreadable" };
-  }
-  if (size > maxFileSize) {
+  if (judged.size > maxFileSize) {
     return { kind: "in-slack", reason: "too-large" };
   }
-  if (info.downloadUrl === null) {
-    return { kind: "in-slack", reason: "not-hosted" };
-  }
-  return { kind: "copy", size, url: info.downloadUrl };
+  return { kind: "copy", size: judged.size, url: judged.url };
 };
 
 /** Bytes gathered until a piece is full. */

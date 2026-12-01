@@ -24,12 +24,14 @@ import {
   type MessagePlace,
   singleImageBox,
   slackFileDetail,
+  slackFilePlaceOf,
   type SlackFileValues,
   slackFilesOfKey,
   splitFiles,
   tileNotLoadedSentence,
   tileSourceOf,
 } from "../lib/messageFiles.ts";
+import { slackFileTryLaterSentence, slackFileUnreachableSentence } from "@zeke/shared/slackFiles";
 import { useReducedMotion } from "../lib/useReducedMotion.ts";
 import {
   createDownloadAnnouncer,
@@ -38,8 +40,9 @@ import {
   useFileState,
   useMessageFileActions,
   usePictureTries,
+  useSlackFileDownload,
 } from "../lib/useMessageFiles.ts";
-import { FileCard } from "./file-tile.tsx";
+import { DownloadMark, FileCard } from "./file-tile.tsx";
 import { Button, PlainButton } from "./ui/button.tsx";
 import { Progress } from "./ui/progress.tsx";
 
@@ -98,7 +101,20 @@ export const MessageFiles = memo(function MessageFiles({
         <ul aria-label="Files from Slack" className="flex flex-col gap-1.5">
           {slackFiles.map((file) => (
             <li key={file.position}>
-              <SlackFileCard messageId={messageId} file={file} onOpenSlackFile={onOpenSlackFile} />
+              {file.downloadable && file.state === "in-slack" && place !== null ? (
+                <DownloadableSlackFileCard
+                  place={place}
+                  messageId={messageId}
+                  file={file}
+                  onOpenSlackFile={onOpenSlackFile}
+                />
+              ) : (
+                <SlackFileCard
+                  messageId={messageId}
+                  file={file}
+                  onOpenSlackFile={onOpenSlackFile}
+                />
+              )}
             </li>
           ))}
         </ul>
@@ -189,6 +205,156 @@ function SlackFileCard({
             ),
           }
         : {})}
+    />
+  );
+}
+
+/**
+ * A Slack file left in Slack that the server can stream from Slack
+ * (`downloadable`), as a {@link FileCard} whose press is Download, as a
+ * message file's card ({@link MessageFileCard}): the press names the
+ * message and the file's position (`downloadSlackFile`), and the main
+ * process saves it to the Downloads folder and shows it in Finder. While
+ * it downloads, the card says how far with a thin bar; once done, it
+ * offers Show in Finder and a press saves another copy; once failed, or
+ * when Slack asked to wait, it says so and a press tries again. When
+ * nobody connected to Slack can reach it the card says so, dimmed, and
+ * its press does nothing; a file gone says so and offers nothing. "Open in
+ * Slack", when the file has a Slack address, is a small button of its own
+ * at the card's right, in every state but gone. Its height is a file
+ * card's, whatever it says.
+ */
+function DownloadableSlackFileCard({
+  place,
+  messageId,
+  file,
+  onOpenSlackFile,
+}: {
+  place: MessagePlace;
+  messageId: string;
+  file: SlackFileValues;
+  onOpenSlackFile: (messageId: string, position: number) => void;
+}) {
+  const download = useSlackFileDownload(place.accountId, messageId, file.position);
+  const actions = useMessageFileActions();
+  const announcer = useContext(DownloadAnnouncerContext);
+  const status = download?.status;
+  // Whether this card's press started the download now on its way: only
+  // then does its list say how it ended.
+  const asked = useRef(false);
+  const shownStatus = useRef(status);
+  useEffect(() => {
+    const before = shownStatus.current;
+    shownStatus.current = status;
+    if (!asked.current || before === status || status === "downloading") {
+      return;
+    }
+    asked.current = false;
+    if (status === "done") {
+      announcer?.announce(downloadDoneWords(file.name));
+    } else if (status !== undefined) {
+      announcer?.announce(downloadFailedWords(file.name, status === "gone"));
+    }
+  }, [status, announcer, file.name]);
+  const save = () => {
+    asked.current = true;
+    return actions.downloadSlackFile(slackFilePlaceOf(place, messageId, file.position));
+  };
+  const openInSlack = file.opensInSlack ? (
+    // A plain button: a channel of Slack files mounts one per card.
+    <PlainButton
+      variant="ghost"
+      size="icon-sm"
+      // Above the card's own button, which lies under the card's content.
+      className="relative shrink-0 text-muted-foreground"
+      aria-label={`Open ${file.name} in Slack`}
+      title="Open in Slack"
+      onClick={() => onOpenSlackFile(messageId, file.position)}
+    >
+      <ExternalLinkIcon aria-hidden className="size-4" />
+    </PlainButton>
+  ) : null;
+  if (status === "gone") {
+    return <FileCard name={file.name} detail={fileGoneSentence} dimmed />;
+  }
+  if (status === "unreachable") {
+    return (
+      <FileCard
+        name={file.name}
+        detail={slackFileUnreachableSentence}
+        dimmed
+        trailing={openInSlack ?? undefined}
+      />
+    );
+  }
+  if (status === "downloading") {
+    const percent = percentOf(download?.received ?? 0, download?.size ?? 0);
+    return (
+      <FileCard
+        name={file.name}
+        detail={`Downloading… ${percent}%`}
+        pressLabel={`Downloading ${file.name}`}
+        onPress={save}
+        pressDisabled
+        trailing={openInSlack ?? undefined}
+        footer={
+          // Hidden from screen readers: the card's button names it, and
+          // its words say how far.
+          <Progress
+            aria-hidden="true"
+            value={percent}
+            max={100}
+            getValueLabel={() => `${percent}%`}
+            className="absolute right-3 bottom-1.5 left-3 w-auto"
+          />
+        }
+      />
+    );
+  }
+  if (status === "failed" || status === "later") {
+    return (
+      <FileCard
+        name={file.name}
+        problem={status === "failed"}
+        detail={status === "failed" ? "Download failed. Try again" : slackFileTryLaterSentence}
+        pressLabel={`Try again: download ${file.name}`}
+        onPress={save}
+        trailing={
+          <>
+            <DownloadMark />
+            {openInSlack}
+          </>
+        }
+      />
+    );
+  }
+  return (
+    <FileCard
+      name={file.name}
+      detail={slackFileDetail(file)}
+      pressLabel={status === "done" ? `Download ${file.name} again` : `Download ${file.name}`}
+      onPress={save}
+      trailing={
+        <>
+          {status === "done" ? (
+            <Button
+              variant="ghost"
+              size="md"
+              // Above the card's own button, which lies under the card's content.
+              className="relative shrink-0"
+              aria-label={`Show in Finder: ${download?.savedName ?? file.name}`}
+              onClick={() =>
+                actions.showSlackFileInFinder(place.accountId, messageId, file.position)
+              }
+            >
+              Show in Finder
+            </Button>
+          ) : (
+            <DownloadMark />
+          )}
+          {openInSlack}
+        </>
+      }
     />
   );
 }

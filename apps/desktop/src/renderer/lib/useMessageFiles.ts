@@ -1,4 +1,8 @@
-import type { MessageFilePlaceView, MessageFilesViewEncoded } from "@zeke/shared";
+import type {
+  MessageFilePlaceView,
+  MessageFilesViewEncoded,
+  SlackFilePlaceView,
+} from "@zeke/shared";
 import {
   createContext,
   useCallback,
@@ -15,6 +19,8 @@ import {
   type MessagePlace,
   pictureAddress,
   sameFileState,
+  type SlackFileDownloadEncoded,
+  slackFileStateKey,
 } from "./messageFiles.ts";
 import type { ChannelEntry } from "./useChannels.ts";
 import type { AccountWorkspace } from "./workspaces.ts";
@@ -157,6 +163,13 @@ export interface MessageFileActions {
   readonly showInFinder: (accountId: string, fileId: string) => Promise<unknown>;
   /** Try again: a picture that waited for the connection loads again now. */
   readonly retry: (accountId: string, fileId: string) => Promise<unknown>;
+  /** Saves a Slack file left in Slack to the Downloads folder, through the server. */
+  readonly downloadSlackFile: (place: SlackFilePlaceView) => Promise<unknown>;
+  readonly showSlackFileInFinder: (
+    accountId: string,
+    messageId: string,
+    position: number,
+  ) => Promise<unknown>;
   /** Opens the window's one large view. */
   readonly openLarge: (request: LargeViewRequest) => void;
 }
@@ -165,6 +178,8 @@ const noActions: MessageFileActions = {
   download: () => Promise.resolve(),
   showInFinder: () => Promise.resolve(),
   retry: () => Promise.resolve(),
+  downloadSlackFile: () => Promise.resolve(),
+  showSlackFileInFinder: () => Promise.resolve(),
   openLarge: () => undefined,
 };
 
@@ -192,6 +207,19 @@ export const useFileState = (accountId: string, fileId: string): FileState => {
     () => store?.fileStateOf(accountId, fileId) ?? noFileState,
   );
 };
+
+/**
+ * This run's download of the Slack file at `position` of `messageId`, read
+ * through the same store as a file's state (its key is
+ * `slackFileStateKey`): renders only when that download changes. Only a
+ * Slack file's card calls it.
+ */
+export const useSlackFileDownload = (
+  accountId: string,
+  messageId: string,
+  position: number,
+): SlackFileDownloadEncoded | undefined =>
+  useFileState(accountId, slackFileStateKey(messageId, position)).slackDownload;
 
 /**
  * The tries of one picture's `<img>` (a tile's, or the large view's): its

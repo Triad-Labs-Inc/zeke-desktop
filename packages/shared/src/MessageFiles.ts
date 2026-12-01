@@ -298,6 +298,32 @@ export class FileNotFound extends Schema.TaggedError<
 >()("FileNotFound", { message: Schema.String }) {}
 
 /**
+ * A file of a message from Slack left in Slack that nobody connected to
+ * Slack can reach any more: Slack says it was deleted, or no connected
+ * account's token reads it (each refused it, or none is left). The
+ * server answers 409 with `slackFileUnreachableSentence`; asking again
+ * gets the same until someone who can read it connects.
+ */
+export class SlackFileUnreachable extends Schema.TaggedError<
+  SlackFileUnreachable,
+  { readonly brand: unique symbol }
+>()("SlackFileUnreachable", { message: Schema.String }) {}
+
+/**
+ * Slack asked Zeke to wait before reading a file left in Slack (its rate
+ * limit, `Retry-After`), or Slack could not be reached for now. The
+ * server answers 429 with `slackFileTryLaterSentence` and how many
+ * seconds to wait.
+ */
+export class SlackFileTryLater extends Schema.TaggedError<
+  SlackFileTryLater,
+  { readonly brand: unique symbol }
+>()("SlackFileTryLater", {
+  message: Schema.String,
+  retryAfterSeconds: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+}) {}
+
+/**
  * The person's own upload is not at the step this asks for: a piece,
  * a preview or completing an upload that is already complete, completing
  * one with pieces missing, a preview for a file that is not an image or

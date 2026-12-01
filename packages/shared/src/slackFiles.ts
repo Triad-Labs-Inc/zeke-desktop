@@ -13,7 +13,9 @@ import { maxFilesPerMessage } from "./messageFileRules.ts";
  * Zeke's `maxFileSize`, when Slack does not host it (a remote file:
  * its address is another service's), or when its bytes cannot be read
  * from Slack's file host. Until its copy lands, a file shows as a card
- * that says it is on its way.
+ * that says it is on its way. One left in Slack too large to copy, or
+ * whose copy failed, can still be downloaded through Zeke's server, which
+ * streams it from Slack and keeps nothing (`slackFileDownloadReasons`).
  *
  * To Slack: a Zeke message's files are uploaded as its author with
  * Slack's upload steps (`files.getUploadURLExternal`, then the bytes, then
@@ -102,6 +104,47 @@ export type SlackFileState = (typeof slackFileStates)[number];
 export const slackFileReasons = ["too-large", "not-hosted", "unreadable", "unlinked"] as const;
 
 export type SlackFileReason = (typeof slackFileReasons)[number];
+
+/**
+ * The reasons a file left in Slack may still be downloaded through Zeke's
+ * server (`GET …/messages/<id>/slack-files/<position>/download`): one too
+ * large to copy, and one whose copy failed. Slack still hosts its bytes,
+ * so the server streams them from Slack's file host to the person and
+ * keeps nothing. A remote file (`not-hosted`) has no bytes on Slack, and
+ * one of a link that stopped syncing (`unlinked`) has no reader to ask.
+ */
+export const slackFileDownloadReasons = [
+  "too-large",
+  "unreadable",
+] as const satisfies ReadonlyArray<SlackFileReason>;
+
+/** Whether a Slack file left in Slack for `reason` may be downloaded through Zeke. */
+export const isSlackFileDownloadReason = (reason: SlackFileReason | null): boolean =>
+  reason !== null && (slackFileDownloadReasons as ReadonlyArray<SlackFileReason>).includes(reason);
+
+/**
+ * What the server says, and the window shows, when nobody connected to
+ * Slack can reach a file left in Slack any more (it was deleted or
+ * unshared there, or every connected account lost it).
+ */
+export const slackFileUnreachableSentence =
+  "Nobody connected to Slack can reach this file any more.";
+
+/** What they say when Slack asked Zeke to wait before reading the file again. */
+export const slackFileTryLaterSentence = "Slack asked Zeke to wait. Try again in a minute.";
+
+/**
+ * The server path of the download of the Slack file at `position` of a
+ * message from Slack: `GET` streams its bytes from Slack, as an
+ * attachment, with no body to send.
+ */
+export const messageSlackFileDownloadPath = (
+  workspaceId: string,
+  channelId: string,
+  messageId: string,
+  position: number,
+) =>
+  `/api/workspaces/${encodeURIComponent(workspaceId)}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/slack-files/${position}/download`;
 
 /** What a file card from Slack says under its name. */
 export const slackFileStateWords = (state: SlackFileState): string =>

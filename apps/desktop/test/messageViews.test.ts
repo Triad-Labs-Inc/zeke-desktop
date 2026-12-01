@@ -389,20 +389,33 @@ describe("files from and to Slack", () => {
       link: "https://acme.slack.com/files/U1/F1/plan.key",
     },
     { position: 2, name: "doc", size: 10, state: "in-slack", link: "https://example.com/doc" },
+    // A server could say a file on its way may be downloaded: it may not.
+    { position: 3, name: "clip.mov", size: 9, state: "copying", link: null, downloadable: true },
+    { position: 4, name: "big.mov", size: 9, state: "in-slack", link: null, downloadable: true },
   ];
 
-  it("shows a message's Slack files with their addresses only when they open Slack", () => {
+  it("shows a message's Slack files with their addresses only when they open Slack, and which download", () => {
     const view = toMessageView({ ...message(1), slackFiles: files }, "ada");
     expect(view.slackFiles).toStrictEqual([
-      { position: 0, name: "photo.png", size: 1200, state: "copying", link: null },
+      {
+        position: 0,
+        name: "photo.png",
+        size: 1200,
+        state: "copying",
+        link: null,
+        downloadable: false,
+      },
       {
         position: 1,
         name: "plan.key",
         size: null,
         state: "in-slack",
         link: "https://acme.slack.com/files/U1/F1/plan.key",
+        downloadable: false,
       },
-      { position: 2, name: "doc", size: 10, state: "in-slack", link: null },
+      { position: 2, name: "doc", size: 10, state: "in-slack", link: null, downloadable: false },
+      { position: 3, name: "clip.mov", size: 9, state: "copying", link: null, downloadable: false },
+      { position: 4, name: "big.mov", size: 9, state: "in-slack", link: null, downloadable: true },
     ]);
     expect(JSON.stringify(view)).not.toContain("example.com");
     expect("slackFiles" in toMessageView({ ...message(1), slackFiles: [] }, "ada")).toBe(false);

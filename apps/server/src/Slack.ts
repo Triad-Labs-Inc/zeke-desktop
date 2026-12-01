@@ -1,6 +1,7 @@
 import type { SlackReadMarkState } from "@zeke/shared/slackReadMarks";
 import {
   applySlackChannelEvent,
+  type ChannelAccess,
   type ClaimedSlackRevoke,
   claimSlackTokensToRevoke,
   countSlackChannels,
@@ -157,6 +158,13 @@ import { makeSlackOutbound, type OutboundResult } from "./slack/slackOutbound.ts
 import { makeSlackReadMarks, type ReadMarkResult } from "./slack/slackReadMarks.ts";
 import type { SlackWork } from "./slack/slackWork.ts";
 import { type FileCopyTiming, type FileStepResult, makeSlackFiles } from "./slack/slackFiles.ts";
+import {
+  makeSlackFileDownloads,
+  type SlackFileDownload,
+  type SlackFileDownloadFailure,
+  type SlackFileDownloadTiming,
+} from "./slack/slackFileDownloads.ts";
+import { type SlackFileReaderSource, slackFileReaderSources } from "./slack/slackFileReaders.ts";
 import { FileStore, fileKeys } from "./FileStore.ts";
 import { MessageFiles } from "./MessageFiles.ts";
 import { deleteFileObjects } from "./files/fileRemoval.ts";
@@ -824,6 +832,18 @@ export class Slack extends Context.Service<
     }) => Effect.Effect<void>;
 
     /**
+     * The bytes of the Slack file left in Slack at `position` of message
+     * `messageId`, for the person whose `access` it is, read from Slack
+     * with a connected account's token and stored nowhere
+     * (`slack/slackFileDownloads.ts`): its body as Slack's file host
+     * streams it, its exact size and its stored name.
+     */
+    readonly downloadFile: (
+      access: ChannelAccess,
+      input: { readonly messageId: string; readonly position: number },
+    ) => Effect.Effect<SlackFileDownload, SlackFileDownloadFailure>;
+
+    /**
      * The hourly sweep of history copies: sends the history queue the
      * copies still to do that have not moved for a while, at most
      * {@link historySweepCopies}, and the messages whose Slack files have
@@ -873,6 +893,7 @@ export class Slack extends Context.Service<
     takeFileStep: () => Effect.succeed({ kind: "ended" }),
     takeUploadStep: () => Effect.succeed({ kind: "ended" }),
     fileRemovedInSlack: () => Effect.void,
+    downloadFile: () => Effect.fail(workspacesUnavailable),
     sweepHistory: Effect.void,
   });
 
@@ -904,6 +925,15 @@ export class Slack extends Context.Service<
       readonly history?: HistorySettings;
       /** How long a Slack file's copy may stall, and take in all (tests make them short). */
       readonly fileCopy?: FileCopyTiming;
+      /** How long a download of a Slack file may take before it streams (tests make it short). */
+      readonly fileDownload?: SlackFileDownloadTiming;
+      /**
+       * The readers of a Slack file to download, from Zeke's own sources
+       * (`slackFileReaderSources`); tests put one of their own first.
+       */
+      readonly fileReaderSources?: (
+        sources: ReadonlyArray<SlackFileReaderSource>,
+      ) => ReadonlyArray<SlackFileReaderSource>;
       /**
        * Where message files' bytes live (`FileStore`), for the file copy and
        * for posting a message's files to Slack; without it neither runs.
@@ -1156,12 +1186,12 @@ export class Slack extends Context.Service<
      * dead, marks that account (`accountTokenDead`) and fails with
      * `SlackTokenRevoked`. Only for a server with the Slack app set up.
      */
-    const withStoredToken = <A>(
+    const withStoredToken = <A, E = SlackCallFailure>(
       setUpKey: Uint8Array,
       owner: TokenOwner,
       stored: EncryptedSlackToken,
-      call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
-    ): Effect.Effect<A, SlackCallFailure> =>
+      call: (token: Redacted.Redacted) => Effect.Effect<A, E>,
+    ): Effect.Effect<A, E | SlackTokenRevoked> =>
       Effect.gen(function* () {
         const key = yield* keyOf(setUpKey);
         const token = yield* decryptToken(key, stored, owner).pipe(Effect.option);
@@ -1196,11 +1226,11 @@ export class Slack extends Context.Service<
       });
 
     /** A connected account's token for a read that acts for nobody (`listSlackReadTokens`). */
-    const withReadToken = <A>(
+    const withReadToken = <A, E = SlackCallFailure>(
       workspaceId: string,
       entry: SlackReadToken,
-      call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
-    ): Effect.Effect<A, SlackCallFailure> =>
+      call: (token: Redacted.Redacted) => Effect.Effect<A, E>,
+    ): Effect.Effect<A, E | SlackTokenRevoked> =>
       setUp === undefined
         ? Effect.fail(new SlackTokenRevoked())
         : withStoredToken(
@@ -1342,6 +1372,14 @@ export class Slack extends Context.Service<
       readSlack: inbound.reading.readSlack,
       removeFiles,
       ...(options.fileCopy === undefined ? {} : { timing: options.fileCopy }),
+    });
+
+    const ownSources = slackFileReaderSources({ run, withReadToken });
+    const fileDownloads = makeSlackFileDownloads({
+      run,
+      slackApi,
+      sources: options.fileReaderSources?.(ownSources) ?? ownSources,
+      ...(options.fileDownload === undefined ? {} : { timing: options.fileDownload }),
     });
 
     const channelsReader = makeChannelsReader({
@@ -1953,6 +1991,8 @@ export class Slack extends Context.Service<
       takeUploadStep: outbound.takeUploads,
 
       fileRemovedInSlack: files.removedInSlack,
+
+      downloadFile: fileDownloads.downloadFile,
 
       sweepHistory: Effect.gen(function* () {
         yield* sweepCopies;

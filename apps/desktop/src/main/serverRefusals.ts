@@ -11,6 +11,8 @@ import {
   ReactingTooFast,
   refusalStatuses,
   ReplyNotAllowed,
+  SlackFileTryLater,
+  SlackFileUnreachable,
   SlackAccountNeeded,
   SlackAlreadyConnected,
   SlackChannelNotFound,
@@ -145,6 +147,17 @@ export const nameTaken = new ChannelNameTaken({ message: "Another channel has th
  * the person's here (another's, another channel's, one removed or swept).
  */
 export const noSuchFile = new FileNotFound({ message: "No such file." });
+
+/** Only a Slack file's download answers it: nobody connected to Slack can reach the file. */
+export const slackFileUnreachable = new SlackFileUnreachable({
+  message: "Nobody can reach this file in Slack.",
+});
+
+/** Only a Slack file's download answers it: Slack asked to wait. */
+export const slackFileTryLater = new SlackFileTryLater({
+  message: "Slack asked to wait.",
+  retryAfterSeconds: 60,
+});
 
 /** Only the file routes and a send with files answer it: the upload is at another step. */
 export const fileNotReady = new FileNotReady({ message: "This file is not at that step." });

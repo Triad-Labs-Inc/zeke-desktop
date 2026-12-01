@@ -1,4 +1,9 @@
-import type { FileDownloadStatus, FileRendition, MessageFilesView } from "@zeke/shared";
+import type {
+  FileDownloadStatus,
+  FileRendition,
+  MessageFilesView,
+  SlackFileDownloadStatus,
+} from "@zeke/shared";
 import type { ImageSize } from "@zeke/shared/imageSizes";
 import { cleanFileName } from "@zeke/shared/messageFileRules";
 
@@ -30,6 +35,11 @@ import { cleanFileName } from "@zeke/shared/messageFileRules";
  *   picture is too large to show.
  * - A download is one per file at a time; its progress reaches the window
  *   at most every {@link downloadProgressInterval}.
+ * - A Slack file left in Slack is downloaded the same way, named by its
+ *   account, its message and its place among the Slack message's files
+ *   (it has no file id), one at a time each. Its status says too when
+ *   nobody connected to Slack can reach it (`unreachable`) and when Slack
+ *   asked to wait (`later`, which a press tries again).
  */
 
 /** The shortest wait before a picture that failed for the connection loads again by itself. */
@@ -81,6 +91,22 @@ export interface Download {
   readonly savedName?: string;
 }
 
+/** A Slack file of a message from Slack, as the maps below key it. */
+export const slackDownloadKeyOf = (accountId: string, messageId: string, position: number) =>
+  `${accountId} ${messageId} ${position}`;
+
+/** One download of a Slack file left in Slack this run. */
+export interface SlackDownload {
+  readonly accountId: string;
+  readonly messageId: string;
+  readonly position: number;
+  readonly status: SlackFileDownloadStatus;
+  readonly received: number;
+  /** The bytes the server said it sends; 0 until known. */
+  readonly size: number;
+  readonly savedName?: string;
+}
+
 /** A picture of a file refused for what its own header says, for one rendition. */
 export interface Refused {
   readonly accountId: string;
@@ -115,6 +141,8 @@ export interface FilesState {
   readonly attempts: ReadonlyMap<string, Attempt>;
   /** By {@link fileKeyOf}. */
   readonly downloads: ReadonlyMap<string, Download>;
+  /** By {@link slackDownloadKeyOf}. */
+  readonly slackDownloads: ReadonlyMap<string, SlackDownload>;
   /** By {@link renditionKeyOf}. */
   readonly refused: ReadonlyMap<string, Refused>;
 }
@@ -124,6 +152,7 @@ export const noFiles: FilesState = {
   waiting: new Map(),
   attempts: new Map(),
   downloads: new Map(),
+  slackDownloads: new Map(),
   refused: new Map(),
 };
 
@@ -141,6 +170,7 @@ export const filesViewOf = (state: FilesState): MessageFilesView => ({
   })),
   attempts: [...state.attempts.values()],
   downloads: [...state.downloads.values()],
+  slackDownloads: [...state.slackDownloads.values()],
   refused: [...state.refused.values()],
 });
 
@@ -247,6 +277,15 @@ export const withDownload = (state: FilesState, download: Download): FilesState 
   downloads: new Map(state.downloads).set(fileKeyOf(download.accountId, download.fileId), download),
 });
 
+/** The download of a Slack file, set or replaced. */
+export const withSlackDownload = (state: FilesState, download: SlackDownload): FilesState => ({
+  ...state,
+  slackDownloads: new Map(state.slackDownloads).set(
+    slackDownloadKeyOf(download.accountId, download.messageId, download.position),
+    download,
+  ),
+});
+
 /** Everything about the accounts `isDropped` names is forgotten: signed out or removed. */
 export const withoutAccounts = (
   state: FilesState,
@@ -260,12 +299,14 @@ export const withoutAccounts = (
     waiting: keep(state.waiting),
     attempts: keep(state.attempts),
     downloads: keep(state.downloads),
+    slackDownloads: keep(state.slackDownloads),
     refused: keep(state.refused),
   };
   return next.unavailable.size === state.unavailable.size &&
     next.waiting.size === state.waiting.size &&
     next.attempts.size === state.attempts.size &&
     next.downloads.size === state.downloads.size &&
+    next.slackDownloads.size === state.slackDownloads.size &&
     next.refused.size === state.refused.size
     ? state
     : next;
