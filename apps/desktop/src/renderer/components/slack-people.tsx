@@ -13,6 +13,12 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from ".
 type PeopleView = NonNullable<SlackWorkspace["people"]>;
 type SlackPersonRow = PeopleView["people"][number];
 
+/**
+ * What the tab says when the server refused the people for the person's
+ * role (`refused`): the window owns the words, the view carries the fact.
+ */
+const notAllowedToSeePeople = "Only owners, admins and members can see the people from Slack.";
+
 /** How long typing pauses before the search goes to the server. */
 const searchPauseMillis = 250;
 
@@ -174,11 +180,7 @@ function PeopleBody({
   if (people.status === "unreachable" && people.people.length === 0) {
     return (
       <FailureLine
-        text={
-          people.refused
-            ? "Only owners, admins and members can see the people from Slack."
-            : "Zeke could not load the people from Slack."
-        }
+        text={people.refused ? notAllowedToSeePeople : "Zeke could not load the people from Slack."}
         announce={announceUnreachable}
         onTryAgain={onTryAgain}
       />
@@ -200,7 +202,7 @@ function PeopleBody({
         <FailureLine
           text={
             people.refused
-              ? "Only owners, admins and members can see the people from Slack."
+              ? notAllowedToSeePeople
               : "Zeke could not reach the server, so this may be out of date."
           }
           announce={announceUnreachable}

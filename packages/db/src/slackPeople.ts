@@ -938,7 +938,8 @@ export type SlackPersonChoice =
 /**
  * Applies an owner's or admin's choice (`canMatchSlackPeople`, by the role
  * locked now) for the workspace's Slack person `personId`, and answers the
- * person as the tab shows them now, with whether anything changed. A
+ * person as the tab shows them now, with whether anything changed and
+ * every member matched to someone after it (as a page answers them). A
  * choice that changes nothing writes nothing: choosing the member the
  * person is matched to already (by email or their account too) keeps how,
  * "Not in Zeke" for one already set so stays, and "Match automatically"
@@ -958,7 +959,11 @@ export const matchSlackPerson = (
   member: WorkspaceMember,
   input: { readonly personId: string; readonly choice: SlackPersonChoice },
 ): Effect.Effect<
-  { readonly person: SlackPersonRow; readonly changed: boolean },
+  {
+    readonly person: SlackPersonRow;
+    readonly changed: boolean;
+    readonly matchedUserIds: ReadonlyArray<string>;
+  },
   | NotAWorkspaceMember
   | WorkspaceRoleNotAllowed
   | SlackPersonMissing
@@ -1033,7 +1038,14 @@ export const matchSlackPerson = (
         if (row === undefined) {
           return yield* new SlackPersonMissing();
         }
-        return { person: toPersonRow(row), changed };
+        const matched = yield* matchedUserIdsQuery(tx, member.workspaceId).pipe(
+          Effect.mapError(toDatabaseError),
+        );
+        return {
+          person: toPersonRow(row),
+          changed,
+          matchedUserIds: matched.flatMap((each) => (each.userId === null ? [] : [each.userId])),
+        };
       }),
     );
   }).pipe(Effect.withSpan("matchSlackPerson"));

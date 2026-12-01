@@ -81,6 +81,8 @@ export const installSlackRoutes = (server: FakeServer) => {
     peopleLimits: [] as Array<string | null>,
     /** Each match request's body, as sent. */
     matchRequests: [] as Array<unknown>,
+    /** Whether a match's answer says who is matched (`false`: a server before it). */
+    matchAnswersMatched: true,
     /** Starts of one's own account are refused for the role, with no sentence. */
     ownStartRefused: false,
   };
@@ -253,7 +255,17 @@ export const installSlackRoutes = (server: FakeServer) => {
         person.match = { userId, name: `Member ${userId}`, how: "admin" };
         person.pinned = false;
       }
-      return json(200, { _tag: "SlackPersonMatched", person: answerOf(person) });
+      return json(200, {
+        _tag: "SlackPersonMatched",
+        person: answerOf(person),
+        ...(routes.matchAnswersMatched
+          ? {
+              matchedUserIds: peopleOf(workspaceId).flatMap((each) =>
+                each.match === null ? [] : [each.match.userId],
+              ),
+            }
+          : {}),
+      });
     }
     if (method !== "POST" || headers["content-type"] !== "application/json") {
       return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });

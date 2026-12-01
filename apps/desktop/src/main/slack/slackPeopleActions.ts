@@ -125,13 +125,17 @@ export const makePeopleActions = (deps: {
       if (Result.isSuccess(answer)) {
         yield* updateState((current) =>
           withMatching(
-            withPersonMatched(current, accountId, workspaceId, answer.success.person),
+            withPersonMatched(current, accountId, workspaceId, answer.success),
             accountId,
             workspaceId,
             personId,
             false,
           ),
         );
+        if (answer.success.matchedUserIds === undefined) {
+          // A server before the answer said who is matched: ask the list.
+          yield* loadPeople({ kind: "reload" });
+        }
         return;
       }
       yield* Effect.logWarning(

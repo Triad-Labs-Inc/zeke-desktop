@@ -368,14 +368,19 @@ export class Slack extends Context.Service<
 
     /**
      * An owner's or admin's choice for a Slack person: a member, "Not in
-     * Zeke" or "Match automatically". Answers the person, and whether
-     * anything changed (a choice that changes nothing writes nothing).
+     * Zeke" or "Match automatically". Answers the person, whether
+     * anything changed (a choice that changes nothing writes nothing), and
+     * every member matched to someone after it.
      */
     readonly matchPerson: (
       member: WorkspaceMember,
       input: { readonly personId: string; readonly choice: MatchSlackPersonRequest },
     ) => Effect.Effect<
-      { readonly person: SlackPerson; readonly changed: boolean },
+      {
+        readonly person: SlackPerson;
+        readonly changed: boolean;
+        readonly matchedUserIds: ReadonlyArray<string>;
+      },
       | SlackPersonNotFound
       | SlackMatchTaken
       | MemberNotFound

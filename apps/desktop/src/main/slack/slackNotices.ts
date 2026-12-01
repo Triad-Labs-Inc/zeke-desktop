@@ -23,7 +23,6 @@ export const slackNotices = {
   notAllowed: "Only owners and admins can connect or disconnect Slack.",
   notAllowedOwn: "Zeke could not connect your Slack account in this workspace.",
   notAllowedPeople: "Only owners and admins can match people or refresh them from Slack.",
-  notAllowedSeePeople: "Only owners, admins and members can see the people from Slack.",
   notConnected: "Slack is not connected to this workspace yet.",
   otherTeam: "That Slack account is in a different Slack workspace. Connect your account there.",
   personGone: "That person is no longer in the list.",

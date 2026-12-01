@@ -326,32 +326,28 @@ export const withMatchFailed = (
 /**
  * Puts a match's answer in place, if the target is still `workspaceId`
  * through `accountId` (as `withConnection` asks): the person's row, and
- * who is matched.
+ * who is matched as the server answered (a member the choice took the
+ * person from may be matched to someone else at once, which no patch of
+ * the list here could know). An answer without it (a server before it)
+ * keeps the list, and the caller loads the people again.
  */
 export const withPersonMatched = (
   state: SlackState,
   accountId: string,
   workspaceId: string,
-  person: SlackPerson,
+  answer: { readonly person: SlackPerson; readonly matchedUserIds?: ReadonlyArray<string> },
 ): SlackState => {
   const { people } = state;
   if (people === undefined || !isOnScreen(state, accountId, workspaceId)) {
     return state;
   }
-  const before = people.rows.find((row) => row.id === person.id);
-  const matched = new Set(people.matchedUserIds);
-  if (before?.match !== null && before?.match !== undefined) {
-    matched.delete(before.match.userId);
-  }
-  if (person.match !== null) {
-    matched.add(person.match.userId);
-  }
+  const { person } = answer;
   return {
     ...state,
     people: {
       ...people,
       rows: people.rows.map((row) => (row.id === person.id ? person : row)),
-      matchedUserIds: [...matched],
+      matchedUserIds: answer.matchedUserIds ?? people.matchedUserIds,
     },
   };
 };

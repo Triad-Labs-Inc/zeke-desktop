@@ -640,6 +640,11 @@ describe("matching by hand and the People tab's routes", () => {
             name: "Grace",
             how: "admin",
           });
+          // Who is matched after the choice, as a page says it.
+          assert.includeMembers(
+            [...(matched.matchedUserIds ?? [])],
+            [team.grace.user.id, team.linus.user.id],
+          );
           assert.strictEqual(slackChangedFor(team).length, told + 1);
           yield* expectJson(
             yield* match(team, team.grace, id("Eve Example"), team.grace.user.id),
@@ -667,6 +672,8 @@ describe("matching by hand and the People tab's routes", () => {
             SlackPersonMatched,
           );
           assert.isNull(unmatched.person.match);
+          assert.include(unmatched.matchedUserIds ?? [], team.grace.user.id);
+          assert.notInclude(unmatched.matchedUserIds ?? [], team.linus.user.id);
 
           // A refresh reads everyone again and keeps both hands' choices.
           yield* expectJson(

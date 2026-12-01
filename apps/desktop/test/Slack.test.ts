@@ -1042,6 +1042,46 @@ describe("The People tab", () => {
       }),
   );
 
+  it.effect("who is matched after a choice is the server's answer, or the list loaded again", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine } = connectedWorld([ada]);
+      routes.people.set(engine, [
+        slackPerson("p1", "Ada Example"),
+        slackPerson("p2", "Linus Example"),
+        slackPerson("p3", "Grace Example"),
+      ]);
+      const people = () => routes.people.get(engine) ?? [];
+      const matchOn = (id: string, userId: string) => {
+        const person = people().find((each) => each.id === id);
+        if (person !== undefined) person.match = { userId, name: "Someone", how: "email" };
+      };
+      yield* run(world, (slack) =>
+        Effect.gen(function* () {
+          yield* slack.searchPeople(ada.id, engine, "");
+          assert.deepStrictEqual((yield* slack.view).workspace?.people?.matchedUserIds, []);
+          // The server matched someone meanwhile (a displaced member, by email):
+          // the answer says so, though the list was not loaded again.
+          matchOn("p2", "user-linus");
+          yield* slack.matchPerson(ada.id, engine, "p3", { kind: "member", userId: grace.id });
+          assert.sameMembers(
+            [...((yield* slack.view).workspace?.people?.matchedUserIds ?? [])],
+            ["user-linus", grace.id],
+          );
+
+          // A server before the answer said it: the list is loaded again.
+          routes.matchAnswersMatched = false;
+          matchOn("p1", ada.id);
+          const loadsBefore = requestsTo(world, "GET", peoplePath(engine)).length;
+          yield* slack.matchPerson(ada.id, engine, "p3", { kind: "notInZeke" });
+          assert.strictEqual(requestsTo(world, "GET", peoplePath(engine)).length, loadsBefore + 1);
+          const reloaded = (yield* slack.view).workspace?.people;
+          assert.sameMembers([...(reloaded?.matchedUserIds ?? [])], ["user-linus", ada.id]);
+          assert.isTrue(reloaded?.people.find((person) => person.id === "p3")?.pinned);
+        }),
+      );
+    }),
+  );
+
   it.effect("the window's People calls are decoded; a bad one changes nothing", () =>
     Effect.gen(function* () {
       const { world, routes, engine } = connectedWorld([ada]);

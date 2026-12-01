@@ -303,9 +303,16 @@ export const MatchSlackPersonRequest = Schema.Union([
 
 export type MatchSlackPersonRequest = typeof MatchSlackPersonRequest.Type;
 
-/** `PUT workspaceSlackPersonMatchPath`: the person as they are now. */
+/**
+ * `PUT workspaceSlackPersonMatchPath`: the person as they are now, and
+ * every member matched to someone after the choice (a member it took the
+ * person from may be matched to someone else at once). `matchedUserIds`
+ * is missing from a server before it, so an app then loads the people
+ * again.
+ */
 export const SlackPersonMatched = Schema.TaggedStruct("SlackPersonMatched", {
   person: SlackPerson,
+  matchedUserIds: Schema.optional(Schema.Array(Schema.String)),
 });
 
 export type SlackPersonMatched = typeof SlackPersonMatched.Type;
