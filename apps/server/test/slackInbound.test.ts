@@ -1,12 +1,18 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   type ChannelMessage,
+  createWorkspace,
   findChannelAccess,
   findWorkspaceMember,
   listMessagesBefore,
   listThreadReplies,
 } from "@zeke/db";
-import { makeSlackEventsDueForTests, slackInboxRowsForTests } from "@zeke/db/testing";
+import {
+  addOldSlackInboxRowForTests,
+  hasSlackPausesForTests,
+  makeSlackEventsDueForTests,
+  slackInboxRowsForTests,
+} from "@zeke/db/testing";
 import {
   ChannelList,
   SlackChannelLinked,
@@ -600,6 +606,43 @@ describe("Slack's messages in a linked channel", () => {
           ]) {
             assert.notInclude(logs, secret);
           }
+        }),
+      ),
+    timeout,
+  );
+  it.live(
+    "the hourly sweep sends waiting events again and prunes old ones and ended pauses, only in its own workspaces",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const other = yield* onDatabase(
+            team.database,
+            createWorkspace({ name: "Elsewhere", userId: team.eve.user.id }),
+          );
+          const stuck = yield* onDatabase(
+            team.database,
+            addOldSlackInboxRowForTests(team.workspaceId, "queued"),
+          );
+          yield* onDatabase(team.database, addOldSlackInboxRowForTests(team.workspaceId, "done"));
+          const otherStuck = yield* onDatabase(
+            team.database,
+            addOldSlackInboxRowForTests(other.id, "queued"),
+          );
+          yield* onDatabase(team.database, addOldSlackInboxRowForTests(other.id, "done"));
+          yield* team.slackService.sweepInbox;
+          assert.deepStrictEqual(team.queued, [stuck]);
+          const rows = yield* onDatabase(team.database, slackInboxRowsForTests(team.workspaceId));
+          assert.deepStrictEqual(
+            rows.map((row) => row.id),
+            [stuck],
+          );
+          assert.isFalse(
+            yield* onDatabase(team.database, hasSlackPausesForTests(team.workspaceId)),
+          );
+          const otherRows = yield* onDatabase(team.database, slackInboxRowsForTests(other.id));
+          assert.strictEqual(otherRows.length, 2);
+          assert.isTrue(otherRows.some((row) => row.id === otherStuck));
+          assert.isTrue(yield* onDatabase(team.database, hasSlackPausesForTests(other.id)));
         }),
       ),
     timeout,

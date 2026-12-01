@@ -207,6 +207,7 @@ describe("@zeke/db exports", () => {
   // the few helpers tests need.
   it("exports exactly the intended test helpers from @zeke/db/testing", () => {
     assert.deepStrictEqual(Object.keys(testingApi).toSorted(), [
+      "addOldSlackInboxRowForTests",
       "addWorkspaceMemberForTests",
       "ageMessageFilesForTests",
       "allowSlackRematchForTests",
@@ -218,6 +219,7 @@ describe("@zeke/db exports", () => {
       "endSlackPeopleReadPauseForTests",
       "expireSlackConnectAttemptsForTests",
       "expireWorkspaceInvitesForTests",
+      "hasSlackPausesForTests",
       "insertMessagesForTests",
       "insertRemovingFilesForTests",
       "makeSlackEventsDueForTests",

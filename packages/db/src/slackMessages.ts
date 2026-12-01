@@ -77,10 +77,13 @@ import { activeMember } from "./workspaces.ts";
  *   person's own (`rewriteMessage`, `tombstoneMessage`, the reaction's
  *   write), with no "is it theirs" check: Slack already allowed them.
  *
- * Lock order: the channel row (`for update`), then the link row, then
- * `slack_messages`; never a member row, since no member acts. The one
- * write of `slack_people` here ({@link saveSlackApp}) takes the
- * workspace's Slack lock first, as every write of it does.
+ * Lock order (steps 2, 12, 14 and 15 of the one list in the header of
+ * `slackConnections.ts`): the channel row (`for update`), then the link
+ * row, then `slack_messages`, then the channel's messages and reactions;
+ * never a member row, since no member acts, and never the Slack lock. The
+ * one write of `slack_people` here ({@link saveSlackApp}) is a
+ * transaction of its own that takes the workspace's Slack lock first, as
+ * every write of it does, and holds no channel row.
  *
  * Nothing here logs, or puts in an error, a text, a name or an id.
  */

@@ -200,12 +200,30 @@ export const settleSlackInboxRow = (
   }).pipe(Effect.withSpan("settleSlackInboxRow"));
 
 /**
+ * The condition that keeps a sweep to `onlyWorkspaceIds`, or none for
+ * every workspace: tests share one Postgres, and a sweep of one test must
+ * not take another's rows.
+ */
+const onlyWorkspaces = (
+  column: typeof slackInbox.workspaceId | typeof slackPauses.workspaceId,
+  onlyWorkspaceIds: ReadonlyArray<string> | undefined,
+) =>
+  onlyWorkspaceIds === undefined
+    ? undefined
+    : inArray(
+        column,
+        onlyWorkspaceIds.filter((id) => uuidShape.test(id)),
+      );
+
+/**
  * At most `limit` rows still to do that have been due for a while with no
  * consumer on them, oldest first: their queue message was lost (a deploy,
- * a failure to send). Through `slack_inbox_due_idx`.
+ * a failure to send). Through `slack_inbox_due_idx`. `onlyWorkspaceIds`
+ * keeps it to those workspaces.
  */
 export const listStuckSlackInboxRows = (input: {
   readonly limit: number;
+  readonly onlyWorkspaceIds?: ReadonlyArray<string>;
 }): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
@@ -217,6 +235,7 @@ export const listStuckSlackInboxRows = (input: {
           eq(slackInbox.state, "queued"),
           lt(slackInbox.nextTryAt, sql`now() - make_interval(mins => ${stuckAfterMinutes})`),
           or(isNull(slackInbox.leaseUntil), lt(slackInbox.leaseUntil, sql`now()`)),
+          onlyWorkspaces(slackInbox.workspaceId, input.onlyWorkspaceIds),
         ),
       )
       .orderBy(asc(slackInbox.nextTryAt))
@@ -227,20 +246,34 @@ export const listStuckSlackInboxRows = (input: {
 
 /**
  * Deletes at most `limit` rows done with (or failed) more than
- * {@link slackInboxKeepDays} days ago, through `slack_inbox_done_idx`.
- * Answers how many went.
+ * {@link slackInboxKeepDays} days ago, through `slack_inbox_done_idx`,
+ * and Slack's pauses that ended (`slack_pauses`, a handful per workspace
+ * at most). `onlyWorkspaceIds` keeps it to those workspaces. Answers how
+ * many rows of the inbox went.
  */
 export const pruneSlackInbox = (input: {
   readonly limit: number;
+  readonly onlyWorkspaceIds?: ReadonlyArray<string>;
 }): Effect.Effect<number, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
+    const only = onlyWorkspaces(slackInbox.workspaceId, input.onlyWorkspaceIds);
+    yield* drizzle
+      .delete(slackPauses)
+      .where(
+        and(
+          lt(slackPauses.pausedUntil, sql`now()`),
+          onlyWorkspaces(slackPauses.workspaceId, input.onlyWorkspaceIds),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
     const rows = yield* drizzle
       .execute<{ readonly id: string }>(
         sql`delete from ${slackInbox} where id in (
           select id from ${slackInbox}
           where state <> 'queued'
             and done_at < now() - make_interval(days => ${slackInboxKeepDays})
+            ${only === undefined ? sql`` : sql`and ${only}`}
           order by done_at
           limit ${input.limit}
         ) returning id`,

@@ -111,16 +111,17 @@ import {
  *
  * Lock order, extending the one beside `lockMemberRows`, kept by every
  * Slack write (here, in `slackPeople.ts`, `slackPeopleReads.ts`,
- * `slackChannels.ts`, `slackChannelReads.ts` and `slackLinks.ts`):
+ * `slackChannels.ts`, `slackChannelReads.ts`, `slackLinks.ts` and
+ * `slackMessages.ts`):
  *
  * 1. member rows (`lockMemberRows`): the actor's (`lockActor`), plus
  *    for an admin's choice of a member in the People tab
  *    (`matchSlackPerson`) the chosen member's, in the same statement, in
  *    user id order, so a removal of that member cannot slip between the
  *    check and the match;
- * 2. a channel row (`lockChannel`): only a link to an existing channel
- *    takes one (a link to a new channel creates its row, which nobody
- *    else waits for);
+ * 2. a channel row (`lockChannel`): a link to an existing channel, and
+ *    a write from a Slack event into its linked channel (a link to a new
+ *    channel creates its row, which nobody else waits for);
  * 3. the workspace's Slack lock ({@link lockSlackOf} in `slackLock.ts`,
  *    an advisory lock);
  * 4. `slack_oauth_attempts` rows, in `id` order;
@@ -133,7 +134,10 @@ import {
  * 10. `slack_channels` rows;
  * 11. `slack_channel_departures` rows, then `slack_channel_members` rows;
  * 12. `slack_links` rows;
- * 13. the revocation queue's rows.
+ * 13. the revocation queue's rows;
+ * 14. `slack_messages` rows (the map of a linked channel's messages);
+ * 15. that channel's `messages`, `message_reactions` and `slack_reactions`
+ *     rows (whose "channel lock" is the channel row of step 2).
  *
  * A write skips the steps it does not need and never goes back to an
  * earlier one. The channel writes that touch many of these, in that
@@ -185,6 +189,16 @@ import {
  * circle. The revocation queue's rows are only inserted by
  * those writes, which no other write waits on, and locked by the claims
  * alone, which skip locked rows.
+ *
+ * Slack's messages (`slackMessages.ts`) take no member row and never the
+ * Slack lock: a write from a Slack event locks the channel row (2), then
+ * updates its link row (12), then reads and writes the map (14) and the
+ * channel's messages and reactions (15), as a send does after its member
+ * row. A write of a Slack person for an event (an app, a person read with
+ * `users.info`) is its own transaction (3, 8) before it, holding no
+ * channel row. The
+ * inbox (`slack_inbox`) and the pauses (`slack_pauses`) are written one
+ * statement at a time, never inside another write.
  *
  * Revoking. Every path that drops a token moves it to
  * `slack_tokens_to_revoke` in its own transaction, encrypted as it was:

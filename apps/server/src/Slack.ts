@@ -1589,12 +1589,13 @@ export class Slack extends Context.Service<
       takeEvents: inbound.take,
 
       sweepInbox: Effect.gen(function* () {
-        const stuck = yield* run(listStuckSlackInboxRows({ limit: inboxSweepRows }));
+        const only = options.sweepOnly === undefined ? {} : { onlyWorkspaceIds: options.sweepOnly };
+        const stuck = yield* run(listStuckSlackInboxRows({ limit: inboxSweepRows, ...only }));
         if (stuck.length > 0) {
           yield* options.work.enqueue(stuck);
           yield* Effect.logInfo(`The Slack sweep sent ${stuck.length} waiting events again.`);
         }
-        const pruned = yield* run(pruneSlackInbox({ limit: inboxPruneRows }));
+        const pruned = yield* run(pruneSlackInbox({ limit: inboxPruneRows, ...only }));
         if (pruned > 0) {
           yield* Effect.logInfo(`The Slack sweep removed ${pruned} events done with.`);
         }

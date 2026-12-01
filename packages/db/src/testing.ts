@@ -493,3 +493,55 @@ export const slackInboxRowsForTests = (workspaceId: string) =>
       .orderBy(slackInbox.receivedAt)
       .pipe(Effect.mapError(toDatabaseError));
   });
+
+/**
+ * Stores one Slack event row of `workspaceId` that has waited an hour with
+ * no consumer (`queued`), or one done with four days ago (`done`), and a
+ * pause of the workspace that ended a minute ago: what the hourly sweep
+ * of the inbox looks for. Answers the row's id. For tests only.
+ */
+export const addOldSlackInboxRowForTests = (
+  workspaceId: string,
+  state: "queued" | "done",
+): Effect.Effect<string, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .insert(slackPauses)
+      .values({ workspaceId, method: "users.info", pausedUntil: sql`now() - interval '1 minute'` })
+      .onConflictDoUpdate({
+        target: [slackPauses.workspaceId, slackPauses.method],
+        set: { pausedUntil: sql`now() - interval '1 minute'` },
+      })
+      .pipe(Effect.mapError(toDatabaseError));
+    const [row] = yield* drizzle
+      .insert(slackInbox)
+      .values({
+        workspaceId,
+        eventId: `Ev${crypto.randomUUID().replaceAll("-", "").slice(0, 12).toUpperCase()}`,
+        eventType: "message",
+        eventTime: 1_700_000_000,
+        payload: {},
+        state,
+        nextTryAt: sql`now() - interval '1 hour'`,
+        doneAt: state === "done" ? sql`now() - interval '4 days'` : null,
+      })
+      .returning({ id: slackInbox.id })
+      .pipe(Effect.mapError(toDatabaseError));
+    if (row === undefined) {
+      return yield* Effect.die(new Error("No inbox row was stored."));
+    }
+    return row.id;
+  });
+
+/** Whether a workspace has a Slack pause row, ended or not. For tests only. */
+export const hasSlackPausesForTests = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .select({ method: slackPauses.method })
+      .from(slackPauses)
+      .where(eq(slackPauses.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.length > 0;
+  });
