@@ -8,7 +8,7 @@
 export const slackPeoplePageSize = 50;
 
 /**
- * The most people a first page holds when the request asks (`limit`): the
+ * The most people a page holds when the request asks (`limit`): the
  * main process asks again for every row the tab shows after a change, so
  * the pages loaded with Show more stay. Ten pages; a longer list starts
  * again from there.

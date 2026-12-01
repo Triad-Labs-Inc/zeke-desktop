@@ -43,6 +43,7 @@ import {
   type NotAWorkspaceMember,
   type WorkspaceMember,
   WorkspaceRoleNotAllowed,
+  uuidShape,
 } from "./workspaces.ts";
 
 /**
@@ -1340,7 +1341,10 @@ export const sweepSlackConnectAttempts = (
         const ofWorkspaces =
           options.onlyWorkspaceIds === undefined
             ? undefined
-            : inArray(slackOAuthAttempts.workspaceId, [...options.onlyWorkspaceIds]);
+            : inArray(
+                slackOAuthAttempts.workspaceId,
+                options.onlyWorkspaceIds.filter((id) => uuidShape.test(id)),
+              );
         // The oldest `limit` expired attempts of one kind, not locked.
         const oldestExpired = (holding: SQL, limit: number) =>
           tx
@@ -1443,7 +1447,10 @@ export const claimSlackTokensToRevoke = (options: {
     const ofWorkspaces =
       options.onlyWorkspaceIds === undefined
         ? undefined
-        : inArray(slackTokensToRevoke.workspaceId, [...options.onlyWorkspaceIds]);
+        : inArray(
+            slackTokensToRevoke.workspaceId,
+            options.onlyWorkspaceIds.filter((id) => uuidShape.test(id)),
+          );
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         const gaveUp =

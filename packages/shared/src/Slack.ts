@@ -241,13 +241,13 @@ export const SlackMatchKind = Schema.Literals(["email", "account", "admin"]);
 
 export type SlackMatchKind = typeof SlackMatchKind.Type;
 
+/** A Slack person's id in Zeke: the row's own UUID, never a Slack id. */
+export const SlackPersonId = Schema.String.check(Schema.isUUID());
+
 /**
  * One person Zeke read from Slack, as the People tab shows them. Never
  * their email, and no Slack id: `id` is Zeke's own.
  */
-/** A Slack person's id in Zeke: the row's own UUID, never a Slack id. */
-export const SlackPersonId = Schema.String.check(Schema.isUUID());
-
 export const SlackPerson = Schema.Struct({
   id: Schema.String,
   /** Their Slack name: the display name, else the full name, else Slack's handle. */
