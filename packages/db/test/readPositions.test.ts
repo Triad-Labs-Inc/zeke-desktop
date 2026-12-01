@@ -24,7 +24,12 @@ import {
 import { channelSequencesQuery } from "../src/messages.ts";
 import { channelMembers, users, type WorkspaceRole } from "../src/schema.ts";
 import { addWorkspaceMemberForTests, insertMessagesForTests } from "../src/testing.ts";
-import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
+import {
+  atLocalDatabase,
+  insertUser,
+  rebuildUnreadIndexForTests,
+  timeout,
+} from "./testDatabase.ts";
 
 /**
  * Read positions against the real local Postgres: where a new
@@ -270,13 +275,8 @@ describe("the unread count", () => {
           });
           yield* team.send(team.owner, team.generalId, "after the band");
           const drizzle = drizzleOf(yield* Database);
-          // As the channel count's plan test does: on a database other tests
-          // churn at the same time, the partial index grows bloated and the
-          // planner can take another; rebuild it and refresh the statistics.
-          // Concurrently, as the channel count's does: a plain reindex blocks
-          // every write to messages, and deadlocked another file's race test.
-          yield* drizzle.execute(sql`reindex index concurrently messages_unread_idx`);
-          yield* drizzle.execute(sql`analyze messages`);
+          // As the plan tests do: a fresh index and statistics (`testDatabase.ts`).
+          yield* rebuildUnreadIndexForTests;
           const member = yield* team.memberOf(team.member);
           // As in `threads.test.ts`: index scans only, so the plan shows which
           // index serves the count, whatever statistics the database has
