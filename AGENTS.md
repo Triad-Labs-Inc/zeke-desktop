@@ -391,7 +391,8 @@ A pnpm workspace run by Turborepo.
   it writes into in `historyBand.ts`), what Zeke writes to Slack as a
   member (`slackOutbound.ts`) and the read marks it sets there
   (`slackReadMarks.ts`), and the Slack files of messages from Slack
-  (`slackFiles.ts`). It
+  (`slackFiles.ts`), and messages' positions by time and their backfill
+  (`messagePositions.ts`). It
   exports operations and keeps its tables private, so the checks of design
   decision 1 live in one place. Better
   Auth's tables live here too, and reach Better Auth only through
@@ -576,7 +577,10 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    nobody, by the ids of one person in one channel that the mark route's
    own queue message carries (or the sweep, from our rows), read that
    person's membership and own account again, and mark only with their
-   token.
+   token. The backfill of messages' positions
+   (`backfillMessagePositions` in `packages/db/src/messagePositions.ts`)
+   acts for nobody, on channels read from our rows that are not
+   `positions_ready`, and answers counts only.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -1107,6 +1111,21 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   overloaded) refuses with the same 429; only a room still on code from
   before the method (a deploy in progress, `isMissingRoomMethod` in
   `live/cloudflareRooms.ts`) lets the reaction through.
+- A message's `position` is its place in the channel by time, fixed once
+  written (`packages/db/src/messagePositions.ts` says the rules): odd for
+  Zeke's own rows, taken under the channel lock from the end of
+  `messages_channel_id_position_key` and clamped so a clock that goes back
+  never gives one below the largest; even for Slack history copied at or
+  before a link's boundary, below the link's place. `sequence` stays what
+  everything reads; nothing reads `position` yet. A writer writes one only
+  when the channel is `positions_ready`, read in the statement that locks
+  the channel (`lockChannel`, `lockLinkedWithAuthors`): a new insert of
+  messages must do the same, and a new insert of channels sets
+  `positions_ready` true (the column's default is false, for a rollback's
+  Worker). Older channels get theirs from the backfill, run by the hourly
+  sweep (`apps/server/src/messagePositionsSweep.ts`) in batches with no
+  channel lock but the last. A position crossing into JavaScript goes
+  through `checkedPosition`.
 - Removing a `messages` row runs the parent foreign key's cascade, one
   query per row, which scans the whole channel when Postgres' statistics
   are older than the channel: an operation that removes many rows must
@@ -3596,6 +3615,11 @@ channel, newest first, through the history queue. Running it is
   and `slack_pauses` paces them); a step whose next message cannot be
   sent is retried after 30 seconds, and the hourly sweep sends again any
   copy that has not moved for ten minutes.
+- A copied message's position is even, `least(2 * ts_µs, top_position - 1)`
+  stepped down past taken slots (`copiedPositions`), below the band's top
+  row, whose position (the link's place) the copy keeps as
+  `top_position`; a reply copied above the band takes Zeke's next
+  position. Never give a copied row a position another way.
 - A copied message's Slack files are `slack_files` rows written in the
   step's transaction (one statement) and handed to the file copy after
   the step; a message of files alone is copied with an empty text, and
@@ -4549,6 +4573,12 @@ near the window's top right and right edge (flipped and shifted on
 screen, the description wrapping inside its 232 pixels), and VoiceOver
 reading the description after the item's name, are for a maintainer to
 confirm in a real window on a Mac.
+
+Messages' positions and their backfill (`messagePositions.ts`) have run
+only in tests: the backfill on a real database of many channels, its
+time budget on Cloudflare's cron, and positions against Slack's real
+clock (copied rows near a link's time, the commit and boundary race) are
+for a maintainer to confirm.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
