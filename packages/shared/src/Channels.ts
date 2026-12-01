@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { channelNameMaxLength, channelNamePattern } from "./channelNames.ts";
+import { slackHistoryFailures } from "./slackHistoryFailures.ts";
 import { WorkspaceRole, workspacePath } from "./Workspaces.ts";
 
 /**
@@ -73,21 +74,8 @@ export const ChannelKind = Schema.Literals(["channel", "conversation"]);
 
 export type ChannelKind = typeof ChannelKind.Type;
 
-/**
- * Why a Slack history copy stopped before it was done: `now-private`, the
- * Slack channel became private while linked to a public channel;
- * `unlinked`, its link was turned off (it goes on if the same two are
- * linked again); `slack-channel-closed`, the Slack channel was archived,
- * deleted or could no longer be seen; `no-room`, the channel was linked
- * too many times to reserve its sequences. The same list as
- * `slackHistoryFailures` in `packages/db/src/schema.ts`.
- */
-export const SlackHistoryFailure = Schema.Literals([
-  "no-room",
-  "now-private",
-  "unlinked",
-  "slack-channel-closed",
-]);
+/** Why a Slack history copy stopped before it was done (`slackHistoryFailures.ts` says each). */
+export const SlackHistoryFailure = Schema.Literals(slackHistoryFailures);
 
 export type SlackHistoryFailure = typeof SlackHistoryFailure.Type;
 
