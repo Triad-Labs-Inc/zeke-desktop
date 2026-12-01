@@ -319,18 +319,27 @@ an edit, a delete, a reaction) is posted to Slack as them, with their own
 connected Slack account: Zeke Sync never posts as itself. Someone whose
 own account is not connected reads the channel but cannot write there:
 the app shows "Connect your Slack to write in this channel" in place of
-the message box. A message there is at most 4,000 characters (Slack's
-limit), and an owner or admin cannot delete someone else's message from
-Zeke (a Slack admin can, in Slack).
+the message box. A message there is at most 4,000 characters as Slack
+holds its text (`&` counts as five, `<` and `>` as four), and an owner or
+admin cannot delete someone else's message from Zeke (a Slack admin can,
+in Slack). `@channel` and `@here` notify the Slack channel only from the
+main list; in a plain thread reply they are plain text.
 
 Each write leaves a job (`slack_outbound`) that the live queue runs, in
-the order a message's jobs were made. Slack's `Retry-After` pauses that
+the order a message's jobs were made, and an author's posts in a link in
+the order they were written. Slack's `Retry-After` pauses that
 method for everyone and the job waits; a token Slack says is dead marks
 that person's account disconnected; Slack out of reach is tried again
 with the same backoff as events, at most 8 times. A job given up shows
-its author "Not sent to Slack" with Try again under the message. A
-message of files alone posts nothing yet, and one with files posts its
-text only.
+its author "Not sent to Slack" and why under the message, with Try again
+when it can help. A message of files alone fails as `files-only` until
+files go to Slack (layer 7), and one with files posts its text only.
+
+Editing a message written in Slack with blocks (a formatted message, an
+app's) replaces its blocks with Zeke's text, since `chat.update` removes
+blocks when it sends `text` alone; its attachments (link previews, an
+app's cards) stay
+([chat.update](https://docs.slack.dev/reference/methods/chat.update)).
 
 What to look at:
 
@@ -342,22 +351,30 @@ state`: many `queued` rows that stay means the consumer is not running
   a failed job stays while its message does.
 - **Why jobs failed.** `select failure, count(*) from slack_outbound
 where state = 'failed' group by failure`: `account` (the author's own
-  Slack account is not connected, or is now another Slack user: they
-  connect it, then Try again), `not-in-channel` (they are not in the
-  Slack channel), `channel-closed` (it was archived), `too-long`,
-  `not-allowed` (Slack would not let them change that message, such as
-  an edit window that closed), `refused`, `unavailable` (Slack could not
-  be reached for every try).
+  Slack account is not connected, is now another Slack user, or lacks a
+  scope: they connect it, then Try again), `not-in-channel` (they are
+  not in the Slack channel), `channel-closed` (it was archived),
+  `too-long`, `not-allowed` (Slack would not let them change that
+  message, such as an edit window that closed), `restricted` (a setting
+  of the Slack workspace refuses it, such as who may use `@channel`),
+  `refused`, `unavailable` (Slack could not be reached for every try, or
+  the link's boundary was never read), `link-off` (the channel stopped
+  syncing on the way), `no-thread` (a reply whose thread is not in
+  Slack), `files-only`, `other-account` (a post that may have gone under
+  the Slack account the author used before; Try again from another
+  account is refused, since it could post twice).
 - **`unknown` jobs.** A post whose call may have reached Slack (no
   answer, or a failure after the call). It never posts again by itself:
   it reads the channel for a message of that person with that text about
   a minute after the call and again at five minutes, and Slack's own event
   of it usually settles it first. Found in neither, it fails as
   `unavailable` and its author decides with Try again, which looks once
-  more and then posts.
+  more over the whole window and then posts. While it is out, the
+  author's later posts in that channel wait for it.
 - **Jobs waiting for a new link.** Nothing goes to Slack until the link's
   boundary is read (right after the link, or by the hourly sweep after a
-  failure): a job waits ten seconds at a time, uncounted.
+  failure): a job waits ten seconds at a time, uncounted, for five
+  minutes at most, then fails as `unavailable`.
 
 ## The history copy
 

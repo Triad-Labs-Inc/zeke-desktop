@@ -2360,9 +2360,13 @@ Each file's header has the details; the traps:
   Layout 15 adds `slack_history` and `copied_from_slack` (messages the
   Slack history copy wrote), keeping every run and the queue, on the
   same assumption.
-  Layout 16 adds `slack_not_sent` (1 on a message something the person
-  wrote about did not reach Slack), moving with `change`, keeping every
-  run and the queue, on the same assumption.
+  Layout 16 adds `slack_not_sent` (above 0 on a message something the
+  person wrote about did not reach Slack, its number saying why:
+  `slackNotSentCode`) and `messages_slack_not_sent_idx`, so "Not deleted
+  in Slack" comes back from the cache when a channel opens; it moves
+  with `change`, keeping every run and the queue, on the same
+  assumption. Layout 16 was not folded into 15: 15 is layer 5's,
+  already pushed, and layers 7 and 8 build on both.
 - A run's span is on its channel row (`run_first`, `run_last`, layout
   5); reads stay inside it, and a stretch writes only its rows inside the
   span it claims. A run's gaps are legitimate, so a row deleted behind the
@@ -3358,13 +3362,13 @@ channel, Zeke channel, ts)` is written in the message's transaction,
 - A guest's check of a Slack person's picture walks at most 500 of the
   person's messages and as many reactions (`slackPictureStatement`); a
   person found in none of them is refused, as one with no picture.
-- Until Zeke sends changes to Slack (layer 6), a message from Slack (one
-  with `slack_author_id`) is edited, deleted and reacted to only in
-  Slack: `editMessage`, `deleteMessage` and `setReaction` refuse it with
-  the `from-slack` reason, its matched author and the moderators alike,
-  in one sentence (`slackMessageRefusal` in `workspacePermissions.ts`).
-  `Message.fromSlack` tells the app, which offers none of the three
-  there (the cache keeps it in `from_slack`, layout 14).
+- A message from Slack (one with `slack_author_id`) is edited and
+  deleted from Zeke only by its own Slack author while the channel is
+  synced (see "Writing to Slack from Zeke"); otherwise `editMessage` and
+  `deleteMessage` refuse it with the `from-slack` reason, its matched
+  author and the moderators alike, in one sentence (`slackMessageRefusal`
+  in `workspacePermissions.ts`). `Message.fromSlack` tells the app (the
+  cache keeps it in `from_slack`, layout 14).
 - Every reaction made in Slack is a `slack_reactions` row keyed by its
   Slack person, whatever their match, so taking it back finds it;
   `user_id` is the member it counts as (matched when written, rewritten
@@ -3682,81 +3686,47 @@ channel, newest first, through the history queue. Running it is
 ### Writing to Slack from Zeke
 
 What a member writes in a channel synced with Slack goes to Slack as
-them, with their own token (layer 6). The steps are the header of
-`packages/db/src/slackOutbound.ts` and of
+them, with their own token (layer 6). The steps, timings and reasons are
+the headers of `packages/db/src/slackOutbound.ts` and
 `apps/server/src/slack/slackOutbound.ts`; the conversion is
-`zekeTextToSlack` in `packages/shared/src/slackText.ts`. The traps:
+`zekeTextToSlack` in `packages/shared/src/slackText.ts`; why a write did
+not reach Slack, and the window's words for it, are
+`packages/shared/src/slackNotSent.ts`. The decisions and traps:
 
-- Synced means exactly what `findLinkedChannel` takes events for: an
-  active link of a connected workspace, its Slack channel open, and not
-  private with a public Zeke channel (`slackSyncOf`). There every write
-  (send, edit, delete, react, Try again) needs the writer's own
-  connected Slack account (`SlackAccountNeeded`, 403, with
-  `slackAccountNeededRefusal`, the words the window shows too), a text at
-  most `slackTextMaxLength` (`SlackTextTooLong`, 400; the message box caps
-  at it there)
-  (4,000: `chat.update` refuses more and `chat.postMessage` splits more,
-  which one Zeke message cannot map to), and nobody deletes another's
-  message (`synced`, `slackModeratorRefusal`). A message from Slack is
-  edited or deleted from Zeke only by its own Slack author
-  (`isSlackAuthor`: the writer's connected Slack user is the message's),
-  never once the channel is not synced (the main process turns its
-  `canEdit` off then, `withSlackEditsOff`, and the window says "Change it
-  in Slack"). Anyone who may write reacts. Their own tags keep the send
-  queue from taking these for "join this channel" (`slack-account`,
-  `slack-too-long`). The channel list says synced (`Channel.slack.synced`);
-  the locked box and moderator Delete go by it.
-- The job is inserted in the write's own transaction (one index probe in
-  a channel not synced), and its id handed to the live queue after the
-  commit (`Slack.sendToSlack`); the hourly sweep sends a lost one again.
-  Only these four writes make jobs: Slack's writer (`slackMessages.ts`)
-  never does, so nothing from Slack goes back.
-- A job reads Zeke when it runs: the newest text, the reaction as Zeke
-  holds it now (a burst of presses is one add), a reply under its
-  parent's Slack `ts` (waiting while the parent's post is out). A
-  message's jobs run in order (`claimSlackJobs`). Never post with a
-  token other than the job's author's as the job's Slack user. Nothing
-  goes while the link's boundary is not read: every post then lands
-  above it, so the history copy never takes one.
-- Echoes. Before a call the job is `posting` with its text. Slack's event
-  of a new message from that Slack user that the map lacks is taken for
-  the post whose text reads back the same (`adoptSlackPost`), or waits a
-  few seconds while one of theirs is out (60 s at most), so the answer
-  maps it first; an edit's or a reaction's event in the span of a job's
-  call from the same Slack user is ours (`isSlackEditEcho`, which moves
-  the map's version, `isSlackReactionEcho`). That span is the call's
-  ±15 seconds: an echo arriving outside it is applied back (an edit as
-  the converter's reading of Zeke's text, a lossy rewrite), and a real
-  edit or reaction of the same person inside it is taken for the echo. A member's reaction pressed
-  in Zeke and their Slack person's are one reaction: `setReaction` and
-  `setSlackReaction` each count the other's row as "theirs".
-- A post whose call may have gone (no answer, or any failure after its
-  `posting`) is `unknown`, never `queued`: it never posts again by
-  itself. It reads Slack for a message of that user with that text, in
-  a window from a minute before the call to two minutes after it, about a
-  minute after the call and again at five minutes. The read goes page by
-  page (15 a page for an app outside the Marketplace) and keeps how far it
-  got on the job (`slack_ts`, `saveLostPostProgress`), so a read Slack
-  cuts short goes on where it stopped; a 429 on a try that read nothing
-  counts as a try. Not found, or not finished, by five minutes, it fails
-  `unavailable`, keeping its sent text and its progress; Try again goes
-  on with the read, then posts (`author_retried`, kept through a 429).
-  A failed post keeps its sent text only while a call may really have
-  gone (never after Slack itself answered), and Slack's event still
-  adopts it within three hours of its call (`failedEchoHours`); a same
-  text typed later is the person's own message. Only a 429 or Slack's
-  pause, which no call passed, puts it back to `queued`.
-- A failure (`slack_outbound.failure`) stamps its message, so the
-  author's read says `slackNotSent` and the window shows "Not sent to
-  Slack" with Try again (`POST …/slack-retry`). A tombstone keeps it too,
-  read through `?changedAfter=`, and the window lists such deletes, "Not
-  deleted in Slack", for the channel's stay on screen
-  (`ChannelMessages.slackNotDeleted`). Try again is refused to someone who
-  may not post there, except for their deletes. Slack's `Retry-After` pauses the
-  method for every consumer and counts no try; a dead token marks the
-  account (`withStoredToken`).
-- A message of files alone posts nothing, and one with files posts its
-  text only: layer 7 adds the files to the post job.
+- Synced means exactly what `findLinkedChannel` takes events for
+  (`slackSyncOf`). There every write needs the writer's own connected
+  Slack account (`SlackAccountNeeded`), a text of at most
+  `slackTextMaxLength` counted as Slack's text (`slackLengthOf`; the box
+  counts the same), and nobody deletes another's message
+  (`slackModeratorRefusal`, checked before the account). Taking one's own
+  reaction back needs no account (Zeke only). A message from Slack is
+  changed from Zeke only by its own Slack author, and only while synced.
+- The job is inserted in the write's own transaction, and only Zeke's
+  four writes make jobs: nothing from Slack goes back.
+- Never call Slack with a token other than the job's author's, as the
+  job's Slack user, of the Slack workspace connected now
+  (`findSlackJobToken`).
+- A post whose call may have gone is `unknown` and never posts again by
+  itself: it is looked for in Slack, then left to its author's Try again.
+  Try again under another Slack account than the post's is refused
+  (`other-account`). Slack's passing trouble answered as `ok: false`
+  (`fatal_error` and the like) counts as out of reach, never a refusal.
+- Every step of a consumer after its claim is fenced by the job's
+  `attempts` (`claimedAs`): a consumer that ran past its lease writes
+  nothing. A message holds one post still to do, and an author's posts
+  in a link go in order (`waitsForEarlier`).
+- Nothing goes while the link's boundary is not read, so the history copy
+  never copies a post back.
+- `@channel` and `@here` are Slack's broadcast only in the main list; in
+  a plain thread reply they are plain text.
+- Whatever cannot go says so to its author, never silently: the job fails
+  with its reason, which stamps the message (`slackNotSent`,
+  `slackNotSentReason`). A message of files alone fails `files-only`
+  until layer 7 sends files.
+- The echo checks and the lost-post read accept known windows (an echo
+  outside its call's ±15 s is applied back; a post that shows up only
+  after its read is the one duplicate left): the PR of layer 6 lists
+  them.
 
 ### Guests
 
@@ -4321,20 +4291,6 @@ The Slack history copy has run only in tests, against the local
 Postgres, the stand-in for Slack, real SQLite files and jsdom: the
 history queue on Cloudflare, real Slack's history and its slow tier, and
 the line in a real window are for a maintainer to confirm.
-
-Writing to Slack from Zeke (layer 6) has run only in tests: the server
-against the local Postgres and the stand-in for Slack (`chat.postMessage`,
-`chat.update`, `chat.delete`, `reactions.add` and `reactions.remove` in
-the shapes of their pages, an answer lost, an event before the answer, a
-rate limit, a person not in the channel, a dead token, Try again), the
-desktop main process with the fake server, and the locked message box and
-"Not sent to Slack" only in jsdom. Nothing has posted to real Slack:
-whether a user-token post shows any app label, whether its event carries
-`client_msg_id` or the text Zeke sent unchanged (adoption reads both back
-through the converter, so Slack's own `<url>` and `:emoji:` rewriting is
-allowed for), the clock difference between Slack's `ts` and Postgres
-(the echo checks allow 15 seconds), real `Retry-After` on posts, and the
-box in a real window in both themes are for a maintainer to confirm.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
