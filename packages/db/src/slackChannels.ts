@@ -475,6 +475,10 @@ const orderOf = (event: number | null, stored: number | null): EventOrder => {
 /** A stored Slack-clock time as whole seconds, read back as a number. */
 const secondsOf = (column: SQLWrapper) => sql<number | null>`extract(epoch from ${column})::float8`;
 
+/** A Slack-clock column moved forward to the event's time, when it said one. */
+const newestTime = (column: SQLWrapper, eventTime: SQL | null) =>
+  eventTime === null ? sql`${column}` : sql`greatest(${column}, ${eventTime})`;
+
 /** A number Postgres answered as float8, or `null`. */
 const asSeconds = (value: number | string | null) => (value === null ? null : Number(value));
 
@@ -585,6 +589,7 @@ export const applySlackChannelEvent = (input: {
     const { event } = input;
     const seconds = eventSecondsOf(input.eventTime);
     const eventTime = seconds === null ? null : sql`to_timestamp(${seconds})`;
+    const newest = (column: SQLWrapper) => newestTime(column, eventTime);
     const ids =
       event.kind === "idChanged"
         ? [event.oldChannelId, event.newChannelId]
@@ -635,9 +640,6 @@ export const applySlackChannelEvent = (input: {
               Effect.mapError(toDatabaseError),
               Effect.map((rows) => rows.length > 0),
             );
-        /** A Slack-clock column moved forward to the event's time, when it said one. */
-        const newest = (column: SQLWrapper) =>
-          eventTime === null ? sql`${column}` : sql`greatest(${column}, ${eventTime})`;
         /** The row's facts the decisions read: no lock (the Slack lock is held). */
         const stateOf = (slackChannelId: string) =>
           tx
@@ -690,7 +692,7 @@ export const applySlackChannelEvent = (input: {
           slackChannelId !== undefined &&
           row !== undefined &&
           "inPrivate" in event &&
-          event.inPrivate === true &&
+          event.inPrivate &&
           orderOf(seconds, row.publicEventTime) !== "older"
         ) {
           makePrivate(slackChannelId, !row.isPrivate);
@@ -968,7 +970,7 @@ export const applySlackChannelEvent = (input: {
         } else if (plan.read === "due") {
           yield* markDue(tx, workspaceId);
         }
-        for (const slackUserId of [...plan.personReads].sort()) {
+        for (const slackUserId of [...plan.personReads].toSorted()) {
           yield* markPersonReadDue(tx, workspaceId, slackUserId);
         }
         let changed = plan.changed;

@@ -2178,8 +2178,11 @@ describe("the Channels tab's count", () => {
           );
         }
         const drizzle = drizzleOf(yield* Database);
-        // Statistics left by the other tests' rows, deleted since, would steer the plan.
-        yield* drizzle.execute(sql`analyze slack_channels`);
+        // The pages and statistics the other tests' rows left, deleted
+        // since, would steer the plan of so small a table: the index as a
+        // fresh database has it, and statistics of the rows there now.
+        yield* drizzle.execute(sql`reindex index concurrently slack_channels_listed_public_idx`);
+        yield* drizzle.execute(sql`vacuum (analyze) slack_channels`);
         const plan = yield* inTransaction(drizzle, (tx) =>
           Effect.gen(function* () {
             yield* tx.execute(sql`set local enable_seqscan = off`);
@@ -3148,7 +3151,7 @@ describe("the invariant over interleavings of events and pages", () => {
         return { kind: "archived", slackChannelId, archived: true };
       case "unarchive":
         return { kind: "archived", slackChannelId, archived: false };
-      case "delete":
+      default:
         return { kind: "deleted", slackChannelId };
     }
   };
