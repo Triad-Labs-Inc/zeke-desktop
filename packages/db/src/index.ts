@@ -30,6 +30,14 @@
 // acting person's `WorkspaceMember` or `ChannelAccess`, which scopes them to
 // that workspace.
 //
+// A workspace's Slack connection (`slackConnections.ts`) is read and
+// changed with a `WorkspaceMember`, except the steps that act from our own
+// rows on a capability or a signed Slack event: spending an OAuth state and
+// holding what Slack gave (the state is the capability), finding a finish
+// code's workspace (keyed by the session's user id), marking tokens revoked
+// or the app uninstalled (a signed event's team), and the attempts' sweep.
+// Its header lists them.
+//
 // Who may do what is decided by the functions in
 // `@zeke/shared/workspacePermissions`, which every operation on members,
 // invites, channels or messages asks: a write inside its transaction,
@@ -168,6 +176,26 @@ export {
   UploadLimitReached,
 } from "./messageFiles.ts";
 export { markChannelRead } from "./readPositions.ts";
+export {
+  disconnectSlackWorkspace,
+  type EncryptedSlackToken,
+  findSlackConnectFinish,
+  findSlackConnection,
+  finishSlackConnect,
+  holdSlackConnectResult,
+  markSlackAppUninstalled,
+  markSlackTokensRevoked,
+  type RemovedSlackToken,
+  SlackAccountInUse,
+  type SlackConnectionDetails,
+  SlackFinishNotFound,
+  SlackTeamInUse,
+  SlackWorkspaceOnOtherTeam,
+  type SpentSlackAttempt,
+  spendSlackConnectState,
+  startSlackConnectAttempt,
+  sweepSlackConnectAttempts,
+} from "./slackConnections.ts";
 export { markThreadRead, type ThreadSeen } from "./threadReads.ts";
 export {
   listThreadReplies,
