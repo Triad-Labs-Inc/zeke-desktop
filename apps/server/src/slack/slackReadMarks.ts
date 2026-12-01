@@ -3,6 +3,7 @@ import {
   type Database,
   type DatabaseError,
   type EncryptedSlackToken,
+  holdSlackReadMark,
   isSlackTs,
   isSlackTsAfter,
   listLostSlackReadMarks,
@@ -46,8 +47,8 @@ import type { SlackWork } from "./slackWork.ts";
  *    marks go only by what Zeke set (`withoutLastRead`), and a person Zeke
  *    never marked is not marked at all (nothing says where Slack's cursor
  *    is); a `last_read` that does not read skips the mark; someone not in
- *    the Slack channel (`is_member: false`, `not_in_channel`) waits an
- *    hour;
+ *    the Slack channel (`is_member: false`, `not_in_channel`) ends the
+ *    mark, and their next read waits out an hour's hold;
  * 3. marks (`conversations.mark`).
  *
  * Slack's `Retry-After` pauses the method for every consumer
@@ -96,9 +97,10 @@ export interface SlackReadMarksDeps {
 const unavailableWaitSeconds = 60;
 
 /**
- * How long a person and channel wait when they are not in the Slack
- * channel (`is_member: false`, or `not_in_channel`): an hour, so reads
- * meanwhile spend no Tier 3 call on a refusal.
+ * How long a person and channel are held when they are not in the Slack
+ * channel (`is_member: false`, or `not_in_channel`): the mark ends, and
+ * only their next read, no sooner than an hour on, tries again. Nothing
+ * runs while nobody reads, and no read spends a Tier 3 call on a refusal.
  */
 const notInChannelWaitSeconds = 60 * 60;
 
@@ -122,9 +124,13 @@ export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
    */
   const withoutLastRead = new Set<string>();
 
-  type Step = { readonly kind: "done" } | { readonly kind: "wait"; readonly seconds: number };
+  type Step =
+    | { readonly kind: "done" }
+    | { readonly kind: "wait"; readonly seconds: number }
+    /** Ends the mark and holds the next one `seconds`, until a read asks again. */
+    | { readonly kind: "hold"; readonly seconds: number };
   const done: Step = { kind: "done" };
-  const outOfChannel: Step = { kind: "wait", seconds: notInChannelWaitSeconds };
+  const outOfChannel: Step = { kind: "hold", seconds: notInChannelWaitSeconds };
 
   /** A Slack failure as the mark's next step (a rate limit is saved for every consumer first). */
   const stepOf = (
@@ -257,6 +263,10 @@ export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
       }
       const step = yield* mark(key);
       if (step.kind === "done") {
+        return { key, retryInSeconds: null };
+      }
+      if (step.kind === "hold") {
+        yield* run(holdSlackReadMark(key, step.seconds));
         return { key, retryInSeconds: null };
       }
       return { key, retryInSeconds: yield* run(postponeSlackReadMark(key, step.seconds)) };

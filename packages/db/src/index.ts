@@ -441,6 +441,7 @@ export {
 } from "./slackOutbound.ts";
 export {
   claimSlackReadMark,
+  holdSlackReadMark,
   listLostSlackReadMarks,
   postponeSlackReadMark,
   readSlackReadMarkFacts,

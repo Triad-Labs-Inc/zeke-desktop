@@ -2692,6 +2692,8 @@ export const slackFiles = pgTable(
  * - `marked_ts` is the newest Slack `ts` Zeke set (or found Slack already
  *   at) for `slack_user_id`, and `marked_at` when its last call went: Zeke
  *   never sends a `ts` at or before it again for that Slack user.
+ * - `hold_until`: no mark before then (the person is not in the Slack
+ *   channel); the next read after it marks, and nothing runs meanwhile.
  */
 export const slackReadMarks = pgTable(
   "slack_read_marks",
@@ -2703,6 +2705,7 @@ export const slackReadMarks = pgTable(
     markedTs: text("marked_ts"),
     markedAt: timestamp("marked_at", { withTimezone: true }),
     dueAt: timestamp("due_at", { withTimezone: true }),
+    holdUntil: timestamp("hold_until", { withTimezone: true }),
   },
   (table) => [
     primaryKey({ columns: [table.channelId, table.userId] }),

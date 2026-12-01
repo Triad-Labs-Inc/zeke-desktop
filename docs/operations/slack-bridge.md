@@ -235,7 +235,9 @@ mark itself: Slack documents a message's `ts` for it, not a reply's).
   workspace until the Worker restarts; someone Zeke never marked is then
   not marked at all).
 - Someone not in the Slack channel (Slack's answer says so, or refuses
-  the mark) spends no mark: their marks in that channel wait an hour.
+  the mark) spends no mark: that mark ends, and only their next read
+  tries again, no sooner than an hour on (`hold_until`), so nothing runs
+  while nobody reads.
 - Nothing is marked while a Slack message of that channel at or before
   the target waits in `slack_inbox` (held for the link's boundary or a
   thread, or retried): Zeke has not stored it, so nobody read it. Nor

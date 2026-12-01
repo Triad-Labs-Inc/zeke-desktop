@@ -6,6 +6,7 @@ CREATE TABLE "slack_read_marks" (
 	"marked_ts" text,
 	"marked_at" timestamp with time zone,
 	"due_at" timestamp with time zone,
+	"hold_until" timestamp with time zone,
 	CONSTRAINT "slack_read_marks_pkey" PRIMARY KEY("channel_id","user_id"),
 	CONSTRAINT "slack_read_marks_ts_check" CHECK ("marked_ts" is null or "marked_ts" ~ '^[0-9]{1,12}\.[0-9]{1,9}$')
 );

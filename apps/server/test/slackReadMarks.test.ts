@@ -753,7 +753,7 @@ describe("read marks, Zeke to Slack", () => {
   );
 
   it.live(
-    "someone not in the Slack channel spends no mark, and waits an hour",
+    "someone not in the Slack channel spends no mark, and only their next read tries again, an hour on",
     () =>
       withSlackTeam((team) =>
         Effect.gen(function* () {
@@ -764,17 +764,20 @@ describe("read marks, Zeke to Slack", () => {
           team.slack.changeChannel(general, { members: [linus.id, dana] });
           yield* read(team, linked, team.ada, sequenceOf(shown, tsA));
           yield* team.takeReadMarks();
-          const [waiting] = yield* runDue(team);
-          assert.isAtLeast(waiting?.retryInSeconds ?? 0, 3_000);
-          assert.lengthOf(marksOf(team), 0);
+          // The mark ends: no conversations.mark, and nothing comes back by itself.
+          const [ended] = yield* runDue(team);
+          assert.isNull(ended?.retryInSeconds);
+          assert.lengthOf(team.readMarks, 0);
           assert.notInclude(team.slack.calls, "conversations.mark");
-          // A read within that hour is dropped while the mark waits.
+          const [row] = yield* onDatabase(team.database, slackReadMarksForTests(team.workspaceId));
+          assert.isFalse(row?.promised ?? true);
+          // Her next read waits out the hour, calling nothing meanwhile.
           const calls = team.slack.calls.length;
           yield* read(team, linked, team.ada, sequenceOf(shown, tsB));
-          const late = team.readMarks.splice(-1);
-          const [dropped] = yield* team.slackService.takeReadMarks(late);
-          assert.isNull(dropped?.retryInSeconds);
+          const [waiting] = yield* team.takeReadMarks();
+          assert.isAtLeast(waiting?.retryInSeconds ?? 0, 3_000);
           assert.strictEqual(team.slack.calls.length, calls);
+          assert.lengthOf(marksOf(team), 0);
         }),
       ),
     timeout,

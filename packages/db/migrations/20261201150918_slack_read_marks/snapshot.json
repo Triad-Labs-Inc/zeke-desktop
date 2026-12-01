@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "7c9529ed-9b09-4010-a6a6-ed46b741b48a",
+  "id": "47bcee55-37db-4807-9ede-d87449d8382e",
   "prevIds": [
     "0a7d1f76-636a-4c39-905e-26232185cad1"
   ],
@@ -218,6 +218,22 @@
         "schema": "public",
         "table": "slack_read_marks",
         "name": "due_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_read_marks",
+        "name": "hold_until",
         "type": "timestamp with time zone",
         "typeSchema": null,
         "notNull": false,

@@ -131,7 +131,8 @@ const validKey = (key: SlackReadMarkKey) =>
  * - no row yet: a mark is promised `delaySeconds` from now (this message);
  * - a mark promised later than now: another message holds it, drop this;
  * - a promised mark due now (this message, or the lost one's place): wait
- *   until `spacingSeconds` after the last call, or run;
+ *   until `spacingSeconds` after the last call (and any `hold_until`), or
+ *   run;
  * - nothing promised: promise one, `delaySeconds` from now and at least
  *   `spacingSeconds` after the last call.
  */
@@ -168,10 +169,10 @@ export const claimSlackReadMark = (
             >`extract(epoch from (${slackReadMarks.dueAt} - now()))::float8`.mapWith(
               (value: unknown) => (value === null ? null : Number(value)),
             ),
-            nextCallIn: sql<number>`coalesce(extract(epoch from (${slackReadMarks.markedAt}
-              + make_interval(secs => ${timing.spacingSeconds}) - now())), 0)::float8`.mapWith(
-              Number,
-            ),
+            // `greatest` skips a null: the spacing, or a hold, or both.
+            nextCallIn: sql<number>`coalesce(extract(epoch from (greatest(
+              ${slackReadMarks.markedAt} + make_interval(secs => ${timing.spacingSeconds}),
+              ${slackReadMarks.holdUntil}) - now())), 0)::float8`.mapWith(Number),
           })
           .from(slackReadMarks)
           .where(
@@ -485,6 +486,31 @@ export const postponeSlackReadMark = (
       .pipe(Effect.mapError(toDatabaseError));
     return wait;
   }).pipe(Effect.withSpan("postponeSlackReadMark"));
+
+/**
+ * Ends this mark and holds the person and channel `seconds` (the person
+ * is not in the Slack channel): nothing is promised, so nothing runs
+ * until their next read, which waits out the hold. One statement by the
+ * primary key.
+ */
+export const holdSlackReadMark = (
+  key: SlackReadMarkKey,
+  seconds: number,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!validKey(key)) {
+      return;
+    }
+    const wait = Math.min(Math.max(Math.ceil(seconds), 1), 24 * 60 * 60);
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackReadMarks)
+      .set({ dueAt: null, holdUntil: sql`now() + make_interval(secs => ${wait})` })
+      .where(
+        and(eq(slackReadMarks.channelId, key.channelId), eq(slackReadMarks.userId, key.userId)),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  }).pipe(Effect.withSpan("holdSlackReadMark"));
 
 /**
  * Slack answered `missing_scope` to a mark with the account of `key`'s

@@ -3905,7 +3905,9 @@ Reading a synced channel in Zeke marks it read in Slack as the reader
   by `marked_ts` alone, and a person with no `marked_ts` is not marked;
   a `last_read` that fails `isSlackTs` skips too. A non-member's answer
   never sets it (Slack gives `last_read` only to a member); `is_member:
-false` or `not_in_channel` waits that person and channel an hour.
+false` or `not_in_channel` ends the mark and holds that person and
+  channel an hour (`hold_until`): only their next read tries again, never
+  a retry loop.
 - `missing_scope` sets `slack_accounts.read_marks_refused_at`, which
   only a finish clears; the view's `account.readMarks` says why marks
   are off (`readMarkStateOf` in `Slack.ts`).

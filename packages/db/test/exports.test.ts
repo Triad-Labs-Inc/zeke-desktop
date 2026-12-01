@@ -125,6 +125,7 @@ describe("@zeke/db exports", () => {
       "hideConversation",
       "holdSlackConnectResult",
       "holdSlackEventForHistory",
+      "holdSlackReadMark",
       "isDeterministicDatabaseError",
       "isSlackEditEcho",
       "isSlackReactionEcho",
