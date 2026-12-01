@@ -22,7 +22,7 @@ the Slack app and giving the server its secrets is
   takes their Slack token with them.
 - **Revoking.** Every token that leaves Zeke (a disconnect, a member
   leaving, a refused or expired attempt, a token the callback did not
-  keep) moves to the `slack_tokens_to_revoke` table in the same
+  keep, an account whose token no longer decrypts) moves to the `slack_tokens_to_revoke` table in the same
   transaction, still encrypted, and is revoked at Slack right after, each
   apart from the others. Whatever Slack did not confirm stays there: the
   hourly sweep tries again (at most 50 a run), after Slack's
@@ -35,10 +35,14 @@ the Slack app and giving the server its secrets is
   ("… queued Slack tokens were kept at Slack: their accounts are connected
   again.").
 - **A dead token.** When Slack answers a call made with a person's token
-  that the token is dead, or the token no longer decrypts (the encryption
-  key changed), that account shows as needing to connect again, and when
-  it was the workspace's last token, the workspace shows as disconnected
-  by Slack. An owner or admin presses Connect again in Settings › Slack.
+  that the token is dead, that account shows as needing to connect again,
+  and when it was the workspace's last token, the workspace shows as
+  disconnected by Slack. A token that no longer decrypts (the encryption
+  key changed) is found the same way, and also each time the person opens
+  Settings › Slack (the server decrypts their token to check, without
+  calling Slack); that account shows "Zeke can no longer read this
+  connection" and its token moves to the revocation queue. An owner or
+  admin presses Connect again in Settings › Slack.
 - **Events.** Slack posts to `/api/slack/events`. The server checks
   Slack's signature and timestamp (five minutes either way) before reading
   anything, and answers at once. So far it acts only on `tokens_revoked`
@@ -70,12 +74,32 @@ problem.
   again in the app.
 - **"Zeke can no longer read this connection. Connect again."** The
   server's `SLACK_TOKEN_ENCRYPTION_KEY` is not the one the tokens were
-  stored under. Put the old key back, or have each owner or admin connect
-  again.
+  stored under. Each account Zeke found that way keeps no token: its
+  token went to the revocation queue, still encrypted under the old key,
+  so its owner or admin must connect again whatever key the server has.
+  Putting the old key back does two things only: accounts not found yet
+  (nobody opened their Settings › Slack or used them since the change)
+  read as before, and the queued tokens are revoked at Slack by the next
+  sweeps, as long as the key is back within seven days of the change
+  (after that Zeke gives up on them, and they stay valid at Slack until
+  the person removes Zeke Sync there). It never reconnects an account.
+  Tokens queued for any other reason under the old key wait the same
+  way.
 - **A workspace shows as disconnected by Slack.** Zeke Sync was
   uninstalled in Slack, which also happens by itself when the person who
   installed it leaves the Slack workspace or becomes a guest there. An
   owner or admin connects again.
+- **Known windows.**
+  - A disconnect that lands while another admin's callback is between
+    exchanging the code with Slack and holding the result lets that
+    attempt hold a token the disconnect never saw, and finish with it.
+    The connection then works until the first call with that token, which
+    Slack answers as dead after the disconnect's revocation (or works, if
+    the revocation was skipped because that Slack account was live), and
+    the account then asks to connect again.
+  - On a server with live delivery off (no rooms), nothing runs after a
+    request, so the revocation right after a queueing never happens: only
+    the hourly sweep revokes queued tokens, at most 50 an hour.
 - The logs say what failed in fixed sentences only ("Connecting Slack
   failed at Slack: rate limited."), never a token, a code, a name or an
   id.

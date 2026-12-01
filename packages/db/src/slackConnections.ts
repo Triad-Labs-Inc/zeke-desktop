@@ -123,7 +123,9 @@ import {
  * ({@link endSlackConnectAttempt}), a finish replacing another Slack
  * user's token ({@link finishSlackConnect}), an expired attempt's (the
  * sweep), a member's who leaves or is removed ({@link takeSlackTokensOf},
- * in `members.ts`), and the callback's ({@link queueSlackTokenRevoke}).
+ * in `members.ts`), an account's whose token no longer decrypts
+ * ({@link markSlackAccountDead}, kept so the old key, put back, can still
+ * revoke it), and the callback's ({@link queueSlackTokenRevoke}).
  * The server then revokes each at Slack apart from the others, and the
  * hourly sweep tries again what is left ({@link claimSlackTokensToRevoke}).
  * Slack adds the new scopes to the grant the person already gave
@@ -1094,14 +1096,18 @@ export const markSlackAppUninstalled = (input: {
 
 /**
  * The one way a dead token surfaces, for any call to Slack made with an
- * account's token (the server's `Slack.withAccountToken`): Slack answered
- * that the token is dead (`reason` `slack`), or it no longer decrypts
- * (`unreadable`). The account of `workspaceId` and `userId` turns
- * `revoked` with that reason, only while it still holds the token whose
- * IV is `tokenIv` (a token replaced meanwhile is left alone). When Slack
- * ended the workspace's last connected account, the workspace turns
- * `disconnected` (by Slack) too: nothing could sync any more. Answers what
- * changed.
+ * account's token (the server's `Slack.withAccountToken`) and for the
+ * connection's view: Slack answered that the token is dead (`reason`
+ * `slack`), or it no longer decrypts (`unreadable`). The account of
+ * `workspaceId` and `userId` turns `revoked` with that reason, only while
+ * it still holds the token whose IV is `tokenIv` (a token replaced
+ * meanwhile is left alone). A dead token is dropped; an unreadable one
+ * moves to the revocation queue, still encrypted, so that putting the old
+ * key back within `slackRevokeGiveUpDays` lets the queue revoke it at
+ * Slack (the account still asks to connect again: the token is no longer
+ * its). When Slack ended the workspace's last connected account, the
+ * workspace turns `disconnected` (by Slack) too: nothing could sync any
+ * more. Answers what changed, and the queued row's id.
  */
 export const markSlackAccountDead = (input: {
   readonly workspaceId: string;
@@ -1109,7 +1115,11 @@ export const markSlackAccountDead = (input: {
   readonly tokenIv: Uint8Array;
   readonly reason: "slack" | "unreadable";
 }): Effect.Effect<
-  { readonly accountRevoked: boolean; readonly workspaceDisconnected: boolean },
+  {
+    readonly accountRevoked: boolean;
+    readonly workspaceDisconnected: boolean;
+    readonly queued: ReadonlyArray<string>;
+  },
   DatabaseError,
   Database
 > =>
@@ -1124,24 +1134,33 @@ export const markSlackAccountDead = (input: {
           .where(eq(slackWorkspaces.workspaceId, input.workspaceId))
           .for("update")
           .pipe(Effect.mapError(toDatabaseError));
-        const revokedRows = yield* tx
+        const ofThisToken = and(
+          eq(slackAccounts.workspaceId, input.workspaceId),
+          eq(slackAccounts.userId, input.userId),
+          eq(slackAccounts.status, "connected"),
+          eq(slackAccounts.tokenIv, input.tokenIv),
+        );
+        // Read as locked, since an `update ... returning` answers the emptied columns.
+        const held = yield* tx
+          .select(releasedColumns(slackAccounts))
+          .from(slackAccounts)
+          .where(ofThisToken)
+          .for("update")
+          .pipe(Effect.mapError(toDatabaseError));
+        if (held.length === 0) {
+          return { accountRevoked: false, workspaceDisconnected: false, queued: [] };
+        }
+        yield* tx
           .update(slackAccounts)
           .set(revokedBy(input.reason))
-          .where(
-            and(
-              eq(slackAccounts.workspaceId, input.workspaceId),
-              eq(slackAccounts.userId, input.userId),
-              eq(slackAccounts.status, "connected"),
-              eq(slackAccounts.tokenIv, input.tokenIv),
-            ),
-          )
-          .returning({ userId: slackAccounts.userId })
+          .where(ofThisToken)
           .pipe(Effect.mapError(toDatabaseError));
-        if (revokedRows.length === 0) {
-          return { accountRevoked: false, workspaceDisconnected: false };
+        if (input.reason === "unreadable") {
+          const queued = yield* queueReleased(tx, held);
+          return { accountRevoked: true, workspaceDisconnected: false, queued };
         }
-        if (input.reason !== "slack" || workspace?.status !== "connected") {
-          return { accountRevoked: true, workspaceDisconnected: false };
+        if (workspace?.status !== "connected") {
+          return { accountRevoked: true, workspaceDisconnected: false, queued: [] };
         }
         const [stillConnected] = yield* tx
           .select({ userId: slackAccounts.userId })
@@ -1155,14 +1174,14 @@ export const markSlackAccountDead = (input: {
           .limit(1)
           .pipe(Effect.mapError(toDatabaseError));
         if (stillConnected !== undefined) {
-          return { accountRevoked: true, workspaceDisconnected: false };
+          return { accountRevoked: true, workspaceDisconnected: false, queued: [] };
         }
         yield* tx
           .update(slackWorkspaces)
           .set({ status: "disconnected", disconnectedAt: sql`now()`, disconnectReason: "slack" })
           .where(eq(slackWorkspaces.workspaceId, input.workspaceId))
           .pipe(Effect.mapError(toDatabaseError));
-        return { accountRevoked: true, workspaceDisconnected: true };
+        return { accountRevoked: true, workspaceDisconnected: true, queued: [] };
       }),
     );
   }).pipe(Effect.withSpan("markSlackAccountDead"));
@@ -1381,8 +1400,9 @@ export const claimSlackTokensToRevoke = (options: {
 
 /**
  * Settles a claimed token: `done` deletes it (Slack revoked it, or said
- * it was dead already, or it can never be read), `retryInSeconds` makes
- * it due again that many seconds from now.
+ * it was dead already), `retryInSeconds` makes it due again that many
+ * seconds from now (a token that does not decrypt too: the old key may
+ * come back before the claim gives up on it).
  */
 export const settleSlackTokenRevoke = (
   id: string,

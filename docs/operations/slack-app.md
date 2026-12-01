@@ -61,24 +61,21 @@ from starting, with a message that says so.
 ### Two developers and one Infisical `dev`
 
 `dev` is shared by everyone's `alchemy dev`, and so are its four Slack
-values. Infisical's personal overrides would give each developer their
-own values, but they belong to a user
-([personal overrides](https://infisical.com/docs/documentation/platform/secrets-mgmt/project#personal-overrides)),
-and the Stack normally reads Infisical as a machine identity (the
-"Machine identity" method of `alchemy profile edit --add Infisical`),
-which is no user, so it reads the shared values only. Alchemy's Infisical
-provider does ask for personal overrides (`includePersonalOverrides` in
-`@alchemy.run/infisical`), so they apply when Alchemy signs in as you: the
-profile's "User token" method, a token copied from Infisical's account
-menu ("Copy Token"), valid for ten days, or the same token in
-`INFISICAL_TOKEN`. This has not been tried yet.
+values: the Stack reads Infisical as its machine identity, which sees the
+shared values only. So everyone on one `dev` shares one test Slack app,
+and its encryption key.
 
-So a second developer with their own test Slack app either signs Alchemy
-in with their user token and sets personal overrides of the four Slack
-secrets (with a token key of their own), or does without their own app
-and uses the shared one, whose events reach only the address in its
-settings. With the machine identity, two developers cannot each have
-their own test Slack app against one `dev`.
+That works for connecting: each developer adds their own address's
+`<your tunnel address>/api/slack/oauth/callback` to the app's **Redirect
+URLs** (Slack keeps a list, and the server always sends its own), and
+each local server keeps its own connections in its own Postgres. Events
+do not: the app has one request URL, so only the server at that address
+hears Slack's events (so far `tokens_revoked` and `app_uninstalled`).
+Whoever needs events points the request URL at their own address, and
+Slack checks it again.
+
+A second developer with a test Slack app of their own is not supported
+yet: it needs Slack values of its own in Infisical, and `dev` has one set.
 
 ## Check the events address
 

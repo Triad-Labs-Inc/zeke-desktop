@@ -349,26 +349,29 @@ export class Slack extends Context.Service<
     // Imported once, on first use: Web Crypto keys are made asynchronously.
     const keyOf = (bytes: Uint8Array) => Effect.promise(() => (tokenKey ??= importTokenKey(bytes)));
 
-    const connection = (member: WorkspaceMember) =>
-      run(findSlackConnection(member)).pipe(
-        Effect.map((details) => toConnection(setUp !== undefined, details)),
-        Effect.catchTags(databaseFailures),
-      );
-
     /**
      * Revokes one claimed token at Slack, apart from every other, and
      * settles its row: gone once Slack revoked it or says it was dead
-     * already, or when it can never be read; otherwise due again after
-     * Slack's `Retry-After`, or after a backoff that grows with its tries.
-     * Never fails.
+     * already; otherwise due again after Slack's `Retry-After`, or after a
+     * backoff that grows with its tries. A token that does not decrypt
+     * (the key was changed) waits the same backoff: putting the old key
+     * back before the claim gives up on it (`slackRevokeGiveUpDays`) lets
+     * it be revoked. Never fails.
      */
     const revokeOne = (key: TokenKey, row: ClaimedSlackRevoke): Effect.Effect<void> =>
       Effect.gen(function* () {
         const owner = { workspaceId: row.workspaceId, userId: row.userId };
         const token = yield* decryptToken(key, row.token, owner).pipe(Effect.option);
         if (Option.isNone(token)) {
-          yield* Effect.logWarning("A queued Slack token could not be read, so it was dropped.");
-          yield* run(settleSlackTokenRevoke(row.id, { kind: "done" }));
+          yield* Effect.logWarning(
+            "A queued Slack token could not be read with this key; it is kept for a later try.",
+          );
+          yield* run(
+            settleSlackTokenRevoke(row.id, {
+              kind: "retry",
+              retryInSeconds: revokeRetrySeconds(row.tries),
+            }),
+          );
           return;
         }
         type Outcome =
@@ -517,6 +520,36 @@ export class Slack extends Context.Service<
           TimeoutError: () => Effect.logWarning("Marking a dead Slack token failed: timed out"),
         }),
       );
+
+    /**
+     * The workspace's connection as `member` sees it. Their own connected
+     * account is what the view says "Connected" or "Connect again" about
+     * (the workspace's row holds no token), so its token is decrypted
+     * first, here, with Web Crypto: no call to Slack, and nothing kept. A
+     * token that no longer decrypts (the key was changed) turns the account
+     * `revoked` as `unreadable` before the answer is read, so the view never
+     * shows "Connected" for a token Zeke cannot use. The cost: one more
+     * primary-key read and one AES-GCM decrypt per view load, only for a
+     * person with a connected account on a server with Slack set up.
+     */
+    const connection = (member: WorkspaceMember) =>
+      Effect.gen(function* () {
+        if (setUp !== undefined) {
+          const stored = yield* run(findSlackAccountToken(member));
+          if (stored !== undefined) {
+            const key = yield* keyOf(setUp.tokenKeyBytes);
+            const readable = yield* decryptToken(key, stored.token, member).pipe(
+              Effect.as(true),
+              Effect.orElseSucceed(() => false),
+            );
+            if (!readable) {
+              yield* accountTokenDead(member, stored.token.iv, "unreadable");
+            }
+          }
+        }
+        const details = yield* run(findSlackConnection(member));
+        return toConnection(setUp !== undefined, details);
+      }).pipe(Effect.catchTags(databaseFailures));
 
     const withAccountToken = <A>(
       member: WorkspaceMember,

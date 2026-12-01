@@ -2747,8 +2747,14 @@ the steps are the header of
   surface: every call as a person goes through `Slack.withAccountToken`,
   which marks the account `revoked` with `revoked_reason`
   (`markSlackAccountDead`; the workspace too for its last token) and
-  tells the room. The page says "Zeke can no longer read this
-  connection. Connect again." for `unreadable`.
+  tells the room. The connection's view (`GET …/slack`) decrypts the
+  person's own token too (Web Crypto, no Slack call, one decrypt per
+  load), so a changed key never shows "Connected". The page says "Zeke
+  can no longer read this connection. Connect again." for `unreadable`.
+  An unreadable token is never deleted at once: the account's moves to
+  the revocation queue, and a queued token that does not decrypt waits
+  its backoff, so the old key put back within `slackRevokeGiveUpDays`
+  revokes them (it never reconnects an account).
 - The OAuth callback never finishes a connection: the browser proves
   nothing about who is asking. It spends the state, holds Slack's answer
   on the attempt, and shows a finish code (with the Zeke workspace's
@@ -2800,7 +2806,12 @@ the steps are the header of
   window is accepted: that Slack user connecting again while the revoke
   is out gets the same grant, which the revoke ends; the next call with
   it (`Slack.withAccountToken`) marks it dead and the card asks to
-  connect again.
+  connect again. So is a second: a disconnect that lands while another
+  admin's callback is between exchanging the code and holding the
+  result lets that attempt finish with a token the disconnect revoked;
+  it heals the same way. The revocation right after a queueing runs
+  through `Rooms.inBackground`, which a server without rooms skips: there
+  only the hourly sweep revokes, `revokesPerClaim` an hour.
 - A disconnect, `tokens_revoked` and `app_uninstalled` end the attempts
   holding a token (a dead token never finishes); a start replaces the
   member's attempts holding none and refuses while five wait
@@ -3359,9 +3370,8 @@ and the `<scheme>://slack` link opening the app are for a maintainer to
 confirm on a Mac, following `docs/operations/slack-app.md`. Also untried:
 `auth.revoke` and its `Retry-After` from real Slack (the revocation queue
 has run only against the stand-in), a person declining the optional
-scopes on Slack's real page, Infisical personal overrides through a user
-token (`slack-app.md` says why they cannot work with the machine
-identity), and `pnpm dev:tunnel`'s process groups with a real `workerd`
+scopes on Slack's real page, two developers' redirect URLs on one test
+Slack app (`slack-app.md`), and `pnpm dev:tunnel`'s process groups with a real `workerd`
 (only fake children in `test/tunnelConfig.test.ts`).
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under

@@ -83,6 +83,11 @@ interface SlackTeam extends Team {
   readonly service: Slack["Service"];
   readonly logLines: Array<string>;
   readonly fetchSlack: (path: string, init?: RequestInit) => Effect.Effect<Response>;
+  /** The same server on the same database, with other Slack secrets (another token key). */
+  readonly withSetUp: (setUp: SlackSetUp) => {
+    readonly service: Slack["Service"];
+    readonly fetchSlack: (path: string, init?: RequestInit) => Effect.Effect<Response>;
+  };
 }
 
 /** A team (Ada owner, Grace admin, Linus member, Mary guest, Eve outside) with a Slack. */
@@ -98,36 +103,45 @@ const withSlackTeam = <A, E>(
       const collectLogs = Logger.make((options) => {
         logLines.push(JSON.stringify(Logger.formatStructured.log(options)));
       });
-      const slackService = Slack.fromDatabase(team.database, {
-        publicOrigin: localServerOrigin,
-        setUp: setUp ?? undefined,
-        fetch: slack.fetch,
-        inBackground: team.rooms.inBackground,
-        tellChanged: (workspaceId) => team.rooms.tell(workspaceId, { kind: "SlackChanged" }),
-      });
-      const handler = HttpEffect.toWebHandler(
-        handleRequest.pipe(
-          Effect.provideService(DatabaseHealth, DatabaseHealth.none),
-          Effect.provideService(Auth, authFromBetterAuth(team.betterAuth)),
-          Effect.provideService(Workspaces, team.workspaces),
-          Effect.provideService(Members, team.members),
-          Effect.provideService(Invites, Invites.unavailable),
-          Effect.provideService(Channels, team.channels),
-          Effect.provideService(Conversations, Conversations.unavailable),
-          Effect.provideService(Messages, Messages.unavailable),
-          Effect.provideService(MessageFiles, MessageFiles.unavailable),
-          Effect.provideService(FileStore, FileStore.unavailable),
-          Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
-          Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
-          Effect.provideService(Rooms, team.rooms),
-          Effect.provideService(Downloads, Downloads.none),
-          Effect.provideService(Slack, slackService),
-          Effect.provide(Logger.layer([collectLogs])),
-        ),
-      );
-      const fetchSlack = (path: string, init?: RequestInit) =>
-        Effect.promise(() => handler(new Request(new URL(path, localServerOrigin), init)));
-      return yield* use({ ...team, slack, service: slackService, logLines, fetchSlack });
+      const serviceWith = (withSetUp: SlackSetUp | undefined) =>
+        Slack.fromDatabase(team.database, {
+          publicOrigin: localServerOrigin,
+          setUp: withSetUp,
+          fetch: slack.fetch,
+          inBackground: team.rooms.inBackground,
+          tellChanged: (workspaceId) => team.rooms.tell(workspaceId, { kind: "SlackChanged" }),
+        });
+      const fetchWith = (slackService: Slack["Service"]) => {
+        const handler = HttpEffect.toWebHandler(
+          handleRequest.pipe(
+            Effect.provideService(DatabaseHealth, DatabaseHealth.none),
+            Effect.provideService(Auth, authFromBetterAuth(team.betterAuth)),
+            Effect.provideService(Workspaces, team.workspaces),
+            Effect.provideService(Members, team.members),
+            Effect.provideService(Invites, Invites.unavailable),
+            Effect.provideService(Channels, team.channels),
+            Effect.provideService(Conversations, Conversations.unavailable),
+            Effect.provideService(Messages, Messages.unavailable),
+            Effect.provideService(MessageFiles, MessageFiles.unavailable),
+            Effect.provideService(FileStore, FileStore.unavailable),
+            Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
+            Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
+            Effect.provideService(Rooms, team.rooms),
+            Effect.provideService(Downloads, Downloads.none),
+            Effect.provideService(Slack, slackService),
+            Effect.provide(Logger.layer([collectLogs])),
+          ),
+        );
+        return (path: string, init?: RequestInit) =>
+          Effect.promise(() => handler(new Request(new URL(path, localServerOrigin), init)));
+      };
+      const slackService = serviceWith(setUp ?? undefined);
+      const fetchSlack = fetchWith(slackService);
+      const withSetUp = (other: SlackSetUp) => {
+        const service = serviceWith(other);
+        return { service, fetchSlack: fetchWith(service) };
+      };
+      return yield* use({ ...team, slack, service: slackService, logLines, fetchSlack, withSetUp });
     }),
   );
 
@@ -879,6 +893,81 @@ describe("a dead token", () => {
           assert.strictEqual(seen.account?.status, "revoked");
           assert.strictEqual(seen.account?.revokedReason, "unreadable");
           assert.strictEqual(seen.workspace?.status, "connected");
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("a changed token key", () => {
+  it.live(
+    "the connection's view finds a token that no longer decrypts, and the old key put back still revokes it",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const { finishCode } = yield* connectUntilCode(team, team.ada);
+          yield* expectJson(yield* finish(team, team.ada, finishCode), 200, SlackConnectFinished);
+          const callsBefore = team.slack.calls.length;
+          const told = slackChangedFor(team).length;
+
+          // The server restarted with another key: the view no longer says Connected.
+          const otherKey = team.withSetUp({
+            ...fakeSlackSetUp,
+            tokenKeyBytes: new Uint8Array(32).fill(0x2b),
+          });
+          const seen = yield* expectJson(
+            yield* otherKey.fetchSlack(workspaceSlackPath(team.workspaceId), {
+              headers: bearer(team.ada.token),
+            }),
+            200,
+            SlackConnection,
+          );
+          assert.strictEqual(seen.account?.status, "revoked");
+          assert.strictEqual(seen.account?.revokedReason, "unreadable");
+          assert.strictEqual(seen.workspace?.status, "connected");
+          // Found with Web Crypto alone: Slack was not called, and the room was told.
+          assert.strictEqual(team.slack.calls.length, callsBefore);
+          assert.strictEqual(slackChangedFor(team).length, told + 1);
+
+          // That key's sweep cannot read the queued token, and keeps it.
+          yield* onDatabase(team.database, makeSlackRevokesDueForTests(team.workspaceId));
+          yield* otherKey.service.sweep;
+          assert.strictEqual(team.slack.liveTokens().length, 1);
+          // The old key, put back, revokes it at Slack.
+          yield* onDatabase(team.database, makeSlackRevokesDueForTests(team.workspaceId));
+          yield* team.service.sweep;
+          assert.deepStrictEqual(team.slack.liveTokens(), []);
+          // The account still asks to connect again.
+          const after = yield* expectJson(
+            yield* team.fetchSlack(workspaceSlackPath(team.workspaceId), {
+              headers: bearer(team.ada.token),
+            }),
+            200,
+            SlackConnection,
+          );
+          assert.strictEqual(after.account?.revokedReason, "unreadable");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a view with the right key decrypts the token and changes nothing",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const { finishCode } = yield* connectUntilCode(team, team.ada);
+          yield* expectJson(yield* finish(team, team.ada, finishCode), 200, SlackConnectFinished);
+          const told = slackChangedFor(team).length;
+          const seen = yield* expectJson(
+            yield* team.fetchSlack(workspaceSlackPath(team.workspaceId), {
+              headers: bearer(team.ada.token),
+            }),
+            200,
+            SlackConnection,
+          );
+          assert.strictEqual(seen.account?.status, "connected");
+          assert.strictEqual(slackChangedFor(team).length, told);
         }),
       ),
     timeout,

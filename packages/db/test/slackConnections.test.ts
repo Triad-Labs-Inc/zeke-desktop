@@ -1070,17 +1070,21 @@ describe("disconnecting and Slack's revocations", () => {
               tokenIv: new Uint8Array(12).fill(9),
               reason: "slack",
             }),
-            { accountRevoked: false, workspaceDisconnected: false },
+            { accountRevoked: false, workspaceDisconnected: false, queued: [] },
           );
+          // An unreadable token moves to the queue, still encrypted: the
+          // old key, put back, can revoke it.
+          const unreadable = yield* markSlackAccountDead({
+            workspaceId: team.workspaceId,
+            userId: admin,
+            tokenIv: new Uint8Array(12).fill(2),
+            reason: "unreadable",
+          });
           assert.deepStrictEqual(
-            yield* markSlackAccountDead({
-              workspaceId: team.workspaceId,
-              userId: admin,
-              tokenIv: new Uint8Array(12).fill(2),
-              reason: "unreadable",
-            }),
-            { accountRevoked: true, workspaceDisconnected: false },
+            { ...unreadable, queued: unreadable.queued.length },
+            { accountRevoked: true, workspaceDisconnected: false, queued: 1 },
           );
+          assert.deepStrictEqual(yield* queuedTokens(unreadable.queued), [[admin, 2]]);
           const adminView = yield* findSlackConnection(yield* team.memberOf(admin));
           assert.strictEqual(adminView.account?.status, "revoked");
           assert.strictEqual(adminView.account?.revokedReason, "unreadable");
@@ -1093,8 +1097,10 @@ describe("disconnecting and Slack's revocations", () => {
               tokenIv: new Uint8Array(12).fill(1),
               reason: "slack",
             }),
-            { accountRevoked: true, workspaceDisconnected: true },
+            { accountRevoked: true, workspaceDisconnected: true, queued: [] },
           );
+          // A token Slack says is dead is dropped, not queued.
+          assert.deepStrictEqual(yield* queuedTokensOf(team.workspaceId), [[admin, 2]]);
           const ownerView = yield* findSlackConnection(yield* team.memberOf(team.owner));
           assert.strictEqual(ownerView.account?.revokedReason, "slack");
           assert.strictEqual(ownerView.workspace?.status, "disconnected");
