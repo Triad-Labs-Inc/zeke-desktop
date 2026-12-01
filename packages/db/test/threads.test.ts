@@ -38,7 +38,13 @@ import {
   insertMessagesForTests,
 } from "../src/testing.ts";
 import { threadPageFilter } from "../src/threads.ts";
-import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
+import {
+  atLocalDatabase,
+  atPlanDatabase,
+  insertUser,
+  planTestTimeout,
+  timeout,
+} from "./testDatabase.ts";
 
 /**
  * Threads against the real local Postgres: replies take the channel's
@@ -546,7 +552,7 @@ describe("the channel's pages", () => {
   it.live(
     "can read the main list through the partial index and a thread through the thread index",
     () =>
-      atLocalDatabase(
+      atPlanDatabase(
         Effect.gen(function* () {
           const team = yield* makeTeam;
           const parent = yield* team.send(team.member, team.generalId, "parent");
@@ -659,7 +665,7 @@ describe("the channel's pages", () => {
           assert.strictEqual(thread.replies[0]?.reply?.parentExcerptCut, false);
         }),
       ),
-    30_000,
+    planTestTimeout,
   );
 });
 

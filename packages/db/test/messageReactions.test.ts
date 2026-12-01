@@ -42,7 +42,13 @@ import {
   analyzeMessagesForTests,
   insertMessagesForTests,
 } from "../src/testing.ts";
-import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
+import {
+  atLocalDatabase,
+  atPlanDatabase,
+  insertUser,
+  planTestTimeout,
+  timeout,
+} from "./testDatabase.ts";
 
 /**
  * Reactions against the real local Postgres: who may react where, the
@@ -741,7 +747,7 @@ describe("the pages that read reactions", () => {
   it.live(
     "read each page row's reactions through the primary key, after the page's limit",
     () =>
-      atLocalDatabase(
+      atPlanDatabase(
         Effect.gen(function* () {
           const team = yield* makeTeam;
           const parent = yield* team.send(team.ada, team.generalId, "parent");
@@ -834,13 +840,13 @@ describe("the pages that read reactions", () => {
           }
         }),
       ),
-    timeout,
+    planTestTimeout,
   );
 
   it.live(
     "look up the names of ten people per emoji, however many reacted",
     () =>
-      atLocalDatabase(
+      atPlanDatabase(
         Effect.gen(function* () {
           const team = yield* makeTeam;
           const parent = yield* team.send(team.ada, team.generalId, "Popular");
@@ -897,6 +903,6 @@ describe("the pages that read reactions", () => {
           );
         }),
       ),
-    timeout,
+    planTestTimeout,
   );
 });

@@ -76,7 +76,13 @@ import {
 } from "../src/slackChannels.ts";
 import { lockSlackOf } from "../src/slackLock.ts";
 import { addWorkspaceMemberForTests, slackMessageMapForTests } from "../src/testing.ts";
-import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
+import {
+  atLocalDatabase,
+  atPlanDatabase,
+  insertUser,
+  planTestTimeout,
+  timeout,
+} from "./testDatabase.ts";
 
 /**
  * The channels read from Slack and their links to Zeke's channels,
@@ -1580,11 +1586,12 @@ describe("the channel list", () => {
   it.live(
     "reads each channel's link and Slack name through indexes, in its one statement",
     () =>
-      atLocalDatabase(
+      atPlanDatabase(
         Effect.gen(function* () {
           const team = yield* makeTeam;
           const member = yield* team.memberOf(team.owner);
           const drizzle = drizzleOf(yield* Database);
+          yield* drizzle.execute(sql`analyze slack_links, slack_channels`);
           const plan = yield* inTransaction(drizzle, (tx) =>
             Effect.gen(function* () {
               yield* tx.execute(sql`set local enable_seqscan = off`);
@@ -1596,7 +1603,7 @@ describe("the channel list", () => {
             }).pipe(Effect.mapError(toDatabaseError)),
           );
           // Both tables are read through an index, never scanned whole.
-          // Which index depends on the shared test database's statistics;
+          // Which index depends on the statistics of tables this near empty;
           // each bounds the read to this workspace's rows (an active link
           // per channel at most, a Slack channel by its unique key or the
           // workspace's listing).
@@ -1612,7 +1619,7 @@ describe("the channel list", () => {
           ]);
         }),
       ),
-    timeout,
+    planTestTimeout,
   );
 });
 
@@ -2201,54 +2208,56 @@ describe("a channel id that changes onto one with a link", () => {
 });
 
 describe("the Channels tab's count", () => {
-  it.live("is read through indexes, never a check per channel row, and matches the tab", () =>
-    atLocalDatabase(
-      Effect.gen(function* () {
-        const team = yield* makeTeam;
-        yield* team.connect(team.member, "U0000MEM01", "own");
-        yield* readUsual(team);
-        yield* readPeople(
-          team,
-          new Map([["U0000MEM01", [channel("G0000SEC01", "secret", { isPrivate: true })]]]),
-        );
-        const owner = yield* team.memberOf(team.owner);
-        // A linked public channel that is archived still counts.
-        yield* linkSlackChannel(owner, {
-          slackChannelRowId: rowNamed(yield* tabOf(team, team.owner), "design").id,
-          target: { kind: "new" },
-        });
-        yield* applySlackChannelEvent({
-          teamId: team.teamId,
-          event: { kind: "archived", slackChannelId: "C0000DES01", archived: true },
-        });
-        for (const userId of [team.owner, team.admin, team.member]) {
-          assert.strictEqual(
-            yield* countSlackChannels(yield* team.memberOf(userId)),
-            (yield* tabOf(team, userId)).length,
+  it.live(
+    "is read through indexes, never a check per channel row, and matches the tab",
+    () =>
+      atPlanDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          yield* team.connect(team.member, "U0000MEM01", "own");
+          yield* readUsual(team);
+          yield* readPeople(
+            team,
+            new Map([["U0000MEM01", [channel("G0000SEC01", "secret", { isPrivate: true })]]]),
           );
-        }
-        const drizzle = drizzleOf(yield* Database);
-        // The pages and statistics the other tests' rows left, deleted
-        // since, would steer the plan of so small a table: the index as a
-        // fresh database has it, and statistics of the rows there now.
-        yield* drizzle.execute(sql`reindex index concurrently slack_channels_listed_public_idx`);
-        yield* drizzle.execute(sql`vacuum (analyze) slack_channels`);
-        const plan = yield* inTransaction(drizzle, (tx) =>
-          Effect.gen(function* () {
-            yield* tx.execute(sql`set local enable_seqscan = off`);
-            const result = yield* tx.execute(
-              sql`explain (format json) ${countSlackChannelsStatement(owner)}`,
+          const owner = yield* team.memberOf(team.owner);
+          // A linked public channel that is archived still counts.
+          yield* linkSlackChannel(owner, {
+            slackChannelRowId: rowNamed(yield* tabOf(team, team.owner), "design").id,
+            target: { kind: "new" },
+          });
+          yield* applySlackChannelEvent({
+            teamId: team.teamId,
+            event: { kind: "archived", slackChannelId: "C0000DES01", archived: true },
+          });
+          for (const userId of [team.owner, team.admin, team.member]) {
+            assert.strictEqual(
+              yield* countSlackChannels(yield* team.memberOf(userId)),
+              (yield* tabOf(team, userId)).length,
             );
-            return JSON.stringify(result.rows);
-          }).pipe(Effect.mapError(toDatabaseError)),
-        );
-        assert.include(plan, `"Index Name":"slack_channels_listed_public_idx"`);
-        assert.include(plan, `"Node Type":"Index Only Scan"`);
-        assert.notInclude(plan, `"Node Type":"Seq Scan"`);
-        // No subplan runs per channel row.
-        assert.notInclude(plan, `"Parent Relationship":"SubPlan"`);
-      }),
-    ),
+          }
+          const drizzle = drizzleOf(yield* Database);
+          // Statistics of the rows just written, and the visibility map an
+          // index-only scan needs (`atPlanDatabase`).
+          yield* drizzle.execute(sql`vacuum (analyze) slack_channels`);
+          const plan = yield* inTransaction(drizzle, (tx) =>
+            Effect.gen(function* () {
+              yield* tx.execute(sql`set local enable_seqscan = off`);
+              yield* tx.execute(sql`set local enable_bitmapscan = off`);
+              const result = yield* tx.execute(
+                sql`explain (format json) ${countSlackChannelsStatement(owner)}`,
+              );
+              return JSON.stringify(result.rows);
+            }).pipe(Effect.mapError(toDatabaseError)),
+          );
+          assert.include(plan, `"Index Name":"slack_channels_listed_public_idx"`);
+          assert.include(plan, `"Node Type":"Index Only Scan"`);
+          assert.notInclude(plan, `"Node Type":"Seq Scan"`);
+          // No subplan runs per channel row.
+          assert.notInclude(plan, `"Parent Relationship":"SubPlan"`);
+        }),
+      ),
+    planTestTimeout,
   );
 });
 

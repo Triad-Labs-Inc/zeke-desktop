@@ -37,12 +37,16 @@ import { pageQuery } from "../src/messageRows.ts";
 import { channelSequencesQuery, mainListPageFilter } from "../src/messages.ts";
 import { messageMentions, messages, type WorkspaceRole } from "../src/schema.ts";
 import { threadPageFilter } from "../src/threads.ts";
-import { addWorkspaceMemberForTests, insertMessagesForTests } from "../src/testing.ts";
+import {
+  addWorkspaceMemberForTests,
+  analyzeMessagesForTests,
+  insertMessagesForTests,
+} from "../src/testing.ts";
 import {
   atLocalDatabase,
+  atPlanDatabase,
   insertUser,
   planTestTimeout,
-  rebuildUnreadIndexForTests,
   timeout,
 } from "./testDatabase.ts";
 
@@ -782,7 +786,7 @@ describe("the reads that pass over tombstones", () => {
   it.live(
     "still use messages_main_list_idx, messages_thread_idx and (for the unread count) messages_unread_idx",
     () =>
-      atLocalDatabase(
+      atPlanDatabase(
         Effect.gen(function* () {
           const team = yield* makeTeam;
           const parent = yield* team.send(team.ada, team.generalId, "parent");
@@ -805,8 +809,8 @@ describe("the reads that pass over tombstones", () => {
             sql`update messages set deleted_at = now(), text = ''
               where channel_id = ${team.generalId}::uuid and sequence % 7 = 0`,
           );
-          // As the plan tests do: a fresh index and statistics (`testDatabase.ts`).
-          yield* rebuildUnreadIndexForTests;
+          // Statistics of the rows just written (`atPlanDatabase`).
+          yield* analyzeMessagesForTests;
           const access = yield* team.accessOf(team.linus, team.generalId);
           const member = yield* team.memberOf(team.linus);
           const latestSequence = 3_001;

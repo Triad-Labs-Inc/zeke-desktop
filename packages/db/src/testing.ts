@@ -13,7 +13,7 @@
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import { isAlwaysInGeneral } from "@zeke/shared/workspacePermissions";
 import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
-import { Effect, Schedule } from "effect";
+import { Effect } from "effect";
 import {
   Database,
   type DatabaseError,
@@ -1308,15 +1308,12 @@ export const closeSlackChannelForTests = (input: {
   });
 
 /**
- * `analyze messages`, tried again a few times: on a database other test
- * files share, a `reindex index concurrently` of a plan test waits for
- * older transactions while holding the table's lock an analyze needs, and
- * Postgres ends one of the two as a deadlock. Analyzing again is harmless.
- * For tests only.
+ * `analyze messages`: fresh statistics for a plan test's rows, or before a
+ * clean-up deletes a long channel. For tests only.
  */
 export const analyzeMessagesForTests: Effect.Effect<void, DatabaseError, Database> = Effect.gen(
   function* () {
     const drizzle = drizzleOf(yield* Database);
     yield* drizzle.execute(sql`analyze ${messages}`).pipe(Effect.mapError(toDatabaseError));
   },
-).pipe(Effect.retry({ times: 5, schedule: Schedule.spaced("200 millis") }));
+);

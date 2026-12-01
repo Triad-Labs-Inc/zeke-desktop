@@ -24,7 +24,13 @@ import {
 import { channelSequencesQuery } from "../src/messages.ts";
 import { messageMentions, users, type WorkspaceRole } from "../src/schema.ts";
 import { addWorkspaceMemberForTests, insertMessagesForTests } from "../src/testing.ts";
-import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
+import {
+  atLocalDatabase,
+  atPlanDatabase,
+  insertUser,
+  planTestTimeout,
+  timeout,
+} from "./testDatabase.ts";
 
 /**
  * Mentions against the real local Postgres: what a send resolves from our
@@ -411,7 +417,7 @@ describe("the mention count", () => {
   it.live(
     "is read through message_mentions_count_idx",
     () =>
-      atLocalDatabase(
+      atPlanDatabase(
         Effect.gen(function* () {
           const team = yield* makeTeam;
           for (let index = 0; index < 20; index += 1) {
@@ -444,6 +450,6 @@ describe("the mention count", () => {
           assert.strictEqual(rows[0]?.count, 20);
         }),
       ),
-    timeout,
+    planTestTimeout,
   );
 });

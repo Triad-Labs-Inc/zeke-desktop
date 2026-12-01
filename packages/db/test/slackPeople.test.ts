@@ -49,7 +49,13 @@ import {
   type WorkspaceRole,
 } from "../src/schema.ts";
 import { addWorkspaceMemberForTests, allowSlackRematchForTests } from "../src/testing.ts";
-import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
+import {
+  atLocalDatabase,
+  atPlanDatabase,
+  insertUser,
+  planTestTimeout,
+  timeout,
+} from "./testDatabase.ts";
 
 /**
  * Members' own Slack accounts and the people read from Slack, against the
@@ -1549,43 +1555,49 @@ describe("Slack's people events, racing a switch of Slack workspace", () => {
 });
 
 describe("the People tab's matched members", () => {
-  it.live("are read through slack_people_matched_idx", () =>
-    atLocalDatabase(
-      Effect.gen(function* () {
-        const team = yield* makeTeam;
-        const drizzle = drizzleOf(yield* Database);
-        // Many members matched in other workspaces, none here, so the
-        // planner's choice does not hang on a tie in a table near empty:
-        // the matched members' own index (matched_user_id first) would walk
-        // every workspace's matches.
-        const matched: Array<string> = [];
-        for (let index = 0; index < 40; index += 1) {
-          matched.push(yield* insertUser(`Matched ${index}`));
-        }
-        for (let workspace = 0; workspace < 25; workspace += 1) {
-          const other = yield* createWorkspace({ name: `Other ${workspace}`, userId: team.owner });
-          yield* drizzle.execute(
-            sql`insert into slack_people (workspace_id, slack_user_id, name, sort_key, kind,
+  it.live(
+    "are read through slack_people_matched_idx",
+    () =>
+      atPlanDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const drizzle = drizzleOf(yield* Database);
+          // Many members matched in other workspaces, none here, so the
+          // planner's choice does not hang on a tie in a table near empty:
+          // the matched members' own index (matched_user_id first) would walk
+          // every workspace's matches.
+          const matched: Array<string> = [];
+          for (let index = 0; index < 40; index += 1) {
+            matched.push(yield* insertUser(`Matched ${index}`));
+          }
+          for (let workspace = 0; workspace < 25; workspace += 1) {
+            const other = yield* createWorkspace({
+              name: `Other ${workspace}`,
+              userId: team.owner,
+            });
+            yield* drizzle.execute(
+              sql`insert into slack_people (workspace_id, slack_user_id, name, sort_key, kind,
                 is_external, deleted, matched_user_id, match, admin_unmatched)
               select ${other.id}::uuid, 'U0000PLAN' || n, 'Plan Example', 'plan example',
                 'person', false, false, ${JSON.stringify(matched)}::jsonb ->> (n - 1), 'admin', false
               from generate_series(1, ${matched.length}) as n`,
-          );
-        }
-        yield* drizzle.execute(sql`analyze slack_people`);
-        const plan = yield* inTransaction(drizzle, (tx) =>
-          Effect.gen(function* () {
-            yield* tx.execute(sql`set local enable_seqscan = off`);
-            yield* tx.execute(sql`set local enable_bitmapscan = off`);
-            const result = yield* tx.execute(
-              sql`explain (format json) ${matchedUserIdsQuery(tx, team.workspaceId).getSQL()}`,
             );
-            return JSON.stringify(result.rows);
-          }),
-        );
-        assert.include(plan, `"Index Name":"slack_people_matched_idx"`);
-      }),
-    ),
+          }
+          yield* drizzle.execute(sql`analyze slack_people`);
+          const plan = yield* inTransaction(drizzle, (tx) =>
+            Effect.gen(function* () {
+              yield* tx.execute(sql`set local enable_seqscan = off`);
+              yield* tx.execute(sql`set local enable_bitmapscan = off`);
+              const result = yield* tx.execute(
+                sql`explain (format json) ${matchedUserIdsQuery(tx, team.workspaceId).getSQL()}`,
+              );
+              return JSON.stringify(result.rows);
+            }),
+          );
+          assert.include(plan, `"Index Name":"slack_people_matched_idx"`);
+        }),
+      ),
+    planTestTimeout,
   );
 });
 
@@ -1593,7 +1605,7 @@ describe("a Slack person's picture for a guest", () => {
   it.live(
     "walks a bounded number of the person's messages and reactions, never all of them",
     () =>
-      atLocalDatabase(
+      atPlanDatabase(
         Effect.gen(function* () {
           const team = yield* makeTeam;
           const guest = yield* team.add("Guest", "guest");
@@ -1610,6 +1622,6 @@ describe("a Slack person's picture for a guest", () => {
           assert.strictEqual(text.split('"Node Type":"Limit"').length - 1, 2);
         }),
       ),
-    timeout,
+    planTestTimeout,
   );
 });

@@ -32,7 +32,13 @@ import {
   analyzeMessagesForTests,
   insertMessagesForTests,
 } from "../src/testing.ts";
-import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
+import {
+  atLocalDatabase,
+  atPlanDatabase,
+  insertUser,
+  planTestTimeout,
+  timeout,
+} from "./testDatabase.ts";
 
 /**
  * Editing a message against the real local Postgres: who may, what the
@@ -845,7 +851,7 @@ describe("the messages changed after a number", () => {
   it.live(
     "and the latest change are read through messages_channel_id_change_idx",
     () =>
-      atLocalDatabase(
+      atPlanDatabase(
         Effect.gen(function* () {
           const team = yield* makeTeam;
           yield* insertMessagesForTests({
@@ -904,6 +910,6 @@ describe("the messages changed after a number", () => {
           assert.isTrue(page.hasMore);
         }),
       ),
-    timeout,
+    planTestTimeout,
   );
 });
