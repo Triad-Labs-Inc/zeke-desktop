@@ -110,7 +110,10 @@ the Slack app and giving the server its secrets is
   `channel_convert_to_private` message, or the next read): the tab says
   "This channel became private in Slack, so it stopped syncing." to owners
   and admins in it, and linking it to a private Zeke channel syncs it
-  again. A channel converted to private with no connected member in it
+  again. Linked to another Zeke channel than before, it syncs there on
+  its own: an edit, a reaction, a reply or a delete of a message the old
+  channel holds is read from Slack and lands in the new channel, and the
+  old channel keeps what it had. A channel converted to private with no connected member in it
   sends Zeke no convert message: it stops syncing at its next private
   channel's event (a rename, an archive, a delete), or when someone
   connected joins it (their own channels are read then); meanwhile it

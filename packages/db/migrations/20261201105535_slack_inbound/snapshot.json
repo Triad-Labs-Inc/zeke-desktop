@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "97a401ba-8628-43eb-85ab-285068adb110",
+  "id": "dd3d89f4-582f-4f93-ba37-4b751e7e35fa",
   "prevIds": [
     "bb9d142b-614e-4158-a70c-31f31999b63f"
   ],
@@ -313,7 +313,8 @@
         "n|tbl|public.slack_messages",
         "n|sch|public",
         "n|col|public.slack_messages.workspace_id",
-        "n|col|public.slack_messages.slack_channel_id"
+        "n|col|public.slack_messages.slack_channel_id",
+        "n|col|public.slack_messages.channel_id"
       ]
     },
     {
@@ -424,6 +425,31 @@
         "n|col|public.slack_messages.message_id",
         "n|col|public.messages.id",
         "e|uniqueness|public.messages.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_messages"
+      ],
+      "writes": [
+        "s|fk|public.slack_messages.slack_messages_channel_fkey",
+        "n|fk|public.slack_messages.slack_messages_channel_fkey",
+        "e|fk|public.slack_messages.slack_messages_channel_fkey",
+        "n|con|public.slack_messages.slack_messages_channel_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.slack_messages",
+        "n|sch|public",
+        "n|tbl|public.channels",
+        "n|sch|public",
+        "n|col|public.slack_messages.channel_id",
+        "n|col|public.slack_messages.workspace_id",
+        "n|col|public.channels.id",
+        "n|col|public.channels.workspace_id",
+        "e|uniqueness|public.channels.id.workspace_id"
       ]
     },
     {
@@ -814,6 +840,22 @@
         "table": "slack_messages",
         "name": "slack_channel_id",
         "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_messages",
+        "name": "channel_id",
+        "type": "uuid",
         "typeSchema": null,
         "notNull": true,
         "dimensions": 0,
@@ -1386,6 +1428,13 @@
             "asc": true,
             "nullsFirst": false,
             "opclass": null
+          },
+          {
+            "value": "channel_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
           }
         ],
         "isUnique": false,
@@ -1516,6 +1565,28 @@
       "row": {
         "schema": "public",
         "table": "slack_messages",
+        "name": "slack_messages_channel_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "channel_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "channels",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_messages",
         "name": "slack_messages_slack_channel_fkey",
         "nameExplicit": true,
         "columns": [
@@ -1624,6 +1695,7 @@
         "columns": [
           "workspace_id",
           "slack_channel_id",
+          "channel_id",
           "slack_ts"
         ],
         "nameExplicit": false,

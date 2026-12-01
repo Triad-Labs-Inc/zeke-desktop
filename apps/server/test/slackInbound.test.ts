@@ -29,6 +29,7 @@ import {
   detachSlackAuthorForTests,
   markSlackChannelPrivateForTests,
   skippedSlackMessagesForTests,
+  slackMessageMapForTests,
   endSlackChannelsReadPauseForTests,
   endSlackInboxLeasesForTests,
   endGuestAccessForTests,
@@ -54,6 +55,7 @@ import {
   workspaceChannelsPath,
   workspaceMemberPath,
   workspaceSlackChannelsPath,
+  workspaceSlackLinkPath,
   workspaceSlackLinksPath,
   SlackConnection,
   workspaceSlackDisconnectPath,
@@ -157,7 +159,11 @@ const linkGeneral = (team: SlackTeam, options: { readonly boundaryReadFails?: bo
       SlackChannelLinked,
     );
     team.recordedRooms.told.splice(0);
-    return { channelId: linked.channelId } satisfies Linked;
+    return {
+      channelId: linked.channelId,
+      linkId: linked.linkId,
+      slackRowId: row?.id ?? "",
+    } satisfies Linked & { readonly linkId: string; readonly slackRowId: string };
   });
 
 /** Sends Slack's signed event to the events address: answers its status. */
@@ -2705,6 +2711,117 @@ describe("a reaction's message read from Slack, and the people behind writes", (
             assert.instanceOf(failure, SlackPersonGone);
           }
           assert.strictEqual(outcome?.length, 2);
+        }),
+      ),
+    timeout,
+  );
+});
+
+/** What a test compares of each message: its text, whether edited, its reactions, its replies. */
+const shape = (entries: ReadonlyArray<ChannelMessage>) =>
+  entries.map((entry) => [
+    entry.text,
+    entry.editedAt !== null,
+    entry.reactions.map((shown) => shown.emoji),
+    entry.thread?.replyCount ?? 0,
+  ]);
+
+describe("a Slack channel linked again to another Zeke channel", () => {
+  it.live(
+    "keeps a map of its own there: an edit, a reaction, a reply and a delete of messages the old channel holds land in the new one, and the old one stays as it was",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const teamId = team.slack.teams.test.id;
+          const first = yield* linkGeneral(team);
+          yield* deliverAndTake(
+            team,
+            message(team, { user: dana, text: "one", ts: live(1) }),
+            message(team, { user: dana, text: "two", ts: live(2) }),
+            message(team, { user: dana, text: "three", ts: live(3) }),
+            slackEvents.reaction(teamId, {
+              type: "reaction_added",
+              user: dana,
+              reaction: "eyes",
+              channel: general,
+              ts: live(1),
+            }),
+          );
+          const before = shape(yield* mainList(team, first));
+          // Unlinked, then linked to a new Zeke channel, as the guide says
+          // after a channel turns private.
+          const unlinked = yield* team.fetchSlack(
+            workspaceSlackLinkPath(team.workspaceId, first.linkId),
+            { method: "DELETE", headers: jsonHeaders(team.ada.token) },
+          );
+          assert.strictEqual(unlinked.status, 200);
+          const second = yield* expectJson(
+            yield* team.fetchSlack(
+              workspaceSlackLinksPath(team.workspaceId),
+              jsonRequest("POST", team.ada.token, {
+                slackChannelId: first.slackRowId,
+                target: { kind: "new" },
+              }),
+            ),
+            200,
+            SlackChannelLinked,
+          );
+          assert.notStrictEqual(second.channelId, first.channelId);
+          const mapBefore = (yield* onDatabase(
+            team.database,
+            slackMessageMapForTests(team.workspaceId),
+          )).filter(([, channelId]) => channelId === first.channelId);
+          // Slack holds them as they are now (read when Zeke has none of them in B).
+          team.slack.addMessage(general, {
+            type: "message",
+            user: dana,
+            text: "two",
+            ts: live(2),
+          });
+          yield* deliverAndTake(
+            team,
+            slackEvents.messageChanged(
+              teamId,
+              general,
+              { user: dana, text: "one, edited", ts: live(1) },
+              live(10),
+            ),
+            slackEvents.reaction(teamId, {
+              type: "reaction_added",
+              user: dana,
+              reaction: "tada",
+              channel: general,
+              ts: live(1),
+            }),
+            message(team, { user: dana, text: "A reply in B", ts: live(11), thread_ts: live(2) }),
+            slackEvents.messageDeleted(teamId, general, live(3), live(12)),
+          );
+          const inB = yield* mainList(team, { channelId: second.channelId });
+          assert.deepStrictEqual(shape(inB), [
+            ["one, edited", false, ["🎉"], 0],
+            ["two", false, [], 1],
+          ]);
+          const [reply] = yield* repliesOf(team, { channelId: second.channelId }, inB[1]?.id ?? "");
+          assert.strictEqual(reply?.text, "A reply in B");
+          // The old channel: its messages, reactions and map rows as they were.
+          assert.deepStrictEqual(shape(yield* mainList(team, first)), before);
+          const map = yield* onDatabase(team.database, slackMessageMapForTests(team.workspaceId));
+          assert.deepStrictEqual(
+            map.filter(([, channelId]) => channelId === first.channelId),
+            mapBefore,
+          );
+          // B's own map: the two saved, the reply, and the delete of a message it never had.
+          assert.deepStrictEqual(
+            map
+              .filter(([, channelId]) => channelId === second.channelId)
+              .map(([, , slackTs, mapsMessage]) => [slackTs, mapsMessage]),
+            [
+              [live(1), true],
+              [live(2), true],
+              [live(3), false],
+              [live(11), true],
+            ],
+          );
         }),
       ),
     timeout,

@@ -2026,7 +2026,13 @@ export const slackPauses = pgTable(
  * The one map from a Slack message to a Zeke message, which makes one
  * message one row (`slackMessages.ts` says the rules): a row per Slack
  * channel and `ts` ("the unique (per-channel) timestamp",
- * https://docs.slack.dev/reference/events/message).
+ * https://docs.slack.dev/reference/events/message) in the Zeke channel it
+ * was linked to (`channel_id`): a Slack channel unlinked and then linked to
+ * another Zeke channel starts a map of its own there, and every read and
+ * write of the map names the link's Zeke channel, so a row of the old one
+ * is never taken for the new one's (never as a reply's parent, nor for an
+ * edit, a delete or a reaction). Linking the same pair again finds its
+ * rows.
  *
  * - `message_id` is the Zeke message, written in the same transaction as
  *   it; the primary key makes a second delivery a no-op.
@@ -2051,6 +2057,8 @@ export const slackMessages = pgTable(
   {
     workspaceId: uuid("workspace_id").notNull(),
     slackChannelId: text("slack_channel_id").notNull(),
+    /** The Zeke channel the Slack channel was linked to when the row was written. */
+    channelId: uuid("channel_id").notNull(),
     slackTs: text("slack_ts").notNull(),
     messageId: uuid("message_id").references(() => messages.id, { onDelete: "cascade" }),
     origin: text("origin", { enum: slackMessageOrigins }).notNull(),
@@ -2061,7 +2069,14 @@ export const slackMessages = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
-    primaryKey({ columns: [table.workspaceId, table.slackChannelId, table.slackTs] }),
+    primaryKey({
+      columns: [table.workspaceId, table.slackChannelId, table.channelId, table.slackTs],
+    }),
+    foreignKey({
+      name: "slack_messages_channel_fkey",
+      columns: [table.channelId, table.workspaceId],
+      foreignColumns: [channels.id, channels.workspaceId],
+    }).onDelete("cascade"),
     foreignKey({
       name: "slack_messages_slack_channel_fkey",
       columns: [table.workspaceId, table.slackChannelId],
@@ -2077,7 +2092,7 @@ export const slackMessages = pgTable(
     check("slack_messages_origin_check", sql`${table.origin} in ${valueList(slackMessageOrigins)}`),
     // The messages Zeke did not carry yet, for the copy of files to find.
     index("slack_messages_skipped_idx")
-      .on(table.workspaceId, table.slackChannelId)
+      .on(table.workspaceId, table.slackChannelId, table.channelId)
       .where(sql`${table.skippedAt} is not null`),
     check(
       "slack_messages_shape_check",

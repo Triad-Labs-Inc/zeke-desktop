@@ -2166,12 +2166,17 @@ describe("a channel id that changes onto one with a link", () => {
             // Who was in the old one is in the new one.
             assert.isTrue(yield* isMemberRow(team, "G0000BUD01", "U0000OWN01"));
             // The old id's messages are the new id's, so none is copied again;
-            // a `ts` the new id mapped already keeps the new id's row.
-            assert.deepStrictEqual(yield* slackMessageMapForTests(team.workspaceId), [
-              ["G0000BUD01", "1700000001.000100"],
-              ["G0000BUD01", "1700000002.000100"],
-              ["G0000HIR01", "1700000002.000100"],
-            ]);
+            // each keeps its Zeke channel, so one `ts` mapped in both links'
+            // channels is two rows, one per Zeke channel.
+            const map = yield* slackMessageMapForTests(team.workspaceId);
+            assert.deepStrictEqual(
+              map.map(([slackChannelId, , slackTs]) => [slackChannelId, slackTs]),
+              [
+                ["G0000BUD01", "1700000001.000100"],
+                ["G0000BUD01", "1700000002.000100"],
+                ["G0000BUD01", "1700000002.000100"],
+              ],
+            );
           }
         }),
       ),

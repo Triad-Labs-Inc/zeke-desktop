@@ -63,8 +63,10 @@ import { cleanSlackText } from "./slackNames.ts";
  *   disconnect meanwhile makes it write nothing. That is this file's
  *   exception to design decision 1: a signed Slack event acts for no
  *   member, and its ids are only lookup keys.
- * - One Slack message is one Zeke message: the map's primary key
- *   `(workspace, Slack channel, ts)` is written in the message's own
+ * - One Slack message is one Zeke message in each Zeke channel it was
+ *   linked to: the map's primary key `(workspace, Slack channel, Zeke
+ *   channel, ts)`, every read and write of it naming the link's Zeke
+ *   channel, is written in the message's own
  *   transaction, so a second delivery finds it and writes nothing. A row
  *   with no message records a `ts` Slack deleted before Zeke saw it, so a
  *   late copy is skipped.
@@ -435,6 +437,8 @@ const mappedIn = (
       and(
         eq(slackMessages.workspaceId, linked.workspaceId),
         eq(slackMessages.slackChannelId, linked.slackChannelId),
+        // The link's Zeke channel: a row of another one is not this link's.
+        eq(slackMessages.channelId, linked.channelId),
         inArray(slackMessages.slackTs, [...tses]),
       ),
     )
@@ -646,6 +650,7 @@ export const sendSlackMessage = (
             .values({
               workspaceId: linked.workspaceId,
               slackChannelId: linked.slackChannelId,
+              channelId: linked.channelId,
               slackTs: input.slackTs,
               messageId: inserted.messageId,
               origin: "slack",
@@ -694,11 +699,12 @@ export const sendSlackMessage = (
     );
   }).pipe(Effect.withSpan("sendSlackMessage"));
 
-/** The map's primary key for Slack message `slackTs` of the linked channel. */
+/** The map's primary key for Slack message `slackTs` of the linked channel, in its Zeke channel. */
 const slackMessageKey = (linked: LinkedChannel, slackTs: string) =>
   and(
     eq(slackMessages.workspaceId, linked.workspaceId),
     eq(slackMessages.slackChannelId, linked.slackChannelId),
+    eq(slackMessages.channelId, linked.channelId),
     eq(slackMessages.slackTs, slackTs),
   );
 
@@ -734,6 +740,7 @@ export const recordSkippedSlackMessage = (
           .values({
             workspaceId: linked.workspaceId,
             slackChannelId: linked.slackChannelId,
+            channelId: linked.channelId,
             slackTs: input.slackTs,
             messageId: null,
             origin: "slack",
@@ -892,6 +899,7 @@ export const deleteSlackMessage = (
               .values({
                 workspaceId: linked.workspaceId,
                 slackChannelId: linked.slackChannelId,
+                channelId: linked.channelId,
                 slackTs: input.slackTs,
                 messageId: null,
                 origin: "slack",
@@ -902,6 +910,7 @@ export const deleteSlackMessage = (
                 target: [
                   slackMessages.workspaceId,
                   slackMessages.slackChannelId,
+                  slackMessages.channelId,
                   slackMessages.slackTs,
                 ],
                 set: { deletedAt: sql`now()`, skippedAt: null },

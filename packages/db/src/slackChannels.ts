@@ -1212,7 +1212,8 @@ const mergeChannelIds = (
     }
     // The old id's messages are the new id's (the map after the links, the
     // lock order), or a later edit, reaction or reply of one would copy it
-    // again. A `ts` the new id maps already keeps the new id's row.
+    // again. Each row keeps its Zeke channel; a `ts` the new id maps
+    // already in that Zeke channel keeps the new id's row.
     yield* tx
       .update(slackMessages)
       .set({ slackChannelId: newChannelId })
@@ -1223,6 +1224,7 @@ const mergeChannelIds = (
           sql`not exists (select 1 from ${slackMessages} as "taken"
             where "taken"."workspace_id" = ${workspaceId}::uuid
               and "taken"."slack_channel_id" = ${newChannelId}
+              and "taken"."channel_id" = ${slackMessages.channelId}
               and "taken"."slack_ts" = ${slackMessages.slackTs})`,
         ),
       )

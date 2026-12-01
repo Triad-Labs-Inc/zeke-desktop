@@ -711,19 +711,33 @@ export const constraintFailureForTests: Effect.Effect<DatabaseError, never, Data
   },
 );
 
-/** A workspace's map of Slack messages, as `[Slack channel, ts]` pairs in order. For tests only. */
+/**
+ * A workspace's map of Slack messages, as `[Slack channel, Zeke channel,
+ * ts, whether it maps a message]` in order. For tests only.
+ */
 export const slackMessageMapForTests = (
   workspaceId: string,
-): Effect.Effect<ReadonlyArray<readonly [string, string]>, DatabaseError, Database> =>
+): Effect.Effect<
+  ReadonlyArray<readonly [string, string, string, boolean]>,
+  DatabaseError,
+  Database
+> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     const rows = yield* drizzle
-      .select({ slackChannelId: slackMessages.slackChannelId, slackTs: slackMessages.slackTs })
+      .select({
+        slackChannelId: slackMessages.slackChannelId,
+        channelId: slackMessages.channelId,
+        slackTs: slackMessages.slackTs,
+        messageId: slackMessages.messageId,
+      })
       .from(slackMessages)
       .where(eq(slackMessages.workspaceId, workspaceId))
-      .orderBy(slackMessages.slackChannelId, slackMessages.slackTs)
+      .orderBy(slackMessages.slackChannelId, slackMessages.slackTs, slackMessages.channelId)
       .pipe(Effect.mapError(toDatabaseError));
-    return rows.map((row) => [row.slackChannelId, row.slackTs] as const);
+    return rows.map(
+      (row) => [row.slackChannelId, row.channelId, row.slackTs, row.messageId !== null] as const,
+    );
   });
 
 /**

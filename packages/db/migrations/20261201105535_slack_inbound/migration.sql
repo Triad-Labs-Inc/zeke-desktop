@@ -19,6 +19,7 @@ CREATE TABLE "slack_inbox" (
 CREATE TABLE "slack_messages" (
 	"workspace_id" uuid,
 	"slack_channel_id" text,
+	"channel_id" uuid,
 	"slack_ts" text,
 	"message_id" uuid,
 	"origin" text NOT NULL,
@@ -27,7 +28,7 @@ CREATE TABLE "slack_messages" (
 	"skipped_at" timestamp with time zone,
 	"version_ts" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "slack_messages_pkey" PRIMARY KEY("workspace_id","slack_channel_id","slack_ts"),
+	CONSTRAINT "slack_messages_pkey" PRIMARY KEY("workspace_id","slack_channel_id","channel_id","slack_ts"),
 	CONSTRAINT "slack_messages_origin_check" CHECK ("origin" in ('slack', 'zeke')),
 	CONSTRAINT "slack_messages_shape_check" CHECK ("message_id" is not null or "deleted_at" is not null or "skipped_at" is not null),
 	CONSTRAINT "slack_messages_ts_check" CHECK ("slack_ts" ~ '^[0-9]{1,12}\.[0-9]{1,9}$'),
@@ -69,12 +70,13 @@ CREATE INDEX "slack_inbox_due_idx" ON "slack_inbox" ("next_try_at") WHERE "state
 CREATE INDEX "slack_inbox_done_idx" ON "slack_inbox" ("done_at") WHERE "state" <> 'queued';--> statement-breakpoint
 CREATE INDEX "slack_inbox_workspace_id_idx" ON "slack_inbox" ("workspace_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "slack_messages_message_id_idx" ON "slack_messages" ("message_id") WHERE "message_id" is not null;--> statement-breakpoint
-CREATE INDEX "slack_messages_skipped_idx" ON "slack_messages" ("workspace_id","slack_channel_id") WHERE "skipped_at" is not null;--> statement-breakpoint
+CREATE INDEX "slack_messages_skipped_idx" ON "slack_messages" ("workspace_id","slack_channel_id","channel_id") WHERE "skipped_at" is not null;--> statement-breakpoint
 CREATE INDEX "slack_people_authors_due_idx" ON "slack_people" ("workspace_id") WHERE "authors_due";--> statement-breakpoint
 CREATE INDEX "slack_reactions_slack_person_idx" ON "slack_reactions" ("slack_person_id","user_id");--> statement-breakpoint
 ALTER TABLE "messages" ADD CONSTRAINT "messages_slack_author_id_slack_people_id_fkey" FOREIGN KEY ("slack_author_id") REFERENCES "slack_people"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "slack_inbox" ADD CONSTRAINT "slack_inbox_workspace_id_workspaces_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "workspaces"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "slack_messages" ADD CONSTRAINT "slack_messages_message_id_messages_id_fkey" FOREIGN KEY ("message_id") REFERENCES "messages"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "slack_messages" ADD CONSTRAINT "slack_messages_channel_fkey" FOREIGN KEY ("channel_id","workspace_id") REFERENCES "channels"("id","workspace_id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "slack_messages" ADD CONSTRAINT "slack_messages_slack_channel_fkey" FOREIGN KEY ("workspace_id","slack_channel_id") REFERENCES "slack_channels"("workspace_id","slack_channel_id") ON DELETE CASCADE ON UPDATE CASCADE;--> statement-breakpoint
 ALTER TABLE "slack_pauses" ADD CONSTRAINT "slack_pauses_workspace_id_workspaces_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "workspaces"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "slack_reactions" ADD CONSTRAINT "slack_reactions_slack_person_id_slack_people_id_fkey" FOREIGN KEY ("slack_person_id") REFERENCES "slack_people"("id") ON DELETE CASCADE;--> statement-breakpoint

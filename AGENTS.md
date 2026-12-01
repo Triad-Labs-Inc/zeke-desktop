@@ -3237,8 +3237,14 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   map's foreign key takes nothing later and a `channel_id_changed`
   never waits in a circle with the write. A Slack person saved for
   an event is a transaction of its own before it, holding no channel row.
-- `slack_messages` makes one Slack message one Zeke message: its key is
-  written in the message's transaction. A row with no message records a
+- `slack_messages` makes one Slack message one Zeke message in each Zeke
+  channel its Slack channel was linked to: its key `(workspace, Slack
+channel, Zeke channel, ts)` is written in the message's transaction,
+  and every read and write of the map names the link's Zeke channel. A
+  Slack channel unlinked and linked to another Zeke channel starts a map
+  of its own there (the old channel's rows are never its edits', deletes',
+  reactions' or replies' target, nor a reply's parent); linking the same
+  pair again finds its rows. A row with no message records a
   `ts` deleted before Zeke saw it. A message's `client_message_id` is a
   UUID v5 of `slack:<channel>:<ts>` (`slackClientMessageId`).
 - A Slack message is written by the send's own step (`insertMessage`),
