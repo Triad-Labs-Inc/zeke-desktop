@@ -1,0 +1,657 @@
+import { assert, describe, it } from "@effect/vitest";
+import { eq, sql } from "drizzle-orm";
+import { Effect } from "effect";
+import { Database, drizzleOf } from "../src/Database.ts";
+import {
+  claimSlackPeopleRead,
+  createWorkspace,
+  disconnectOwnSlackAccount,
+  findSlackConnection,
+  findSlackPeopleSummary,
+  findWorkspaceMember,
+  finishSlackConnect,
+  holdSlackConnectResult,
+  listDueSlackPeopleReads,
+  listSlackPeople,
+  listSlackReadTokens,
+  matchSlackPerson,
+  pauseSlackPeopleRead,
+  releaseSlackPeopleRead,
+  removeWorkspaceMember,
+  requestSlackPeopleRefresh,
+  saveSlackPeoplePage,
+  saveSlackPersonFromEvent,
+  SlackAccountInUse,
+  SlackAccountOnOtherTeam,
+  SlackMatchMemberMissing,
+  SlackMemberMatched,
+  SlackNotConnectedHere,
+  SlackPeopleNotConnected,
+  type SlackPersonInput,
+  SlackPersonMissing,
+  spendSlackConnectState,
+  startSlackConnectAttempt,
+  WorkspaceRoleNotAllowed,
+} from "../src/index.ts";
+import {
+  slackPeopleReads,
+  slackTokensToRevoke,
+  users,
+  workspaceMembers,
+  type WorkspaceRole,
+} from "../src/schema.ts";
+import { addWorkspaceMemberForTests } from "../src/testing.ts";
+import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
+
+/**
+ * Members' own Slack accounts and the people read from Slack, against the
+ * real local Postgres: connecting one's own account (who may, the team
+ * rule, one account per member), disconnecting it, the read's lease, pages
+ * and pause, email matching and an admin's hand, the People tab's pages
+ * and search, and Slack's people events. Slack ids and emails are
+ * invented, and each test makes its own Slack team.
+ */
+
+const fakeToken = (byte: number) => ({
+  ciphertext: new Uint8Array([byte, byte, byte]),
+  iv: new Uint8Array(12).fill(byte),
+  keyVersion: 1,
+});
+
+const newTeamId = () => `T0TEST${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+
+const emailOf = (userId: string) =>
+  Effect.gen(function* () {
+    const [row] = yield* drizzleOf(yield* Database)
+      .select({ email: users.email })
+      .from(users)
+      .where(eq(users.id, userId));
+    return row?.email ?? "";
+  });
+
+const makeTeam = Effect.gen(function* () {
+  const owner = yield* insertUser("Owner");
+  const workspace = yield* createWorkspace({ name: "Team", userId: owner });
+  const add = (name: string, role: WorkspaceRole) =>
+    Effect.gen(function* () {
+      const userId = yield* insertUser(name);
+      yield* addWorkspaceMemberForTests({ workspaceId: workspace.id, userId, role });
+      return userId;
+    });
+  const memberOf = (userId: string) => findWorkspaceMember({ workspaceId: workspace.id, userId });
+  return { owner, workspaceId: workspace.id, add, memberOf };
+});
+
+type Team = Effect.Success<typeof makeTeam>;
+
+/** Runs a connection's steps for `userId` up to the finish, and finishes it. */
+const connect = (
+  team: Team,
+  userId: string,
+  input: {
+    readonly purpose: "workspace" | "own";
+    readonly teamId: string;
+    readonly slackUserId: string;
+    readonly tokenByte?: number;
+  },
+) =>
+  Effect.gen(function* () {
+    const stateHash = `state-${crypto.randomUUID()}`;
+    yield* startSlackConnectAttempt(yield* team.memberOf(userId), {
+      purpose: input.purpose,
+      desktopBuild: "development",
+      stateHash,
+    });
+    const spent = yield* spendSlackConnectState(stateHash);
+    const finishCodeHash = `finish-${crypto.randomUUID()}`;
+    yield* holdSlackConnectResult(spent?.attemptId ?? "", {
+      slackTeamId: input.teamId,
+      slackTeamName: "Example Team",
+      slackUserId: input.slackUserId,
+      scopes: "users:read,users:read.email",
+      token: fakeToken(input.tokenByte ?? 7),
+      finishCodeHash,
+    });
+    return yield* finishSlackConnect(yield* team.memberOf(userId), finishCodeHash);
+  });
+
+const person = (
+  slackUserId: string,
+  fields: Partial<SlackPersonInput> & { readonly name: string },
+): SlackPersonInput => ({
+  slackUserId,
+  slackTeamId: null,
+  displayName: null,
+  imageUrl: null,
+  email: null,
+  kind: "person",
+  botId: null,
+  appId: null,
+  isExternal: false,
+  companyName: null,
+  deleted: false,
+  ...fields,
+});
+
+/** Takes the read's lease and saves `pages`, the last one ending the read. */
+const readPages = (workspaceId: string, pages: ReadonlyArray<ReadonlyArray<SlackPersonInput>>) =>
+  Effect.gen(function* () {
+    const lease = yield* claimSlackPeopleRead({ workspaceId, seconds: 60 });
+    assert.isDefined(lease);
+    if (lease === undefined) return;
+    for (const [index, page] of pages.entries()) {
+      const last = index === pages.length - 1;
+      const saved = yield* saveSlackPeoplePage({
+        lease,
+        people: page,
+        nextCursor: last ? null : `cursor-${index + 1}`,
+      });
+      assert.deepStrictEqual(saved, { saved: true, ended: last });
+    }
+  });
+
+const listAll = (team: Team, userId: string, query = "") =>
+  Effect.gen(function* () {
+    const page = yield* listSlackPeople(yield* team.memberOf(userId), {
+      query,
+      after: null,
+      limit: 100,
+    });
+    return page.people;
+  });
+
+describe("connecting one's own Slack account", () => {
+  it.live(
+    "needs the workspace connected, takes any member and guest, and only the same Slack team",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const member = yield* team.add("Member", "member");
+          const guest = yield* team.add("Guest", "guest");
+          const teamId = newTeamId();
+
+          const early = yield* startSlackConnectAttempt(yield* team.memberOf(member), {
+            purpose: "own",
+            desktopBuild: "installed",
+            stateHash: `state-${crypto.randomUUID()}`,
+          }).pipe(Effect.flip);
+          assert.instanceOf(early, SlackNotConnectedHere);
+
+          const done = yield* connect(team, team.owner, {
+            purpose: "workspace",
+            teamId,
+            slackUserId: "U0000OWN01",
+          });
+          assert.deepStrictEqual(done, { purpose: "workspace", revokeIds: [] });
+
+          const started = yield* startSlackConnectAttempt(yield* team.memberOf(member), {
+            purpose: "own",
+            desktopBuild: "installed",
+            stateHash: `state-${crypto.randomUUID()}`,
+          });
+          assert.strictEqual(started.connectedTeamId, teamId);
+
+          const otherTeam = yield* connect(team, member, {
+            purpose: "own",
+            teamId: newTeamId(),
+            slackUserId: "U0000MEM01",
+          }).pipe(Effect.flip);
+          assert.instanceOf(otherTeam, SlackAccountOnOtherTeam);
+
+          const owners = yield* connect(team, member, {
+            purpose: "own",
+            teamId,
+            slackUserId: "U0000OWN01",
+          }).pipe(Effect.flip);
+          assert.instanceOf(owners, SlackAccountInUse);
+
+          assert.deepStrictEqual(
+            yield* connect(team, guest, { purpose: "own", teamId, slackUserId: "U0000GST01" }),
+            { purpose: "own", revokeIds: [] },
+          );
+          const seen = yield* findSlackConnection(yield* team.memberOf(guest));
+          assert.strictEqual(seen.account?.status, "connected");
+          // An own connection never touches the workspace's row.
+          assert.strictEqual(seen.workspace?.connectedByName, "Owner");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live("disconnects one's own account and queues its token, once", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam;
+        const member = yield* team.add("Member", "member");
+        const teamId = newTeamId();
+        yield* connect(team, team.owner, {
+          purpose: "workspace",
+          teamId,
+          slackUserId: "U0000OWN01",
+        });
+        yield* connect(team, member, {
+          purpose: "own",
+          teamId,
+          slackUserId: "U0000MEM01",
+          tokenByte: 9,
+        });
+        const [queuedId] = yield* disconnectOwnSlackAccount(yield* team.memberOf(member));
+        const queued = yield* drizzleOf(yield* Database)
+          .select({
+            id: slackTokensToRevoke.id,
+            userId: slackTokensToRevoke.userId,
+            keyVersion: slackTokensToRevoke.tokenKeyVersion,
+            iv: slackTokensToRevoke.tokenIv,
+          })
+          .from(slackTokensToRevoke)
+          .where(eq(slackTokensToRevoke.workspaceId, team.workspaceId));
+        assert.deepStrictEqual(
+          queued.map((row) => [row.id, row.userId, row.keyVersion, [...row.iv]]),
+          [[queuedId, member, 1, Array(12).fill(9)]],
+        );
+        assert.deepStrictEqual(yield* disconnectOwnSlackAccount(yield* team.memberOf(member)), []);
+        assert.isNull((yield* findSlackConnection(yield* team.memberOf(member))).account);
+        // The owner's account and the workspace stay.
+        const owners = yield* findSlackConnection(yield* team.memberOf(team.owner));
+        assert.strictEqual(owners.account?.status, "connected");
+        assert.strictEqual(owners.workspace?.status, "connected");
+      }),
+    ),
+  );
+});
+
+describe("reading the people from Slack", () => {
+  it.live(
+    "is due once connected, held by one run at a time, resumed after a cut, and paused by Slack",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const admin = yield* team.add("Admin", "admin");
+          const teamId = newTeamId();
+          assert.isUndefined(
+            yield* claimSlackPeopleRead({ workspaceId: team.workspaceId, seconds: 60 }),
+          );
+          yield* connect(team, team.owner, {
+            purpose: "workspace",
+            teamId,
+            slackUserId: "U0000OWN01",
+          });
+          yield* connect(team, admin, { purpose: "own", teamId, slackUserId: "U0000ADM01" });
+          const tokens = yield* listSlackReadTokens(team.workspaceId);
+          // Whoever connected the workspace first.
+          assert.deepStrictEqual(
+            tokens.map((token) => token.userId),
+            [team.owner, admin],
+          );
+
+          const lease = yield* claimSlackPeopleRead({ workspaceId: team.workspaceId, seconds: 60 });
+          assert.strictEqual(lease?.teamId, teamId);
+          assert.isNull(lease?.cursor);
+          assert.isUndefined(
+            yield* claimSlackPeopleRead({ workspaceId: team.workspaceId, seconds: 60 }),
+          );
+          if (lease === undefined) return;
+          const first = yield* saveSlackPeoplePage({
+            lease,
+            people: [person("U0000ONE01", { name: "One Example" })],
+            nextCursor: "cursor-1",
+          });
+          assert.deepStrictEqual(first, { saved: true, ended: false });
+          // The run stops (its budget); another takes the read where it was.
+          yield* releaseSlackPeopleRead({ lease, stillDue: true });
+          const resumed = yield* claimSlackPeopleRead({
+            workspaceId: team.workspaceId,
+            seconds: 60,
+          });
+          assert.strictEqual(resumed?.cursor, "cursor-1");
+          // The old lease saves nothing any more.
+          const stale = yield* saveSlackPeoplePage({ lease, people: [], nextCursor: null });
+          assert.deepStrictEqual(stale, { saved: false, ended: false });
+          if (resumed === undefined) return;
+
+          yield* pauseSlackPeopleRead({ lease: resumed, seconds: 30 });
+          assert.isUndefined(
+            yield* claimSlackPeopleRead({ workspaceId: team.workspaceId, seconds: 60 }),
+          );
+          assert.notInclude(yield* listDueSlackPeopleReads({ limit: 1000 }), team.workspaceId);
+          yield* drizzleOf(yield* Database)
+            .update(slackPeopleReads)
+            .set({ pausedUntil: sql`now() - interval '1 second'` })
+            .where(eq(slackPeopleReads.workspaceId, team.workspaceId));
+          assert.include(yield* listDueSlackPeopleReads({ limit: 1000 }), team.workspaceId);
+          const again = yield* claimSlackPeopleRead({ workspaceId: team.workspaceId, seconds: 60 });
+          assert.strictEqual(again?.cursor, "cursor-1");
+          if (again === undefined) return;
+          assert.deepStrictEqual(
+            yield* saveSlackPeoplePage({
+              lease: again,
+              people: [person("U0000TWO01", { name: "Two Example" })],
+              nextCursor: null,
+            }),
+            { saved: true, ended: true },
+          );
+          assert.isUndefined(
+            yield* claimSlackPeopleRead({ workspaceId: team.workspaceId, seconds: 60 }),
+          );
+          const names = (yield* listAll(team, team.owner)).map((row) => row.name);
+          assert.deepStrictEqual(names, ["One Example", "Two Example"]);
+          const summary = yield* findSlackPeopleSummary(yield* team.memberOf(team.owner));
+          assert.strictEqual(summary.count, 2);
+          assert.isNotNull(summary.readAt);
+
+          // Refresh: owners and admins only, while connected.
+          const refused = yield* requestSlackPeopleRefresh(
+            yield* team.memberOf(yield* team.add("Member", "member")),
+          ).pipe(Effect.flip);
+          assert.instanceOf(refused, WorkspaceRoleNotAllowed);
+          yield* requestSlackPeopleRefresh(yield* team.memberOf(admin));
+          const fresh = yield* claimSlackPeopleRead({ workspaceId: team.workspaceId, seconds: 60 });
+          assert.isNull(fresh?.cursor);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live("refuses a refresh and saves nothing once the workspace is disconnected", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam;
+        const refused = yield* requestSlackPeopleRefresh(yield* team.memberOf(team.owner)).pipe(
+          Effect.flip,
+        );
+        assert.instanceOf(refused, SlackPeopleNotConnected);
+      }),
+    ),
+  );
+});
+
+describe("matching Slack people to members", () => {
+  it.live(
+    "matches by email in any case, only active members and only people of the workspace",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const member = yield* team.add("Member", "member");
+          const guest = yield* team.add("Guest", "guest");
+          const leaver = yield* team.add("Leaver", "member");
+          const teamId = newTeamId();
+          yield* connect(team, team.owner, {
+            purpose: "workspace",
+            teamId,
+            slackUserId: "U0000OWN01",
+          });
+          // The guest's access ended.
+          yield* drizzleOf(yield* Database)
+            .update(workspaceMembers)
+            .set({ accessEndsAt: sql`now() - interval '1 day'` })
+            .where(eq(workspaceMembers.userId, guest));
+          yield* readPages(team.workspaceId, [
+            [
+              person("U0000MEM01", {
+                name: "Member Example",
+                email: (yield* emailOf(member)).toUpperCase(),
+              }),
+              person("U0000GST01", { name: "Guest Example", email: yield* emailOf(guest) }),
+              person("U0000EXT01", {
+                name: "Outside Example",
+                email: yield* emailOf(team.owner),
+                isExternal: true,
+                slackTeamId: "T0000OUT01",
+                companyName: "Example Partner",
+              }),
+            ],
+            [
+              person("U0000APP01", {
+                name: "Alerts Example",
+                kind: "app",
+                botId: "B0000APP01",
+                email: yield* emailOf(leaver),
+              }),
+              person("U0000LEV01", { name: "Leaver Example", email: yield* emailOf(leaver) }),
+            ],
+          ]);
+          const rows = yield* listAll(team, team.owner);
+          const byName = new Map(rows.map((row) => [row.name, row]));
+          assert.deepStrictEqual(byName.get("Member Example")?.match, {
+            userId: member,
+            name: "Member",
+            how: "email",
+          });
+          assert.isNull(byName.get("Guest Example")?.match);
+          assert.isNull(byName.get("Outside Example")?.match);
+          assert.strictEqual(byName.get("Outside Example")?.company, "Example Partner");
+          assert.isTrue(byName.get("Outside Example")?.external);
+          assert.isNull(byName.get("Alerts Example")?.match);
+          assert.strictEqual(byName.get("Alerts Example")?.kind, "app");
+          assert.strictEqual(byName.get("Leaver Example")?.match?.userId, leaver);
+
+          // Leaving ends the match at the next first page; nothing on the leave itself.
+          yield* removeWorkspaceMember(yield* team.memberOf(team.owner), leaver);
+          const after = new Map((yield* listAll(team, team.owner)).map((row) => [row.name, row]));
+          assert.isNull(after.get("Leaver Example")?.match);
+
+          const summary = yield* findSlackPeopleSummary(yield* team.memberOf(member));
+          assert.isTrue(summary.ownPersonFound);
+          const ownersSummary = yield* findSlackPeopleSummary(yield* team.memberOf(team.owner));
+          assert.isFalse(ownersSummary.ownPersonFound);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "lets an admin match and unmatch by hand, over email and across a read, one person per member",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const admin = yield* team.add("Admin", "admin");
+          const member = yield* team.add("Member", "member");
+          const other = yield* team.add("Other", "member");
+          const teamId = newTeamId();
+          yield* connect(team, team.owner, {
+            purpose: "workspace",
+            teamId,
+            slackUserId: "U0000OWN01",
+          });
+          const people = [
+            person("U0000MEM01", { name: "Member Example", email: yield* emailOf(member) }),
+            person("U0000NEW01", { name: "Nobody Example", email: "nobody@test.invalid" }),
+            person("U0000APP01", { name: "Alerts Example", kind: "app" }),
+          ];
+          yield* readPages(team.workspaceId, [people]);
+          const ids = new Map((yield* listAll(team, admin)).map((row) => [row.name, row.id]));
+          const memberRow = ids.get("Member Example") ?? "";
+          const nobodyRow = ids.get("Nobody Example") ?? "";
+
+          const notAdmin = yield* matchSlackPerson(yield* team.memberOf(member), {
+            personId: nobodyRow,
+            userId: other,
+          }).pipe(Effect.flip);
+          assert.instanceOf(notAdmin, WorkspaceRoleNotAllowed);
+
+          // "Not in Zeke" beats the email match, also after a read.
+          const unmatched = yield* matchSlackPerson(yield* team.memberOf(admin), {
+            personId: memberRow,
+            userId: null,
+          });
+          assert.isNull(unmatched.match);
+          yield* requestSlackPeopleRefresh(yield* team.memberOf(admin));
+          yield* readPages(team.workspaceId, [people]);
+          const kept = new Map((yield* listAll(team, admin)).map((row) => [row.name, row]));
+          assert.isNull(kept.get("Member Example")?.match);
+
+          const matched = yield* matchSlackPerson(yield* team.memberOf(admin), {
+            personId: nobodyRow,
+            userId: member,
+          });
+          assert.deepStrictEqual(matched.match, { userId: member, name: "Member", how: "admin" });
+          const taken = yield* matchSlackPerson(yield* team.memberOf(admin), {
+            personId: memberRow,
+            userId: member,
+          }).pipe(Effect.flip);
+          assert.instanceOf(taken, SlackMemberMatched);
+
+          const app = yield* matchSlackPerson(yield* team.memberOf(admin), {
+            personId: ids.get("Alerts Example") ?? "",
+            userId: other,
+          }).pipe(Effect.flip);
+          assert.instanceOf(app, SlackPersonMissing);
+          const unknown = yield* matchSlackPerson(yield* team.memberOf(admin), {
+            personId: "not-a-uuid",
+            userId: other,
+          }).pipe(Effect.flip);
+          assert.instanceOf(unknown, SlackPersonMissing);
+          const stranger = yield* insertUser("Stranger");
+          const notMember = yield* matchSlackPerson(yield* team.memberOf(admin), {
+            personId: memberRow,
+            userId: stranger,
+          }).pipe(Effect.flip);
+          assert.instanceOf(notMember, SlackMatchMemberMissing);
+
+          // The admin's match survives a read and a refresh.
+          yield* requestSlackPeopleRefresh(yield* team.memberOf(admin));
+          yield* readPages(team.workspaceId, [people]);
+          const after = new Map((yield* listAll(team, admin)).map((row) => [row.name, row]));
+          assert.strictEqual(after.get("Nobody Example")?.match?.how, "admin");
+          assert.isNull(after.get("Member Example")?.match);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("the People tab's pages", () => {
+  it.live("pages by name, searches names, and refuses guests", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam;
+        const guest = yield* team.add("Guest", "guest");
+        const member = yield* team.add("Member", "member");
+        const teamId = newTeamId();
+        yield* connect(team, team.owner, {
+          purpose: "workspace",
+          teamId,
+          slackUserId: "U0000OWN01",
+        });
+        const names = ["delta", "Alpha", "charlie", "Bravo", "echo_x", "Echo 100%"];
+        yield* readPages(team.workspaceId, [
+          names.map((name, index) =>
+            person(`U0000P${index}0001`, {
+              name: `${name} Full`,
+              displayName: name,
+            }),
+          ),
+          [person("U0000GON01", { name: "Gone Example", deleted: true })],
+        ]);
+        const viewer = yield* team.memberOf(member);
+        const first = yield* listSlackPeople(viewer, { query: "", after: null, limit: 4 });
+        assert.deepStrictEqual(
+          first.people.map((row) => row.name),
+          ["Alpha", "Bravo", "charlie", "delta"],
+        );
+        assert.isNotNull(first.next);
+        const second = yield* listSlackPeople(viewer, { query: "", after: first.next, limit: 4 });
+        assert.deepStrictEqual(
+          second.people.map((row) => row.name),
+          ["Echo 100%", "echo_x"],
+        );
+        assert.isNull(second.next);
+
+        const search = yield* listSlackPeople(viewer, { query: "ECHO", after: null, limit: 10 });
+        assert.deepStrictEqual(
+          search.people.map((row) => row.name),
+          ["Echo 100%", "echo_x"],
+        );
+        // The pattern's own characters are searched as text.
+        const percent = yield* listSlackPeople(viewer, { query: "0%", after: null, limit: 10 });
+        assert.deepStrictEqual(
+          percent.people.map((row) => row.name),
+          ["Echo 100%"],
+        );
+        const underscore = yield* listSlackPeople(viewer, { query: "o_", after: null, limit: 10 });
+        assert.deepStrictEqual(
+          underscore.people.map((row) => row.name),
+          ["echo_x"],
+        );
+        const byFullName = yield* listSlackPeople(viewer, {
+          query: "alpha full",
+          after: null,
+          limit: 10,
+        });
+        assert.deepStrictEqual(
+          byFullName.people.map((row) => row.name),
+          ["Alpha"],
+        );
+
+        const refused = yield* listSlackPeople(yield* team.memberOf(guest), {
+          query: "",
+          after: null,
+          limit: 10,
+        }).pipe(Effect.flip);
+        assert.instanceOf(refused, WorkspaceRoleNotAllowed);
+        const guestSummary = yield* findSlackPeopleSummary(yield* team.memberOf(guest));
+        assert.isNull(guestSummary.count);
+        assert.strictEqual(
+          (yield* findSlackPeopleSummary(viewer)).count,
+          names.length,
+          "a deleted person is not counted",
+        );
+      }),
+    ),
+  );
+});
+
+describe("Slack's people events", () => {
+  it.live("saves a person for the connected team only, and says when the tab changes", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam;
+        const member = yield* team.add("Member", "member");
+        const teamId = newTeamId();
+        const ada = person("U0000ADA01", { name: "Ada Example", email: yield* emailOf(member) });
+        assert.isUndefined(yield* saveSlackPersonFromEvent({ teamId, person: ada }));
+        yield* connect(team, team.owner, {
+          purpose: "workspace",
+          teamId,
+          slackUserId: "U0000OWN01",
+        });
+
+        assert.deepStrictEqual(yield* saveSlackPersonFromEvent({ teamId, person: ada }), {
+          workspaceId: team.workspaceId,
+          shownChanged: true,
+        });
+        // The same person again writes nothing.
+        assert.deepStrictEqual(yield* saveSlackPersonFromEvent({ teamId, person: ada }), {
+          workspaceId: team.workspaceId,
+          shownChanged: false,
+        });
+        // A new name changes the row but not what makes the apps reload.
+        assert.deepStrictEqual(
+          yield* saveSlackPersonFromEvent({
+            teamId,
+            person: { ...ada, displayName: "Ada" },
+          }),
+          { workspaceId: team.workspaceId, shownChanged: false },
+        );
+        const rows = yield* listAll(team, team.owner);
+        assert.deepStrictEqual(
+          rows.map((row) => [row.name, row.match?.userId]),
+          [["Ada", member]],
+        );
+        // A new email ends the email match.
+        assert.deepStrictEqual(
+          yield* saveSlackPersonFromEvent({
+            teamId,
+            person: { ...ada, displayName: "Ada", email: "elsewhere@test.invalid" },
+          }),
+          { workspaceId: team.workspaceId, shownChanged: true },
+        );
+        assert.isNull((yield* listAll(team, team.owner))[0]?.match);
+      }),
+    ),
+  );
+});

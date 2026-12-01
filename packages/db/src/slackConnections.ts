@@ -33,6 +33,8 @@ import {
   users,
   workspaces,
 } from "./schema.ts";
+import { lockSlackOf } from "./slackLock.ts";
+import { markSlackPeopleReadDue } from "./slackPeople.ts";
 import {
   lockActor,
   type NotAWorkspaceMember,
@@ -53,7 +55,9 @@ import {
  *    `state` it sends to Slack. A start replaces the member's earlier
  *    attempts that hold no token, and refuses while
  *    {@link maxWaitingSlackAttempts} of theirs wait to finish, so scripted
- *    starts cannot grow the table.
+ *    starts cannot grow the table. An attempt for the person's own account
+ *    alone (`purpose` `own`) is any member's, guests included, once the
+ *    workspace is connected.
  * 2. {@link spendSlackConnectState}, then {@link holdSlackConnectResult}:
  *    Slack sends the browser back with that state. The state is spent at
  *    once, whatever happens next, and what Slack gave (the token encrypted
@@ -66,7 +70,10 @@ import {
  *    finish, and only an attempt nothing ended (a disconnect, Slack's
  *    revocation or uninstall end the attempts holding a token, so a
  *    revoked token never finishes); then the workspace and the person's
- *    own account are connected, and the attempt keeps no token.
+ *    own account are connected, and the attempt keeps no token. An `own`
+ *    attempt is finished by its person while still a member, only while
+ *    the workspace is connected and only with an account of the connected
+ *    Slack workspace; it connects only their account.
  *
  * Each one-time value works for `slackAttemptLifetimeMinutes` from its
  * own start, and only once.
@@ -96,12 +103,20 @@ import {
  *   on the revocation queue.
  *
  * Lock order, extending the one beside `lockMemberRows`, kept by every
- * write here: a member row first (`lockActor`), then the workspace's
- * Slack lock ({@link lockSlackOf}, an advisory lock), then
- * `slack_oauth_attempts` rows in `id` order, then the workspace's
- * `slack_workspaces` row, then `slack_accounts` rows, then the
- * revocation queue's rows. A write skips the steps it does not need and
- * never goes back to an earlier one. The Slack lock is there because the
+ * Slack write (here and in `slackPeople.ts`):
+ *
+ * 1. a member row (`lockActor`);
+ * 2. the workspace's Slack lock ({@link lockSlackOf} in `slackLock.ts`,
+ *    an advisory lock);
+ * 3. `slack_oauth_attempts` rows, in `id` order;
+ * 4. the workspace's `slack_workspaces` row;
+ * 5. `slack_accounts` rows;
+ * 6. the workspace's `slack_people_reads` row;
+ * 7. `slack_people` rows;
+ * 8. the revocation queue's rows.
+ *
+ * A write skips the steps it does not need and never goes back to an
+ * earlier one. The Slack lock is there because the
  * first connection has no `slack_workspaces` row to lock: two admins
  * finishing at once for two Slack workspaces would each find none, and
  * the second would take the workspace over. The events and
@@ -119,7 +134,8 @@ import {
  *
  * Revoking. Every path that drops a token moves it to
  * `slack_tokens_to_revoke` in its own transaction, encrypted as it was:
- * a disconnect's ({@link disconnectSlackWorkspace}), a refused finish's
+ * a disconnect's ({@link disconnectSlackWorkspace}), a member's own
+ * account's ({@link disconnectOwnSlackAccount}), a refused finish's
  * ({@link endSlackConnectAttempt}), a finish replacing another Slack
  * user's token ({@link finishSlackConnect}), an expired attempt's (the
  * sweep), a member's who leaves or is removed ({@link takeSlackTokensOf},
@@ -150,25 +166,6 @@ export interface EncryptedSlackToken {
   readonly iv: Uint8Array;
   readonly keyVersion: number;
 }
-
-/**
- * The space of the workspaces' Slack locks, apart from any other advisory
- * lock: the first key of `pg_advisory_xact_lock(int, int)` (the upload
- * limits use 7301).
- */
-const slackLockSpace = 7302;
-
-/**
- * Takes the workspace's Slack lock for the rest of the transaction `tx`: a
- * Postgres advisory lock keyed by the workspace id (its `hashtext`; two
- * workspaces whose ids share a hash only take turns). It locks no row, so
- * it holds back only the workspace's other Slack writes. Taken after the
- * actor's member row and before any Slack row (the lock order above).
- */
-const lockSlackOf = (tx: Transaction, workspaceId: string) =>
-  tx
-    .execute(sql`select pg_advisory_xact_lock(${slackLockSpace}, hashtext(${workspaceId}))`)
-    .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
 
 /** The columns of a stored token, as one value, or `undefined` when a row holds none. */
 const tokenOf = (row: {
@@ -205,6 +202,17 @@ export interface SlackTokenToRevoke {
   readonly token: EncryptedSlackToken;
 }
 
+/** A row letting go of its token, as {@link releasedColumns} reads it. */
+interface ReleasedRow {
+  readonly workspaceId: string;
+  readonly userId: string;
+  readonly slackTeamId: string | null;
+  readonly slackUserId: string | null;
+  readonly ciphertext: Uint8Array | null;
+  readonly iv: Uint8Array | null;
+  readonly keyVersion: number | null;
+}
+
 /**
  * Moves the tokens of `released` rows (as {@link releasedColumns} reads
  * them) to the revocation queue, inside the transaction that dropped
@@ -213,15 +221,7 @@ export interface SlackTokenToRevoke {
  */
 const queueReleased = (
   tx: Transaction,
-  released: ReadonlyArray<{
-    readonly workspaceId: string;
-    readonly userId: string;
-    readonly slackTeamId: string | null;
-    readonly slackUserId: string | null;
-    readonly ciphertext: Uint8Array | null;
-    readonly iv: Uint8Array | null;
-    readonly keyVersion: number | null;
-  }>,
+  released: ReadonlyArray<ReleasedRow>,
 ): Effect.Effect<ReadonlyArray<string>, DatabaseError> => {
   const entries = released.flatMap((row): ReadonlyArray<SlackTokenToRevoke> => {
     const token = tokenOf(row);
@@ -348,6 +348,18 @@ export class SlackWorkspaceOnOtherTeam extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("SlackWorkspaceOnOtherTeam", {}) {}
 
+/** The workspace is not connected to Slack (an `own` attempt needs it). */
+export class SlackNotConnectedHere extends Schema.TaggedError<
+  SlackNotConnectedHere,
+  { readonly brand: unique symbol }
+>()("SlackNotConnectedHere", {}) {}
+
+/** That Slack account is of another Slack workspace than the one connected here. */
+export class SlackAccountOnOtherTeam extends Schema.TaggedError<
+  SlackAccountOnOtherTeam,
+  { readonly brand: unique symbol }
+>()("SlackAccountOnOtherTeam", {}) {}
+
 /** That Slack account is connected for another member of this workspace. */
 export class SlackAccountInUse extends Schema.TaggedError<
   SlackAccountInUse,
@@ -457,24 +469,31 @@ export const findSlackAccountToken = (
   }).pipe(Effect.withSpan("findSlackAccountToken"));
 
 /**
- * Starts connecting the member's workspace to Slack: records an attempt
- * with the hash of the `state` the server sends to Slack. Only an owner or
- * admin (`canManageSlack`), by the role locked now. The member's earlier
- * attempts that hold no token (not spent, refused at the callback, or
- * finished) are deleted: nothing more can come of them. Fails with
- * {@link SlackAttemptsWaiting} while {@link maxWaitingSlackAttempts} of
- * theirs hold a token and can still finish. Answers the attempt's id.
+ * Starts connecting: records an attempt with the hash of the `state` the
+ * server sends to Slack. `workspace`: only an owner or admin
+ * (`canManageSlack`), by the role locked now. `own`: any member, only
+ * while the workspace is connected ({@link SlackNotConnectedHere}
+ * otherwise). The member's earlier attempts that hold no token (not
+ * spent, refused at the callback, or finished) are deleted: nothing more
+ * can come of them. Fails with {@link SlackAttemptsWaiting} while
+ * {@link maxWaitingSlackAttempts} of theirs hold a token and can still
+ * finish. Answers the attempt's id and, for `own`, the connected Slack
+ * workspace's id, for the authorize address's `team` hint.
  */
 export const startSlackConnectAttempt = (
   member: WorkspaceMember,
   input: {
-    readonly purpose: "workspace";
+    readonly purpose: "workspace" | "own";
     readonly desktopBuild: "installed" | "development";
     readonly stateHash: string;
   },
 ): Effect.Effect<
-  string,
-  NotAWorkspaceMember | WorkspaceRoleNotAllowed | SlackAttemptsWaiting | DatabaseError,
+  { readonly attemptId: string; readonly connectedTeamId: string | null },
+  | NotAWorkspaceMember
+  | WorkspaceRoleNotAllowed
+  | SlackNotConnectedHere
+  | SlackAttemptsWaiting
+  | DatabaseError,
   Database
 > =>
   Effect.gen(function* () {
@@ -482,10 +501,27 @@ export const startSlackConnectAttempt = (
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         const actor = yield* lockActor(tx, member);
-        if (!canManageSlack(actor.role)) {
+        if (input.purpose === "workspace" && !canManageSlack(actor.role)) {
           return yield* new WorkspaceRoleNotAllowed();
         }
         yield* lockSlackOf(tx, member.workspaceId);
+        let connectedTeamId: string | null = null;
+        if (input.purpose === "own") {
+          const [connected] = yield* tx
+            .select({ slackTeamId: slackWorkspaces.slackTeamId })
+            .from(slackWorkspaces)
+            .where(
+              and(
+                eq(slackWorkspaces.workspaceId, member.workspaceId),
+                eq(slackWorkspaces.status, "connected"),
+              ),
+            )
+            .pipe(Effect.mapError(toDatabaseError));
+          if (connected === undefined) {
+            return yield* new SlackNotConnectedHere();
+          }
+          connectedTeamId = connected.slackTeamId;
+        }
         const ofMember = and(
           eq(slackOAuthAttempts.workspaceId, member.workspaceId),
           eq(slackOAuthAttempts.userId, member.userId),
@@ -520,7 +556,7 @@ export const startSlackConnectAttempt = (
           .returning({ id: slackOAuthAttempts.id })
           .pipe(
             Effect.mapError(toDatabaseError),
-            Effect.map(([row]) => row?.id ?? ""),
+            Effect.map(([row]) => ({ attemptId: row?.id ?? "", connectedTeamId })),
           );
       }),
     );
@@ -665,8 +701,15 @@ export const findSlackConnectFinish = (
  * `finishCodeHash`, in one transaction: connects the workspace to the
  * attempt's Slack workspace (`slack_workspaces`, as connected by the
  * member, now) and the member's own account with its token
- * (`slack_accounts`), spends the code and drops the attempt's token.
- * Answers the ids of the tokens it queued for revocation.
+ * (`slack_accounts`), spends the code and drops the attempt's token. A
+ * workspace connection also makes a read of Slack's people due
+ * (`slackPeople.ts`). Answers the attempt's purpose and the ids of the
+ * tokens it queued for revocation.
+ *
+ * An `own` attempt connects only the member's account, any member's:
+ * {@link SlackNotConnectedHere} when the workspace is not connected now,
+ * {@link SlackAccountOnOtherTeam} when the account is of another Slack
+ * workspace than the connected one.
  *
  * Fails with {@link SlackFinishNotFound} when the code is not the member's
  * or no longer works (an ended attempt included), `WorkspaceRoleNotAllowed`
@@ -688,11 +731,13 @@ export const finishSlackConnect = (
   member: WorkspaceMember,
   finishCodeHash: string,
 ): Effect.Effect<
-  ReadonlyArray<string>,
+  { readonly purpose: "workspace" | "own"; readonly revokeIds: ReadonlyArray<string> },
   | SlackFinishNotFound
   | SlackTeamInUse
   | SlackWorkspaceOnOtherTeam
   | SlackAccountInUse
+  | SlackNotConnectedHere
+  | SlackAccountOnOtherTeam
   | NotAWorkspaceMember
   | WorkspaceRoleNotAllowed
   | DatabaseError,
@@ -738,8 +783,8 @@ export const finishSlackConnect = (
         ) {
           return yield* new SlackFinishNotFound();
         }
-        // Only a workspace connection exists so far (`purpose` `workspace`).
-        if (!canManageSlack(actor.role)) {
+        const ownOnly = attempt.purpose === "own";
+        if (!ownOnly && !canManageSlack(actor.role)) {
           return yield* new WorkspaceRoleNotAllowed();
         }
         const teamId = attempt.slackTeamId;
@@ -748,62 +793,72 @@ export const finishSlackConnect = (
           .select({ slackTeamId: slackWorkspaces.slackTeamId, status: slackWorkspaces.status })
           .from(slackWorkspaces)
           .where(eq(slackWorkspaces.workspaceId, member.workspaceId))
-          .for("update")
+          .for(ownOnly ? "share" : "update")
           .pipe(Effect.mapError(toDatabaseError));
-        if (
-          current !== undefined &&
-          current.status === "connected" &&
-          current.slackTeamId !== teamId
-        ) {
-          return yield* new SlackWorkspaceOnOtherTeam();
-        }
-        const [elsewhere] = yield* tx
-          .select({ workspaceId: slackWorkspaces.workspaceId })
-          .from(slackWorkspaces)
-          .where(
-            and(
-              eq(slackWorkspaces.slackTeamId, teamId),
-              eq(slackWorkspaces.status, "connected"),
-              ne(slackWorkspaces.workspaceId, member.workspaceId),
-            ),
-          )
-          .pipe(Effect.mapError(toDatabaseError));
-        if (elsewhere !== undefined) {
-          return yield* new SlackTeamInUse();
-        }
+        let leftOver: ReadonlyArray<ReleasedRow> = [];
+        if (ownOnly) {
+          if (current === undefined || current.status !== "connected") {
+            return yield* new SlackNotConnectedHere();
+          }
+          if (current.slackTeamId !== teamId) {
+            return yield* new SlackAccountOnOtherTeam();
+          }
+        } else {
+          if (
+            current !== undefined &&
+            current.status === "connected" &&
+            current.slackTeamId !== teamId
+          ) {
+            return yield* new SlackWorkspaceOnOtherTeam();
+          }
+          const [elsewhere] = yield* tx
+            .select({ workspaceId: slackWorkspaces.workspaceId })
+            .from(slackWorkspaces)
+            .where(
+              and(
+                eq(slackWorkspaces.slackTeamId, teamId),
+                eq(slackWorkspaces.status, "connected"),
+                ne(slackWorkspaces.workspaceId, member.workspaceId),
+              ),
+            )
+            .pipe(Effect.mapError(toDatabaseError));
+          if (elsewhere !== undefined) {
+            return yield* new SlackTeamInUse();
+          }
 
-        const connected = {
-          slackTeamId: teamId,
-          slackTeamName: attempt.slackTeamName,
-          status: "connected" as const,
-          connectedBy: member.userId,
-          connectedAt: sql`now()`,
-          disconnectedAt: null,
-          disconnectReason: null,
-        };
-        yield* tx
-          .insert(slackWorkspaces)
-          .values({ workspaceId: member.workspaceId, ...connected })
-          .onConflictDoUpdate({ target: slackWorkspaces.workspaceId, set: connected })
-          .pipe(
-            // Another workspace connected the same team at this moment.
-            Effect.mapError(toDatabaseError),
-            Effect.catchIf(
-              (error) => isUniqueViolation(error, "slack_workspaces_connected_team_idx"),
-              () => Effect.fail(new SlackTeamInUse()),
-            ),
-          );
-        // What an earlier connection to another Slack workspace left.
-        const leftOver = yield* tx
-          .delete(slackAccounts)
-          .where(
-            and(
-              eq(slackAccounts.workspaceId, member.workspaceId),
-              ne(slackAccounts.slackTeamId, teamId),
-            ),
-          )
-          .returning(releasedColumns(slackAccounts))
-          .pipe(Effect.mapError(toDatabaseError));
+          const connected = {
+            slackTeamId: teamId,
+            slackTeamName: attempt.slackTeamName,
+            status: "connected" as const,
+            connectedBy: member.userId,
+            connectedAt: sql`now()`,
+            disconnectedAt: null,
+            disconnectReason: null,
+          };
+          yield* tx
+            .insert(slackWorkspaces)
+            .values({ workspaceId: member.workspaceId, ...connected })
+            .onConflictDoUpdate({ target: slackWorkspaces.workspaceId, set: connected })
+            .pipe(
+              // Another workspace connected the same team at this moment.
+              Effect.mapError(toDatabaseError),
+              Effect.catchIf(
+                (error) => isUniqueViolation(error, "slack_workspaces_connected_team_idx"),
+                () => Effect.fail(new SlackTeamInUse()),
+              ),
+            );
+          // What an earlier connection to another Slack workspace left.
+          leftOver = yield* tx
+            .delete(slackAccounts)
+            .where(
+              and(
+                eq(slackAccounts.workspaceId, member.workspaceId),
+                ne(slackAccounts.slackTeamId, teamId),
+              ),
+            )
+            .returning(releasedColumns(slackAccounts))
+            .pipe(Effect.mapError(toDatabaseError));
+        }
         // The member's own account as it stands, so another Slack user's
         // token is queued, not lost.
         const [previous] = yield* tx
@@ -843,6 +898,9 @@ export const finishSlackConnect = (
               () => Effect.fail(new SlackAccountInUse()),
             ),
           );
+        if (!ownOnly) {
+          yield* markSlackPeopleReadDue(tx, member.workspaceId);
+        }
         yield* tx
           .update(slackOAuthAttempts)
           .set({ finishedAt: sql`now()`, ...noToken })
@@ -850,7 +908,8 @@ export const finishSlackConnect = (
           .pipe(Effect.mapError(toDatabaseError));
         const replaced =
           previous !== undefined && previous.slackUserId !== attempt.slackUserId ? [previous] : [];
-        return yield* queueReleased(tx, [...leftOver, ...replaced]);
+        const revokeIds = yield* queueReleased(tx, [...leftOver, ...replaced]);
+        return { purpose: attempt.purpose, revokeIds };
       }),
     );
   }).pipe(Effect.withSpan("finishSlackConnect"));
@@ -979,6 +1038,37 @@ export const disconnectSlackWorkspace = (
       }),
     );
   }).pipe(Effect.withSpan("disconnectSlackWorkspace"));
+
+/**
+ * Disconnects the member's own Slack account in their workspace, any
+ * member's: deletes its row, connected or revoked, and moves its token, if
+ * it held one, to the revocation queue, answering the queued row's ids.
+ * They keep reading linked channels; they no longer write in them. Their
+ * match to that Slack person stays (`slackPeople.ts`).
+ */
+export const disconnectOwnSlackAccount = (
+  member: WorkspaceMember,
+): Effect.Effect<ReadonlyArray<string>, NotAWorkspaceMember | DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        yield* lockActor(tx, member);
+        yield* lockSlackOf(tx, member.workspaceId);
+        const removed = yield* tx
+          .delete(slackAccounts)
+          .where(
+            and(
+              eq(slackAccounts.workspaceId, member.workspaceId),
+              eq(slackAccounts.userId, member.userId),
+            ),
+          )
+          .returning(releasedColumns(slackAccounts))
+          .pipe(Effect.mapError(toDatabaseError));
+        return yield* queueReleased(tx, removed);
+      }),
+    );
+  }).pipe(Effect.withSpan("disconnectOwnSlackAccount"));
 
 /** The most Slack user ids one `tokens_revoked` event is read for. */
 const revokedIdsPerEvent = 1000;

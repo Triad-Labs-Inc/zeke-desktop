@@ -678,7 +678,7 @@ describe("connecting again", () => {
             tokenByte: 1,
           });
           assert.deepStrictEqual(
-            yield* finishSlackConnect(yield* owner(), first.finishCodeHash),
+            (yield* finishSlackConnect(yield* owner(), first.finishCodeHash)).revokeIds,
             [],
           );
 
@@ -688,7 +688,7 @@ describe("connecting again", () => {
             tokenByte: 2,
           });
           assert.deepStrictEqual(
-            yield* finishSlackConnect(yield* owner(), same.finishCodeHash),
+            (yield* finishSlackConnect(yield* owner(), same.finishCodeHash)).revokeIds,
             [],
           );
           assert.deepStrictEqual(yield* queuedTokensOf(team.workspaceId), []);
@@ -699,7 +699,7 @@ describe("connecting again", () => {
             tokenByte: 3,
           });
           const queued = yield* finishSlackConnect(yield* owner(), other.finishCodeHash);
-          assert.deepStrictEqual(yield* queuedTokens(queued), [[team.owner, 2]]);
+          assert.deepStrictEqual(yield* queuedTokens(queued.revokeIds), [[team.owner, 2]]);
           const [account] = yield* drizzleOf(yield* Database)
             .select({
               slackUserId: slackAccounts.slackUserId,

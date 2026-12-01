@@ -78,6 +78,15 @@ export const slackDesktopBuilds = ["installed", "development"] as const;
 /** How long each one-time value of a Slack connection attempt works. */
 export const slackAttemptLifetimeMinutes = 10;
 
+/** Whether a Slack person is a person or a Slack app or bot (`slack_people.kind`). */
+export const slackPersonKinds = ["person", "app"] as const;
+
+/** How a Slack person is matched to a member (`slack_people.match`). */
+export const slackMatchKinds = ["email", "account", "admin", "none"] as const;
+
+/** The longest Slack name, display name or sort key `slack_people` keeps. */
+export const slackPersonNameMaxLength = 100;
+
 /**
  * One row per service. `checkDatabase` (behind `GET /health`) only reads
  * this table, so a successful read proves the database answers and its
@@ -1415,5 +1424,132 @@ export const slackTokensToRevoke = pgTable(
     // The rows due, oldest first, for the sweep.
     index("slack_tokens_to_revoke_next_try_idx").on(table.nextTryAt),
     check("slack_tokens_to_revoke_tries_check", sql`${table.tries} >= 0`),
+  ],
+);
+
+/**
+ * The people of a connected Slack workspace, as Zeke last read them
+ * (`users.list`, and the `user_change` and `team_join` events), and which
+ * member each one is in Zeke (`slackPeople.ts` says the rules). Only what
+ * Zeke shows or needs is kept:
+ *
+ * - `name` (the full name, else Slack's handle) and `display_name` (null
+ *   when empty); `sort_key` is the shown name (the display name, else the
+ *   name) in lower case, for the People tab's order and paging.
+ * - `image_url`: an `https` address of a small picture, for a later layer.
+ * - `email`: lower case, kept only for matching, and only for a person of
+ *   the connected Slack workspace; never answered to anyone.
+ * - `kind` `app` for a bot or Slack app (and Slackbot), with its
+ *   `bot_id` and `app_id` when Slack said them. A later layer may store an
+ *   app it knows only by `bot_id`, so `slack_user_id` may be null then.
+ * - `is_external`: of another company (another Slack team, or a
+ *   "stranger"), with its `company_name` when Slack said it.
+ * - `matched_user_id` and `match`: the member this person is (`email`, the
+ *   same email as an active member; `account`, the member connected this
+ *   person's Slack account; `admin`, matched by hand), or `none`.
+ *   `admin_unmatched`: an admin said "Not in Zeke", which neither an email
+ *   nor an account match overrides. Apps and people of another company are never matched. A
+ *   member is matched to one person at most (the partial unique index).
+ *   The foreign key to `users` clears `matched_user_id` when the user is
+ *   deleted; a row with no member reads as `none` whatever `match` says.
+ */
+export const slackPeople = pgTable(
+  "slack_people",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    slackUserId: text("slack_user_id"),
+    slackTeamId: text("slack_team_id"),
+    name: text("name").notNull(),
+    displayName: text("display_name"),
+    sortKey: text("sort_key").notNull(),
+    imageUrl: text("image_url"),
+    email: text("email"),
+    kind: text("kind", { enum: slackPersonKinds }).notNull(),
+    botId: text("bot_id"),
+    appId: text("app_id"),
+    isExternal: boolean("is_external").notNull(),
+    companyName: text("company_name"),
+    deleted: boolean("deleted").notNull(),
+    matchedUserId: text("matched_user_id").references(() => users.id, { onDelete: "set null" }),
+    match: text("match", { enum: slackMatchKinds }).notNull(),
+    adminUnmatched: boolean("admin_unmatched").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    // The upsert of a read or an event finds its row by it.
+    uniqueIndex("slack_people_slack_user_idx").on(table.workspaceId, table.slackUserId),
+    uniqueIndex("slack_people_bot_idx")
+      .on(table.workspaceId, table.botId)
+      .where(sql`${table.botId} is not null`),
+    // One person per member; it also serves the foreign key to `users`.
+    uniqueIndex("slack_people_matched_user_idx")
+      .on(table.matchedUserId, table.workspaceId)
+      .where(sql`${table.matchedUserId} is not null`),
+    // The People tab's pages and count, in order.
+    index("slack_people_listed_idx")
+      .on(table.workspaceId, table.sortKey, table.id)
+      .where(sql`not ${table.deleted}`),
+    // Matching by email.
+    index("slack_people_email_idx")
+      .on(table.workspaceId, table.email)
+      .where(sql`${table.email} is not null`),
+    check("slack_people_kind_check", sql`${table.kind} in ${valueList(slackPersonKinds)}`),
+    check("slack_people_match_check", sql`${table.match} in ${valueList(slackMatchKinds)}`),
+    check(
+      "slack_people_id_check",
+      sql`${table.slackUserId} is not null or ${table.botId} is not null`,
+    ),
+    // Only a person of the connected Slack workspace is ever matched, and
+    // an email is kept only for one.
+    check(
+      "slack_people_matchable_check",
+      sql`(${table.kind} = 'person' and not ${table.isExternal}) or (${table.matchedUserId} is null and ${table.email} is null)`,
+    ),
+    check(
+      "slack_people_lengths_check",
+      sql`char_length(${table.name}) <= ${sql.raw(String(slackPersonNameMaxLength))} and char_length(coalesce(${table.displayName}, '')) <= ${sql.raw(String(slackPersonNameMaxLength))} and char_length(${table.sortKey}) <= ${sql.raw(String(slackPersonNameMaxLength))}`,
+    ),
+  ],
+);
+
+/**
+ * Where reading a workspace's people from Slack stands, one row per
+ * workspace (`slackPeople.ts` says the steps). A read pages `users.list`
+ * within a time budget and saves its `cursor` after each page, so one cut
+ * short (the budget, a deploy, Slack's rate limit) goes on from there: the
+ * hourly sweep takes every read still `due`.
+ *
+ * - `due`: a read is wanted and not finished.
+ * - `lease_id` and `lease_until`: the one run reading now, if any; a run
+ *   saves a page only while it holds the lease.
+ * - `paused_until`: Slack's `Retry-After` for `users.list`.
+ * - `completed_at`: when a read last went through every page.
+ */
+export const slackPeopleReads = pgTable(
+  "slack_people_reads",
+  {
+    workspaceId: uuid("workspace_id")
+      .primaryKey()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    due: boolean("due").notNull(),
+    cursor: text("cursor"),
+    startedAt: timestamp("started_at", { withTimezone: true }).defaultNow().notNull(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    leaseId: uuid("lease_id"),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    pausedUntil: timestamp("paused_until", { withTimezone: true }),
+  },
+  (table) => [
+    // The sweep's reads still due.
+    index("slack_people_reads_due_idx")
+      .on(table.leaseUntil)
+      .where(sql`${table.due}`),
+    check(
+      "slack_people_reads_lease_check",
+      sql`(${table.leaseId} is null) = (${table.leaseUntil} is null)`,
+    ),
   ],
 );
