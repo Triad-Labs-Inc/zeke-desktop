@@ -13,6 +13,8 @@ import type { MessagesController } from "../lib/useMessages.ts";
 import type { NotificationSettingsController } from "../lib/useNotificationSettings.ts";
 import type { ReleaseNotesController } from "../lib/useReleaseNotes.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
+import type { SlackController } from "../lib/useSlack.ts";
+import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { readyVersionOf } from "../lib/updates.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
 import { AccountsSettings } from "./accounts.tsx";
@@ -20,13 +22,14 @@ import { NotificationSettingsSection } from "./notification-settings.tsx";
 import { Notice } from "./notice.tsx";
 import { ReleaseNotesList } from "./release-notes.tsx";
 import { SettingsGroup, SettingsRow } from "./settings-rows.tsx";
+import { SlackSettings } from "./slack-settings.tsx";
 import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
 import { Switch } from "./ui/switch.tsx";
 import { UpdatesSettings } from "./updates-settings.tsx";
 
 /**
  * The main column while Settings is open: the section's title and its
- * settings, 600 pixels wide at most, scrolling when taller than the
+ * settings, 600 pixels wide at most (760 for a wide section, Slack), scrolling when taller than the
  * window. Its top 48 pixels move the window on macOS, as the other
  * pages' headers do. The title takes the focus when Settings opens, so a
  * screen reader announces the page; moving between sections leaves the
@@ -44,6 +47,8 @@ export function SettingsPage({
   updates,
   releaseNotes,
   notificationSettings,
+  slack,
+  workspaces,
 }: {
   section: SettingsSection;
   settings: SettingsController;
@@ -53,10 +58,12 @@ export function SettingsPage({
   updates: UpdatesController;
   releaseNotes: ReleaseNotesController;
   notificationSettings: NotificationSettingsController;
+  slack: SlackController;
+  workspaces: WorkspacesController;
 }) {
   const titleId = useId();
   const title = useRef<HTMLHeadingElement>(null);
-  const { label, description } = settingsSectionOf(section);
+  const { label, description, width } = settingsSectionOf(section);
   const subpage = settings.subpage;
   const releaseNotesButton = useRef<HTMLButtonElement>(null);
   const previousSubpage = useRef(subpage);
@@ -78,7 +85,9 @@ export function SettingsPage({
     <main aria-labelledby={titleId} className="flex min-w-0 flex-1 flex-col bg-background">
       <div aria-hidden="true" className="window-drag h-12 shrink-0" />
       <div className="min-h-0 flex-1 overflow-y-auto px-16 pt-4 pb-16">
-        <div className="flex w-full max-w-[600px] flex-col gap-8">
+        <div
+          className={`flex w-full flex-col gap-8 ${width === "wide" ? "max-w-[760px]" : "max-w-[600px]"}`}
+        >
           <div className="flex flex-col gap-1">
             {subpage === undefined ? null : (
               <button
@@ -118,6 +127,9 @@ export function SettingsPage({
               releaseNotesButton={releaseNotesButton}
               onOpenReleaseNotes={() => settings.showSubpage("release-notes")}
             />
+          ) : null}
+          {section === "slack" ? (
+            <SlackSettings slack={slack} workspaces={workspaces} accounts={accounts} />
           ) : null}
           {section === "updates" && subpage === "release-notes" ? (
             <ReleaseNotesList

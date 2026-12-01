@@ -1,5 +1,5 @@
 import { ChevronLeftIcon } from "lucide-react";
-import type { KeyboardEvent } from "react";
+import { type KeyboardEvent, useId } from "react";
 import {
   type SettingsSection,
   settingsSectionIds,
@@ -10,16 +10,20 @@ import type { SettingsController } from "../lib/useSettings.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
-import { pageButtonClass, sidebarBodyClass } from "./sidebar.tsx";
+import { cn } from "../lib/utils.ts";
+import { pageButtonClass, sectionHeadingClass, sidebarBodyClass } from "./sidebar.tsx";
 import { UpdateDot } from "./update-dot.tsx";
 
 /**
  * The sidebar column while Settings is open, in place of the workspace's:
  * Back (to the workspace on screen), the "Settings" heading, and the list
- * of sections, which look like the sidebar's pages. Updates carries the
- * clay dot while an update is ready or available. Tab reaches each row;
- * the arrow keys, Home and End move between them. It fills the sidebar
- * column, which keeps the workspace's sidebar mounted, hidden, beside it.
+ * of sections, which look like the sidebar's pages: the app's, then,
+ * under the selected workspace's name, that workspace's (Slack), shown
+ * only while a workspace is selected. Updates carries the clay dot while
+ * an update is ready or available. Tab reaches each row; the arrow keys,
+ * Home and End move between them, across both groups. It fills the
+ * sidebar column, which keeps the workspace's sidebar mounted, hidden,
+ * beside it.
  */
 export function SettingsSidebar({
   section,
@@ -35,6 +39,7 @@ export function SettingsSidebar({
 }) {
   const selected = findSelectedEntry(workspaces.view);
   const updateBadge = updateBadgeOf(updates.view);
+  const workspaceGroupId = useId();
   return (
     <aside aria-label="Settings" className={sidebarBodyClass}>
       <div className="flex flex-col gap-3">
@@ -52,34 +57,83 @@ export function SettingsSidebar({
           Settings
         </h2>
       </div>
-      <nav aria-label="Settings sections" className="flex min-h-0 flex-col overflow-y-auto">
-        <ul className="flex flex-col gap-0.5" onKeyDown={moveBetweenRows}>
-          {settingsSectionIds.map((id) => {
-            const { label, icon: Icon } = settingsSectionOf(id);
-            const badge = id === "updates" ? updateBadge : null;
-            return (
-              <li key={id}>
-                <button
-                  type="button"
-                  aria-current={section === id ? "page" : undefined}
-                  onClick={() => settings.open(id)}
-                  className={pageButtonClass}
-                >
-                  <Icon aria-hidden="true" />
-                  {label}
-                  {badge === null ? null : (
-                    <>
-                      <span className="sr-only">, {badge}</span>
-                      <UpdateDot className="ml-auto" />
-                    </>
-                  )}
-                </button>
-              </li>
-            );
-          })}
+      <nav
+        aria-label="Settings sections"
+        className="flex min-h-0 flex-col overflow-y-auto"
+        onKeyDown={moveBetweenRows}
+      >
+        <ul className="flex flex-col gap-0.5">
+          {settingsSectionIds
+            .filter((id) => settingsSectionOf(id).group === undefined)
+            .map((id) => (
+              <SectionRow
+                key={id}
+                id={id}
+                current={section === id}
+                badge={id === "updates" ? updateBadge : null}
+                settings={settings}
+              />
+            ))}
         </ul>
+        {selected === undefined ? null : (
+          <>
+            <h3
+              id={workspaceGroupId}
+              className={cn(sectionHeadingClass, "truncate px-2 pt-4 pb-1.5")}
+            >
+              {selected.workspace.name}
+            </h3>
+            <ul aria-labelledby={workspaceGroupId} className="flex flex-col gap-0.5">
+              {settingsSectionIds
+                .filter((id) => settingsSectionOf(id).group === "workspace")
+                .map((id) => (
+                  <SectionRow
+                    key={id}
+                    id={id}
+                    current={section === id}
+                    badge={null}
+                    settings={settings}
+                  />
+                ))}
+            </ul>
+          </>
+        )}
       </nav>
     </aside>
+  );
+}
+
+/** One section's row: its icon and label, with the clay dot's words when `badge` says so. */
+function SectionRow({
+  id,
+  current,
+  badge,
+  settings,
+}: {
+  id: SettingsSection;
+  current: boolean;
+  badge: string | null;
+  settings: SettingsController;
+}) {
+  const { label, icon: Icon } = settingsSectionOf(id);
+  return (
+    <li>
+      <button
+        type="button"
+        aria-current={current ? "page" : undefined}
+        onClick={() => settings.open(id)}
+        className={pageButtonClass}
+      >
+        <Icon aria-hidden="true" />
+        {label}
+        {badge === null ? null : (
+          <>
+            <span className="sr-only">, {badge}</span>
+            <UpdateDot className="ml-auto" />
+          </>
+        )}
+      </button>
+    </li>
   );
 }
 
@@ -100,7 +154,7 @@ function rowAfterKey(key: string, current: number, count: number): number | unde
 }
 
 /** ArrowUp and ArrowDown move the focus to the row above or below; Home and End to the ends. */
-function moveBetweenRows(event: KeyboardEvent<HTMLUListElement>) {
+function moveBetweenRows(event: KeyboardEvent<HTMLElement>) {
   const rows = [...event.currentTarget.querySelectorAll("button")];
   const current = rows.findIndex((row) => row === document.activeElement);
   const next = current === -1 ? undefined : rowAfterKey(event.key, current, rows.length);

@@ -10,6 +10,7 @@ import { useMessages } from "../lib/useMessages.ts";
 import { useNotificationSettings } from "../lib/useNotificationSettings.ts";
 import { useReleaseNotes } from "../lib/useReleaseNotes.ts";
 import { useSettings } from "../lib/useSettings.ts";
+import { useSlack } from "../lib/useSlack.ts";
 import { useUnread } from "../lib/useUnread.ts";
 import { useUpdates } from "../lib/useUpdates.ts";
 import { useWorkspacePage } from "../lib/useWorkspacePage.ts";
@@ -50,6 +51,7 @@ export function AppShell() {
   const releaseNotes = useReleaseNotes();
   const appearance = useAppearance();
   const notificationSettings = useNotificationSettings();
+  const slack = useSlack();
   const composerChoices = useComposerChoices();
   const pages = useWorkspacePage(findSelectedEntry(workspaces.view));
   const workspaceSidebar = useRef<HTMLElement>(null);
@@ -144,6 +146,8 @@ export function AppShell() {
           updates={updates}
           releaseNotes={releaseNotes}
           notificationSettings={notificationSettings}
+          slack={slack}
+          workspaces={workspaces}
         />
       ) : null}
       <JoinDialog

@@ -115,6 +115,12 @@
    */
   --shadow-menu-sm: 0px 4px 16px #37352f1a;
   /*
+   * The dot of a link that works, such as "Connected" beside a workspace's
+   * Slack (slack-settings.tsx): the design's green, a step deeper than
+   * --online, which means a person is there.
+   */
+  --connected: #2f7d4f;
+  /*
    * Both clays are the design's own values. White 11px text on them is
    * below WCAG AA (about 4.2:1 here, 3.1:1 in dark): a known choice, and
    * every mark also says itself in words to screen readers.
@@ -149,12 +155,15 @@
   --mention-highlight: #3d2f1a;
   /* Black, as --shadow-md is in dark: a light shadow does not read there. */
   --shadow-menu-sm: 0px 4px 16px #00000066;
+  /* Lighter, so it stands out on the dark page. */
+  --connected: #4cc47e;
   color-scheme: dark;
 }
 
 @theme inline {
   --font-display: var(--font-display);
   --color-online: var(--online);
+  --color-connected: var(--connected);
   --color-away: var(--away);
   --color-avatar-1: var(--avatar-1);
   --color-avatar-2: var(--avatar-2);

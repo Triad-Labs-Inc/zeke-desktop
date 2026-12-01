@@ -298,18 +298,24 @@ describe("The Settings sidebar", () => {
     expect(within(sidebar).getByRole("button", { name: `Back to ${engine.name}` })).toBeTruthy();
     expect(within(sidebar).getByRole("heading", { name: "Settings" })).toBeTruthy();
     const rows = within(sectionList()).getAllByRole("button");
+    // The app's sections, then the selected workspace's, under its name.
     expect(rows.map((each) => each.textContent)).toEqual([
       "General",
       "Notifications",
       "Accounts",
       "Updates",
+      "Slack",
     ]);
     expect(rows.map((each) => each.getAttribute("aria-current"))).toEqual([
       "page",
       null,
       null,
       null,
+      null,
     ]);
+    expect(within(sectionList()).getByRole("list", { name: engine.name }).textContent).toBe(
+      "Slack",
+    );
 
     await user.click(row("Accounts"));
     const page = await settingsPage("Accounts");
@@ -335,16 +341,18 @@ describe("The Settings sidebar", () => {
     expect(document.activeElement).toBe(row("Accounts"));
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(row("Updates"));
-    // The last row stays the last, and the first the first.
+    // On into the workspace's group, whose last row stays the last.
     await user.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(row("Updates"));
-    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}");
+    expect(document.activeElement).toBe(row("Slack"));
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(row("Slack"));
+    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}");
     expect(document.activeElement).toBe(row("General"));
     await user.keyboard("{Home}");
     expect(document.activeElement).toBe(row("General"));
     await user.keyboard("{End}");
-    expect(document.activeElement).toBe(row("Updates"));
-    await user.keyboard("{ArrowUp}{Enter}");
+    expect(document.activeElement).toBe(row("Slack"));
+    await user.keyboard("{ArrowUp}{ArrowUp}{Enter}");
     expect(await settingsPage("Accounts")).toBeTruthy();
   });
 

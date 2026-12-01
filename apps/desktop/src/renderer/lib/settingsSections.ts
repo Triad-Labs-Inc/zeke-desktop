@@ -1,23 +1,26 @@
-import {
-  BellIcon,
-  CircleArrowUpIcon,
-  type LucideIcon,
-  SettingsIcon,
-  UsersIcon,
-} from "lucide-react";
+import { BellIcon, CircleArrowUpIcon, SettingsIcon, UsersIcon } from "lucide-react";
+import type { ComponentType, SVGProps } from "react";
+import { SlackMark } from "../components/slack-mark.tsx";
 
 /** What the list and the page show of one section of Settings. */
 export interface SettingsSectionEntry {
   readonly label: string;
-  readonly icon: LucideIcon;
+  readonly icon: ComponentType<SVGProps<SVGSVGElement>>;
   /** The line under the page title, for a section that needs one. */
   readonly description?: string;
+  /**
+   * `workspace` for a section of the selected workspace's, listed under
+   * its name and only while one is selected; the others are the app's.
+   */
+  readonly group?: "workspace";
+  /** `wide` for a section whose content needs 760 pixels, not 600. */
+  readonly width?: "wide";
 }
 
 /**
- * The sections of Settings, by id, in the order the list shows them.
- * Adding a section is one entry here and its content in
- * `settings-page.tsx`.
+ * The sections of Settings, by id, in the order the list shows them: the
+ * app's, then the selected workspace's. Adding a section is one entry
+ * here and its content in `settings-page.tsx`.
  */
 const settingsSections = {
   general: { label: "General", icon: SettingsIcon },
@@ -28,6 +31,13 @@ const settingsSections = {
     description: "The Google accounts signed in to Zeke on this computer.",
   },
   updates: { label: "Updates", icon: CircleArrowUpIcon },
+  slack: {
+    label: "Slack",
+    icon: SlackMark,
+    description: "Choose which Slack channels appear in Zeke. Messages go both ways.",
+    group: "workspace",
+    width: "wide",
+  },
 } satisfies Record<string, SettingsSectionEntry>;
 
 export type SettingsSection = keyof typeof settingsSections;
