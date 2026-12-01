@@ -1225,3 +1225,24 @@ export function installDialogShims() {
     }),
   );
 }
+
+/** The text of the elements an `aria-labelledby` or `aria-describedby` names, or `null` for none. */
+const textOfIds = (ids: string | null) =>
+  ids === null
+    ? null
+    : ids
+        .split(" ")
+        .map((id) => document.getElementById(id)?.textContent ?? "")
+        .join(" ");
+
+/**
+ * A menu item as a person hears it: its name, then ", " and its
+ * description when it has one (`DropdownMenuItem`'s `description`, read
+ * through its `aria-labelledby` and `aria-describedby`), for comparing a
+ * whole menu in order.
+ */
+export function menuItemWords(item: Element): string {
+  const name = textOfIds(item.getAttribute("aria-labelledby")) ?? item.textContent ?? "";
+  const description = textOfIds(item.getAttribute("aria-describedby"));
+  return description === null ? name : `${name}, ${description}`;
+}

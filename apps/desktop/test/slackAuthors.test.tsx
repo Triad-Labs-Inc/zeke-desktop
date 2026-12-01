@@ -19,6 +19,7 @@ import {
   emptyView,
   emptyWorkspaces,
   installDialogShims,
+  menuItemWords,
   stubZeke,
 } from "./fakeZeke.tsx";
 
@@ -417,10 +418,16 @@ describe("a moderator's More menu on a message from Slack", () => {
     await user.click(within(bar).getByRole("button", { name: "More" }));
     const menu = await screen.findByRole("menu");
     const items = within(menu).getAllByRole("menuitem");
-    expect(items.map((item) => item.textContent)).toEqual([
+    expect(items.map(menuItemWords)).toEqual([
       "Copy text",
       `Delete message…, ${slackMessageRefusal}`,
     ]);
+    expect(
+      within(menu).getByRole("menuitem", {
+        name: "Delete message…",
+        description: slackMessageRefusal,
+      }),
+    ).toBe(items[1]);
     expect(items[1]!.getAttribute("aria-disabled")).toBe("true");
     await user.click(items[1]!);
     expect(screen.queryByRole("alertdialog")).toBeNull();

@@ -146,9 +146,12 @@ export function MessageActionButton({
 /**
  * The bar's More button and its menu, last in the bar. Its items come in
  * as children: `DropdownMenuItem`s (with a `DropdownMenuShortcut` for a
- * key's hint, `variant="destructive"` for one that deletes) and
- * `DropdownMenuSeparator`s between groups. While the menu is open, its
- * row keeps the bar wherever the pointer goes.
+ * key's hint while the item is on, a `description` for why it is off,
+ * `variant="destructive"` for one that deletes) and
+ * `DropdownMenuSeparator`s between groups. The menu is 232 wide; a
+ * description wraps under its item, which grows to hold it, and the menu
+ * keeps to the room ui-sdk says it has on screen (`DropdownMenuContent`).
+ * While the menu is open, its row keeps the bar wherever the pointer goes.
  */
 export function MessageMoreMenu({
   messageId,

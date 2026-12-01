@@ -654,6 +654,13 @@ UI SDK traps:
   in `test/fakeZeke.tsx`. The select's list and the dropdown menu work
   there with the same shims (the menu's arrow keys need
   `scrollIntoView`).
+- A disabled menu item's reason goes in `DropdownMenuItem`'s
+  `description` (a wrapping line under the label, read as the item's
+  description), never in a `DropdownMenuShortcut`: a second column runs
+  off the menu. The content keeps to `--available-width` and
+  `--available-height`, and UI SDK flips and shifts it on screen
+  (`collisionPadding`). Its typeahead matches the label alone (UI SDK's
+  `label`).
 - An alert dialog's confirming button (`AlertDialogAction`) takes the call
   as its `action`: the dialog stays open, the button pending, until the
   returned Promise settles.
@@ -4466,6 +4473,13 @@ maintainer to confirm, following `docs/operations/slack-app.md` and
   the tags and profile cards, "Copying history", the locked message box,
   "Not sent to Slack", "Copying from Slack…" and "In Slack" cards, and
   the read marks line) in a real window, in both themes.
+
+The message More menu's descriptions (a disabled item's reason under
+it, `DropdownMenuItem`'s `description`) have run only in jsdom: the menu
+near the window's top right and right edge (flipped and shifted on
+screen, the description wrapping inside its 232 pixels), and VoiceOver
+reading the description after the item's name, are for a maintainer to
+confirm in a real window on a Mac.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

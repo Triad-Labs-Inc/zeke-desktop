@@ -307,9 +307,13 @@ describe("Edit message in More", () => {
     const list = await mainList();
     const user = userEvent.setup();
     const menu = await openMore(user, rowOf(list, "Ask"));
-    const item = within(menu).getByRole("menuitem", { name: /Edit message/ });
+    const item = within(menu).getByRole("menuitem", {
+      name: "Edit message",
+      description: "You are offline",
+    });
     expect(item.getAttribute("aria-disabled")).toBe("true");
-    expect(item.textContent).toContain("You are offline");
+    // The key's hint shows only while the item is on.
+    expect(item.getAttribute("aria-keyshortcuts")).toBeNull();
     await user.click(item);
     expect(queryEditBox()).toBeNull();
     await user.keyboard("{Escape}");
@@ -324,9 +328,9 @@ describe("Edit message in More", () => {
     const list = await mainList();
     const user = userEvent.setup();
     let menu = await openMore(user, rowOf(list, "Ask"));
-    expect(within(menu).getByRole("menuitem", { name: /Edit message/ }).textContent).toContain(
-      "You are offline",
-    );
+    expect(
+      within(menu).getByRole("menuitem", { name: "Edit message", description: "You are offline" }),
+    ).toBeTruthy();
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     act(() => {
@@ -334,9 +338,12 @@ describe("Edit message in More", () => {
       zeke.pushMessages(messagesView({ editAvailability: "unconfirmed" }));
     });
     menu = await openMore(user, rowOf(list, "Ask"));
-    expect(within(menu).getByRole("menuitem", { name: /Edit message/ }).textContent).toContain(
-      "Checking your sign-in",
-    );
+    expect(
+      within(menu).getByRole("menuitem", {
+        name: "Edit message",
+        description: "Checking your sign-in",
+      }),
+    ).toBeTruthy();
   });
 });
 

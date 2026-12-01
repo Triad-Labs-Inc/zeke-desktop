@@ -29,3 +29,15 @@ export const RowsBlockedContext = createContext<RowsBlocked>({
 
 /** The list's {@link RowsBlocked}. */
 export const useRowsBlocked = (): RowsBlocked => useContext(RowsBlockedContext);
+
+/**
+ * The More menu's own line for why its Delete is off on someone else's
+ * message in a channel synced with Slack, in place of
+ * `slackModeratorRefusal`, which the server answers and which runs to four
+ * lines in the 232-pixel menu. Every other reason the menu shows fits in
+ * about two lines there and is shown as it is written: "You are offline",
+ * "Checking your sign-in", `slackAccountNeededRefusal` (the locked
+ * channel's) and `slackMessageRefusal`. A new reason longer than those
+ * gets a short line of its own here.
+ */
+export const slackModeratorMenuReason = "Synced with Slack: only the author can delete it.";
