@@ -1288,4 +1288,29 @@ describe("messages from Slack in the cache", () => {
     );
     reopened.close();
   });
+
+  it("take a Slack author's new name from a copy of the same change, never from an older one", () => {
+    const { database } = openFile();
+    const fromSlack = (name: string, change: number): Message => ({
+      ...written(1),
+      author: null,
+      slackAuthor: { ...dana, name },
+      fromSlack: true,
+      change,
+    });
+    const nameRead = () =>
+      cachedMessages(database.newestMessages(engine, generalId, 50))[0]?.slackAuthor?.name;
+    database.saveMessages(engine, generalId, pageAt([fromSlack("Dana Okafor", 1)], 1, 0));
+    // Renamed in Slack: no change moved, a page read again brings it.
+    database.saveMessages(engine, generalId, pageAt([fromSlack("Dana Okafor-Reyes", 1)], 1, 0));
+    assert.strictEqual(nameRead(), "Dana Okafor-Reyes");
+    // The newest page read only for its summaries brings it too.
+    database.saveSummaries(engine, generalId, [fromSlack("Dana Reyes", 1)]);
+    assert.strictEqual(nameRead(), "Dana Reyes");
+    // An older copy (a smaller change) changes nothing.
+    database.saveSummaries(engine, generalId, [fromSlack("Old name", 0)]);
+    database.saveMessages(engine, generalId, pageAt([fromSlack("Old name", 0)], 1, 0));
+    assert.strictEqual(nameRead(), "Dana Reyes");
+    database.close();
+  });
 });

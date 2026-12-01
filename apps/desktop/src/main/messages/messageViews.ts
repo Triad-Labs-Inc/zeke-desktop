@@ -339,13 +339,38 @@ export const newerMessage = (
     const thread = summaryAfterCopy(known, incoming, accountId, dropped);
     return thread === incoming.thread ? incoming : { ...incoming, thread };
   }
-  const base =
+  const excerpted =
     incoming.reply === null || known.reply === null ? known : withExcerptOf(known, incoming.reply);
+  const base =
+    incoming.change === known.change ? withSlackAuthorOf(excerpted, incoming) : excerpted;
   if (!bringsSummaryWhole(known, incoming, dropped)) {
     return base;
   }
   const thread = outrightSummary(incoming.thread, known.thread, accountId);
   return thread === base.thread ? base : { ...base, thread };
+};
+
+/**
+ * `message` with the Slack author of `copy`, a copy of the same `change`:
+ * a rename in Slack moves no `change`, so the newest read brings the name.
+ * Only between two copies that both have one (a match or a detach moves
+ * `change`); `message` itself when nothing differs.
+ */
+export const withSlackAuthorOf = (
+  message: MessageViewEncoded,
+  copy: MessageViewEncoded,
+): MessageViewEncoded => {
+  const known = message.slackAuthor;
+  const read = copy.slackAuthor;
+  return known === undefined ||
+    read === undefined ||
+    (known.slackPersonId === read.slackPersonId &&
+      known.name === read.name &&
+      known.kind === read.kind &&
+      known.company === read.company &&
+      known.hasPicture === read.hasPicture)
+    ? message
+    : { ...message, slackAuthor: read };
 };
 
 /** `message`, a reply, with the excerpt of `reply`; `message` itself when it has it already. */

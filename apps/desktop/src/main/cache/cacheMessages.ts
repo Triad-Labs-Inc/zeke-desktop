@@ -178,9 +178,9 @@ export const messageRowStatements = {
   // delete, a reaction): its text, `edited_at`, author, `deleted_at` and
   // files and `files_not_copied` (a delete takes them away), and its
   // mentions and reactions. Of
-  // the same `change`, it keeps everything but its mentions and
-  // reactions, which follow the newest read: a named person's name can
-  // change. An
+  // the same `change`, it keeps everything but its mentions, reactions
+  // and Slack author, which follow the newest read: a named person's
+  // name, and a Slack person's, can change without a `change`. An
   // older copy changes nothing of those. Its summary is taken whole only
   // when `?26` says so (`summaryGoesWhole`, decided in `insert`). A reply's
   // excerpt follows the newest read whatever its `change`: it is its
@@ -198,7 +198,7 @@ export const messageRowStatements = {
       text = iif(excluded.change > change, excluded.text, text),
       edited_at = iif(excluded.change > change, excluded.edited_at, edited_at),
       author_id = iif(excluded.change > change, excluded.author_id, author_id),
-      slack_author = iif(excluded.change > change, excluded.slack_author, slack_author),
+      slack_author = iif(excluded.change >= change, excluded.slack_author, slack_author),
       open_in_slack = iif(excluded.change > change, excluded.open_in_slack, open_in_slack),
       from_slack = iif(excluded.change > change, excluded.from_slack, from_slack),
       deleted_at = iif(excluded.change > change, excluded.deleted_at, deleted_at),
@@ -218,7 +218,7 @@ export const messageRowStatements = {
       AND (excluded.change > change OR ?26 = 1
         OR (excluded.change = change
           AND (mentions IS NOT excluded.mentions OR mentions_reader IS NOT excluded.mentions_reader
-            OR reactions IS NOT excluded.reactions))
+            OR reactions IS NOT excluded.reactions OR slack_author IS NOT excluded.slack_author))
         OR parent_excerpt IS NOT excluded.parent_excerpt
         OR parent_excerpt_cut IS NOT excluded.parent_excerpt_cut)`,
   // What a row of the run holds now, for a copy about to be written over it.
@@ -260,6 +260,13 @@ export const messageRowStatements = {
       AND (last_reply_sequence IS NULL OR last_reply_sequence < ?)
       AND NOT EXISTS (SELECT 1 FROM messages d
         WHERE d.run_id = ? AND d.sequence = ? AND d.deleted_at IS NOT NULL)`,
+  // A Slack author renamed in Slack, from a page read again: their name
+  // moves no `change`, so the copy of the same `change` brings it. Only on
+  // a row that has one, so a match or a detach (which move `change`) is
+  // left to the copies that carry them.
+  slackAuthorFollow: `UPDATE messages SET slack_author = ?
+    WHERE run_id = ? AND sequence = ? AND message_id = ? AND change = ?
+      AND slack_author IS NOT NULL AND slack_author IS NOT ?`,
   // Only forward, each on its own, and only on a parent.
   seenForward: `UPDATE messages
     SET thread_following = max(thread_following, ?), thread_seen = max(thread_seen, ?)
@@ -429,6 +436,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
     parent: database.prepare(messageRowStatements.parent),
     insert: database.prepare(messageRowStatements.insert),
     summaryForward: database.prepare(messageRowStatements.summaryForward),
+    slackAuthorFollow: database.prepare(messageRowStatements.slackAuthorFollow),
     seenForward: database.prepare(messageRowStatements.seenForward),
     seenById: database.prepare(messageRowStatements.seenById),
     setKnownFrom: database.prepare(messageRowStatements.setKnownFrom),
@@ -724,9 +732,32 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
   const parentRow = (runId: string, parent: { readonly id: string; readonly sequence: number }) =>
     statements.parent.get(runId, parent.sequence, parent.id);
 
+  /**
+   * Gives each row the run `runId` holds of `messages`, at the same
+   * `change`, the Slack author that copy carries: a rename in Slack moves
+   * no `change` (see `slackAuthorFollow`).
+   */
+  const followSlackAuthors = (runId: string, messages: ReadonlyArray<Message>) => {
+    for (const message of messages) {
+      const column = slackAuthorColumnOf(message);
+      if (column !== null) {
+        statements.slackAuthorFollow.run(
+          column,
+          runId,
+          message.sequence,
+          message.id,
+          message.change ?? 0,
+          column,
+        );
+      }
+    }
+  };
+
   return {
     /** Moves forward, on the parents the run `runId` holds, every summary `messages` tell of. */
     moveSummariesForward,
+
+    followSlackAuthors,
 
     /**
      * Copies of `messages` read after a change: each row the run `runId`

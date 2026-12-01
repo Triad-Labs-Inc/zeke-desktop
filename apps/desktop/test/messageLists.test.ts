@@ -42,6 +42,7 @@ import {
   startCheckForNewer,
   startNewestLoad,
   startOlderLoad,
+  withSlackAuthorsFrom,
 } from "../src/main/messages/messageLists.ts";
 import {
   markOffline,
@@ -960,5 +961,24 @@ describe("the cached channels not on screen", () => {
     expect(endsCachedPass(new WorkspaceNotFound({ message: "No." }))).toBe(true);
     expect(endsCachedPass(new ServerUnreachable({ reason: "unexpected-answer" }))).toBe(false);
     expect(endsCachedPass(new ChannelNotFound({ message: "No." }))).toBe(false);
+  });
+});
+
+describe("withSlackAuthorsFrom", () => {
+  const fromSlack = (sequence: number, name: string, change = 0): Message => ({
+    ...message(sequence, { author: null }),
+    slackAuthor: { slackPersonId: "s-dana", name, kind: "person", company: null, hasPicture: false },
+    change,
+  });
+
+  it("gives the loaded copies of the same change a Slack author's new name, and nothing else", () => {
+    const loaded = loadedWith(page([fromSlack(1, "Dana Okafor"), message(2)], 2, false));
+    const renamed = withSlackAuthorsFrom(loaded, general, [fromSlack(1, "Dana Reyes")]);
+    expect(renamed.channel?.messages[0]?.slackAuthor?.name).toBe("Dana Reyes");
+    expect(renamed.channel?.messages[1]).toBe(loaded.channel?.messages[1]);
+    // Another change, another channel or the same name: the very same state.
+    expect(withSlackAuthorsFrom(loaded, general, [fromSlack(1, "Old", 1)])).toBe(loaded);
+    expect(withSlackAuthorsFrom(loaded, design, [fromSlack(1, "Dana Reyes")])).toBe(loaded);
+    expect(withSlackAuthorsFrom(loaded, general, [fromSlack(1, "Dana Okafor")])).toBe(loaded);
   });
 });

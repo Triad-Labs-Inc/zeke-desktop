@@ -3513,7 +3513,12 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   neutral colour and square for an app, in the People tab and in
   messages alike.
 - A message from someone only in Slack carries `slackAuthor` in its view
-  (kept by the cache, layout 14): the row shows their name, the "Slack"
+  (kept by the cache, layout 14; a rename in Slack moves no `change`, so
+  a copy of the same `change` brings the new name, in the state and the
+  cache, and the newest page read again after each live open and passed
+  check does: `withSlackAuthorOf`, `followSlackAuthors`): the row shows
+  their name (or "Slack user", "Slack app" when Slack gave none,
+  `slackAuthorNameOf`, also a notification's title), the "Slack"
   tag (an app: "Slack app" and a square picture), their company, and no
   online dot; its name and picture open the list's one profile card
   (`SlackProfiles` in `slack-profile.tsx`), whose "Invite to Zeke" shows

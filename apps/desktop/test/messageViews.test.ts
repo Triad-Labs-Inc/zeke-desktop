@@ -374,3 +374,22 @@ describe("a Slack author's name", () => {
     expect(toMessageView(fromSlack("", "app"), "ada").slackAuthor?.name).toBe("Slack app");
   });
 });
+
+describe("a Slack author renamed in Slack", () => {
+  const fromSlack = (name: string, change: number): Message => ({
+    ...message(1),
+    author: null,
+    slackAuthor: { slackPersonId: "s-dana", name, kind: "person", company: null, hasPicture: false },
+    change,
+  });
+
+  it("takes the name of the newest copy of the same change, never of an older one", () => {
+    const known = toMessageView(fromSlack("Dana Okafor", 2), "ada");
+    const renamed = newerMessage(known, toMessageView(fromSlack("Dana Reyes", 2), "ada"), "ada", new Map());
+    expect(renamed.slackAuthor?.name).toBe("Dana Reyes");
+    const older = newerMessage(known, toMessageView(fromSlack("Old name", 1), "ada"), "ada", new Map());
+    expect(older).toBe(known);
+    // Nothing differs: the same object, so no row renders again.
+    expect(newerMessage(known, toMessageView(fromSlack("Dana Okafor", 2), "ada"), "ada", new Map())).toBe(known);
+  });
+});

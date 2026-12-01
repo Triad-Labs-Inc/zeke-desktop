@@ -920,19 +920,27 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
       }),
 
     /**
-     * The person has seen the thread of `parentMessageId` in the channel up
-     * to `sequence`: moved forward on its parent in the channel's cached
-     * run, if the run holds it (see `moveSeenForward` in
-     * `cacheMessages.ts`). One small statement; the queue is not touched.
+     * A page read again for what moves without a `change`: its thread
+     * summaries, moved forward on the parents the channel's cached run
+     * holds, and its Slack authors' names on the rows of the same
+     * `change` (`moveSummariesForward`, `followSlackAuthors` in
+     * `cacheMessages.ts`). Nothing is added; the queue is not touched.
      */
     saveSummaries: (workspaceId: string, channelId: string, messages: ReadonlyArray<Message>) =>
       inTransaction(database, () => {
         const run = runOf(workspaceId, channelId);
         if (run !== undefined) {
           rows.moveSummariesForward(run.runId, messages);
+          rows.followSlackAuthors(run.runId, messages);
         }
       }),
 
+    /**
+     * The person has seen the thread of `parentMessageId` in the channel up
+     * to `sequence`: moved forward on its parent in the channel's cached
+     * run, if the run holds it (see `moveSeenForward` in
+     * `cacheMessages.ts`). One small statement; the queue is not touched.
+     */
     saveThreadSeen: (
       workspaceId: string,
       channelId: string,
