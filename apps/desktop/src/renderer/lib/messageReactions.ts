@@ -1,3 +1,4 @@
+import { slackAccountNeededRefusal } from "@zeke/shared/workspacePermissions";
 import type { MessageReactionView, ReactionFailureView, ReactionProblem } from "@zeke/shared";
 import { maxReactionsPerMessage, reactionEmojiOf } from "@zeke/shared/reactionEmoji";
 
@@ -246,6 +247,7 @@ const problemSentences: Readonly<Record<Exclude<ReactionProblem, "not-done">, st
   "person-left": "This person is no longer in the workspace.",
   "too-many": `${reactionsFullReason}.`,
   "too-fast": "You are reacting too fast. Try again in a moment.",
+  "slack-account": `${slackAccountNeededRefusal}.`,
 };
 
 /**

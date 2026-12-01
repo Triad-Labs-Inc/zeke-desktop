@@ -9,6 +9,7 @@ import {
   type EncryptedSlackToken,
   endSlackConnectAttempt,
   findSlackAccountToken,
+  findSlackJobToken,
   findSlackChannelRow,
   findSlackConnectFinish,
   findSlackLinkToRead,
@@ -42,6 +43,7 @@ import {
   type SlackChannelEvent,
   type SlackLinkMade,
   type SlackLinkToRead,
+  type SlackJob,
   type SlackReadToken,
   type SlackConnectionDetails,
   type SlackPeopleSummary,
@@ -142,6 +144,7 @@ import {
   makeSlackHistory,
 } from "./slack/slackHistory.ts";
 import { type InboxResult, makeSlackInbound } from "./slack/slackInbound.ts";
+import { makeSlackOutbound, type OutboundResult } from "./slack/slackOutbound.ts";
 import type { SlackWork } from "./slack/slackWork.ts";
 
 /**
@@ -704,6 +707,21 @@ export class Slack extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<InboxResult>>;
 
     /**
+     * The jobs Zeke's writes in channels synced with Slack left
+     * (`slack/slackOutbound.ts`), as the live queue's consumer: works one
+     * batch's and answers when each queue message should come back.
+     */
+    readonly takeOutbound: (
+      jobIds: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyArray<OutboundResult>>;
+
+    /**
+     * Hands the jobs a Zeke write just saved (`slackJobId`) to the live
+     * queue. Never fails: a job not sent waits for the hourly sweep.
+     */
+    readonly sendToSlack: (jobIds: ReadonlyArray<string>) => Effect.Effect<void>;
+
+    /**
      * The hourly sweep of the inbox: sends the queue the rows that have not
      * moved for a while, and deletes the rows done with three days ago,
      * each bounded (`slack/slackInbox.ts`). Logs a
@@ -762,6 +780,9 @@ export class Slack extends Context.Service<
     receiveEvent: () => Effect.succeed(false),
     takeEvents: (rowIds) =>
       Effect.succeed(rowIds.map((rowId) => ({ rowId, retryInSeconds: null }))),
+    takeOutbound: (jobIds) =>
+      Effect.succeed(jobIds.map((jobId) => ({ jobId, retryInSeconds: null }))),
+    sendToSlack: () => Effect.void,
     sweepInbox: Effect.void,
     rewriteAuthors: () => Effect.void,
     takeHistoryStep: () => Effect.succeed({ kind: "ended" }),
@@ -1115,6 +1136,41 @@ export class Slack extends Context.Service<
             ),
           ),
         ),
+    });
+
+    /**
+     * Runs `call` with a job's author's own stored token
+     * (`findSlackJobToken`): `None` without a connected account as the
+     * job's Slack user, or without the Slack app set up.
+     */
+    const withJobToken = <A>(
+      job: SlackJob,
+      call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
+    ) =>
+      Effect.gen(function* () {
+        if (setUp === undefined) {
+          return Option.none<A>();
+        }
+        const stored = yield* run(findSlackJobToken(job));
+        if (stored === undefined) {
+          return Option.none<A>();
+        }
+        return Option.some(
+          yield* withStoredToken(
+            setUp.tokenKeyBytes,
+            { workspaceId: job.workspaceId, userId: job.userId },
+            stored,
+            call,
+          ),
+        );
+      });
+
+    const outbound = makeSlackOutbound({
+      run,
+      slackApi,
+      rooms,
+      withJobToken,
+      enqueue: (jobIds) => options.work.enqueueOutbound(jobIds),
     });
 
     const inbox = makeSlackInbox({
@@ -1704,6 +1760,10 @@ export class Slack extends Context.Service<
         run(markSlackAppUninstalled({ teamId })).pipe(Effect.catchTags(databaseFailures)),
 
       ...inbox,
+
+      takeOutbound: outbound.take,
+
+      sendToSlack: (jobIds) => options.work.enqueueOutbound(jobIds),
 
       takeHistoryStep: history.step,
 

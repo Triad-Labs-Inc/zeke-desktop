@@ -136,6 +136,7 @@ export const IpcChannel = {
   dismissReactionFailure: "messages:dismiss-reaction-failure",
   openMessageLink: "messages:open-link",
   openInSlack: "messages:open-in-slack",
+  retrySlackSync: "messages:retry-slack-sync",
   /** Main to window: the messages of the channel on screen, or the notice, changed. */
   messagesChanged: "messages:changed",
   getLive: "live:get",
@@ -338,6 +339,7 @@ export const messagesChannels = [
   IpcChannel.dismissReactionFailure,
   IpcChannel.openMessageLink,
   IpcChannel.openInSlack,
+  IpcChannel.retrySlackSync,
 ] as const;
 
 export type MessagesChannel = (typeof messagesChannels)[number];
@@ -1021,6 +1023,17 @@ export interface ZekeApi {
    * Slack one. The window never names the address.
    */
   openInSlack(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+  ): Promise<MessagesViewEncoded>;
+  /**
+   * "Try again" on `messageId`, which the person wrote and which did not
+   * reach Slack (`slackNotSent`): the server sends it again as them. The
+   * line goes when the message's change comes back.
+   */
+  retrySlackSync(
     accountId: string,
     workspaceId: string,
     channelId: string,

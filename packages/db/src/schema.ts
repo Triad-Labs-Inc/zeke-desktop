@@ -16,6 +16,7 @@ import {
   previewKinds,
 } from "@zeke/shared/messageFileRules";
 import { slackUnlinkReasons } from "@zeke/shared/slackChannelLimits";
+import { slackNotSentReasons } from "@zeke/shared/slackNotSent";
 import { slackHistoryFailures, slackHistoryWaitings } from "@zeke/shared/slackHistoryFailures";
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import { grantableRoles } from "@zeke/shared/workspacePermissions";
@@ -125,6 +126,37 @@ export const slackHistoryHoldKinds = ["message", "thread"] as const;
 
 /** Where a message of a linked channel was first written (`slack_messages.origin`). */
 export const slackMessageOrigins = ["slack", "zeke"] as const;
+
+/**
+ * What a Zeke write asks Slack to do as its author
+ * (`slack_outbound.kind`): post a message, edit it, delete it, or set the
+ * author's reaction (added or taken back, as Zeke holds it when the job
+ * runs).
+ */
+export const slackOutboundKinds = ["post", "edit", "delete", "reaction"] as const;
+
+/**
+ * Where a job to Slack stands (`slack_outbound.state`): `queued` until it
+ * runs; `posting` while its call is out; `unknown` when the call went and
+ * no answer came back, so it may have reached Slack; `done`; `skipped`,
+ * when there was nothing to do (the link turned off, the message gone, a
+ * target never in Slack); `failed`, given up (`failure` says why), which
+ * the author sees as "Not sent to Slack" with Try again.
+ */
+export const slackOutboundStates = [
+  "queued",
+  "posting",
+  "unknown",
+  "done",
+  "skipped",
+  "failed",
+] as const;
+
+/**
+ * Why a job to Slack failed (`slack_outbound.failure`): the reasons and
+ * their words are `slackNotSent.ts` in `@zeke/shared`, for the window too.
+ */
+export const slackOutboundFailures = slackNotSentReasons;
 
 /**
  * One row per service. `checkDatabase` (behind `GET /health`) only reads
@@ -2388,5 +2420,119 @@ export const slackLiveReadsWaiting = pgTable(
   (table) => [
     primaryKey({ columns: [table.workspaceId, table.method] }),
     check("slack_live_reads_waiting_method_check", sql`${table.method} ~ '^[a-z]+\\.[A-Za-z.]+$'`),
+  ],
+);
+
+/**
+ * What Zeke writes to Slack as a member (`slackOutbound.ts` says the
+ * steps): one row per Zeke write in a channel synced with Slack, written in
+ * that write's own transaction, then its id handed to the live queue. A
+ * row names the message and its author; the text is read from the message
+ * when the job runs, so a later edit is what Slack gets.
+ *
+ * - `slack_user_id` is the author's own Slack user when they wrote: the
+ *   job posts only with that Slack user's token, never another's.
+ * - `sent_text` is the Slack text of a post while its call may be out
+ *   (`posting`, `unknown`, and `failed` after one may have gone), so the
+ *   event Slack sends for it is known for ours (`slack_outbound_echo_idx`);
+ *   it is emptied once the job is done or skipped.
+ * - `slack_ts` of a post still out is how far the read for it has got
+ *   (`saveLostPostProgress`), so a read cut short by Slack's limit goes on
+ *   where it stopped; once posted, the post's answer.
+ * - `posting_at` is when the call started, and with `done_at` it bounds
+ *   when Slack's events for it can arrive: an edit's or a reaction's event
+ *   in that span from the same Slack user is our own, never applied back.
+ * - `thread_ts` is the parent's Slack `ts` a reply was posted under, and
+ *   `slack_ts` the Slack message it acted on (a post's answer).
+ * - `reaction_on` is what a reaction job did: added (true) or took back.
+ * - `retried_at`: when the author last pressed Try again on it, never
+ *   cleared: while such a job is still to do, the author's read says it is
+ *   on its way (`slackPending`), and when it ends done or skipped it stamps
+ *   its message, so their app learns it went.
+ * - `author_retried`: the author pressed Try again since the job's last
+ *   call. A post whose call may have gone never posts again by itself; it
+ *   looks in Slack first, then posts only once its author asked.
+ */
+export const slackOutbound = pgTable(
+  "slack_outbound",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id").notNull(),
+    channelId: uuid("channel_id").notNull(),
+    linkId: uuid("link_id")
+      .notNull()
+      .references(() => slackLinks.id, { onDelete: "cascade" }),
+    messageId: uuid("message_id").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    slackUserId: text("slack_user_id").notNull(),
+    kind: text("kind", { enum: slackOutboundKinds }).notNull(),
+    emoji: text("emoji"),
+    reactionOn: boolean("reaction_on"),
+    authorRetried: boolean("author_retried").default(false).notNull(),
+    retriedAt: timestamp("retried_at", { withTimezone: true }),
+    state: text("state", { enum: slackOutboundStates }).default("queued").notNull(),
+    failure: text("failure", { enum: slackOutboundFailures }),
+    attempts: integer("attempts").default(0).notNull(),
+    nextTryAt: timestamp("next_try_at", { withTimezone: true }).defaultNow().notNull(),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    postingAt: timestamp("posting_at", { withTimezone: true }),
+    sentText: text("sent_text"),
+    threadTs: text("thread_ts"),
+    slackTs: text("slack_ts"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    doneAt: timestamp("done_at", { withTimezone: true }),
+  },
+  (table) => [
+    foreignKey({
+      name: "slack_outbound_message_fkey",
+      columns: [table.messageId, table.channelId],
+      foreignColumns: [messages.id, messages.channelId],
+    }).onDelete("cascade"),
+    // A message's jobs in order: a job waits for the earlier ones, and a
+    // page reads whether the reader's message failed to reach Slack.
+    index("slack_outbound_message_idx").on(table.messageId, table.createdAt),
+    // The posts whose call may be out, for the events Slack sends back.
+    index("slack_outbound_echo_idx")
+      .on(table.linkId, table.slackUserId)
+      .where(sql`${table.kind} = 'post' and ${table.sentText} is not null`),
+    // At most one post of a message still to do: Try again revives the
+    // failed one, and nothing else makes a second.
+    uniqueIndex("slack_outbound_open_post_idx")
+      .on(table.messageId)
+      .where(sql`${table.kind} = 'post' and ${table.state} in ('queued', 'posting', 'unknown')`),
+    // An author's posts still to do in a link, oldest first: a post waits
+    // for their earlier ones, so Slack holds them in Zeke's order.
+    index("slack_outbound_author_posts_idx")
+      .on(table.linkId, table.userId, table.createdAt)
+      .where(sql`${table.kind} = 'post' and ${table.state} in ('queued', 'posting', 'unknown')`),
+    // The sweep's jobs still to do, oldest due first.
+    index("slack_outbound_due_idx")
+      .on(table.nextTryAt)
+      .where(sql`${table.state} in ('queued', 'posting', 'unknown')`),
+    // The sweep's jobs done with, to delete after three days.
+    index("slack_outbound_done_idx")
+      .on(table.doneAt)
+      .where(sql`${table.state} in ('done', 'skipped')`),
+    check("slack_outbound_kind_check", sql`${table.kind} in ${valueList(slackOutboundKinds)}`),
+    check("slack_outbound_state_check", sql`${table.state} in ${valueList(slackOutboundStates)}`),
+    check(
+      "slack_outbound_failure_check",
+      sql`(${table.state} = 'failed') = (${table.failure} is not null)
+        and (${table.failure} is null or ${table.failure} in ${valueList(slackOutboundFailures)})`,
+    ),
+    check(
+      "slack_outbound_emoji_check",
+      sql`(${table.kind} = 'reaction') = (${table.emoji} is not null)
+        and octet_length(coalesce(${table.emoji}, 'x')) between 1 and 128`,
+    ),
+    check("slack_outbound_attempts_check", sql`${table.attempts} >= 0`),
+    check(
+      "slack_outbound_ts_check",
+      sql`(${table.slackTs} is null or ${table.slackTs} ~ '^[0-9]{1,12}\\.[0-9]{1,9}$')
+        and (${table.threadTs} is null or ${table.threadTs} ~ '^[0-9]{1,12}\\.[0-9]{1,9}$')`,
+    ),
+    check("slack_outbound_user_check", sql`${table.slackUserId} ~ '^[A-Z0-9]{2,32}$'`),
   ],
 );

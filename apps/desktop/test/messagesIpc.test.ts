@@ -199,6 +199,42 @@ describe("Messages IPC handlers", () => {
     }),
   );
 
+  it.effect("send to Slack again only a message on screen that shows as not sent, by its id", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, messageRoutes } = adaWorld();
+      const notSent = messageRoutes.post(general, ada, "Did not reach Slack");
+      messageRoutes.markSlackNotSent(notSent, ada, "unavailable");
+      const fine = messageRoutes.post(general, ada, "Reached Slack");
+      const asked = () =>
+        world.server.requests.filter((request) => request.path.endsWith("/slack-retry"));
+      yield* withHandlers(world, (handlers) =>
+        Effect.gen(function* () {
+          yield* handlers[IpcChannel.refreshMessages](undefined);
+          yield* waitForMessages((view) =>
+            (view.channel?.messages ?? []).some((message) => message.slackNotSent === true),
+          );
+          const onScreen = { accountId: ada.id, workspaceId: engine, channelId: general.id };
+          // A message that shows no line, one not held, another channel, and
+          // something that is no message reference: nothing is asked.
+          yield* handlers[IpcChannel.retrySlackSync]({ ...onScreen, messageId: fine.id });
+          yield* handlers[IpcChannel.retrySlackSync]({
+            ...onScreen,
+            messageId: crypto.randomUUID(),
+          });
+          yield* handlers[IpcChannel.retrySlackSync]({
+            ...onScreen,
+            channelId: crypto.randomUUID(),
+            messageId: notSent.id,
+          });
+          yield* handlers[IpcChannel.retrySlackSync]("not a message").pipe(Effect.ignore);
+          assert.strictEqual(asked().length, 0);
+          yield* handlers[IpcChannel.retrySlackSync]({ ...onScreen, messageId: notSent.id });
+        }),
+      );
+      assert.strictEqual(asked().length, 1);
+    }),
+  );
+
   it.effect("retry and delete a refused message by its id, carrying no text", () =>
     Effect.gen(function* () {
       const { world, engine, general, messageRoutes } = adaWorld();

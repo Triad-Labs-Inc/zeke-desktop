@@ -317,6 +317,13 @@ const api: ZekeApi = {
       channelId,
       messageId,
     }),
+  retrySlackSync: (accountId, workspaceId, channelId, messageId) =>
+    ipcRenderer.invoke(IpcChannel.retrySlackSync, {
+      accountId,
+      workspaceId,
+      channelId,
+      messageId,
+    }),
   onMessagesChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: MessagesViewEncoded) => listener(view);
     ipcRenderer.on(IpcChannel.messagesChanged, handler);

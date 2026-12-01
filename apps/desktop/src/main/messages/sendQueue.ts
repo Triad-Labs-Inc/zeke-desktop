@@ -16,6 +16,10 @@ import {
   type UnsentCount,
   type UnsentMessageView,
   type UnsentRepliesCount,
+  SlackAccountNeeded,
+  slackAccountNeededRefusal,
+  SlackTextTooLong,
+  slackTextTooLongMessage,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
@@ -222,6 +226,13 @@ export const classifySendFailure = (failure: SendMessageFailure): SendFailureOut
   if (failure instanceof WorkspaceActionNotAllowed) {
     return { kind: "refused", problem: "not-in-channel", gone: undefined };
   }
+  // A channel synced with Slack: the person is in it, so nothing reloads.
+  if (failure instanceof SlackAccountNeeded) {
+    return { kind: "refused", problem: "slack-account", gone: undefined };
+  }
+  if (failure instanceof SlackTextTooLong) {
+    return { kind: "refused", problem: "slack-too-long", gone: undefined };
+  }
   if (failure instanceof ConversationPersonGone) {
     return { kind: "refused", problem: "person-left", gone: undefined };
   }
@@ -317,6 +328,8 @@ export const problemSentences: Readonly<Record<UnsentProblem, string>> = {
   "thread-gone": "The message this replies to is not in this channel.",
   "cannot-reply": "This message can't be replied to.",
   "files-gone": "Its files are no longer on the server. Add them again in a new message.",
+  "slack-account": `${slackAccountNeededRefusal}, then try again.`,
+  "slack-too-long": slackTextTooLongMessage,
 };
 
 /** Why `entry` was not sent, on its row: as `problemSentences`, in a conversation's words. */

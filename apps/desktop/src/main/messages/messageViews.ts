@@ -171,8 +171,10 @@ export const summarySeenTo = (
 export const toMessageView = (message: Message, accountId: string): MessageViewEncoded => {
   const deleted = message.deletedAt !== undefined && message.deletedAt !== null;
   const fromSlack = !deleted && message.fromSlack === true;
-  const own =
-    message.author?.userId === accountId && message.event === null && !deleted && !fromSlack;
+  // A message from Slack is the person's own when its Slack author is
+  // matched to them: Zeke changes it in Slack as them (the server checks
+  // that their connected Slack account is its author).
+  const own = message.author?.userId === accountId && message.event === null && !deleted;
   return encodeMessageView({
     id: message.id,
     sequence: message.sequence,
@@ -253,6 +255,10 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
       ? {}
       : { openInSlack: message.openInSlack }),
     ...(fromSlack ? { fromSlack: true } : {}),
+    ...(!deleted && message.slackNotSent === true ? { slackNotSent: true as const } : {}),
+    ...(!deleted && message.slackNotSent === true && message.slackNotSentReason !== undefined
+      ? { slackNotSentReason: message.slackNotSentReason }
+      : {}),
     ...(message.slackHistory === true ? { slackHistory: true } : {}),
     ...(message.copiedFromSlack === true ? { copiedFromSlack: true } : {}),
   });

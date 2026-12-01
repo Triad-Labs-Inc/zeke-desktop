@@ -498,6 +498,23 @@ const serverList = (): ChannelList => ({
   unlistedConversationIds: ["id-hidden"],
 });
 
+describe("a channel synced with Slack in the list", () => {
+  it("carries whether its Slack side is synced from the server's answer to the view", () => {
+    const answer: ChannelList = {
+      ...serverList(),
+      channels: [
+        {
+          ...channel("general"),
+          _tag: "Channel",
+          slack: { channelName: "general", history: null, synced: false },
+        },
+      ],
+    };
+    const [general] = fromChannelList(answer, "ada").list;
+    expect(general?.slack).toEqual({ channelName: "general", history: null, synced: false });
+  });
+});
+
 describe("conversations in the list", () => {
   it("keeps the server's order, channels then conversations, as channels of the list", () => {
     const list = fromChannelList(serverList(), "ada").list;

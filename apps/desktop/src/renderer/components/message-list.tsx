@@ -229,6 +229,7 @@ function MessageList({
   const { listDeleting, ask, dialogRef } = useListDeleting({
     blocked: editBlocked,
     moderates: view.moderates,
+    slackModerated: view.slackModerated === true,
     deletes: view.deletes,
     actions,
     content,
@@ -336,6 +337,9 @@ function MessageList({
                           reacting={listReacting}
                           onOpenLink={messages.openLink}
                           onOpenInSlack={actions.openInSlack}
+                          onRetrySlack={actions.retrySlackSync}
+                          slackRetrying={view.slackRetrying}
+                          slackSent={view.slackSent}
                           onOpenThread={actions.openThread}
                         />
                         <UnsentRows

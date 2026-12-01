@@ -1,3 +1,4 @@
+import { slackAccountNeededRefusal } from "@zeke/shared/workspacePermissions";
 import type { ChannelMessagesViewEncoded, MessageDeleteProblem } from "@zeke/shared";
 
 /**
@@ -55,6 +56,7 @@ const problemSentences: Readonly<Record<MessageDeleteProblem, string>> = {
   offline: "You are offline.",
   "sign-in": "Zeke is checking your sign-in.",
   "not-allowed": "You can no longer delete this message.",
+  "slack-account": `${slackAccountNeededRefusal}.`,
   "not-done": "Zeke could not delete it.",
 };
 

@@ -27,6 +27,7 @@ import {
   messageFiles,
   messageMentions,
   messages,
+  slackAccounts,
   slackChannelReads,
   slackChannels,
   slackHistoryCopies,
@@ -35,6 +36,7 @@ import {
   slackMessages,
   slackLinks,
   slackOAuthAttempts,
+  slackOutbound,
   slackPauses,
   slackPeople,
   slackReactions,
@@ -942,5 +944,132 @@ export const setSlackLinkBoundaryForTests = (linkId: string, boundaryTs: string 
       .update(slackLinks)
       .set({ boundaryTs })
       .where(eq(slackLinks.id, linkId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * A workspace's jobs to Slack, oldest first, with what a test checks of
+ * them (never their tokens: jobs hold none). For tests only.
+ */
+export const slackJobsForTests = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* drizzle
+      .select({
+        id: slackOutbound.id,
+        messageId: slackOutbound.messageId,
+        userId: slackOutbound.userId,
+        slackUserId: slackOutbound.slackUserId,
+        kind: slackOutbound.kind,
+        emoji: slackOutbound.emoji,
+        reactionOn: slackOutbound.reactionOn,
+        state: slackOutbound.state,
+        failure: slackOutbound.failure,
+        attempts: slackOutbound.attempts,
+        sentText: slackOutbound.sentText,
+        threadTs: slackOutbound.threadTs,
+        slackTs: slackOutbound.slackTs,
+      })
+      .from(slackOutbound)
+      .where(eq(slackOutbound.workspaceId, workspaceId))
+      .orderBy(slackOutbound.createdAt, slackOutbound.id)
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Makes a workspace's jobs to Slack still to do due now, with no lease and
+ * no pause of Slack's methods, as time passing would. For tests only.
+ */
+export const makeSlackJobsDueForTests = (
+  workspaceId: string,
+): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .delete(slackPauses)
+      .where(eq(slackPauses.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+    const rows = yield* drizzle
+      .update(slackOutbound)
+      .set({ nextTryAt: sql`now()`, leaseUntil: null })
+      .where(
+        and(
+          eq(slackOutbound.workspaceId, workspaceId),
+          inArray(slackOutbound.state, ["queued", "posting", "unknown"]),
+        ),
+      )
+      .returning({ id: slackOutbound.id })
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.map((row) => row.id);
+  });
+
+/**
+ * Moves the start of a workspace's calls to Slack back by `seconds`, as if
+ * they had started that long ago. For tests only.
+ */
+export const ageSlackJobsForTests = (workspaceId: string, seconds: number) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackOutbound)
+      .set({
+        postingAt: sql`${slackOutbound.postingAt} - make_interval(secs => ${seconds})`,
+        createdAt: sql`${slackOutbound.createdAt} - make_interval(secs => ${seconds})`,
+      })
+      .where(eq(slackOutbound.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** The Slack `ts` the map holds for a Zeke message, or `null`. For tests only. */
+export const slackTsOfMessageForTests = (messageId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .select({ slackTs: slackMessages.slackTs, origin: slackMessages.origin })
+      .from(slackMessages)
+      .where(eq(slackMessages.messageId, messageId))
+      .pipe(Effect.mapError(toDatabaseError));
+    return row ?? null;
+  });
+
+/**
+ * Moves a member's Slack account to the Slack team `slackTeamId`, as if
+ * the token were of another company's Slack than the one connected now.
+ * For tests only.
+ */
+export const setSlackAccountTeamForTests = (input: {
+  readonly workspaceId: string;
+  readonly userId: string;
+  readonly slackTeamId: string;
+}) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackAccounts)
+      .set({ slackTeamId: input.slackTeamId })
+      .where(
+        and(
+          eq(slackAccounts.workspaceId, input.workspaceId),
+          eq(slackAccounts.userId, input.userId),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Inserts a second post of the message job `jobId` names, still to do, as
+ * no shipped path does: the unique index allows at most one. For tests
+ * only.
+ */
+export const insertSecondSlackPostForTests = (jobId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .execute(
+        sql`insert into ${slackOutbound}
+            (workspace_id, channel_id, link_id, message_id, user_id, slack_user_id, kind)
+          select workspace_id, channel_id, link_id, message_id, user_id, slack_user_id, 'post'
+          from ${slackOutbound} where id = ${jobId}::uuid`,
+      )
       .pipe(Effect.mapError(toDatabaseError));
   });

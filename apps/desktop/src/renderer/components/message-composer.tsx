@@ -3,6 +3,8 @@ import {
   messageMaxLength,
   messageTextProblem,
 } from "@zeke/shared/messageText";
+import { slackTextMaxLength } from "@zeke/shared/slackChannelLimits";
+import { slackLengthOf } from "@zeke/shared/slackText";
 import type { MessageSendOutcome, SendReplyRequest } from "@zeke/shared";
 import { AtSignIcon, LoaderCircleIcon, SendHorizontalIcon } from "lucide-react";
 import {
@@ -30,6 +32,7 @@ import {
 import { useComposerChoicesContext } from "../lib/useComposerChoices.ts";
 import { draftPlaceOf } from "../lib/useAttachments.ts";
 import { type ComposerFiles, useComposerFiles } from "../lib/useComposerFiles.ts";
+import { isSyncedWithSlack } from "../lib/slackSync.ts";
 import { AddFilesButton, AttachmentTray, FileLines } from "./composer-files.tsx";
 import { useTextEdits } from "../lib/useTextEdits.ts";
 import { EmojiButton } from "./composer-emoji.tsx";
@@ -485,10 +488,19 @@ function ComposerBox({
   const sentText = toSentText(text, picked, mentions.inChannel);
   // With files, a message may have no text: one being sent, or one being
   // edited that has files (`edit.savesEmpty`).
-  const problem = messageTextProblem(sentText, {
-    withFiles: hasFiles || edit?.savesEmpty === true,
-  });
-  const tooLongBy = sentText.length - messageMaxLength;
+  // In a channel synced with Slack the server takes at most Slack's 4,000,
+  // counted as Slack's text (its `&amp;` and the like), as it does.
+  const synced = isSyncedWithSlack(channel);
+  const maxLength = synced ? slackTextMaxLength : messageMaxLength;
+  // One more read of the text, only in a synced channel and only when it changes.
+  const counted = useMemo(
+    () => (synced ? slackLengthOf(sentText) : sentText.length),
+    [synced, sentText],
+  );
+  const tooLongBy = counted - maxLength;
+  const problem =
+    messageTextProblem(sentText, { withFiles: hasFiles || edit?.savesEmpty === true }) ??
+    (tooLongBy > 0 ? "too-long" : undefined);
   const tooManyPeople = mentionsTooMany(sentText);
   const canSend =
     !sending &&
@@ -713,11 +725,10 @@ function ComposerBox({
         {queueFullLine(cap, isConversation(channel))}
       </p>
     );
-  } else if (sentText.length >= showCountFrom) {
+  } else if (counted >= Math.min(showCountFrom, maxLength - 1000)) {
     line = (
       <p className="text-xs/[18px] text-muted-foreground">
-        {formatCharacterCount(sentText.length)} of {formatCharacterCount(messageMaxLength)}{" "}
-        characters
+        {formatCharacterCount(counted)} of {formatCharacterCount(maxLength)} characters
       </p>
     );
   }

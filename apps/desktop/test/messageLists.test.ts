@@ -52,6 +52,8 @@ import {
   type MessagesState,
   noMessages,
   refuseToken,
+  noSlackLines,
+  withSlackReads,
 } from "../src/main/messages/messagesState.ts";
 
 /** The state an answer leaves, whatever load it starts. */
@@ -755,8 +757,16 @@ const idleSending = {
   savedOnComputer: true,
   editAvailability: "available",
   moderates: false,
+  slackWritable: true,
   reactionFailures: [],
 } as const;
+
+/** Ada's message 4 at `change`, still not sent to Slack or not. */
+const notSent = (change: number, still: boolean): Message => ({
+  ...message(4, { author: "ada" }),
+  change,
+  ...(still ? { slackNotSent: true, slackNotSentReason: "unavailable" } : {}),
+});
 
 describe("messagesForView", () => {
   it("carries no token or load numbers, and is null with no channel on screen", () => {
@@ -773,6 +783,74 @@ describe("messagesForView", () => {
     const channel = loaded.channel!;
     const dropped = { ...loaded, channel: { ...channel, dropped: new Map([[2, "m-gone"]]) } };
     expect(messagesForView(dropped, idleSending)?.droppedIds).toEqual(["m-gone"]);
+  });
+
+  it("turns Edit off on the own author's messages from Slack once the channel is not synced", () => {
+    const loaded = loadedWith(
+      page(
+        [{ ...message(1, { author: "ada" }), fromSlack: true }, message(2, { author: "ada" })],
+        2,
+        false,
+      ),
+    );
+    const synced = messagesForView(loaded, idleSending)?.messages;
+    expect(synced?.map((entry) => entry.canEdit)).toEqual([true, true]);
+    const notSynced = messagesForView(loaded, { ...idleSending, slackWritable: false })?.messages;
+    expect(notSynced?.map((entry) => entry.canEdit)).toEqual([false, true]);
+  });
+
+  it("lists the person's deletes Slack did not take with why, and forgets one Slack took", () => {
+    const deleted = (slackNotSent: boolean, change = 5): Message => ({
+      ...message(3, { author: "ada" }),
+      text: "",
+      change,
+      deletedAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 27, 13)),
+      ...(slackNotSent ? { slackNotSent: true, slackNotSentReason: "not-in-channel" } : {}),
+    });
+    const held = withSlackReads(noSlackLines, [deleted(true), message(4)]);
+    expect([...held.slackNotDeleted]).toEqual([
+      [uuid(3), { sentAt: "2026-11-27T12:00:03.000Z", reason: "not-in-channel", done: false }],
+    ]);
+    expect(withSlackReads(held, [message(4)])).toBe(held);
+    expect([...withSlackReads(held, [deleted(false)]).slackNotDeleted]).toEqual([]);
+    const loaded = loadedWith(page(range(1, 2), 2, false));
+    const shown = { ...loaded, channel: { ...loaded.channel!, ...held } };
+    expect(messagesForView(shown, idleSending)?.slackNotDeleted).toEqual([
+      { messageId: uuid(3), sentAt: "2026-11-27T12:00:03.000Z", reason: "not-in-channel" },
+    ]);
+  });
+
+  it("ends a Try again once its message is read with a larger change: sent, deleted in Slack, or failed again", () => {
+    const pressed = { ...noSlackLines, slackRetries: new Map([[uuid(4), 2]]) };
+    // A copy no newer than the press changes nothing.
+    expect(withSlackReads(pressed, [notSent(2, true)])).toBe(pressed);
+    // Try again's own stamp reads on its way: the press waits for the next.
+    const onItsWay = withSlackReads(pressed, [{ ...notSent(3, false), slackPending: true }]);
+    expect([...onItsWay.slackRetries]).toEqual([[uuid(4), 3]]);
+    expect([...onItsWay.slackSent]).toEqual([]);
+    expect([...withSlackReads(onItsWay, [notSent(4, false)]).slackSent]).toEqual([uuid(4)]);
+    const sent = withSlackReads(pressed, [notSent(3, false)]);
+    expect([...sent.slackRetries]).toEqual([]);
+    expect([...sent.slackSent]).toEqual([uuid(4)]);
+    const failedAgain = withSlackReads(pressed, [notSent(3, true)]);
+    expect([...failedAgain.slackRetries]).toEqual([]);
+    expect([...failedAgain.slackSent]).toEqual([]);
+    // A delete Slack then took shows as done until the channel changes.
+    const deletedLine = withSlackReads(noSlackLines, [
+      { ...notSent(5, true), deletedAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 27, 13)), text: "" },
+    ]);
+    const retried = { ...deletedLine, slackRetries: new Map([[uuid(4), 5]]) };
+    const done = withSlackReads(retried, [
+      {
+        ...notSent(6, false),
+        deletedAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 27, 13)),
+        text: "",
+      },
+    ]);
+    expect(done.slackNotDeleted.get(uuid(4))?.done).toBe(true);
+    const loaded = loadedWith(page(range(1, 2), 2, false));
+    const shown = { ...loaded, channel: { ...loaded.channel!, ...done } };
+    expect(messagesForView(shown, idleSending)?.slackNotDeleted?.[0]?.done).toBe(true);
   });
 });
 

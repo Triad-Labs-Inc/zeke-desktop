@@ -19,6 +19,7 @@ import {
   toLayout10,
   toLayout13,
   toLayout14,
+  toLayout15,
 } from "./cacheFakes.ts";
 
 /**
@@ -708,6 +709,8 @@ describe("edits in the cache", () => {
       ALTER TABLE messages DROP COLUMN files;
       ALTER TABLE messages DROP COLUMN files_not_copied;
       ALTER TABLE unsent_messages DROP COLUMN files;
+      DROP INDEX messages_slack_not_sent_idx;
+      ALTER TABLE messages DROP COLUMN slack_not_sent;
       ALTER TABLE messages DROP COLUMN slack_history;
       ALTER TABLE messages DROP COLUMN copied_from_slack;
       ALTER TABLE messages DROP COLUMN slack_author;
@@ -1398,5 +1401,85 @@ describe("late inserts in the cache (the Slack history copy)", () => {
       ],
     );
     reopened.close();
+  });
+});
+
+describe("what did not reach Slack, in the cache", () => {
+  it("keeps the line with the message, moving with its change, and a file of layout 15 keeps its runs", () => {
+    const { filePath, database } = openFile();
+    database.saveMessages(
+      engine,
+      generalId,
+      pageAt([{ ...written(1), change: 1, slackNotSent: true }, written(2)], 2, 1),
+    );
+    const shown = () =>
+      cachedMessages(database.newestMessages(engine, generalId, 50)).map((message) => [
+        message.sequence,
+        message.slackNotSent ?? false,
+      ]);
+    assert.deepStrictEqual(shown(), [
+      [1, true],
+      [2, false],
+    ]);
+    // Try again took it back to the queue: the message's next change says so.
+    database.saveChanges(engine, generalId, [{ ...written(1), change: 2 }], {
+      from: 1,
+      reached: 2,
+    });
+    assert.deepStrictEqual(shown(), [
+      [1, false],
+      [2, false],
+    ]);
+    database.close();
+    toLayout15(filePath);
+    const reopened = openCacheDatabase(filePath);
+    assert.deepStrictEqual(
+      cachedMessages(reopened.newestMessages(engine, generalId, 50)).map(
+        (message) => message.sequence,
+      ),
+      [1, 2],
+    );
+    reopened.close();
+  });
+
+  it("keeps why, and a delete Slack did not take, from a file brought up from layout 13", () => {
+    const { filePath, database } = openFile();
+    database.saveMessages(engine, generalId, pageAt([written(1), written(2), written(3)], 3, 1));
+    database.close();
+    toLayout13(filePath);
+    const upgraded = openCacheDatabase(filePath);
+    upgraded.saveChanges(
+      engine,
+      generalId,
+      [
+        { ...written(1), change: 2, slackNotSent: true, slackNotSentReason: "not-in-channel" },
+        {
+          ...written(2),
+          text: "",
+          change: 3,
+          deletedAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 27, 13)),
+          slackNotSent: true,
+          slackNotSentReason: "unavailable",
+        },
+        { ...written(3), change: 4, slackNotSent: true, slackNotSentReason: "from-a-newer-server" },
+      ],
+      { from: 1, reached: 4 },
+    );
+    const shown = cachedMessages(upgraded.newestMessages(engine, generalId, 50));
+    assert.deepStrictEqual(
+      shown.map((message) => [message.sequence, message.slackNotSentReason ?? null]),
+      [
+        [1, "not-in-channel"],
+        [3, null],
+      ],
+    );
+    assert.isTrue(shown[1]?.slackNotSent);
+    assert.deepStrictEqual(
+      upgraded
+        .slackNotDeleted(engine, generalId, 20)
+        .map((message) => [message.sequence, message.slackNotSentReason]),
+      [[2, "unavailable"]],
+    );
+    upgraded.close();
   });
 });

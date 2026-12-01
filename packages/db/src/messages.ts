@@ -56,6 +56,13 @@ import {
 } from "./schema.ts";
 import { unreadCountOf } from "./readPositions.ts";
 import {
+  checkSlackWrite,
+  queueSlackJob,
+  type SlackAccountNeeded,
+  slackSyncOf,
+  type SlackTextTooLong,
+} from "./slackOutbound.ts";
+import {
   countReply,
   findReplyParent,
   type ParentMessageNotFound,
@@ -128,6 +135,12 @@ export interface SentMessage {
    * answered with the message saved before, which writes nothing.
    */
   readonly mentionRows: MentionRowsWritten | null;
+  /**
+   * In a channel synced with Slack, the job that posts it there as its
+   * author (`slackOutbound.ts`), for the server to hand the live queue;
+   * missing when nothing goes to Slack.
+   */
+  readonly slackJobId?: string;
 }
 
 /** The thread a message is sent to as a reply (see `threads.ts`). */
@@ -250,6 +263,17 @@ export const checkConversationPerson = (
  * runs no statement more. A retry answers the message saved with its
  * files, and attaches nothing again. The text may then be empty: the
  * server checks that rule (`SendMessageRequest`).
+ *
+ * Slack (`slackOutbound.ts`): in a channel synced with Slack, a new
+ * message needs the sender's own connected Slack account
+ * ({@link SlackAccountNeeded}) and a text of at most `slackTextMaxLength`
+ * characters written as Slack's ({@link SlackTextTooLong}), checked after
+ * the one-to-one rule (a retry is answered before), and its job to Slack
+ * is inserted after it: its text is posted as the sender. Every new
+ * message gets its job, so whatever cannot go (a reply whose thread is
+ * not in Slack, a message of files alone until layer 7 sends files) says
+ * so to its author, never silently. A channel not synced costs one index
+ * probe.
  */
 export const sendMessage = (
   access: ChannelAccess,
@@ -273,6 +297,8 @@ export const sendMessage = (
   | ReplyNotAllowed
   | MessageFileNotFound
   | MessageFileNotReady
+  | SlackAccountNeeded
+  | SlackTextTooLong
   | DatabaseError,
   Database
 > =>
@@ -320,6 +346,8 @@ export const sendMessage = (
         if (conversationPeopleIds !== null) {
           yield* checkConversationPerson(tx, access, conversationPeopleIds);
         }
+        const sync = channel.kind === "channel" ? yield* slackSyncOf(tx, access) : undefined;
+        const slackUserId = sync === undefined ? null : yield* checkSlackWrite(sync, input.text);
         const parentMessageId =
           input.reply === null
             ? null
@@ -341,12 +369,25 @@ export const sendMessage = (
         if (fileIds.length > 0) {
           yield* attachFiles(tx, access, { messageId: inserted.messageId, fileIds });
         }
-        return {
+        // The job decides when it runs what can go (`slackOutbound.ts` in
+        // `apps/server`): a reply needs its thread in Slack, and files go
+        // with layer 7.
+        const postsToSlack = sync !== undefined && slackUserId !== null;
+        const slackJobId = postsToSlack
+          ? yield* queueSlackJob(tx, access, sync, {
+              messageId: inserted.messageId,
+              slackUserId,
+              kind: "post",
+            })
+          : undefined;
+        const sent: SentMessage = {
           message: yield* readMessage(tx, access, inserted.messageId),
           latestSequence: sequence,
           conversationPeopleIds,
           mentionRows: inserted.mentionRows,
+          ...(slackJobId === undefined ? {} : { slackJobId }),
         };
+        return sent;
       }),
     );
   }).pipe(Effect.withSpan("sendMessage"));

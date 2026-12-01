@@ -112,8 +112,8 @@ import {
  * Lock order, extending the one beside `lockMemberRows`, kept by every
  * Slack write (here, in `slackPeople.ts`, `slackPeopleReads.ts`,
  * `slackChannels.ts`, `slackChannelReads.ts`, `slackLinks.ts`,
- * `historyBand.ts`, `slackMessages.ts`, `slackAuthors.ts` and
- * `slackHistory.ts`):
+ * `historyBand.ts`, `slackMessages.ts`, `slackAuthors.ts`,
+ * `slackHistory.ts` and `slackOutbound.ts`):
  *
  * 1. member rows (`lockMemberRows`): the actor's (`lockActor`), plus
  *    for an admin's choice of a member in the People tab
@@ -138,6 +138,10 @@ import {
  * 13. `slack_history_copies` rows (a link's history copies);
  * 14. the revocation queue's rows;
  * 15. `slack_messages` rows (the map of a linked channel's messages);
+ * 15b. `slack_outbound` rows (what Zeke writes to Slack as a member,
+ *     `slackOutbound.ts`): a Zeke write inserts its job last, after its
+ *     message, a new row nobody waits for; the consumer's writes take the
+ *     channel row (2), the map (15), the job, then stamp the message (16);
  * 16. that channel's `messages`, `message_reactions` and `slack_reactions`
  *     rows (whose "channel lock" is the channel row of step 2);
  * 17. `slack_history_holds` rows, then the `slack_inbox` rows they name

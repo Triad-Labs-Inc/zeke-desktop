@@ -291,10 +291,20 @@ export const MessageView = Schema.Struct({
   openInSlack: Schema.optionalKey(Schema.String),
   /**
    * `true` for a message from a linked Slack channel (`Message.fromSlack`),
-   * missing otherwise: the window offers no Edit, Delete or reacting on
-   * it, and says why (`slackMessageRefusal`). Its `canEdit` is `false`.
+   * missing otherwise. Its own Slack author's `canEdit` is `true` (Zeke
+   * edits and deletes it in Slack as them); nobody else edits or deletes
+   * it from Zeke, moderators included, and the window says why
+   * (`slackMessageRefusal`).
    */
   fromSlack: Schema.optionalKey(Schema.Boolean),
+  /**
+   * `true` when something the person wrote about this message did not
+   * reach Slack (`Message.slackNotSent`): the row says "Not sent to Slack"
+   * with Try again (`retrySlackSync`). Missing otherwise.
+   */
+  slackNotSent: Schema.optionalKey(Schema.Literal(true)),
+  /** With `slackNotSent`: why (`slackNotSent.ts`'s reasons); missing for no reason known. */
+  slackNotSentReason: Schema.optionalKey(Schema.String),
   /** A message the Slack history copy wrote into its band; missing otherwise. */
   slackHistory: Schema.optionalKey(Schema.Literal(true)),
   /** Any message the Slack history copy wrote (never "NEW"); missing otherwise. */
@@ -603,6 +613,8 @@ export type RevealMessageView = typeof RevealMessageView.Type;
  *   it again first).
  * - `person-left`: a one-to-one whose other person left the workspace.
  * - `invalid`: the server refused the text (too long, or only spaces).
+ * - `slack-account`: in a channel synced with Slack, the person's own
+ *   Slack account is not connected (`SlackAccountNeeded`).
  * - `not-done`: an answer the app did not expect.
  */
 export const MessageEditProblem = Schema.Literals([
@@ -611,6 +623,7 @@ export const MessageEditProblem = Schema.Literals([
   "not-allowed",
   "person-left",
   "invalid",
+  "slack-account",
   "not-done",
 ]);
 
@@ -651,12 +664,15 @@ export type MessageEditView = typeof MessageEditView.Type;
  *   checking it again.
  * - `not-allowed`: the server refused it: the person may not delete this
  *   message (their role changed, say).
+ * - `slack-account`: in a channel synced with Slack, the person's own
+ *   Slack account is not connected (`SlackAccountNeeded`).
  * - `not-done`: an answer the app did not expect.
  */
 export const MessageDeleteProblem = Schema.Literals([
   "offline",
   "sign-in",
   "not-allowed",
+  "slack-account",
   "not-done",
 ]);
 
@@ -705,6 +721,8 @@ export type MessageDeleteView = typeof MessageDeleteView.Type;
  *   (`maxReactionsPerMessage`, 20); one of those may still be added.
  * - `too-fast`: the person made more reaction requests in the workspace
  *   than the server takes in a short while (`reactionToggleLimit`).
+ * - `slack-account`: in a channel synced with Slack, the person's own
+ *   Slack account is not connected (`SlackAccountNeeded`).
  * - `not-done`: an answer the app did not expect.
  */
 export const ReactionProblem = Schema.Literals([
@@ -714,6 +732,7 @@ export const ReactionProblem = Schema.Literals([
   "person-left",
   "too-many",
   "too-fast",
+  "slack-account",
   "not-done",
 ]);
 
@@ -826,6 +845,42 @@ export const ChannelMessagesView = Schema.Struct({
    * only when its id is here.
    */
   droppedIds: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * The person's messages here deleted in Zeke whose delete did not reach
+   * Slack, by when each was sent: the window lists them, "Not deleted in
+   * Slack", with Try again (`retrySlackSync`). Missing for none.
+   */
+  slackNotDeleted: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        messageId: Schema.String,
+        sentAt: Schema.String,
+        /** Why (`slackNotSent.ts`'s reasons); missing for no reason known. */
+        reason: Schema.optionalKey(Schema.String),
+        /** Its Try again went through: "Deleted in Slack." Missing while not. */
+        done: Schema.optionalKey(Schema.Literal(true)),
+      }),
+    ),
+  ),
+  /**
+   * The messages whose Try again (`retrySlackSync`) is out or not read back
+   * yet: the window shows it pending, and the main process takes no second
+   * press. Missing for none.
+   */
+  slackRetrying: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * The messages whose Try again went through while the channel is on
+   * screen: the window says "Sent to Slack." where the line was. Missing
+   * for none.
+   */
+  slackSent: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * Whether the person would delete others' messages here but the channel
+   * is synced with Slack, where Slack lets a token delete only its own
+   * (`slackModeratorRefusal`): the window shows Delete off with that
+   * reason on others' messages. Missing means not.
+   */
+  slackModerated: Schema.optionalKey(Schema.Literal(true)),
   /** Whether editing and deleting can work now (see {@link EditAvailability}). */
   editAvailability: EditAvailability,
   /**

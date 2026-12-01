@@ -88,6 +88,12 @@ export const ChannelView = Schema.Struct({
         channelName: Schema.String,
         /** How its Slack history copy stands (`SlackHistory`); missing for none. */
         history: Schema.optionalKey(Schema.NullOr(SlackHistory)),
+        /**
+         * Whether writes there go to Slack now: its workspace connected and
+         * its Slack channel open (not archived, deleted or gone). Missing
+         * (from a server before it) reads as synced.
+         */
+        synced: Schema.optionalKey(Schema.Boolean),
       }),
     ),
   ),

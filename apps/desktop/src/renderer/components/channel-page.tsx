@@ -26,6 +26,7 @@ import {
   otherOfOneToOne,
   placeName,
 } from "../lib/conversations.ts";
+import { slackOf, type SlackController } from "../lib/useSlack.ts";
 import { type MentionPeople, MentionPeopleContext } from "../lib/mentionPeople.ts";
 import { editBlockedReason, editLastOf } from "../lib/messageEdits.ts";
 import { mentionCandidates, type NamedPerson } from "../lib/mentions.ts";
@@ -39,6 +40,9 @@ import { newLineIn, notifySettingIn, setChannelNotify } from "../lib/useUnread.t
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { isSyncedWithSlack } from "../lib/slackSync.ts";
+import { isSlackLocked, SlackConnectBar, slackLockedReason } from "./slack-connect-bar.tsx";
+import { SlackNotDeletedList } from "./slack-not-sent.tsx";
 import { ChannelPeopleButton } from "./channel-people.tsx";
 import { BrowseChannelsButton } from "./channel-browse.tsx";
 import {
@@ -131,6 +135,7 @@ export function ChannelPage({
   live,
   unread,
   pages,
+  slack,
   notices,
 }: {
   entry: AccountWorkspace;
@@ -141,6 +146,8 @@ export function ChannelPage({
   /** What is unread, for the "NEW" line; `undefined` until the main process answers. */
   unread: UnreadViewEncoded | undefined;
   pages: WorkspacePageController;
+  /** The selected workspace's Slack connection, for a channel synced with Slack. */
+  slack: SlackController;
   /** The notices to show above the page. */
   notices: ReactNode;
 }) {
@@ -194,12 +201,18 @@ export function ChannelPage({
     canPostInChannel(channel) &&
     (conversation === undefined || canPostInConversation(conversation.conversation));
   const shownMessages = channel === undefined ? undefined : messagesOf(messages, entry, channel);
+  const slackActions = useSlackRetry(messages, entry, channel);
   const thread = shownMessages?.thread ?? null;
   const mainEditing = useMessageEditing(channel === undefined ? "" : channelKey(entry, channel));
-  const editBlocked = editBlockedReason(
-    shownMessages?.editAvailability,
-    shownLive?.connection === "reconnecting",
-  );
+  // A channel synced with Slack takes writes only from someone whose own
+  // Slack account is connected: the text box is the locked one until then,
+  // and Edit, Delete and reacting are off with the same reason.
+  const slackView = slackOf(slack.view, entry.accountId, entry.workspace.id);
+  const slackLocked =
+    canPost && conversation === undefined && isSlackLocked(isSyncedWithSlack(channel), slackView);
+  const editBlocked = slackLocked
+    ? slackLockedReason
+    : editBlockedReason(shownMessages?.editAvailability, shownLive?.connection === "reconnecting");
   // A box open already takes the focus back.
   const editLast = () =>
     mainEditing.focusOpenBox() ||
@@ -220,7 +233,9 @@ export function ChannelPage({
     channel !== undefined && canPost ? draftPlaceOf(entry, channel, undefined) : null,
   );
   const postingBar =
-    channel === undefined || canPost ? null : conversation !== undefined ? (
+    slackLocked && slackView !== undefined ? (
+      <SlackConnectBar slack={slack} view={slackView} />
+    ) : channel === undefined || canPost ? null : conversation !== undefined ? (
       <LeftWorkspaceBar entry={entry} conversation={conversation} />
     ) : (
       <ReadingBar entry={entry} channel={channel} channels={channels} />
@@ -341,6 +356,11 @@ export function ChannelPage({
                   mentions={composerMentions}
                 />
               </div>
+              <SlackNotDeletedList
+                rows={shownMessages?.slackNotDeleted ?? []}
+                retrying={shownMessages?.slackRetrying ?? []}
+                onRetry={slackActions.retrySlackSync}
+              />
               {postingBar ?? (
                 <MessageComposer
                   key={`text box ${channelKey(entry, channel)}`}
@@ -827,5 +847,29 @@ function LeaveChannelDialog({
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
+  );
+}
+
+/**
+ * Try again for what did not reach Slack in the channel on screen, naming
+ * the channel, so a press after it changed does nothing to another.
+ */
+function useSlackRetry(
+  messages: MessagesController,
+  entry: AccountWorkspace,
+  channel: ChannelEntry | undefined,
+) {
+  const { act } = messages;
+  const { accountId } = entry;
+  const workspaceId = entry.workspace.id;
+  const channelId = channel?.id;
+  return useMemo(
+    () => ({
+      retrySlackSync: (messageId: string) =>
+        channelId === undefined
+          ? Promise.resolve(undefined)
+          : act(() => window.zeke.retrySlackSync(accountId, workspaceId, channelId, messageId)),
+    }),
+    [act, accountId, workspaceId, channelId],
   );
 }

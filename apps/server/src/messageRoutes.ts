@@ -21,6 +21,7 @@ import {
   messagePageSize,
   MessageSent,
   SendMessageRequest,
+  SlackSyncRetried,
   ThreadPage,
   ThreadReadPosition,
   type ThreadSummary,
@@ -49,8 +50,10 @@ import {
   tellMessageEdited,
   tellMessageSent,
   tellReactionChanged,
+  tellSlackSyncChanged,
   tellThreadRead,
 } from "./tellRooms.ts";
+import { Slack } from "./Slack.ts";
 
 /**
  * The message routes, under `/api/workspaces/<id>/channels/<channelId>`;
@@ -136,6 +139,15 @@ import {
  *   `MessagesChanged`, with the change the message took; a reaction added
  *   to someone else's message also tells its author `MessageReacted`, in
  *   the same command (`tellReactionChanged`).
+ * - In a channel synced with Slack (`slackOutbound.ts` in `@zeke/db`), a
+ *   send, an edit, a delete and a reaction need the person's own
+ *   connected Slack account (403 `SlackAccountNeeded`), a text at most
+ *   `slackTextMaxLength` (400 `SlackTextTooLong`), and nobody deletes another's message
+ *   there; each write's job to Slack is handed to the live queue after
+ *   the commit (`Slack.sendToSlack`). `POST messages/<messageId>/slack-retry`,
+ *   with no body but `content-type: application/json`: Try again for what
+ *   the person wrote about it that did not reach Slack; answers
+ *   `SlackSyncRetried`, and the room hears the message's new change.
  * - `GET messages/<messageId>/replies`, with an optional `before` and
  *   `limit` (no `after`): answers a `ThreadPage`, built by
  *   `threadRepliesPath`. A message id that is not a uuid, not a message of
@@ -194,6 +206,7 @@ const encodeMessageEdited = HttpServerResponse.schemaJson(MessageEdited);
 const encodeMessageDeleted = HttpServerResponse.schemaJson(MessageDeleted);
 const encodeMessageChanges = HttpServerResponse.schemaJson(MessageChanges);
 const encodeMessageReactionChanged = HttpServerResponse.schemaJson(MessageReactionChanged);
+const encodeSlackSyncRetried = HttpServerResponse.schemaJson(SlackSyncRetried);
 
 /**
  * The most body bytes a message may take. A text holds at most
@@ -374,6 +387,13 @@ const toMessage = (message: ChannelMessage): Message => ({
   ...(message.fromSlack ? { fromSlack: true } : {}),
   ...(message.slackHistory ? { slackHistory: true } : {}),
   ...(message.copiedFromSlack ? { copiedFromSlack: true } : {}),
+  // What the reader wrote about it that did not reach Slack, a tombstone's
+  // failed delete included.
+  ...(message.slackNotSent ? { slackNotSent: true } : {}),
+  ...(message.slackNotSentReason === null
+    ? {}
+    : { slackNotSentReason: message.slackNotSentReason }),
+  ...(message.slackPending ? { slackPending: true } : {}),
 });
 
 const messagePageResponse = (page: ChannelMessagePage) =>
@@ -387,6 +407,18 @@ const messagePageResponse = (page: ChannelMessagePage) =>
     },
     privateResponse,
   );
+
+/**
+ * Hands the job a write just saved, in a channel synced with Slack, to the
+ * live queue, which posts it as its author (`slack/slackOutbound.ts`).
+ * Never fails: a job not sent waits for the hourly sweep.
+ */
+const sendToSlack = (jobId: string | undefined) =>
+  jobId === undefined
+    ? Effect.void
+    : Effect.gen(function* () {
+        yield* (yield* Slack).sendToSlack([jobId]);
+      });
 
 /** `POST /api/workspaces/<id>/channels/<channelId>/messages`. */
 const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
@@ -410,6 +442,7 @@ const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
       fileIds: body.fileIds ?? [],
     });
     yield* tellMessageSent(access, sent);
+    yield* sendToSlack(sent.slackJobId);
     return yield* encodeMessageSent(
       {
         _tag: "MessageSent",
@@ -437,6 +470,7 @@ const editMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageId:
       onlineUserIds,
     });
     yield* tellMessageEdited(access, edited);
+    yield* sendToSlack(edited.slackJobId);
     return yield* encodeMessageEdited(
       { _tag: "MessageEdited", message: toMessage(edited.message) },
       privateResponse,
@@ -450,6 +484,7 @@ const deleteMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageI
     yield* requireJsonContentType;
     const deleted = yield* (yield* Messages).remove(access, { messageId: rawMessageId });
     yield* tellMessageDeleted(access, deleted);
+    yield* sendToSlack(deleted.slackJobId);
     // Its files' bytes, then their rows, after the commit and in the background.
     yield* removeFilesInBackground(deleted.removedFiles);
     return yield* encodeMessageDeleted(
@@ -489,8 +524,31 @@ const setReaction = (
     if (set.change !== null) {
       yield* tellReactionChanged(access, set.change, { emoji, added: on, message: set.message });
     }
+    yield* sendToSlack(set.slackJobId);
     return yield* encodeMessageReactionChanged(
       { _tag: "MessageReactionChanged", message: toMessage(set.message) },
+      privateResponse,
+    );
+  });
+
+/**
+ * `POST /api/workspaces/<id>/channels/<channelId>/messages/<messageId>/slack-retry`,
+ * with no body but `content-type: application/json`: Try again for what
+ * the person wrote about the message that did not reach Slack. Answers
+ * `SlackSyncRetried`; the room hears the message's new change, so the
+ * person's apps read the line gone.
+ */
+const retrySlack = (rawWorkspaceId: string, rawChannelId: string, rawMessageId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    yield* requireJsonContentType;
+    const retried = yield* (yield* Messages).retrySlack(access, { messageId: rawMessageId });
+    if (retried.change !== null) {
+      yield* tellSlackSyncChanged(access, retried.change);
+    }
+    yield* (yield* Slack).sendToSlack(retried.ids);
+    return yield* encodeSlackSyncRetried(
+      { _tag: "SlackSyncRetried", queued: retried.ids.length },
       privateResponse,
     );
   });
@@ -681,6 +739,9 @@ export const routeMessages = (
     return answerFailures(
       listThreadReplies(rawWorkspaceId, rawChannelId, decodeSegment(rawMessageId)),
     );
+  }
+  if (item === "slack-retry" && rest.length === 0 && method === "POST") {
+    return answerFailures(retrySlack(rawWorkspaceId, rawChannelId, decodeSegment(rawMessageId)));
   }
   if (item === "thread-read" && rest.length === 0 && method === "POST") {
     return answerFailures(

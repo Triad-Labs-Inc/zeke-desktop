@@ -127,6 +127,14 @@ export const messageReactionPath = (
   emoji: string,
 ) => `${messagePath(workspaceId, channelId, messageId)}/reactions/${encodeURIComponent(emoji)}`;
 
+/**
+ * `POST` it, with no body but `content-type: application/json`: Try again
+ * for what the person wrote about the message that did not reach Slack
+ * (`Message.slackNotSent`). Answers {@link SlackSyncRetried}.
+ */
+export const messageSlackRetryPath = (workspaceId: string, channelId: string, messageId: string) =>
+  `${messagePath(workspaceId, channelId, messageId)}/slack-retry`;
+
 /** A message id: a UUID the server gives each message it saves. */
 export const MessageId = Schema.String.check(Schema.isUUID());
 
@@ -631,11 +639,35 @@ export const Message = Schema.TaggedStruct("Message", {
   openInSlack: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /**
    * `true` for a message that came from a linked Slack channel, whoever
-   * wrote it (a matched member's too): until Zeke sends changes to Slack,
-   * nobody edits, deletes or reacts to it in Zeke (`slackMessageRefusal`).
-   * Missing otherwise, and for a deleted message.
+   * wrote it (a matched member's too): only its own Slack author edits or
+   * deletes it from Zeke (`slackMessageRefusal` for anyone else), and
+   * whoever may write in the channel reacts to it. Missing otherwise, and
+   * for a deleted message.
    */
   fromSlack: Schema.optionalKey(Schema.Boolean),
+  /**
+   * On the reader's own message, sent only as `true`: something they wrote
+   * here did not reach Slack (the message, an edit, a delete or a
+   * reaction, `slack_outbound`), and the window says "Not sent to Slack"
+   * with Try again. A deleted message keeps it too, so a delete Slack did
+   * not take shows in the author's "Not deleted in Slack". Missing means
+   * nothing failed, and from a server before it.
+   */
+  slackNotSent: Schema.optionalKey(Schema.Boolean),
+  /**
+   * With `slackNotSent`: why, for the newest failure (`slackNotSent.ts`'s
+   * reasons). Read as any string, so a reason added later never breaks an
+   * older app's page; the window says the general sentence for one it does
+   * not know.
+   */
+  slackNotSentReason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+  /**
+   * On the reader's own message, sent only as `true`: something they tried
+   * again (Try again) is still on its way to Slack. Its end stamps the
+   * message again, so the window says "Sent to Slack." only once a read
+   * carries neither this nor `slackNotSent`. Missing means none.
+   */
+  slackPending: Schema.optionalKey(Schema.Boolean),
   /**
    * A message the Slack history copy wrote, sent only as `true`: the
    * window draws "History from Slack" above the oldest one. Missing means
@@ -830,6 +862,18 @@ export const MessageReactionChanged = Schema.TaggedStruct("MessageReactionChange
 export type MessageReactionChanged = typeof MessageReactionChanged.Type;
 
 /**
+ * The answer to Try again of what did not reach Slack: how many of the
+ * person's writes about the message go to Slack again (0 when none had
+ * failed). The message itself comes through the change catch-up, as for
+ * any change.
+ */
+export const SlackSyncRetried = Schema.TaggedStruct("SlackSyncRetried", {
+  queued: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+
+export type SlackSyncRetried = typeof SlackSyncRetried.Type;
+
+/**
  * Reacting to a history line: nobody does. The server answers 403
  * `WorkspaceActionNotAllowed` with this sentence. Someone who may not post
  * where the message is gets the post's own refusal (join first, or
@@ -841,6 +885,26 @@ export const reactionRefusals = {
   notText: "This entry cannot take reactions.",
   fromSlack: slackMessageRefusal,
 } as const;
+
+/**
+ * A write in a channel synced with Slack by someone whose own Slack account
+ * is not connected there (`slackAccountNeededRefusal`). The server answers
+ * 403. Its own tag, so the desktop app neither takes it for "join this
+ * channel" nor reloads the channels.
+ */
+export class SlackAccountNeeded extends Schema.TaggedError<
+  SlackAccountNeeded,
+  { readonly brand: unique symbol }
+>()("SlackAccountNeeded", { message: Schema.String }) {}
+
+/**
+ * A message or an edit longer than `slackTextMaxLength` in a channel synced
+ * with Slack (`slackTextTooLongMessage`). The server answers 400.
+ */
+export class SlackTextTooLong extends Schema.TaggedError<
+  SlackTextTooLong,
+  { readonly brand: unique symbol }
+>()("SlackTextTooLong", { message: Schema.String }) {}
 
 /**
  * A new emoji on a message that already carries

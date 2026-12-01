@@ -1,5 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-import { channelMessagesPath, messageReactionPath, type MessagesViewEncoded } from "@zeke/shared";
+import {
+  channelMessagesPath,
+  messageReactionPath,
+  type MessagesViewEncoded,
+  slackAccountNeededRefusal,
+} from "@zeke/shared";
 import { Effect, Logger, Random } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach } from "vitest";
@@ -775,6 +780,140 @@ describe("Reacting to a message", () => {
             yield* settleALot;
             assert.deepStrictEqual(reactionsSent(world), []);
             assert.isDefined(rowOf(yield* (yield* Messages).view, hello));
+          }),
+        );
+      }),
+  );
+});
+
+describe("Try again on what did not reach Slack", () => {
+  it.effect(
+    "asks the server once per press with the account's token, only for a message shown not sent, and says why when it refuses",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, engine, general, question, messageRoutes } = setup;
+        const retryPath = `${channelMessagesPath(engine, general.id)}/${question.id}/slack-retry`;
+        const asked = () => world.server.requests.filter((request) => request.path === retryPath);
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const messages = yield* Messages;
+            // Not shown as not sent: the window is not trusted, nothing goes.
+            yield* messages.retrySlackSync(ada.id, engine, general.id, question.id);
+            yield* settle;
+            assert.strictEqual(asked().length, 0);
+            tellChanged(
+              setup,
+              general.id,
+              messageRoutes.markSlackNotSent(question, ada, "unavailable"),
+            );
+            const marked = yield* waitForMessages(
+              (current) => rowOf(current, question)?.slackNotSentReason === "unavailable",
+            );
+            assert.isTrue(rowOf(marked, question)?.slackNotSent);
+            // Another channel's id, or another account's, is refused too.
+            yield* messages.retrySlackSync(grace.id, engine, general.id, question.id);
+            yield* settle;
+            assert.strictEqual(asked().length, 0);
+            // Two presses at once send one request, and the view says it is out.
+            yield* Effect.all(
+              [
+                messages.retrySlackSync(ada.id, engine, general.id, question.id),
+                messages.retrySlackSync(ada.id, engine, general.id, question.id),
+              ],
+              { concurrency: "unbounded" },
+            );
+            yield* settle;
+            assert.strictEqual(asked().length, 1);
+            assert.strictEqual(asked()[0]?.method, "POST");
+            assert.deepStrictEqual((yield* messages.view).channel?.slackRetrying, [question.id]);
+            assert.isNull((yield* messages.view).notice);
+            // A third press while the outcome is not read yet sends nothing.
+            yield* messages.retrySlackSync(ada.id, engine, general.id, question.id);
+            yield* settle;
+            assert.strictEqual(asked().length, 1);
+            // Try again's own stamp: nothing failed, but it is on its way, so
+            // the press stays out and nothing says it went.
+            messageRoutes.markSlackNotSent(question, null);
+            tellChanged(setup, general.id, messageRoutes.markSlackPending(question, ada));
+            const onItsWay = yield* waitForMessages(
+              (current) => rowOf(current, question)?.slackNotSent === undefined,
+            );
+            yield* settle;
+            assert.deepStrictEqual((yield* messages.view).channel?.slackRetrying, [question.id]);
+            assert.isUndefined(onItsWay.channel?.slackSent);
+            // The job's end stamps it again with nothing left: "Sent to Slack."
+            tellChanged(setup, general.id, messageRoutes.markSlackPending(question, null));
+            const sent = yield* waitForMessages(
+              (current) => current.channel?.slackSent?.includes(question.id) === true,
+            );
+            assert.isUndefined(sent.channel?.slackRetrying);
+            assert.isUndefined(rowOf(sent, question)?.slackNotSent);
+            // Refused: the server's own sentence, and the press ends.
+            tellChanged(
+              setup,
+              general.id,
+              messageRoutes.markSlackNotSent(question, ada, "account"),
+            );
+            yield* waitForMessages((current) => rowOf(current, question)?.slackNotSent === true);
+            messageRoutes.slackRetry.refusal = slackAccountNeededRefusal;
+            yield* messages.retrySlackSync(ada.id, engine, general.id, question.id);
+            yield* settle;
+            assert.strictEqual((yield* messages.view).notice, slackAccountNeededRefusal);
+            assert.isUndefined((yield* messages.view).channel?.slackRetrying);
+          }),
+        );
+        for (const line of logged) {
+          assert.notInclude(line, question.id);
+        }
+      }),
+  );
+
+  it.effect(
+    "shows what did not reach Slack from the server's read through to the view: a message's line, and a delete's",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, general, question, messageRoutes } = setup;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            tellChanged(setup, general.id, messageRoutes.markSlackNotSent(question, ada));
+            const marked = yield* waitForMessages(
+              (current) => rowOf(current, question)?.slackNotSent === true,
+            );
+            assert.isTrue(rowOf(marked, question)?.slackNotSent);
+            // Deleted, and its delete did not reach Slack: listed apart.
+            messageRoutes.remove(question);
+            tellChanged(setup, general.id, messageRoutes.markSlackNotSent(question, ada));
+            const listed = yield* waitForMessages(
+              (current) => (current.channel?.slackNotDeleted?.length ?? 0) > 0,
+            );
+            assert.deepStrictEqual(
+              listed.channel?.slackNotDeleted?.map((row) => row.messageId),
+              [question.id],
+            );
+            // Another channel and back: the cache's tombstone brings the line
+            // back at once, before any read.
+            const channels = yield* Channels;
+            yield* channels.select(ada.id, setup.engine, setup.plans.id);
+            yield* waitForMessages((current) => current.channel?.channelId === setup.plans.id);
+            yield* channels.select(ada.id, setup.engine, general.id);
+            const back = yield* waitForMessages(
+              (current) =>
+                current.channel?.channelId === general.id &&
+                (current.channel.slackNotDeleted?.length ?? 0) > 0,
+            );
+            assert.deepStrictEqual(
+              back.channel?.slackNotDeleted?.map((row) => row.messageId),
+              [question.id],
+            );
+            // Try again took: the line goes.
+            tellChanged(setup, general.id, messageRoutes.markSlackNotSent(question, null));
+            yield* waitForMessages((current) => current.channel?.slackNotDeleted === undefined);
           }),
         );
       }),

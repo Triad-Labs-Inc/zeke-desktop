@@ -27,6 +27,7 @@ import { Rooms } from "../src/Rooms.ts";
 import { Slack, type SlackSetUp } from "../src/Slack.ts";
 import type { HistorySettings, HistoryStepResult } from "../src/slack/slackHistory.ts";
 import type { InboxResult } from "../src/slack/slackInbound.ts";
+import type { OutboundResult } from "../src/slack/slackOutbound.ts";
 import { slackReadMarkScopes, slackRequiredUserScopes } from "../src/slack/slackOAuth.ts";
 import { Workspaces } from "../src/Workspaces.ts";
 import { type FakeSlack, fakeSlackApp, fakeSlackSetUp, makeFakeSlack } from "./fakeSlack.ts";
@@ -57,6 +58,15 @@ export interface SlackTeam extends Team {
   readonly queued: Array<string>;
   /** Hands every queued row id to the live queue's consumer, as one batch. */
   readonly takeQueued: () => Effect.Effect<ReadonlyArray<InboxResult>>;
+  /** The jobs to Slack sent to the live queue and not taken yet. */
+  readonly outbound: Array<string>;
+  /**
+   * Hands every queued job to Slack to the live queue's consumer, as one
+   * batch, then the ones it asked back for (a reply waiting for its
+   * parent) until none is left or `rounds` batches ran: answers each
+   * batch's results.
+   */
+  readonly takeOutbound: (rounds?: number) => Effect.Effect<ReadonlyArray<OutboundResult>>;
   /** The workspaces whose rewrite of Slack authors was sent to the live queue and not run yet. */
   readonly queuedAuthors: Array<string>;
   /** Runs every queued pass of the authors' rewrite, and the passes they send; answers how many ran. */
@@ -90,6 +100,7 @@ export const withSlackTeam = <A, E>(
     Effect.gen(function* () {
       const slack = makeFakeSlack();
       const queued: Array<string> = [];
+      const outbound: Array<string> = [];
       const queuedAuthors: Array<string> = [];
       const historyQueued: Array<string> = [];
       const logLines: Array<string> = [];
@@ -106,6 +117,7 @@ export const withSlackTeam = <A, E>(
             enqueue: (rowIds) => Effect.sync(() => void queued.push(...rowIds)),
             enqueueAuthors: (workspaceIds) =>
               Effect.sync(() => void queuedAuthors.push(...workspaceIds)),
+            enqueueOutbound: (jobIds) => Effect.sync(() => void outbound.push(...jobIds)),
             enqueueHistory: (copyIds) => Effect.sync(() => void historyQueued.push(...copyIds)),
           },
           ...(options.history === undefined ? {} : { history: options.history }),
@@ -132,7 +144,7 @@ export const withSlackTeam = <A, E>(
             Effect.provideService(Invites, Invites.unavailable),
             Effect.provideService(Channels, team.channels),
             Effect.provideService(Conversations, Conversations.fromDatabase(team.database)),
-            Effect.provideService(Messages, Messages.unavailable),
+            Effect.provideService(Messages, Messages.fromDatabase(team.database)),
             Effect.provideService(MessageFiles, MessageFiles.unavailable),
             Effect.provideService(FileStore, FileStore.unavailable),
             Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
@@ -153,6 +165,21 @@ export const withSlackTeam = <A, E>(
         return { service, fetchSlack: fetchWith(service) };
       };
       const takeQueued = () => slackService.takeEvents(queued.splice(0));
+      // As the live queue does: a job answered with a delay comes back.
+      const takeOutbound = (rounds = 1) =>
+        Effect.gen(function* () {
+          const results: Array<OutboundResult> = [];
+          for (let round = 0; round < rounds && outbound.length > 0; round += 1) {
+            const batch = yield* slackService.takeOutbound(outbound.splice(0));
+            results.push(...batch);
+            for (const result of batch) {
+              if (result.retryInSeconds !== null) {
+                outbound.push(result.jobId);
+              }
+            }
+          }
+          return results;
+        });
       // As the live queue does: each pass that leaves more sends the next.
       const takeAuthors = () =>
         Effect.gen(function* () {
@@ -189,6 +216,8 @@ export const withSlackTeam = <A, E>(
         withSetUp,
         queued,
         takeQueued,
+        outbound,
+        takeOutbound,
         queuedAuthors,
         takeAuthors,
         historyQueued,

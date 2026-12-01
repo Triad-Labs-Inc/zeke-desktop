@@ -211,6 +211,8 @@ export interface MessageActions {
   readonly dismissReactionFailure: (messageId: string, emoji: string) => Promise<unknown>;
   /** "Open in Slack" on `messageId`: the main process opens the Slack address it holds for it. */
   readonly openInSlack: (messageId: string) => void;
+  /** Try again on "Not sent to Slack" under `messageId`: the server sends it to Slack again. */
+  readonly retrySlackSync: (messageId: string) => Promise<unknown>;
 }
 
 /**
@@ -265,6 +267,8 @@ export function useMessageActions(
       openInSlack: (messageId: string) => {
         void act(() => window.zeke.openInSlack(accountId, workspaceId, channelId, messageId));
       },
+      retrySlackSync: (messageId: string) =>
+        act(() => window.zeke.retrySlackSync(accountId, workspaceId, channelId, messageId)),
     }),
     [act, accountId, workspaceId, channelId],
   );

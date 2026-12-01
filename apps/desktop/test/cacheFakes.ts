@@ -65,10 +65,28 @@ export const stretchOf = (messages: ReadonlyArray<Message>): MessageStretch => {
 export const cachedMessages = (stretch: MessageStretch | undefined) => stretch?.messages ?? [];
 
 /**
+ * Takes the cache file at `filePath` back to layout 15, as an app before
+ * Zeke posted to Slack left it: no `slack_not_sent`.
+ */
+export const toLayout15 = (filePath: string) => {
+  const database = new DatabaseSync(filePath);
+  try {
+    database.exec(`
+      DROP INDEX messages_slack_not_sent_idx;
+      ALTER TABLE messages DROP COLUMN slack_not_sent;
+      PRAGMA user_version = 15;
+    `);
+  } finally {
+    database.close();
+  }
+};
+
+/**
  * Takes the cache file at `filePath` back to layout 14, as an app before
  * the Slack history copy left it: no `slack_history` nor `copied_from_slack`.
  */
 export const toLayout14 = (filePath: string) => {
+  toLayout15(filePath);
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`

@@ -2,12 +2,17 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
 import { RuntimeContext } from "alchemy";
 import { Effect, Option, Schema, Stream } from "effect";
 import type { InboxResult } from "./slackInbound.ts";
+import type { OutboundResult } from "./slackOutbound.ts";
 import type { SlackWork } from "./slackWork.ts";
 
 /**
  * The live queue (`zeke-desktop-slack-live`): the Slack events the events
- * address stored, by their `slack_inbox` row id, consumed by this same
- * Worker. Declared only for a Worker with a database, by the same
+ * address stored, by their `slack_inbox` row id, and the jobs Zeke's
+ * writes leave for Slack, by their `slack_outbound` id, consumed by this
+ * same Worker. Both directions share it on purpose: one consumer at a time
+ * works both, so a post's answer is mapped before the event of that post
+ * is read (unless the answer was lost), and a member's messages go to
+ * Slack in the order they were written, as Slack's come in. Declared only for a Worker with a database, by the same
  * decision as the message files' bucket (`serverDatabase.ts`), so the plan
  * and the running Worker agree; under `alchemy dev` it is Alchemy's local
  * queue.
@@ -57,14 +62,16 @@ export const queueRetryDelay = (seconds: number) =>
 
 const EventMessage = Schema.Struct({ rowId: Schema.String });
 const AuthorsMessage = Schema.Struct({ authorsOf: Schema.String });
+const OutboundMessage = Schema.Struct({ outboundId: Schema.String });
 const decodeEventMessage = Schema.decodeUnknownOption(EventMessage);
 const decodeAuthorsMessage = Schema.decodeUnknownOption(AuthorsMessage);
+const decodeOutboundMessage = Schema.decodeUnknownOption(OutboundMessage);
 
 /** Declares the queue and answers it with the producer the events address sends to. */
 export const connectSlackLiveQueue = Effect.gen(function* () {
   const queue = yield* Cloudflare.Queues.Queue("SlackLiveQueue", { name: slackLiveQueueName });
   const writer = yield* Cloudflare.Queues.WriteQueue(queue);
-  const work: Pick<SlackWork, "enqueue" | "enqueueAuthors"> = {
+  const work: Pick<SlackWork, "enqueue" | "enqueueAuthors" | "enqueueOutbound"> = {
     enqueue: (rowIds) =>
       rowIds.length === 0
         ? Effect.void
@@ -89,6 +96,17 @@ export const connectSlackLiveQueue = Effect.gen(function* () {
                 ),
               ),
             ),
+    enqueueOutbound: (jobIds) =>
+      jobIds.length === 0
+        ? Effect.void
+        : writer.sendBatch(jobIds.map((outboundId) => ({ body: { outboundId } }))).pipe(
+            Effect.provide(RuntimeContext.phantom),
+            Effect.catch(() =>
+              Effect.logWarning(
+                "Jobs to Slack could not be sent to the queue; the sweep sends them.",
+              ),
+            ),
+          ),
   };
   return { queue, work };
 });
@@ -100,19 +118,29 @@ export const connectSlackLiveQueue = Effect.gen(function* () {
  * row is due). A workspace's rewrite of Slack authors runs one pass per
  * workspace named in the batch (`rewriteAuthors`, the Slack service's,
  * which sends its own next message while more waits, so a long rewrite
- * never runs out of the queue's retries).
+ * never runs out of the queue's retries). The batch's jobs to Slack go to
+ * `takeOutbound` (the Slack service's), before its events: they are Zeke's
+ * writes, older than any event of them.
  */
 export const consumeSlackLiveQueue = (
   queue: Cloudflare.Queues.Queue,
   take: (rowIds: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<InboxResult>>,
   rewriteAuthors: (workspaceId: string) => Effect.Effect<void>,
+  takeOutbound: (jobIds: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<OutboundResult>>,
 ) =>
   Cloudflare.Queues.consumeQueueMessages(queue, liveQueueSettings, (stream) =>
     Effect.gen(function* () {
       const messages = Array.from(yield* Stream.runCollect(stream));
       const byRow = new Map<string, Array<Cloudflare.Queues.Message>>();
+      const byJob = new Map<string, Array<Cloudflare.Queues.Message>>();
       const authorsOf = new Set<string>();
       for (const message of messages) {
+        const outbound = decodeOutboundMessage(message.body);
+        if (Option.isSome(outbound)) {
+          const jobId = outbound.value.outboundId;
+          byJob.set(jobId, [...(byJob.get(jobId) ?? []), message]);
+          continue;
+        }
         const authors = decodeAuthorsMessage(message.body);
         if (Option.isSome(authors)) {
           authorsOf.add(authors.value.authorsOf);
@@ -128,6 +156,15 @@ export const consumeSlackLiveQueue = (
       }
       for (const workspaceId of authorsOf) {
         yield* rewriteAuthors(workspaceId);
+      }
+      const jobs = yield* takeOutbound([...byJob.keys()]);
+      for (const result of jobs) {
+        if (result.retryInSeconds === null) {
+          continue;
+        }
+        for (const message of byJob.get(result.jobId) ?? []) {
+          message.retry({ delaySeconds: queueRetryDelay(result.retryInSeconds) });
+        }
       }
       const results = yield* take([...byRow.keys()]);
       for (const result of results) {

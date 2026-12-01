@@ -552,6 +552,7 @@ describe("linking", () => {
           assert.deepStrictEqual(forLinus?.slack, {
             channelName: "general",
             history: { state: "copying", percent: 0, since: null },
+            synced: true,
           });
 
           // A public Slack channel to a new channel: Linus is in it in Slack.
@@ -569,6 +570,7 @@ describe("linking", () => {
           assert.deepStrictEqual(created?.slack, {
             channelName: "design",
             history: { state: "copying", percent: 0, since: null },
+            synced: true,
           });
           const notes = team.recordedRooms.told.filter(
             (entry) => entry.command.kind === "NotesRefreshed",
@@ -983,7 +985,11 @@ const linkDesign = (team: SlackTeam) =>
     assert.deepStrictEqual(
       (yield* channelList(team, team.ada)).channels.find((channel) => channel.id === made.channelId)
         ?.slack,
-      { channelName: "design", history: { state: "copying", percent: 0, since: null } },
+      {
+        channelName: "design",
+        history: { state: "copying", percent: 0, since: null },
+        synced: true,
+      },
     );
     return made;
   });

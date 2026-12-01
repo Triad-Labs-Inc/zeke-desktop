@@ -1,0 +1,800 @@
+import {
+  claimSlackJobs,
+  clearSlackLiveReadWaiting,
+  type Database,
+  type DatabaseError,
+  findSlackJobLink,
+  findSlackMentionPeople,
+  findSlackPeopleNamed,
+  type LinkedChannel,
+  isSlackTs,
+  isSlackTsAfter,
+  mapSlackPost,
+  noteSlackLiveReadWaiting,
+  pauseSlackMethod,
+  readSlackJobFacts,
+  saveLostPostProgress,
+  settleSlackJob,
+  slackMessageOfTs,
+  type SlackJob,
+  type SlackJobFacts,
+  type SlackJobOutcome,
+  slackJobsWaiting,
+  nextWaitingSlackPost,
+  slackPauseLeft,
+  startSlackPosting,
+} from "@zeke/db";
+import {
+  slackNameOfEmoji,
+  slackTextMaxLength,
+  slackUserIdsIn,
+  zekeTextToSlack,
+} from "@zeke/shared/slackText";
+import { Effect, Option, Predicate, type Redacted, Result } from "effect";
+import type { TimeoutError } from "effect/Cause";
+import { Rooms } from "../Rooms.ts";
+import { tellSlackSyncChanged } from "../tellRooms.ts";
+import type { SlackApi, SlackCallFailure } from "./slackApi.ts";
+import { backoffSeconds, comparableSlackText } from "./slackInbound.ts";
+
+/**
+ * The jobs a Zeke write in a channel synced with Slack leaves
+ * (`slack_outbound`, `slackOutbound.ts` in `@zeke/db`), run by the live
+ * queue's consumer: each posts, edits, deletes or reacts in Slack with the
+ * author's own token, never another's, and Zeke Sync never posts as
+ * itself. Only Zeke's own writes make jobs, so a message that came from
+ * Slack is never posted back.
+ *
+ * The live queue carries Slack's events and these jobs alike, so one
+ * consumer at a time (concurrency 1) works both: a post's answer is mapped
+ * before the event of that post is read, unless the answer was lost.
+ *
+ * What each job does, reading Zeke as it is when the job runs:
+ *
+ * - `post`: the message's text as Slack mrkdwn (`zekeTextToSlack`), its
+ *   mentions written as Slack's for the members matched to Slack people;
+ *   a reply under its parent's Slack `ts` (waiting while the parent's own
+ *   post is out), `reply_broadcast` for one also sent to the channel;
+ *   `@channel` and `@here` as Slack's broadcast only in the main list. The
+ *   answer's `ts` goes in the map in the same step as the job is done. A
+ *   message deleted before it ran posts nothing. Files come with layer 7:
+ *   its text alone goes now.
+ * - `edit`: `chat.update` of the message's Slack `ts` with its text now.
+ * - `delete`: `chat.delete`; a message Slack no longer has is done.
+ * - `reaction`: the author's reaction as Zeke holds it now, added or taken
+ *   back (`reactions.add`, `reactions.remove`); one already so in Slack is
+ *   done.
+ *
+ * Before a call the job is `posting`, with the text it sends: Slack's
+ * event for it is then known for ours (`slackInbound.ts`). A call with no
+ * answer leaves a post `unknown`: before posting again the next try reads
+ * the channel (or the thread) since the first call for a message of that
+ * Slack user with that text, and takes it if found, so a lost answer does
+ * not post twice (a message that shows up only after that read is the one
+ * duplicate left; the event's adoption usually takes it first).
+ *
+ * Failures: Slack's `Retry-After` is saved per workspace and method
+ * (`slack_pauses`), so every consumer waits it out, and does not count as
+ * a try; a token Slack says is dead marks the account (`withJobToken`)
+ * and the job fails (`account`), as one with no account does; Slack's
+ * refusals become the job's failure (`not-in-channel`, `channel-closed`,
+ * `too-long`, `not-allowed`, `restricted`, `refused`; a missing scope is
+ * `account`); Slack out of reach, its own passing trouble answered as
+ * `ok: false` included, is tried again after a backoff, at most
+ * `slackJobMaxAttempts` times. What cannot go fails with its reason too:
+ * the link turned off on the way (`link-off`), a reply whose thread is not
+ * in Slack (`no-thread`), a message of files alone (`files-only`, until
+ * layer 7), a boundary not read in five minutes (`unavailable`). A failed
+ * job stamps its message, and the room hears it, so the author's app shows
+ * "Not sent to Slack" and why, with Try again where it can help.
+ *
+ * Logs are fixed sentences: never a text, a name, a token or an id.
+ */
+
+/** What the consumer answers for each job it was given. */
+export interface OutboundResult {
+  readonly jobId: string;
+  /** Seconds until the job is due again, or `null` when it is settled (or not this run's). */
+  readonly retryInSeconds: number | null;
+}
+
+export interface SlackOutboundDeps {
+  readonly run: <A, E>(query: Effect.Effect<A, E, Database>) => Effect.Effect<A, E | TimeoutError>;
+  readonly slackApi: SlackApi;
+  readonly rooms: Rooms["Service"];
+  /** Sends the live queue these jobs (`SlackWork.enqueueOutbound`). */
+  readonly enqueue: (jobIds: ReadonlyArray<string>) => Effect.Effect<void>;
+  /**
+   * Runs `call` with the job's author's own stored token (`Slack`'s
+   * `withStoredToken` over `findSlackJobToken`): `None` when they have no
+   * connected account as the job's Slack user; a token that does not
+   * decrypt, or that Slack answers is dead, marks that account and fails
+   * with `SlackTokenRevoked`.
+   */
+  readonly withJobToken: <A>(
+    job: SlackJob,
+    call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
+  ) => Effect.Effect<Option.Option<A>, SlackCallFailure | DatabaseError | TimeoutError>;
+}
+
+/** How long a reply waits for its parent's post, which runs first. */
+const parentWaitSeconds = 5;
+
+/** How long after a post with no answer it is tried again (Slack's event usually comes first). */
+const unknownWaitSeconds = 60;
+
+/**
+ * The window a lost call's post is looked for in: from a minute before the
+ * call to two minutes after it (Slack's clock and Postgres' may differ a
+ * little). Bounded, so the read always ends.
+ */
+const lostCallLookBackSeconds = 60;
+const lostCallLookAheadSeconds = 120;
+
+/**
+ * How long after a lost call its post is looked for in Slack: about a
+ * minute after it (`unknownWaitSeconds`), then once more at five minutes;
+ * found in neither, the job fails (`unavailable`) and its author decides
+ * with Try again. A post whose call may have gone never posts again by
+ * itself.
+ */
+const lostCallGiveUpSeconds = 300;
+
+/**
+ * How many messages one page of that read asks for. An app outside the
+ * Marketplace gets at most 15 a call
+ * (https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps),
+ * so the read goes page by page until the window is covered.
+ */
+const lostCallReadLimit = 100;
+
+/**
+ * The most pages one try of that read takes; it goes on from where it
+ * stopped (`saveLostPostProgress`) at the next try.
+ */
+const lostCallReadPages = 10;
+
+/** How long an unknown post waits between its reads, at least, before its last one at five minutes. */
+const lostCallReadGapSeconds = 30;
+
+/** How long a job waits for its link's boundary, read after the link commits. */
+const boundaryWaitSeconds = 10;
+
+/**
+ * How long after it was made a job waits for that boundary at most: it is
+ * read within seconds of the link; one still unread by then (Slack out of
+ * reach, which the hourly sweep retries) fails as `unavailable`, so its
+ * author sees it and can try again.
+ */
+const boundaryGiveUpSeconds = 300;
+
+/** Slack's error codes, from the methods' pages, that say what a job's failure is. */
+const closedCodes = new Set(["is_archived", "is_inactive", "channel_is_archived"]);
+const tooLongCodes = new Set(["msg_too_long"]);
+const notAllowedCodes = new Set([
+  "cant_update_message",
+  "cant_delete_message",
+  "edit_window_closed",
+  "compliance_exports_prevent_deletion",
+]);
+/**
+ * Codes that say a setting of the Slack workspace refuses it:
+ * `restricted_action` ("A workspace preference prevents the authenticated
+ * user from posting", which is how a workspace that limits `@channel` and
+ * `@here` answers) and its kinds, and a reply sent to the channel too that
+ * Slack will not broadcast.
+ */
+const restrictedCodes = new Set([
+  "restricted_action",
+  "restricted_action_read_only_channel",
+  "restricted_action_thread_only_channel",
+  "restricted_action_non_threadable_channel",
+  "restricted_action_thread_locked",
+  "cant_broadcast_message",
+]);
+/** Codes that say Slack already is as the job wants it. */
+const alreadyCodes = new Set(["already_reacted", "no_reaction", "message_not_found"]);
+
+export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
+  const { slackApi, rooms } = deps;
+
+  const tellOf = <A, E>(effect: Effect.Effect<A, E, Rooms>) =>
+    effect.pipe(Effect.provideService(Rooms, rooms));
+
+  /**
+   * Slack's text as Zeke would read it back, for comparing a text Zeke
+   * sent with one Slack holds: both read the same way, so Slack's own
+   * rewriting (a link written `<url>`, an emoji as `:name:`) changes
+   * nothing.
+   */
+  const readBack = (linked: LinkedChannel, slackText: string) =>
+    deps
+      .run(findSlackPeopleNamed(linked, slackUserIdsIn(slackText)))
+      .pipe(Effect.map((named) => comparableSlackText(slackText, named)));
+
+  /**
+   * The message's text as Slack mrkdwn, its mentions named as Slack's.
+   * `@channel` and `@here` are Slack's broadcast only for a message of the
+   * main list (a top-level one, or a reply also sent to the channel); in a
+   * plain thread reply they are plain text, as such a reply notifies
+   * nobody in Zeke.
+   */
+  const slackTextOf = (job: SlackJob, message: NonNullable<SlackJobFacts["message"]>) =>
+    Effect.gen(function* () {
+      const people = yield* deps.run(
+        findSlackMentionPeople(job.workspaceId, message.mentionedUserIds),
+      );
+      const byId = new Map(people.map((person) => [person.userId, person]));
+      return zekeTextToSlack(message.text, {
+        broadcast: message.parentMessageId === null || message.alsoInChannel,
+        person: (userId) => {
+          const person = byId.get(userId);
+          if (person === undefined) {
+            return undefined;
+          }
+          return person.slackUserId === null
+            ? { kind: "name", name: person.name }
+            : { kind: "slack", slackUserId: person.slackUserId, name: person.name };
+        },
+      });
+    });
+
+  /** A Slack failure as the job's outcome (a rate limit is saved for every consumer first). */
+  const outcomeOf = (
+    job: SlackJob,
+    method: string,
+    failure: SlackCallFailure,
+    call: "post" | "other" | "read",
+  ): Effect.Effect<SlackJobOutcome, DatabaseError | TimeoutError> =>
+    Effect.gen(function* () {
+      if (Predicate.isTagged(failure, "SlackRateLimited")) {
+        yield* deps.run(pauseSlackMethod(job.workspaceId, method, failure.retryAfterSeconds));
+        yield* Effect.logWarning("A write to Slack was rate limited; it waits.");
+        // A 429 is Slack refusing the call: nothing of it went.
+        return {
+          kind: "retry",
+          delaySeconds: failure.retryAfterSeconds,
+          counted: false,
+          nothingWent: true,
+        } as const;
+      }
+      if (Predicate.isTagged(failure, "SlackUnavailable")) {
+        // A post may have reached Slack all the same; nothing else repeats badly.
+        return call === "post"
+          ? ({ kind: "unknown", delaySeconds: unknownWaitSeconds } as const)
+          : ({ kind: "retry", delaySeconds: backoffSeconds(job.attempts), counted: true } as const);
+      }
+      if (Predicate.isTagged(failure, "SlackTokenRevoked")) {
+        return { kind: "failed", reason: "account" } as const;
+      }
+      if (Predicate.isTagged(failure, "SlackNotInChannel")) {
+        return { kind: "failed", reason: "not-in-channel" } as const;
+      }
+      if (Predicate.isTagged(failure, "SlackMissingScope")) {
+        // Connecting again asks Slack for the scopes the app has now.
+        return { kind: "failed", reason: "account" } as const;
+      }
+      const code = failure.code;
+      if (alreadyCodes.has(code) && call === "other") {
+        return { kind: "done" } as const;
+      }
+      if (closedCodes.has(code)) {
+        return { kind: "failed", reason: "channel-closed" } as const;
+      }
+      if (tooLongCodes.has(code)) {
+        return { kind: "failed", reason: "too-long" } as const;
+      }
+      if (notAllowedCodes.has(code)) {
+        return { kind: "failed", reason: "not-allowed" } as const;
+      }
+      if (restrictedCodes.has(code)) {
+        return { kind: "failed", reason: "restricted" } as const;
+      }
+      return { kind: "failed", reason: "refused" } as const;
+    });
+
+  /**
+   * Calls Slack with the author's token, after Slack's pause of `method`
+   * and once the job is `posting` with what it sends; answers the call's
+   * result, or the job's outcome when it cannot or did not go.
+   */
+  const callAs = <A>(
+    job: SlackJob,
+    method: string,
+    sending: Parameters<typeof startSlackPosting>[1],
+    call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
+    kind: "post" | "other",
+  ): Effect.Effect<Result.Result<A, SlackJobOutcome>, DatabaseError | TimeoutError> =>
+    Effect.gen(function* () {
+      const paused = yield* deps.run(slackPauseLeft(job.workspaceId, method));
+      if (paused > 0) {
+        return Result.fail({
+          kind: "retry",
+          delaySeconds: paused,
+          counted: false,
+          nothingWent: true,
+        } as const);
+      }
+      if (!(yield* deps.run(startSlackPosting(job, sending)))) {
+        // The claim no longer holds: its lease ran out, and another
+        // consumer may have claimed the job since. Nothing goes, and the
+        // settle that follows is fenced the same way, so it writes nothing.
+        return Result.fail({
+          kind: "retry",
+          delaySeconds: 30,
+          counted: false,
+          nothingWent: true,
+        } as const);
+      }
+      const answer = yield* deps.withJobToken(job, call).pipe(Effect.result);
+      if (Result.isSuccess(answer)) {
+        return Option.isNone(answer.success)
+          ? Result.fail({ kind: "failed", reason: "account" } as const)
+          : Result.succeed(answer.success.value);
+      }
+      const failure = answer.failure;
+      if (
+        Predicate.isTagged(failure, "DatabaseError") ||
+        Predicate.isTagged(failure, "TimeoutError")
+      ) {
+        return yield* failure;
+      }
+      const outcome = yield* outcomeOf(job, method, failure, kind);
+      // Slack answered this call: a refusal says the post did not go.
+      return Result.fail(outcome.kind === "failed" ? { ...outcome, slackAnswered: true } : outcome);
+    });
+
+  /**
+   * A post whose earlier call had no answer: the channel (or the thread)
+   * read for a message of the author's Slack user with the text Zeke sent,
+   * in a bounded window around that call (from {@link lostCallLookBackSeconds}
+   * before to {@link lostCallLookAheadSeconds} after), page by page. Each
+   * page read moves the job's progress (`saveLostPostProgress`), so a read
+   * that Slack cuts short (15 a page and a call a minute for an app outside
+   * the Marketplace,
+   * https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps)
+   * goes on where it stopped at the next try, and the window is always
+   * covered in the end. Answers its `ts` (`found`), `absent` once the
+   * whole window was read without it, or the job's outcome when the read
+   * could not finish now (`outcomeOf`: Slack's pause or a 429 waits, a dead
+   * token or no account fails): never "not found" for a read that did not
+   * happen. A 429 on a try that read no page counts as a try, so a read
+   * that never gets through ends. A read that covers the whole window
+   * without it forgets its progress, so the next read (at five minutes, or
+   * after Try again) covers the whole window again.
+   *
+   * Only a message inside the window counts, never the thread's parent
+   * (which `conversations.replies` always answers, and which may hold the
+   * same text), and never one the map holds for another message.
+   *
+   * It is a live read, as `readSlack`'s are for events: waiting on Slack's
+   * pause or a 429 notes the method (`noteSlackLiveReadWaiting`), so the
+   * history copy leaves the slow tier's next call to it, and a page that
+   * answers clears the note.
+   */
+  const findLostPost = (
+    job: SlackJob,
+    linked: LinkedChannel,
+  ): Effect.Effect<
+    | { readonly kind: "found"; readonly ts: string }
+    | { readonly kind: "absent" }
+    | { readonly kind: "outcome"; readonly outcome: SlackJobOutcome },
+    DatabaseError | TimeoutError
+  > =>
+    Effect.gen(function* () {
+      if (job.postingAt === null || job.sentText === null) {
+        return { kind: "absent" } as const;
+      }
+      const method = job.threadTs === null ? "conversations.history" : "conversations.replies";
+      const paused = yield* deps.run(slackPauseLeft(job.workspaceId, method));
+      if (paused > 0) {
+        yield* deps.run(noteSlackLiveReadWaiting(job.workspaceId, method));
+        return {
+          kind: "outcome",
+          outcome: { kind: "retry", delaySeconds: paused, counted: false, nothingWent: true },
+        } as const;
+      }
+      // The text Zeke sent, read back once for every message compared.
+      const sent = yield* readBack(linked, job.sentText);
+      const calledAt = Math.floor(job.postingAt.getTime() / 1000);
+      const windowStart = `${calledAt - lostCallLookBackSeconds}.000000`;
+      const windowEnd = `${calledAt + lostCallLookAheadSeconds}.000000`;
+      // History reads newest first, down from `windowEnd`; replies read
+      // oldest first, up from `windowStart`. `progress` is the last `ts`
+      // read in that order, kept on the job between tries.
+      let progress = job.slackTs;
+      for (let page = 0; page < lostCallReadPages; page += 1) {
+        const threadTs = job.threadTs;
+        const from = progress;
+        const answer = yield* deps
+          .withJobToken(job, (token) =>
+            threadTs === null
+              ? slackApi.historyPage(token, {
+                  slackChannelId: linked.slackChannelId,
+                  latest: from ?? windowEnd,
+                  inclusive: from === null,
+                  oldest: windowStart,
+                  limit: lostCallReadLimit,
+                })
+              : slackApi.repliesPage(token, {
+                  slackChannelId: linked.slackChannelId,
+                  threadTs,
+                  oldest: from ?? windowStart,
+                  latest: windowEnd,
+                  limit: lostCallReadLimit,
+                  cursor: null,
+                }),
+          )
+          .pipe(Effect.result);
+        if (Result.isFailure(answer)) {
+          const failure = answer.failure;
+          if (
+            Predicate.isTagged(failure, "DatabaseError") ||
+            Predicate.isTagged(failure, "TimeoutError")
+          ) {
+            return yield* failure;
+          }
+          const outcome = yield* outcomeOf(job, method, failure, "read");
+          if (Predicate.isTagged(failure, "SlackRateLimited")) {
+            yield* deps.run(noteSlackLiveReadWaiting(job.workspaceId, method));
+          }
+          // A try that read no page at all counts, so it cannot go on for ever.
+          return {
+            kind: "outcome",
+            outcome:
+              outcome.kind === "retry" && page === 0 ? { ...outcome, counted: true } : outcome,
+          } as const;
+        }
+        if (Option.isNone(answer.success)) {
+          return { kind: "outcome", outcome: { kind: "failed", reason: "account" } } as const;
+        }
+        if (page === 0) {
+          yield* deps.run(clearSlackLiveReadWaiting(job.workspaceId, method));
+        }
+        const read = answer.success.value;
+        let reached: string | null = null;
+        for (const message of read.messages) {
+          if (typeof message !== "object" || message === null) {
+            continue;
+          }
+          const user: unknown = Reflect.get(message, "user");
+          const text: unknown = Reflect.get(message, "text");
+          const ts: unknown = Reflect.get(message, "ts");
+          if (typeof ts !== "string" || !isSlackTs(ts)) {
+            continue;
+          }
+          // Compared as numbers (`isSlackTsAfter`), never as strings.
+          if (
+            reached === null ||
+            (threadTs === null ? isSlackTsAfter(reached, ts) : isSlackTsAfter(ts, reached))
+          ) {
+            reached = ts;
+          }
+          const inWindow = !isSlackTsAfter(windowStart, ts) && !isSlackTsAfter(ts, windowEnd);
+          if (
+            ts !== threadTs &&
+            inWindow &&
+            user === job.slackUserId &&
+            typeof text === "string" &&
+            (yield* readBack(linked, text)) === sent
+          ) {
+            const holder = yield* deps.run(slackMessageOfTs(linked, ts));
+            if (holder === undefined || holder === null || holder === job.messageId) {
+              return { kind: "found", ts } as const;
+            }
+          }
+        }
+        if (!read.hasMore || reached === null) {
+          yield* deps.run(saveLostPostProgress(job.id, null));
+          return { kind: "absent" } as const;
+        }
+        progress = reached;
+        yield* deps.run(saveLostPostProgress(job.id, reached));
+      }
+      // This try's pages are spent: the next goes on from `progress`.
+      return {
+        kind: "outcome",
+        outcome: { kind: "retry", delaySeconds: lostCallReadGapSeconds, counted: false },
+      } as const;
+    });
+
+  /** One post's work (see the top of this file). */
+  const post = (
+    job: SlackJob,
+    linked: LinkedChannel,
+    facts: SlackJobFacts,
+    message: NonNullable<SlackJobFacts["message"]>,
+  ): Effect.Effect<SlackJobOutcome, DatabaseError | TimeoutError> =>
+    Effect.gen(function* () {
+      if (facts.slackTs !== null) {
+        // Slack's event for it came first and was taken for it.
+        return { kind: "done" } as const;
+      }
+      if (job.state !== "queued") {
+        // A call of it may have gone: look first, and post again only once
+        // its author asked (Try again), never by itself.
+        const age =
+          job.postingAt === null
+            ? lostCallGiveUpSeconds
+            : (Date.now() - job.postingAt.getTime()) / 1000;
+        const lost = yield* findLostPost(job, linked);
+        if (lost.kind === "outcome") {
+          // A read not finished by five minutes ends the automatic wait: its
+          // author decides (Try again goes on with the read).
+          return lost.outcome.kind === "retry" && !job.authorRetried && age >= lostCallGiveUpSeconds
+            ? ({ kind: "failed", reason: "unavailable" } as const)
+            : lost.outcome;
+        }
+        // Mapped now, or the map took that `ts` for another message
+        // meanwhile: then it is not this post's, and the read found none.
+        const found =
+          lost.kind === "found" &&
+          (yield* deps.run(
+            mapSlackPost(job, { slackChannelId: linked.slackChannelId, slackTs: lost.ts }),
+          ));
+        if (found) {
+          return { kind: "done" } as const;
+        }
+        if (!job.authorRetried) {
+          return age < lostCallGiveUpSeconds
+            ? ({
+                kind: "unknown",
+                delaySeconds: Math.max(lostCallGiveUpSeconds - age, lostCallReadGapSeconds),
+              } as const)
+            : ({ kind: "failed", reason: "unavailable" } as const);
+        }
+      }
+      if (message.deleted) {
+        return { kind: "skipped" } as const;
+      }
+      let threadTs: string | null = null;
+      if (message.parentMessageId !== null) {
+        if (facts.parentTs === null) {
+          return facts.parentPostOut
+            ? ({
+                kind: "retry",
+                delaySeconds: parentWaitSeconds,
+                counted: false,
+                nothingWent: true,
+              } as const)
+            : ({ kind: "failed", reason: "no-thread" } as const);
+        }
+        threadTs = facts.parentTs;
+      }
+      const text = yield* slackTextOf(job, message);
+      if (text.trim() === "") {
+        // Files go to Slack with layer 7; until then the author is told.
+        return message.fileCount > 0
+          ? ({ kind: "failed", reason: "files-only" } as const)
+          : ({ kind: "skipped" } as const);
+      }
+      if (text.length > slackTextMaxLength) {
+        return { kind: "failed", reason: "too-long" } as const;
+      }
+      const posted = yield* callAs(
+        job,
+        "chat.postMessage",
+        { sentText: text, threadTs, slackTs: null, reactionOn: null },
+        (token) =>
+          slackApi.postMessage(token, {
+            slackChannelId: linked.slackChannelId,
+            text,
+            threadTs,
+            replyBroadcast: message.alsoInChannel,
+          }),
+        "post",
+      );
+      if (Result.isFailure(posted)) {
+        return posted.failure;
+      }
+      const mapped = yield* deps.run(
+        mapSlackPost(job, { slackChannelId: linked.slackChannelId, slackTs: posted.success }),
+      );
+      if (!mapped) {
+        yield* Effect.logWarning("A post to Slack was already known under another message.");
+      }
+      return { kind: "done" } as const;
+    });
+
+  /** One job's work, as Zeke holds its message now. */
+  const work = (job: SlackJob): Effect.Effect<SlackJobOutcome, DatabaseError | TimeoutError> =>
+    Effect.gen(function* () {
+      const linked = yield* deps.run(findSlackJobLink(job));
+      if (linked === undefined) {
+        // The channel stopped syncing on the way: its author is told.
+        return { kind: "failed", reason: "link-off" } as const;
+      }
+      if (linked.boundaryTs === null) {
+        // The link's boundary is read right after it commits: until then
+        // nothing goes, so every post lands above it and the history copy
+        // (which takes what is at or before it) never copies it back.
+        if (
+          !job.authorRetried &&
+          (Date.now() - job.createdAt.getTime()) / 1000 >= boundaryGiveUpSeconds
+        ) {
+          return { kind: "failed", reason: "unavailable" } as const;
+        }
+        // After Try again each wait counts, so it ends after the usual tries.
+        return {
+          kind: "retry",
+          delaySeconds: boundaryWaitSeconds,
+          counted: job.authorRetried,
+          nothingWent: true,
+        } as const;
+      }
+      const facts = yield* deps.run(readSlackJobFacts(job));
+      const message = facts.message;
+      if (message === null) {
+        return { kind: "skipped" } as const;
+      }
+      if (job.kind === "post") {
+        return yield* post(job, linked, facts, message);
+      }
+      const ts = facts.slackTs;
+      if (ts === null) {
+        // Never in Slack (its post failed or was skipped): nothing to change there.
+        return { kind: "skipped" } as const;
+      }
+      const target = { slackChannelId: linked.slackChannelId, ts };
+      if (job.kind === "delete") {
+        const deleted = yield* callAs(
+          job,
+          "chat.delete",
+          { sentText: null, threadTs: null, slackTs: ts, reactionOn: null },
+          (token) => slackApi.deleteMessage(token, target),
+          "other",
+        );
+        return Result.isFailure(deleted) ? deleted.failure : { kind: "done" };
+      }
+      if (message.deleted) {
+        // Its delete is the next job; neither an edit nor a reaction of it goes.
+        return { kind: "skipped" } as const;
+      }
+      if (job.kind === "edit") {
+        const text = yield* slackTextOf(job, message);
+        if (text.length > slackTextMaxLength) {
+          return { kind: "failed", reason: "too-long" } as const;
+        }
+        const edited = yield* callAs(
+          job,
+          "chat.update",
+          { sentText: null, threadTs: null, slackTs: ts, reactionOn: null },
+          (token) => slackApi.updateMessage(token, { ...target, text }),
+          "other",
+        );
+        return Result.isFailure(edited) ? edited.failure : { kind: "done" };
+      }
+      const name = job.emoji === null ? null : slackNameOfEmoji(job.emoji);
+      if (name === null) {
+        return { kind: "failed", reason: "refused" } as const;
+      }
+      const on = facts.reacted;
+      const reacted = yield* callAs(
+        job,
+        on ? "reactions.add" : "reactions.remove",
+        { sentText: null, threadTs: null, slackTs: ts, reactionOn: on },
+        (token) => slackApi.setReaction(token, { ...target, name, on }),
+        "other",
+      );
+      return Result.isFailure(reacted) ? reacted.failure : { kind: "done" };
+    });
+
+  /**
+   * Works the jobs `jobIds` (from one queue batch): claims those still to
+   * do, works them oldest first, settles each, and answers when each queue
+   * message should come back. Never fails: a failure tries the job again
+   * later, and a defect is logged as a fixed sentence.
+   */
+  const take = (jobIds: ReadonlyArray<string>): Effect.Effect<ReadonlyArray<OutboundResult>> =>
+    Effect.gen(function* () {
+      if (jobIds.length === 0) {
+        return [];
+      }
+      const claimed = yield* deps
+        .run(claimSlackJobs(jobIds))
+        .pipe(
+          Effect.catch(() =>
+            Effect.logWarning("Jobs to Slack could not be read; the queue tries again.").pipe(
+              Effect.as(null),
+            ),
+          ),
+        );
+      if (claimed === null) {
+        return jobIds.map((jobId) => ({ jobId, retryInSeconds: 30 }));
+      }
+      const due = new Map<string, number | null>();
+      let wrote = 0;
+      for (const job of claimed) {
+        const outcome = yield* work(job).pipe(
+          Effect.catch(() =>
+            Effect.succeed<SlackJobOutcome>({
+              kind: "retry",
+              delaySeconds: backoffSeconds(job.attempts),
+              counted: true,
+            }),
+          ),
+          Effect.catchDefect(() =>
+            Effect.logError("A write to Slack could not be made; it is tried again later.").pipe(
+              Effect.as<SlackJobOutcome>({
+                kind: "retry",
+                delaySeconds: backoffSeconds(job.attempts),
+                counted: true,
+              }),
+            ),
+          ),
+        );
+        const settled = yield* deps
+          .run(settleSlackJob(job, outcome))
+          .pipe(
+            Effect.catch(() =>
+              Effect.logWarning("A job to Slack could not be settled; the sweep finds it.").pipe(
+                Effect.as(null),
+              ),
+            ),
+          );
+        if (settled?.state === "done") {
+          wrote += 1;
+        }
+        if (settled?.state === "failed") {
+          yield* Effect.logWarning("A write to Slack was given up; its author is told.");
+        }
+        // A failure, or the end of a write its author tried again, stamped
+        // the message: the room tells the apps to read it.
+        if (settled !== null && settled.change !== null && settled.visibility !== null) {
+          yield* tellOf(
+            tellSlackSyncChanged(
+              {
+                workspaceId: job.workspaceId,
+                channelId: job.channelId,
+                visibility: settled.visibility,
+              },
+              settled.change,
+            ),
+          );
+        }
+        // A post that ended frees the author's next post in the link, which
+        // waited for it: it goes now, not at its queue message's next try.
+        if (
+          job.kind === "post" &&
+          settled !== null &&
+          (settled.state === "done" || settled.state === "skipped" || settled.state === "failed")
+        ) {
+          const next = yield* deps
+            .run(nextWaitingSlackPost(job))
+            .pipe(Effect.catch(() => Effect.succeed(undefined)));
+          if (next !== undefined) {
+            yield* deps.enqueue([next]);
+          }
+        }
+        due.set(
+          job.id,
+          settled !== null &&
+            (settled.state === "queued" || settled.state === "unknown") &&
+            (outcome.kind === "retry" || outcome.kind === "unknown")
+            ? outcome.delaySeconds
+            : null,
+        );
+      }
+      if (wrote > 0) {
+        yield* Effect.logInfo(`Zeke wrote ${wrote} changes to Slack.`);
+      }
+      const unclaimed = jobIds.filter((jobId) => !due.has(jobId));
+      if (unclaimed.length > 0) {
+        const waiting = yield* deps
+          .run(slackJobsWaiting(unclaimed))
+          .pipe(
+            Effect.catch(() =>
+              Effect.logWarning("Jobs to Slack could not be read; the queue tries again.").pipe(
+                Effect.as(new Map(unclaimed.map((jobId) => [jobId, 30]))),
+              ),
+            ),
+          );
+        for (const [jobId, seconds] of waiting) {
+          due.set(jobId, seconds);
+        }
+      }
+      return jobIds.map((jobId) => ({ jobId, retryInSeconds: due.get(jobId) ?? null }));
+    });
+
+  return { take };
+};

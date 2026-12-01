@@ -443,6 +443,7 @@ describe("linking", () => {
           assert.deepStrictEqual(created?.slack, {
             channelName: "Hiring Team",
             history: { state: "copying", percent: 0, since: null },
+            synced: true,
           });
           assert.isNull(listed.find((entry) => entry.isGeneral)?.slack);
 
@@ -1183,7 +1184,11 @@ describe("channel events", () => {
           assert.deepStrictEqual(
             (yield* listChannelsOf(owner)).find((entry) => entry.id === made.channelId)?.slack,
             // Linked with no boundary yet: its copy waits for one.
-            { channelName: "recruiting", history: { state: "copying", percent: 0, since: null } },
+            {
+              channelName: "recruiting",
+              history: { state: "copying", percent: 0, since: null },
+              synced: true,
+            },
           );
 
           const unknown = yield* applySlackChannelEvent({

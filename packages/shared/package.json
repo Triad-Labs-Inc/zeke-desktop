@@ -27,6 +27,7 @@
     "./releaseNotes": "./src/releaseNotes.ts",
     "./serverOrigins": "./src/serverOrigins.ts",
     "./slackChannelLimits": "./src/slackChannelLimits.ts",
+    "./slackNotSent": "./src/slackNotSent.ts",
     "./slackHistoryFailures": "./src/slackHistoryFailures.ts",
     "./slackEmojiNames": "./src/slackEmojiNames.ts",
     "./slackPeopleLimits": "./src/slackPeopleLimits.ts",

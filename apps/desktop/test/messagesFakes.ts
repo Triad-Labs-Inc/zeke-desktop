@@ -156,6 +156,12 @@ export interface FakeMessage {
   openInSlack?: string;
   /** For a message the Slack history copy wrote (`copyIntoBand`). */
   copiedFromSlack?: true;
+  /** Whose write about it did not reach Slack (`Message.slackNotSent`, in their reads only). */
+  slackNotSentFor?: string | null;
+  /** Why, with `slackNotSentFor` (`Message.slackNotSentReason`). */
+  slackNotSentReason?: string;
+  /** Whose Try again of it is still on its way (`Message.slackPending`, in their reads only). */
+  slackPendingFor?: string | null;
 }
 
 /** A file of a message, as the server's reads answer it (`MessageFile`). */
@@ -358,6 +364,32 @@ export const installMessageRoutes = (
    * is so changes nothing. Returns whether it changed, or `too-many` for a
    * twenty-first different emoji.
    */
+  /**
+   * What `person` wrote about `message` did not reach Slack (`null`: it
+   * did, after Try again), as the server marks it: the message takes the
+   * channel's next change, a tombstone too.
+   */
+  const markSlackNotSent = (message: FakeMessage, person: TestUser | null, reason?: string) => {
+    message.slackNotSentFor = person?.id ?? null;
+    if (reason === undefined) {
+      delete message.slackNotSentReason;
+    } else {
+      message.slackNotSentReason = reason;
+    }
+    message.change = latestChangeOf(message.channelId) + 1;
+    return message.change;
+  };
+
+  /**
+   * `person`'s Try again of `message` is on its way (`null`: it ended), as
+   * the server marks it: the message takes the channel's next change.
+   */
+  const markSlackPending = (message: FakeMessage, person: TestUser | null) => {
+    message.slackPendingFor = person?.id ?? null;
+    message.change = latestChangeOf(message.channelId) + 1;
+    return message.change;
+  };
+
   const react = (message: FakeMessage, person: TestUser, emoji: string, on: boolean) => {
     const index = message.reactions.findIndex(
       (reaction) => reaction.emoji === emoji && reaction.person.id === person.id,
@@ -532,6 +564,17 @@ export const installMessageRoutes = (
         : { _tag: "Person", userId: message.author.id, name: message.author.name, image: null },
     ...(message.slackAuthor === undefined ? {} : { slackAuthor: message.slackAuthor }),
     ...(message.openInSlack === undefined ? {} : { openInSlack: message.openInSlack }),
+    ...(readerId !== undefined && message.slackNotSentFor === readerId
+      ? {
+          slackNotSent: true,
+          ...(message.slackNotSentReason === undefined
+            ? {}
+            : { slackNotSentReason: message.slackNotSentReason }),
+        }
+      : {}),
+    ...(readerId !== undefined && message.slackPendingFor === readerId
+      ? { slackPending: true }
+      : {}),
     text: message.text,
     createdAt: message.createdAt,
     editedAt: message.editedAt,
@@ -1146,9 +1189,36 @@ export const installMessageRoutes = (
     return json(200, { _tag: "MessageEdited", message: messageJson(message, user.id) });
   };
 
+  /**
+   * `POST …/messages/<id>/slack-retry`: recorded in `server.requests`, and
+   * answered with how many writes go to Slack again (`slackRetry.queued`),
+   * or, with `slackRetry.refusal`, 403 `WorkspaceActionNotAllowed` with
+   * that sentence, as the real server answers someone whose own Slack
+   * account is not connected.
+   */
+  const slackRetry: { queued: number; refusal: string | null } = { queued: 1, refusal: null };
+
   const answering = server.answer;
   server.answer = async (input, init) => {
     const url = requestUrl(input);
+    if (
+      /^\/api\/workspaces\/[^/]+\/channels\/[^/]+\/messages\/[^/]+\/slack-retry$/.test(url.pathname)
+    ) {
+      const headers = Object.fromEntries(new Headers(init?.headers).entries());
+      server.requests.push({
+        method: init?.method ?? "GET",
+        path: url.pathname,
+        headers,
+        body: undefined,
+      });
+      const bearer = headers["authorization"]?.replace(/^Bearer /, "");
+      if (bearer === undefined || server.sessions.get(bearer) === undefined) {
+        return json(401, { _tag: "NotSignedIn", message: "Sign in." });
+      }
+      return slackRetry.refusal === null
+        ? json(200, { _tag: "SlackSyncRetried", queued: slackRetry.queued })
+        : json(403, { _tag: "WorkspaceActionNotAllowed", message: slackRetry.refusal });
+    }
     const threadRead =
       /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/messages\/([^/]+)\/thread-read$/.exec(
         url.pathname,
@@ -1448,6 +1518,9 @@ export const installMessageRoutes = (
     notifyOf,
     setNotify,
     hereReachesNobody,
+    slackRetry,
+    markSlackNotSent,
+    markSlackPending,
   };
 };
 

@@ -312,6 +312,70 @@ What to look at:
   show: the server names such a person by their Slack id, and an app
   "Slack app".)
 
+## Writing to Slack
+
+What a member writes in a channel synced with Slack (a message, a reply,
+an edit, a delete, a reaction) is posted to Slack as them, with their own
+connected Slack account: Zeke Sync never posts as itself. Someone whose
+own account is not connected reads the channel but cannot write there:
+the app shows "Connect your Slack to write in this channel" in place of
+the message box. A message there is at most 4,000 characters as Slack
+holds its text (`&` counts as five, `<` and `>` as four), and an owner or
+admin cannot delete someone else's message from Zeke (a Slack admin can,
+in Slack). `@channel` and `@here` notify the Slack channel only from the
+main list; in a plain thread reply they are plain text.
+
+Each write leaves a job (`slack_outbound`) that the live queue runs, in
+the order a message's jobs were made, and an author's posts in a link in
+the order they were written. Slack's `Retry-After` pauses that
+method for everyone and the job waits; a token Slack says is dead marks
+that person's account disconnected; Slack out of reach is tried again
+with the same backoff as events, at most 8 times. A job given up shows
+its author "Not sent to Slack" and why under the message, with Try again
+when it can help. A message of files alone fails as `files-only` until
+files go to Slack (layer 7), and one with files posts its text only.
+
+Editing a message written in Slack with blocks (a formatted message, an
+app's) replaces its blocks with Zeke's text, since `chat.update` removes
+blocks when it sends `text` alone; its attachments (link previews, an
+app's cards) stay
+([chat.update](https://docs.slack.dev/reference/methods/chat.update)).
+
+What to look at:
+
+- **A backlog.** `select state, count(*) from slack_outbound group by
+state`: many `queued` rows that stay means the consumer is not running
+  ("Zeke wrote N changes to Slack." in the Worker's logs when it is).
+  The hourly sweep sends again any job due for ten minutes that nothing
+  works on (up to 500 a run) and deletes jobs done with three days ago;
+  a failed job stays while its message does.
+- **Why jobs failed.** `select failure, count(*) from slack_outbound
+where state = 'failed' group by failure`: `account` (the author's own
+  Slack account is not connected, is now another Slack user, or lacks a
+  scope: they connect it, then Try again), `not-in-channel` (they are
+  not in the Slack channel), `channel-closed` (it was archived),
+  `too-long`, `not-allowed` (Slack would not let them change that
+  message, such as an edit window that closed), `restricted` (a setting
+  of the Slack workspace refuses it, such as who may use `@channel`),
+  `refused`, `unavailable` (Slack could not be reached for every try, or
+  the link's boundary was never read), `link-off` (the channel stopped
+  syncing on the way), `no-thread` (a reply whose thread is not in
+  Slack), `files-only`, `other-account` (a post that may have gone under
+  the Slack account the author used before; Try again from another
+  account is refused, since it could post twice).
+- **`unknown` jobs.** A post whose call may have reached Slack (no
+  answer, or a failure after the call). It never posts again by itself:
+  it reads the channel for a message of that person with that text about
+  a minute after the call and again at five minutes, and Slack's own event
+  of it usually settles it first. Found in neither, it fails as
+  `unavailable` and its author decides with Try again, which looks once
+  more over the whole window and then posts. While it is out, the
+  author's later posts in that channel wait for it.
+- **Jobs waiting for a new link.** Nothing goes to Slack until the link's
+  boundary is read (right after the link, or by the hourly sweep after a
+  failure): a job waits ten seconds at a time, uncounted, for five
+  minutes at most, then fails as `unavailable`.
+
 ## The history copy
 
 Each link's copy is a row of `slack_history_copies` (a link made again
@@ -347,7 +411,8 @@ copied_count, moved_at from slack_history_copies where state <> 'done'`.
   note is under 15 minutes old a history step for the same workspace and
   method steps aside for a minute without calling Slack, so live
   messages stay current and the copy slows down. A live read that
-  succeeds clears the note.
+  succeeds clears the note. The lookup of a post whose answer was lost
+  (Zeke to Slack) counts as a live read: it notes and clears the same way.
 - **A paused copy.** `waiting` on the copy row says why it is not moving,
   and the Channels tab and the line's panel say "Paused" with the reason;
   each goes on by itself:

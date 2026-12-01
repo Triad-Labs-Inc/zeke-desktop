@@ -44,6 +44,23 @@ import type { SlackSetUp } from "../src/Slack.ts";
  *   public channel, or of a private one the person is in, else
  *   `channel_not_found`
  *   (https://docs.slack.dev/reference/methods/conversations.history).
+ * - `chat.postMessage`, `chat.update`, `chat.delete`, `reactions.add` and
+ *   `reactions.remove`, as the token's person, in a channel they are in
+ *   (`not_in_channel` otherwise, `is_archived` for an archived one):
+ *   a post answers a new `ts` and joins the channel's messages (a reply
+ *   under its `thread_ts`, a `thread_broadcast` with `reply_broadcast`);
+ *   `msg_too_long` past 4,000 characters; only the person's own message is
+ *   updated (`cant_update_message`) or deleted (`cant_delete_message`),
+ *   `message_not_found` for a `ts` it lacks; `already_reacted` and
+ *   `no_reaction`. Every such call is kept, with its form, in
+ *   {@link FakeSlack.written}
+ *   (https://docs.slack.dev/reference/methods/chat.postMessage,
+ *   https://docs.slack.dev/reference/methods/chat.update,
+ *   https://docs.slack.dev/reference/methods/chat.delete,
+ *   https://docs.slack.dev/reference/methods/reactions.add,
+ *   https://docs.slack.dev/reference/methods/reactions.remove).
+ * - A call can be made to do its work and then lose its answer (a 500,
+ *   {@link FakeSlack.loseAnswerNext}).
  * - Any method can be made to answer `429` with `Retry-After`
  *   ({@link FakeSlack.rateLimitNext}, or its n-th call with
  *   {@link FakeSlack.rateLimitCall}), fail with a 500
@@ -239,6 +256,37 @@ const channelObject = (channel: FakeSlackChannel, userId: string, full: boolean)
     : {}),
 });
 
+/** A reaction on a message of the stand-in, as `conversations.history` gives it. */
+interface FakeReaction {
+  readonly name: string;
+  readonly users: ReadonlyArray<string>;
+  readonly count: number;
+}
+
+/** The reactions a stand-in message holds, those of the right shape only. */
+const fakeReactionsOf = (message: FakeSlackMessage): ReadonlyArray<FakeReaction> => {
+  const held: unknown = message["reactions"];
+  if (!Array.isArray(held)) {
+    return [];
+  }
+  return held.flatMap((entry: unknown) => {
+    if (typeof entry !== "object" || entry === null) {
+      return [];
+    }
+    const name: unknown = Reflect.get(entry, "name");
+    const users: unknown = Reflect.get(entry, "users");
+    return typeof name === "string" && Array.isArray(users)
+      ? [
+          {
+            name,
+            users: users.filter((user): user is string => typeof user === "string"),
+            count: users.length,
+          },
+        ]
+      : [];
+  });
+};
+
 /** A page of `items` from a stand-in cursor, or `undefined` for a cursor it never gave. */
 const pageOf = <T>(items: ReadonlyArray<T>, form: URLSearchParams) => {
   const cursor = form.get("cursor") ?? "";
@@ -291,7 +339,15 @@ export const makeFakeSlack = () => {
   const messagesOf = new Map<string, Array<FakeSlackMessage>>();
   const channels: Array<FakeSlackChannel> = [];
   const failing = new Set<string>();
+  const losing = new Set<string>();
   const refusing = new Map<string, string>();
+  /** Every write Zeke made as a person: the method, whose token, and the form sent. */
+  const written: Array<{
+    readonly method: string;
+    readonly userId: string;
+    readonly form: Readonly<Record<string, string>>;
+  }> = [];
+  let posted = 0;
   let omitTeamName = false;
   let enterpriseInstall = false;
   let grantedScopes: string = fakeGrantedScopes;
@@ -627,6 +683,136 @@ export const makeFakeSlack = () => {
           response_metadata: { next_cursor: paged.next },
         });
       }
+      case "chat.postMessage":
+      case "chat.update":
+      case "chat.delete":
+      case "reactions.add":
+      case "reactions.remove": {
+        const token = bearerToken(request);
+        const known = token === undefined ? undefined : tokens.get(token);
+        if (known === undefined) {
+          return json({ ok: false, error: "invalid_auth" });
+        }
+        if (known.revoked) {
+          return json({ ok: false, error: "token_revoked" });
+        }
+        const scope = method.startsWith("chat.") ? "chat:write" : "reactions:write";
+        if (!known.scopes.includes(scope)) {
+          return json({ ok: false, error: "missing_scope" });
+        }
+        const channel = channels.find((entry) => entry.id === form.get("channel"));
+        if (
+          channel === undefined ||
+          channel.teamId !== known.teamId ||
+          ((channel.isPrivate ?? false) && !channel.members.includes(known.userId))
+        ) {
+          return json({ ok: false, error: "channel_not_found" });
+        }
+        if (!channel.members.includes(known.userId)) {
+          return json({ ok: false, error: "not_in_channel" });
+        }
+        if (channel.isArchived === true) {
+          return json({ ok: false, error: "is_archived" });
+        }
+        written.push({ method, userId: known.userId, form: Object.fromEntries(form) });
+        // A channel read from its plain list of `ts`es until now keeps them.
+        const full: Array<FakeSlackMessage> =
+          messagesOf.get(channel.id) ??
+          (channel.messages ?? []).map((ts) => ({
+            type: "message",
+            user: "U0000ADA01",
+            text: "Hello",
+            ts,
+          }));
+        messagesOf.set(channel.id, full);
+        const text = form.get("text") ?? "";
+        if (method === "chat.postMessage") {
+          if (text.length > 4000) {
+            return json({ ok: false, error: "msg_too_long" });
+          }
+          posted += 1;
+          const ts = `${Math.floor(Date.now() / 1000)}.${String(posted).padStart(6, "0")}`;
+          const threadTs = form.get("thread_ts");
+          full.push({
+            type: "message",
+            user: known.userId,
+            text,
+            ts,
+            ...(threadTs === null ? {} : { thread_ts: threadTs }),
+            ...(threadTs !== null && form.get("reply_broadcast") === "true"
+              ? { subtype: "thread_broadcast" }
+              : {}),
+          });
+          return json({
+            ok: true,
+            channel: channel.id,
+            ts,
+            message: { type: "message", user: known.userId, text, ts },
+          });
+        }
+        const target = full.find(
+          (message) => message.ts === (form.get("ts") ?? form.get("timestamp")),
+        );
+        if (target === undefined) {
+          return json({ ok: false, error: "message_not_found" });
+        }
+        const index = full.indexOf(target);
+        if (method === "chat.update") {
+          if (target["user"] !== known.userId) {
+            return json({ ok: false, error: "cant_update_message" });
+          }
+          if (text.length > 4000) {
+            return json({ ok: false, error: "msg_too_long" });
+          }
+          posted += 1;
+          full[index] = {
+            ...target,
+            text,
+            edited: {
+              user: known.userId,
+              ts: `${Math.floor(Date.now() / 1000)}.${String(posted).padStart(6, "0")}`,
+            },
+          };
+          return json({ ok: true, channel: channel.id, ts: target.ts, text });
+        }
+        if (method === "chat.delete") {
+          if (target["user"] !== known.userId) {
+            return json({ ok: false, error: "cant_delete_message" });
+          }
+          full.splice(index, 1);
+          return json({ ok: true, channel: channel.id, ts: target.ts });
+        }
+        const name = form.get("name") ?? "";
+        const reactions = fakeReactionsOf(target);
+        const reaction = reactions.find((entry) => entry.name === name);
+        const has = reaction?.users.includes(known.userId) === true;
+        if (method === "reactions.add") {
+          if (has) {
+            return json({ ok: false, error: "already_reacted" });
+          }
+          const reactors = [...(reaction?.users ?? []), known.userId];
+          full[index] = {
+            ...target,
+            reactions: [
+              ...reactions.filter((entry) => entry.name !== name),
+              { name, users: reactors, count: reactors.length },
+            ],
+          };
+          return json({ ok: true });
+        }
+        if (!has) {
+          return json({ ok: false, error: "no_reaction" });
+        }
+        const left = (reaction?.users ?? []).filter((user) => user !== known.userId);
+        full[index] = {
+          ...target,
+          reactions: [
+            ...reactions.filter((entry) => entry.name !== name),
+            ...(left.length === 0 ? [] : [{ name, users: left, count: left.length }]),
+          ],
+        };
+        return json({ ok: true });
+      }
       default:
         return json({ ok: false, error: "unknown_method" });
     }
@@ -677,6 +863,10 @@ export const makeFakeSlack = () => {
       listCallers.push(token === undefined ? null : (tokens.get(token)?.userId ?? null));
     }
     const answered = await answer(method, request);
+    if (losing.delete(method)) {
+      // The work is done; the answer never arrives.
+      return new Response("upstream failure", { status: 500 });
+    }
     const after = afterCalls.get(method);
     if (after !== undefined && calls.filter((call) => call === method).length === after.call) {
       afterCalls.delete(method);
@@ -698,6 +888,13 @@ export const makeFakeSlack = () => {
     expireCursors: () => void (cursorGeneration.value += 1),
     /** History and replies calls answer at most `count` messages, as on Slack's slow tier. */
     capMessagesPerCall: (count: number) => void (messagesPerCall.value = count),
+    /** Every write Zeke made as a person, in order: the method, whose token, the form sent. */
+    written,
+    /** A channel's messages as Slack holds them now (once anything was posted there). */
+    messagesIn: (channelId: string): ReadonlyArray<FakeSlackMessage> =>
+      messagesOf.get(channelId) ?? [],
+    /** The next call of `method` does its work, then answers 500 as if its answer were lost. */
+    loseAnswerNext: (method: string) => void losing.add(method),
     /** The Slack user whose token made each `users.list` call, in order. */
     listCallers,
     /**

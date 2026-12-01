@@ -8,7 +8,11 @@ import {
   findSlackAuthor,
   findSlackMessages,
   findSlackPeopleNamed,
+  adoptSlackPost,
   isDeterministicDatabaseError,
+  isSlackEditEcho,
+  isSlackReactionEcho,
+  listSlackPostsOut,
   isSlackTs,
   isSlackTsAfter,
   type LinkedChannel,
@@ -46,6 +50,7 @@ import {
   tellMessageEdited,
   tellReactionChanged,
   tellSlackChanged,
+  tellSlackSyncChanged,
 } from "../tellRooms.ts";
 import { type SlackApi, type SlackCallFailure } from "./slackApi.ts";
 import { grantsEmails } from "./slackOAuth.ts";
@@ -299,7 +304,7 @@ export const SlackMessage = Schema.Struct({
   bot_id: optionalText,
   thread_ts: optionalText,
   /** Who edited it last and when: `ts` is the version of its text. */
-  edited: Schema.optional(Schema.NullOr(Schema.Struct({ ts: optionalText }))),
+  edited: Schema.optional(Schema.NullOr(Schema.Struct({ ts: optionalText, user: optionalText }))),
   reactions: Schema.optional(Schema.NullOr(Schema.Array(SlackMessageReaction))),
   blocks: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
   attachments: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
@@ -333,6 +338,33 @@ export const zekeTextWithPeople = (
     },
   });
 };
+
+/**
+ * A Zeke text as two are compared to know Slack's event of a post for the
+ * one Zeke sent (`slackOutbound.ts`): both are read back from Slack's text
+ * the same way, and emoji's variation selectors and the edges' spaces,
+ * which Slack may change, do not count.
+ */
+export const comparableText = (text: string) =>
+  text.normalize("NFC").replaceAll("\uFE0F", "").replaceAll("\uFE0E", "").trim();
+
+/**
+ * A Slack text read back as Zeke would hold it, comparable with another:
+ * the one rule of "this Slack text is the one Zeke sent", for an event of
+ * a post (`ownPost`) and for the lost call's read (`slackOutbound.ts`).
+ * Both sides read through the converter with the same people, so Slack's
+ * own rewriting (a link as `<url>`, an emoji as `:name:`) does not count.
+ */
+export const comparableSlackText = (
+  slackText: string,
+  named: ReadonlyArray<SlackPersonNamed>,
+): string => comparableText(zekeTextWithPeople(slackText, named));
+
+/** How long an event waits for the answer of a post of the same Slack user whose call is out. */
+const echoWaitSeconds = 5;
+
+/** How long after a post's call started its event may still be waiting for its answer. */
+const echoWindowSeconds = 60;
 
 /** The Slack version of `message`'s text: when it was edited last, else its own `ts`. */
 const editedTsOf = (message: SlackMessage) => {
@@ -774,6 +806,83 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
     });
 
   /**
+   * Whether Slack's new message is one Zeke posted as its author
+   * (`slack/slackOutbound.ts`) whose answer is not mapped yet: a post of
+   * that Slack user in this channel whose call is out (`posting`, or
+   * `unknown` once its answer was lost, `failed` once given up while it
+   * may have gone). The first such post of the same
+   * thread whose text reads back as this message's is adopted: the map
+   * takes the event's `ts` for that Zeke message, the job is done, and
+   * nothing more is written (`adopted`). Otherwise, while a call of theirs
+   * started at most {@link echoWindowSeconds} ago, the event waits a few
+   * seconds for its answer, which maps the `ts` and makes it a no-op;
+   * after that it is their own message (`none`). One index range,
+   * usually empty, for every new message of a person.
+   */
+  const ownPost = (
+    linked: LinkedChannel,
+    message: SlackMessage,
+    threadTs: string | null,
+    attempts: number,
+  ): Effect.Effect<"adopted" | "none", RetryLater | GiveUp> =>
+    Effect.gen(function* () {
+      const user = message.user ?? null;
+      if (user === null || (message.bot_id ?? null) !== null) {
+        return "none";
+      }
+      const out = yield* query(listSlackPostsOut(linked, user), attempts);
+      if (out.length === 0) {
+        return "none";
+      }
+      const mapped = yield* query(findSlackMessages(linked, [message.ts]), attempts);
+      if (mapped.some((row) => !row.skipped)) {
+        return "none";
+      }
+      const shownText = slackTextOf(message);
+      const shown = comparableSlackText(
+        shownText,
+        yield* query(findSlackPeopleNamed(linked, slackUserIdsIn(shownText)), attempts),
+      );
+      for (const post of out) {
+        if (post.threadTs !== threadTs) {
+          continue;
+        }
+        const sent = comparableSlackText(
+          post.sentText,
+          yield* query(findSlackPeopleNamed(linked, slackUserIdsIn(post.sentText)), attempts),
+        );
+        if (sent !== shown) {
+          continue;
+        }
+        const adopted = yield* query(
+          adoptSlackPost(linked, { jobId: post.id, slackTs: message.ts }),
+          attempts,
+        );
+        if (adopted.adopted) {
+          // A post its author saw as "Not sent to Slack" did reach Slack.
+          if (adopted.change !== null) {
+            yield* tellOf(
+              tellSlackSyncChanged(
+                {
+                  workspaceId: linked.workspaceId,
+                  channelId: linked.channelId,
+                  visibility: linked.channelVisibility,
+                },
+                adopted.change,
+              ),
+            );
+          }
+          return "adopted";
+        }
+      }
+      // Only a call that may still be out is waited for, never a failed post.
+      if (out.some((post) => post.state !== "failed" && post.ageSeconds <= echoWindowSeconds)) {
+        return yield* new RetryLater({ seconds: echoWaitSeconds });
+      }
+      return "none";
+    });
+
+  /**
    * Saves `message` of the linked channel as a new Zeke message (see the
    * top of this file). `parentFetched` is set once a missing parent was
    * read and saved, so a reply never fetches twice. A message read from
@@ -822,6 +931,9 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         // remembers it, so a reply to it settles at once and the copy of
         // files finds it.
         yield* query(recordSkippedSlackMessage(linked, { slackTs: message.ts }), attempts);
+        return;
+      }
+      if ((yield* ownPost(linked, message, threadTs, attempts)) === "adopted") {
         return;
       }
       const openInSlackUrl = hasInteractiveParts(message)
@@ -940,6 +1052,19 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           return;
         }
         yield* edit(linked, now.value, Option.none(), attempts, readOf(origin));
+        return;
+      }
+      const editor = message.edited?.user ?? message.user ?? null;
+      const editedTs = editedTsOf(message);
+      if (
+        editor !== null &&
+        editedTs !== null &&
+        (yield* query(
+          isSlackEditEcho(linked, { slackTs: message.ts, slackUserId: editor, editedTs }),
+          attempts,
+        ))
+      ) {
+        // Slack's event of an edit Zeke made there: its version is noted, nothing more.
         return;
       }
       const text = yield* zekeTextOf(linked, slackTextOf(message), attempts);
@@ -1148,6 +1273,15 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         }
         return yield* reactAsShown(now.value);
       });
+      if (
+        yield* query(
+          isSlackReactionEcho(linked, { slackTs: ts, slackUserId: user, emoji, on, eventTs }),
+          attempts,
+        )
+      ) {
+        // Slack's event of a reaction Zeke set there: already so in Zeke.
+        return;
+      }
       // With no `event_ts`, which came last cannot be known.
       let outcome =
         eventTs === null ? yield* reactAsSlackHolds : yield* react({ on, readFromSlack: false });

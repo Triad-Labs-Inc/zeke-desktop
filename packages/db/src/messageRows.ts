@@ -28,6 +28,7 @@ import {
   messages,
   type PeopleAddedEvent,
   slackMessages,
+  slackOutbound,
   slackPeople,
   slackReactions,
   type StoredMentions,
@@ -160,6 +161,18 @@ export interface ChannelMessage {
   readonly slackHistory: boolean;
   /** Whether the Slack history copy wrote it, in its band or above it. */
   readonly copiedFromSlack: boolean;
+  /**
+   * Whether something the reader wrote here (the message, an edit, a
+   * delete, a reaction) failed to reach Slack (`slack_outbound`).
+   */
+  readonly slackNotSent: boolean;
+  /** Why, for the newest such failure (`slackNotSent.ts` in `@zeke/shared`); `null` for none. */
+  readonly slackNotSentReason: string | null;
+  /**
+   * Whether something the reader tried again here (Try again) is still on
+   * its way to Slack: a job of theirs with `retried_at` still to do.
+   */
+  readonly slackPending: boolean;
   /** The Markdown exactly as it was sent. */
   readonly text: string;
   /** When it was saved, by Postgres' clock. */
@@ -431,6 +444,8 @@ export interface MessageRow {
   readonly openInSlackUrl: string | null;
   readonly slackHistory: boolean;
   readonly copiedFromSlack: boolean;
+  readonly slackNotSentReason: string | null;
+  readonly slackPending: boolean;
 }
 
 /**
@@ -719,6 +734,11 @@ export const toChannelMessages = (
         fromSlack: !deleted && row.slackAuthorId !== null,
         slackHistory: row.slackHistory,
         copiedFromSlack: row.copiedFromSlack,
+        // Kept on a tombstone too: a delete that did not reach Slack is the
+        // author's to see, with Try again.
+        slackNotSent: row.slackNotSentReason !== null,
+        slackNotSentReason: row.slackNotSentReason,
+        slackPending: row.slackPending,
       };
     });
   });
@@ -837,6 +857,24 @@ export const selectMessages = (
         select mapped.open_in_slack_url from ${slackMessages} as mapped
         where mapped.message_id = ${page.id}
       ) end`,
+      // One range of `slack_outbound_message_idx` per row, which finds
+      // nothing for a message no job to Slack ever named: why the reader's
+      // newest job of it that failed did.
+      slackNotSentReason: sql<string | null>`(
+        select job.failure from ${slackOutbound} as job
+        where job.message_id = ${page.id} and job.user_id = ${access.userId}
+          and job.state = 'failed'
+        order by job.created_at desc
+        limit 1
+      )`,
+      // The same range again, which finds nothing for a message no job
+      // to Slack ever named.
+      slackPending: sql<boolean>`exists (
+        select 1 from ${slackOutbound} as job
+        where job.message_id = ${page.id} and job.user_id = ${access.userId}
+          and job.retried_at is not null
+          and job.state in ('queued', 'posting', 'unknown')
+      )`,
       parentSequence: parents.sequence,
       parentExcerpt: sql<string | null>`left(${parents.text}, ${excerptLength})`,
       parentExcerptCut: sql<boolean | null>`char_length(${parents.text}) > ${excerptLength}`,

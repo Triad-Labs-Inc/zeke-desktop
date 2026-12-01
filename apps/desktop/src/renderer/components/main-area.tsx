@@ -1,4 +1,5 @@
 import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
+import type { SlackController } from "../lib/useSlack.ts";
 import { type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
 import type { ChannelsController } from "../lib/useChannels.ts";
 import type { MembersController } from "../lib/useMembers.ts";
@@ -40,6 +41,7 @@ export function MainArea({
   live,
   unread,
   pages,
+  slack,
   coveredBySettings,
   closeSettings,
   onJoinWithCode,
@@ -54,6 +56,8 @@ export function MainArea({
   /** What is unread, for the "NEW" line in the channel on screen. */
   unread: UnreadViewEncoded | undefined;
   pages: WorkspacePageController;
+  /** The selected workspace's Slack connection: a synced channel's text box needs the person's own. */
+  slack: SlackController;
   /**
    * Whether Settings covers the main column, which then stays mounted,
    * hidden: the channel is not on screen, so it is not marked read.
@@ -94,6 +98,7 @@ export function MainArea({
         live={live}
         unread={unread}
         pages={pages}
+        slack={slack}
         notices={notice}
       />
     );

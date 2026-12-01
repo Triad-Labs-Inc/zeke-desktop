@@ -376,6 +376,30 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ALTER TABLE messages ADD COLUMN copied_from_slack INTEGER NOT NULL DEFAULT 0;
     `);
   },
+  (database) => {
+    // What the person wrote that did not reach Slack: `slack_not_sent` is
+    // above 0 on a message's row when the server says so
+    // (`Message.slackNotSent`), 0 otherwise, moving with `change` like the text (a failure and a Try
+    // again each stamp the message), so "Not sent to Slack" shows offline
+    // too.
+    //
+    // Runs and the send queue are kept, as steps 10 to 15 kept them: no
+    // released server posted to Slack before this layout, so 0 is right
+    // for every row of layout 15. Like layout 14, it assumes the Slack
+    // bridge's eight layers ship together, in 0.1.5.
+    //
+    // The column holds why as well (`slackNotSentCode` in `@zeke/shared`:
+    // 0 for not, 1 for no reason known, then each reason), and
+    // `messages_slack_not_sent_idx` finds the few marked rows of a run, for
+    // "Not deleted in Slack" when a channel opens. Both were added to this
+    // step in place before any release, as layer 14's was; a developer's
+    // file of layout 16 without the index reads the same rows, unindexed.
+    database.exec(`
+      ALTER TABLE messages ADD COLUMN slack_not_sent INTEGER NOT NULL DEFAULT 0;
+      CREATE INDEX messages_slack_not_sent_idx ON messages (run_id, sequence)
+        WHERE slack_not_sent <> 0;
+    `);
+  },
 ];
 
 /**

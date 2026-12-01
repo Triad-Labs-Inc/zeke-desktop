@@ -8,7 +8,11 @@ import {
   emojiOfSlackName,
   type SlackMentioned,
   slackTextToZeke,
+  slackNameOfEmoji,
   slackUserIdsIn,
+  convertZekeText,
+  type ZekeMentioned,
+  zekeTextToSlack,
 } from "../src/slackText.ts";
 
 /** Ada is matched to a member; Dana is only in Slack; anyone else is unknown. */
@@ -310,5 +314,197 @@ describe("emojiOfSlackName", () => {
     expect(emojiOfSlackName("constructor")).toBeNull();
     expect(emojiOfSlackName("thumbsup::skin-tone-9")).toBe("👍");
     expect(emojiOfSlackName("a::b::c")).toBeNull();
+  });
+});
+
+/** What Slack would read as mentions in a Slack text. */
+const slackMentionsIn = (slackText: string) => ({
+  userIds: slackUserIdsIn(slackText),
+  channel: /<!(channel|everyone)(\|[^>]*)?>/.test(slackText),
+  here: /<!here(\|[^>]*)?>/.test(slackText),
+});
+
+/** Ada is matched to a Slack person; Linus has none; anyone else is unknown. */
+const members: Record<string, ZekeMentioned> = {
+  "user-ada": { kind: "slack", slackUserId: "U0000ADA01", name: "Ada Lovelace" },
+  "user-linus": { kind: "name", name: "Linus <!here> & *Example*" },
+};
+
+const toSlack = (text: string) => zekeTextToSlack(text, { person: (userId) => members[userId] });
+
+describe("zekeTextToSlack", () => {
+  it("keeps plain text and the formatting both share", () => {
+    expect(toSlack("Northwind renewed for two years.")).toBe("Northwind renewed for two years.");
+    expect(toSlack("*bold* _italic_ ~strike~ `code`")).toBe("*bold* _italic_ ~strike~ `code`");
+    expect(toSlack("**bold** and ~~gone~~")).toBe("*bold* and ~gone~");
+    expect(toSlack("line one\nline two")).toBe("line one\nline two");
+    expect(toSlack("one\n\ntwo")).toBe("one\n\ntwo");
+  });
+
+  it("writes @channel and @here as Slack's broadcast, or as plain text for a plain thread reply", () => {
+    expect(toSlack("<!channel> and <!here>")).toBe("<!channel> and <!here>");
+    const reply = zekeTextToSlack("<!channel> and <!here> and <@user-ada>", {
+      person: (userId) => members[userId],
+      broadcast: false,
+    });
+    expect(reply).toBe("@channel and @here and <@U0000ADA01>");
+  });
+
+  it("escapes &, < and >, so typed tokens reach Slack as text", () => {
+    expect(toSlack("Tom & Jerry <3 > 2")).toBe("Tom &amp; Jerry &lt;3 &gt; 2");
+    expect(toSlack("\\<!channel> and \\<!here>")).toBe("&lt;!channel&gt; and &lt;!here&gt;");
+    expect(toSlack("`<!channel>` and `<@user-ada>`")).toBe(
+      "`&lt;!channel&gt;` and `&lt;@user-ada&gt;`",
+    );
+    expect(toSlack("<!everyone> <!subteam^S1|@all>")).toBe(
+      "&lt;!everyone&gt; &lt;!subteam^S1|@all&gt;",
+    );
+    // A Zeke token naming a Slack id names no member Zeke knows: a name.
+    expect(toSlack("<@U0000ADA01>")).toBe("@someone");
+  });
+
+  it("writes the mentions Zeke counts as Slack's, and anyone without a Slack person by name", () => {
+    expect(toSlack("<@user-ada> look, <!channel> and <!here>")).toBe(
+      "<@U0000ADA01> look, <!channel> and <!here>",
+    );
+    expect(toSlack("<@user-linus>")).toBe("@Linus &lt;!here&gt; &amp; *Example*");
+    expect(toSlack("<@user-nobody>")).toBe("@someone");
+  });
+
+  it("writes links Zeke takes, and leaves refused ones as typed", () => {
+    expect(toSlack("[the page](https://example.com/a)")).toBe("<https://example.com/a|the page>");
+    expect(toSlack("see https://example.com/a.")).toBe("see <https://example.com/a>.");
+    expect(toSlack("[a|b](https://example.com/x?a=1&b=2|3)")).toBe(
+      "<https://example.com/x?a=1&amp;b=2%7C3|a|b>",
+    );
+    expect(toSlack("[click](javascript:alert(1))")).toBe("[click](javascript:alert(1))");
+    expect(toSlack("[<@user-ada>](https://example.com)")).toBe(
+      "<https://example.com/|@Ada Lovelace>",
+    );
+  });
+
+  it("writes code blocks, quotes and lists", () => {
+    expect(toSlack("```\nlet a = b < c;\n```")).toBe("```\nlet a = b &lt; c;\n```");
+    expect(toSlack("> quoted *line*\n> second")).toBe("> quoted *line*\n> second");
+    expect(toSlack("- one\n- two")).toBe("• one\n• two");
+    expect(toSlack("3. three\n4. four")).toBe("3. three\n4. four");
+  });
+
+  it("keeps emoji as they are", () => {
+    expect(toSlack("Done 🎉 👍🏽")).toBe("Done 🎉 👍🏽");
+  });
+});
+
+/** What the Zeke text counts, as the Slack mentions it may make. */
+const countedAsSlack = (text: string) => {
+  const userIds = new Set<string>();
+  let channel = false;
+  let here = false;
+  for (const { token } of countedMentions(text)) {
+    if (token.kind === "person") {
+      const found = members[token.userId];
+      if (found?.kind === "slack") {
+        userIds.add(found.slackUserId);
+      }
+    } else if (token.kind === "channel") {
+      channel = true;
+    } else {
+      here = true;
+    }
+  }
+  return { userIds, channel, here };
+};
+
+describe("zekeTextToSlack against crafted text", () => {
+  const pieces = [
+    "<@user-ada>",
+    "<@user-linus>",
+    "<@user-evil>",
+    "<!channel>",
+    "<!here>",
+    "<!everyone>",
+    "<@U0000ADA01>",
+    "<!subteam^S0000ALL1|@all>",
+    "&lt;!channel&gt;",
+    "&amp;",
+    "<",
+    ">",
+    "&",
+    "|",
+    "\\",
+    "`",
+    "```",
+    "*",
+    "_",
+    "~",
+    "[",
+    "]",
+    "(",
+    ")",
+    "[x](https://x.example/<!here>)",
+    "https://x.example/a",
+    "https://x.example/a|<!here>",
+    "[l](https://x.example/b)",
+    "> ",
+    "- ",
+    "1. ",
+    "\n",
+    "\r",
+    " ",
+    "word",
+    "🎉",
+  ];
+
+  it("never makes a Slack mention, nor any other token, that Zeke does not count", () => {
+    const next = random(20_261_201);
+    for (let round = 0; round < 20_000; round += 1) {
+      let text = "";
+      const length = 1 + Math.floor(next() * 14);
+      for (let index = 0; index < length; index += 1) {
+        text += pieces[Math.floor(next() * pieces.length)];
+      }
+      const converted = convertZekeText(text, { person: (userId) => members[userId] });
+      // The usual reading holds for every text tried: the fallback is never needed.
+      assert(!converted.fallback, `the fallback: ${JSON.stringify(text)}`);
+      const slack = converted.text;
+      const counted = countedAsSlack(text);
+      const made = slackMentionsIn(slack);
+      for (const userId of made.userIds) {
+        assert(counted.userIds.has(userId), `a person nobody counted: ${JSON.stringify(text)}`);
+      }
+      assert(!made.channel || counted.channel, `@channel not counted: ${JSON.stringify(text)}`);
+      assert(!made.here || counted.here, `@here not counted: ${JSON.stringify(text)}`);
+      for (const token of slack.matchAll(/<([^<>]*)>/g)) {
+        const inside = token[1] ?? "";
+        assert(
+          /^@U0000ADA01$/.test(inside) ||
+            inside === "!channel" ||
+            inside === "!here" ||
+            /^(https?|mailto):/.test(inside),
+          `an unexpected token: ${JSON.stringify(text)}`,
+        );
+      }
+      assert(!/<!(everyone|subteam)/.test(slack), `a broadcast token: ${JSON.stringify(text)}`);
+    }
+  });
+});
+
+describe("slackNameOfEmoji", () => {
+  it("names an emoji as Slack's reactions take it, the way back of emojiOfSlackName", () => {
+    for (const name of [
+      "thumbsup",
+      "eyes",
+      "tada",
+      "heart",
+      "wave::skin-tone-3",
+      "+1::skin-tone-6",
+    ]) {
+      const emoji = emojiOfSlackName(name);
+      assert(emoji !== null, name);
+      const back = slackNameOfEmoji(emoji);
+      assert(back !== null, name);
+      expect(emojiOfSlackName(back)).toBe(emoji);
+    }
+    expect(slackNameOfEmoji("x")).toBeNull();
   });
 });

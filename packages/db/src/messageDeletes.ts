@@ -28,6 +28,14 @@ import {
 } from "./schema.ts";
 import { replierKeyOf } from "./threads.ts";
 import { type NotAWorkspaceMember, uuidShape } from "./workspaces.ts";
+import {
+  checkSlackAccount,
+  isInSlack,
+  isSlackAuthor,
+  queueSlackJob,
+  type SlackAccountNeeded,
+  slackSyncOf,
+} from "./slackOutbound.ts";
 
 /**
  * Deleting a message. The row stays, as a tombstone: the channel's latest
@@ -94,15 +102,18 @@ export class DeletedMessageNotFound extends Schema.TaggedError<
  * The person may not delete this message: `canDeleteMessage` refuses
  * (`not-allowed`: someone else's message, for anyone but an owner or admin
  * in a channel), it is a conversation's history line, which nobody
- * deletes (`not-text`), or it came from a linked Slack channel
- * (`from-slack`, for its author and the moderators alike: until Zeke sends
- * deletes to Slack, they happen there).
+ * deletes (`not-text`), it came from a linked Slack channel and the
+ * person's own connected Slack account is not its Slack author
+ * (`from-slack`, also once the channel is no longer synced), or it is
+ * someone else's in a channel synced with Slack (`synced`: an owner or
+ * admin deletes it in Slack, with Slack's own rights; Zeke never deletes
+ * with another person's token).
  */
 export class MessageNotDeletable extends Schema.TaggedError<
   MessageNotDeletable,
   { readonly brand: unique symbol }
 >()("MessageNotDeletable", {
-  reason: Schema.Literals(["not-allowed", "not-text", "from-slack"]),
+  reason: Schema.Literals(["not-allowed", "not-text", "from-slack", "synced"]),
 }) {}
 
 /** What {@link deleteMessage} answers. */
@@ -126,6 +137,11 @@ export interface DeletedMessage {
   readonly sequence: number;
   /** Its files, now `removing`: what the server deletes from the store. */
   readonly removedFiles: ReadonlyArray<FileObjects>;
+  /**
+   * In a channel synced with Slack, the job that deletes it there as its
+   * author (`slackOutbound.ts`); missing when nothing goes to Slack.
+   */
+  readonly slackJobId?: string;
 }
 
 /**
@@ -144,7 +160,14 @@ export interface DeletedMessage {
  *    channel's kind: its author always (even no longer in the channel, or
  *    in a one-to-one whose other person left: removing one's own words
  *    needs no right to post), and in a channel its owner and admins; else
- *    {@link MessageNotDeletable} (`not-allowed`).
+ *    {@link MessageNotDeletable} (`not-allowed`);
+ * 4. in a channel synced with Slack (`slackOutbound.ts`), only their own
+ *    message (`synced` for an owner's or admin's delete of another's,
+ *    checked first: no account would let them), the deleter's own
+ *    connected Slack account ({@link SlackAccountNeeded}), and for a
+ *    message from Slack only when that account is its Slack
+ *    author (`from-slack`, as once the channel is not synced). The delete
+ *    then inserts its job to Slack, for a message in Slack.
  *
  * Then the row loses its text, mentions, `edited_at` and `edit_id` and gets
  * `deleted_at`, its `message_mentions` and `message_reactions` rows are
@@ -164,6 +187,7 @@ export const deleteMessage = (
   | NoChannelAccess
   | DeletedMessageNotFound
   | MessageNotDeletable
+  | SlackAccountNeeded
   | DatabaseError,
   Database
 > =>
@@ -202,18 +226,39 @@ export const deleteMessage = (
         if (row.kind !== "text") {
           return yield* new MessageNotDeletable({ reason: "not-text" });
         }
-        if (row.slackAuthorId !== null) {
-          return yield* new MessageNotDeletable({ reason: "from-slack" });
-        }
         const isAuthor = row.authorUserId === actor.userId;
         if (!canDeleteMessage({ isAuthor, role: actor.role, kind: channel.kind })) {
           return yield* new MessageNotDeletable({ reason: "not-allowed" });
         }
+        const sync = channel.kind === "channel" ? yield* slackSyncOf(tx, access) : undefined;
+        if (sync !== undefined && !isAuthor) {
+          return yield* new MessageNotDeletable({ reason: "synced" });
+        }
+        const slackUserId = sync === undefined ? null : yield* checkSlackAccount(sync);
+        if (
+          row.slackAuthorId !== null &&
+          (slackUserId === null ||
+            !(yield* isSlackAuthor(tx, access, row.slackAuthorId, slackUserId)))
+        ) {
+          return yield* new MessageNotDeletable({ reason: "from-slack" });
+        }
+        const deletesInSlack =
+          sync !== undefined &&
+          slackUserId !== null &&
+          (row.slackAuthorId !== null || (yield* isInSlack(tx, access, row.id)));
         // Only a message sent with files has any to remove: no statement for the rest.
         const removedFiles =
           row.fileCount > 0 ? yield* startRemovingFilesOf(tx, access, row.id) : [];
         const deleted = yield* tombstoneMessage(tx, access, row);
-        return { ...deleted, removedFiles };
+        if (!deletesInSlack) {
+          return { ...deleted, removedFiles };
+        }
+        const slackJobId = yield* queueSlackJob(tx, access, sync, {
+          messageId: row.id,
+          slackUserId,
+          kind: "delete",
+        });
+        return { ...deleted, removedFiles, slackJobId };
       }),
     );
   }).pipe(Effect.withSpan("deleteMessage"));

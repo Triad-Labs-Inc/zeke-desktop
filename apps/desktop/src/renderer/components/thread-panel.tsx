@@ -535,6 +535,7 @@ function ThreadReplies({
   const { listDeleting, ask, dialogRef } = useListDeleting({
     blocked: editBlocked,
     moderates,
+    slackModerated: messages.view?.channel?.slackModerated === true,
     deletes,
     actions,
     content,
@@ -605,6 +606,9 @@ function ThreadReplies({
                         reacting={listReacting}
                         onOpenLink={messages.openLink}
                         onOpenInSlack={actions.openInSlack}
+                        onRetrySlack={actions.retrySlackSync}
+                        slackRetrying={messages.view?.channel?.slackRetrying}
+                        slackSent={messages.view?.channel?.slackSent}
                         onOpenThread={actions.openThread}
                       />
                     </ol>
@@ -645,6 +649,9 @@ function ThreadReplies({
                         reacting={listReacting}
                         onOpenLink={messages.openLink}
                         onOpenInSlack={actions.openInSlack}
+                        onRetrySlack={actions.retrySlackSync}
+                        slackRetrying={messages.view?.channel?.slackRetrying}
+                        slackSent={messages.view?.channel?.slackSent}
                         onOpenThread={actions.openThread}
                       />
                       <UnsentRows

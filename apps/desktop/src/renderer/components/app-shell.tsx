@@ -141,6 +141,7 @@ export function AppShell() {
                   live={live}
                   unread={unread}
                   pages={pages}
+                  slack={slack}
                   coveredBySettings={settingsOpen}
                   closeSettings={settings.close}
                   onJoinWithCode={pasteInvite}

@@ -61,6 +61,12 @@ export interface ListDeleting {
    * they may delete it (`deleteAsOf`).
    */
   readonly moderates: boolean;
+  /**
+   * Whether the person would delete others' messages here but for the
+   * channel's sync with Slack (`ChannelMessagesView.slackModerated`): Delete
+   * shows off on others' messages, with the reason.
+   */
+  readonly slackModerated: boolean;
   /** The person's deletes not done yet (`ChannelMessagesView.deletes`). */
   readonly deletes: ReadonlyArray<MessageDeleteViewEncoded>;
   /** Opens the list's confirmation for `messageId`. */
@@ -153,6 +159,7 @@ export interface DeleteDialogHandle {
 export function useListDeleting({
   blocked,
   moderates,
+  slackModerated,
   deletes,
   actions,
   content,
@@ -160,6 +167,7 @@ export function useListDeleting({
 }: {
   blocked: string | null;
   moderates: boolean;
+  slackModerated: boolean;
   deletes: ReadonlyArray<MessageDeleteViewEncoded>;
   actions: Pick<MessageActions, "retryDelete" | "cancelDelete">;
   content: RefObject<HTMLElement | null>;
@@ -173,12 +181,13 @@ export function useListDeleting({
     () => ({
       blocked,
       moderates,
+      slackModerated,
       deletes,
       onDelete,
       onRetry: retryDelete,
       onCancel: cancelDelete,
     }),
-    [blocked, moderates, deletes, onDelete, retryDelete, cancelDelete],
+    [blocked, moderates, slackModerated, deletes, onDelete, retryDelete, cancelDelete],
   );
   const rowToDelete = () =>
     blocked === null ? rowUnderKey(content.current, bar, "canDelete") : undefined;

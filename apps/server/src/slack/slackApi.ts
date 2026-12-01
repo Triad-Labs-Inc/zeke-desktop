@@ -231,6 +231,24 @@ const revokedCodes = new Set([
 
 const notInChannelCodes = new Set(["not_in_channel", "channel_not_found"]);
 
+/**
+ * Codes Slack answers with HTTP 200 and `ok: false` for its own passing
+ * trouble (the Errors tables of
+ * https://docs.slack.dev/reference/methods/chat.postMessage and
+ * https://docs.slack.dev/reference/methods/chat.update): Slack out of
+ * reach, as an HTTP 5xx is. For `fatal_error` and `internal_error` Slack
+ * warns that part of the call may have succeeded, so a post taken for out
+ * of reach is `unknown` and looked for, never a refusal that forgets what
+ * it sent.
+ */
+const unavailableCodes = new Set([
+  "fatal_error",
+  "internal_error",
+  "service_unavailable",
+  "request_timeout",
+  "update_failed",
+]);
+
 /** Slack's `Retry-After`, in seconds, kept between 1 and an hour; a minute when missing. */
 export const retryAfterOf = (header: string | null) => {
   const seconds = header === null ? Number.NaN : Number(header.trim());
@@ -244,6 +262,7 @@ const failureOfCode = (code: string, retryAfter: string | null): SlackCallFailur
   if (notInChannelCodes.has(code)) return new SlackNotInChannel();
   if (code === "ratelimited")
     return new SlackRateLimited({ retryAfterSeconds: retryAfterOf(retryAfter) });
+  if (unavailableCodes.has(code)) return new SlackUnavailable();
   // Slack's codes are short lowercase words; anything else is not one.
   return new SlackRefused({ code: /^[a-z0-9_.]{1,64}$/.test(code) ? code : "unknown" });
 };
@@ -420,6 +439,12 @@ const MessagesPageAnswer = Schema.Struct({
 });
 
 const PermalinkAnswer = Schema.Struct({ ok: Schema.Literal(true), permalink: Schema.String });
+
+/** `chat.postMessage`'s answer: the posted message's `ts` (https://docs.slack.dev/reference/methods/chat.postMessage). */
+const PostMessageAnswer = Schema.Struct({ ok: Schema.Literal(true), ts: Schema.String });
+
+/** An answer of which only `ok` is read. */
+const OkAnswer = Schema.Struct({ ok: Schema.Literal(true) });
 
 const ChannelInfoAnswer = Schema.Struct({
   ok: Schema.Literal(true),
@@ -633,6 +658,65 @@ export interface SlackApi {
     { readonly isPrivate: boolean; readonly isArchived: boolean },
     SlackCallFailure
   >;
+  /**
+   * `chat.postMessage` as the token's own person, answering the message's
+   * `ts`: `text` is mrkdwn already escaped (`zekeTextToSlack`), posted
+   * with `parse=none` and `link_names=false` so Slack links nothing on its
+   * own; a reply names its parent's `thread_ts`, and `replyBroadcast`
+   * shows it in the channel too. `chat:write`, the special posting limit
+   * of about one message a second per channel
+   * (https://docs.slack.dev/reference/methods/chat.postMessage).
+   */
+  readonly postMessage: (
+    token: Redacted.Redacted,
+    input: {
+      readonly slackChannelId: string;
+      readonly text: string;
+      readonly threadTs: string | null;
+      readonly replyBroadcast: boolean;
+    },
+  ) => Effect.Effect<string, SlackCallFailure>;
+  /**
+   * `chat.update`: the token's own person's message `ts` gets `text`, as
+   * for a post (`parse` and `link_names` sent, since an update otherwise
+   * sets them to `client` and `none`). `chat:write`, Tier 3
+   * (https://docs.slack.dev/reference/methods/chat.update).
+   *
+   * A message written in Slack with blocks or attachments: Slack removes
+   * its blocks when an update sends `text` and no `blocks`, so the new text
+   * is what Slack draws, as Zeke shows it; its attachments (link previews,
+   * an app's cards) are kept, since an update without `attachments` keeps
+   * them ("If you don't include attachments, the message's previous
+   * attachments will be retained").
+   */
+  readonly updateMessage: (
+    token: Redacted.Redacted,
+    input: { readonly slackChannelId: string; readonly ts: string; readonly text: string },
+  ) => Effect.Effect<void, SlackCallFailure>;
+  /**
+   * `chat.delete`: a message the token's person may delete in Slack.
+   * `chat:write`, Tier 3 (https://docs.slack.dev/reference/methods/chat.delete).
+   */
+  readonly deleteMessage: (
+    token: Redacted.Redacted,
+    input: { readonly slackChannelId: string; readonly ts: string },
+  ) => Effect.Effect<void, SlackCallFailure>;
+  /**
+   * `reactions.add` (`on`) or `reactions.remove`: the token's person's
+   * reaction `name` (a standard Slack name, `slackNameOfEmoji`) on message
+   * `ts`. `reactions:write`, Tier 3 and Tier 2
+   * (https://docs.slack.dev/reference/methods/reactions.add,
+   * https://docs.slack.dev/reference/methods/reactions.remove).
+   */
+  readonly setReaction: (
+    token: Redacted.Redacted,
+    input: {
+      readonly slackChannelId: string;
+      readonly ts: string;
+      readonly name: string;
+      readonly on: boolean;
+    },
+  ) => Effect.Effect<void, SlackCallFailure>;
 }
 
 /** A page of message objects, unchecked, with whether more follow and Slack's cursor for them. */
@@ -836,4 +920,49 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
         isArchived: channel.is_archived ?? false,
       })),
     ),
+  postMessage: (token, input) =>
+    callSlack(
+      fetch,
+      "chat.postMessage",
+      { kind: "token", token },
+      {
+        channel: input.slackChannelId,
+        text: input.text,
+        parse: "none",
+        link_names: "false",
+        ...(input.threadTs === null ? {} : { thread_ts: input.threadTs }),
+        ...(input.threadTs !== null && input.replyBroadcast ? { reply_broadcast: "true" } : {}),
+      },
+      PostMessageAnswer,
+    ).pipe(Effect.map((answer) => answer.ts)),
+  updateMessage: (token, input) =>
+    callSlack(
+      fetch,
+      "chat.update",
+      { kind: "token", token },
+      {
+        channel: input.slackChannelId,
+        ts: input.ts,
+        text: input.text,
+        parse: "none",
+        link_names: "false",
+      },
+      OkAnswer,
+    ).pipe(Effect.asVoid),
+  deleteMessage: (token, input) =>
+    callSlack(
+      fetch,
+      "chat.delete",
+      { kind: "token", token },
+      { channel: input.slackChannelId, ts: input.ts },
+      OkAnswer,
+    ).pipe(Effect.asVoid),
+  setReaction: (token, input) =>
+    callSlack(
+      fetch,
+      input.on ? "reactions.add" : "reactions.remove",
+      { kind: "token", token },
+      { channel: input.slackChannelId, timestamp: input.ts, name: input.name },
+      OkAnswer,
+    ).pipe(Effect.asVoid),
 });

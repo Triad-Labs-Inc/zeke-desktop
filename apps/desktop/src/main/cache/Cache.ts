@@ -1293,6 +1293,10 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
         readMessages(key, (database) =>
           database.messagesBefore(key.workspaceId, key.channelId, before, limit),
         ),
+      slackNotDeleted: (key, limit) =>
+        readMessages(key, (database) =>
+          database.slackNotDeleted(key.workspaceId, key.channelId, limit),
+        ).pipe(Effect.map((found) => found ?? [])),
       threadPage: (key, parent, before, limit) =>
         readMessages(key, (database) =>
           database.threadPage(key.workspaceId, key.channelId, parent, before, limit),
@@ -1819,6 +1823,12 @@ export class Cache extends Context.Service<
      */
     newestMessages(key: ChannelKey, limit: number): Effect.Effect<MessageStretch | undefined>;
     /**
+     * The newest `limit` saved messages of the channel deleted in Zeke
+     * whose delete did not reach Slack, so "Not deleted in Slack" shows
+     * again when the channel opens, after a restart too; none for none.
+     */
+    slackNotDeleted(key: ChannelKey, limit: number): Effect.Effect<ReadonlyArray<Message>>;
+    /**
      * The `limit` saved main-list messages just before sequence `before`,
      * as a stretch ending at `before - 1`; `undefined` when the saved run
      * does not reach `before - 1`, so they would not continue the list.
@@ -2115,6 +2125,7 @@ export class Cache extends Context.Service<
           ),
         newestMessages: () => Effect.succeed(undefined),
         messagesBefore: () => Effect.succeed(undefined),
+        slackNotDeleted: () => Effect.succeed([]),
         threadPage: () => Effect.succeed(undefined),
         saveMessages: (key, stretch) => removeSaved(key, stretch.messages),
         saveThreadPage: () => Effect.void,

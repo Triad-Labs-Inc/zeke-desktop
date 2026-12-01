@@ -9,6 +9,7 @@ import {
   SlackAuthor,
   ThreadSummary,
 } from "@zeke/shared";
+import { slackNotSentCode, slackNotSentOfCode } from "@zeke/shared/slackNotSent";
 import { DateTime, Schema } from "effect";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import { jsonColumn, numberOf, type Row, textOf, unusableOnFailure } from "./cacheSql.ts";
@@ -116,6 +117,24 @@ const openInSlackOf = (message: Message) => message.openInSlack ?? null;
 /** Whether a message came from Slack, as its column holds it. */
 const fromSlackOf = (message: Message) => (message.fromSlack === true ? 1 : 0);
 
+/**
+ * Whether what the person wrote about a message did not reach Slack, and
+ * why, as its column holds it (`slackNotSentCode`: 0 for not).
+ */
+const slackNotSentOf = (message: Message) =>
+  slackNotSentCode(message.slackNotSent === true, message.slackNotSentReason ?? null);
+
+/** The `slack_not_sent` column read back as the message's fields, none when not. */
+const slackNotSentFields = (column: SQLOutputValue | undefined) => {
+  const notSent = slackNotSentOfCode(column);
+  if (notSent === undefined) {
+    return {};
+  }
+  return notSent.reason === null
+    ? { slackNotSent: true as const }
+    : { slackNotSent: true as const, slackNotSentReason: notSent.reason };
+};
+
 /** A message's reactions as their column holds them: NULL with none. */
 const reactionsColumnOf = (message: Message) =>
   message.reactions === undefined || message.reactions.length === 0
@@ -152,7 +171,8 @@ const messageColumns = `m.sequence, m.message_id, m.client_message_id, m.author_
   m.parent_excerpt, m.parent_excerpt_cut, m.also_in_channel, m.reply_count, m.last_reply_at, m.last_reply_sequence,
   m.recent_repliers, m.thread_following, m.thread_seen, m.mentions, m.mentions_reader,
   m.edited_at, m.change, m.deleted_at, m.files, m.reactions, m.files_not_copied,
-  m.slack_author, m.open_in_slack, m.from_slack, m.slack_history, m.copied_from_slack`;
+  m.slack_author, m.open_in_slack, m.from_slack, m.slack_history, m.copied_from_slack,
+  m.slack_not_sent`;
 
 const fromMessages = "FROM messages m LEFT JOIN authors a ON a.user_id = m.author_id";
 
@@ -166,6 +186,13 @@ export const messageRowStatements = {
     ORDER BY m.sequence DESC LIMIT ?`,
   mainListBefore: `SELECT ${messageColumns} ${fromMessages}
     WHERE m.run_id = ? AND ${mainListRow} AND m.sequence >= ? AND m.sequence < ? AND ${shownRow}
+    ORDER BY m.sequence DESC LIMIT ?`,
+  // The person's deleted messages whose delete did not reach Slack, newest
+  // first, for "Not deleted in Slack" when a channel opens: through
+  // `messages_slack_not_sent_idx`, whose `WHERE` it repeats, so only the
+  // few rows marked are looked at.
+  slackNotDeleted: `SELECT ${messageColumns} ${fromMessages}
+    WHERE m.run_id = ? AND m.slack_not_sent <> 0 AND m.deleted_at IS NOT NULL
     ORDER BY m.sequence DESC LIMIT ?`,
   // A deleted reply is never shown.
   threadReplies: `SELECT ${messageColumns} ${fromMessages}
@@ -193,9 +220,9 @@ export const messageRowStatements = {
        reply_count, last_reply_at, last_reply_sequence, recent_repliers, thread_following,
        thread_seen, mentions, mentions_reader, edited_at, change, deleted_at, files, reactions,
        files_not_copied, slack_author, open_in_slack, from_slack, slack_history,
-       copied_from_slack)
+       copied_from_slack, slack_not_sent)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?27, ?28,
-      ?29, ?30, ?31, ?32, ?33)
+      ?29, ?30, ?31, ?32, ?33, ?34)
     ON CONFLICT (run_id, sequence) DO UPDATE SET
       slack_history = max(slack_history, excluded.slack_history),
       copied_from_slack = max(copied_from_slack, excluded.copied_from_slack),
@@ -205,6 +232,7 @@ export const messageRowStatements = {
       slack_author = iif(excluded.change >= change, excluded.slack_author, slack_author),
       open_in_slack = iif(excluded.change > change, excluded.open_in_slack, open_in_slack),
       from_slack = iif(excluded.change > change, excluded.from_slack, from_slack),
+      slack_not_sent = iif(excluded.change > change, excluded.slack_not_sent, slack_not_sent),
       deleted_at = iif(excluded.change > change, excluded.deleted_at, deleted_at),
       files = iif(excluded.change > change, excluded.files, files),
       files_not_copied = iif(excluded.change > change, excluded.files_not_copied, files_not_copied),
@@ -238,7 +266,7 @@ export const messageRowStatements = {
   applyChange: `UPDATE messages
     SET text = ?, edited_at = ?, mentions = ?, mentions_reader = ?, change = ?, deleted_at = ?,
       author_id = ?, files = ?, reactions = ?, files_not_copied = ?, slack_author = ?,
-      open_in_slack = ?, from_slack = ?
+      open_in_slack = ?, from_slack = ?, slack_not_sent = ?
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND change < ?`,
   // A parent's summary from a copy that brings it whole, back as much as
   // forward (`summaryGoesWhole`, see the top of this file); only the
@@ -289,7 +317,7 @@ export const messageRowStatements = {
   // A row edited or deleted in a run about to be replaced, to keep the newer copy.
   editedIn: `SELECT text, edited_at, mentions, mentions_reader, change, deleted_at, author_id,
       files, parent_message_id, reply_count, last_reply_at, last_reply_sequence, recent_repliers,
-      reactions, files_not_copied, slack_author, open_in_slack, from_slack
+      reactions, files_not_copied, slack_author, open_in_slack, from_slack, slack_not_sent
     FROM messages
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND change > 0`,
   saveAuthor: `INSERT INTO authors (user_id, name) VALUES (?, ?)
@@ -394,6 +422,8 @@ const messageOfRow = (channelId: string, row: Row) => ({
     : { openInSlack: row["open_in_slack"] }),
   ...(row["from_slack"] === 1 ? { fromSlack: true } : {}),
   // Left out when not, as the server leaves it out.
+  ...slackNotSentFields(row["slack_not_sent"]),
+  // Left out when not, as the server leaves it out.
   ...(row["slack_history"] === 1 ? { slackHistory: true } : {}),
   ...(row["copied_from_slack"] === 1 ? { copiedFromSlack: true } : {}),
 });
@@ -432,6 +462,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
   const statements = {
     newestMainList: database.prepare(messageRowStatements.newestMainList),
     mainListBefore: database.prepare(messageRowStatements.mainListBefore),
+    slackNotDeleted: database.prepare(messageRowStatements.slackNotDeleted),
     threadReplies: database.prepare(messageRowStatements.threadReplies),
     parent: database.prepare(messageRowStatements.parent),
     insert: database.prepare(messageRowStatements.insert),
@@ -547,6 +578,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       fromSlackOf(message),
       message.slackHistory === true ? 1 : 0,
       message.copiedFromSlack === true ? 1 : 0,
+      slackNotSentOf(message),
     );
     if (message.author !== null) {
       statements.saveAuthor.run(message.author.userId, message.author.name);
@@ -578,6 +610,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       readonly slackAuthor: string | null;
       readonly openInSlack: string | null;
       readonly fromSlack: number;
+      readonly slackNotSent: number;
     },
     heldText?: string,
   ) => {
@@ -595,6 +628,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       columns.slackAuthor,
       columns.openInSlack,
       columns.fromSlack,
+      columns.slackNotSent,
       runId,
       sequence,
       messageId,
@@ -695,6 +729,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
           slackAuthor: slackAuthorColumnOf(message),
           openInSlack: openInSlackOf(message),
           fromSlack: fromSlackOf(message),
+          slackNotSent: slackNotSentOf(message),
         },
         textOf(held["text"]),
       );
@@ -872,6 +907,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
             slackAuthor: textOrNull(edited["slack_author"]),
             openInSlack: textOrNull(edited["open_in_slack"]),
             fromSlack: numberOf(edited["from_slack"]),
+            slackNotSent: numberOf(edited["slack_not_sent"]),
           });
           if (summaryWhole) {
             statements.summaryOutright.run(
@@ -944,6 +980,14 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       );
       return { span: claimOf(messages, limit, run.first, run.last), kind: "page", messages };
     },
+
+    /**
+     * The newest `limit` messages of the run `runId` deleted in Zeke whose
+     * delete did not reach Slack (`slack_not_sent` on a tombstone), for
+     * the window's "Not deleted in Slack" when the channel opens.
+     */
+    slackNotDeleted: (channelId: string, runId: string, limit: number) =>
+      toMessages(channelId, statements.slackNotDeleted.all(runId, limit)),
 
     /**
      * The `limit` main-list messages of the run just before `before`, as a

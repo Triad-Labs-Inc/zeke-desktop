@@ -12,6 +12,7 @@ import {
   type MessagesViewEncoded,
   NotSignedIn,
   type SendReplyRequest,
+  WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
 import { safeLinkUrl } from "@zeke/shared/messageLinks";
@@ -36,6 +37,7 @@ import {
   sessionNotices,
 } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
+import { refusalSentence } from "../serverRefusals.ts";
 import {
   beforePageStretch,
   feedPageStretch,
@@ -251,9 +253,16 @@ export class MessagesListener extends Context.Service<
  * ids, codes or jargon. Why a message was not sent is on its row
  * (`problemSentences` in `sendQueue.ts`).
  */
+/**
+ * How many of a channel's saved deletes that did not reach Slack show when
+ * it opens: the newest, enough for a person's own, bounded.
+ */
+const slackNotDeletedShown = 20;
+
 export const notices = {
   ...sessionNotices,
   linkNotOpened: "Zeke could not open that link.",
+  slackRetryNotSent: "Zeke could not send it to Slack again. Try again in a moment.",
   editedMessageGone: "That message is no longer there, so your edit was not saved.",
 } as const;
 
@@ -469,11 +478,35 @@ const makeMessages = Effect.gen(function* () {
   // channel's kind pass `canDeleteMessage` for a message they did not
   // write. Read from what `Workspaces` and `Channels` already hold, again
   // whenever either changes (`refreshModeration`), never with a request.
-  let moderation: { readonly key: string; readonly moderates: boolean } | undefined;
+  // With it, whether a message from Slack may be changed there from Zeke:
+  // `false` once the list says the channel is not synced with Slack.
+  // And whether the person would moderate but the channel is synced with
+  // Slack (`slackModerated`), where Delete shows off with the reason.
+  let moderation:
+    | {
+        readonly key: string;
+        readonly moderates: boolean;
+        readonly slackWritable: boolean;
+        readonly slackModerated: boolean;
+      }
+    | undefined;
 
   /** Whether the person may delete others' messages in `key`, as last read (`moderation`). */
   const moderatesIn = (key: ChannelKey) =>
     moderation !== undefined && moderation.key === channelKeyText(key) && moderation.moderates;
+
+  /**
+   * Whether a message from Slack may be changed from Zeke in `key`: not
+   * once the channel's list says it is no longer synced with Slack (its
+   * link turned off, its Slack channel closed); unknown (a list read from
+   * the cache) leaves it to the server.
+   */
+  const slackWritableIn = (key: ChannelKey) =>
+    moderation === undefined || moderation.key !== channelKeyText(key) || moderation.slackWritable;
+
+  /** Whether the person would delete others' messages in `key` but for its sync with Slack. */
+  const slackModeratedIn = (key: ChannelKey) =>
+    moderation !== undefined && moderation.key === channelKeyText(key) && moderation.slackModerated;
 
   /**
    * Reads again whether the person may delete others' messages in the
@@ -499,7 +532,13 @@ const makeMessages = Effect.gen(function* () {
         ? (listed.channels.find((channel) => channel.id === target.channelId) ??
           (listed.viewedChannel?.id === target.channelId ? listed.viewedChannel : undefined))
         : undefined;
-    const moderates =
+    // In a channel synced with Slack nobody deletes another's message from
+    // Zeke (`slackModeratorRefusal`): Slack lets a token delete only its own.
+    const synced =
+      onList?.slack === undefined
+        ? undefined
+        : onList.slack !== null && onList.slack.synced !== false;
+    const wouldModerate =
       role !== undefined &&
       onList !== undefined &&
       canDeleteMessage({
@@ -507,9 +546,16 @@ const makeMessages = Effect.gen(function* () {
         role,
         kind: onList.conversation === null ? "channel" : "conversation",
       });
+    const moderates = wouldModerate && synced !== true;
+    const slackModerated = wouldModerate && synced === true;
     const key = channelKeyText(target);
-    const changed = moderation?.key !== key || moderation.moderates !== moderates;
-    moderation = { key, moderates };
+    const slackWritable = synced !== false;
+    const changed =
+      moderation?.key !== key ||
+      moderation.moderates !== moderates ||
+      moderation.slackWritable !== slackWritable ||
+      moderation.slackModerated !== slackModerated;
+    moderation = { key, moderates, slackWritable, slackModerated };
     return changed;
   });
 
@@ -539,6 +585,8 @@ const makeMessages = Effect.gen(function* () {
       channel = messagesForView(current, {
         rows: unsentRowsFor(queue, target, current.sending, failedOnce, authorName),
         moderates: moderatesIn(target),
+        slackWritable: slackWritableIn(target),
+        slackModerated: slackModeratedIn(target),
         sendQueueStatus: sendQueueStatusOf({
           offline,
           unconfirmed,
@@ -1216,12 +1264,14 @@ const makeMessages = Effect.gen(function* () {
     // Only another channel opens from the cache; this runs under the lock,
     // so the state cannot change before `followChannel` reads it.
     const shown = (yield* Ref.get(state)).channel?.target;
-    const cached =
-      onScreen !== undefined && (shown === undefined || !isSameChannel(shown, onScreen))
-        ? yield* cache.newestMessages(onScreen, messagePageSize)
-        : undefined;
+    const opens =
+      onScreen !== undefined && (shown === undefined || !isSameChannel(shown, onScreen));
+    const cached = opens ? yield* cache.newestMessages(onScreen, messagePageSize) : undefined;
+    const cachedNotDeleted = opens
+      ? yield* cache.slackNotDeleted(onScreen, slackNotDeletedShown)
+      : [];
     const [started, changed] = yield* Ref.modify(state, (current) => {
-      const [load, next] = followChannel(current, onScreen, cached);
+      const [load, next] = followChannel(current, onScreen, cached, cachedNotDeleted);
       return [[load, next !== current] as const, next];
     });
     // "Messages not sent" shows the refused messages of the conversations
@@ -2738,6 +2788,106 @@ const makeMessages = Effect.gen(function* () {
     });
 
   /**
+   * "Try again" on a message the person wrote that did not reach Slack
+   * (`slackNotSent`): asks the server to send their writes about it again,
+   * with the account's `signed-in` token. Only for a message the window
+   * can be showing with that line: of the channel on screen, held with
+   * `slackNotSent` or listed as not deleted in Slack (the window is not
+   * trusted), and one press at a time per message (`slackRetries`), until
+   * a read of it says how it went. The message's line goes once the room's
+   * notice brings its change; a failure says so in the notice, with the
+   * server's own sentence when it gave one (their Slack account is not
+   * connected).
+   */
+  const retrySlackSync = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+  ) =>
+    Effect.gen(function* () {
+      const key = { accountId, workspaceId, channelId };
+      const pressed = yield* Ref.modify(state, (current) => {
+        const channel = current.channel;
+        if (channel === undefined || !isOnScreen(current, key)) {
+          return ["not-shown", current] as const;
+        }
+        const held = heldMessage(current, messageId);
+        const shownNotSent = held?.slackNotSent === true;
+        const listed = channel.slackNotDeleted.get(messageId);
+        if (!shownNotSent && (listed === undefined || listed.done)) {
+          return ["not-shown", current] as const;
+        }
+        if (channel.slackRetries.has(messageId)) {
+          return ["out", current] as const;
+        }
+        const slackRetries = new Map(channel.slackRetries);
+        slackRetries.set(messageId, held?.change ?? 0);
+        const slackSent = new Set(channel.slackSent);
+        slackSent.delete(messageId);
+        return [
+          "pressed",
+          { ...current, channel: { ...channel, slackRetries, slackSent } },
+        ] as const;
+      });
+      if (pressed === "not-shown") {
+        yield* Effect.logWarning(
+          "The window asked to send to Slack again a message it does not show so; nothing was sent.",
+        );
+        return;
+      }
+      if (pressed === "out") {
+        return;
+      }
+      yield* setNotice(null);
+      yield* settleAndPublish;
+      const ended = Ref.update(state, (current) => {
+        const channel = current.channel;
+        if (
+          channel === undefined ||
+          !isOnScreen(current, key) ||
+          !channel.slackRetries.has(messageId)
+        ) {
+          return current;
+        }
+        const slackRetries = new Map(channel.slackRetries);
+        slackRetries.delete(messageId);
+        return { ...current, channel: { ...channel, slackRetries } };
+      }).pipe(Effect.andThen(settleAndPublish));
+      const session = (yield* accounts.signedInSessions).find(
+        (candidate) => candidate.accountId === accountId,
+      );
+      if (session === undefined) {
+        yield* ended;
+        yield* setNotice(notices.slackRetryNotSent);
+        return;
+      }
+      const answer = yield* server
+        .retrySlackSync(session.token, workspaceId, channelId, messageId)
+        .pipe(Effect.result);
+      if (Result.isSuccess(answer)) {
+        // Nothing was queued (held back as another Slack account's post):
+        // the stamp the server made brings the reason; nothing more to wait for.
+        if (answer.success.queued === 0) {
+          yield* ended;
+        }
+        return;
+      }
+      yield* ended;
+      yield* Effect.logWarning(
+        `Sending a message to Slack again failed: ${describeFailure(answer.failure)}`,
+      );
+      if (answer.failure instanceof NotSignedIn) {
+        yield* checkAccountsLater;
+      }
+      yield* setNotice(
+        answer.failure instanceof WorkspaceActionNotAllowed
+          ? (refusalSentence(answer.failure) ?? notices.slackRetryNotSent)
+          : notices.slackRetryNotSent,
+      );
+    });
+
+  /**
    * Follows the accounts. What is noted about an account that is gone or
    * signed out (each channel's latest sequence) is forgotten, so it does
    * not grow with every account that ever signed in this run. Every listed
@@ -2942,6 +3092,7 @@ const makeMessages = Effect.gen(function* () {
     dismissReactionFailure,
     openLink,
     openInSlack,
+    retrySlackSync,
   });
 });
 
@@ -3278,6 +3429,16 @@ export class Messages extends Context.Service<
      * the channel on screen, as the state holds it, only if it is Slack's.
      */
     openInSlack(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+    ): Effect.Effect<void>;
+    /**
+     * "Try again" on message `messageId`, which the person wrote and which
+     * did not reach Slack: the server sends it again as them.
+     */
+    retrySlackSync(
       accountId: string,
       workspaceId: string,
       channelId: string,
