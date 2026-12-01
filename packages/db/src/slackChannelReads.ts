@@ -19,6 +19,7 @@ import {
 import {
   freshRead,
   isSlackIdShape,
+  restartChannelsRead,
   type SlackChannelInput,
   SlackChannelsNotConnected,
   unlinkNowPrivateLinks,
@@ -96,15 +97,7 @@ const rereadAfterHours = 24;
  * saves nothing (and gives the lease back), so the next run starts at
  * once instead of waiting for that lease to run out.
  */
-export const markSlackChannelsReadDue = (tx: Transaction, workspaceId: string) =>
-  tx
-    .insert(slackChannelReads)
-    .values({ workspaceId, due: true, phase: "list" })
-    .onConflictDoUpdate({
-      target: slackChannelReads.workspaceId,
-      set: { ...freshRead, leaseId: null, leaseUntil: null },
-    })
-    .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+export const markSlackChannelsReadDue = restartChannelsRead;
 
 /**
  * Refresh from Slack: an owner or admin (`canManageSlack`) makes a read of

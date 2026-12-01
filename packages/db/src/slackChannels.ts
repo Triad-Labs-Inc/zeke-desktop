@@ -1,7 +1,7 @@
 import type { SlackUnlinkReason } from "@zeke/shared/slackChannelLimits";
 import { canSeeSlackPeople } from "@zeke/shared/workspacePermissions";
 import { and, asc, eq, inArray, or, type SQL, sql } from "drizzle-orm";
-import { alias, type PgSelect } from "drizzle-orm/pg-core";
+import { alias, type PgSelect, type PgUpdateSetSource } from "drizzle-orm/pg-core";
 import { Effect, Schema } from "effect";
 import {
   Database,
@@ -234,6 +234,18 @@ export const upsertChannels = (
   });
 };
 
+/**
+ * Whether a row stays private whatever the page says: Slack's event said
+ * it became private after the page's read started (or the read is not
+ * the workspace's any more), so the page may have been fetched before the
+ * change. The read's row is the workspace's one row, by primary key.
+ */
+const markedPrivateSinceRead = sql`coalesce(${slackChannels.markedPrivateAt} > coalesce(
+  (select ${slackChannelReads.startedAt} from ${slackChannelReads}
+    where ${slackChannelReads.workspaceId} = excluded.workspace_id
+      and ${slackChannelReads.readId} = excluded.read_id),
+  '-infinity'::timestamptz), false)`;
+
 const writeChannelRows = (
   tx: Transaction,
   rows: ReadonlyArray<NonNullable<ReturnType<typeof toChannelRow>>>,
@@ -246,7 +258,7 @@ const writeChannelRows = (
       set: {
         slackTeamId: sql`excluded.slack_team_id`,
         name: sql`excluded.name`,
-        isPrivate: sql`excluded.is_private`,
+        isPrivate: sql`excluded.is_private or ${markedPrivateSinceRead}`,
         isShared: sql`excluded.is_shared`,
         isArchived: sql`excluded.is_archived`,
         isDeleted: false,
@@ -314,6 +326,21 @@ export const freshRead = {
 };
 
 /**
+ * Makes a fresh read due, from the first page, even while one is under
+ * way: the run holding the lease loses it, and its next save finds
+ * another `read_id` and saves nothing. Slack's pause stays.
+ */
+export const restartChannelsRead = (tx: Transaction, workspaceId: string) =>
+  tx
+    .insert(slackChannelReads)
+    .values({ workspaceId, due: true, phase: "list" })
+    .onConflictDoUpdate({
+      target: slackChannelReads.workspaceId,
+      set: { ...freshRead, leaseId: null, leaseUntil: null },
+    })
+    .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+
+/**
  * Inside the transaction that connects the workspace to another Slack
  * workspace than before: the read starts afresh from the first page, and
  * the old one's channels go, with who is in each and their links
@@ -345,7 +372,7 @@ export type SlackChannelEvent =
   | { readonly kind: "archived"; readonly slackChannelId: string; readonly archived: boolean }
   | { readonly kind: "deleted"; readonly slackChannelId: string }
   | { readonly kind: "shared"; readonly slackChannelId: string; readonly shared: boolean }
-  | { readonly kind: "madePrivate"; readonly slackChannelId: string }
+  | { readonly kind: "madePrivate" | "madePublic"; readonly slackChannelId: string }
   | { readonly kind: "idChanged"; readonly oldChannelId: string; readonly newChannelId: string }
   | {
       readonly kind: "memberJoined" | "memberLeft";
@@ -358,7 +385,10 @@ export interface SlackChannelEventOutcome {
   readonly workspaceId: string;
   /** Whether the Channels tab or a linked channel shows something else now. */
   readonly changed: boolean;
-  /** Whether the event named a channel Zeke does not know: a read is due. */
+  /**
+   * Whether a read is due: the event named a channel Zeke does not know,
+   * or changed whether a channel is private.
+   */
   readonly readDue: boolean;
   /**
    * Whether what the channel list says of a channel's link changed: a
@@ -380,7 +410,13 @@ const channelOf = (workspaceId: string, slackChannelId: string) =>
  *   unknown channel makes a read due (a channel created since, or a
  *   private one someone connected was just added to).
  * - `madePrivate`: the row turns private, and its active link to a public
- *   Zeke channel is turned off ({@link unlinkNowPrivateLinks}).
+ *   Zeke channel is turned off ({@link unlinkNowPrivateLinks}). The read
+ *   starts again first ({@link restartChannelsRead}): a page fetched
+ *   before the change would save the channel public again, which
+ *   `marked_private_at` also refuses.
+ * - `madePublic`: only a fresh read, which makes the row public once
+ *   Slack confirms it. The event alone never shows a private channel's
+ *   name to everyone.
  * - `idChanged` (Slack Connect gives a private channel a new id when its
  *   share starts): the row takes the new id, and its members and links
  *   follow through their foreign keys. If a read already stored the new
@@ -446,10 +482,7 @@ export const applySlackChannelEvent = (input: {
               Effect.mapError(toDatabaseError),
               Effect.map((rows) => rows.length > 0),
             );
-        const setField = (
-          slackChannelId: string,
-          set: Partial<typeof slackChannels.$inferInsert>,
-        ) =>
+        const setField = (slackChannelId: string, set: PgUpdateSetSource<typeof slackChannels>) =>
           tx
             .update(slackChannels)
             .set({ ...set, updatedAt: sql`now()` })
@@ -476,12 +509,21 @@ export const applySlackChannelEvent = (input: {
             return outcome(true, false, yield* isLinked(event.slackChannelId));
           }
           case "madePrivate": {
-            if (!(yield* setField(event.slackChannelId, { isPrivate: true }))) {
-              return yield* known(false);
+            // The read's row before the channel's (the lock order).
+            yield* restartChannelsRead(tx, workspaceId);
+            const marked = yield* setField(event.slackChannelId, {
+              isPrivate: true,
+              markedPrivateAt: sql`now()`,
+            });
+            if (!marked) {
+              return outcome(false, true);
             }
             const unlinked = yield* unlinkNowPrivateLinks(tx, workspaceId, [event.slackChannelId]);
-            return outcome(true, false, unlinked.length > 0);
+            return outcome(true, true, unlinked.length > 0);
           }
+          case "madePublic":
+            yield* restartChannelsRead(tx, workspaceId);
+            return outcome(false, true);
           case "archived":
             return yield* known(
               yield* setField(event.slackChannelId, { isArchived: event.archived }),

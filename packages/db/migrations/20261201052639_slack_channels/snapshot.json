@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "f2a0dd08-e291-4b56-bed9-8735d4f44989",
+  "id": "62013b4d-279a-414f-8f0e-7ba79a6b89f6",
   "prevIds": [
     "840a7e40-70a7-4320-8325-0a51aaa08945"
   ],
@@ -856,6 +856,22 @@
         "notNull": true,
         "dimensions": 0,
         "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_channels",
+        "name": "marked_private_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
         "generated": null,
         "identity": null,
         "entityType": "columns"

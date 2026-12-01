@@ -2987,7 +2987,11 @@ the steps are the header of
   an admin's unlink does, with `unlinked_reason` `now-private` for the
   tab's line. Until then `channelListQuery` never shows a private Slack
   channel's name on a public channel. Linking that Slack channel again
-  clears the reason.
+  clears the reason. The message also starts the read again (a page
+  fetched before the change would save the channel public) and stamps
+  `marked_private_at`, after which no page of a read that started before
+  it makes the row public. `channel_convert_to_public` only starts a
+  fresh read: only Slack's own answer makes a row public.
 - "Needs attention" is worked out when the tab is read, never stored:
   deleted, archived, `gone`, its boundary not read (`not-read`), or
   nobody connected in it (membership rows join the connected
@@ -3042,7 +3046,7 @@ the steps are the header of
   `group_left` (the leaver is the event's authorization). Slack documents
   `group_archive` and the unarchives for RTM only, so they are read from
   `message` events of those subtypes (`channelEventOf` in `slackRoutes.ts`),
-  as is `channel_convert_to_private`.
+  as are `channel_convert_to_private` and `channel_convert_to_public`.
 
 ### Slack in the desktop app
 
@@ -3671,8 +3675,9 @@ server against the local Postgres and the stand-in for Slack, the main
 process with the fake server, and the screens in jsdom. Nothing has
 called real Slack: whether Slack accepts `channel_id_changed` and
 `group_deleted` under `user_events` in the settings file, whether a
-user token's `message.groups` delivers `channel_convert_to_private` (its
-page names only the history scopes), the shapes of
+user token's `message.groups` delivers `channel_convert_to_private` and
+`message.channels` `channel_convert_to_public` (their pages name only
+the history scopes), the shapes of
 real `users.conversations` answers for shared channels, a link's
 boundary read from real `conversations.history`, and the switch, the
 dialog, the tooltip and the grey mark in a real window in both themes

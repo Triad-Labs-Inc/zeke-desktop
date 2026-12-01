@@ -1588,6 +1588,9 @@ export const slackPeopleReads = pgTable(
  * - `read_id` and `gone`: the read that last saw it, and whether the last
  *   complete read did not (deleted, or private and nobody who connected is
  *   in it any more). A row is never deleted: a link may name it.
+ * - `marked_private_at`: when Slack's event last said it became private.
+ *   A read that started before then never makes it public again: its
+ *   pages may have been fetched before the change.
  *
  * Which connected people are in each channel is `slack_channel_members`.
  */
@@ -1608,6 +1611,7 @@ export const slackChannels = pgTable(
     memberCount: integer("member_count"),
     readId: uuid("read_id"),
     gone: boolean("gone").notNull().default(false),
+    markedPrivateAt: timestamp("marked_private_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [

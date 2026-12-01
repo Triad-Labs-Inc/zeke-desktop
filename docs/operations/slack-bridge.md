@@ -106,7 +106,11 @@ the Slack app and giving the server its secrets is
   `channel_convert_to_private` message, or the next read): the tab says
   "This channel became private in Slack, so it stopped syncing." to owners
   and admins in it, and linking it to a private Zeke channel syncs it
-  again.
+  again. A channel converted to private with no connected member in it
+  stays linked under its old name until someone connected joins, and
+  nothing is copied meanwhile. A channel made public again in Slack
+  (`channel_convert_to_public`) shows as public after the read that
+  message starts.
 - **Events.** Slack posts to `/api/slack/events`. The server checks
   Slack's signature and timestamp (five minutes either way) before reading
   anything, and answers at once. It acts on `tokens_revoked` (that

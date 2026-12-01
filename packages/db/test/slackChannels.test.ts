@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, type SQL, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { channelListQuery } from "../src/channels.ts";
 import { Database, drizzleOf, inTransaction, toDatabaseError } from "../src/Database.ts";
@@ -836,6 +836,12 @@ const assertUnlinkedAsPrivate = (
     assert.isTrue(own.isPrivate);
     assert.isNull(own.link);
     assert.strictEqual(own.unlinkedReason, "now-private");
+    // Nor can it be linked to that public channel again.
+    const refused = yield* linkSlackChannel(yield* team.memberOf(team.owner), {
+      slackChannelRowId: own.id,
+      target: { kind: "existing", channelId: made.channelId },
+    }).pipe(Effect.flip);
+    assert.instanceOf(refused, SlackLinkNotPrivate);
   });
 
 describe("a linked Slack channel made private", () => {
@@ -897,10 +903,11 @@ describe("a linked Slack channel made private", () => {
           teamId: team.teamId,
           event: { kind: "madePrivate", slackChannelId: "C0000DES01" },
         });
+        // A read is due too: one under way may have fetched it public.
         assert.deepStrictEqual(outcome, {
           workspaceId: team.workspaceId,
           changed: true,
-          readDue: false,
+          readDue: true,
           linksChanged: true,
         });
         yield* assertUnlinkedAsPrivate(team, made);
@@ -928,6 +935,62 @@ describe("a linked Slack channel made private", () => {
         assert.isFalse(yield* renamed("C0000GEN01"));
       }),
     ),
+  );
+
+  it.live(
+    "is never made public again by a page of a read that started before Slack's message",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { team, owner, made } = yield* linkDesignPublicly;
+          const drizzle = drizzleOf(yield* Database);
+          yield* requestSlackChannelsRefresh(owner);
+          const stale = yield* claim(team);
+          // Slack's message arrives while the run's page, fetched before
+          // the change and saying public, is on its way.
+          yield* applySlackChannelEvent({
+            teamId: team.teamId,
+            event: { kind: "madePrivate", slackChannelId: "C0000DES01" },
+          });
+          const publicPage = [channel("C0000GEN01", "general"), channel("C0000DES01", "design")];
+          const lost = yield* saveSlackChannelsListPage({
+            lease: stale,
+            channels: publicPage,
+            nextCursor: null,
+          });
+          assert.isFalse(lost.saved);
+          yield* assertUnlinkedAsPrivate(team, made);
+
+          // Even a run that kept its lease, its read started before the
+          // message, saves the row private.
+          const next = yield* claim(team);
+          const setStart = (startedAt: SQL) =>
+            drizzle
+              .update(slackChannelReads)
+              .set({ startedAt })
+              .where(eq(slackChannelReads.workspaceId, team.workspaceId));
+          yield* setStart(sql`now() - interval '1 minute'`);
+          const late = yield* saveSlackChannelsListPage({
+            lease: next,
+            channels: publicPage,
+            nextCursor: "page-2",
+          });
+          assert.isTrue(late.saved);
+          yield* assertUnlinkedAsPrivate(team, made);
+
+          // A read that started after it makes it public again.
+          yield* setStart(sql`now()`);
+          assert.isTrue(
+            (yield* saveSlackChannelsListPage({
+              lease: next,
+              channels: publicPage,
+              nextCursor: null,
+            })).saved,
+          );
+          assert.isFalse(rowNamed(yield* tabOf(team, team.admin), "design").isPrivate);
+        }),
+      ),
+    timeout,
   );
 
   it.live(
@@ -1120,6 +1183,40 @@ describe("channel events", () => {
         }),
       ),
     timeout,
+  );
+
+  it.live("a channel made public changes nothing itself, and starts a fresh read", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam;
+        yield* readUsual(team);
+        yield* requestSlackChannelsRefresh(yield* team.memberOf(team.owner));
+        const underWay = yield* claim(team);
+        const outcome = yield* applySlackChannelEvent({
+          teamId: team.teamId,
+          event: { kind: "madePublic", slackChannelId: "G0000HIR01" },
+        });
+        assert.deepStrictEqual(outcome, {
+          workspaceId: team.workspaceId,
+          changed: false,
+          readDue: true,
+          linksChanged: false,
+        });
+        // Still private, and only for the people in it, until a read says otherwise.
+        assert.isTrue(rowNamed(yield* tabOf(team, team.owner), "hiring").isPrivate);
+        assert.notInclude(
+          (yield* tabOf(team, team.admin)).map((entry) => entry.name),
+          "hiring",
+        );
+        // The read under way, which may have fetched it private, saves nothing more.
+        assert.isFalse(
+          (yield* saveSlackChannelsListPage({ lease: underWay, channels: [], nextCursor: null }))
+            .saved,
+        );
+        const fresh = yield* claim(team);
+        assert.notStrictEqual(fresh.readId, underWay.readId);
+      }),
+    ),
   );
 });
 

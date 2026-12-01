@@ -269,6 +269,20 @@ const sweepLinksPerRun = 20;
  */
 export const boundaryReadersAtMost = 3;
 
+/**
+ * The accounts one boundary read tries, from `candidates` in their order
+ * of preference: at most {@link boundaryReadersAtMost}, starting `turn`
+ * places in and wrapping round, so the sweep's next hour tries others
+ * than the hour before when there are more.
+ */
+export const boundaryReadersOf = <T>(candidates: ReadonlyArray<T>, turn: number) => {
+  const start = candidates.length === 0 ? 0 : (turn * boundaryReadersAtMost) % candidates.length;
+  return [...candidates.slice(start), ...candidates.slice(0, start)].slice(
+    0,
+    boundaryReadersAtMost,
+  );
+};
+
 /** How long a try to revoke a token waits before the next, after its `tries`-th failure. */
 export const revokeRetrySeconds = (tries: number) =>
   Math.min(60 * 2 ** Math.max(tries - 1, 0), 6 * 60 * 60);
@@ -973,7 +987,8 @@ export class Slack extends Context.Service<
      * The `ts` of the Slack channel's newest message (`null` for an empty
      * channel), read with the first connected account that can: those Zeke
      * knows are in it first, then, for a public channel, the others, at
-     * most {@link boundaryReadersAtMost} of them. `undefined` when none
+     * most {@link boundaryReadersAtMost} of them, starting further along
+     * that order each hour ({@link boundaryReadersOf}). `undefined` when none
      * could: Slack asked to wait, could not be reached, or no account tried
      * could read it (the sweep tries again).
      */
@@ -985,11 +1000,13 @@ export class Slack extends Context.Service<
         const inChannel = tokens.filter((entry) =>
           link.memberSlackUserIds.includes(entry.slackUserId),
         );
-        const readers = (
+        const hour = Math.floor((yield* DateTime.now).epochMilliseconds / 3_600_000);
+        const readers = boundaryReadersOf(
           link.isPrivate
             ? inChannel
-            : [...inChannel, ...tokens.filter((entry) => !inChannel.includes(entry))]
-        ).slice(0, boundaryReadersAtMost);
+            : [...inChannel, ...tokens.filter((entry) => !inChannel.includes(entry))],
+          hour,
+        );
         for (const entry of readers) {
           const answer = yield* withReadToken(link.workspaceId, entry, (token) =>
             slackApi.newestMessageTs(token, link.slackChannelId),

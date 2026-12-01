@@ -470,7 +470,9 @@ const PersonEvent = Schema.Struct({
  * has no event of its own: it comes as a `message` of the subtype
  * `channel_convert_to_private`
  * (https://docs.slack.dev/reference/events/message/channel_convert_to_private),
- * which the same subscriptions deliver.
+ * which the same subscriptions deliver, as does one made public again
+ * (`channel_convert_to_public`,
+ * https://docs.slack.dev/reference/events/message/channel_convert_to_public).
  */
 const ChannelIdEvent = Schema.Struct({
   type: Schema.Literals([
@@ -519,7 +521,7 @@ const ArchiveMessage = Schema.Struct({
 
 const ConvertMessage = Schema.Struct({
   type: Schema.Literal("message"),
-  subtype: Schema.Literal("channel_convert_to_private"),
+  subtype: Schema.Literals(["channel_convert_to_private", "channel_convert_to_public"]),
   channel: Schema.String,
 });
 
@@ -551,6 +553,10 @@ export const channelEventOf = (json: unknown): Option.Option<SlackChannelEvent> 
       if (event.type === "message") {
         if (event.subtype === "channel_convert_to_private") {
           return Option.some({ kind: "madePrivate", slackChannelId: event.channel });
+        }
+        if (event.subtype === "channel_convert_to_public") {
+          // Only a read makes the row public: Slack confirms it there.
+          return Option.some({ kind: "madePublic", slackChannelId: event.channel });
         }
         return Option.some({
           kind: "archived",

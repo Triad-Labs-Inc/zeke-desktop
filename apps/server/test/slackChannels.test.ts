@@ -30,7 +30,7 @@ import {
   workspaceSlackRefreshPath,
 } from "@zeke/shared";
 import { Effect, Option } from "effect";
-import { boundaryReadersAtMost } from "../src/Slack.ts";
+import { boundaryReadersAtMost, boundaryReadersOf } from "../src/Slack.ts";
 import { channelEventOf } from "../src/slack/slackRoutes.ts";
 import { toChannelInput } from "../src/slack/slackChannelsRead.ts";
 import { signedEventRequest, slackEvents } from "./fakeSlack.ts";
@@ -795,6 +795,22 @@ const assertUnlinked = (team: SlackTeam, channelId: string) =>
     assert.strictEqual(linus.unlinkedReason, "now-private");
   });
 
+/** Not even an owner in it in Slack can link it to that public channel again. */
+const assertNotLinkablePublicly = (team: SlackTeam, channelId: string) =>
+  Effect.gen(function* () {
+    team.slack.changeChannel(ids.design, {
+      members: [team.slack.people.linus.id, team.slack.people.ada.id],
+    });
+    yield* refresh(team);
+    const ada = named(yield* tab(team, team.ada), "design");
+    assert.isTrue(ada.isPrivate);
+    yield* expectJson(
+      yield* link(team, team.ada, ada.id, { kind: "existing", channelId }),
+      409,
+      SlackLinkNotPrivate,
+    );
+  });
+
 describe("a linked Slack channel made private", () => {
   it.live("is unlinked by Slack's message that says so, and the apps reload their channels", () =>
     withSlackTeam((team) =>
@@ -831,6 +847,7 @@ describe("a linked Slack channel made private", () => {
           team.slack.people.linus.id,
         );
         yield* assertUnlinked(team, made.channelId);
+        yield* assertNotLinkablePublicly(team, made.channelId);
       }),
     ),
   );
@@ -842,12 +859,58 @@ describe("a linked Slack channel made private", () => {
         team.slack.changeChannel(ids.design, { isPrivate: true });
         yield* refresh(team);
         yield* assertUnlinked(team, made.channelId);
+        yield* assertNotLinkablePublicly(team, made.channelId);
+      }),
+    ),
+  );
+
+  it.live("turns public again only once a read confirms Slack's message that it did", () =>
+    withSlackTeam((team) =>
+      Effect.gen(function* () {
+        const made = yield* linkDesign(team);
+        team.slack.changeChannel(ids.design, { isPrivate: true });
+        yield* refresh(team);
+        yield* assertUnlinked(team, made.channelId);
+        const madePublic = {
+          type: "message",
+          subtype: "channel_convert_to_public",
+          channel: ids.design,
+          channel_type: "channel",
+          user: team.slack.people.linus.id,
+          text: "made this channel public.",
+          ts: "1700000960.000100",
+        };
+        // The message alone shows Ada nothing: the read finds it still private.
+        yield* sendEvent(team, madePublic, team.slack.people.linus.id);
+        assert.notInclude(
+          (yield* tab(team, team.ada)).map((row) => row.name),
+          "design",
+        );
+        team.slack.changeChannel(ids.design, { isPrivate: false });
+        yield* sendEvent(
+          team,
+          { ...madePublic, ts: "1700000961.000100" },
+          team.slack.people.linus.id,
+        );
+        const shown = named(yield* tab(team, team.ada), "design");
+        assert.isFalse(shown.isPrivate);
+        assert.isNull(shown.link);
       }),
     ),
   );
 });
 
 describe("the boundary's read", () => {
+  it("starts further along the accounts each hour, so the sweep's retry tries others", () => {
+    const accounts = ["a", "b", "c", "d", "e"];
+    assert.deepStrictEqual(boundaryReadersOf(accounts, 0), ["a", "b", "c"]);
+    assert.deepStrictEqual(boundaryReadersOf(accounts, 1), ["d", "e", "a"]);
+    assert.deepStrictEqual(boundaryReadersOf(accounts, 2), ["b", "c", "d"]);
+    // A few accounts are all tried every time.
+    assert.deepStrictEqual(boundaryReadersOf(["a", "b"], 7), ["b", "a"]);
+    assert.deepStrictEqual(boundaryReadersOf([], 3), []);
+  });
+
   it.live("tries a few connected accounts at most, and leaves the rest to the sweep", () =>
     withSlackTeam((team) =>
       Effect.gen(function* () {
@@ -1006,6 +1069,21 @@ describe("Slack's channel events", () => {
       );
       assert.deepStrictEqual(Option.getOrUndefined(converted), {
         kind: "madePrivate",
+        slackChannelId: "C0000DES01",
+      });
+      const madePublic = channelEventOf(
+        envelope({
+          type: "message",
+          subtype: "channel_convert_to_public",
+          channel: "C0000DES01",
+          channel_type: "channel",
+          user: "U0000ADA01",
+          text: "made this channel public.",
+          ts: "1700000960.000100",
+        }),
+      );
+      assert.deepStrictEqual(Option.getOrUndefined(madePublic), {
+        kind: "madePublic",
         slackChannelId: "C0000DES01",
       });
       assert.isTrue(

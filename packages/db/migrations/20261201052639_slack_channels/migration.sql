@@ -36,6 +36,7 @@ CREATE TABLE "slack_channels" (
 	"member_count" integer,
 	"read_id" uuid,
 	"gone" boolean DEFAULT false NOT NULL,
+	"marked_private_at" timestamp with time zone,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "slack_channels_workspace_slack_channel_key" UNIQUE("workspace_id","slack_channel_id"),
 	CONSTRAINT "slack_channels_lengths_check" CHECK (char_length("name") between 1 and 100 and char_length("slack_channel_id") <= 64)
