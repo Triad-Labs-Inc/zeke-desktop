@@ -143,8 +143,11 @@ import {
  * inside that event: the channel rows, then the departures moved, the
  * memberships, the links; the id update or delete cascades into
  * memberships and links ahead of the departures, which cannot deadlock:
- * every writer of departures holds the Slack lock, and the one writer
- * without it, `forgetSlackMembershipsOf`, deletes only memberships); the end of a read (`endSlackChannelsRead`: the
+ * every writer of departures or channel rows holds the Slack lock, and
+ * the writes without it, an account ending, touch neither and take
+ * memberships before links, as the cascade does, whose order is the
+ * order the foreign keys were created: `mergeChannelIds` says more);
+ * the end of a read (`endSlackChannelsRead`: the
  * read's row, the channel rows, the departures, the memberships); and a
  * connection to another Slack workspace (`forgetSlackChannelsOf`: the
  * read's row, the person reads, the channel rows locked, the departures,

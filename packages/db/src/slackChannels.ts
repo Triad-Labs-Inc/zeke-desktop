@@ -1054,10 +1054,15 @@ export const applySlackChannelEvent = (input: {
  * One Slack channel never has two active links. Order: the channel rows,
  * then departures, then memberships, then links. An id that changes, or a
  * row deleted, cascades in that same statement into its memberships and
- * links (the foreign keys follow the id), ahead of the departures; that
- * cannot deadlock: every writer of departures holds the Slack lock, as
- * this write does, and the only writer of these rows without it,
- * `forgetSlackMembershipsOf`, deletes memberships and nothing else.
+ * links (the foreign keys follow the id), ahead of the departures. That
+ * cannot deadlock. Every writer of departures or channel rows holds the
+ * Slack lock, as this write does. The writes without it (an account
+ * ending: `forgetSlackMembershipsOf`, and for `tokens_revoked` and an
+ * uninstall the unlinking after it) touch no departure and no channel
+ * row, and take memberships before links, as the cascade does: Postgres
+ * fires the two cascades in the order their foreign keys were created,
+ * `slack_channel_members`' before `slack_links`' (the layer's migration).
+ * Keep that order if either foreign key is ever made again.
  */
 const mergeChannelIds = (
   tx: Transaction,
