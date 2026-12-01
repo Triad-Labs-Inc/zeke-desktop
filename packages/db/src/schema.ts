@@ -16,6 +16,7 @@ import {
   previewKinds,
 } from "@zeke/shared/messageFileRules";
 import { slackUnlinkReasons } from "@zeke/shared/slackChannelLimits";
+import { slackHistoryFailures } from "@zeke/shared/slackHistoryFailures";
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import { grantableRoles } from "@zeke/shared/workspacePermissions";
 import { defineRelationsPart, sql } from "drizzle-orm";
@@ -110,23 +111,8 @@ export const slackInboxStates = ["queued", "done", "failed"] as const;
  */
 export const slackHistoryStates = ["queued", "copying", "done", "failed"] as const;
 
-/**
- * Why a Slack history copy failed (`slack_history_copies.failure`):
- * `no-room`, its band does not fit the channel's sequences; `now-private`,
- * its link was turned off because the Slack channel became private while
- * linked to a public channel (`unlinkNowPrivateLinks`); `unlinked`, its
- * link was turned off any other way (an unlink, a disconnect, another
- * link taking the Slack channel); `slack-channel-closed`, its Slack
- * channel was deleted, archived or gone. A failed copy copies nothing
- * more, even should the link be active again: linking the pair again
- * starts a copy of its own from where live sync stopped.
- */
-export const slackHistoryFailures = [
-  "no-room",
-  "now-private",
-  "unlinked",
-  "slack-channel-closed",
-] as const;
+/** Why a Slack history copy failed (`slack_history_copies.failure`): the shared list says each. */
+export { slackHistoryFailures };
 
 /**
  * What a held live event waits for (`slack_history_holds.kind`): the copy
@@ -2242,7 +2228,13 @@ export const slackHistoryCopies = pgTable(
     walkTs: text("walk_ts"),
     walkDone: boolean("walk_done").default(false).notNull(),
     threads: jsonb("threads")
-      .$type<ReadonlyArray<{ readonly ts: string; readonly after: string | null }>>()
+      .$type<
+        ReadonlyArray<{
+          readonly ts: string;
+          readonly after: string | null;
+          readonly cursor?: string | null;
+        }>
+      >()
       .default(sql`'[]'::jsonb`)
       .notNull(),
     state: text("state", { enum: slackHistoryStates }).default("queued").notNull(),

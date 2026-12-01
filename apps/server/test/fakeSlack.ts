@@ -271,6 +271,8 @@ export const makeFakeSlack = () => {
   const codes = new Map<string, PendingCode>();
   const tokens = new Map<string, IssuedToken>();
   const calls: Array<string> = [];
+  /** Each `conversations.replies` call's cursor, `null` for a first page. */
+  const repliesCursors: Array<string | null> = [];
   const pictures = new Map<string, () => Response>();
   const picturesAsked: Array<string> = [];
   const rateLimited = new Map<string, number>();
@@ -535,14 +537,27 @@ export const makeFakeSlack = () => {
                   ? a.ts.localeCompare(b.ts)
                   : b.ts.localeCompare(a.ts),
               );
-            const chosen = matching.slice(0, limit);
+            // `conversations.replies` pages with a cursor, as documented
+            // (https://docs.slack.dev/reference/methods/conversations.replies):
+            // the next page goes on from where the cursor says, under the same
+            // `oldest`; `conversations.history` here by time (`latest`).
+            const cursor = form.get("cursor");
+            if (method === "conversations.replies") {
+              repliesCursors.push(cursor);
+            }
+            const offset =
+              method === "conversations.replies" && cursor !== null && cursor.startsWith("next:")
+                ? Number(cursor.slice("next:".length))
+                : 0;
+            const chosen = matching.slice(offset, offset + limit);
+            const more = matching.length > offset + limit;
             return json({
               ok: true,
               messages: chosen,
-              has_more: matching.length > limit,
+              has_more: more,
               pin_count: 0,
               ...(method === "conversations.replies"
-                ? { response_metadata: { next_cursor: "" } }
+                ? { response_metadata: { next_cursor: more ? `next:${offset + limit}` : "" } }
                 : {}),
             });
           }
@@ -654,6 +669,7 @@ export const makeFakeSlack = () => {
     people,
     /** Every method called, in order: names only. */
     calls,
+    repliesCursors,
     /** The Slack user whose token made each `users.list` call, in order. */
     listCallers,
     /**

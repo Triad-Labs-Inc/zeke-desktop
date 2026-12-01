@@ -353,16 +353,34 @@ export const tellAuthorsChanged = (place: MessagePlace, change: number) =>
   });
 
 /**
+ * The history copy wrote replies after the boundary, posted before the
+ * link, at the channel's next sequences (up to `sequence`): a
+ * `ChannelMessage` of the latest, with no facts of who wrote it or whom it
+ * names (`sent: null`), so apps read the new messages and ask for their
+ * counts, and nobody is notified.
+ */
+export const tellHistoryRepliesWritten = (place: MessagePlace, sequence: number) =>
+  Effect.gen(function* () {
+    yield* (yield* Rooms).tell(place.workspaceId, {
+      kind: "ChannelMessage",
+      channelId: place.channelId,
+      sequence,
+      isPublic: place.visibility === "public",
+      sent: null,
+    });
+  });
+
+/**
  * The Slack history copy wrote messages into a linked channel
  * (`slack/slackHistory.ts`): the channel's latest change is now `change`,
  * routed as an edit's notice is, with `copied` (apps holding a span the
  * copied messages fall in take them as late inserts) and `countsChanged`
  * with the lowest sequence written as `deletedSequence`, so only apps
  * whose read position is behind it ask for fresh counts. Never a mention:
- * a copied message counts as one for nobody. With `listChanged`, also
- * `ChannelsChanged` for everyone in the channel, whose list shows the
- * copy's progress. The copy tells at most once a minute while it runs,
- * and once when it is done (`saveSlackHistoryStep` in `@zeke/db`).
+ * a copied message counts as one for nobody. Always `ChannelsChanged`
+ * for everyone in the channel too, whose list shows the copy's progress.
+ * The copy tells at most once a minute while it runs, once when it is
+ * done, and once when it stops (`saveSlackHistoryStep` in `@zeke/db`).
  */
 export const tellHistoryCopied = (
   place: MessagePlace,

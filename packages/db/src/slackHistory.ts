@@ -22,16 +22,12 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
-import {
-  copyOldestTs,
-  failedCopy,
-  historySequenceOf,
-  isTsAfterTs,
-  tsMicros,
-} from "./historyBand.ts";
+import { copyOldestTs, failedCopy, historySequenceOf, tsMicros } from "./historyBand.ts";
 import { latestChangeOf } from "./latestSequence.ts";
+import { readLatestSequence } from "./messageRows.ts";
 import { resolveMentions } from "./mentions.ts";
 import {
+  channels,
   messages,
   slackHistoryCopies,
   slackHistoryHolds,
@@ -51,6 +47,7 @@ import {
 import { findLinkedChannelOfLink, type LinkedChannel } from "./slackLinks.ts";
 import {
   isSlackTs,
+  isSlackTsAfter,
   lockLinked,
   lockLinkedWithAuthors,
   mappedIn,
@@ -100,10 +97,12 @@ import { activeMember, uuidShape } from "./workspaces.ts";
  * than the link: Slack sent no event for them that Zeke kept. So a reply
  * belongs to the copy by its parent's `ts`: the copy takes every reply of
  * every thread it reads. One at or before the boundary goes into the band
- * like any copied message; one after it goes through the live write
- * (the server's step, before it saves), in the thread's order, with the
- * channel's next sequence above the band, the map making a live event of
- * the same reply a no-op. A link made again walks on below its `fromTs`
+ * like any copied message; one after it takes the channel's next sequence
+ * above the band (`SlackHistoryMessage.live`), in the thread's order, and
+ * is a copied message in every other way: no mention row, no
+ * `thread_reads`, its `created_at` its `ts`'s time, and it never moves
+ * the link's `last_seen_ts`; the map makes a live event of the same reply
+ * a no-op. A link made again walks on below its `fromTs`
  * to its `oldest_ts`, copying nothing there, to read the threads of
  * earlier messages that got replies while it was off (`latest_reply`
  * after `fromTs`, or unknown), from `fromTs` on.
@@ -169,9 +168,15 @@ import { activeMember, uuidShape } from "./workspaces.ts";
  */
 
 /** A thread whose replies a copy still has to read: its parent's `ts`, and the last reply copied. */
+/**
+ * A thread whose replies a copy still has to read: its parent's `ts`, the
+ * `oldest` its read asks from (exclusive; `null` from the parent), and
+ * Slack's cursor for the next page of that read (`null` for the first).
+ */
 export interface SlackHistoryThread {
   readonly ts: string;
   readonly after: string | null;
+  readonly cursor?: string | null;
 }
 
 /** A copy as a step reads it. */
@@ -201,7 +206,8 @@ const isThread = (value: unknown): value is SlackHistoryThread =>
   "ts" in value &&
   typeof value.ts === "string" &&
   "after" in value &&
-  (value.after === null || typeof value.after === "string");
+  (value.after === null || typeof value.after === "string") &&
+  (!("cursor" in value) || value.cursor === null || typeof value.cursor === "string");
 
 /**
  * The copy `copyId` still to do, with its link's {@link LinkedChannel}, or
@@ -303,7 +309,8 @@ const linkReceives = (linkId: AnyColumn | SQL) => sql`exists (
  * receives messages, which this statement reads again (a link made
  * active again meanwhile keeps its copy): {@link findSlackHistoryCopy}
  * found it `closed`. One statement by the copy's primary key; the copy
- * row alone is locked. Answers whether it ended the copy. The events
+ * row alone is locked. Answers whether it ended the copy, and the rows it
+ * wrote that the rooms are still to hear of (two statements more). The events
  * held for it are left to the hourly sweep (`stopSlackHistoryCopies`
  * says why). Linking the pair again resumes it
  * (`resumeSlackHistoryCopies`).
@@ -311,10 +318,14 @@ const linkReceives = (linkId: AnyColumn | SQL) => sql`exists (
 export const failSlackHistoryCopy = (
   copyId: string,
   failure: ClosedLinkFailure,
-): Effect.Effect<boolean, DatabaseError, Database> =>
+): Effect.Effect<
+  { readonly ended: boolean; readonly untold: UntoldSlackHistoryRows | null },
+  DatabaseError,
+  Database
+> =>
   Effect.gen(function* () {
     if (!uuidShape.test(copyId)) {
-      return false;
+      return { ended: false, untold: null };
     }
     const drizzle = drizzleOf(yield* Database);
     const ended = yield* drizzle
@@ -327,9 +338,17 @@ export const failSlackHistoryCopy = (
           sql`not ${linkReceives(slackHistoryCopies.linkId)}`,
         ),
       )
-      .returning({ id: slackHistoryCopies.id })
+      .returning({
+        workspaceId: slackHistoryCopies.workspaceId,
+        channelId: slackHistoryCopies.channelId,
+        untoldLowest: slackHistoryCopies.untoldLowest,
+      })
       .pipe(Effect.mapError(toDatabaseError));
-    return ended.length > 0;
+    const [row] = ended;
+    if (row === undefined) {
+      return { ended: false, untold: null };
+    }
+    return { ended: true, untold: yield* untoldOf(drizzle, row, row.untoldLowest) };
   }).pipe(Effect.withSpan("failSlackHistoryCopy"));
 
 /**
@@ -371,7 +390,57 @@ const endCopy = (tx: Transaction, copyId: string, failure: ClosedLinkFailure) =>
         inArray(slackHistoryCopies.state, ["queued", "copying"]),
       ),
     )
-    .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+    .returning({ untoldLowest: slackHistoryCopies.untoldLowest })
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map(([row]) => row?.untoldLowest ?? null),
+    );
+
+/**
+ * Rows a copy that stopped wrote since its last telling (`untold_lowest`):
+ * the rooms are still to hear of them, with the channel's latest change.
+ */
+export interface UntoldSlackHistoryRows {
+  readonly place: SlackWritePlace;
+  readonly change: number | null;
+  readonly lowestSequence: number;
+}
+
+/**
+ * What a stopped copy still has to tell, read in the transaction that
+ * stopped it: `null` when every row it wrote was told. Two statements
+ * when there is something: the channel's visibility and latest change.
+ */
+const untoldOf = (
+  tx: Pick<Transaction, "select" | "execute">,
+  scope: { readonly workspaceId: string; readonly channelId: string },
+  untoldLowest: number | null,
+): Effect.Effect<UntoldSlackHistoryRows | null, DatabaseError> =>
+  Effect.gen(function* () {
+    if (untoldLowest === null) {
+      return null;
+    }
+    const [channel] = yield* tx
+      .select({ visibility: channels.visibility })
+      .from(channels)
+      .where(and(eq(channels.id, scope.channelId), eq(channels.workspaceId, scope.workspaceId)))
+      .pipe(Effect.mapError(toDatabaseError));
+    if (channel === undefined) {
+      return null;
+    }
+    const [latest] = yield* tx
+      .execute<{ readonly change: string | number | null }>(
+        sql`select ${latestChangeOf(scope.workspaceId, scope.channelId)} as change`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return {
+      place: { ...scope, visibility: channel.visibility },
+      change:
+        latest?.change === null || latest?.change === undefined ? null : Number(latest.change),
+      lowestSequence: untoldLowest,
+    };
+  });
 
 /**
  * What a step's lock answers when the link moved since it was found
@@ -405,7 +474,11 @@ const closedUnderLock = <C>(
   channel: C | undefined | "changed",
 ): Effect.Effect<
   | { readonly kind: "open"; readonly channel: C }
-  | { readonly kind: "closed"; readonly failure: ClosedLinkFailure }
+  | {
+      readonly kind: "closed";
+      readonly failure: ClosedLinkFailure;
+      readonly untold: UntoldSlackHistoryRows | null;
+    }
   | { readonly kind: "changed" },
   DatabaseError
 > =>
@@ -432,8 +505,8 @@ const closedUnderLock = <C>(
     const failure: ClosedLinkFailure = (yield* slackChannelOpen(tx, linked))
       ? "unlinked"
       : "slack-channel-closed";
-    yield* endCopy(tx, copyId, failure);
-    return { kind: "closed", failure } as const;
+    const untold = yield* untoldOf(tx, linked, yield* endCopy(tx, copyId, failure));
+    return { kind: "closed", failure, untold } as const;
   });
 
 /** What {@link startSlackHistoryCopy} did. */
@@ -449,7 +522,11 @@ export type SlackHistoryStartOutcome =
   /** Started or ended by another delivery. */
   | { readonly kind: "stale" }
   /** Its link no longer receives messages: the copy ended `failed` with `failure`. */
-  | { readonly kind: "closed"; readonly failure: ClosedLinkFailure }
+  | {
+      readonly kind: "closed";
+      readonly failure: ClosedLinkFailure;
+      readonly untold: UntoldSlackHistoryRows | null;
+    }
   /** The link moved since it was found (`SlackLinkChanged`): nothing written; find it again. */
   | { readonly kind: "changed" };
 
@@ -593,11 +670,19 @@ const runningCopiesOf = (db: Pick<Transaction, "select">, linked: LinkedChannel)
     )
     .pipe(Effect.mapError(toDatabaseError));
 
+/**
+ * Whether a copy with no range yet waits for its link's boundary: neither
+ * it nor its link has one. Its link's live events are held for the
+ * boundary anyway, so it counts as covering everything.
+ */
+const awaitsBoundary = (copy: RunningCopy, linked: LinkedChannel) =>
+  copy.boundaryTs === null && linked.boundaryTs === null;
+
 /** Whether a running copy is to write message `ts` into its band (see `rangeOf`). */
 const writesTs = (copy: RunningCopy, linked: LinkedChannel, ts: string, nowMillis: number) => {
   const range = rangeOf(copy, linked, nowMillis);
   return range === undefined
-    ? copy.boundaryTs === null && linked.boundaryTs === null
+    ? awaitsBoundary(copy, linked)
     : historySequenceOf(range, ts) !== undefined;
 };
 
@@ -618,9 +703,9 @@ const readsThread = (
 ) => {
   const range = rangeOf(copy, linked, nowMillis);
   if (range === undefined) {
-    return copy.boundaryTs === null && linked.boundaryTs === null;
+    return awaitsBoundary(copy, linked);
   }
-  if (isTsAfterTs(parentTs, range.boundaryTs) || !isTsAfterTs(parentTs, range.oldestTs)) {
+  if (isSlackTsAfter(parentTs, range.boundaryTs) || !isSlackTsAfter(parentTs, range.oldestTs)) {
     return false;
   }
   const threads = Array.isArray(copy.threads) ? copy.threads.filter(isThread) : [];
@@ -630,14 +715,14 @@ const readsThread = (
   if (copy.walkDone) {
     return false;
   }
-  return copy.walkTs === null || isTsAfterTs(copy.walkTs, parentTs);
+  return copy.walkTs === null || isSlackTsAfter(copy.walkTs, parentTs);
 };
 
 /**
  * Whether a history copy of the link that still runs has yet to read
  * every reply of the thread of parent `parentTs`: the live layer leaves
  * every reply of such a thread to the copy (written in its band at or
- * before the boundary, through the live write after it), and holds the
+ * before the boundary, above it after), and holds the
  * events about them until the copy is done with the thread. One
  * statement, without a lock: the hold that follows reads it again under
  * the channel lock.
@@ -656,7 +741,7 @@ export const slackHistoryReadsThread = (
   }).pipe(Effect.withSpan("slackHistoryReadsThread"));
 
 /** How long a held event waits before the hourly sweep sends it again whatever happened. */
-export const historyHoldHours = 6;
+const historyHoldHours = 6;
 
 /** The most live events that may be held for history copies in one workspace. */
 export const maxSlackHistoryHolds = 1000;
@@ -863,11 +948,13 @@ const wakeHeld = (
   });
 
 /**
- * The Slack people `ids` name in the linked channel's workspace, with
- * the active member matched to each, for reading a page's texts (a
- * mention of a matched member): one statement through `slack_people`'s
- * unique indexes, for a whole page of messages. The author and reactors
- * a step writes are read again under its lock (`saveSlackHistoryStep`).
+ * The Slack people of the linked channel's workspace that a page's
+ * authors and reactors are, by Slack user id or bot id (`ids`), with the
+ * active member matched to each: the server keeps them to choose whom it
+ * still has to read from Slack (`users.info`, `bots.info`). One statement
+ * through `slack_people`'s unique indexes, for a whole page of messages.
+ * Who a step writes as author or reactor is read again under its lock
+ * (`saveSlackHistoryStep`), never taken from here.
  */
 export const findSlackAuthors = (
   linked: LinkedChannel,
@@ -940,6 +1027,14 @@ export interface SlackHistoryMessage {
   readonly clientMessageId: string;
   /** Its text's version, for the order of later edits: `edited.ts`, else its `ts`. */
   readonly versionTs: string;
+  /**
+   * A reply after the boundary, posted before the link (see the top):
+   * written at the channel's next sequence, above the band, with every
+   * other trait of a copied message.
+   */
+  readonly live: boolean;
+  /** Whether Slack shows replies under it: a parent deleted meanwhile is kept for them. */
+  readonly hasReplies: boolean;
   /** Its standard emoji reactions, by who reacted. */
   readonly reactions: ReadonlyArray<{ readonly emoji: string; readonly reactor: SlackAuthorRef }>;
 }
@@ -949,6 +1044,12 @@ export type SlackHistoryStepOutcome =
   | {
       readonly kind: "saved";
       readonly place: SlackWritePlace;
+      /**
+       * The channel's latest sequence when the step wrote replies after the
+       * boundary (above the band), for the rooms' `ChannelMessage`; else
+       * `null`.
+       */
+      readonly liveSequence: number | null;
       /** How many messages it wrote. */
       readonly copied: number;
       /**
@@ -972,7 +1073,11 @@ export type SlackHistoryStepOutcome =
   /** Another step saved first (a queue message delivered twice), or the copy ended. */
   | { readonly kind: "stale" }
   /** Its link no longer receives messages: the copy ended `failed` with `failure`, nothing written. */
-  | { readonly kind: "closed"; readonly failure: ClosedLinkFailure }
+  | {
+      readonly kind: "closed";
+      readonly failure: ClosedLinkFailure;
+      readonly untold: UntoldSlackHistoryRows | null;
+    }
   /** The link moved since it was found (`SlackLinkChanged`): nothing written; find it again. */
   | { readonly kind: "changed" };
 
@@ -1068,10 +1173,17 @@ export const saveSlackHistoryStep = (
           return { kind: "stale" } as const;
         }
         const range = { ...copy, boundaryTs: copy.boundaryTs, oldestTs: copy.oldestTs };
-        const wanted = input.messages.flatMap((message) => {
-          const sequence = historySequenceOf(range, message.ts);
-          return sequence === undefined ? [] : [{ message, sequence }];
-        });
+        const wanted = input.messages.flatMap(
+          (message): ReadonlyArray<{ message: SlackHistoryMessage; sequence: number | "next" }> => {
+            if (message.live) {
+              return message.threadTs !== null && isSlackTsAfter(message.ts, range.boundaryTs)
+                ? [{ message, sequence: "next" }]
+                : [];
+            }
+            const sequence = historySequenceOf(range, message.ts);
+            return sequence === undefined ? [] : [{ message, sequence }];
+          },
+        );
         const written = yield* writeCopied(tx, linked, channel.kind, wanted, channel.authors);
         yield* recordSkipped(
           tx,
@@ -1122,6 +1234,7 @@ export const saveSlackHistoryStep = (
         const outcome: SlackHistoryStepOutcome = {
           kind: "saved",
           place: placeOf(linked, channel.visibility),
+          liveSequence: written.liveSequence,
           copied: written.copied,
           change,
           lowestMainSequence: tell ? untold : null,
@@ -1177,7 +1290,10 @@ const writeCopied = (
   tx: Transaction,
   linked: LinkedChannel,
   kind: ChannelKind,
-  wanted: ReadonlyArray<{ readonly message: SlackHistoryMessage; readonly sequence: number }>,
+  wanted: ReadonlyArray<{
+    readonly message: SlackHistoryMessage;
+    readonly sequence: number | "next";
+  }>,
   authors: ReadonlyMap<string, string | null>,
 ) =>
   Effect.gen(function* () {
@@ -1185,6 +1301,7 @@ const writeCopied = (
       copied: 0,
       change: null,
       lowestMainSequence: null,
+      liveSequence: null,
       writtenTses: [] as ReadonlyArray<string>,
     };
     if (wanted.length === 0) {
@@ -1198,10 +1315,32 @@ const writeCopied = (
         tses.add(message.threadTs);
       }
     }
-    const mapped = new Map(
-      (yield* mappedIn(tx, linked, [...tses])).map((row) => [row.slackTs, row.messageId]),
+    const mappedRows = yield* mappedIn(tx, linked, [...tses]);
+    const mapped = new Map(mappedRows.map((row) => [row.slackTs, row.messageId]));
+    // A `ts` the map knows only as deleted (a live delete came first).
+    const deletedFirst = new Set(
+      mappedRows.filter((row) => row.messageId === null && !row.skipped).map((row) => row.slackTs),
     );
-    const fresh = wanted.filter(({ message }) => !mapped.has(message.ts));
+    const fresh: Array<{ readonly message: SlackHistoryMessage; readonly sequence: number }> = [];
+    let liveSequence: number | null = null;
+    const waiting = wanted.filter(
+      ({ message }) =>
+        !mapped.has(message.ts) ||
+        // A parent deleted while the copy ran keeps its place for its replies,
+        // as a parent deleted before the link: a tombstone with them.
+        (deletedFirst.has(message.ts) && message.threadTs === null && message.hasReplies),
+    );
+    for (const entry of waiting) {
+      const message = deletedFirst.has(entry.message.ts)
+        ? { ...entry.message, deleted: true }
+        : entry.message;
+      if (entry.sequence === "next") {
+        liveSequence = (liveSequence ?? (yield* readLatestSequence(tx, scope))) + 1;
+        fresh.push({ message, sequence: liveSequence });
+      } else {
+        fresh.push({ message, sequence: entry.sequence });
+      }
+    }
     if (fresh.length === 0) {
       return none;
     }
@@ -1234,7 +1373,8 @@ const writeCopied = (
         createdAt: dateOfTs(message.ts),
         change,
         deletedAt: message.deleted ? sql`now()` : null,
-        slackHistory: true,
+        // A reply after the boundary sits among live messages, above the band.
+        slackHistory: !message.live,
       };
     };
     const mentionsOf = (message: SlackHistoryMessage) =>
@@ -1310,24 +1450,37 @@ const writeCopied = (
       return none;
     }
     const writtenMessages = fresh.filter(({ message }) => inserted.has(message.ts));
-    yield* tx
-      .insert(slackMessages)
-      .values(
-        writtenMessages.map(({ message }) => ({
-          workspaceId: linked.workspaceId,
-          slackChannelId: linked.slackChannelId,
-          channelId: linked.channelId,
-          slackTs: message.ts,
-          messageId: inserted.get(message.ts)?.id ?? null,
-          origin: "slack" as const,
-          openInSlackUrl:
-            message.openInSlackUrl !== null && message.openInSlackUrl.startsWith("https://")
-              ? message.openInSlackUrl
-              : null,
-          versionTs: isSlackTs(message.versionTs) ? message.versionTs : null,
-        })),
-      )
-      .pipe(Effect.mapError(toDatabaseError));
+    yield* (
+      tx
+        .insert(slackMessages)
+        .values(
+          writtenMessages.map(({ message }) => ({
+            workspaceId: linked.workspaceId,
+            slackChannelId: linked.slackChannelId,
+            channelId: linked.channelId,
+            slackTs: message.ts,
+            messageId: inserted.get(message.ts)?.id ?? null,
+            origin: "slack" as const,
+            openInSlackUrl:
+              message.openInSlackUrl !== null && message.openInSlackUrl.startsWith("https://")
+                ? message.openInSlackUrl
+                : null,
+            versionTs: isSlackTs(message.versionTs) ? message.versionTs : null,
+          })),
+        )
+        // A parent the map knew only as deleted now has its tombstone.
+        .onConflictDoUpdate({
+          target: [
+            slackMessages.workspaceId,
+            slackMessages.slackChannelId,
+            slackMessages.channelId,
+            slackMessages.slackTs,
+          ],
+          set: { messageId: sql`excluded.message_id` },
+          setWhere: sql`${slackMessages.messageId} is null`,
+        })
+        .pipe(Effect.mapError(toDatabaseError))
+    );
     yield* writeReactions(tx, linked, writtenMessages, inserted, authors);
     const summaries = yield* countCopiedReplies(tx, linked, repliesWritten, () => {
       change += 1;
@@ -1346,6 +1499,7 @@ const writeCopied = (
       copied: inserted.size,
       change: summaries > 0 || inserted.size > 0 ? change : null,
       lowestMainSequence,
+      liveSequence: writtenMessages.some(({ message }) => message.live) ? liveSequence : null,
       writtenTses: writtenMessages.map(({ message }) => message.ts),
     };
   });

@@ -12,6 +12,7 @@ import {
   isSlackTs,
   isSlackTsAfter,
   type LinkedChannel,
+  type SlackPersonNamed,
   listSlackChannelReaders,
   holdSlackEventForHistory,
   pauseSlackMethod,
@@ -82,7 +83,7 @@ import { toPersonInput } from "./slackUsers.ts";
  *   after the boundary that Zeke lacks is read from Slack and saved
  *   first; one at or before it is history's. The history copy takes every
  *   reply of a history thread, whatever its time (those after the
- *   boundary through `writeCopiedReply`, in order), so while a running
+ *   boundary above the band, in order), so while a running
  *   copy has still to read the thread, the reply waits for it
  *   (`HeldForHistory`, `thread`) and is then found in the map or, posted
  *   since, saved after the copied replies. One whose parent no copy will
@@ -185,8 +186,8 @@ export const holdSeconds = (receivedAt: Date, now: Date) =>
  * `heldTs` (a history thread: its parent is at or before the boundary),
  * and every event about a reply of it (the reply, its edit, a reaction)
  * waits until it has. The copy takes every reply of every thread it
- * copies, those after the boundary through the live write in their
- * order, so a reply it took is found in the map and writes nothing; one
+ * copies, those after the boundary above the band in their order, so a
+ * reply it took is found in the map and writes nothing; one
  * posted after it read the thread is written then, after them.
  */
 class HeldForHistory extends Data.TaggedError("HeldForHistory")<{
@@ -294,13 +295,6 @@ export type SlackMessage = typeof SlackMessage.Type;
 
 const decodeMessage = Schema.decodeUnknownOption(SlackMessage);
 
-/** A Slack person a text names, as `findSlackPeopleNamed` reads them. */
-interface NamedSlackPerson {
-  readonly slackUserId: string;
-  readonly name: string;
-  readonly matchedUserId: string | null;
-}
-
 /**
  * A Slack text read into Zeke's Markdown (`slackText.ts`), each person it
  * names written as a mention of the member matched to them, else by
@@ -309,7 +303,7 @@ interface NamedSlackPerson {
  */
 export const zekeTextWithPeople = (
   slackText: string,
-  named: ReadonlyArray<NamedSlackPerson>,
+  named: ReadonlyArray<SlackPersonNamed>,
 ): string => {
   const people = new Map(named.map((person) => [person.slackUserId, person]));
   // Postgres refuses a NUL in a text: Slack's text never keeps one, nor a lone surrogate.
@@ -755,7 +749,6 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
     attempts: number,
     origin: Origin,
     parentFetched = false,
-    fromCopy = false,
   ): Effect.Effect<void, RetryLater | HeldForHistory | GiveUp> =>
     Effect.gen(function* () {
       if (!isSlackTs(message.ts)) {
@@ -770,7 +763,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       if (threadTs === null && !isLive(linked, message.ts)) {
         return;
       }
-      if (threadTs !== null && !isLive(linked, threadTs) && !fromCopy) {
+      if (threadTs !== null && !isLive(linked, threadTs)) {
         yield* holdForThread(linked, threadTs, attempts);
       }
       if (origin.readFromSlack && !(yield* stillPublic(linked, attempts, origin))) {
@@ -1284,7 +1277,10 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
             }),
           );
         }
-        return Effect.succeed<SlackInboxOutcome>({ kind: "done" });
+        // `not-copying`: no copy will write its message; the event is dropped.
+        return Effect.logInfo(
+          "A Slack event waited for a message no history copy will write; it was dropped.",
+        ).pipe(Effect.as<SlackInboxOutcome>({ kind: "done" }));
       }),
       Effect.catchTag("RetryLater", (later) =>
         Effect.succeed<SlackInboxOutcome | "held">({
@@ -1388,24 +1384,6 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
     });
 
   /**
-   * A reply after the boundary that the history copy read in a thread it
-   * copies: written through the live write (`create`), above the band, its
-   * parent being in Zeke already; the map makes a live event of the same
-   * reply a no-op. A reply whose parent the copy skipped is dropped.
-   */
-  const writeCopiedReply = (
-    linked: LinkedChannel,
-    message: SlackMessage,
-  ): Effect.Effect<void, RetryLater> =>
-    forCopy(
-      create(linked, message, 1, readOf(fromEvent(Math.floor(Date.now() / 1000))), false, true).pipe(
-        Effect.catchTag("HeldForHistory", () =>
-          Effect.logInfo("A Slack reply whose thread was not copied was skipped."),
-        ),
-      ),
-    );
-
-  /**
    * The history copy reads Slack and Slack's people the same way as live
    * events: the first token of the channel that answers, Slack's pauses, a
    * revoked token marked and the next tried.
@@ -1416,13 +1394,12 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       method: string,
       attempts: number,
       call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
-    ) => forCopy(readSlack(linked, method, attempts, (token) => call(token))),
+    ) => forCopy(readSlack(linked, method, attempts, call)),
     authorOf: (
       linked: LinkedChannel,
       who: { readonly user: string | null; readonly botId: string | null },
       attempts: number,
     ) => forCopy(authorOf(linked, who, attempts)),
-    writeCopiedReply,
     /**
      * Before the copy writes into a public Zeke channel: whether Slack
      * says the channel is private now (`stillPublic`, which turns the link

@@ -6,7 +6,7 @@ import {
   findSlackAuthors,
   findSlackHistoryCopy,
   findSlackPeopleNamed,
-  isTsAfterTs,
+  isSlackTsAfter,
   type LinkedChannel,
   saveSlackHistoryStep,
   startSlackHistoryCopy,
@@ -14,13 +14,15 @@ import {
   type SlackHistoryCopy,
   type SlackHistoryMessage,
   type SlackHistoryThread,
+  type SlackPersonNamed,
   type UnstartedSlackHistoryCopy,
+  type UntoldSlackHistoryRows,
 } from "@zeke/db";
 import { emojiOfSlackName, slackUserIdsIn } from "@zeke/shared/slackText";
 import { Effect, Option, type Redacted, Schema } from "effect";
 import type { TimeoutError } from "effect/Cause";
 import { Rooms } from "../Rooms.ts";
-import { tellHistoryCopied } from "../tellRooms.ts";
+import { tellHistoryCopied, tellHistoryRepliesWritten } from "../tellRooms.ts";
 import type { SlackApi, SlackCallFailure } from "./slackApi.ts";
 import {
   backoffSeconds,
@@ -49,9 +51,9 @@ import {
  *    (`threads`), up to {@link HistorySettings.repliesCallsPerStep} pages
  *    of `conversations.replies`, to each thread's newest reply; a thread
  *    that has more keeps where it got to, for the next step. A reply at
- *    or before the boundary is copied into the band; one after it is
- *    written first, through the live write (`writeCopiedReply`), in
- *    order, before the step saves.
+ *    or before the boundary is copied into the band; one after it at the
+ *    channel's next sequence, above the band, in order, as a copied
+ *    message all the same (it counts and notifies for nobody).
  * 2. With none left, the next page of the main list
  *    (`conversations.history`, at most {@link HistorySettings.pageSize},
  *    before the oldest message read, down to `oldest_ts`). What is after
@@ -135,6 +137,9 @@ export interface HistorySettings {
   readonly boundaryWaitSeconds: number;
 }
 
+/** How many people a step looks up at once for the names in its texts (`findSlackPeopleNamed`'s most). */
+const namedPerLookup = 100;
+
 /** How soon a copy waiting for its link's boundary looks again. */
 export const boundaryWaitRetrySeconds = 30;
 
@@ -169,6 +174,8 @@ interface Planned {
   readonly message: HistoryMessage;
   /** The thread's parent for a reply, `null` for a message of the main list. */
   readonly threadTs: string | null;
+  /** A reply after the boundary: written above the band (`SlackHistoryMessage.live`). */
+  readonly live: boolean;
 }
 
 /** The kinds of message the copy takes: as live, and a parent Slack shows as deleted. */
@@ -195,11 +202,6 @@ export interface SlackHistoryDeps {
       who: { readonly user: string | null; readonly botId: string | null },
       attempts: number,
     ) => Effect.Effect<SlackAuthorRef | undefined, RetryLater>;
-    /** Writes a reply after the boundary through the live write (`makeSlackInbound`). */
-    readonly writeCopiedReply: (
-      linked: LinkedChannel,
-      message: SlackMessage,
-    ) => Effect.Effect<void, RetryLater>;
     /** Whether Slack says the channel is not private now, for a public Zeke channel (else `true`). */
     readonly stillPublic: (linked: LinkedChannel) => Effect.Effect<boolean, RetryLater>;
     /** Turns off a link Zeke last read as a private Slack channel to a public Zeke channel. */
@@ -220,10 +222,13 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
   /**
    * Reads `threads`' replies, at most `calls` pages, to the thread's
    * newest: the copy takes every reply of every thread it copies, whatever
-   * its time. Answers the replies at or before the boundary (copied into
-   * the band), those after it (`later`, written through the live write, in
-   * their order), and the threads left, each with the last reply read.
-   * `None` when nobody could read the channel.
+   * its time. A thread's pages follow Slack's cursor
+   * (`response_metadata.next_cursor`), the documented way through
+   * `conversations.replies`
+   * (https://docs.slack.dev/reference/methods/conversations.replies),
+   * each asking from the same `oldest`. Answers the replies (those after
+   * the boundary marked `live`, in their order) and the threads left, each
+   * with its cursor. `None` when nobody could read the channel.
    */
   const readReplies = (
     linked: LinkedChannel,
@@ -233,7 +238,6 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
   ) =>
     Effect.gen(function* () {
       const replies: Array<Planned> = [];
-      const later: Array<HistoryMessage> = [];
       const left: Array<SlackHistoryThread> = [];
       let used = 0;
       for (const thread of threads) {
@@ -246,17 +250,18 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
           slackApi.repliesPage(token, {
             slackChannelId: linked.slackChannelId,
             threadTs: thread.ts,
-            // After the last reply read (or the parent), to the newest.
+            // After where the thread's read starts (the parent, or where an
+            // earlier link stopped), to the newest.
             oldest: thread.after ?? thread.ts,
             latest: null,
             limit: settings.repliesPageSize,
-            cursor: null,
+            cursor: thread.cursor ?? null,
           }),
         );
         if (Option.isNone(page)) {
           return Option.none();
         }
-        let last = thread.after;
+        const read: Array<HistoryMessage> = [];
         for (const raw of page.value.messages) {
           const decoded = decodeHistoryMessage(raw);
           if (Option.isNone(decoded)) {
@@ -265,28 +270,27 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
           const message = decoded.value;
           if (
             message.ts === thread.ts ||
-            (thread.after !== null && !isTsAfterTs(message.ts, thread.after))
+            (thread.after !== null && !isSlackTsAfter(message.ts, thread.after)) ||
+            !isCopiedKind(message) ||
+            message.subtype === "tombstone"
           ) {
             continue;
           }
-          if (last === null || isTsAfterTs(message.ts, last)) {
-            last = message.ts;
-          }
-          if (!isCopiedKind(message) || message.subtype === "tombstone") {
-            continue;
-          }
-          if (isTsAfterTs(message.ts, copy.boundaryTs)) {
-            later.push({ ...message, thread_ts: thread.ts });
-          } else {
-            replies.push({ message, threadTs: thread.ts });
-          }
+          read.push(message);
         }
-        if (page.value.hasMore && last !== null && last !== thread.after) {
-          left.push({ ts: thread.ts, after: last });
+        read.sort((a, b) => (isSlackTsAfter(a.ts, b.ts) ? 1 : isSlackTsAfter(b.ts, a.ts) ? -1 : 0));
+        for (const message of read) {
+          replies.push({
+            message,
+            threadTs: thread.ts,
+            live: isSlackTsAfter(message.ts, copy.boundaryTs),
+          });
+        }
+        if (page.value.nextCursor !== null) {
+          left.push({ ts: thread.ts, after: thread.after, cursor: page.value.nextCursor });
         }
       }
-      later.sort((a, b) => (isTsAfterTs(a.ts, b.ts) ? 1 : isTsAfterTs(b.ts, a.ts) ? -1 : 0));
-      return Option.some({ replies, later, left });
+      return Option.some({ replies, left });
     });
 
   /** The authors and reactors of `planned`, from our rows, then Slack for those Zeke has none for. */
@@ -353,17 +357,25 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
   const toCopied = (linked: LinkedChannel, planned: ReadonlyArray<Planned>) =>
     Effect.gen(function* () {
       const people = yield* peopleOf(linked, planned);
-      const named = yield* query(
-        findSlackPeopleNamed(
-          linked,
-          planned.flatMap(({ message }) => slackUserIdsIn(slackTextOf(message))),
-        ),
-      );
+      // Each person named once, looked up a hundred at a time (the most
+      // `findSlackPeopleNamed` takes): a page names up to 200 messages' people.
+      const namedIds = [
+        ...new Set(planned.flatMap(({ message }) => slackUserIdsIn(slackTextOf(message)))),
+      ];
+      const named: Array<SlackPersonNamed> = [];
+      for (let start = 0; start < namedIds.length; start += namedPerLookup) {
+        named.push(
+          ...(yield* query(
+            findSlackPeopleNamed(linked, namedIds.slice(start, start + namedPerLookup)),
+          )),
+        );
+      }
       const copied: Array<SlackHistoryMessage> = [];
       const filesAlone: Array<string> = [];
       let permalinks = 0;
       let skipped = 0;
-      for (const { message, threadTs } of planned) {
+      for (const { message, threadTs, live } of planned) {
+        const hasReplies = (message.reply_count ?? 0) > 0;
         const clientMessageId = yield* slackClientMessageId(linked.slackChannelId, message.ts);
         if (message.subtype === "tombstone") {
           copied.push({
@@ -376,6 +388,8 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
             openInSlackUrl: null,
             clientMessageId,
             versionTs: message.ts,
+            live: false,
+            hasReplies,
             reactions: [],
           });
           continue;
@@ -428,6 +442,8 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
           openInSlackUrl,
           clientMessageId,
           versionTs: versionOf(message),
+          live,
+          hasReplies,
           reactions,
         });
       }
@@ -447,9 +463,8 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
     Effect.gen(function* () {
       if (copy.threads.length > 0 || copy.walkDone) {
         const read = yield* readReplies(linked, copy, copy.threads, settings.repliesCallsPerStep);
-        return Option.map(read, ({ replies, later, left }) => ({
+        return Option.map(read, ({ replies, left }) => ({
           planned: replies,
-          later,
           walkTs: copy.walkTs,
           walkDone: copy.walkDone,
           threads: left,
@@ -481,10 +496,13 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
           continue;
         }
         const message = decoded.value;
-        if (isTsAfterTs(message.ts, copy.boundaryTs) || !isTsAfterTs(message.ts, copy.oldestTs)) {
+        if (
+          isSlackTsAfter(message.ts, copy.boundaryTs) ||
+          !isSlackTsAfter(message.ts, copy.oldestTs)
+        ) {
           continue;
         }
-        if (walkTs === null || isTsAfterTs(walkTs, message.ts)) {
+        if (walkTs === null || isSlackTsAfter(walkTs, message.ts)) {
           walkTs = message.ts;
         }
         if (!isCopiedKind(message)) {
@@ -494,14 +512,14 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
         if (threadTs !== null && threadTs !== message.ts) {
           // A reply also sent to the channel: it comes with its thread,
           // unless its parent is older than the walk reaches.
-          if (!isTsAfterTs(threadTs, copy.oldestTs) && isTsAfterTs(message.ts, lower)) {
-            planned.push({ message, threadTs: null });
+          if (!isSlackTsAfter(threadTs, copy.oldestTs) && isSlackTsAfter(message.ts, lower)) {
+            planned.push({ message, threadTs: null, live: false });
           }
           continue;
         }
         const hasReplies = (message.reply_count ?? 0) > 0;
-        if (isTsAfterTs(message.ts, lower)) {
-          planned.push({ message, threadTs: null });
+        if (isSlackTsAfter(message.ts, lower)) {
+          planned.push({ message, threadTs: null, live: false });
           if (hasReplies) {
             threads.push({ ts: message.ts, after: null });
           }
@@ -509,7 +527,7 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
           hasReplies &&
           (message.latest_reply === undefined ||
             message.latest_reply === null ||
-            isTsAfterTs(message.latest_reply, lower))
+            isSlackTsAfter(message.latest_reply, lower))
         ) {
           // An earlier link's message (at or before `fromTs`) whose thread
           // has replies since: read from where that link stopped.
@@ -521,7 +539,6 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
       // saved: a reply after the boundary is written live under its parent.
       return Option.some({
         planned,
-        later: [],
         walkTs,
         walkDone,
         threads,
@@ -529,9 +546,18 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
       });
     });
 
-  /** A step found its link no longer receiving, under the lock, and ended the copy. */
-  const closed = (workspaceId: string) =>
+  /**
+   * A copy ended because its link no longer receives: the rows it wrote
+   * since its last telling are told now, and the workspace's Slack view.
+   */
+  const closed = (workspaceId: string, untold: UntoldSlackHistoryRows | null) =>
     Effect.gen(function* () {
+      if (untold !== null) {
+        yield* tellHistoryCopied(untold.place, {
+          change: untold.change,
+          lowestSequence: untold.lowestSequence,
+        }).pipe(Effect.provideService(Rooms, deps.rooms));
+      }
       yield* deps.rooms.tell(workspaceId, { kind: "SlackChanged" });
       yield* Effect.logInfo("A Slack history copy stopped: its link no longer receives.");
     });
@@ -561,7 +587,7 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
         return { kind: "started" } as const;
       }
       if (started.kind === "closed") {
-        yield* closed(linked.workspaceId);
+        yield* closed(linked.workspaceId, started.untold);
       }
       if (started.kind === "changed") {
         return { kind: "retry", seconds: 1 } as const;
@@ -582,7 +608,10 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
     Effect.gen(function* () {
       let found = yield* query(findSlackHistoryCopy(copyId));
       if (found?.kind === "closed") {
-        if (yield* query(failSlackHistoryCopy(copyId, found.failure))) {
+        const failed = yield* query(failSlackHistoryCopy(copyId, found.failure));
+        if (failed.ended && failed.untold !== null) {
+          yield* closed(failed.untold.place.workspaceId, failed.untold);
+        } else if (failed.ended) {
           yield* Effect.logInfo("A Slack history copy stopped: its link no longer receives.");
         }
         return { kind: "ended" } as const;
@@ -621,12 +650,6 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
       if (!(yield* reading.stillPublic(linked))) {
         return { kind: "ended" } as const;
       }
-      // Replies after the boundary go through the live write first, their
-      // parents saved by earlier steps: a step that fails before its save
-      // reads them again, and the map makes each a no-op the second time.
-      for (const reply of piece.value.later) {
-        yield* reading.writeCopiedReply(linked, reply);
-      }
       const { copied: messages, filesAlone } = yield* toCopied(linked, piece.value.planned);
       const saved = yield* query(
         saveSlackHistoryStep(linked, {
@@ -641,7 +664,7 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
         }),
       );
       if (saved.kind === "closed") {
-        yield* closed(linked.workspaceId);
+        yield* closed(linked.workspaceId, saved.untold);
       }
       if (saved.kind === "changed") {
         return { kind: "retry", seconds: 1 } as const;
@@ -650,6 +673,13 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
         return { kind: "ended" } as const;
       }
       yield* sendWoken(saved.woken);
+      if (saved.liveSequence !== null) {
+        // Replies above the band: apps read them as new messages, which
+        // count for nobody and notify nobody (no facts in the notice).
+        yield* tellHistoryRepliesWritten(saved.place, saved.liveSequence).pipe(
+          Effect.provideService(Rooms, deps.rooms),
+        );
+      }
       if (saved.tell) {
         yield* tellHistoryCopied(saved.place, {
           change: saved.change,

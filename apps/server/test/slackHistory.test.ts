@@ -186,7 +186,7 @@ const rowsOf = (team: SlackTeam, linked: Linked) =>
 const copiesOf = (team: SlackTeam, linked: Linked) =>
   onDatabase(team.database, slackHistoryCopiesForTests(linked.channelId));
 
-const waitsOf = (team: SlackTeam) =>
+const holdsOf = (team: SlackTeam) =>
   onDatabase(team.database, slackHistoryHoldsForTests(team.workspaceId));
 
 /** The messages of the linked channel as Linus reads them. */
@@ -206,7 +206,7 @@ const shownTexts = (
 
 describe("copying a linked Slack channel's history", () => {
   it.live(
-    "copies in Slack's order, below Zeke's earlier messages' place and above none, with threads, reactions, no notification, no mention counted, and a live reply that waited",
+    "copies in Slack's order below everything live, with threads and reactions, counting and notifying for nobody, and a live reply waits for its thread",
     () =>
       withSlackTeam(
         (team) =>
@@ -256,7 +256,7 @@ describe("copying a linked Slack channel's history", () => {
             // The reply waits for the copy, which sends it again: no retry of its own.
             assert.isTrue(waiting.every((result) => result.retryInSeconds === null));
             assert.deepStrictEqual(
-              (yield* waitsOf(team)).map((wait) => wait.heldTs),
+              (yield* holdsOf(team)).map((wait) => wait.heldTs),
               [at(2)],
             );
             team.recordedRooms.told.splice(0);
@@ -623,9 +623,9 @@ describe("copying a linked Slack channel's history", () => {
             yield* deliver(team, event(team, text(21, "ancient reply", { thread_ts: ancient })));
             const results = yield* team.takeQueued();
             assert.isTrue(results.every((result) => result.retryInSeconds === null));
-            const [held] = yield* waitsOf(team);
+            const [held] = yield* holdsOf(team);
             assert.strictEqual(held?.heldTs, at(1));
-            assert.strictEqual((yield* waitsOf(team)).length, 1);
+            assert.strictEqual((yield* holdsOf(team)).length, 1);
             const rows = yield* onDatabase(team.database, slackInboxRowsForTests(team.workspaceId));
             const row = rows.find((entry) => entry.id === held?.inboxId);
             assert.strictEqual(row?.state, "queued");
@@ -637,12 +637,12 @@ describe("copying a linked Slack channel's history", () => {
 
             // A step that does not reach the thread leaves it waiting.
             yield* team.takeHistory(1);
-            assert.strictEqual((yield* waitsOf(team)).length, 1);
+            assert.strictEqual((yield* holdsOf(team)).length, 1);
             assert.deepStrictEqual(team.queued, []);
 
             yield* team.takeHistory();
             assert.deepStrictEqual(team.queued, [held?.inboxId]);
-            assert.deepStrictEqual(yield* waitsOf(team), []);
+            assert.deepStrictEqual(yield* holdsOf(team), []);
             yield* team.takeQueued();
             const written = yield* rowsOf(team, linked);
             const parent = written.find((entry) => entry.text === "old thread");
@@ -706,14 +706,14 @@ describe("copying a linked Slack channel's history", () => {
             );
             yield* team.takeQueued();
             assert.sameMembers(
-              (yield* waitsOf(team)).map((wait) => wait.heldTs),
+              (yield* holdsOf(team)).map((wait) => wait.heldTs),
               [at(1), at(2), at(3)],
             );
 
             yield* team.takeHistory();
             assert.strictEqual(team.queued.length, 3);
             yield* team.takeQueued();
-            assert.deepStrictEqual(yield* waitsOf(team), []);
+            assert.deepStrictEqual(yield* holdsOf(team), []);
 
             const page = yield* pageOf(team, linked);
             const byTs = (words: string) => page.find((message) => message.text === words);
@@ -877,6 +877,8 @@ describe("copying a linked Slack channel's history", () => {
                       openInSlackUrl: null,
                       clientMessageId: "6f1d8b7e-1c2a-4f5e-9a3b-2d4c6e8f0a1b",
                       versionTs: at(1),
+                      live: false,
+                      hasReplies: false,
                       reactions: [{ emoji: "👍", reactor: claimed }],
                     },
                   ],
@@ -1092,6 +1094,8 @@ describe("copying a linked Slack channel's history", () => {
                       openInSlackUrl: null,
                       clientMessageId: "4f1f0e37-6a0c-4b8e-9d55-0c55e8a1d001",
                       versionTs: at(4),
+                      live: false,
+                      hasReplies: false,
                       reactions: [],
                     },
                   ],
@@ -1102,7 +1106,11 @@ describe("copying a linked Slack channel's history", () => {
                   done: false,
                 }),
               );
-              assert.deepStrictEqual(saved, { kind: "closed", failure: "slack-channel-closed" });
+              assert.deepStrictEqual(saved, {
+                kind: "closed",
+                failure: "slack-channel-closed",
+                untold: null,
+              });
             }
             const [copy] = yield* copiesOf(team, linked);
             assert.strictEqual(copy?.state, "failed");
@@ -1232,7 +1240,7 @@ describe("copying a linked Slack channel's history", () => {
             }
             const results = yield* team.takeQueued();
             assert.isTrue(results.every((result) => result.retryInSeconds === null));
-            const holds = yield* waitsOf(team);
+            const holds = yield* holdsOf(team);
             // Every one waits for the copy to read the old thread.
             assert.deepStrictEqual(
               holds.map((hold) => [hold.heldTs, hold.kind]),
@@ -1247,7 +1255,7 @@ describe("copying a linked Slack channel's history", () => {
               assert.isTrue(replayed.every((result) => result.retryInSeconds === null));
             }
             assert.deepStrictEqual(team.queued, []);
-            assert.deepStrictEqual(yield* waitsOf(team), []);
+            assert.deepStrictEqual(yield* holdsOf(team), []);
             const inbox = yield* onDatabase(
               team.database,
               slackInboxRowsForTests(team.workspaceId),
@@ -1278,7 +1286,7 @@ describe("copying a linked Slack channel's history", () => {
   );
 
   it.live(
-    "replies posted before the link after the newest top-level message are copied: at or before the boundary into the band, after it through the live write, in order, never twice",
+    "replies posted before the link after the newest top-level message are copied: at or before the boundary into the band, after it above the band as copied messages, in order, never twice, counting and notifying for nobody",
     () =>
       withSlackTeam(
         (team) =>
@@ -1293,7 +1301,9 @@ describe("copying a linked Slack channel's history", () => {
               // The newest top-level message, so the boundary: a week-old
               // thread whose replies came after it, before the link.
               text(5, "week-old thread", { thread_ts: at(5), reply_count: 2 }),
-              reply(6, 5, "yesterday one"),
+              text(6, `yesterday one, asking <@${team.slack.people.linus.id}>`, {
+                thread_ts: at(5),
+              }),
               reply(7, 5, "yesterday two"),
               reply(8, 2, "older reply after the boundary"),
             ]);
@@ -1307,20 +1317,36 @@ describe("copying a linked Slack channel's history", () => {
             const held = yield* team.takeQueued();
             assert.isTrue(held.every((result) => result.retryInSeconds === null));
             assert.deepStrictEqual(
-              (yield* waitsOf(team)).map((hold) => [hold.heldTs, hold.kind]),
+              (yield* holdsOf(team)).map((hold) => [hold.heldTs, hold.kind]),
               [
                 [at(5), "thread"],
                 [at(5), "thread"],
               ],
             );
 
+            team.recordedRooms.told.splice(0);
             while (team.historyQueued.length > 0) {
               yield* team.takeHistory(1);
               const replayed = yield* team.takeQueued();
               assert.isTrue(replayed.every((result) => result.retryInSeconds === null));
             }
-            assert.deepStrictEqual(yield* waitsOf(team), []);
+            assert.deepStrictEqual(yield* holdsOf(team), []);
             const rows = yield* rowsOf(team, linked);
+            // Written as copied messages above the band: dated by Slack, no
+            // mention row, and the rooms told with no facts to notify with.
+            const asking = rows.find((row) => row.text.startsWith("yesterday one"));
+            assert.strictEqual(asking?.createdAt.getTime(), (base + 6) * 1000);
+            assert.strictEqual(asking?.mentionRows, 0);
+            assert.isTrue(rows.every((row) => row.mentionRows === 0));
+            const notices = team.recordedRooms.told
+              .map((entry) => entry.command)
+              .filter((command) => command.kind === "ChannelMessage");
+            assert.isAbove(notices.length, 0);
+            assert.isTrue(
+              notices.every(
+                (command) => command.kind === "ChannelMessage" && command.sent === null,
+              ),
+            );
             const threadOf = (words: string) => {
               const parent = rows.find((row) => row.text === words);
               return rows
@@ -1328,7 +1354,7 @@ describe("copying a linked Slack channel's history", () => {
                 .map((row) => [row.text, row.slackHistory, (row.sequence ?? 0) > (copy?.top ?? 0)]);
             };
             assert.deepStrictEqual(threadOf("week-old thread"), [
-              ["yesterday one", false, true],
+              [`yesterday one, asking <@${team.linus.user.id}>`, false, true],
               ["yesterday two", false, true],
               ["during the copy", false, true],
             ]);
@@ -1347,7 +1373,7 @@ describe("copying a linked Slack channel's history", () => {
   );
 
   it.live(
-    "linked again, replies posted while it was off in an earlier link's threads are copied: into the new band up to the new boundary, after it through the live write",
+    "linked again, replies posted while it was off in an earlier link's threads are copied: into the new band up to the new boundary, after it above the band",
     () =>
       withSlackTeam(
         (team) =>
@@ -1647,6 +1673,174 @@ describe("copying a linked Slack channel's history", () => {
             const map = yield* onDatabase(team.database, slackMessageMapForTests(team.workspaceId));
             assert.isTrue(map.length >= messages.length);
             assert.isTrue(map.every(([slackChannelId]) => slackChannelId === newId));
+          }),
+        undefined,
+        { history: smallSteps },
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a copy that stops tells the rows it wrote since its last telling",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const teamId = team.slack.teams.test.id;
+            yield* setUp(
+              team,
+              [1, 2, 3, 4, 5, 6].map((n) => text(n, `message ${n}`)),
+            );
+            const linked = yield* link(team);
+            // The first step tells; the second, within the minute, does not.
+            assert.deepStrictEqual(yield* team.takeHistory(2), [
+              { kind: "next" },
+              { kind: "next" },
+            ]);
+            const untold = (yield* rowsOf(team, linked))
+              .filter((row) => row.slackHistory)
+              .slice(0, 2)
+              .map((row) => row.sequence ?? 0);
+            team.recordedRooms.told.splice(0);
+            team.slack.changeChannel(general, { isArchived: true });
+            yield* deliver(
+              team,
+              slackEvents.channel(teamId, {
+                type: "channel_archive",
+                channel: general,
+                user: team.slack.people.linus.id,
+              }),
+            );
+            assert.deepStrictEqual(yield* team.takeHistory(), [{ kind: "ended" }]);
+            const told = team.recordedRooms.told
+              .map((entry) => entry.command)
+              .filter((command) => command.kind === "MessagesChanged");
+            assert.strictEqual(told.length, 1);
+            const [notice] = told;
+            assert.strictEqual(
+              notice?.kind === "MessagesChanged" ? notice.deletedSequence : undefined,
+              Math.min(...untold),
+            );
+          }),
+        undefined,
+        { history: smallSteps },
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a parent deleted while the copy runs keeps its place for its replies, as a tombstone",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const teamId = team.slack.teams.test.id;
+            yield* setUp(team, [
+              text(1, "a question", { thread_ts: at(1), reply_count: 2 }),
+              text(2, "first answer", { thread_ts: at(1) }),
+              text(3, "second answer", { thread_ts: at(1) }),
+              ...[4, 5, 6, 7].map((n) => text(n, `message ${n}`)),
+            ]);
+            const linked = yield* link(team);
+            // Deleted in Slack before the walk reaches it: Slack keeps a
+            // tombstone for its replies, and its delete event comes first.
+            team.slack.addMessage(general, {
+              type: "message",
+              subtype: "tombstone",
+              text: "This message was deleted.",
+              user: "USLACKBOT",
+              ts: at(1),
+              thread_ts: at(1),
+              reply_count: 2,
+            });
+            yield* deliver(team, slackEvents.messageDeleted(teamId, general, at(1), at(30)));
+            yield* team.takeQueued();
+            yield* team.takeHistory();
+            const rows = yield* rowsOf(team, linked);
+            const parent = rows.find((row) => row.replyCount > 0);
+            assert.isDefined(parent);
+            assert.isNotNull(parent?.deletedAt);
+            assert.deepStrictEqual(
+              rows.filter((row) => row.parentMessageId === parent?.id).map((row) => row.text),
+              ["first answer", "second answer"],
+            );
+            // A page of one reply at a time, the second through Slack's cursor.
+            assert.include(team.slack.repliesCursors, "next:1");
+            const [copy] = yield* copiesOf(team, linked);
+            assert.strictEqual(copy?.state, "done");
+          }),
+        undefined,
+        { history: smallSteps },
+      ),
+    timeout,
+  );
+
+  it.live(
+    "replies the copy writes above the band never move where a link made again starts",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team, [
+              text(1, "one"),
+              text(2, "thread", { thread_ts: at(2), reply_count: 1 }),
+              text(3, "boundary"),
+              text(10, "a reply after the boundary", { thread_ts: at(2) }),
+            ]);
+            const first = yield* link(team);
+            yield* team.takeHistory();
+            const unlinked = yield* team.fetchSlack(
+              workspaceSlackLinkPath(team.workspaceId, first.linkId),
+              { method: "DELETE", headers: jsonHeaders(team.ada.token) },
+            );
+            assert.strictEqual(unlinked.status, 200);
+            const again = yield* link(team);
+            const copies = yield* copiesOf(team, again);
+            // From the first link's boundary, not the copied reply's time.
+            assert.strictEqual(copies[1]?.fromTs, at(3));
+          }),
+        undefined,
+        { history: smallSteps },
+      ),
+    timeout,
+  );
+
+  // Enabled once the map is kept per Zeke channel (layer 4's last round):
+  // until then the second link's copy takes the first link's map rows for
+  // its own and skips what it should copy.
+  it.live.skip(
+    "linked to another channel after an unlink, the new channel's copy holds the whole history, a reply in an old thread and a new message included",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team, [
+              text(1, "old thread", { thread_ts: at(1), reply_count: 1 }),
+              text(2, "old reply", { thread_ts: at(1) }),
+              text(3, "three"),
+            ]);
+            const first = yield* link(team);
+            yield* team.takeHistory();
+            const unlinked = yield* team.fetchSlack(
+              workspaceSlackLinkPath(team.workspaceId, first.linkId),
+              { method: "DELETE", headers: jsonHeaders(team.ada.token) },
+            );
+            assert.strictEqual(unlinked.status, 200);
+            team.slack.addMessage(general, text(10, "reply while off", { thread_ts: at(1) }));
+            team.slack.addMessage(general, text(11, "new top"));
+            const second = yield* link(team, general, "new");
+            assert.notStrictEqual(second.channelId, first.channelId);
+            yield* team.takeHistory();
+            const [copy] = yield* copiesOf(team, second);
+            assert.strictEqual(copy?.state, "done");
+            const rows = yield* rowsOf(team, second);
+            assert.deepStrictEqual(shownTexts(rows), [
+              "old thread",
+              "old reply",
+              "reply while off",
+              "three",
+              "new top",
+            ]);
           }),
         undefined,
         { history: smallSteps },

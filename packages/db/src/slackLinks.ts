@@ -32,12 +32,12 @@ import {
   workspaceMembers,
 } from "./schema.ts";
 import {
-  isTsAfterTs,
   reserveSlackHistory,
   resumeSlackHistoryCopies,
   stopSlackHistoryCopies,
 } from "./historyBand.ts";
 import { findSlackChannelRow, isSlackIdShape } from "./slackChannels.ts";
+import { isSlackTsAfter } from "./slackMessages.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import {
   activeMember,
@@ -94,7 +94,7 @@ import {
  *   the link would be neither history nor live by its own `ts`. A reply's
  *   own `ts` is never compared with the boundary; its parent's is. The
  *   history copy takes every reply of every thread it copies, whatever
- *   the reply's time (those after the boundary through the live write);
+ *   the reply's time (those after the boundary above its band);
  *   a live reply whose parent is not in Zeke yet is held (or its parent
  *   fetched), never dropped, unless its parent is older than any history
  *   copy reaches.
@@ -403,7 +403,7 @@ const laterTs = (a: string | null, b: string | null) => {
   if (b === null) {
     return a;
   }
-  return isTsAfterTs(b, a) ? b : a;
+  return isSlackTsAfter(b, a) ? b : a;
 };
 
 /** The pair's earlier boundary and last `ts` seen, read before {@link activateLinkRow} writes over them. */

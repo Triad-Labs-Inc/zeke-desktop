@@ -30,8 +30,8 @@ const historyQueueSettings = {
   retryDelay: "30 seconds",
 } as const;
 
-const HistoryMessage = Schema.Struct({ copyId: Schema.String });
-const decodeHistoryMessage = Schema.decodeUnknownOption(HistoryMessage);
+const HistoryStepMessage = Schema.Struct({ copyId: Schema.String });
+const decodeHistoryStepMessage = Schema.decodeUnknownOption(HistoryStepMessage);
 
 /** Declares the queue and answers it with the producer its steps send to. */
 export const connectSlackHistoryQueue = Effect.gen(function* () {
@@ -66,7 +66,7 @@ export const consumeSlackHistoryQueue = (
   Cloudflare.Queues.consumeQueueMessages(queue, historyQueueSettings, (stream) =>
     Stream.runForEach(stream, (message) =>
       Effect.gen(function* () {
-        const decoded = decodeHistoryMessage(message.body);
+        const decoded = decodeHistoryStepMessage(message.body);
         if (Option.isNone(decoded)) {
           message.ack();
           return;

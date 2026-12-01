@@ -327,16 +327,14 @@ export {
   type SlackAuthorsPass,
   slackAuthorsBatchRows,
 } from "./slackAuthors.ts";
-export { copyLowerTs, isTsAfterTs, type SlackHistoryStatus, tsJustAfter } from "./historyBand.ts";
+export { copyLowerTs, type SlackHistoryStatus } from "./historyBand.ts";
 export {
   type ClosedLinkFailure,
   failSlackHistoryCopy,
   findSlackAuthors,
   findSlackHistoryCopy,
-  historyHoldHours,
   holdSlackEventForHistory,
   listStuckSlackHistoryCopies,
-  maxSlackHistoryHolds,
   saveSlackHistoryStep,
   type SlackHistoryCopy,
   type SlackHistoryHoldOutcome,
@@ -347,6 +345,7 @@ export {
   slackHistoryReadsThread,
   startSlackHistoryCopy,
   type UnstartedSlackHistoryCopy,
+  type UntoldSlackHistoryRows,
 } from "./slackHistory.ts";
 export {
   deleteSlackMessage,

@@ -76,17 +76,12 @@ export const microsTs = (micros: bigint): string => {
 };
 
 /**
- * The Slack `ts` one microsecond after `ts`, for a read that must take
- * `ts` itself while leaving out its other end (`inclusive` covers both);
- * `ts` itself when it is not of Slack's shape.
+ * Whether Slack `ts` `a` is after `b` in microseconds, for the band's
+ * sums; `false` when either is not of Slack's six decimals. Everywhere
+ * else compares with `isSlackTsAfter` (`slackMessages.ts`), which takes any
+ * fraction.
  */
-export const tsJustAfter = (ts: string) => {
-  const micros = tsMicros(ts);
-  return micros === undefined ? ts : microsTs(micros + 1n);
-};
-
-/** Whether Slack `ts` `a` is after `b`; `false` when either is not of Slack's shape. */
-export const isTsAfterTs = (a: string, b: string) => {
+const isTsAfterTs = (a: string, b: string) => {
   const left = tsMicros(a);
   const right = tsMicros(b);
   return left !== undefined && right !== undefined && left > right;

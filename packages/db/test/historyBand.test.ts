@@ -1,16 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
-import { SlackHistoryFailure } from "@zeke/shared";
 import {
   copyLowerTs,
   copyOldestTs,
   historyBand,
   historySequenceOf,
   historyStatusOf,
-  isTsAfterTs,
   microsTs,
   tsMicros,
 } from "../src/historyBand.ts";
-import { slackHistoryFailures } from "../src/schema.ts";
 
 /** The band's rules on their own: no database. Every `ts` is invented. */
 
@@ -28,10 +25,6 @@ describe("a history copy's band", () => {
     assert.isUndefined(tsMicros("1790000000.5"));
     assert.isUndefined(tsMicros("1790000000.0005001"));
     assert.isUndefined(tsMicros("abc"));
-    assert.isTrue(isTsAfterTs("1790000000.000501", "1790000000.000500"));
-    assert.isTrue(isTsAfterTs("10000000000.000000", "9999999999.999999"));
-    assert.isFalse(isTsAfterTs("1790000000.000500", "1790000000.000500"));
-    assert.isFalse(isTsAfterTs("x", "1790000000.000500"));
   });
 
   it("gives each ts the sequence it names, in Slack's order, below the band's top", () => {
@@ -99,8 +92,6 @@ describe("a history copy's band", () => {
     });
     assert.isNull(historyStatusOf({ ...stored, fromTs: 12 }));
     assert.isNull(historyStatusOf({ ...stored, walkTs: 12 }));
-    // The database's list and the shared Schema's are one list.
-    assert.deepStrictEqual([...slackHistoryFailures], [...SlackHistoryFailure.literals]);
   });
 
   it("takes the later of where it started from and how far back it reads, and runs for threads past its fromTs", () => {
