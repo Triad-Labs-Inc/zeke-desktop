@@ -199,7 +199,7 @@ export const messageRowStatements = {
        files_not_copied, slack_author, open_in_slack, from_slack, slack_history,
        copied_from_slack, slack_not_sent)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?27, ?28,
-      ?29, ?30, ?31, ?32, ?33)
+      ?29, ?30, ?31, ?32, ?33, ?34)
     ON CONFLICT (run_id, sequence) DO UPDATE SET
       slack_history = max(slack_history, excluded.slack_history),
       copied_from_slack = max(copied_from_slack, excluded.copied_from_slack),
