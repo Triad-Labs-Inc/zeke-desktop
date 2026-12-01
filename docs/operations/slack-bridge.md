@@ -143,7 +143,22 @@ the Slack app and giving the server its secrets is
   once from Slack (`users.info`, `team.info` for another company's name,
   `bots.info` for an app). Nothing is ever written to Slack from this
   path. Files in a message are not carried yet: a message of files
-  alone is skipped, one with text keeps its text.
+  alone is skipped, one with text keeps its text. A reply belongs to
+  live sync or to the history copy by its thread's first message, not by
+  its own time. Until Zeke sends changes to Slack, a message from Slack
+  is edited, deleted and reacted to only in Slack: Zeke refuses all
+  three, even for its author, and says so. A message from a private
+  Slack channel linked to a public Zeke channel turns that link off
+  ("now private") and is not copied.
+- **Connecting another Slack workspace.** Disconnecting and connecting
+  a different Slack workspace keeps every message. The old workspace's
+  people leave the People tab at once; the messages and reactions they
+  wrote are then detached from them by the same hourly-swept passes as a
+  match change (below): a member's message stays theirs, someone only in
+  Slack shows as an unknown author, and their Slack reactions go. The
+  old channels leave the Channels tab and their links are turned off;
+  `select count(*) from slack_people where forgotten_at is not null`
+  shows the old people still waiting.
 
 ## Without Slack
 
@@ -183,7 +198,11 @@ The queue is declared by the Stack for a Worker with a database, so
 `alchemy deploy` creates it, and `alchemy dev` runs it locally. A row
 that waits (Slack's rate limit, a reply whose thread is not in Zeke yet,
 Slack or the database unreachable) is tried again with a delay: Slack's
-`Retry-After`, else 30 seconds doubling to an hour. Slack's limits are
+`Retry-After`, else 30 seconds doubling to an hour, never more than a
+day ahead (Cloudflare's limit on a queue message's delay). A batch that
+stopped halfway (a deploy) leaves its rows held for five minutes; their
+queue messages come back once that ends, without waiting for the
+sweep. Slack's limits are
 per method and Slack workspace, so a pause is saved (`slack_pauses`) and
 every event that needs that method waits it out together. After 12
 tries a row is `failed` and left; the next events are not held up by it.
@@ -232,8 +251,9 @@ What to look at:
 - **Rows stuck in `queued`.** `select attempts, next_try_at from
 slack_inbox where state = 'queued' order by next_try_at limit 20`. A
   high attempt count with a `slack_pauses` row is Slack's rate limit; a
-  reply waiting for history waits until the history copy brings its
-  thread, and then fails after 12 tries if it never does.
+  reply waiting for history waits, without counting tries, until the
+  history copy brings its thread, and fails a day after it arrived if it
+  never does.
 - **`failed` rows.** Each is a Slack event Zeke gave up on. The logs say
   why in fixed sentences ("A Slack read was rate limited; the event
   waits.", "A Slack event could not be handled; it is tried again
