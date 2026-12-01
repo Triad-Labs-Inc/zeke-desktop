@@ -271,7 +271,7 @@ export const requestSlackChannelsRefresh = (
         if (!(yield* isConnected(tx, member.workspaceId))) {
           return yield* new SlackChannelsNotConnected();
         }
-        yield* tx
+        return yield* tx
           .insert(slackChannelReads)
           .values({ workspaceId: member.workspaceId, due: true, phase: "list" })
           .onConflictDoUpdate({
@@ -280,7 +280,7 @@ export const requestSlackChannelsRefresh = (
             // A read still under way keeps its place.
             setWhere: sql`not ${slackChannelReads.due}`,
           })
-          .pipe(Effect.mapError(toDatabaseError));
+          .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
       }),
     );
   }).pipe(Effect.withSpan("requestSlackChannelsRefresh"));
@@ -852,8 +852,7 @@ export const applySlackChannelEvent = (input: {
               ? outcome(true)
               : yield* markDue(tx, workspaceId).pipe(Effect.as(outcome(false, true)));
           }
-          case "memberJoined":
-          case "memberLeft": {
+          default: {
             const [account] = yield* tx
               .select({ slackUserId: slackAccounts.slackUserId })
               .from(slackAccounts)

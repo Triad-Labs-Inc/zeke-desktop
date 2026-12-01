@@ -429,7 +429,7 @@ export const makeFakeSlack = () => {
             return json({ ok: false, error: "missing_scope" });
           }
           const limit = Math.max(1, Number(form.get("limit") ?? "100"));
-          const newest = [...(channel.messages ?? [])].reverse().slice(0, limit);
+          const newest = (channel.messages ?? []).toReversed().slice(0, limit);
           return json({
             ok: true,
             messages: newest.map((ts) => ({

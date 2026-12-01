@@ -24,7 +24,7 @@ import {
   workspaceSlackPath,
   workspaceSlackRefreshPath,
 } from "@zeke/shared";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import { channelEventOf } from "../src/slack/slackRoutes.ts";
 import { toChannelInput } from "../src/slack/slackChannelsRead.ts";
 import { signedEventRequest, slackEvents } from "./fakeSlack.ts";
@@ -113,7 +113,7 @@ const tab = (team: SlackTeam, session: TestSession) =>
 const named = (rows: ReadonlyArray<SlackChannel>, name: string) => {
   const row = rows.find((entry) => entry.name === name);
   assert.isDefined(row, `no row ${name}`);
-  return row as SlackChannel;
+  return row;
 };
 
 const link = (
@@ -573,6 +573,10 @@ describe("unlinking", () => {
   );
 });
 
+/** A channel event in its envelope, for reading alone. */
+const envelope = (event: Record<string, unknown>) =>
+  slackEvents.channel("T0000TEST1", event, "U0000ADA01");
+
 describe("Slack's channel events", () => {
   it.live(
     "keep the rows in step, and a link needs attention when nobody connected is in it, or it is archived or deleted",
@@ -662,25 +666,23 @@ describe("Slack's channel events", () => {
 
   it.live("are read from the documented shapes, and anything else is none", () =>
     Effect.sync(() => {
-      const envelope = (event: Record<string, unknown>) =>
-        slackEvents.channel("T0000TEST1", event, "U0000ADA01");
       const unshared = channelEventOf(
         envelope({ type: "channel_unshared", channel: "C0000NOR01", is_ext_shared: false }),
       );
-      assert.deepStrictEqual(unshared._tag === "Some" ? unshared.value : undefined, {
+      assert.deepStrictEqual(Option.getOrUndefined(unshared), {
         kind: "shared",
         slackChannelId: "C0000NOR01",
         shared: false,
       });
-      assert.strictEqual(
-        channelEventOf(envelope({ type: "reaction_added", reaction: "thumbsup" }))._tag,
-        "None",
+      assert.isTrue(
+        Option.isNone(channelEventOf(envelope({ type: "reaction_added", reaction: "thumbsup" }))),
       );
-      assert.strictEqual(
-        channelEventOf(envelope({ type: "message", text: "Hello", channel: "C0000GEN01" }))._tag,
-        "None",
+      assert.isTrue(
+        Option.isNone(
+          channelEventOf(envelope({ type: "message", text: "Hello", channel: "C0000GEN01" })),
+        ),
       );
-      assert.strictEqual(toChannelInput({ id: "D0000IM001", is_im: true })._tag, "None");
+      assert.isTrue(Option.isNone(toChannelInput({ id: "D0000IM001", is_im: true })));
       const input = toChannelInput({
         id: "C0000NOR01",
         name: "northwind",
@@ -690,7 +692,7 @@ describe("Slack's channel events", () => {
         is_pending_ext_shared: true,
         num_members: 7,
       });
-      assert.deepStrictEqual(input._tag === "Some" ? input.value : undefined, {
+      assert.deepStrictEqual(Option.getOrUndefined(input), {
         slackChannelId: "C0000NOR01",
         name: "northwind",
         isPrivate: false,

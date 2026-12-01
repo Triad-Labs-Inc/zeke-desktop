@@ -2974,8 +2974,8 @@ the steps are the header of
   by an admin or by Slack, unlinks every channel in the same transaction
   (`unlinkAllSlackLinks`).
 - `GET channels` reads each channel's active link and its Slack name in
-  its one statement, through `slack_links_active_channel_idx` and
-  `slack_channels`' unique key (`channelListQuery`, with a plan test).
+  its one statement, both through indexes (`channelListQuery`, with a
+  plan test), at most one link per channel.
   A link or an unlink tells the workspace `SlackChanged`, which also
   makes apps reload their channel list (the Slack mark); a new channel's
   people get their notes (`tellNotesChanged`).

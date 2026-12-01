@@ -72,6 +72,10 @@ export interface FakeSlackChannel {
   } | null;
 }
 
+/** A field of a parsed JSON body, if it is an object with one. */
+const field = (value: unknown, key: string): unknown =>
+  typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
+
 /** The fake Channels tab's page size, small so tests page. */
 export const fakeChannelsPageSize = 3;
 
@@ -276,19 +280,24 @@ export const installSlackRoutes = (server: FakeServer) => {
           message: routes.linkRefusal.message ?? "No.",
         });
       }
-      const parsed = JSON.parse(body ?? "{}") as {
-        readonly slackChannelId?: string;
-        readonly target?: { readonly kind?: string; readonly channelId?: string };
-      };
-      const channel = channelsOf(workspaceId).find((entry) => entry.id === parsed.slackChannelId);
+      const parsed: unknown = JSON.parse(body ?? "{}");
+      const target = field(parsed, "target");
+      const targetChannelId = field(target, "channelId");
+      const channel = channelsOf(workspaceId).find(
+        (entry) => entry.id === field(parsed, "slackChannelId"),
+      );
       if (channel === undefined) {
         return json(404, { _tag: "SlackChannelNotFound", message: "No." });
       }
       if (channel.link !== null) {
         return json(409, { _tag: "SlackLinkTaken", message: "Taken." });
       }
-      const created = parsed.target?.kind !== "existing";
-      const channelId = created ? crypto.randomUUID() : (parsed.target?.channelId ?? "");
+      const created = field(target, "kind") !== "existing";
+      const channelId = created
+        ? crypto.randomUUID()
+        : typeof targetChannelId === "string"
+          ? targetChannelId
+          : "";
       channel.link = {
         id: `link-${channel.id}`,
         channel: {

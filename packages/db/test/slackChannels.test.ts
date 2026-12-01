@@ -31,7 +31,6 @@ import {
   skipSlackChannelsMember,
   SlackChannelMissing,
   type SlackChannelInput,
-  type SlackChannelsLease,
   SlackLinkMissing,
   SlackLinkNotPrivate,
   SlackLinkTaken,
@@ -128,7 +127,7 @@ const claim = (team: Team) =>
   Effect.gen(function* () {
     const lease = yield* claimSlackChannelsRead({ workspaceId: team.workspaceId, seconds: 60 });
     assert.isDefined(lease);
-    return lease as SlackChannelsLease;
+    return lease;
   });
 
 /**
@@ -143,9 +142,9 @@ const read = (
   Effect.gen(function* () {
     const lease = yield* claim(team);
     assert.isTrue(yield* saveSlackChannelsListPage({ lease, channels: listed, nextCursor: null }));
-    for (const [slackUserId, channels] of members) {
+    for (const [slackUserId, own] of members) {
       assert.isTrue(
-        yield* saveSlackChannelsMemberPage({ lease, slackUserId, channels, nextCursor: null }),
+        yield* saveSlackChannelsMemberPage({ lease, slackUserId, channels: own, nextCursor: null }),
       );
     }
     assert.isTrue(yield* endSlackChannelsRead({ lease }));
@@ -824,9 +823,31 @@ describe("channel events", () => {
   );
 });
 
+/** Each table a JSON plan reads, with the index that reads it ("seq" for none). */
+const indexScansOf = (plan: unknown) => {
+  const scans = new Map<string, string>();
+  const walk = (node: unknown) => {
+    if (Array.isArray(node)) {
+      node.forEach(walk);
+      return;
+    }
+    if (typeof node !== "object" || node === null) {
+      return;
+    }
+    const relation: unknown = Reflect.get(node, "Relation Name");
+    if (typeof relation === "string") {
+      const index: unknown = Reflect.get(node, "Index Name");
+      scans.set(relation, typeof index === "string" ? index : "seq");
+    }
+    Object.values(node).forEach(walk);
+  };
+  walk(plan);
+  return scans;
+};
+
 describe("the channel list", () => {
   it.live(
-    "reads each channel's link through the links' and Slack channels' unique indexes",
+    "reads each channel's link and Slack name through indexes, in its one statement",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -843,8 +864,21 @@ describe("the channel list", () => {
               return JSON.stringify(result.rows);
             }).pipe(Effect.mapError(toDatabaseError)),
           );
-          assert.include(plan, `"Index Name":"slack_links_active_channel_idx"`);
-          assert.include(plan, `"Index Name":"slack_channels_workspace_slack_channel_key"`);
+          // Both tables are read through an index, never scanned whole.
+          // Which index depends on the shared test database's statistics;
+          // each bounds the read to this workspace's rows (an active link
+          // per channel at most, a Slack channel by its unique key or the
+          // workspace's listing).
+          const scans = indexScansOf(JSON.parse(plan));
+          assert.oneOf(scans.get("slack_links"), [
+            "slack_links_active_channel_idx",
+            "slack_links_active_slack_channel_idx",
+            "slack_links_pair_key",
+          ]);
+          assert.oneOf(scans.get("slack_channels"), [
+            "slack_channels_workspace_slack_channel_key",
+            "slack_channels_listed_idx",
+          ]);
         }),
       ),
     timeout,

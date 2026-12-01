@@ -547,8 +547,7 @@ export const channelEventOf = (json: unknown): Option.Option<SlackChannelEvent> 
             slackChannelId: event.channel,
             shared: event.type === "channel_shared" || event.is_ext_shared === true,
           });
-        case "channel_left":
-        case "group_left": {
+        default: {
           const userId = authorizations?.[0]?.user_id;
           return userId === undefined
             ? Option.none()
