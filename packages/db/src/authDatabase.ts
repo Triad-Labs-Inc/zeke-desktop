@@ -51,7 +51,9 @@ export const makeAuthDatabase = (
  * `@zeke/db/testing`.
  */
 export const makeScopedAuthDatabaseForTests = (url: string) =>
-  openAuthPool(url, 4).pipe(
+  // One connection, as a request has: a route that needed two at once
+  // would hang here as it would in the Worker.
+  openAuthPool(url, 1).pipe(
     Effect.map((pool) =>
       Drizzle(drizzle({ client: pool, relations: authRelations }), authAdapterConfig),
     ),
