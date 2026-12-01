@@ -25,7 +25,12 @@ import {
   slackMessages,
   slackWorkspaces,
 } from "./schema.ts";
-import { historyStatusOf, latestHistoryOf, type SlackHistoryStatus } from "./historyBand.ts";
+import {
+  historyStatusOf,
+  latestHistoryOf,
+  type SlackHistoryStatus,
+  stopSlackHistoryCopies,
+} from "./historyBand.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import { uuidShape, type WorkspaceMember, WorkspaceRoleNotAllowed } from "./workspaces.ts";
 import { cleanSlackText } from "./slackNames.ts";
@@ -298,39 +303,50 @@ const writeChannelRows = (
  * a public Zeke channel, keeping the Zeke channel and its messages as an
  * admin's unlink does, with `unlinked_reason` `now-private`. A private
  * Slack channel is only for the people in it, and anyone could join the
- * public channel. One statement through the active links' index. Answers
- * the Zeke channels unlinked.
+ * public channel. So its history copies still to do stop for good,
+ * `failed` with `now-private`: no step copies more of it, even should the
+ * pair be linked again. Two statements: the links through the active
+ * links' index, then their copies through `slack_history_copies_link_idx`
+ * (steps 12 and 13 of the lock order). Answers the Zeke channels unlinked.
  */
 export const unlinkNowPrivateLinks = (
   tx: Transaction,
   workspaceId: string,
   slackChannelIds: ReadonlyArray<string>,
 ): Effect.Effect<ReadonlyArray<string>, DatabaseError> =>
-  slackChannelIds.length === 0
-    ? Effect.succeed([])
-    : tx
-        .update(slackLinks)
-        .set({ status: "unlinked", unlinkedAt: sql`now()`, unlinkedReason: "now-private" })
-        .where(
-          and(
-            eq(slackLinks.workspaceId, workspaceId),
-            eq(slackLinks.status, "active"),
-            inArray(slackLinks.slackChannelId, [...slackChannelIds]),
-            sql`exists (select 1 from ${slackChannels}
-              where ${slackChannels.workspaceId} = ${slackLinks.workspaceId}
-                and ${slackChannels.slackChannelId} = ${slackLinks.slackChannelId}
-                and ${slackChannels.isPrivate})`,
-            sql`exists (select 1 from ${channels}
-              where ${channels.id} = ${slackLinks.channelId}
-                and ${channels.workspaceId} = ${slackLinks.workspaceId}
-                and ${channels.visibility} = 'public')`,
-          ),
-        )
-        .returning({ channelId: slackLinks.channelId })
-        .pipe(
-          Effect.mapError(toDatabaseError),
-          Effect.map((rows) => rows.map((row) => row.channelId)),
-        );
+  Effect.gen(function* () {
+    if (slackChannelIds.length === 0) {
+      return [];
+    }
+    const unlinked = yield* tx
+      .update(slackLinks)
+      .set({ status: "unlinked", unlinkedAt: sql`now()`, unlinkedReason: "now-private" })
+      .where(
+        and(
+          eq(slackLinks.workspaceId, workspaceId),
+          eq(slackLinks.status, "active"),
+          inArray(slackLinks.slackChannelId, [...slackChannelIds]),
+          sql`exists (select 1 from ${slackChannels}
+            where ${slackChannels.workspaceId} = ${slackLinks.workspaceId}
+              and ${slackChannels.slackChannelId} = ${slackLinks.slackChannelId}
+              and ${slackChannels.isPrivate})`,
+          sql`exists (select 1 from ${channels}
+            where ${channels.id} = ${slackLinks.channelId}
+              and ${channels.workspaceId} = ${slackLinks.workspaceId}
+              and ${channels.visibility} = 'public')`,
+        ),
+      )
+      .returning({ id: slackLinks.id, channelId: slackLinks.channelId })
+      .pipe(Effect.mapError(toDatabaseError));
+    if (unlinked.length > 0) {
+      yield* stopSlackHistoryCopies(
+        tx,
+        unlinked.map((link) => link.id),
+        "now-private",
+      );
+    }
+    return unlinked.map((link) => link.channelId);
+  });
 
 /**
  * When a read made due begins: the clock as the statement runs, plus a
@@ -391,7 +407,8 @@ export const restartChannelsRead = (tx: Transaction, workspaceId: string) =>
  * which channel, and who is in each channel (`slack_channel_person_reads`,
  * `slack_channel_departures`, `slack_channel_members`). In the lock
  * order: the read's rows, the departures, the memberships, then the
- * links. No channel row is deleted, so none is locked.
+ * links and their history copies (`unlinked`). No channel row is
+ * deleted, so none is locked.
  */
 export const forgetSlackChannelsOf = (tx: Transaction, workspaceId: string) =>
   Effect.gen(function* () {
@@ -415,10 +432,16 @@ export const forgetSlackChannelsOf = (tx: Transaction, workspaceId: string) =>
       .delete(slackChannelDepartures)
       .where(eq(slackChannelDepartures.workspaceId, workspaceId));
     yield* tx.delete(slackChannelMembers).where(eq(slackChannelMembers.workspaceId, workspaceId));
-    yield* tx
+    const unlinked = yield* tx
       .update(slackLinks)
       .set({ status: "unlinked", unlinkedAt: sql`now()` })
-      .where(and(eq(slackLinks.workspaceId, workspaceId), eq(slackLinks.status, "active")));
+      .where(and(eq(slackLinks.workspaceId, workspaceId), eq(slackLinks.status, "active")))
+      .returning({ id: slackLinks.id });
+    yield* stopSlackHistoryCopies(
+      tx,
+      unlinked.map((link) => link.id),
+      "unlinked",
+    );
   }).pipe(Effect.mapError(toDatabaseError));
 
 /**
@@ -1193,6 +1216,7 @@ const mergeChannelIds = (
         .set({ status: "unlinked", unlinkedAt: sql`now()`, unlinkedReason: null })
         .where(inArray(slackLinks.id, losers))
         .pipe(Effect.mapError(toDatabaseError));
+      yield* stopSlackHistoryCopies(tx, losers, "unlinked");
     }
     if (keeper !== undefined && keeper.slackChannelId === oldChannelId) {
       // The pair's own unlinked row on the new id is in the way of the move.

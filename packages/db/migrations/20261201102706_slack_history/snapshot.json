@@ -1,0 +1,937 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "f10ac59b-89bc-4915-abc5-47a272f4d3bf",
+  "prevIds": [
+    "97a401ba-8628-43eb-85ab-285068adb110"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_history_copies"
+      ],
+      "writes": [
+        "s|tbl|public.slack_history_copies",
+        "n|tbl|public.slack_history_copies",
+        "e|tbl|public.slack_history_copies",
+        "n|rel|public.slack_history_copies",
+        "n|type|public.slack_history_copies",
+        "n|rel|public.slack_history_copies_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_history_holds"
+      ],
+      "writes": [
+        "s|tbl|public.slack_history_holds",
+        "n|tbl|public.slack_history_holds",
+        "e|tbl|public.slack_history_holds",
+        "n|rel|public.slack_history_holds",
+        "n|type|public.slack_history_holds",
+        "n|rel|public.slack_history_holds_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "messages",
+        "slack_history"
+      ],
+      "writes": [
+        "s|col|public.messages.slack_history",
+        "n|col|public.messages.slack_history",
+        "e|col|public.messages.slack_history"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_history_copies",
+        "slack_history_copies_link_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_history_copies_link_idx",
+        "n|idx|public.slack_history_copies_link_idx",
+        "e|idx|public.slack_history_copies_link_idx",
+        "n|rel|public.slack_history_copies_link_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_history_copies",
+        "n|sch|public",
+        "n|col|public.slack_history_copies.link_id",
+        "n|col|public.slack_history_copies.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_history_copies",
+        "slack_history_copies_due_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_history_copies_due_idx",
+        "n|idx|public.slack_history_copies_due_idx",
+        "e|idx|public.slack_history_copies_due_idx",
+        "n|rel|public.slack_history_copies_due_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_history_copies",
+        "n|sch|public",
+        "n|col|public.slack_history_copies.moved_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_history_holds",
+        "slack_history_holds_held_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_history_holds_held_idx",
+        "n|idx|public.slack_history_holds_held_idx",
+        "e|idx|public.slack_history_holds_held_idx",
+        "n|rel|public.slack_history_holds_held_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_history_holds",
+        "n|sch|public",
+        "n|col|public.slack_history_holds.workspace_id",
+        "n|col|public.slack_history_holds.slack_channel_id",
+        "n|col|public.slack_history_holds.held_ts"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_history_copies"
+      ],
+      "writes": [
+        "s|fk|public.slack_history_copies.slack_history_copies_link_id_slack_links_id_fkey",
+        "n|fk|public.slack_history_copies.slack_history_copies_link_id_slack_links_id_fkey",
+        "e|fk|public.slack_history_copies.slack_history_copies_link_id_slack_links_id_fkey",
+        "n|con|public.slack_history_copies.slack_history_copies_link_id_slack_links_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.slack_history_copies",
+        "n|sch|public",
+        "n|tbl|public.slack_links",
+        "n|sch|public",
+        "n|col|public.slack_history_copies.link_id",
+        "n|col|public.slack_links.id",
+        "e|uniqueness|public.slack_links.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_history_copies"
+      ],
+      "writes": [
+        "s|fk|public.slack_history_copies.slack_history_copies_channel_fkey",
+        "n|fk|public.slack_history_copies.slack_history_copies_channel_fkey",
+        "e|fk|public.slack_history_copies.slack_history_copies_channel_fkey",
+        "n|con|public.slack_history_copies.slack_history_copies_channel_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.slack_history_copies",
+        "n|sch|public",
+        "n|tbl|public.channels",
+        "n|sch|public",
+        "n|col|public.slack_history_copies.channel_id",
+        "n|col|public.slack_history_copies.workspace_id",
+        "n|col|public.channels.id",
+        "n|col|public.channels.workspace_id",
+        "e|uniqueness|public.channels.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_history_holds"
+      ],
+      "writes": [
+        "s|fk|public.slack_history_holds.slack_history_holds_inbox_id_slack_inbox_id_fkey",
+        "n|fk|public.slack_history_holds.slack_history_holds_inbox_id_slack_inbox_id_fkey",
+        "e|fk|public.slack_history_holds.slack_history_holds_inbox_id_slack_inbox_id_fkey",
+        "n|con|public.slack_history_holds.slack_history_holds_inbox_id_slack_inbox_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.slack_history_holds",
+        "n|sch|public",
+        "n|tbl|public.slack_inbox",
+        "n|sch|public",
+        "n|col|public.slack_history_holds.inbox_id",
+        "n|col|public.slack_inbox.id",
+        "e|uniqueness|public.slack_inbox.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_history_holds"
+      ],
+      "writes": [
+        "s|fk|public.slack_history_holds.slack_history_holds_workspace_id_workspaces_id_fkey",
+        "n|fk|public.slack_history_holds.slack_history_holds_workspace_id_workspaces_id_fkey",
+        "e|fk|public.slack_history_holds.slack_history_holds_workspace_id_workspaces_id_fkey",
+        "n|con|public.slack_history_holds.slack_history_holds_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.slack_history_holds",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.slack_history_holds.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "slack_history_copies",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "slack_history_holds",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "slack_history",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "link_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "channel_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "top",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "boundary_ts",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "from_ts",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "oldest_ts",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "walk_ts",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "walk_done",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "threads",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "state",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'queued'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "failure",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "copied_count",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "moved_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "told_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "untold_lowest",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "done_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_holds",
+        "name": "inbox_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_holds",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_holds",
+        "name": "slack_channel_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_holds",
+        "name": "held_ts",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_holds",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_holds",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "slack_history_copies_link_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "link_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "slack_history_copies_due_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "moved_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"state\" in ('queued', 'copying')",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_holds",
+        "name": "slack_history_holds_held_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "slack_channel_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "held_ts",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "slack_history_copies_link_id_slack_links_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "link_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "slack_links",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "slack_history_copies_channel_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "channel_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "channels",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_holds",
+        "name": "slack_history_holds_inbox_id_slack_inbox_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "inbox_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "slack_inbox",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_holds",
+        "name": "slack_history_holds_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "slack_history_copies_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_holds",
+        "name": "slack_history_holds_pkey",
+        "columns": [
+          "inbox_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "slack_history_copies_state_check",
+        "value": "\"state\" in ('queued', 'copying', 'done', 'failed')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "slack_history_copies_failure_check",
+        "value": "(\"state\" = 'failed') = (\"failure\" is not null)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "slack_history_copies_top_check",
+        "value": "\"top\" >= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_copies",
+        "name": "slack_history_copies_boundary_check",
+        "value": "(\"boundary_ts\" is null) = (\"oldest_ts\" is null)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_holds",
+        "name": "slack_history_holds_ts_check",
+        "value": "\"held_ts\" ~ '^[0-9]{1,12}\\.[0-9]{1,9}$'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_history_holds",
+        "name": "slack_history_holds_kind_check",
+        "value": "\"kind\" in ('message', 'thread')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

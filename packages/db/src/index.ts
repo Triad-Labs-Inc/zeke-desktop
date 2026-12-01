@@ -319,7 +319,6 @@ export {
   type SlackInboxSettled,
   slackPauseLeft,
   storeSlackEvent,
-  wakeSlackRepliesWaitingFor,
 } from "./slackInbox.ts";
 export {
   listSlackAuthorsDue,
@@ -328,16 +327,26 @@ export {
   type SlackAuthorsPass,
   slackAuthorsBatchRows,
 } from "./slackAuthors.ts";
-export { isTsAfterTs, type SlackHistoryStatus, tsJustAfter } from "./historyBand.ts";
+export { copyLowerTs, isTsAfterTs, type SlackHistoryStatus, tsJustAfter } from "./historyBand.ts";
 export {
+  type ClosedLinkFailure,
+  failSlackHistoryCopy,
   findSlackAuthors,
   findSlackHistoryCopy,
+  historyHoldHours,
+  holdSlackEventForHistory,
   listStuckSlackHistoryCopies,
+  maxSlackHistoryHolds,
   saveSlackHistoryStep,
   type SlackHistoryCopy,
+  type SlackHistoryHoldOutcome,
   type SlackHistoryMessage,
+  type SlackHistoryStartOutcome,
   type SlackHistoryStepOutcome,
   type SlackHistoryThread,
+  slackHistoryReadsThread,
+  startSlackHistoryCopy,
+  type UnstartedSlackHistoryCopy,
 } from "./slackHistory.ts";
 export {
   deleteSlackMessage,

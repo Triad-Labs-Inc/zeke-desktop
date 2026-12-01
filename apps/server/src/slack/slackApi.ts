@@ -592,8 +592,9 @@ export interface SlackApi {
   ) => Effect.Effect<SlackMessagesPage, SlackCallFailure>;
   /**
    * `conversations.replies`: a thread's messages in order, after `oldest`
-   * and before `latest` (both left out: `inclusive` would take both), at
-   * most `limit`, and the next page's cursor. Tier 3, as the history
+   * and before `latest` (both left out: `inclusive` would take both; no
+   * `latest` reads to the thread's newest), at most `limit`, and the next
+   * page's cursor. Tier 3, as the history
    * (https://docs.slack.dev/reference/methods/conversations.replies).
    */
   readonly repliesPage: (
@@ -602,7 +603,7 @@ export interface SlackApi {
       readonly slackChannelId: string;
       readonly threadTs: string;
       readonly oldest: string;
-      readonly latest: string;
+      readonly latest: string | null;
       readonly limit: number;
       readonly cursor: string | null;
     },
@@ -802,7 +803,7 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
         channel: input.slackChannelId,
         ts: input.threadTs,
         oldest: input.oldest,
-        latest: input.latest,
+        ...(input.latest === null ? {} : { latest: input.latest }),
         inclusive: "false",
         limit: String(input.limit),
         ...(input.cursor === null ? {} : { cursor: input.cursor }),

@@ -37,6 +37,7 @@ import {
   holdSlackPersonMatchForTests,
   makeSlackEventsDueForTests,
   slackAuthorsDueForTests,
+  slackHistoryHoldsForTests,
   slackInboxRowsForTests,
 } from "@zeke/db/testing";
 import {
@@ -369,7 +370,7 @@ describe("Slack's messages in a linked channel", () => {
   );
 
   it.live(
-    "a reply before its parent: a live parent is read from Slack first; history's parent is waited for",
+    "a reply before its parent: a live parent is read from Slack first; one to a parent older than the history copy reaches is dropped",
     () =>
       withSlackTeam((team) =>
         Effect.gen(function* () {
@@ -397,8 +398,10 @@ describe("Slack's messages in a linked channel", () => {
             ["A reply"],
           );
 
-          // A thread_broadcast to a parent from before the link: it waits.
-          const waiting = yield* deliverAndTake(
+          // A thread_broadcast to a parent from before the link, older than the
+          // 180 days a history copy reaches: no copy will write it, so it goes
+          // (`slackHistory.test.ts` has one that waits for its copy).
+          const dropped = yield* deliverAndTake(
             team,
             message(team, {
               subtype: "thread_broadcast",
@@ -408,9 +411,17 @@ describe("Slack's messages in a linked channel", () => {
               thread_ts: boundary,
             }),
           );
-          assert.isNumber(waiting[0]?.retryInSeconds);
+          assert.strictEqual(dropped[0]?.retryInSeconds, null);
           const rows = yield* onDatabase(team.database, slackInboxRowsForTests(team.workspaceId));
-          assert.strictEqual(rows.at(-1)?.state, "queued");
+          assert.strictEqual(rows.at(-1)?.state, "done");
+          assert.deepStrictEqual(
+            yield* onDatabase(team.database, slackHistoryHoldsForTests(team.workspaceId)),
+            [],
+          );
+          assert.include(
+            team.logLines.join("\n"),
+            "A Slack reply whose thread is older than the copied history was skipped.",
+          );
         }),
       ),
     timeout,
@@ -747,11 +758,11 @@ describe("Slack's messages in a linked channel", () => {
             react(live(4)),
             react(live(5)),
           );
+          // The third's thread is older than any history copy reaches: dropped.
           assert.deepStrictEqual(
-            results.slice(0, 2).map((result) => result.retryInSeconds),
-            [null, null],
+            results.map((result) => result.retryInSeconds),
+            [null, null, null],
           );
-          assert.isNumber(results[2]?.retryInSeconds);
           const parents = yield* mainList(team, linked);
           assert.deepStrictEqual(
             parents.map((entry) => entry.text),
@@ -768,7 +779,7 @@ describe("Slack's messages in a linked channel", () => {
               ["👀"],
             );
           }
-          // A reaction on a history message changes nothing and reads nothing.
+          // A reaction on a history message no copy will write changes nothing and reads nothing.
           const before = team.slack.calls.length;
           const historic = yield* deliverAndTake(team, react(boundary));
           assert.deepStrictEqual(
@@ -1728,26 +1739,16 @@ describe("Slack pictures", () => {
   );
 
   it.live(
-    "a reply is judged by its parent's time, never its own: an older thread's reply waits for the history copy, then joins it",
+    "a reply is judged by its parent's time, never its own: in an older thread Zeke has and no copy reads, early and late replies are saved",
     () =>
       withSlackTeam((team) =>
         Effect.gen(function* () {
           const linked = yield* linkGeneral(team);
           // The parent is from before the boundary (the channel's newest
-          // message when linked); its reply was written after it.
+          // message when linked), older than any history copy reaches, and
+          // in Zeke already (an earlier link copied it; written here as it
+          // would be).
           const parentTs = "1699999000.000100";
-          const replied = yield* deliverAndTake(
-            team,
-            message(team, { user: dana, text: "A late reply", ts: live(1), thread_ts: parentTs }),
-          );
-          assert.isAtLeast(replied[0]?.retryInSeconds ?? 0, 60);
-          assert.deepStrictEqual(yield* mainList(team, linked), []);
-          const held = yield* onDatabase(team.database, slackInboxRowsForTests(team.workspaceId));
-          assert.deepStrictEqual(
-            held.map((row) => [row.state, row.attempts]),
-            [["queued", 0]],
-          );
-          // The history copy brings the parent (layer 5; written here as it will).
           yield* onDatabase(
             team.database,
             Effect.gen(function* () {
@@ -1778,19 +1779,20 @@ describe("Slack pictures", () => {
               assert.strictEqual(sent.kind, "sent");
             }),
           );
-          const due = yield* onDatabase(
-            team.database,
-            makeSlackEventsDueForTests(team.workspaceId),
+          // A reply written after the boundary: live sync's, saved at once.
+          const replied = yield* deliverAndTake(
+            team,
+            message(team, { user: dana, text: "A late reply", ts: live(1), thread_ts: parentTs }),
           );
-          yield* team.slackService.takeEvents(due);
+          assert.strictEqual(replied[0]?.retryInSeconds, null);
           const parent = only(yield* mainList(team, linked));
           assert.strictEqual(parent.text, "An older question");
           assert.deepStrictEqual(
             (yield* repliesOf(team, linked, parent.id)).map((reply) => reply.text),
             ["A late reply"],
           );
-          // A reply at or before the boundary, in a thread Zeke has: saved
-          // (live sync's order), never skipped for its own time.
+          // A reply at or before the boundary, in a thread no running copy
+          // reads: saved (live sync's order), never skipped for its own time.
           yield* deliverAndTake(
             team,
             message(team, {
@@ -1803,6 +1805,10 @@ describe("Slack pictures", () => {
           assert.deepStrictEqual(
             (yield* repliesOf(team, linked, parent.id)).map((reply) => reply.text),
             ["A late reply", "An early reply"],
+          );
+          assert.deepStrictEqual(
+            yield* onDatabase(team.database, slackHistoryHoldsForTests(team.workspaceId)),
+            [],
           );
         }),
       ),

@@ -1130,7 +1130,7 @@ export class Slack extends Context.Service<
       run,
       slackApi,
       rooms: options.rooms,
-      reading: inbound,
+      reading: inbound.reading,
       enqueueLive: options.work.enqueue,
       settings: options.history ?? defaultHistorySettings,
     });
@@ -1622,8 +1622,8 @@ export class Slack extends Context.Service<
           }
           // Queued after the boundary read; a step finds a boundary not
           // read yet and waits for it (the hourly sweep reads it again).
-          if (made.historyCopyId !== null) {
-            yield* options.work.enqueueHistory([made.historyCopyId]);
+          if (made.historyCopyIds.length > 0) {
+            yield* options.work.enqueueHistory(made.historyCopyIds);
           }
           return { ...made, channel: yield* rowAfterChange(member, request.slackChannelId) };
         }),
@@ -1707,7 +1707,12 @@ export class Slack extends Context.Service<
 
       takeHistoryStep: history.step,
 
-      sweepHistory: run(listStuckSlackHistoryCopies({ limit: historySweepCopies })).pipe(
+      sweepHistory: run(
+        listStuckSlackHistoryCopies({
+          limit: historySweepCopies,
+          ...(options.sweepOnly === undefined ? {} : { onlyWorkspaceIds: options.sweepOnly }),
+        }),
+      ).pipe(
         Effect.flatMap((stuck) =>
           stuck.length === 0
             ? Effect.void

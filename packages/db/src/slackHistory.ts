@@ -1,8 +1,8 @@
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
 import { maxReactionsPerMessage } from "@zeke/shared/reactionEmoji";
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
-import { and, asc, eq, inArray, lt, sql } from "drizzle-orm";
-import { Effect } from "effect";
+import { type AnyColumn, and, asc, eq, inArray, lt, notInArray, or, sql } from "drizzle-orm";
+import { Clock, Effect } from "effect";
 import {
   Database,
   type DatabaseError,
@@ -11,27 +11,42 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
-import { historySequenceOf, tsMicros } from "./historyBand.ts";
+import {
+  copyOldestTs,
+  failedCopy,
+  historySequenceOf,
+  isTsAfterTs,
+  tsMicros,
+} from "./historyBand.ts";
 import { latestChangeOf } from "./latestSequence.ts";
 import { resolveMentions } from "./mentions.ts";
 import {
-  messageReactions,
   messages,
   slackHistoryCopies,
+  slackHistoryHolds,
+  slackInbox,
   slackLinks,
   slackMessages,
+  slackChannels,
   slackPeople,
   slackReactions,
+  slackWorkspaces,
   type ChannelKind,
+  type slackHistoryFailures,
+  type slackHistoryHoldKinds,
   type StoredMentions,
   workspaceMembers,
 } from "./schema.ts";
 import { findLinkedChannelOfLink, type LinkedChannel } from "./slackLinks.ts";
 import {
+  isSlackTs,
   lockLinked,
+  lockLinkedWithAuthors,
   mappedIn,
   placeOf,
   scopeOf,
+  type SlackLinkChanged,
+  type SlackPersonGone,
   type SlackAuthorRef,
   type SlackWritePlace,
 } from "./slackMessages.ts";
@@ -46,11 +61,19 @@ import { activeMember, uuidShape } from "./workspaces.ts";
  * one transaction:
  *
  * 1. The server finds the copy and its link ({@link findSlackHistoryCopy}),
- *    only while the link is active for a connected workspace.
+ *    only while the link receives messages: active, for a connected
+ *    workspace, its Slack channel not deleted, archived or gone. A copy
+ *    whose link no longer does ends `failed` (`unlinked` or
+ *    `slack-channel-closed`, {@link failSlackHistoryCopy}), and the step
+ *    that saves re-checks both under the channel lock, so a copy never
+ *    writes into such a link. Every write that turns a link off also
+ *    fails its copies (`stopSlackHistoryCopies`), and linking the pair
+ *    again resumes them (`resumeSlackHistoryCopies` in `historyBand.ts`).
  * 2. It reads one page of Slack's main list before `walk_ts` (newest
- *    first), the replies of its threads, or the replies still to copy of
- *    threads copied before (`threads`), within a bound, and reads them
- *    into Zeke's Markdown.
+ *    first), or the replies still to read of the threads of messages the
+ *    walk has read (`threads`), within a bound, and reads them into
+ *    Zeke's Markdown. A thread is read from the step after its parent's,
+ *    to its newest reply, whatever the reply's time.
  * 3. {@link saveSlackHistoryStep} writes what the map does not know yet,
  *    each message at the sequence its `ts` names, with its map row, its
  *    reactions, and its thread's summary, stamped with the channel's next
@@ -60,19 +83,73 @@ import { activeMember, uuidShape } from "./workspaces.ts";
  *    was saved, so a copy stopped anywhere (a restart, a deploy, a lost
  *    message) goes on where it was.
  *
+ * The boundary and replies. The boundary is the channel's newest
+ * top-level message when it was linked, read after the link committed
+ * (`slackLinks.ts`), so a thread's replies can be newer than it and older
+ * than the link: Slack sent no event for them that Zeke kept. So a reply
+ * belongs to the copy by its parent's `ts`: the copy takes every reply of
+ * every thread it reads. One at or before the boundary goes into the band
+ * like any copied message; one after it goes through the live write
+ * (the server's step, before it saves), in the thread's order, with the
+ * channel's next sequence above the band, the map making a live event of
+ * the same reply a no-op. A link made again walks on below its `fromTs`
+ * to its `oldest_ts`, copying nothing there, to read the threads of
+ * earlier messages that got replies while it was off (`latest_reply`
+ * after `fromTs`, or unknown), from `fromTs` on.
+ *
  * What a copied message is: a message from Slack as the live layer writes
- * it (`slackMessages.ts`: the matched member as author, the Slack person
- * always, `client_message_id` from the Slack channel and `ts`), with
+ * it (`slackMessages.ts`: as author the member matched to the Slack person
+ * and active at the step's write, read under a share lock of the person's
+ * row, as `lockLinked` reads it for a live message, so a match changed
+ * meanwhile is either read here or rewrites the row after; the Slack
+ * person always; `client_message_id` from the Slack channel and `ts`), with
  * `slack_history` set and its `created_at` the `ts`'s own time. Its
  * mentions show (`messages.mentions`) but count for nobody: no
  * `message_mentions` row, no notification, and no `thread_reads` row, so
- * a copied thread is never "New". The live layer skips every `ts` at or
- * before the link's boundary, so the two never write the same message;
- * the map's key is the backstop, and a `ts` the map knows (a message
- * deleted before Zeke saw it, or a copy already saved) is skipped.
+ * a copied thread is never "New". The live layer skips every top-level
+ * `ts` at or before the link's boundary and every reply of a thread a
+ * copy still reads, so the two never write the same message; the map's
+ * key is the backstop, and a `ts` the map knows (a message deleted before
+ * Zeke saw it, or a copy already saved) is skipped.
  *
- * Lock order: the channel row and the link row (`lockLinked`), then the
- * copy row, then `slack_messages`, as every Slack write.
+ * Live events held for the copy (`slack_history_holds`, the live layer's
+ * `HeldForHistory`; the hold of every event while a link has no boundary
+ * yet is another mechanism, `HeldForBoundary`). A hold row says what the
+ * event waits for (`kind`):
+ *
+ * - `thread`: every event about a reply of a thread a running copy has
+ *   still to read (a parent its walk reaches and has not read, or a
+ *   thread in `threads`): the reply itself, at or after the boundary, its
+ *   edit, a reaction. It is released by the step that finishes the thread
+ *   (its walk passed the parent and the thread left `threads`), so it is
+ *   worked after every reply the copy took, in order: one the copy wrote
+ *   is found in the map, one posted since is written live, after them.
+ * - `message`: an edit or a reaction (added or taken back) of a top-level
+ *   message at or before the boundary that the copy has not written yet:
+ *   the step may have read it before the change, and would then write the
+ *   earlier state. It is released by the step that writes it.
+ *
+ * {@link holdSlackEventForHistory} holds such an event under the channel
+ * lock only while it still has to wait (else it answers `ready`, and the
+ * event is worked at once); its inbox row stays `queued` but is due only
+ * {@link historyHoldHours} later, and the try it took is given back. The
+ * step that releases it does so in its own transaction, under the same
+ * lock, so an event held just before is woken by it and one held after
+ * finds nothing to wait for. A copy that ends wakes every event of its
+ * channel; a `message` event that still finds no message then is older
+ * than the copy reaches (or a message the copy skips), and the live layer
+ * drops it. At most {@link maxSlackHistoryHolds} are held per workspace;
+ * past that an event is tried again later, as one held for its boundary
+ * is. The hourly sweep sends a held event again once it is due, so an
+ * event whose copy stopped (an unlink, nobody left who can read) is
+ * settled within hours.
+ *
+ * Lock order (the header of `slackConnections.ts`): the channel row, a
+ * step's authors and reactors for share, the Slack channel's row for
+ * share and the link row (`lockLinkedWithAuthors`, steps 2, 8, 10 and
+ * 12), then the copy row (13), then `slack_messages` (15), the channel's
+ * messages and reactions (16), then `slack_history_holds` and their
+ * `slack_inbox` rows (17).
  *
  * Exception to design decision 1: the steps act for nobody, on the id of
  * our own copy row that our own queue message carried, through a
@@ -100,6 +177,13 @@ export interface SlackHistoryCopy {
   readonly version: number;
 }
 
+/** A copy not started yet: its link's boundary was not read when it was made (see `reserveSlackHistory`). */
+export interface UnstartedSlackHistoryCopy {
+  readonly id: string;
+  /** How long ago the link made it. */
+  readonly waitedSeconds: number;
+}
+
 const isThread = (value: unknown): value is SlackHistoryThread =>
   typeof value === "object" &&
   value !== null &&
@@ -110,13 +194,24 @@ const isThread = (value: unknown): value is SlackHistoryThread =>
 
 /**
  * The copy `copyId` still to do, with its link's {@link LinkedChannel}, or
- * `undefined` when it is done, failed, gone, or its link is no longer
- * active for a connected workspace. Two statements by primary keys.
+ * `undefined` when it is done, failed or gone. A copy not started yet
+ * (every copy starts so: its link commits with no boundary) comes as
+ * `unstarted`. A copy whose link no longer receives messages (turned off,
+ * its workspace disconnected, its Slack channel deleted, archived or
+ * gone) comes as `closed`, with why, for the server to end it
+ * ({@link failSlackHistoryCopy}). Two statements by primary keys.
  */
 export const findSlackHistoryCopy = (
   copyId: string,
 ): Effect.Effect<
-  { readonly copy: SlackHistoryCopy; readonly linked: LinkedChannel } | undefined,
+  | { readonly kind: "started"; readonly copy: SlackHistoryCopy; readonly linked: LinkedChannel }
+  | {
+      readonly kind: "unstarted";
+      readonly copy: UnstartedSlackHistoryCopy;
+      readonly linked: LinkedChannel;
+    }
+  | { readonly kind: "closed"; readonly failure: ClosedLinkFailure }
+  | undefined,
   DatabaseError,
   Database
 > =>
@@ -137,6 +232,8 @@ export const findSlackHistoryCopy = (
         walkDone: slackHistoryCopies.walkDone,
         threads: slackHistoryCopies.threads,
         version: slackHistoryCopies.version,
+        waitedSeconds:
+          sql<number>`extract(epoch from now() - ${slackHistoryCopies.createdAt})`.mapWith(Number),
       })
       .from(slackHistoryCopies)
       .where(
@@ -150,20 +247,605 @@ export const findSlackHistoryCopy = (
       return undefined;
     }
     const linked = yield* findLinkedChannelOfLink(row.linkId);
-    if (linked === undefined) {
-      return undefined;
+    if (typeof linked === "string") {
+      return { kind: "closed", failure: linked } as const;
     }
-    const { linkId: _linkId, threads, ...copy } = row;
+    const { linkId: _linkId, threads, boundaryTs, oldestTs, waitedSeconds, ...rest } = row;
+    if (boundaryTs === null || oldestTs === null) {
+      return { kind: "unstarted", copy: { id: row.id, waitedSeconds }, linked } as const;
+    }
     return {
-      copy: { ...copy, threads: Array.isArray(threads) ? threads.filter(isThread) : [] },
+      kind: "started",
+      copy: {
+        ...rest,
+        boundaryTs,
+        oldestTs,
+        threads: Array.isArray(threads) ? threads.filter(isThread) : [],
+      },
       linked,
-    };
+    } as const;
   }).pipe(Effect.withSpan("findSlackHistoryCopy"));
+
+/** Why a copy ends when its link no longer receives messages. */
+export type ClosedLinkFailure = Extract<
+  (typeof slackHistoryFailures)[number],
+  "unlinked" | "slack-channel-closed"
+>;
+
+/**
+ * Whether link `linkId` still receives messages: active, for a
+ * connected workspace, its Slack channel not deleted, archived or gone
+ * (the rule of `findLinkedChannel`).
+ */
+const linkReceives = (linkId: AnyColumn) => sql`exists (
+  select 1 from ${slackLinks} as link
+  join ${slackWorkspaces} as connected
+    on connected.workspace_id = link.workspace_id and connected.status = 'connected'
+  join ${slackChannels} as slack_channel
+    on slack_channel.workspace_id = link.workspace_id
+    and slack_channel.slack_channel_id = link.slack_channel_id
+    and not (slack_channel.gone or slack_channel.is_deleted or slack_channel.is_archived)
+  where link.id = ${linkId} and link.status = 'active')`;
+
+/**
+ * Ends copy `copyId`, `failed` with `failure`, when its link no longer
+ * receives messages, which this statement reads again (a link made
+ * active again meanwhile keeps its copy): {@link findSlackHistoryCopy}
+ * found it `closed`. One statement by the copy's primary key; the copy
+ * row alone is locked. Answers whether it ended the copy. The events
+ * held for it are left to the hourly sweep (`stopSlackHistoryCopies`
+ * says why). Linking the pair again resumes it
+ * (`resumeSlackHistoryCopies`).
+ */
+export const failSlackHistoryCopy = (
+  copyId: string,
+  failure: ClosedLinkFailure,
+): Effect.Effect<boolean, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!uuidShape.test(copyId)) {
+      return false;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const ended = yield* drizzle
+      .update(slackHistoryCopies)
+      .set(failedCopy(failure))
+      .where(
+        and(
+          eq(slackHistoryCopies.id, copyId),
+          inArray(slackHistoryCopies.state, ["queued", "copying"]),
+          sql`not ${linkReceives(slackHistoryCopies.linkId)}`,
+        ),
+      )
+      .returning({ id: slackHistoryCopies.id })
+      .pipe(Effect.mapError(toDatabaseError));
+    return ended.length > 0;
+  }).pipe(Effect.withSpan("failSlackHistoryCopy"));
+
+/**
+ * Inside a step's transaction, after `lockLinked` answered nothing:
+ * whether the linked Slack channel is still open (not deleted, archived
+ * or gone), to tell a link turned off from a Slack channel closed. One
+ * statement by the Slack channel's key.
+ */
+const slackChannelOpen = (tx: Transaction, linked: LinkedChannel) =>
+  tx
+    .select({ id: slackChannels.id })
+    .from(slackChannels)
+    .where(
+      and(
+        eq(slackChannels.workspaceId, linked.workspaceId),
+        eq(slackChannels.slackChannelId, linked.slackChannelId),
+        eq(slackChannels.gone, false),
+        eq(slackChannels.isDeleted, false),
+        eq(slackChannels.isArchived, false),
+      ),
+    )
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map((rows) => rows.length > 0),
+    );
+
+/**
+ * Inside a step's transaction: ends copy `copyId` `failed` with `failure`
+ * (step 13), for a link the step found turned off or a Slack channel it
+ * found closed under the channel lock. One statement.
+ */
+const endCopy = (tx: Transaction, copyId: string, failure: ClosedLinkFailure) =>
+  tx
+    .update(slackHistoryCopies)
+    .set(failedCopy(failure))
+    .where(
+      and(
+        eq(slackHistoryCopies.id, copyId),
+        inArray(slackHistoryCopies.state, ["queued", "copying"]),
+      ),
+    )
+    .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+
+/**
+ * What a step's lock answers when the link moved since it was found
+ * (`SlackLinkChanged`: a channel's visibility, or its Slack channel made
+ * private while its Zeke channel is public), or a Slack person the step
+ * read is gone (`SlackPersonGone`): `changed`, so nothing is written and
+ * the server finds the link, and reads the people, again.
+ */
+const changedIfLinkMoved = <A, R>(
+  effect: Effect.Effect<A, DatabaseError | SlackLinkChanged | SlackPersonGone, R>,
+) =>
+  effect.pipe(
+    Effect.catchTags({
+      SlackLinkChanged: () => Effect.succeed("changed" as const),
+      SlackPersonGone: () => Effect.succeed("changed" as const),
+    }),
+  );
+
+/**
+ * Inside a step's transaction, with what `lockLinked` answered: `open`
+ * with the locked channel while the link receives messages; else the copy
+ * ends `failed` (`unlinked` for a link turned off or a workspace
+ * disconnected, `slack-channel-closed` for a Slack channel deleted,
+ * archived or gone) in the same transaction, so a step never writes into
+ * a link that no longer receives.
+ */
+const closedUnderLock = <C>(
+  tx: Transaction,
+  linked: LinkedChannel,
+  copyId: string,
+  channel: C | undefined | "changed",
+): Effect.Effect<
+  | { readonly kind: "open"; readonly channel: C }
+  | { readonly kind: "closed"; readonly failure: ClosedLinkFailure }
+  | { readonly kind: "changed" },
+  DatabaseError
+> =>
+  Effect.gen(function* () {
+    if (channel === "changed") {
+      return { kind: "changed" } as const;
+    }
+    if (channel !== undefined) {
+      return { kind: "open", channel } as const;
+    }
+    // The lock answers nothing for a link turned off and for a Slack
+    // channel closed alike: which one is read again.
+    const failure: ClosedLinkFailure = (yield* slackChannelOpen(tx, linked))
+      ? "unlinked"
+      : "slack-channel-closed";
+    yield* endCopy(tx, copyId, failure);
+    return { kind: "closed", failure } as const;
+  });
+
+/** What {@link startSlackHistoryCopy} did. */
+export type SlackHistoryStartOutcome =
+  /** The copy has its boundary and where it stops: its steps can run. */
+  | { readonly kind: "started" }
+  /** Nothing to copy: the copy is done, and `woken` are the events of its channel that waited. */
+  | {
+      readonly kind: "done";
+      readonly place: SlackWritePlace;
+      readonly woken: ReadonlyArray<string>;
+    }
+  /** Started or ended by another delivery. */
+  | { readonly kind: "stale" }
+  /** Its link no longer receives messages: the copy ended `failed` with `failure`. */
+  | { readonly kind: "closed"; readonly failure: ClosedLinkFailure }
+  /** The link moved since it was found (`SlackLinkChanged`): nothing written; find it again. */
+  | { readonly kind: "changed" };
+
+/**
+ * Starts the unstarted copy `copyId` from its link's boundary
+ * (`linked.boundaryTs`, read when the step found it): sets the copy's
+ * boundary and where it stops (180 days before now, `copyOldestTs`). A
+ * boundary with nothing to read (an empty Slack channel's `0.000000`) ends
+ * the copy `done`. A link with no boundary yet starts nothing (`stale`): the
+ * server waits for it. One transaction: the channel and the link, then
+ * the copy row, then, when it ends, the events that waited (the lock
+ * order of the top).
+ */
+export const startSlackHistoryCopy = (
+  linked: LinkedChannel,
+  copyId: string,
+): Effect.Effect<SlackHistoryStartOutcome, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const boundaryTs = linked.boundaryTs;
+    if (boundaryTs === null || !isSlackTs(boundaryTs)) {
+      return { kind: "stale" } as const;
+    }
+    const nowMillis = yield* Clock.currentTimeMillis;
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const closed = yield* closedUnderLock(
+          tx,
+          linked,
+          copyId,
+          yield* lockLinked(tx, linked, null).pipe(changedIfLinkMoved),
+        );
+        if (closed.kind !== "open") {
+          return closed;
+        }
+        const { channel } = closed;
+        const [copy] = yield* tx
+          .select({ fromTs: slackHistoryCopies.fromTs })
+          .from(slackHistoryCopies)
+          .where(
+            and(
+              eq(slackHistoryCopies.id, copyId),
+              eq(slackHistoryCopies.linkId, linked.linkId),
+              inArray(slackHistoryCopies.state, ["queued", "copying"]),
+              sql`${slackHistoryCopies.boundaryTs} is null`,
+            ),
+          )
+          .for("update")
+          .pipe(Effect.mapError(toDatabaseError));
+        if (copy === undefined) {
+          return { kind: "stale" } as const;
+        }
+        const oldestTs = copyOldestTs(boundaryTs, nowMillis);
+        if (oldestTs !== undefined) {
+          yield* tx
+            .update(slackHistoryCopies)
+            .set({
+              boundaryTs,
+              oldestTs,
+              version: sql`${slackHistoryCopies.version} + 1`,
+              movedAt: sql`now()`,
+            })
+            .where(eq(slackHistoryCopies.id, copyId))
+            .pipe(Effect.mapError(toDatabaseError));
+          return { kind: "started" } as const;
+        }
+        yield* tx
+          .update(slackHistoryCopies)
+          .set({
+            state: "done",
+            doneAt: sql`now()`,
+            version: sql`${slackHistoryCopies.version} + 1`,
+            movedAt: sql`now()`,
+          })
+          .where(eq(slackHistoryCopies.id, copyId))
+          .pipe(Effect.mapError(toDatabaseError));
+        const woken = yield* wakeHeld(tx, linked, "all");
+        return { kind: "done", place: placeOf(linked, channel.visibility), woken } as const;
+      }),
+    );
+  }).pipe(Effect.withSpan("startSlackHistoryCopy"));
+
+/**
+ * The `ts`es a running copy covers: its own once started, else the ones
+ * it will take when it starts from its link's boundary (as
+ * {@link startSlackHistoryCopy} does); `undefined` when it covers none or
+ * its link has no boundary yet (a live event is held until it has one).
+ */
+const rangeOf = (
+  copy: {
+    readonly top: number;
+    readonly boundaryTs: string | null;
+    readonly fromTs: string | null;
+    readonly oldestTs: string | null;
+  },
+  linked: LinkedChannel,
+  nowMillis: number,
+) => {
+  if (copy.boundaryTs !== null && copy.oldestTs !== null) {
+    return { ...copy, boundaryTs: copy.boundaryTs, oldestTs: copy.oldestTs };
+  }
+  if (linked.boundaryTs === null || !isSlackTs(linked.boundaryTs)) {
+    return undefined;
+  }
+  const oldestTs = copyOldestTs(linked.boundaryTs, nowMillis);
+  return oldestTs === undefined ? undefined : { ...copy, boundaryTs: linked.boundaryTs, oldestTs };
+};
+
+/** A running copy as the holds read it. */
+interface RunningCopy {
+  readonly top: number;
+  readonly boundaryTs: string | null;
+  readonly fromTs: string | null;
+  readonly oldestTs: string | null;
+  readonly walkTs: string | null;
+  readonly walkDone: boolean;
+  readonly threads: unknown;
+}
+
+/**
+ * The link's copies still to do, as the holds read them. One statement
+ * through `slack_history_copies_link_idx`.
+ */
+const runningCopiesOf = (db: Pick<Transaction, "select">, linked: LinkedChannel) =>
+  db
+    .select({
+      top: slackHistoryCopies.top,
+      boundaryTs: slackHistoryCopies.boundaryTs,
+      fromTs: slackHistoryCopies.fromTs,
+      oldestTs: slackHistoryCopies.oldestTs,
+      walkTs: slackHistoryCopies.walkTs,
+      walkDone: slackHistoryCopies.walkDone,
+      threads: slackHistoryCopies.threads,
+    })
+    .from(slackHistoryCopies)
+    .where(
+      and(
+        eq(slackHistoryCopies.linkId, linked.linkId),
+        inArray(slackHistoryCopies.state, ["queued", "copying"]),
+      ),
+    )
+    .pipe(Effect.mapError(toDatabaseError));
+
+/** Whether a running copy is to write message `ts` into its band (see `rangeOf`). */
+const writesTs = (copy: RunningCopy, linked: LinkedChannel, ts: string, nowMillis: number) => {
+  const range = rangeOf(copy, linked, nowMillis);
+  return range === undefined
+    ? copy.boundaryTs === null && linked.boundaryTs === null
+    : historySequenceOf(range, ts) !== undefined;
+};
+
+/**
+ * Whether a running copy has still to read every reply of the thread of
+ * parent `parentTs` (see the top): a parent its walk reaches (after
+ * `oldest_ts`, at or before the boundary) that the walk has not read yet,
+ * or whose thread it is still reading. A copy not started yet judges from
+ * its link's boundary, as its start will; one whose link has no boundary
+ * yet counts as pending (its live events are held for the boundary
+ * anyway).
+ */
+const readsThread = (
+  copy: RunningCopy,
+  linked: LinkedChannel,
+  parentTs: string,
+  nowMillis: number,
+) => {
+  const range = rangeOf(copy, linked, nowMillis);
+  if (range === undefined) {
+    return copy.boundaryTs === null && linked.boundaryTs === null;
+  }
+  if (isTsAfterTs(parentTs, range.boundaryTs) || !isTsAfterTs(parentTs, range.oldestTs)) {
+    return false;
+  }
+  const threads = Array.isArray(copy.threads) ? copy.threads.filter(isThread) : [];
+  if (threads.some((thread) => thread.ts === parentTs)) {
+    return true;
+  }
+  if (copy.walkDone) {
+    return false;
+  }
+  return copy.walkTs === null || isTsAfterTs(copy.walkTs, parentTs);
+};
+
+/**
+ * Whether a history copy of the link that still runs has yet to read
+ * every reply of the thread of parent `parentTs`: the live layer leaves
+ * every reply of such a thread to the copy (written in its band at or
+ * before the boundary, through the live write after it), and holds the
+ * events about them until the copy is done with the thread. One
+ * statement, without a lock: the hold that follows reads it again under
+ * the channel lock.
+ */
+export const slackHistoryReadsThread = (
+  linked: LinkedChannel,
+  parentTs: string,
+): Effect.Effect<boolean, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!isSlackTs(parentTs)) {
+      return false;
+    }
+    const nowMillis = yield* Clock.currentTimeMillis;
+    const running = yield* runningCopiesOf(drizzleOf(yield* Database), linked);
+    return running.some((copy) => readsThread(copy, linked, parentTs, nowMillis));
+  }).pipe(Effect.withSpan("slackHistoryReadsThread"));
+
+/** How long a held event waits before the hourly sweep sends it again whatever happened. */
+export const historyHoldHours = 6;
+
+/** The most live events that may be held for history copies in one workspace. */
+export const maxSlackHistoryHolds = 1000;
+
+/** What {@link holdSlackEventForHistory} did. */
+export type SlackHistoryHoldOutcome =
+  /** The event is held until the copy writes its message or reads its thread. */
+  | "held"
+  /** Nothing to wait for any more (the message is written, the thread read): work it at once. */
+  | "ready"
+  /** No copy that will write the message runs (or the link is gone): it will never come. */
+  | "not-copying"
+  /** {@link maxSlackHistoryHolds} events are held already: try the event again later. */
+  | "full";
+
+/**
+ * Holds the live event of inbox row `inboxId` (see the top) until a
+ * running copy of the linked channel writes Slack message `heldTs`
+ * (`message`) or reads every reply of the thread of parent `heldTs`
+ * (`thread`). One transaction, in the lock order: the channel and the
+ * link, a read of the link's running copies (and, for a message, of the
+ * map), the count, then the hold row and the inbox row, which is left
+ * `queued`, due {@link historyHoldHours} later, its lease ended and the
+ * try it took given back.
+ */
+export const holdSlackEventForHistory = (
+  linked: LinkedChannel,
+  input: {
+    readonly inboxId: string;
+    readonly heldTs: string;
+    readonly kind: (typeof slackHistoryHoldKinds)[number];
+  },
+): Effect.Effect<SlackHistoryHoldOutcome, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!uuidShape.test(input.inboxId) || !isSlackTs(input.heldTs)) {
+      return "not-copying";
+    }
+    const nowMillis = yield* Clock.currentTimeMillis;
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const channel = yield* lockLinked(tx, linked, null).pipe(changedIfLinkMoved);
+        if (channel === "changed") {
+          // The live layer finds the link again and decides afresh.
+          return "ready" as const;
+        }
+        if (channel === undefined) {
+          return "not-copying" as const;
+        }
+        const running = yield* runningCopiesOf(tx, linked);
+        if (input.kind === "thread") {
+          if (!running.some((copy) => readsThread(copy, linked, input.heldTs, nowMillis))) {
+            return "ready" as const;
+          }
+        } else {
+          if (!running.some((copy) => writesTs(copy, linked, input.heldTs, nowMillis))) {
+            return "not-copying" as const;
+          }
+          if ((yield* mappedIn(tx, linked, [input.heldTs])).length > 0) {
+            return "ready" as const;
+          }
+        }
+        const [counted] = yield* tx
+          .execute<{ readonly held: number }>(
+            sql`select count(*)::int as held from (
+              select 1 from ${slackHistoryHolds} as hold
+              join ${slackInbox} as row on row.id = hold.inbox_id and row.state = 'queued'
+              where hold.workspace_id = ${linked.workspaceId}::uuid
+                and hold.inbox_id <> ${input.inboxId}::uuid
+              limit ${maxSlackHistoryHolds}
+            ) as held`,
+            "objects",
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        if ((counted?.held ?? 0) >= maxSlackHistoryHolds) {
+          return "full" as const;
+        }
+        yield* tx
+          .insert(slackHistoryHolds)
+          .values({
+            inboxId: input.inboxId,
+            workspaceId: linked.workspaceId,
+            slackChannelId: linked.slackChannelId,
+            heldTs: input.heldTs,
+            kind: input.kind,
+          })
+          .onConflictDoUpdate({
+            target: slackHistoryHolds.inboxId,
+            set: {
+              slackChannelId: linked.slackChannelId,
+              heldTs: input.heldTs,
+              kind: input.kind,
+              createdAt: sql`now()`,
+            },
+          })
+          .pipe(Effect.mapError(toDatabaseError));
+        const held = yield* tx
+          .update(slackInbox)
+          .set({
+            nextTryAt: sql`now() + make_interval(hours => ${historyHoldHours})`,
+            attempts: sql`greatest(${slackInbox.attempts} - 1, 0)`,
+            leaseUntil: null,
+          })
+          .where(
+            and(
+              eq(slackInbox.id, input.inboxId),
+              eq(slackInbox.workspaceId, linked.workspaceId),
+              eq(slackInbox.state, "queued"),
+            ),
+          )
+          .returning({ id: slackInbox.id })
+          .pipe(Effect.mapError(toDatabaseError));
+        return held.length > 0 ? ("held" as const) : ("not-copying" as const);
+      }),
+    );
+  }).pipe(Effect.withSpan("holdSlackEventForHistory"));
+
+/**
+ * What a step releases: the events held for the messages it wrote
+ * (`messages`), and those held for threads it is done reading: every
+ * thread whose parent its walk has now passed (at or after `walkTs`, or
+ * all once `walkDone`) and that is not still in `threads`. `"all"` when
+ * the copy ends.
+ */
+type Released =
+  | "all"
+  | {
+      readonly messages: ReadonlyArray<string>;
+      readonly walkTs: string | null;
+      readonly walkDone: boolean;
+      readonly threads: ReadonlyArray<string>;
+    };
+
+/** The hold rows of `message` events for one of `messagesTs`. */
+const heldForMessages = (messagesTs: ReadonlyArray<string>) =>
+  messagesTs.length === 0
+    ? sql`false`
+    : and(
+        eq(slackHistoryHolds.kind, "message"),
+        inArray(slackHistoryHolds.heldTs, [...messagesTs]),
+      );
+
+/** The hold rows of `thread` events whose thread the walk passed and `threads` no longer holds. */
+const heldForThreadsDone = (
+  walkTs: string | null,
+  walkDone: boolean,
+  threads: ReadonlyArray<string>,
+) =>
+  !walkDone && walkTs === null
+    ? sql`false`
+    : and(
+        eq(slackHistoryHolds.kind, "thread"),
+        walkDone ? undefined : sql`${slackHistoryHolds.heldTs}::numeric >= ${walkTs}::numeric`,
+        threads.length === 0 ? undefined : notInArray(slackHistoryHolds.heldTs, [...threads]),
+      );
+
+/**
+ * Inside a step's transaction, holding the channel lock: the events of the
+ * linked channel `released` names leave their hold rows and are due now.
+ * Answers their inbox rows, for the server to send to the live queue once
+ * the transaction committed. Two statements through
+ * `slack_history_holds_held_idx`, at most {@link maxSlackHistoryHolds} rows.
+ */
+const wakeHeld = (
+  tx: Transaction,
+  linked: LinkedChannel,
+  released: Released,
+): Effect.Effect<ReadonlyArray<string>, DatabaseError> =>
+  Effect.gen(function* () {
+    const left = yield* tx
+      .delete(slackHistoryHolds)
+      .where(
+        and(
+          eq(slackHistoryHolds.workspaceId, linked.workspaceId),
+          eq(slackHistoryHolds.slackChannelId, linked.slackChannelId),
+          released === "all"
+            ? undefined
+            : or(
+                heldForMessages(released.messages),
+                heldForThreadsDone(released.walkTs, released.walkDone, released.threads),
+              ),
+        ),
+      )
+      .returning({ inboxId: slackHistoryHolds.inboxId })
+      .pipe(Effect.mapError(toDatabaseError));
+    if (left.length === 0) {
+      return [];
+    }
+    const woken = yield* tx
+      .update(slackInbox)
+      .set({ nextTryAt: sql`now()` })
+      .where(
+        and(
+          inArray(
+            slackInbox.id,
+            left.map((row) => row.inboxId),
+          ),
+          eq(slackInbox.state, "queued"),
+        ),
+      )
+      .returning({ id: slackInbox.id })
+      .pipe(Effect.mapError(toDatabaseError));
+    return woken.map((row) => row.id);
+  });
 
 /**
  * The Slack people `ids` name in the linked channel's workspace, with
- * the active member matched to each: one statement through
- * `slack_people`'s unique indexes, for a whole page of messages.
+ * the active member matched to each, for reading a page's texts (a
+ * mention of a matched member): one statement through `slack_people`'s
+ * unique indexes, for a whole page of messages. The author and reactors
+ * a step writes are read again under its lock (`saveSlackHistoryStep`).
  */
 export const findSlackAuthors = (
   linked: LinkedChannel,
@@ -234,6 +916,8 @@ export interface SlackHistoryMessage {
   readonly deleted: boolean;
   readonly openInSlackUrl: string | null;
   readonly clientMessageId: string;
+  /** Its text's version, for the order of later edits: `edited.ts`, else its `ts`. */
+  readonly versionTs: string;
   /** Its standard emoji reactions, by who reacted. */
   readonly reactions: ReadonlyArray<{ readonly emoji: string; readonly reactor: SlackAuthorRef }>;
 }
@@ -245,19 +929,30 @@ export type SlackHistoryStepOutcome =
       readonly place: SlackWritePlace;
       /** How many messages it wrote. */
       readonly copied: number;
-      /** The channel's latest change after it, or `null` when it wrote nothing. */
+      /**
+       * The channel's latest change after it, or `null` when it wrote
+       * nothing and does not tell; when it tells, the channel's latest
+       * change whatever it wrote.
+       */
       readonly change: number | null;
-      /** The lowest sequence of a main-list message it wrote, or `null` for none. */
+      /**
+       * When it tells, the lowest main-list sequence written since the last
+       * telling (by this step or earlier ones), or `null` for none; `null`
+       * when it does not tell.
+       */
       readonly lowestMainSequence: number | null;
-      /** The `ts` of each message it wrote that can be a thread's parent. */
-      readonly parentTses: ReadonlyArray<string>;
+      /** The inbox rows of the live events it released (or, done, every one of its channel). */
+      readonly woken: ReadonlyArray<string>;
       /** Whether to tell the rooms now: at most once a minute, and when the copy is done. */
       readonly tell: boolean;
       readonly done: boolean;
     }
   /** Another step saved first (a queue message delivered twice), or the copy ended. */
   | { readonly kind: "stale" }
-  | { readonly kind: "unlinked" };
+  /** Its link no longer receives messages: the copy ended `failed` with `failure`, nothing written. */
+  | { readonly kind: "closed"; readonly failure: ClosedLinkFailure }
+  /** The link moved since it was found (`SlackLinkChanged`): nothing written; find it again. */
+  | { readonly kind: "changed" };
 
 /** How often a copy tells the rooms at most while it runs (`told_at`). */
 const tellEverySeconds = 60;
@@ -271,12 +966,17 @@ const dateOfTs = (ts: string) => new Date(Number((tsMicros(ts) ?? 0n) / 1000n));
  * replies), and where the copy stands after it (`walkTs`, `threads`,
  * `done`).
  *
- * Statements: the channel and the link (two), the copy, the map's rows
+ * A link found turned off, or its Slack channel closed, under the
+ * channel lock ends the copy instead and writes nothing (`closed`).
+ *
+ * Statements: the channel, the step's authors and reactors (one, for
+ * share), the link, the Slack channel's row, the copy, the map's rows
  * for the step's `ts`es and parents, the latest change, one to resolve the
  * mentions of each text that has some, the main list's insert, the
  * replies' insert, the map's insert, at most two for reactions, one for
- * the threads' summaries, and the copy's update: about twelve, whatever
- * the number of messages, which the server bounds.
+ * the threads' summaries, the copy's update, and the wake of the live
+ * events that waited (one, and one more when any did): about fifteen,
+ * whatever the number of messages, which the server bounds.
  */
 export const saveSlackHistoryStep = (
   linked: LinkedChannel,
@@ -284,6 +984,12 @@ export const saveSlackHistoryStep = (
     readonly copyId: string;
     readonly version: number;
     readonly messages: ReadonlyArray<SlackHistoryMessage>;
+    /**
+     * The `ts`es of the step's messages of files alone, which Zeke does not
+     * carry yet: recorded as skipped in the map, as live does, so a reply
+     * to one settles at once and the copy of files finds it.
+     */
+    readonly skipped: ReadonlyArray<string>;
     readonly walkTs: string | null;
     readonly walkDone: boolean;
     readonly threads: ReadonlyArray<SlackHistoryThread>;
@@ -291,13 +997,23 @@ export const saveSlackHistoryStep = (
   },
 ): Effect.Effect<SlackHistoryStepOutcome, DatabaseError, Database> =>
   Effect.gen(function* () {
+    const people = input.messages.flatMap((message) => [
+      ...(message.author === null ? [] : [message.author.slackPersonId]),
+      ...message.reactions.map((reaction) => reaction.reactor.slackPersonId),
+    ]);
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const channel = yield* lockLinked(tx, linked, null);
-        if (channel === undefined) {
-          return { kind: "unlinked" } as const;
+        const closed = yield* closedUnderLock(
+          tx,
+          linked,
+          input.copyId,
+          yield* lockLinkedWithAuthors(tx, linked, null, people).pipe(changedIfLinkMoved),
+        );
+        if (closed.kind !== "open") {
+          return closed;
         }
+        const { channel } = closed;
         const [copy] = yield* tx
           .select({
             top: slackHistoryCopies.top,
@@ -306,6 +1022,9 @@ export const saveSlackHistoryStep = (
             oldestTs: slackHistoryCopies.oldestTs,
             state: slackHistoryCopies.state,
             version: slackHistoryCopies.version,
+            untoldLowest: slackHistoryCopies.untoldLowest,
+            tellDue: sql<boolean>`${slackHistoryCopies.toldAt} is null
+              or ${slackHistoryCopies.toldAt} < now() - make_interval(secs => ${tellEverySeconds})`,
           })
           .from(slackHistoryCopies)
           .where(
@@ -320,16 +1039,37 @@ export const saveSlackHistoryStep = (
           copy === undefined ||
           copy.version !== input.version ||
           copy.state === "done" ||
-          copy.state === "failed"
+          copy.state === "failed" ||
+          copy.boundaryTs === null ||
+          copy.oldestTs === null
         ) {
           return { kind: "stale" } as const;
         }
+        const range = { ...copy, boundaryTs: copy.boundaryTs, oldestTs: copy.oldestTs };
         const wanted = input.messages.flatMap((message) => {
-          const sequence = historySequenceOf(copy, message.ts);
+          const sequence = historySequenceOf(range, message.ts);
           return sequence === undefined ? [] : [{ message, sequence }];
         });
-        const written = yield* writeCopied(tx, linked, channel.kind, wanted);
-        const [moved] = yield* tx
+        const written = yield* writeCopied(tx, linked, channel.kind, wanted, channel.authors);
+        yield* recordSkipped(
+          tx,
+          linked,
+          input.skipped.filter((ts) => historySequenceOf(range, ts) !== undefined),
+        );
+        // The lowest main-list sequence written since the last telling: a
+        // step that does not tell keeps it for the one that does.
+        const untold =
+          copy.untoldLowest === null
+            ? written.lowestMainSequence
+            : written.lowestMainSequence === null
+              ? copy.untoldLowest
+              : Math.min(copy.untoldLowest, written.lowestMainSequence);
+        const tell = input.done || (copy.tellDue && (written.copied > 0 || untold !== null));
+        // Telling covers every change up to now: the channel's latest when
+        // this step wrote nothing (a copy done after steps that did not tell).
+        const change =
+          !tell || written.change !== null ? written.change : yield* latestChangeNow(tx, linked);
+        yield* tx
           .update(slackHistoryCopies)
           .set({
             walkTs: input.walkTs,
@@ -340,22 +1080,31 @@ export const saveSlackHistoryStep = (
             copiedCount: sql`${slackHistoryCopies.copiedCount} + ${written.copied}`,
             version: sql`${slackHistoryCopies.version} + 1`,
             movedAt: sql`now()`,
-            toldAt: sql`case when ${input.done} or (${written.copied > 0} and (
-                ${slackHistoryCopies.toldAt} is null
-                or ${slackHistoryCopies.toldAt} < now() - make_interval(secs => ${tellEverySeconds})))
-              then now() else ${slackHistoryCopies.toldAt} end`,
+            toldAt: tell ? sql`now()` : sql`${slackHistoryCopies.toldAt}`,
+            untoldLowest: tell ? null : untold,
           })
           .where(eq(slackHistoryCopies.id, input.copyId))
-          .returning({ tell: sql<boolean>`${slackHistoryCopies.toldAt} = now()` })
           .pipe(Effect.mapError(toDatabaseError));
+        const woken = yield* wakeHeld(
+          tx,
+          linked,
+          input.done
+            ? "all"
+            : {
+                messages: [...written.writtenTses, ...input.skipped],
+                walkTs: input.walkTs,
+                walkDone: input.walkDone,
+                threads: input.threads.map((thread) => thread.ts),
+              },
+        );
         const outcome: SlackHistoryStepOutcome = {
           kind: "saved",
           place: placeOf(linked, channel.visibility),
           copied: written.copied,
-          change: written.change,
-          lowestMainSequence: written.lowestMainSequence,
-          parentTses: written.parentTses,
-          tell: moved?.tell === true,
+          change,
+          lowestMainSequence: tell ? untold : null,
+          woken,
+          tell,
           done: input.done,
         };
         return outcome;
@@ -363,19 +1112,58 @@ export const saveSlackHistoryStep = (
     );
   }).pipe(Effect.withSpan("saveSlackHistoryStep"));
 
+/**
+ * The map rows of messages Zeke does not carry (files alone): no message,
+ * a `skipped_at`, unless the map knows the `ts` already (step 15). One
+ * statement at most.
+ */
+const recordSkipped = (tx: Transaction, linked: LinkedChannel, tses: ReadonlyArray<string>) =>
+  tses.length === 0
+    ? Effect.void
+    : tx
+        .insert(slackMessages)
+        .values(
+          tses.map((slackTs) => ({
+            workspaceId: linked.workspaceId,
+            slackChannelId: linked.slackChannelId,
+            channelId: linked.channelId,
+            slackTs,
+            messageId: null,
+            origin: "slack" as const,
+            skippedAt: sql`now()`,
+          })),
+        )
+        .onConflictDoNothing()
+        .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+
+/** The channel's latest change now, inside the step's transaction. One statement. */
+const latestChangeNow = (tx: Transaction, linked: LinkedChannel) =>
+  tx
+    .execute<{ readonly change: string | number | null }>(
+      sql`select ${latestChangeOf(linked.workspaceId, linked.channelId)} as change`,
+      "objects",
+    )
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map(([row]) =>
+        row?.change === null || row?.change === undefined ? null : Number(row.change),
+      ),
+    );
+
 /** The writes of a step's messages; see {@link saveSlackHistoryStep}. */
 const writeCopied = (
   tx: Transaction,
   linked: LinkedChannel,
   kind: ChannelKind,
   wanted: ReadonlyArray<{ readonly message: SlackHistoryMessage; readonly sequence: number }>,
+  authors: ReadonlyMap<string, string | null>,
 ) =>
   Effect.gen(function* () {
     const none = {
       copied: 0,
       change: null,
       lowestMainSequence: null,
-      parentTses: [] as ReadonlyArray<string>,
+      writtenTses: [] as ReadonlyArray<string>,
     };
     if (wanted.length === 0) {
       return none;
@@ -412,7 +1200,8 @@ const writeCopied = (
         workspaceId: linked.workspaceId,
         channelId: linked.channelId,
         sequence,
-        authorUserId: message.author?.matchedUserId ?? null,
+        authorUserId:
+          message.author === null ? null : (authors.get(message.author.slackPersonId) ?? null),
         clientMessageId: message.clientMessageId,
         text: message.deleted ? "" : message.text,
         kind: "text" as const,
@@ -505,6 +1294,7 @@ const writeCopied = (
         writtenMessages.map(({ message }) => ({
           workspaceId: linked.workspaceId,
           slackChannelId: linked.slackChannelId,
+          channelId: linked.channelId,
           slackTs: message.ts,
           messageId: inserted.get(message.ts)?.id ?? null,
           origin: "slack" as const,
@@ -512,10 +1302,11 @@ const writeCopied = (
             message.openInSlackUrl !== null && message.openInSlackUrl.startsWith("https://")
               ? message.openInSlackUrl
               : null,
+          versionTs: isSlackTs(message.versionTs) ? message.versionTs : null,
         })),
       )
       .pipe(Effect.mapError(toDatabaseError));
-    yield* writeReactions(tx, linked, writtenMessages, inserted);
+    yield* writeReactions(tx, linked, writtenMessages, inserted, authors);
     const summaries = yield* countCopiedReplies(tx, linked, repliesWritten, () => {
       change += 1;
       return change;
@@ -533,27 +1324,26 @@ const writeCopied = (
       copied: inserted.size,
       change: summaries > 0 || inserted.size > 0 ? change : null,
       lowestMainSequence,
-      parentTses: writtenMessages
-        .filter(({ message }) => message.threadTs === null)
-        .map(({ message }) => message.ts),
+      writtenTses: writtenMessages.map(({ message }) => message.ts),
     };
   });
 
 /**
- * The reactions of the messages a step wrote: a matched member's as their
- * own `message_reactions` row, someone only in Slack's as a
- * `slack_reactions` row, at most `maxReactionsPerMessage` emoji per
- * message. Two statements at most.
+ * The reactions of the messages a step wrote: every one a `slack_reactions`
+ * row keyed by its Slack person, counting as the member matched and
+ * active at the write (`authors`, `user_id`; none for someone only in
+ * Slack), as live reactions are (`setSlackReaction`), at most
+ * `maxReactionsPerMessage` emoji per message. One statement.
  */
 const writeReactions = (
   tx: Transaction,
   linked: LinkedChannel,
   written: ReadonlyArray<{ readonly message: SlackHistoryMessage }>,
   inserted: ReadonlyMap<string, { readonly id: string }>,
+  authors: ReadonlyMap<string, string | null>,
 ) =>
   Effect.gen(function* () {
-    const memberRows = new Map<string, typeof messageReactions.$inferInsert>();
-    const slackRows = new Map<string, typeof slackReactions.$inferInsert>();
+    const rows = new Map<string, typeof slackReactions.$inferInsert>();
     for (const { message } of written) {
       const messageId = inserted.get(message.ts)?.id;
       if (messageId === undefined || message.deleted) {
@@ -565,37 +1355,24 @@ const writeReactions = (
           continue;
         }
         emoji.add(reaction.emoji);
-        const base = {
+        const { slackPersonId } = reaction.reactor;
+        rows.set(`${messageId} ${reaction.emoji} ${slackPersonId}`, {
           workspaceId: linked.workspaceId,
           channelId: linked.channelId,
           messageId,
           emoji: reaction.emoji,
-        };
-        const { matchedUserId, slackPersonId } = reaction.reactor;
-        if (matchedUserId === null) {
-          slackRows.set(`${messageId} ${reaction.emoji} ${slackPersonId}`, {
-            ...base,
-            slackPersonId,
-          });
-        } else {
-          memberRows.set(`${messageId} ${reaction.emoji} ${matchedUserId}`, {
-            ...base,
-            userId: matchedUserId,
-          });
-        }
+          slackPersonId,
+          userId: authors.get(slackPersonId) ?? null,
+          removed: false,
+          // No event applied yet: a later event of the reaction applies.
+          eventTs: null,
+        });
       }
     }
-    if (memberRows.size > 0) {
-      yield* tx
-        .insert(messageReactions)
-        .values([...memberRows.values()])
-        .onConflictDoNothing()
-        .pipe(Effect.mapError(toDatabaseError));
-    }
-    if (slackRows.size > 0) {
+    if (rows.size > 0) {
       yield* tx
         .insert(slackReactions)
-        .values([...slackRows.values()])
+        .values([...rows.values()])
         .onConflictDoNothing()
         .pipe(Effect.mapError(toDatabaseError));
     }
@@ -633,7 +1410,9 @@ const countCopiedReplies = (
       const newest = ofParent.toSorted((left, right) => right.sequence - left.sequence);
       const last = newest[0];
       const repliers = [
-        ...new Set(newest.flatMap((reply) => (reply.authorUserId === null ? [] : [reply.authorUserId]))),
+        ...new Set(
+          newest.flatMap((reply) => (reply.authorUserId === null ? [] : [reply.authorUserId])),
+        ),
       ].slice(0, maxRecentRepliers);
       return sql`(${parentId}::uuid, ${ofParent.length}::int, ${last?.sequence ?? 0}::bigint,
         ${last?.createdAt ?? new Date(0)}::timestamptz, ${sql`array[${sql.join(
@@ -683,10 +1462,12 @@ const stuckAfterMinutes = 10;
  * lost to a deploy, a copy waiting for someone who can read the channel,
  * or for Slack's pause), whose link is active: the hourly sweep sends
  * them to the history queue again. At most `limit`, oldest first, through
- * `slack_history_copies_due_idx`.
+ * `slack_history_copies_due_idx`. `onlyWorkspaceIds` keeps it to those
+ * workspaces (tests share one Postgres).
  */
 export const listStuckSlackHistoryCopies = (input: {
   readonly limit: number;
+  readonly onlyWorkspaceIds?: ReadonlyArray<string>;
 }): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
@@ -700,10 +1481,13 @@ export const listStuckSlackHistoryCopies = (input: {
       .where(
         and(
           inArray(slackHistoryCopies.state, ["queued", "copying"]),
-          lt(
-            slackHistoryCopies.movedAt,
-            sql`now() - make_interval(mins => ${stuckAfterMinutes})`,
-          ),
+          lt(slackHistoryCopies.movedAt, sql`now() - make_interval(mins => ${stuckAfterMinutes})`),
+          input.onlyWorkspaceIds === undefined
+            ? undefined
+            : inArray(
+                slackHistoryCopies.workspaceId,
+                input.onlyWorkspaceIds.filter((id) => uuidShape.test(id)),
+              ),
         ),
       )
       .orderBy(asc(slackHistoryCopies.movedAt))

@@ -1,9 +1,12 @@
-import { type AnyColumn, and, eq, gte, sql } from "drizzle-orm";
-import { Clock, Effect } from "effect";
+import { type AnyColumn, and, eq, gte, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { Effect } from "effect";
 import { type Transaction, toDatabaseError } from "./Database.ts";
 import type { ChannelScope } from "./channels.ts";
 import { readLatestSequence } from "./messageRows.ts";
-import { channelMembers, messages, slackHistoryCopies } from "./schema.ts";
+import { channelMembers, messages, slackHistoryCopies, slackHistoryFailures } from "./schema.ts";
+
+const slackHistoryFailureValues: ReadonlyArray<(typeof slackHistoryFailures)[number]> =
+  slackHistoryFailures;
 
 /**
  * The sequences a Slack history copy writes into, reserved when a channel
@@ -117,67 +120,71 @@ export const historySequenceOf = (
 };
 
 /**
+ * The later of a copy's `fromTs` and `oldestTs`: its band takes only what
+ * is after it (exclusive). For the copy, the progress it shows and the
+ * server's reads.
+ */
+export const copyLowerTs = (copy: {
+  readonly fromTs: string | null;
+  readonly oldestTs: string;
+}): string =>
+  copy.fromTs !== null && isTsAfterTs(copy.fromTs, copy.oldestTs) ? copy.fromTs : copy.oldestTs;
+
+/**
+ * Where a copy up to `boundaryTs` reads down to: 180 days before
+ * `nowMillis` or as far as the band holds below the boundary, whichever
+ * is later. Answers the copy's `oldestTs` (exclusive), or `undefined`
+ * when there is nothing to read at all (an empty channel's `0.000000`, or
+ * a boundary not of Slack's shape). A copy whose `fromTs` is at or after
+ * its boundary still runs: it copies nothing into its band, but it reads
+ * the threads of earlier messages for replies posted since (see
+ * `slackHistory.ts`).
+ */
+export const copyOldestTs = (boundaryTs: string, nowMillis: number): string | undefined => {
+  const boundary = tsMicros(boundaryTs);
+  if (boundary === undefined) {
+    return undefined;
+  }
+  const now = BigInt(nowMillis) * 1000n;
+  const daysBack = now - BigInt(historyCopyDays * 86_400) * microsPerSecond;
+  // The band holds 2^44 - 2 microseconds below the boundary at most.
+  const bandBottom = boundary - BigInt(historyBand - 2);
+  const oldest = daysBack > bandBottom ? daysBack : bandBottom;
+  return boundary <= oldest ? undefined : microsTs(oldest);
+};
+
+/**
  * Inside a link's transaction, after the channel row's lock: reserves the
  * band for copying the Slack channel's messages from after `fromTs` (all
- * of them when `null`) up to `boundaryTs`, at most
+ * of them when `null`) up to the link's boundary, at most
  * {@link historyCopyDays} back, and records the copy. Answers its id, or
- * `null` when there is nothing to copy (an empty Slack channel, or nothing
- * after `fromTs`). Four statements: the latest sequence, the hidden row,
- * the read positions, the copy.
+ * `null` when the band does not fit (`no-room`).
+ *
+ * The link commits with no boundary: the server reads the Slack channel's
+ * newest message after the commit (`saveSlackLinkBoundary`), and live
+ * events wait for it. The band is reserved all the same, now, under this
+ * lock, and the copy starts once its link has a boundary
+ * (`startSlackHistoryCopy`), however long the read takes (the hourly
+ * sweep reads a failed one again); a boundary with nothing after `fromTs`
+ * (an empty channel's `0.000000` among them) ends the copy with nothing
+ * copied.
+ *
+ * Four statements, in the lock order (the copy row before the channel's
+ * messages): the latest sequence, the copy, the hidden row, the read
+ * positions.
  */
 export const reserveSlackHistory = (
   tx: Transaction,
   scope: ChannelScope,
   input: {
     readonly linkId: string;
-    readonly boundaryTs: string | null;
     readonly fromTs: string | null;
   },
 ) =>
   Effect.gen(function* () {
-    const boundary = input.boundaryTs === null ? undefined : tsMicros(input.boundaryTs);
-    if (input.boundaryTs === null || boundary === undefined) {
-      return null;
-    }
-    const now = BigInt(yield* Clock.currentTimeMillis) * 1000n;
-    const daysBack = now - BigInt(historyCopyDays * 86_400) * microsPerSecond;
-    // The band holds 2^44 - 2 microseconds below the boundary at most.
-    const bandBottom = boundary - BigInt(historyBand - 2);
-    const oldest = daysBack > bandBottom ? daysBack : bandBottom;
-    const from = input.fromTs === null ? undefined : tsMicros(input.fromTs);
-    const lower = from !== undefined && from > oldest ? from : oldest;
-    if (boundary <= lower) {
-      return null;
-    }
     const latest = yield* readLatestSequence(tx, scope);
     const top = latest + historyBand;
     const noRoom = top > maxSequenceForBand;
-    if (!noRoom) {
-      yield* tx
-        .insert(messages)
-        .values({
-          workspaceId: scope.workspaceId,
-          channelId: scope.channelId,
-          sequence: top,
-          authorUserId: null,
-          clientMessageId: sql`gen_random_uuid()`,
-          text: "",
-          kind: "text",
-          deletedAt: sql`now()`,
-        })
-        .pipe(Effect.mapError(toDatabaseError));
-      yield* tx
-        .update(channelMembers)
-        .set({ lastReadSequence: top })
-        .where(
-          and(
-            eq(channelMembers.workspaceId, scope.workspaceId),
-            eq(channelMembers.channelId, scope.channelId),
-            gte(channelMembers.lastReadSequence, latest),
-          ),
-        )
-        .pipe(Effect.mapError(toDatabaseError));
-    }
     const [copy] = yield* tx
       .insert(slackHistoryCopies)
       .values({
@@ -185,9 +192,7 @@ export const reserveSlackHistory = (
         linkId: input.linkId,
         channelId: scope.channelId,
         top: noRoom ? latest + 1 : top,
-        boundaryTs: input.boundaryTs,
         fromTs: input.fromTs,
-        oldestTs: microsTs(oldest),
         ...(noRoom ? { state: "failed" as const, failure: "no-room" as const } : {}),
       })
       .returning({ id: slackHistoryCopies.id })
@@ -195,7 +200,133 @@ export const reserveSlackHistory = (
     if (copy === undefined) {
       return yield* Effect.die(new Error("Recording a history copy returned no row."));
     }
-    return noRoom ? null : copy.id;
+    if (noRoom) {
+      return null;
+    }
+    yield* tx
+      .insert(messages)
+      .values({
+        workspaceId: scope.workspaceId,
+        channelId: scope.channelId,
+        sequence: top,
+        authorUserId: null,
+        clientMessageId: sql`gen_random_uuid()`,
+        text: "",
+        kind: "text",
+        deletedAt: sql`now()`,
+      })
+      .pipe(Effect.mapError(toDatabaseError));
+    yield* tx
+      .update(channelMembers)
+      .set({ lastReadSequence: top })
+      .where(
+        and(
+          eq(channelMembers.workspaceId, scope.workspaceId),
+          eq(channelMembers.channelId, scope.channelId),
+          gte(channelMembers.lastReadSequence, latest),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return copy.id;
+  });
+
+/** What a copy's row becomes when it ends `failed` with `failure`. */
+export const failedCopy = (failure: (typeof slackHistoryFailures)[number]) => ({
+  state: "failed" as const,
+  failure,
+  version: sql`${slackHistoryCopies.version} + 1`,
+  movedAt: sql`now()`,
+});
+
+/**
+ * Inside a write that holds the links `linkIds` (step 12 of the lock
+ * order): their history copies still to do (or waiting for a boundary)
+ * end `failed` with `failure`, so no step copies more (a step finds them
+ * done with, `findSlackHistoryCopy`). Every write that turns a link off
+ * calls it, in the same transaction. The live events that waited for
+ * them are left to the hourly sweep, which sends them again once due, and
+ * the live layer then drops what it cannot place (or a copy resumed by
+ * linking the pair again wakes them first). One statement through
+ * `slack_history_copies_link_idx` (step 13).
+ */
+export const stopSlackHistoryCopies = (
+  tx: Transaction,
+  linkIds: ReadonlyArray<string>,
+  failure: (typeof slackHistoryFailures)[number],
+) =>
+  linkIds.length === 0
+    ? Effect.void
+    : tx
+        .update(slackHistoryCopies)
+        .set(failedCopy(failure))
+        .where(
+          and(
+            inArray(slackHistoryCopies.linkId, [...linkIds]),
+            inArray(slackHistoryCopies.state, ["queued", "copying"]),
+          ),
+        )
+        .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+
+/**
+ * The failures a copy comes back from when the same pair is linked again:
+ * its link was turned off, or its Slack channel closed, while it ran.
+ * `now-private` and `no-room` are for good.
+ */
+const resumableFailures = ["unlinked", "slack-channel-closed"] as const;
+
+/**
+ * Inside the transaction that links a pair again, after its link row
+ * (step 12): the link's copies that a turn-off stopped
+ * ({@link resumableFailures}) go on. One that had started copies on in
+ * its own band, below every later one, so its messages keep Slack's
+ * order: `copying` again, and answered for the server to queue. One that
+ * never started wrote nothing: it is deleted, and answered as where the
+ * new copy starts from instead (`fromTs`, the earliest of them; `null`
+ * for all of the channel), so its range is not lost; `undefined` when
+ * there is none. Two statements through `slack_history_copies_link_idx`
+ * (step 13).
+ */
+export const resumeSlackHistoryCopies = (tx: Transaction, linkId: string) =>
+  Effect.gen(function* () {
+    const resumed = yield* tx
+      .update(slackHistoryCopies)
+      .set({
+        state: "copying",
+        failure: null,
+        version: sql`${slackHistoryCopies.version} + 1`,
+        movedAt: sql`now()`,
+      })
+      .where(
+        and(
+          eq(slackHistoryCopies.linkId, linkId),
+          eq(slackHistoryCopies.state, "failed"),
+          inArray(slackHistoryCopies.failure, [...resumableFailures]),
+          isNotNull(slackHistoryCopies.boundaryTs),
+        ),
+      )
+      .returning({ id: slackHistoryCopies.id })
+      .pipe(Effect.mapError(toDatabaseError));
+    const unstarted = yield* tx
+      .delete(slackHistoryCopies)
+      .where(
+        and(
+          eq(slackHistoryCopies.linkId, linkId),
+          eq(slackHistoryCopies.state, "failed"),
+          inArray(slackHistoryCopies.failure, [...resumableFailures]),
+          isNull(slackHistoryCopies.boundaryTs),
+        ),
+      )
+      .returning({ fromTs: slackHistoryCopies.fromTs })
+      .pipe(Effect.mapError(toDatabaseError));
+    let fromTs: string | null | undefined = undefined;
+    for (const copy of unstarted) {
+      if (fromTs === undefined || copy.fromTs === null) {
+        fromTs = copy.fromTs;
+      } else if (fromTs !== null && isTsAfterTs(fromTs, copy.fromTs)) {
+        fromTs = copy.fromTs;
+      }
+    }
+    return { resumedIds: resumed.map((row) => row.id), fromTs };
   });
 
 /** How a link's history copy stands, as the channel list and the Channels tab read it. */
@@ -211,6 +342,8 @@ export interface SlackHistoryStatus {
   readonly percent: number;
   /** When the oldest message copied so far was sent (ISO 8601), or `null` before the first. */
   readonly since: string | null;
+  /** Why a `failed` copy stopped; absent otherwise. */
+  readonly failure?: (typeof slackHistoryFailures)[number];
 }
 
 /**
@@ -220,7 +353,8 @@ export interface SlackHistoryStatus {
  */
 export const latestHistoryOf = (linkId: AnyColumn) =>
   sql<unknown>`(select json_build_object(
-      'state', copy.state, 'boundaryTs', copy.boundary_ts, 'fromTs', copy.from_ts,
+      'state', copy.state, 'failure', copy.failure, 'boundaryTs', copy.boundary_ts,
+      'fromTs', copy.from_ts,
       'oldestTs', copy.oldest_ts, 'walkTs', copy.walk_ts, 'walkDone', copy.walk_done)
     from ${slackHistoryCopies} as copy
     where copy.link_id = ${linkId}
@@ -231,20 +365,25 @@ const isStoredCopy = (
   value: unknown,
 ): value is {
   readonly state: string;
-  readonly boundaryTs: string;
+  readonly boundaryTs: string | null;
   readonly fromTs: string | null;
-  readonly oldestTs: string;
+  readonly oldestTs: string | null;
   readonly walkTs: string | null;
   readonly walkDone?: boolean;
+  readonly failure?: unknown;
 } =>
   typeof value === "object" &&
   value !== null &&
   "state" in value &&
   typeof value.state === "string" &&
   "boundaryTs" in value &&
-  typeof value.boundaryTs === "string" &&
+  (value.boundaryTs === null || typeof value.boundaryTs === "string") &&
   "oldestTs" in value &&
-  typeof value.oldestTs === "string";
+  (value.oldestTs === null || typeof value.oldestTs === "string") &&
+  "fromTs" in value &&
+  (value.fromTs === null || typeof value.fromTs === "string") &&
+  "walkTs" in value &&
+  (value.walkTs === null || typeof value.walkTs === "string");
 
 /** What {@link latestHistoryOf} read, as a status; `null` for a link with no copy. */
 export const historyStatusOf = (value: unknown): SlackHistoryStatus | null => {
@@ -252,28 +391,31 @@ export const historyStatusOf = (value: unknown): SlackHistoryStatus | null => {
     return null;
   }
   const walk = value.walkTs === null ? undefined : tsMicros(value.walkTs);
-  const since =
-    walk === undefined ? null : new Date(Number(walk / 1000n)).toISOString();
+  const since = walk === undefined ? null : new Date(Number(walk / 1000n)).toISOString();
   if (value.state === "done") {
     return { state: "done", percent: 100, since };
   }
   if (value.state === "failed") {
-    return { state: "failed", percent: 0, since };
+    const failure = slackHistoryFailureValues.find((known) => known === value.failure);
+    return failure === undefined
+      ? { state: "failed", percent: 0, since }
+      : { state: "failed", percent: 0, since, failure };
+  }
+  if (value.boundaryTs === null || value.oldestTs === null) {
+    // Waiting for the link's boundary.
+    return { state: "copying", percent: 0, since };
   }
   const boundary = tsMicros(value.boundaryTs);
-  const oldest = tsMicros(value.oldestTs);
-  const from = value.fromTs === null ? undefined : tsMicros(value.fromTs);
+  const lower = tsMicros(copyLowerTs({ fromTs: value.fromTs, oldestTs: value.oldestTs }));
   if (value.walkDone === true) {
     // Only threads' replies are left.
     return { state: "copying", percent: 99, since };
   }
-  if (boundary === undefined || oldest === undefined || walk === undefined) {
+  if (boundary === undefined || lower === undefined || walk === undefined) {
     return { state: "copying", percent: 0, since };
   }
-  const lower = from !== undefined && from > oldest ? from : oldest;
   const whole = boundary - lower;
   const covered = boundary - walk;
-  const percent =
-    whole <= 0n ? 0 : Math.min(99, Math.max(0, Number((covered * 100n) / whole)));
+  const percent = whole <= 0n ? 0 : Math.min(99, Math.max(0, Number((covered * 100n) / whole)));
   return { state: "copying", percent, since };
 };

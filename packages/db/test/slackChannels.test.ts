@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { and, eq, type SQL, sql } from "drizzle-orm";
+import { and, eq, isNull, type SQL, sql } from "drizzle-orm";
 import { Deferred, Effect, Fiber } from "effect";
 import { channelListQuery } from "../src/channels.ts";
 import { Database, drizzleOf, inTransaction, toDatabaseError } from "../src/Database.ts";
@@ -439,7 +439,11 @@ describe("linking", () => {
           const created = listed.find((entry) => entry.id === made.channelId);
           assert.strictEqual(created?.name, "hiring-team");
           assert.strictEqual(created?.visibility, "private");
-          assert.deepStrictEqual(created?.slack, { channelName: "Hiring Team", history: null });
+          // Its history copy waits for the boundary the server reads next.
+          assert.deepStrictEqual(created?.slack, {
+            channelName: "Hiring Team",
+            history: { state: "copying", percent: 0, since: null },
+          });
           assert.isNull(listed.find((entry) => entry.isGeneral)?.slack);
 
           // The link commits with no boundary: the server reads it next.
@@ -476,8 +480,9 @@ describe("linking", () => {
             id: made.linkId,
             channel: { id: made.channelId, name: "hiring-team", visibility: "private" },
             attention: null,
-            // A boundary older than 180 days leaves nothing to copy.
-            history: null,
+            // Its copy is queued: its first step finds nothing to copy, the
+            // boundary being older than 180 days.
+            history: { state: "copying", percent: 0, since: null },
           });
           // The member is in the new channel, so the private row is theirs to see.
           assert.deepStrictEqual(
@@ -662,10 +667,13 @@ describe("unlinking", () => {
             (entry) => entry.id === made.channelId,
           );
           assert.isNull(listed?.slack);
-          const [kept] = yield* drizzle
-            .select({ count: sql<number>`count(*)::int` })
-            .from(messages)
-            .where(eq(messages.channelId, made.channelId));
+          const [kept] = yield* (
+            drizzle
+              .select({ count: sql<number>`count(*)::int` })
+              .from(messages)
+              // The history band's hidden row left out.
+              .where(and(eq(messages.channelId, made.channelId), isNull(messages.deletedAt)))
+          );
           assert.strictEqual(kept?.count, 1);
           assert.isUndefined(
             yield* findLinkedChannel({ teamId: team.teamId, slackChannelId: "C0000DES01" }),
@@ -1174,7 +1182,8 @@ describe("channel events", () => {
           assert.isNull(row.link?.attention);
           assert.deepStrictEqual(
             (yield* listChannelsOf(owner)).find((entry) => entry.id === made.channelId)?.slack,
-            { channelName: "recruiting", history: null },
+            // Linked with no boundary yet: its copy waits for one.
+            { channelName: "recruiting", history: { state: "copying", percent: 0, since: null } },
           );
 
           const unknown = yield* applySlackChannelEvent({

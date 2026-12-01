@@ -110,8 +110,29 @@ export const slackInboxStates = ["queued", "done", "failed"] as const;
  */
 export const slackHistoryStates = ["queued", "copying", "done", "failed"] as const;
 
-/** Why a Slack history copy failed (`slack_history_copies.failure`). */
-export const slackHistoryFailures = ["no-room"] as const;
+/**
+ * Why a Slack history copy failed (`slack_history_copies.failure`):
+ * `no-room`, its band does not fit the channel's sequences; `now-private`,
+ * its link was turned off because the Slack channel became private while
+ * linked to a public channel (`unlinkNowPrivateLinks`); `unlinked`, its
+ * link was turned off any other way (an unlink, a disconnect, another
+ * link taking the Slack channel); `slack-channel-closed`, its Slack
+ * channel was deleted, archived or gone. A failed copy copies nothing
+ * more, even should the link be active again: linking the pair again
+ * starts a copy of its own from where live sync stopped.
+ */
+export const slackHistoryFailures = [
+  "no-room",
+  "now-private",
+  "unlinked",
+  "slack-channel-closed",
+] as const;
+
+/**
+ * What a held live event waits for (`slack_history_holds.kind`): the copy
+ * writing one message, or reading every reply of one thread.
+ */
+export const slackHistoryHoldKinds = ["message", "thread"] as const;
 
 /** Where a message of a linked channel was first written (`slack_messages.origin`). */
 export const slackMessageOrigins = ["slack", "zeke"] as const;
@@ -2184,15 +2205,21 @@ export const slackReactions = pgTable(
  *   hidden row sits there, so live messages take sequences above it, and
  *   every copied message takes `top - 1 - (boundary - ts)` in Slack
  *   microseconds, below it and in Slack's order (`historySequenceOf`).
- * - `boundary_ts` is the newest Slack `ts` the copy takes; `from_ts` the
- *   one it stops after (exclusive; null for none), `oldest_ts` 180 days
- *   before the link, whichever is later.
+ * - `boundary_ts` is the newest Slack `ts` the copy takes into its band;
+ *   `from_ts` the one it stops after (exclusive; null for none) and
+ *   `oldest_ts` 180 days before the copy starts (or as far as the band
+ *   holds): the band takes what is after the later of the two
+ *   (`copyLowerTs`). `boundary_ts` and `oldest_ts` are null while the
+ *   link's own boundary is not read yet: the copy starts once it is
+ *   (`startSlackHistoryCopy`).
  * - `walk_ts` is the oldest message of the main list read so far (the
  *   next page reads before it), null before the first page, and
- *   `walk_done` whether the main list is read down to where the copy
- *   stops; `threads` the
- *   threads of copied messages whose replies are still to copy, each with
- *   the last reply copied.
+ *   `walk_done` whether the main list is read down to `oldest_ts` (below
+ *   `from_ts` too, for the threads of earlier messages that have newer
+ *   replies); `threads` the threads still to read, each with the last
+ *   reply read.
+ * - `untold_lowest` is the lowest main-list sequence written since the
+ *   rooms were last told (null for none), so the next telling covers it.
  * - `version` counts the steps saved: a step saves only over the version
  *   it read, so a queue message delivered twice copies nothing twice.
  * - `moved_at` is when a step last saved; the hourly sweep sends a copy
@@ -2209,9 +2236,9 @@ export const slackHistoryCopies = pgTable(
       .references(() => slackLinks.id, { onDelete: "cascade" }),
     channelId: uuid("channel_id").notNull(),
     top: bigint("top", { mode: "number" }).notNull(),
-    boundaryTs: text("boundary_ts").notNull(),
+    boundaryTs: text("boundary_ts"),
     fromTs: text("from_ts"),
-    oldestTs: text("oldest_ts").notNull(),
+    oldestTs: text("oldest_ts"),
     walkTs: text("walk_ts"),
     walkDone: boolean("walk_done").default(false).notNull(),
     threads: jsonb("threads")
@@ -2225,6 +2252,7 @@ export const slackHistoryCopies = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     movedAt: timestamp("moved_at", { withTimezone: true }).defaultNow().notNull(),
     toldAt: timestamp("told_at", { withTimezone: true }),
+    untoldLowest: bigint("untold_lowest", { mode: "number" }),
     doneAt: timestamp("done_at", { withTimezone: true }),
   },
   (table) => [
@@ -2248,5 +2276,44 @@ export const slackHistoryCopies = pgTable(
       sql`(${table.state} = 'failed') = (${table.failure} is not null)`,
     ),
     check("slack_history_copies_top_check", sql`${table.top} >= 1`),
+    check(
+      "slack_history_copies_boundary_check",
+      sql`(${table.boundaryTs} is null) = (${table.oldestTs} is null)`,
+    ),
+  ],
+);
+
+/**
+ * Live Slack events held for the history copy (`slackHistory.ts` says
+ * why). Each hold row names the event's `slack_inbox` row, left `queued`
+ * but due only hours later, the Slack `ts` it is held for (`held_ts`),
+ * and what it waits for (`kind`): `message`, the copy writing that
+ * message; `thread`, the copy reading every reply of that thread's
+ * parent. The step that does so makes the event due again in its own
+ * transaction, and a copy that ends makes every event of its channel due.
+ * At most `maxSlackHistoryHolds` per workspace.
+ */
+export const slackHistoryHolds = pgTable(
+  "slack_history_holds",
+  {
+    inboxId: uuid("inbox_id")
+      .primaryKey()
+      .references(() => slackInbox.id, { onDelete: "cascade" }),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    slackChannelId: text("slack_channel_id").notNull(),
+    heldTs: text("held_ts").notNull(),
+    kind: text("kind", { enum: slackHistoryHoldKinds }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    // A step's wake: the events of its channel held for the `ts`es it wrote or read.
+    index("slack_history_holds_held_idx").on(table.workspaceId, table.slackChannelId, table.heldTs),
+    check("slack_history_holds_ts_check", sql`${table.heldTs} ~ '^[0-9]{1,12}\\.[0-9]{1,9}$'`),
+    check(
+      "slack_history_holds_kind_check",
+      sql`${table.kind} in ${valueList(slackHistoryHoldKinds)}`,
+    ),
   ],
 );

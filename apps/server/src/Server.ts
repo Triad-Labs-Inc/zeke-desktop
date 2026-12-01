@@ -30,10 +30,7 @@ import {
   productionWorkerPlacement,
 } from "./serverDatabase.ts";
 import { Slack } from "./Slack.ts";
-import {
-  connectSlackHistoryQueue,
-  consumeSlackHistoryQueue,
-} from "./slack/slackHistoryQueue.ts";
+import { connectSlackHistoryQueue, consumeSlackHistoryQueue } from "./slack/slackHistoryQueue.ts";
 import { connectSlackLiveQueue, consumeSlackLiveQueue } from "./slack/slackLiveQueue.ts";
 import { readSlackSetUp } from "./slack/slackSetUp.ts";
 import { noSlackWork, type SlackWork } from "./slack/slackWork.ts";

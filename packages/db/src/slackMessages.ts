@@ -42,7 +42,7 @@ import {
   slackWorkspaces,
   workspaceMembers,
 } from "./schema.ts";
-import { lockMatchedMember } from "./slackAuthors.ts";
+import { lockMatchedMembers } from "./slackAuthors.ts";
 import { isSlackIdShape } from "./slackChannels.ts";
 import type { LinkedChannel } from "./slackLinks.ts";
 import { lockSlackOf } from "./slackLock.ts";
@@ -91,7 +91,7 @@ import { cleanSlackText } from "./slackNames.ts";
  *   Where the order cannot be known the server reads Slack again and
  *   writes what Slack holds now.
  *
- * Lock order (steps 2, 8, 10, 12, 14 and 15 of the one list in the header
+ * Lock order (steps 2, 8, 10, 12, 15 and 16 of the one list in the header
  * of `slackConnections.ts`): the channel row (`for update`), then for a
  * new message or a reaction its Slack person's row (`for share`), then the
  * Slack channel's row (`for share`, so an archive, a delete or a new id
@@ -471,6 +471,38 @@ export const lockLinked = (
   seenTs: string | null,
   slackPersonId?: string,
 ) =>
+  lockLinkedWithAuthors(
+    tx,
+    linked,
+    seenTs,
+    slackPersonId === undefined ? [] : [slackPersonId],
+  ).pipe(
+    Effect.map((locked) =>
+      locked === undefined
+        ? undefined
+        : {
+            kind: locked.kind,
+            visibility: locked.visibility,
+            authorUserId:
+              slackPersonId === undefined ? null : (locked.authors.get(slackPersonId) ?? null),
+          },
+    ),
+  );
+
+/**
+ * {@link lockLinked} for several Slack people at once (the history copy's
+ * authors and reactors of one step): answers, for each of
+ * `slackPersonIds` the workspace has, the active member matched to them
+ * now (`null` for someone only in Slack), read under a share lock of
+ * their rows, taken in one statement in `id` order (step 8). Shared with
+ * `slackHistory.ts`; not exported from the package.
+ */
+export const lockLinkedWithAuthors = (
+  tx: Transaction,
+  linked: LinkedChannel,
+  seenTs: string | null,
+  slackPersonIds: ReadonlyArray<string>,
+) =>
   Effect.gen(function* () {
     const [channel] = yield* tx
       .select({ kind: channels.kind, visibility: channels.visibility })
@@ -481,12 +513,11 @@ export const lockLinked = (
     if (channel === undefined) {
       return undefined;
     }
-    const authorUserId =
-      slackPersonId === undefined ? null : yield* lockAuthorNow(tx, linked, slackPersonId);
-    // The Slack person read before this write is gone (a forgotten person
+    const authors = yield* lockAuthorsNow(tx, linked, slackPersonIds);
+    // A Slack person read before this write is gone (a forgotten person
     // deleted): writing would break the message's or the reaction's
     // foreign key. The server tries again, reading the person afresh.
-    if (authorUserId === undefined) {
+    if (slackPersonIds.some((id) => !authors.has(id))) {
       return yield* new SlackPersonGone();
     }
     // The Slack channel as it is now, held for share (step 10, before the
@@ -542,12 +573,19 @@ export const lockLinked = (
       .pipe(Effect.mapError(toDatabaseError));
     return link === undefined
       ? undefined
-      : { kind: channel.kind, visibility: channel.visibility, authorUserId };
+      : { kind: channel.kind, visibility: channel.visibility, authors };
   });
 
-/** The member matched to the linked workspace's Slack person now, under a share lock. */
-const lockAuthorNow = (tx: Transaction, linked: LinkedChannel, slackPersonId: string) =>
-  lockMatchedMember(tx, linked.workspaceId, slackPersonId);
+/**
+ * The active member matched to each of the linked workspace's Slack people
+ * `slackPersonIds` now, or `null`, under share locks of their rows
+ * (`lockMatchedMembers`, layer 4's `lockMatchedMember` for several people).
+ */
+const lockAuthorsNow = (
+  tx: Transaction,
+  linked: LinkedChannel,
+  slackPersonIds: ReadonlyArray<string>,
+) => lockMatchedMembers(tx, linked.workspaceId, slackPersonIds);
 
 /** What {@link sendSlackMessage} did. */
 export type SlackSendOutcome =
