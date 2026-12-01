@@ -160,6 +160,8 @@ export interface FakeMessage {
   slackNotSentFor?: string | null;
   /** Why, with `slackNotSentFor` (`Message.slackNotSentReason`). */
   slackNotSentReason?: string;
+  /** Whose Try again of it is still on its way (`Message.slackPending`, in their reads only). */
+  slackPendingFor?: string | null;
 }
 
 /** A file of a message, as the server's reads answer it (`MessageFile`). */
@@ -378,6 +380,16 @@ export const installMessageRoutes = (
     return message.change;
   };
 
+  /**
+   * `person`'s Try again of `message` is on its way (`null`: it ended), as
+   * the server marks it: the message takes the channel's next change.
+   */
+  const markSlackPending = (message: FakeMessage, person: TestUser | null) => {
+    message.slackPendingFor = person?.id ?? null;
+    message.change = latestChangeOf(message.channelId) + 1;
+    return message.change;
+  };
+
   const react = (message: FakeMessage, person: TestUser, emoji: string, on: boolean) => {
     const index = message.reactions.findIndex(
       (reaction) => reaction.emoji === emoji && reaction.person.id === person.id,
@@ -559,6 +571,9 @@ export const installMessageRoutes = (
             ? {}
             : { slackNotSentReason: message.slackNotSentReason }),
         }
+      : {}),
+    ...(readerId !== undefined && message.slackPendingFor === readerId
+      ? { slackPending: true }
       : {}),
     text: message.text,
     createdAt: message.createdAt,
@@ -1505,6 +1520,7 @@ export const installMessageRoutes = (
     hereReachesNobody,
     slackRetry,
     markSlackNotSent,
+    markSlackPending,
   };
 };
 

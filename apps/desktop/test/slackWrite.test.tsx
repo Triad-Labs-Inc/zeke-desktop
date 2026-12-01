@@ -358,6 +358,39 @@ describe("the locked box, more", () => {
     expect(await screen.findByRole("textbox", { name: "Message #general" })).toBeTruthy();
   });
 
+  it("asks once per focus with two locked boxes, the channel's and a thread's", async () => {
+    const parent = { ...own("Thread start", false), id: "m-parent" };
+    const view = messages([parent]);
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels,
+      messages: {
+        ...view,
+        channel: {
+          ...view.channel!,
+          thread: {
+            parentMessageId: parent.id,
+            parent,
+            replies: [],
+            status: "loaded",
+            hasOlder: false,
+            olderStatus: "idle",
+            unsent: [],
+          },
+        },
+      },
+      slack: slack(null),
+    });
+    render(<App />);
+    await screen.findByRole("complementary", { name: "Thread" });
+    expect(screen.getAllByText(slackLockedReason)).toHaveLength(2);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(zeke.slackCalls.filter((call) => call.name === "reloadSlack")).toHaveLength(1);
+  });
+
   it("keeps what was typed when the link is turned off meanwhile, and drops Slack's cap", async () => {
     const user = userEvent.setup();
     const zeke = stubZeke({
@@ -477,6 +510,9 @@ describe("what did not reach Slack, more", () => {
     expect(busy.textContent).toContain("Not sent to Slack. Slack is busy, try again later.");
     expect(long.textContent).toContain("Not sent to Slack. It's too long for Slack.");
     expect(within(long).queryByRole("button", { name: "Try again" })).toBeNull();
+    // Drawn as the channel opens, they are no live regions: nothing is read out.
+    expect(within(busy).queryByRole("status")).toBeNull();
+    expect(within(long).queryByRole("status")).toBeNull();
     const tryAgain = within(busy).getByRole("button", { name: "Try again" });
     await user.click(tryAgain);
     await user.click(within(busy).getByRole("button", { name: /Try/ }));

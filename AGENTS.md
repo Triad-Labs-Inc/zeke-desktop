@@ -3722,7 +3722,9 @@ not reach Slack, and the window's words for it, are
 - Whatever cannot go says so to its author, never silently: the job fails
   with its reason, which stamps the message (`slackNotSent`,
   `slackNotSentReason`). A message of files alone fails `files-only`
-  until layer 7 sends files.
+  until layer 7 sends files. Try again's own stamp reads as on its way
+  (`slackPending`, a job with `retried_at` still to do); the job's end
+  stamps the message again, and only a read with neither says it went.
 - The echo checks and the lost-post read accept known windows (an echo
   outside its call's ±15 s is applied back; a post that shows up only
   after its read is the one duplicate left): the PR of layer 6 lists

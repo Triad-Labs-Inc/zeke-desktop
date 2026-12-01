@@ -11,10 +11,15 @@ import { PlainButton } from "./ui/button.tsx";
  *   the reason's sentence, with Try again unless only a change in Slack
  *   would help (`slackRetryHelps`).
  * - `retrying`: the same, Try again off and pending, until a read of the
- *   message says how it went (the main process takes no second press).
+ *   message says how it went (the main process takes no second press);
+ *   once Try again queued it again there is no reason any more, only the
+ *   lead.
  * - `done`: `doneText` ("Sent to Slack.", "Deleted in Slack."), a quiet
  *   status that is announced; the focus, if it was on Try again, moves to
  *   it, so it is not lost when the button goes.
+ *
+ * Only the done line is a live region: the others are drawn as a channel
+ * opens, and announcing each would read out a list of old failures.
  */
 export type SlackLineState =
   | { readonly kind: "not-sent" | "retrying"; readonly reason: string | null }
@@ -57,9 +62,9 @@ export function SlackSyncLine({
   const retrying = state.kind === "retrying";
   return (
     <div className="flex flex-wrap items-center gap-2 pt-0.5">
-      <p id={reasonId} role="status" className="text-xs/[18px] text-muted-foreground">
-        <span className="font-medium text-foreground">{lead}</span>{" "}
-        {slackNotSentSentence(state.reason)}
+      <p id={reasonId} className="text-xs/[18px] text-muted-foreground">
+        <span className="font-medium text-foreground">{lead}</span>
+        {retrying && state.reason === null ? null : ` ${slackNotSentSentence(state.reason)}`}
       </p>
       {slackRetryHelps(state.reason) ? (
         // A plain button: off while the press is out, it keeps the focus
@@ -175,6 +180,10 @@ export const slackLineKeyOf = (
 ): string | null => {
   if (message.slackNotSent === true) {
     return `${retrying.has(message.id) ? "retrying" : "not-sent"}:${message.slackNotSentReason ?? ""}`;
+  }
+  // Queued again by Try again: on its way until a read says how it went.
+  if (retrying.has(message.id)) {
+    return "retrying:";
   }
   return sent.has(message.id) ? "done" : null;
 };

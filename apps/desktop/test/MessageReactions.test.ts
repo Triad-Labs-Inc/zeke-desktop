@@ -834,8 +834,18 @@ describe("Try again on what did not reach Slack", () => {
             yield* messages.retrySlackSync(ada.id, engine, general.id, question.id);
             yield* settle;
             assert.strictEqual(asked().length, 1);
-            // The server's stamp comes back with nothing left: "Sent to Slack."
-            tellChanged(setup, general.id, messageRoutes.markSlackNotSent(question, null));
+            // Try again's own stamp: nothing failed, but it is on its way, so
+            // the press stays out and nothing says it went.
+            messageRoutes.markSlackNotSent(question, null);
+            tellChanged(setup, general.id, messageRoutes.markSlackPending(question, ada));
+            const onItsWay = yield* waitForMessages(
+              (current) => rowOf(current, question)?.slackNotSent === undefined,
+            );
+            yield* settle;
+            assert.deepStrictEqual((yield* messages.view).channel?.slackRetrying, [question.id]);
+            assert.isUndefined(onItsWay.channel?.slackSent);
+            // The job's end stamps it again with nothing left: "Sent to Slack."
+            tellChanged(setup, general.id, messageRoutes.markSlackPending(question, null));
             const sent = yield* waitForMessages(
               (current) => current.channel?.slackSent?.includes(question.id) === true,
             );

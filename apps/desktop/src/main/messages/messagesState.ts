@@ -479,11 +479,13 @@ export const noSlackLines: SlackLines = {
 
 /**
  * `lines` after reading `messages`: a deleted message read with
- * `slackNotSent` joins "Not deleted in Slack" (or takes its new reason);
- * a press of Try again whose message is read with a larger `change` ends,
- * as sent ("Sent to Slack.", "Deleted in Slack.") when nothing is left
- * that did not reach Slack; any other read of a listed message leaves the
- * list. The same object when nothing changes.
+ * `slackNotSent` joins "Not deleted in Slack" (or takes its new reason).
+ * A press of Try again ends once its message is read with a larger
+ * `change` than at the press and nothing of it is still on its way
+ * (`slackPending`): as sent ("Sent to Slack.", "Deleted in Slack.") when
+ * nothing failed either. Try again's own stamp reads pending, so the press
+ * waits for the next stamp, which the job's end makes. Any other read of a
+ * listed message leaves the list. The same object when nothing changes.
  */
 export const withSlackReads = (lines: SlackLines, messages: ReadonlyArray<Message>): SlackLines => {
   let notDeleted: Map<string, SlackNotDeleted> | undefined;
@@ -492,15 +494,22 @@ export const withSlackReads = (lines: SlackLines, messages: ReadonlyArray<Messag
   for (const message of messages) {
     const deleted = message.deletedAt !== undefined && message.deletedAt !== null;
     const notSent = message.slackNotSent === true;
+    const pending = message.slackPending === true;
     const reason = message.slackNotSentReason ?? null;
+    const change = message.change ?? 0;
     const pressedAt = (retries ?? lines.slackRetries).get(message.id);
-    const settled = pressedAt !== undefined && (message.change ?? 0) > pressedAt;
-    if (settled) {
+    const settled = pressedAt !== undefined && change > pressedAt && !pending;
+    if (pressedAt !== undefined && change > pressedAt) {
       retries ??= new Map(lines.slackRetries);
-      retries.delete(message.id);
-      if (!notSent && !deleted) {
-        sent ??= new Set(lines.slackSent);
-        sent.add(message.id);
+      if (pending) {
+        // Still on its way: the next stamp says how it went.
+        retries.set(message.id, change);
+      } else {
+        retries.delete(message.id);
+        if (!notSent && !deleted) {
+          sent ??= new Set(lines.slackSent);
+          sent.add(message.id);
+        }
       }
     }
     const held = (notDeleted ?? lines.slackNotDeleted).get(message.id);
@@ -513,7 +522,7 @@ export const withSlackReads = (lines: SlackLines, messages: ReadonlyArray<Messag
           done: false,
         });
       }
-    } else if (held !== undefined && !held.done) {
+    } else if (held !== undefined && !held.done && !pending) {
       notDeleted ??= new Map(lines.slackNotDeleted);
       if (settled && deleted) {
         notDeleted.set(message.id, { ...held, done: true });

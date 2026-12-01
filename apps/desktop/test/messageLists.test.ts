@@ -824,6 +824,11 @@ describe("messagesForView", () => {
     const pressed = { ...noSlackLines, slackRetries: new Map([[uuid(4), 2]]) };
     // A copy no newer than the press changes nothing.
     expect(withSlackReads(pressed, [notSent(2, true)])).toBe(pressed);
+    // Try again's own stamp reads on its way: the press waits for the next.
+    const onItsWay = withSlackReads(pressed, [{ ...notSent(3, false), slackPending: true }]);
+    expect([...onItsWay.slackRetries]).toEqual([[uuid(4), 3]]);
+    expect([...onItsWay.slackSent]).toEqual([]);
+    expect([...withSlackReads(onItsWay, [notSent(4, false)]).slackSent]).toEqual([uuid(4)]);
     const sent = withSlackReads(pressed, [notSent(3, false)]);
     expect([...sent.slackRetries]).toEqual([]);
     expect([...sent.slackSent]).toEqual([uuid(4)]);

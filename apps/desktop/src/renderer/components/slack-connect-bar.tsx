@@ -31,6 +31,33 @@ export const isSlackLocked = (
   );
 };
 
+/** How many locked boxes show now (the channel's and a thread's): one listener serves them all. */
+let barsShown = 0;
+
+const reloadSlackQuietly = () => {
+  window.zeke.reloadSlack().catch((error: unknown) => {
+    console.error("Could not reload the Slack connection", error);
+  });
+};
+
+/**
+ * Asks for the Slack connection again whenever the window gets focus,
+ * while at least one locked box shows: one listener however many boxes,
+ * so one focus asks once. Returns the effect's clean-up.
+ */
+const reloadOnFocusWhileShown = () => {
+  barsShown += 1;
+  if (barsShown === 1) {
+    window.addEventListener("focus", reloadSlackQuietly);
+  }
+  return () => {
+    barsShown -= 1;
+    if (barsShown === 0) {
+      window.removeEventListener("focus", reloadSlackQuietly);
+    }
+  };
+};
+
 /**
  * In place of the text box in a channel synced with Slack, until the
  * person connects their own Slack account (K3, "The message box, before
@@ -49,15 +76,7 @@ export const isSlackLocked = (
  * in Settings.
  */
 export function SlackConnectBar({ slack, view }: { slack: SlackController; view: SlackWorkspace }) {
-  useEffect(() => {
-    const reload = () => {
-      window.zeke.reloadSlack().catch((error: unknown) => {
-        console.error("Could not reload the Slack connection", error);
-      });
-    };
-    window.addEventListener("focus", reload);
-    return () => window.removeEventListener("focus", reload);
-  }, []);
+  useEffect(reloadOnFocusWhileShown, []);
   const waiting =
     view.connectingPurpose === "own" &&
     (view.connecting === "opening" ||
