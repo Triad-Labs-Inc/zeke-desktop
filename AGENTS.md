@@ -458,7 +458,8 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    session's user id (the finish itself then takes the `WorkspaceMember`),
    marking tokens revoked or the app uninstalled for the workspace whose
    connected row has the event's Slack team (the event's ids are lookup
-   keys only), and sweeping expired attempts.
+   keys only), and sweeping expired attempts (it answers their tokens,
+   for the server to revoke at Slack).
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -737,7 +738,7 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   an owner or admin can extend or remove them.
 - `findInviteByCodeHash` and `acceptInvite` are the only operations that do
   not take a `WorkspaceMember`: the code is the capability. Only its SHA-256
-  is stored (`src/inviteCodes.ts`).
+  is stored (`src/oneTimeValues.ts`).
 - An unknown, expired, revoked or used-up code gets one answer, 404
   `InviteNotFound` with the same body (`inviteNotFound` in `src/Invites.ts`).
   Never tell them apart. The one exception: an active member of the
@@ -2744,9 +2745,28 @@ the steps are the header of
   `app_uninstalled` and stores no other event.
 - A Slack workspace connects to one Zeke workspace at a time (the partial
   unique index on `slack_workspaces`), since events are routed by team.
+- A Slack write takes the workspace's Slack lock (`lockSlackOf`, an
+  advisory lock) after the actor's member row and before any Slack row:
+  the first connection has no `slack_workspaces` row to lock, and two
+  admins finishing at once for two Slack workspaces would each find none.
+  Its place in the lock order is beside `lockMemberRows` in
+  `packages/db/src/workspaces.ts`.
+- Every token that leaves our rows is revoked at Slack (`auth.revoke`,
+  best effort, in the background or in the sweep): a disconnect's, a
+  refused finish's (`endSlackConnectAttempt`), an attempt approved and
+  never finished (the sweep, at most 50 a run), an Enterprise
+  organisation's install (refused at the callback), and a member's who
+  leaves or is removed (`takeSlackTokensOf` inside that write, two
+  indexed statements; the route hands them to `Slack.revokeRemovedTokens`).
+  Connecting the same Slack workspace again replaces the person's token
+  and revokes nothing: Slack adds scopes to the grant the person already
+  gave, so the old value may be the same grant (the header of
+  `slackConnections.ts` links Slack's page).
+- The hourly cron runs the files sweep and the Slack sweep apart
+  (`hourlySweeps.ts`): one failing never skips the other.
 - Every change tells the workspace's room `SlackChanged`, from our rows'
-  workspace id only (`tellSlackChanged`). Nothing is added to sending or
-  loading a channel.
+  workspace id only (`tellSlackChanged`, `tellSlackChangedAfter` for an
+  event's write). Nothing is added to sending or loading a channel.
 
 ### Slack in the desktop app
 
@@ -2762,11 +2782,17 @@ the steps are the header of
   person, so trying another account changes nothing.
 - The code, Slack's address and every token stay in the main process:
   the view carries none, and a finish that could not reach the server
-  keeps its code in memory only, for Try again.
+  keeps its code in memory only, for Try again, which the window offers
+  only from the view's `canRetryFinish`. The main process opens only
+  Slack's authorize address (`isSlackAuthorizeUrl`, also the Schema's
+  check), and only while the workspace that asked is still on screen.
+- The card takes a code from Slack's page whenever an owner or admin can
+  connect, not only while a connection started here waits: the page's
+  fallback must work after a restart.
 - `Live` reloads the connection on `SlackChanged` and after every live
   open and passed check; the window reloads it quietly on focus
-  (`reloadSlack`), which is also when the person comes back from the
-  browser.
+  (`reloadSlack`) only while Settings › Slack is on screen, which is also
+  when the person comes back from the browser.
 
 ### Guests
 

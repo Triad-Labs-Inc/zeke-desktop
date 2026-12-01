@@ -10,12 +10,23 @@ the Slack app and giving the server its secrets is
 - **Connecting.** An owner or admin presses Connect Slack in Settings ›
   Slack. Slack sends the browser back to `/api/slack/oauth/callback`,
   which holds the result for ten minutes and shows a one-time code; the
-  person's own app finishes with it. A connection attempt nobody finished
-  is deleted by the hourly sweep (the Worker's existing Cron Trigger),
-  with the token Slack gave it.
+  person's own app finishes with it (or the person pastes the code in
+  Settings › Slack). A connection attempt nobody finished is deleted by
+  the hourly sweep (the Worker's existing Cron Trigger, which runs it
+  apart from the files sweep), and the token Slack gave it is revoked at
+  Slack. A finish that is refused (that Slack workspace is connected
+  elsewhere, this one to another Slack workspace) ends the attempt and
+  revokes its token at once.
 - **Disconnecting.** Settings › Slack's ⋯ menu. It deletes the
   workspace's Slack tokens at once and revokes them at Slack in the
   background; it removes nothing else.
+- **People leaving.** A member who leaves the workspace or is removed
+  takes their Slack token with them: it is revoked at Slack in the
+  background.
+- **Revoking is best effort.** If Slack cannot be reached at that moment,
+  the token is gone from Zeke but still works at Slack until the person
+  removes Zeke Sync in Slack's settings (or an admin uninstalls it). The
+  logs say "Revoking a Slack token failed at Slack: …".
 - **Events.** Slack posts to `/api/slack/events`. The server checks
   Slack's signature and timestamp (five minutes either way) before reading
   anything, and answers at once. So far it acts only on `tokens_revoked`
@@ -38,8 +49,9 @@ problem.
   (it answers 401 to a request it cannot verify). A clock more than five
   minutes off refuses every event too.
 - **"Slack was not connected" on the callback page.** The person cancelled
-  at Slack, or Slack refused the code (an app whose redirect URL is not
-  exactly `<address>/api/slack/oauth/callback`).
+  at Slack, Slack refused the code (an app whose redirect URL is not
+  exactly `<address>/api/slack/oauth/callback`), or the install was for a
+  whole Enterprise organisation, which Zeke does not take.
 - **"This link has expired or was already used."** The attempt is older
   than ten minutes, or its page was opened twice. Start again in the app.
 - **A workspace shows as disconnected by Slack.** Zeke Sync was
