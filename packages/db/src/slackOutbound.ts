@@ -781,7 +781,14 @@ export const findSlackMentionPeople = (
  * nothing.
  */
 const claimedAs = (job: SlackJob) =>
-  and(eq(slackOutbound.id, job.id), isOpen, eq(slackOutbound.claimSeq, job.claimSeq));
+  and(
+    eq(slackOutbound.id, job.id),
+    isOpen,
+    eq(slackOutbound.claimSeq, job.claimSeq),
+    // Also `attempts`, as a Worker from before `claim_seq` fences: during
+    // a deploy that Worker's claims move only `attempts`.
+    eq(slackOutbound.attempts, job.attempts),
+  );
 
 /**
  * The job's call is about to go: `posting` from now, with what it sends

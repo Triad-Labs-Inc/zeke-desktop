@@ -599,7 +599,10 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
         // nothing is shared that does not match them.
         return { kind: "failed", reason: "refused" } as const;
       }
-      if (job.shareMayHaveGone) {
+      // A share whose call may have gone, and a post that is not back to
+      // `queued` (a 429 or a pause, which no call passed, puts it back):
+      // the same rule as a text post's lost call.
+      if (job.shareMayHaveGone && job.state !== "queued") {
         // A share's call may have gone (no answer of Slack's to it): it may
         // be in Slack already. As for a text post (`findLostPost`), it is
         // looked for (`files.info`) about a minute after the call and again

@@ -1120,6 +1120,33 @@ describe("files from Zeke to Slack", () => {
     timeout,
   );
 
+  it.live("a share Slack only rate-limits is shared once it may, never failed for it", () =>
+    withSlackTeam((team) =>
+      Effect.gen(function* () {
+        const linked = yield* linkGeneral(team);
+        const fileId = yield* uploadFile(team, linked, team.linus, plainBytes(80), "c.txt");
+        yield* sendWithFiles(team, linked, team.linus, "", [fileId]);
+        yield* runJobs(team, 1);
+        team.slack.rateLimitNext("files.completeUploadExternal", 30);
+        yield* runJobs(team, 1);
+        let jobs = yield* onDatabase(team.database, slackJobsForTests(team.workspaceId));
+        assert.deepStrictEqual(
+          jobs.map((job) => job.state),
+          ["queued"],
+        );
+        // Long after, with the pause over: shared, not given up as lost.
+        yield* onDatabase(team.database, ageSlackJobsForTests(team.workspaceId, 400));
+        yield* runJobs(team, 2);
+        jobs = yield* onDatabase(team.database, slackJobsForTests(team.workspaceId));
+        assert.deepStrictEqual(
+          jobs.map((job) => [job.state, job.failure]),
+          [["done", null]],
+        );
+        assert.strictEqual(writesOf(team, "files.completeUploadExternal").length, 1);
+      }),
+    ),
+  );
+
   it.live(
     "a consumer that ran past its claim writes nothing after a give-back and a new claim",
     () =>
