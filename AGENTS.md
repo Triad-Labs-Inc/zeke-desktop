@@ -3720,6 +3720,10 @@ them, with their own token (layer 6). The steps are the header of
   `setSlackReaction` each count the other's row as "theirs".
 - A post with no answer is `unknown`: its next try reads Slack since its
   call for a message of that user with that text before posting again.
+  Two windows are accepted: a message that shows up in Slack only after
+  that read posts twice there, and one posted between a link and its
+  boundary read can be copied by the history copy before its answer is
+  mapped, and shows twice in Zeke.
 - A failure (`slack_outbound.failure`) stamps its message, so the
   author's read says `slackNotSent` and the window shows "Not sent to
   Slack" with Try again (`POST …/slack-retry`); a deleted message shows
