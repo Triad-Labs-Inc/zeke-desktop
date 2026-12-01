@@ -23,6 +23,7 @@ export {
   publicChannelsPath,
   RenameChannelRequest,
   SlackHistory,
+  SlackHistoryFailure,
   workspaceChannelsPath,
 } from "./Channels.ts";
 export {

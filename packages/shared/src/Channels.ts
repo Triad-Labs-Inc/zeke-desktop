@@ -74,17 +74,37 @@ export const ChannelKind = Schema.Literals(["channel", "conversation"]);
 export type ChannelKind = typeof ChannelKind.Type;
 
 /**
+ * Why a Slack history copy stopped before it was done: `now-private`, the
+ * Slack channel became private while linked to a public channel;
+ * `unlinked`, its link was turned off (it goes on if the same two are
+ * linked again); `slack-channel-closed`, the Slack channel was archived,
+ * deleted or could no longer be seen; `no-room`, the channel was linked
+ * too many times to reserve its sequences. The same list as
+ * `slackHistoryFailures` in `packages/db/src/schema.ts`.
+ */
+export const SlackHistoryFailure = Schema.Literals([
+  "no-room",
+  "now-private",
+  "unlinked",
+  "slack-channel-closed",
+]);
+
+export type SlackHistoryFailure = typeof SlackHistoryFailure.Type;
+
+/**
  * How a linked channel's Slack history copy stands (`historyBand.ts` in
- * `@zeke/db`): `copying` until it is `done` (or `failed`, when the channel
- * was linked too many times to reserve its sequences). `percent` is the
- * share of the time back to where the copy stops that is copied, 0 to
- * 100: Slack never says how many messages a channel has. `since` is when
- * the oldest message copied so far was sent, `null` before the first.
+ * `@zeke/db`): `copying` until it is `done`, or `failed` with why
+ * (`failure`, optional so an answer from a server before it still reads).
+ * `percent` is the share of the time back to where the copy stops that is
+ * copied, 0 to 100: Slack never says how many messages a channel has.
+ * `since` is when the oldest message copied so far was sent, `null`
+ * before the first.
  */
 export const SlackHistory = Schema.Struct({
   state: Schema.Literals(["copying", "done", "failed"]),
   percent: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(100)),
   since: Schema.NullOr(Schema.String),
+  failure: Schema.optionalKey(SlackHistoryFailure),
 });
 
 export type SlackHistory = typeof SlackHistory.Type;
