@@ -136,6 +136,7 @@ describe("@zeke/db exports", () => {
       "deleteMessageAsBeforeFilesForTests",
       "deleteNotesForTests",
       "deleteWorkspacesOfUserForTests",
+      "expireSlackConnectAttemptsForTests",
       "expireWorkspaceInvitesForTests",
       "insertMessagesForTests",
       "insertRemovingFilesForTests",

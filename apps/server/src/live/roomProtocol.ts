@@ -255,6 +255,8 @@ export interface RoomReaction {
  *   and tell everyone else the members changed.
  * - `SessionEnded`: this session signed out: close its connections, and
  *   refuse a connect or a check with it for a while.
+ * - `SlackChanged`: the workspace's Slack connection changed: tell every
+ *   connection to read it again. It carries nothing.
  *
  * During a deploy an older Worker can call a newer room and the reverse,
  * so a field added to a command must read as "none" when missing (the
@@ -339,7 +341,8 @@ export type RoomCommand =
       } | null;
     }
   | { readonly kind: "AccessEnded"; readonly userIds: ReadonlyArray<string> }
-  | { readonly kind: "SessionEnded"; readonly sessionId: string };
+  | { readonly kind: "SessionEnded"; readonly sessionId: string }
+  | { readonly kind: "SlackChanged" };
 
 /** What the check route hands the room: the person's note, read again, and the session it checked. */
 export interface RoomCheck {

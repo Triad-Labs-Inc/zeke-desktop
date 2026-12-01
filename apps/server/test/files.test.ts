@@ -67,6 +67,7 @@ import { Messages } from "../src/Messages.ts";
 import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
+import { Slack } from "../src/Slack.ts";
 import { Workspaces, workspacesUnavailable } from "../src/Workspaces.ts";
 import { makeMemoryFileStore } from "./memoryFileStore.ts";
 import { makeTestFetch, type TestSession } from "./testBetterAuth.ts";
@@ -1929,6 +1930,7 @@ describe("the logs", () => {
               Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
               Effect.provideService(Rooms, team.rooms),
               Effect.provideService(Downloads, Downloads.none),
+              Effect.provideService(Slack, Slack.unavailable),
               Effect.provide(Logger.layer([collectLogs])),
             ),
           );

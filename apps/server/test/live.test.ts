@@ -51,6 +51,7 @@ import { Messages } from "../src/Messages.ts";
 import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
+import { Slack } from "../src/Slack.ts";
 import { Workspaces } from "../src/Workspaces.ts";
 import { fakeSignedInAuth, makeTestFetch, type TestSession } from "./testBetterAuth.ts";
 import { fakeRoomStatus, makeRecordingRooms } from "./testRooms.ts";
@@ -705,6 +706,7 @@ const fetchWithRooms = (
       Effect.provideService(RoutingNotes, routingNotes),
       Effect.provideService(Rooms, rooms),
       Effect.provideService(Downloads, Downloads.none),
+      Effect.provideService(Slack, Slack.unavailable),
       Effect.provide(Logger.layer([collectLogs])),
     ),
   );

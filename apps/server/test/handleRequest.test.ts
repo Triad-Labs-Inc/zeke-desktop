@@ -19,6 +19,7 @@ import { Messages } from "../src/Messages.ts";
 import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
+import { Slack } from "../src/Slack.ts";
 import { Workspaces } from "../src/Workspaces.ts";
 import { fakeSignedInAuth as fakeAvailableAuth } from "./testBetterAuth.ts";
 
@@ -43,6 +44,7 @@ const makeFetchWorker = (status: DatabaseStatus, auth: Auth["Service"] = Auth.un
       Effect.provideService(RoutingNotes, RoutingNotes.unavailable),
       Effect.provideService(Rooms, Rooms.unavailable),
       Effect.provideService(Downloads, Downloads.none),
+      Effect.provideService(Slack, Slack.unavailable),
     ),
   );
 

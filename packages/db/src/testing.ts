@@ -4,7 +4,7 @@
 //
 // These functions write what no shipped operation writes: they delete
 // workspaces, add members with any role (and a guest end date in the past),
-// expire invite links, delete a workspace's general channel or a member's
+// expire invite links and Slack connection attempts, delete a workspace's general channel or a member's
 // notes, take away someone's reach of a conversation, and fill a channel
 // with many messages at once. Tests use
 // them to set up cases and to remove what they created. They still go
@@ -26,6 +26,7 @@ import {
   channels,
   messageFiles,
   messages,
+  slackOAuthAttempts,
   type WorkspaceRole,
   workspaceInvites,
   workspaceMembers,
@@ -330,5 +331,25 @@ export const deleteMessageAsBeforeFilesForTests = (
       .update(messages)
       .set({ text: "", mentions: null, deletedAt: sql`now()` })
       .where(eq(messages.id, messageId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Moves both expiries of every Slack connection attempt of a workspace
+ * into the past. For tests only: attempts expire on their own
+ * `slackAttemptLifetimeMinutes` after each step.
+ */
+export const expireSlackConnectAttemptsForTests = (
+  workspaceId: string,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackOAuthAttempts)
+      .set({
+        expiresAt: sql`now() - interval '1 second'`,
+        finishExpiresAt: sql`case when ${slackOAuthAttempts.finishCodeHash} is null then null else now() - interval '1 second' end`,
+      })
+      .where(eq(slackOAuthAttempts.workspaceId, workspaceId))
       .pipe(Effect.mapError(toDatabaseError));
   });

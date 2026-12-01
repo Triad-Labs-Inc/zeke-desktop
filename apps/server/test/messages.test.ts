@@ -50,6 +50,7 @@ import { Messages } from "../src/Messages.ts";
 import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
+import { Slack } from "../src/Slack.ts";
 import { Workspaces } from "../src/Workspaces.ts";
 import {
   fakeSignedInAuth,
@@ -921,6 +922,7 @@ describe("the text of a message", () => {
                 Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
                 Effect.provideService(Rooms, rooms),
                 Effect.provideService(Downloads, Downloads.none),
+                Effect.provideService(Slack, Slack.unavailable),
                 Effect.provide(Logger.layer([collectLogs])),
               ),
             );
