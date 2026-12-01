@@ -332,18 +332,21 @@ export const unlinkNowPrivateLinks = (
         );
 
 /**
- * When a read made due inside a write begins: the clock as the statement
- * runs, after the write took the Slack lock, plus a microsecond. Marks use
- * `now()`, their transaction's start, which is earlier still; and every
- * mark another write made before this one took the lock is earlier too,
- * whenever that write's transaction began. So the read's pages count over
- * every mark made before it ({@link pageKeepsEvent} keeps an event's word
- * only over a read that started at or before it). A read started at its
- * own transaction's `now()` could start before a mark another
- * transaction, begun later but locked first, made: its pages could never
- * correct that mark, and a channel would stay private or archived, or a
- * person out of it, until the next day's read. Only for writes that hold
- * the Slack lock.
+ * When a read made due begins: the clock as the statement runs, plus a
+ * microsecond. Marks use `now()`, their transaction's start, which comes
+ * after Zeke received the event, so after the change in Slack. Every mark
+ * this write made is earlier than the read's start, and so is every mark
+ * another transaction committed before this statement, whenever that
+ * transaction began; a mark earlier than the start records a change Slack
+ * made before the read started, which the read's pages, fetched after,
+ * already show. So the read's pages count over those marks
+ * ({@link pageKeepsEvent} keeps an event's word only over a read that
+ * started at or before it), and a mark at or after the start stays over
+ * pages that may be older: the safe side. No lock is needed for this. A
+ * read started at its own transaction's `now()` could start before a mark
+ * another transaction, begun later but committed first, made: its pages
+ * could never correct that mark, and a channel would stay private or
+ * archived, or a person out of it, until the next day's read.
  */
 export const readStartsNow = sql`clock_timestamp() + interval '1 microsecond'`;
 

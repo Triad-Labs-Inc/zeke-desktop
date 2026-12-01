@@ -3001,7 +3001,8 @@ the steps are the header of
   (`readStartsNow`), so it starts after every mark made before it, even
   one by a transaction that began later but took the lock first, and its
   pages can correct a wrong mark; a page whose read started at or before
-  a mark keeps it. A page writes memberships only of a connected account.
+  a mark keeps it. A page writes memberships only of a connected account,
+  whose row it holds `for share` until it commits.
 - So: a page whose read started before a leave never puts the person
   back (`slack_channel_departures`, pruned a day after and only before
   every person read under way), nor does a join Slack dispatched at or

@@ -59,6 +59,7 @@ import {
 import {
   channels,
   messages,
+  slackAccounts,
   slackChannelDepartures,
   slackChannelMembers,
   slackChannelPersonReads,
@@ -3515,4 +3516,149 @@ describe("the invariant over interleavings of events and pages", () => {
       }
     }
   }
+});
+
+describe("a read the hourly sweep starts", () => {
+  it.live("starts after a mark committed while its statement waited", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam;
+        yield* readUsual(team);
+        const drizzle = drizzleOf(yield* Database);
+        // The last read finished two days ago: the sweep starts another.
+        yield* drizzle
+          .update(slackChannelReads)
+          .set({ due: false, completedAt: sql`now() - interval '2 days'` })
+          .where(eq(slackChannelReads.workspaceId, team.workspaceId));
+        const holding = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        // Something holds the read's row, so the sweep's statement waits.
+        const holder = yield* inTransaction(drizzle, (tx) =>
+          Effect.gen(function* () {
+            yield* tx
+              .select({ due: slackChannelReads.due })
+              .from(slackChannelReads)
+              .where(eq(slackChannelReads.workspaceId, team.workspaceId))
+              .for("update");
+            yield* Deferred.succeed(holding, undefined);
+            yield* Deferred.await(release);
+          }).pipe(Effect.mapError(toDatabaseError)),
+        ).pipe(Effect.forkChild);
+        yield* Deferred.await(holding);
+        const sweep = yield* listDueSlackChannelsReads({
+          limit: 10,
+          onlyWorkspaceIds: [team.workspaceId],
+        }).pipe(Effect.forkChild);
+        yield* Effect.sleep("100 millis");
+        // An archive is marked and committed while the sweep waits.
+        yield* applySlackChannelEvent({
+          teamId: team.teamId,
+          event: { kind: "archived", slackChannelId: "C0000DES01", archived: true },
+          eventTime: 1_700_000_100,
+        });
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(holder);
+        assert.include(yield* Fiber.join(sweep), team.workspaceId);
+        const result = yield* drizzle.execute<{ after: boolean }>(
+          sql`select r.started_at > c.archive_marked_at as after
+            from ${slackChannelReads} r, ${slackChannels} c
+            where r.workspace_id = ${team.workspaceId}
+              and c.workspace_id = r.workspace_id and c.slack_channel_id = 'C0000DES01'`,
+        );
+        assert.deepStrictEqual(result.rows[0], { after: true });
+      }),
+    ),
+  );
+});
+
+describe("a page of a person whose account is being ended", () => {
+  it.live(
+    "waits for that write, then puts none of their memberships back",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          yield* team.connect(team.member, "U0000MEM01", "own");
+          const design = channel("C0000DES01", "design");
+          const lease = yield* startFullRead(team, [design]);
+          const drizzle = drizzleOf(yield* Database);
+          const holding = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          // A write that ends the account without the Slack lock, as
+          // `markSlackAccountDead` does: the account row first, its
+          // memberships after.
+          const ending = yield* inTransaction(drizzle, (tx) =>
+            Effect.gen(function* () {
+              yield* tx
+                .select({ status: slackAccounts.status })
+                .from(slackAccounts)
+                .where(
+                  and(
+                    eq(slackAccounts.workspaceId, team.workspaceId),
+                    eq(slackAccounts.slackUserId, "U0000MEM01"),
+                  ),
+                )
+                .for("update");
+              yield* Deferred.succeed(holding, undefined);
+              yield* Deferred.await(release);
+              yield* tx
+                .update(slackAccounts)
+                .set({
+                  status: "revoked",
+                  revokedAt: sql`now()`,
+                  tokenCiphertext: null,
+                  tokenIv: null,
+                  tokenKeyVersion: null,
+                })
+                .where(
+                  and(
+                    eq(slackAccounts.workspaceId, team.workspaceId),
+                    eq(slackAccounts.slackUserId, "U0000MEM01"),
+                  ),
+                );
+              yield* tx
+                .delete(slackChannelMembers)
+                .where(
+                  and(
+                    eq(slackChannelMembers.workspaceId, team.workspaceId),
+                    eq(slackChannelMembers.slackUserId, "U0000MEM01"),
+                  ),
+                );
+            }).pipe(Effect.mapError(toDatabaseError)),
+          ).pipe(Effect.forkChild);
+          yield* Deferred.await(holding);
+          // The read's row is held too, so a page that read the account
+          // before the end committed would write after it.
+          const readHeld = yield* Deferred.make<void>();
+          const releaseRead = yield* Deferred.make<void>();
+          const readHolder = yield* inTransaction(drizzle, (tx) =>
+            Effect.gen(function* () {
+              yield* tx
+                .select({ due: slackChannelReads.due })
+                .from(slackChannelReads)
+                .where(eq(slackChannelReads.workspaceId, team.workspaceId))
+                .for("update");
+              yield* Deferred.succeed(readHeld, undefined);
+              yield* Deferred.await(releaseRead);
+            }).pipe(Effect.mapError(toDatabaseError)),
+          ).pipe(Effect.forkChild);
+          yield* Deferred.await(readHeld);
+          const page = yield* saveSlackChannelsMemberPage({
+            lease,
+            slackUserId: "U0000MEM01",
+            channels: [design],
+            nextCursor: null,
+          }).pipe(Effect.forkChild);
+          yield* Effect.sleep("100 millis");
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(ending);
+          yield* Effect.sleep("50 millis");
+          yield* Deferred.succeed(releaseRead, undefined);
+          yield* Fiber.join(readHolder);
+          assert.isTrue((yield* Fiber.join(page)).saved);
+          assert.isFalse(yield* isMemberRow(team, "C0000DES01", "U0000MEM01"));
+        }),
+      ),
+    timeout,
+  );
 });

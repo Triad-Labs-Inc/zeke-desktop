@@ -158,7 +158,8 @@ import {
  * Slack workspaces would each find none, and the second would take the
  * workspace over. Every write of steps 9 to 11 holds it, except
  * `forgetSlackMembershipsOf`, which only deletes (a page saved later puts
- * nobody back: it writes memberships only of a connected account). The
+ * nobody back: it writes memberships only of a connected account, whose
+ * row it holds for share). The
  * lease's one-statement steps (claim, pause, release, the sweep's due
  * reads) take a read's row alone. A write that makes someone
  * with no active row active (an end date extended, a lapsed guest's new
