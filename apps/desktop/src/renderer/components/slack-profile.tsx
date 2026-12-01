@@ -11,12 +11,10 @@ import {
   useRef,
   useState,
 } from "react";
-import { avatarTint } from "../lib/avatarTint.ts";
-import { initialOf } from "../lib/initials.ts";
 import { cn } from "../lib/utils.ts";
 import { SlackMark } from "./slack-mark.tsx";
 import { MessagePlaceContext } from "../lib/useMessageFiles.ts";
-import { Avatar, AvatarFallback, AvatarImage } from "./ui/avatar.tsx";
+import { InitialAvatar } from "./person-avatar.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button, PlainButton } from "./ui/button.tsx";
 import { createPopoverController, Popover, PopoverContent } from "./ui/popover.tsx";
@@ -61,13 +59,6 @@ export const slackAuthorOfKey = (key: string | null): SlackAuthorView | null => 
   const value: unknown = JSON.parse(key);
   return isSlackAuthor(value) ? value : null;
 };
-
-/**
- * The tint behind their initial: from their Slack person's id, as the
- * People tab tints them, and the neutral one for an app, as there.
- */
-const tintOf = (author: SlackAuthorView) =>
-  avatarTint(author.kind === "app" ? null : author.slackPersonId);
 
 /**
  * What the profile card's "Invite to Zeke" does (shows the Members page,
@@ -115,8 +106,14 @@ export function SlackTag({ kind }: { kind: SlackAuthorView["kind"] }) {
  * window never holds its Slack address, and the main process serves it
  * only for an author of a message on screen.
  */
-function SlackAvatar({ author, size }: { author: SlackAuthorView; size?: "default" | "profile" }) {
-  const square = author.kind === "app";
+function SlackAvatar({
+  author,
+  size = "default",
+}: {
+  author: SlackAuthorView;
+  size?: "default" | "profile";
+}) {
+  const isApp = author.kind === "app";
   const place = use(MessagePlaceContext);
   const picture =
     place === null || author.hasPicture !== true
@@ -126,15 +123,16 @@ function SlackAvatar({ author, size }: { author: SlackAuthorView; size?: "defaul
           workspaceId: place.workspaceId,
           slackPersonId: author.slackPersonId,
         });
+  // Tinted from their Slack person's id, as the People tab tints them,
+  // and on the neutral colour for an app, as there.
   return (
-    <Avatar
-      aria-hidden="true"
-      shape={square ? "square" : "circle"}
-      className={cn(size === "profile" && "size-11 text-[17px]")}
-    >
-      {picture === null ? null : <AvatarImage src={picture} alt="" />}
-      <AvatarFallback className={tintOf(author)}>{initialOf(author.name)}</AvatarFallback>
-    </Avatar>
+    <InitialAvatar
+      userId={isApp ? null : author.slackPersonId}
+      name={author.name}
+      size={size}
+      shape={isApp ? "square" : "circle"}
+      picture={picture}
+    />
   );
 }
 

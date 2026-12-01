@@ -17,6 +17,8 @@ const avatarVariants = cva(
   {
     variants: {
       size: {
+        // A Slack profile card's picture.
+        profile: "size-11 text-[17px]",
         // The person's own row in Settings › Slack.
         lg: "size-9 text-sm",
         // A message's author, and a person on the Members page or in a
