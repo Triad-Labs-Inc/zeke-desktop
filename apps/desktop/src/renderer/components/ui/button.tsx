@@ -86,6 +86,9 @@ const buttonVariants = cva(
         "icon-round": "size-9 rounded-full",
         // A 30-pixel high button with an icon and words, such as the large view's Download.
         md: "h-[30px] px-2.5 [&_svg]:size-[15px]",
+        // A 32-pixel high button with words, the main action of a card, such
+        // as Settings › Slack's Connect Slack.
+        lg: "h-8 px-3.5",
         // A `row` with 4 pixels inside its border.
         row: "rounded-md p-1",
         // An 18-pixel circle with an 8-pixel icon, for `badge`.

@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { SlackView, WorkspacesView } from "@zeke/shared";
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Slack, slackNotices } from "../src/main/slack/Slack.ts";
 import { makeSlackIpcHandlers } from "../src/main/slack/slackIpc.ts";
@@ -8,6 +8,7 @@ import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import {
   ada,
   grace,
+  holdRequests,
   makeWorld,
   sealForTest,
   type TestUser,
@@ -163,21 +164,26 @@ describe("The Slack connection of the selected workspace", () => {
         yield* run(world, (slack) =>
           Effect.gen(function* () {
             yield* slack.connect(ada.id, engine);
+            assert.isFalse((yield* slack.view).workspace?.canRetryFinish);
             yield* slack.pasteCode("hello");
             assert.strictEqual((yield* slack.view).notice, slackNotices.notACode);
             assert.strictEqual((yield* slack.view).workspace?.connecting, "waiting");
+            // Nothing held: Try again would do nothing, so it is not offered.
+            assert.isFalse((yield* slack.view).workspace?.canRetryFinish);
 
             world.server.mode = "down";
             yield* slack.pasteCode(`  zeke-desktop-dev://slack#code=${routes.approve()}  `);
             const offline = yield* slack.view;
             assert.strictEqual(offline.notice, slackNotices.unreachable);
             assert.strictEqual(offline.workspace?.connecting, "waiting");
+            assert.isTrue(offline.workspace?.canRetryFinish);
             assert.notInclude(JSON.stringify(offline), routes.approve());
 
             world.server.mode = "up";
             yield* slack.tryAgain;
             const view = yield* slack.view;
             assert.isNull(view.notice);
+            assert.isFalse(view.workspace?.canRetryFinish);
             assert.strictEqual(view.workspace?.connection?.workspace?.status, "connected");
           }),
         );
@@ -205,6 +211,13 @@ describe("The Slack connection of the selected workspace", () => {
             );
             assert.isNull((yield* slack.view).notice);
             assert.strictEqual(routes.connections.get(engine)?.connectedByName, "Grace");
+            // The view on screen is Ada's, read again: Grace's own account
+            // is not Ada's.
+            const view = yield* waitForSlack(
+              (current) => current.workspace?.connection?.workspace?.status === "connected",
+            );
+            assert.strictEqual(view.workspace?.accountId, ada.id);
+            assert.isNull(view.workspace?.connection?.account ?? null);
           }),
         );
       }),
@@ -236,6 +249,30 @@ describe("The Slack connection of the selected workspace", () => {
         Effect.gen(function* () {
           yield* slack.disconnect(grace.id, member.engine);
           assert.strictEqual((yield* slack.view).notice, slackNotices.notAllowed);
+        }),
+      );
+    }),
+  );
+
+  it.effect("a start answered after its workspace left the screen opens no browser", () =>
+    Effect.gen(function* () {
+      const { world, engine } = adaWorld();
+      const other = world.server.addWorkspace("Difference Engine", [[ada, "owner"]]);
+      yield* run(world, (slack) =>
+        Effect.gen(function* () {
+          const start = holdRequests(world, `/api/workspaces/${engine}/slack/connect`);
+          const connecting = yield* Effect.forkChild(slack.connect(ada.id, engine));
+          yield* waitForSlack(() => start.held() === 1);
+          yield* (yield* Workspaces).select(ada.id, other);
+          yield* waitForSlack((view) => view.workspace?.workspaceId === other);
+          start.release();
+          yield* Fiber.join(connecting);
+          assert.deepStrictEqual(world.browser.opened, []);
+          yield* (yield* Workspaces).select(ada.id, engine);
+          const back = yield* waitForSlack(
+            (view) => view.workspace?.workspaceId === engine && view.workspace.status === "loaded",
+          );
+          assert.strictEqual(back.workspace?.connecting, "idle");
         }),
       );
     }),

@@ -146,13 +146,18 @@ export const finishLoad = (
     : { ...state, status: "loaded", connection, load: undefined };
 };
 
-/** Puts an action's answer in place, if the target is still `workspaceId`. */
+/**
+ * Puts an action's answer in place, if the target is still `workspaceId`
+ * through `accountId`: one workspace can be reachable from two accounts,
+ * whose views of it differ (the account's own Slack account).
+ */
 export const withConnection = (
   state: SlackState,
+  accountId: string,
   workspaceId: string,
   connection: Omit<SlackConnection, "_tag">,
 ): SlackState =>
-  state.target?.workspaceId === workspaceId
+  isOnScreen(state, accountId, workspaceId)
     ? { ...state, status: "loaded", connection, load: undefined }
     : state;
 
@@ -162,18 +167,17 @@ export const slackForView = (state: SlackState): SlackWorkspaceView | null => {
   if (target === undefined) {
     return null;
   }
-  const started =
+  const startedHere =
     state.started !== undefined &&
     state.started.accountId === target.accountId &&
-    state.started.workspaceId === target.workspaceId
-      ? state.started.stage
-      : "idle";
+    state.started.workspaceId === target.workspaceId;
   return {
     accountId: target.accountId,
     workspaceId: target.workspaceId,
     status: state.status,
     connection: state.connection,
-    connecting: started,
+    connecting: startedHere ? (state.started?.stage ?? "idle") : "idle",
+    canRetryFinish: startedHere && state.heldCode !== undefined,
     disconnecting: state.disconnecting,
   };
 };

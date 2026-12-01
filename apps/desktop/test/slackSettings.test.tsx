@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { SlackViewEncoded, WorkspaceRole, WorkspacesViewEncoded } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -56,6 +56,7 @@ const slackView = (
     status: "loaded",
     connection: { available: true, workspace: null, account: null },
     connecting: "idle",
+    canRetryFinish: false,
     disconnecting: false,
     ...workspace,
   },
@@ -139,14 +140,13 @@ describe("Settings › Slack", () => {
     expect(within(page).queryByRole("button", { name: "Connect Slack" })).toBeNull();
   });
 
-  it("waits for the browser, takes a pasted code, offers Try again after a failure, and cancels", async () => {
+  it("waits for the browser, takes a pasted code, and cancels; Try again only when it can finish", async () => {
+    const notACode =
+      "That is not a code from Slack's page. Copy the whole code and paste it again.";
     const zeke = stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("admin"),
-      slack: slackView(
-        { connecting: "waiting" },
-        "Zeke could not reach the server. Check your connection, then try again.",
-      ),
+      slack: slackView({ connecting: "waiting" }, notACode),
     });
     const user = userEvent.setup();
     render(<App />);
@@ -154,19 +154,52 @@ describe("Settings › Slack", () => {
     expect(within(page).getByRole("status").textContent).toContain(
       "Your browser is open at Slack.",
     );
-    expect(within(page).getByRole("alert").textContent).toContain(
-      "Zeke could not reach the server.",
-    );
+    expect(within(page).getByRole("alert").textContent).toContain(notACode);
+    // No code is held: Try again would do nothing, so there is none.
+    expect(within(page).queryByRole("button", { name: "Try again" })).toBeNull();
     await user.type(within(page).getByRole("textbox", { name: "Paste code" }), "a-code-from-slack");
     await user.click(within(page).getByRole("button", { name: "Continue" }));
     expect(zeke.slackCalls).toContainEqual({
       name: "pasteSlackCode",
       arguments: ["a-code-from-slack"],
     });
-    await user.click(within(page).getByRole("button", { name: "Try again" }));
+
+    // A finish that could not reach the server keeps its code: Try again.
+    act(() =>
+      zeke.pushSlack(
+        slackView(
+          { connecting: "waiting", canRetryFinish: true },
+          "Zeke could not reach the server. Check your connection, then try again.",
+        ),
+      ),
+    );
+    await user.click(await within(page).findByRole("button", { name: "Try again" }));
     expect(zeke.slackCalls).toContainEqual({ name: "retrySlackConnect", arguments: [] });
     await user.click(within(page).getByRole("button", { name: "Cancel" }));
     expect(zeke.slackCalls).toContainEqual({ name: "cancelSlackConnect", arguments: [] });
+  });
+
+  it("takes a code from Slack's page on the card, with no connection started here", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("owner"),
+      slack: slackView(),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openSlack(user);
+    const card = within(page).getByRole("region", { name: "Bring your Slack channels into Zeke" });
+    const field = within(card).getByRole("textbox", { name: "Have a code from Slack's page?" });
+    expect(field.getAttribute("aria-describedby")).toBeTruthy();
+    expect(
+      within(card).getByRole("button", { name: "Continue" }).hasAttribute("data-disabled"),
+    ).toBe(true);
+    await user.type(field, "a-code-from-slack");
+    await user.click(within(card).getByRole("button", { name: "Continue" }));
+    expect(zeke.slackCalls).toContainEqual({
+      name: "pasteSlackCode",
+      arguments: ["a-code-from-slack"],
+    });
   });
 
   it("shows the connected workspace and the person's account, and disconnects after asking", async () => {
@@ -174,6 +207,7 @@ describe("Settings › Slack", () => {
       view: oneAccount,
       workspaces: workspacesAs("owner"),
       slack: connected(),
+      answerSlack: { disconnectSlack: slackView() },
     });
     const user = userEvent.setup();
     render(<App />);
@@ -200,6 +234,29 @@ describe("Settings › Slack", () => {
         arguments: [adaAccount.id, engineId],
       }),
     );
+    // The rows went with the menu's button: the focus is on the card's Connect.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(page).getByRole("button", { name: "Connect Slack" }),
+      ),
+    );
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("gives the focus back to the ⋯ button when Disconnect is cancelled", async () => {
+    stubZeke({ view: oneAccount, workspaces: workspacesAs("owner"), slack: connected() });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openSlack(user);
+    await user.click(within(page).getByRole("button", { name: "More Slack actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Disconnect Slack…" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Disconnect Slack?" });
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(page).getByRole("button", { name: "More Slack actions" }),
+      ),
+    );
   });
 
   it("gives a member no ⋯ menu, and says so when Slack ended the person's own account", async () => {
@@ -211,7 +268,7 @@ describe("Settings › Slack", () => {
     expect(page.textContent).toContain("Slack disconnected your account.");
   });
 
-  it("offers Try again when the server could not be reached", async () => {
+  it("offers Try again when the server could not be reached, saying so once", async () => {
     const zeke = stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("owner"),
@@ -220,7 +277,37 @@ describe("Settings › Slack", () => {
     const user = userEvent.setup();
     render(<App />);
     const page = await openSlack(user);
+    expect(within(page).getByRole("alert").textContent).toBe("Zeke could not reach the server.");
     await user.click(within(page).getByRole("button", { name: "Try again" }));
     expect(zeke.slackCalls).toContainEqual({ name: "refreshSlack", arguments: [] });
+
+    // With a notice, the notice says it, alone.
+    const notice = "Zeke could not reach the server. Check your connection, then try again.";
+    act(() => zeke.pushSlack(slackView({ status: "unreachable", connection: null }, notice)));
+    await waitFor(() =>
+      expect(
+        within(page)
+          .getAllByRole("alert")
+          .map((alert) => alert.textContent),
+      ).toEqual([notice]),
+    );
+  });
+
+  it("asks for the connection again on focus only while Settings › Slack is shown", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("owner"),
+      slack: slackView(),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("button", { name: "Account menu" });
+    act(() => void window.dispatchEvent(new Event("focus")));
+    expect(zeke.slackCalls.filter((call) => call.name === "reloadSlack")).toEqual([]);
+    await openSlack(user);
+    act(() => void window.dispatchEvent(new Event("focus")));
+    await waitFor(() =>
+      expect(zeke.slackCalls.filter((call) => call.name === "reloadSlack").length).toBe(1),
+    );
   });
 });

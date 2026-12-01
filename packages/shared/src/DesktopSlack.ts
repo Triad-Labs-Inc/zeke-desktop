@@ -40,6 +40,11 @@ export const SlackWorkspaceView = Schema.Struct({
   /** `null` until the first answer. */
   connection: Schema.NullOr(Schema.Struct(slackConnectionFields)),
   connecting: SlackConnecting,
+  /**
+   * Whether Try again can finish: a finish could not reach the server, and
+   * the main process holds its code. Only then does the window offer it.
+   */
+  canRetryFinish: Schema.Boolean,
   /** Whether a disconnect is out. */
   disconnecting: Schema.Boolean,
 });

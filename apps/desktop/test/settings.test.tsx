@@ -89,6 +89,18 @@ describe("Opening and closing Settings", () => {
     expect(await settingsPage("General")).toBeTruthy();
   });
 
+  it("shows General, not an empty page, for a workspace's section with no workspace selected", async () => {
+    const zeke = stubZeke({
+      view: signedIn,
+      workspaces: { ...adaWorkspaces, selected: null },
+    });
+    render(<App />);
+    await screen.findByRole("navigation", { name: "Workspaces" });
+    act(() => zeke.pushOpenSettings("slack"));
+    expect(await settingsPage("General")).toBeTruthy();
+    expect(screen.queryByRole("main", { name: "Slack" })).toBeNull();
+  });
+
   it("returns to the page that was showing with Escape and with Back", async () => {
     stubZeke({ view: signedIn, workspaces: adaWorkspaces });
     const user = userEvent.setup();

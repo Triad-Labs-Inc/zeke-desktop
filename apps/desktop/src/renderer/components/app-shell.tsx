@@ -51,13 +51,13 @@ export function AppShell() {
   const releaseNotes = useReleaseNotes();
   const appearance = useAppearance();
   const notificationSettings = useNotificationSettings();
-  const slack = useSlack();
   const composerChoices = useComposerChoices();
   const pages = useWorkspacePage(findSelectedEntry(workspaces.view));
   const workspaceSidebar = useRef<HTMLElement>(null);
   const settings = useSettings(workspaces.view, workspaceSidebar);
   // Narrowed through `settingsOpen` below, so the open section has its type.
   const settingsSection = settings.section;
+  const slack = useSlack(settingsSection === "slack");
   const settingsOpen = settingsSection !== undefined;
   const [pastingInvite, setPastingInvite] = useState(false);
   const pasteInvite = () => setPastingInvite(true);

@@ -1,7 +1,7 @@
 import { canManageSlack } from "@zeke/shared/workspacePermissions";
 import { maxPastedSlackCodeLength } from "@zeke/shared/desktopSlackLinks";
 import { EllipsisIcon } from "lucide-react";
-import { type FormEvent, useId, useRef, useState } from "react";
+import { type FormEvent, type RefObject, useEffect, useId, useRef, useState } from "react";
 import { avatarTint } from "../lib/avatarTint.ts";
 import { windowLocale } from "../lib/days.ts";
 import { initialOf } from "../lib/initials.ts";
@@ -37,9 +37,14 @@ import { Label } from "./ui/label.tsx";
  * a card that connects it (owners and admins; others are told to ask
  * one), and while it is connected, the workspace's row with its ⋯ menu
  * (Disconnect Slack…, which asks first) and the person's own Slack
- * account. While a connection waits for the browser, the card says so and
- * takes the code Slack's page shows. Every failure says why, with Try
- * again where trying again can help.
+ * account. The card always takes the code Slack's page shows, so the
+ * page's fallback works even after Zeke was restarted; while a connection
+ * waits for the browser, the card says so. Every failure says why, with
+ * Try again where trying again can help.
+ *
+ * The confirmation of Disconnect lives here, not in the connected rows,
+ * so it survives them: once Slack is disconnected the focus goes to the
+ * card's Connect button.
  *
  * The channels and people of the connection come later; nothing is drawn
  * for them yet.
@@ -54,6 +59,12 @@ export function SlackSettings({
   accounts: AccountsController;
 }) {
   const selected = findSelectedEntry(workspaces.view);
+  const [confirming, setConfirming] = useState(false);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const connectButtonRef = useRef<HTMLButtonElement>(null);
+  // Set when Disconnect is confirmed: the card that replaces the rows
+  // takes the focus they held.
+  const focusCardOnMountRef = useRef(false);
   if (selected === undefined) {
     return null;
   }
@@ -73,10 +84,10 @@ export function SlackSettings({
   if (connection === null) {
     return (
       <div className="flex flex-col items-start gap-3">
+        {/* The notice says why when there is one; one line either way. */}
         <p role="alert" className="text-destructive">
-          Zeke could not reach the server.
+          {slack.notice ?? "Zeke could not reach the server."}
         </p>
-        <Notice text={slack.notice} />
         <Button variant="outline" onClick={() => slack.act(() => window.zeke.refreshSlack())}>
           Try again
         </Button>
@@ -84,6 +95,7 @@ export function SlackSettings({
     );
   }
   const connected = connection.workspace?.status === "connected";
+  const { accountId, workspaceId } = view;
   return (
     <div className="flex flex-col gap-4">
       {view.status === "unreachable" ? (
@@ -97,11 +109,53 @@ export function SlackSettings({
         </div>
       ) : null}
       {connected ? (
-        <ConnectedRows view={view} slack={slack} canManage={canManage} personName={personName} />
+        <ConnectedRows
+          view={view}
+          slack={slack}
+          canManage={canManage}
+          personName={personName}
+          menuButtonRef={menuButtonRef}
+          onDisconnect={() => setConfirming(true)}
+        />
       ) : (
-        <ConnectCard view={view} slack={slack} canManage={canManage} />
+        <ConnectCard
+          view={view}
+          slack={slack}
+          canManage={canManage}
+          connectButtonRef={connectButtonRef}
+          focusOnMountRef={focusCardOnMountRef}
+        />
       )}
       <Notice text={slack.notice} />
+      <AlertDialog open={confirming} onOpenChange={setConfirming}>
+        <AlertDialogContent
+          finalFocus={() =>
+            menuButtonRef.current?.isConnected === true
+              ? menuButtonRef.current
+              : connectButtonRef.current
+          }
+        >
+          <AlertDialogHeader>
+            <AlertDialogTitle>Disconnect Slack?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Every linked channel stops syncing. Nothing already in Zeke is removed. You can
+              connect again later and turn channels back on.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              action={() => {
+                focusCardOnMountRef.current = true;
+                return slack.act(() => window.zeke.disconnectSlack(accountId, workspaceId));
+              }}
+            >
+              Disconnect
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
@@ -126,20 +180,40 @@ function StatusDot({ className }: { className: string }) {
   return <span aria-hidden="true" className={`size-[7px] shrink-0 rounded-full ${className}`} />;
 }
 
-/** The card before Slack is connected (or after it was disconnected). */
+/**
+ * The card before Slack is connected (or after it was disconnected). When
+ * it replaces the connected rows after Disconnect (`focusOnMountRef`), and the
+ * focus went with them, it takes the focus: its Connect button, else its
+ * heading.
+ */
 function ConnectCard({
   view,
   slack,
   canManage,
+  connectButtonRef,
+  focusOnMountRef,
 }: {
   view: SlackWorkspace;
   slack: SlackController;
   canManage: boolean;
+  connectButtonRef: RefObject<HTMLButtonElement | null>;
+  focusOnMountRef: RefObject<boolean>;
 }) {
   const titleId = useId();
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const connection = view.connection;
   const removedBySlack = connection?.workspace?.disconnectedBy === "slack";
   const waiting = view.connecting === "waiting" || view.connecting === "finishing";
+  useEffect(() => {
+    if (!focusOnMountRef.current) {
+      return;
+    }
+    focusOnMountRef.current = false;
+    const focused = document.activeElement;
+    if (focused === null || focused === document.body) {
+      (connectButtonRef.current ?? titleRef.current)?.focus();
+    }
+  }, [focusOnMountRef, connectButtonRef]);
   return (
     <section
       aria-labelledby={titleId}
@@ -149,7 +223,7 @@ function ConnectCard({
         <SlackMark className="size-5 text-foreground" />
       </div>
       <div className="flex flex-col gap-1">
-        <h2 id={titleId} className="font-display text-lg/6 font-bold">
+        <h2 id={titleId} ref={titleRef} tabIndex={-1} className="font-display text-lg/6 font-bold">
           Bring your Slack channels into Zeke
         </h2>
         <p className="text-sm/5 text-muted-foreground">
@@ -171,17 +245,73 @@ function ConnectCard({
       ) : waiting ? (
         <WaitingForBrowser view={view} slack={slack} />
       ) : (
-        <Button
-          className="h-8 px-3.5 text-[13px]/4"
-          disabled={view.connecting === "opening"}
-          onClick={() =>
-            slack.act(() => window.zeke.connectSlack(view.accountId, view.workspaceId))
-          }
-        >
-          {removedBySlack ? "Connect Slack again" : "Connect Slack"}
-        </Button>
+        <>
+          <Button
+            ref={connectButtonRef}
+            size="lg"
+            disabled={view.connecting === "opening"}
+            onClick={() =>
+              slack.act(() => window.zeke.connectSlack(view.accountId, view.workspaceId))
+            }
+          >
+            {removedBySlack ? "Connect Slack again" : "Connect Slack"}
+          </Button>
+          <CodeForm
+            slack={slack}
+            disabled={view.connecting === "opening"}
+            label="Have a code from Slack's page?"
+            help="If you approved Zeke Sync in your browser and Zeke did not open, paste the code Slack's page shows."
+          />
+        </>
       )}
     </section>
+  );
+}
+
+/**
+ * The field that takes the code Slack's page shows, with its Continue
+ * button. The main process reads the code out of what was pasted (a whole
+ * link too) and finishes with it.
+ */
+function CodeForm({
+  slack,
+  disabled,
+  label,
+  help,
+}: {
+  slack: SlackController;
+  disabled: boolean;
+  label: string;
+  help: string;
+}) {
+  const [code, setCode] = useState("");
+  const codeId = useId();
+  const helpId = useId();
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    void slack.act(() => window.zeke.pasteSlackCode(code));
+  };
+  return (
+    <form onSubmit={submit} className="flex w-full flex-col gap-1.5">
+      <Label htmlFor={codeId}>{label}</Label>
+      <p id={helpId} className="text-xs/[18px] text-muted-foreground">
+        {help}
+      </p>
+      <div className="flex gap-2">
+        <Input
+          id={codeId}
+          aria-describedby={helpId}
+          value={code}
+          onValueChange={setCode}
+          autoComplete="off"
+          spellCheck={false}
+          maxLength={maxPastedSlackCodeLength}
+        />
+        <Button type="submit" variant="outline" disabled={disabled || code.trim() === ""}>
+          Continue
+        </Button>
+      </div>
+    </form>
   );
 }
 
@@ -192,14 +322,7 @@ function ConnectCard({
  * sends the same code.
  */
 function WaitingForBrowser({ view, slack }: { view: SlackWorkspace; slack: SlackController }) {
-  const [code, setCode] = useState("");
-  const codeId = useId();
-  const helpId = useId();
   const finishing = view.connecting === "finishing";
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    void slack.act(() => window.zeke.pasteSlackCode(code));
-  };
   return (
     <div className="flex w-full flex-col gap-3">
       <p role="status">
@@ -207,28 +330,15 @@ function WaitingForBrowser({ view, slack }: { view: SlackWorkspace; slack: Slack
           ? "Finishing connecting Slack…"
           : "Your browser is open at Slack. Approve Zeke Sync there, and Zeke opens again by itself."}
       </p>
-      <form onSubmit={submit} className="flex flex-col gap-1.5">
-        <Label htmlFor={codeId}>Paste code</Label>
-        <p id={helpId} className="text-xs/[18px] text-muted-foreground">
-          If Zeke did not open, copy the code Slack&apos;s page shows and paste it here.
-        </p>
-        <div className="flex gap-2">
-          <Input
-            id={codeId}
-            aria-describedby={helpId}
-            value={code}
-            onValueChange={setCode}
-            autoComplete="off"
-            spellCheck={false}
-            maxLength={maxPastedSlackCodeLength}
-          />
-          <Button type="submit" variant="outline" disabled={finishing || code.trim() === ""}>
-            Continue
-          </Button>
-        </div>
-      </form>
+      <CodeForm
+        slack={slack}
+        disabled={finishing}
+        label="Paste code"
+        help="If Zeke did not open, copy the code Slack's page shows and paste it here."
+      />
       <div className="flex gap-2">
-        {slack.notice === null ? null : (
+        {/* Only a finish the main process holds a code for can go again. */}
+        {!view.canRetryFinish ? null : (
           <Button
             variant="outline"
             disabled={finishing}
@@ -255,16 +365,19 @@ function ConnectedRows({
   slack,
   canManage,
   personName,
+  menuButtonRef,
+  onDisconnect,
 }: {
   view: SlackWorkspace;
   slack: SlackController;
   canManage: boolean;
   personName: string;
+  menuButtonRef: RefObject<HTMLButtonElement | null>;
+  /** Disconnect Slack… was chosen: the confirmation opens. */
+  onDisconnect: () => void;
 }) {
   const workspace = view.connection?.workspace;
   const account = view.connection?.account ?? null;
-  const [confirming, setConfirming] = useState(false);
-  const menuButton = useRef<HTMLButtonElement>(null);
   if (workspace === undefined || workspace === null) {
     return null;
   }
@@ -298,7 +411,7 @@ function ConnectedRows({
             <DropdownMenuTrigger
               render={
                 <Button
-                  ref={menuButton}
+                  ref={menuButtonRef}
                   variant="ghost"
                   size="icon-sm"
                   aria-label="More Slack actions"
@@ -309,7 +422,7 @@ function ConnectedRows({
               <EllipsisIcon aria-hidden="true" className="text-muted-foreground" />
             </DropdownMenuTrigger>
             <DropdownMenuContent>
-              <DropdownMenuItem variant="destructive" onSelect={() => setConfirming(true)}>
+              <DropdownMenuItem variant="destructive" onSelect={onDisconnect}>
                 Disconnect Slack…
               </DropdownMenuItem>
             </DropdownMenuContent>
@@ -328,7 +441,7 @@ function ConnectedRows({
         </div>
         {canManage && account?.status === "revoked" ? (
           <Button
-            className="h-[30px] px-3 text-[13px]/4"
+            size="md"
             disabled={view.connecting !== "idle"}
             onClick={() =>
               slack.act(() => window.zeke.connectSlack(view.accountId, view.workspaceId))
@@ -338,35 +451,20 @@ function ConnectedRows({
           </Button>
         ) : null}
       </div>
-      {canManage &&
-      account?.status === "revoked" &&
-      (view.connecting === "waiting" || view.connecting === "finishing") ? (
+      {canManage && account?.status === "revoked" ? (
         <div className="pt-4">
-          <WaitingForBrowser view={view} slack={slack} />
+          {view.connecting === "waiting" || view.connecting === "finishing" ? (
+            <WaitingForBrowser view={view} slack={slack} />
+          ) : (
+            <CodeForm
+              slack={slack}
+              disabled={view.connecting === "opening"}
+              label="Have a code from Slack's page?"
+              help="If you approved Zeke Sync in your browser and Zeke did not open, paste the code Slack's page shows."
+            />
+          )}
         </div>
       ) : null}
-      <AlertDialog open={confirming} onOpenChange={setConfirming}>
-        <AlertDialogContent finalFocus={() => menuButton.current}>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Disconnect Slack?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Every linked channel stops syncing. Nothing already in Zeke is removed. You can
-              connect again later and turn channels back on.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              action={() =>
-                slack.act(() => window.zeke.disconnectSlack(view.accountId, view.workspaceId))
-              }
-            >
-              Disconnect
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import {
   type DesktopBuild,
+  isSlackAuthorizeUrl,
   NotSignedIn,
   SlackAlreadyConnected,
   type SlackConnection,
@@ -45,7 +46,8 @@ import {
  * reaches the window or a log line.
  *
  * `Live` calls `refreshQuietly` on a `SlackChanged` notice, and after each
- * live open and passed check; the window asks again on focus.
+ * live open and passed check; the window asks again on focus while it
+ * shows Settings › Slack.
  */
 
 /** Hears about every change, to pass it on to the window. */
@@ -242,6 +244,21 @@ const makeSlack = ({ build }: SlackSettings) =>
           yield* afterRefusal(session, workspaceId, answer.failure);
           return;
         }
+        // A late answer, for a workspace no longer on screen, opens nothing.
+        if (!isOnScreen(yield* Ref.get(state), accountId, workspaceId)) {
+          yield* updateState((current) => ({ ...current, started: undefined }));
+          return;
+        }
+        // The Schema already holds it to Slack's address; asked again here,
+        // since this is the one place an address reaches the browser.
+        if (!isSlackAuthorizeUrl(answer.success.authorizeUrl)) {
+          yield* updateState((current) => ({
+            ...current,
+            started: undefined,
+            notice: slackNotices.notDone,
+          }));
+          return;
+        }
         const opened = yield* browser.open(answer.success.authorizeUrl).pipe(Effect.result);
         yield* updateState((current) =>
           Result.isSuccess(opened)
@@ -298,10 +315,24 @@ const makeSlack = ({ build }: SlackSettings) =>
           if (Result.isSuccess(answer)) {
             const finished = answer.success;
             yield* updateState((current) => ({
-              ...withConnection(current, finished.workspaceId, fieldsOf(finished.connection)),
+              ...withConnection(
+                current,
+                session.accountId,
+                finished.workspaceId,
+                fieldsOf(finished.connection),
+              ),
               started: undefined,
               notice: null,
             }));
+            // Finished through another account: the view on screen, which is
+            // this account's, is read again.
+            const { target } = yield* Ref.get(state);
+            if (
+              target?.workspaceId === finished.workspaceId &&
+              target.accountId !== session.accountId
+            ) {
+              yield* reload;
+            }
             return;
           }
           failure = answer.failure;
@@ -331,8 +362,6 @@ const makeSlack = ({ build }: SlackSettings) =>
           notice: noticeFor(last),
         }));
       }).pipe(Semaphore.withPermit(finishLock));
-
-    const receiveCode = (code: string) => finishWith(code);
 
     const pasteCode = (text: string) =>
       Effect.gen(function* () {
@@ -371,7 +400,7 @@ const makeSlack = ({ build }: SlackSettings) =>
           .pipe(Effect.result);
         if (Result.isSuccess(answer)) {
           yield* updateState((current) => ({
-            ...withConnection(current, workspaceId, fieldsOf(answer.success)),
+            ...withConnection(current, accountId, workspaceId, fieldsOf(answer.success)),
             disconnecting: false,
           }));
           return;
@@ -414,7 +443,7 @@ const makeSlack = ({ build }: SlackSettings) =>
       refresh,
       refreshQuietly,
       connect,
-      receiveCode,
+      receiveCode: finishWith,
       pasteCode,
       tryAgain,
       cancelConnect,
