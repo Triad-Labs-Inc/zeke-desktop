@@ -127,6 +127,25 @@ export type HistoryStepResult =
    */
   | { readonly kind: "ended" };
 
+/**
+ * The key a step remembers an author Zeke has no row for by (`bot B…` or
+ * `user U…`), or `null` for one it already has, or none.
+ */
+const newAuthorKey = (
+  botId: string | null,
+  user: string | null,
+  byBot: ReadonlyMap<string, unknown>,
+  byUser: ReadonlyMap<string, unknown>,
+): string | null => {
+  if (botId !== null) {
+    return byBot.has(botId) ? null : `bot ${botId}`;
+  }
+  if (user !== null && !byUser.has(user)) {
+    return `user ${user}`;
+  }
+  return null;
+};
+
 /** How big a step is. */
 export interface HistorySettings {
   /** How many messages of the main list a page asks for: Slack recommends no more than 200. */
@@ -313,7 +332,7 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
           continue;
         }
         used += 1;
-        const read1 = yield* reading
+        const attempt = yield* reading
           .readSlack(linked, "conversations.replies", 1, (token) =>
             slackApi
               .repliesPage(token, {
@@ -355,12 +374,12 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
                 : Effect.fail(later),
             ),
           );
-        if (read1.kind === "paused") {
-          paused = read1.later;
+        if (attempt.kind === "paused") {
+          paused = attempt.later;
           left.push(thread);
           continue;
         }
-        const page = read1.page;
+        const page = attempt.page;
         if (Option.isNone(page)) {
           return Option.none();
         }
@@ -435,14 +454,7 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
       for (const { message } of planned) {
         const botId = message.bot_id ?? null;
         const user = message.user ?? null;
-        const key =
-          botId !== null
-            ? byBot.has(botId)
-              ? null
-              : `bot ${botId}`
-            : user !== null && !byUser.has(user)
-              ? `user ${user}`
-              : null;
+        const key = newAuthorKey(botId, user, byBot, byUser);
         if (key === null || tried.has(key)) {
           continue;
         }
@@ -728,6 +740,8 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
   ): Effect.Effect<HistoryStepResult | { readonly kind: "started" }, RetryLater | CopyBroken> =>
     Effect.gen(function* () {
       if (linked.boundaryTs === null) {
+        // The window says why it does not move yet (`starting`).
+        yield* query(markSlackHistoryWaiting(copy.id, "starting"));
         if (copy.waitedSeconds < settings.boundaryWaitSeconds) {
           return { kind: "retry", seconds: boundaryWaitRetrySeconds } as const;
         }
@@ -768,9 +782,9 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
         }
         return { kind: "ended" } as const;
       }
-      if (found?.kind === "paused") {
+      if (found?.kind === "archived") {
         // Archived, or not seen by the last read: the copy waits for it.
-        yield* query(markSlackHistoryWaiting(copyId, "channel-closed"));
+        yield* query(markSlackHistoryWaiting(copyId, "archived"));
         yield* Effect.logInfo(
           "A Slack history copy waits: its Slack channel is archived or cannot be seen.",
         );
@@ -848,7 +862,6 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
         }).pipe(Effect.provideService(Rooms, deps.rooms));
       }
       if (saved.done) {
-        checkedPublicAt.delete(copyId);
         yield* deps.rooms.tell(linked.workspaceId, { kind: "SlackChanged" });
         yield* Effect.logInfo("A Slack history copy is done.");
         return { kind: "ended" } as const;
@@ -886,6 +899,11 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
         Effect.logError("A Slack history step failed; it is tried again later.").pipe(
           Effect.as<HistoryStepResult>({ kind: "retry", seconds: backoffSeconds(1) }),
         ),
+      ),
+      // A copy no queue message carries any more (done, stopped, failed or
+      // waiting) asks Slack afresh when it next steps.
+      Effect.tap((result) =>
+        result.kind === "ended" ? Effect.sync(() => checkedPublicAt.delete(copyId)) : Effect.void,
       ),
     );
 

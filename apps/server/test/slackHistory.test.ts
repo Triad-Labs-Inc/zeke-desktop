@@ -805,6 +805,8 @@ describe("copying a linked Slack channel's history", () => {
             const [waiting] = yield* copiesOf(team, linked);
             assert.strictEqual(waiting?.boundaryTs, null);
             assert.strictEqual(waiting?.state, "queued");
+            // The window says why it does not move yet.
+            assert.strictEqual(waiting?.waiting, "starting");
             const band = (yield* rowsOf(team, linked)).find((row) => row.deletedAt !== null);
             assert.strictEqual(band?.sequence, waiting?.top);
 
@@ -1165,13 +1167,10 @@ describe("copying a linked Slack channel's history", () => {
                   done: false,
                 }),
               );
-              assert.deepStrictEqual(saved, { kind: "paused" });
+              assert.deepStrictEqual(saved, { kind: "archived" });
             }
             const [waiting] = yield* copiesOf(team, linked);
-            assert.deepStrictEqual(
-              [waiting?.state, waiting?.waiting],
-              ["copying", "channel-closed"],
-            );
+            assert.deepStrictEqual([waiting?.state, waiting?.waiting], ["copying", "archived"]);
             assert.strictEqual(
               (yield* rowsOf(team, linked)).filter((row) => row.slackHistory).length,
               2,
