@@ -15,7 +15,11 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The Slack bridge's server and database tests against Postgres brought
+    # this job to about 13 minutes (the server package alone about 7, the
+    # desktop package about 7 to 9, run side by side): 15 cut it off. That
+    # time is the thing to cut, not this limit; see AGENTS.md's slowness rule.
+    timeout-minutes: 25
     # The same local-only Postgres as docker-compose.yml, for the database
     # tests. These credentials are not secrets. Keep them in sync with
     # packages/db/src/localDatabase.ts. The health check uses TCP, as the
