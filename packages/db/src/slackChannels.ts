@@ -60,9 +60,10 @@ import { uuidShape, type WorkspaceMember, WorkspaceRoleNotAllowed } from "./work
  *
  * Every write that changes these rows takes the workspace's Slack lock
  * (`lockSlackOf`) first, after the actor's member row if any, then the
- * `slack_channel_reads` row, `slack_channels` rows and
- * `slack_channel_members` rows in that order (the one list in the header
- * of `slackConnections.ts`).
+ * `slack_channel_reads` row and `slack_channel_person_reads` rows,
+ * `slack_channels` rows, `slack_channel_departures` and
+ * `slack_channel_members` rows, and last `slack_links` rows, in that
+ * order (the one list in the header of `slackConnections.ts`).
  */
 
 /** A channel as the server read it from Slack, before it is stored. */
