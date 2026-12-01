@@ -190,6 +190,8 @@ A pnpm workspace run by Turborepo.
   `attachmentsIpc.ts`, the window's calls; `installation.ts`, this
   installation's id; `electronServices.ts`, the file chooser and the
   window); see "Attaching files in the desktop app" below.
+  `src/main/slackPictures` is the Slack pictures of people only in
+  Slack, served through the same scheme (`SlackPictures.ts`).
   `src/main/messageFiles` is the files of saved messages: their pictures
   through the app's own scheme and their downloads
   (`messageFileLists.ts`, the rules and the download's name;
@@ -359,7 +361,9 @@ A pnpm workspace run by Turborepo.
   and `desktopSlackLinks.ts` the app link that finishes a connection
   (`<scheme>://slack#code=…`), `slackPeopleLimits.ts` the People
   tab's limits and `slackChannelLimits.ts` the Channels tab's (with the
-  words of "Needs attention"), with no Effect import.
+  words of "Needs attention"), and `slackPictures.ts` a Slack author's
+  picture address in the app's scheme and its limits, with no Effect
+  import.
 - `packages/db`: the only code that talks to Postgres. It holds the Drizzle
   schema, the committed migrations that drizzle-kit generates from it, and
   the database connection, and the routing notes of live delivery
@@ -370,8 +374,10 @@ A pnpm workspace run by Turborepo.
   Slack connection (`slackConnections.ts`), the people read from its
   Slack (`slackPeople.ts`, the rows and their matches; `slackPeopleReads.ts`,
   reading them), its Slack channels (`slackChannels.ts`, the rows, the
-  events and the Channels tab; `slackChannelReads.ts`, reading them) and
-  their links to Zeke channels (`slackLinks.ts`). It
+  events and the Channels tab; `slackChannelReads.ts`, reading them),
+  their links to Zeke channels (`slackLinks.ts`), and, for linked
+  channels, the Slack events waiting (`slackInbox.ts`), Slack's messages
+  (`slackMessages.ts`) and their authors' rewrite (`slackAuthors.ts`). It
   exports operations and keeps its tables private, so the checks of design
   decision 1 live in one place. Better
   Auth's tables live here too, and reach Better Auth only through
@@ -497,7 +503,9 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    not deleted, archived or `gone`; the event's ids are lookup keys only.
    The Slack events waiting for that work
    (`slack_inbox`, `packages/db/src/slackInbox.ts`) are stored for a
-   signed event's team and then worked for nobody, by row id.
+   signed event's team and then worked for nobody, by row id, and the
+   rewrite of a Slack person's messages after their match changed
+   (`slackAuthors.ts`) acts for nobody, on people our own writes flagged.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -3174,13 +3182,17 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   `message.retry({ delaySeconds })` (a retry wins over the batch's ack),
   and the inbox counts attempts itself (`slackInboxMaxAttempts`). The
   hourly cron sends again rows stuck for ten minutes and deletes rows
-  done with three days ago (`Slack.sweepInbox`), both bounded. A done
-  row keeps no payload. The tests hand the queued ids to
+  done with three days ago, prunes ended pauses, and sends any waiting
+  rewrite of authors (`Slack.sweepInbox`), all bounded and kept to
+  `sweepOnly` in tests. A done row keeps no payload. The tests hand the queued ids to
   `Slack.takeEvents` themselves (`takeQueued` in `slackTestTeam.ts`).
 - Every write takes a `LinkedChannel` (decision 1's exception) and
   checks the link again after the channel's lock (`lockLinked`, which
-  also moves `last_seen_ts`). Lock order: the channel row, the link row,
-  `slack_messages`; never a member row, since no member acts.
+  also moves `last_seen_ts`). Lock order: steps 2, 12, 14 and 15 of the
+  one list in the header of `slackConnections.ts` (the channel row, the
+  link row, `slack_messages`, the channel's messages and reactions);
+  never a member row and never the Slack lock. A Slack person saved for
+  an event is a transaction of its own before it, holding no channel row.
 - `slack_messages` makes one Slack message one Zeke message: its key is
   written in the message's transaction. A row with no message records a
   `ts` deleted before Zeke saw it. A message's `client_message_id` is a
@@ -3199,11 +3211,37 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   parent is history's waits (tried again with a backoff, up to the
   attempts); one whose parent is live is read from Slack and its parent
   saved first. An edit of a live message Zeke never saw saves the
-  message as `message_changed` carries it.
+  message as `message_changed` carries it. A reaction carries only the
+  message's `ts`: for a live message Zeke never saw, `liveMessageAt`
+  reads `conversations.history`, then `conversations.replies` with that
+  `ts` (Slack takes any message of the thread there), and saves it first.
 - Someone only in Slack reacts in `slack_reactions`, beside
   `message_reactions`; reads count both in `reactionsOf`, naming them
   with `slack:<slack person id>` as the id. A matched member's reaction
   is their own `message_reactions` row. A custom emoji is skipped.
+  `maxReactionsPerMessage` counts both tables, in `setReaction` too; a
+  reaction from Slack past it is not kept (Slack allows more).
+- A person's match decides their messages' author. Every write of
+  `slack_people.matched_user_id` sets `authors_due` when it changes it
+  (`authorsDueIf` in `slackPeople.ts`; keep it in any new write), and
+  `rewriteSlackAuthors` (`slackAuthors.ts`, whose header says what
+  follows and what stays) rewrites `author_user_id`, and moves a newly
+  matched person's `slack_reactions` to `message_reactions`, in batches
+  of 500 under one channel lock at a time, each row stamped with its own
+  `change`; one `MessagesChanged` with `countsChanged` per channel per
+  pass. A pass is a live queue message (`{ authorsOf }`, at most
+  `authorsPassRows`), sent after a match, a finish, a read or an event
+  that may change one, and again by itself while more waits; the sweep
+  finds what a lost message left. A Slack workspace switched deletes its
+  people, so their messages keep the author they had (someone only in
+  Slack reads as an unknown author).
+- Pictures: `GET …/slack/people/<id>/picture` (any active member)
+  fetches the person's stored address with `SlackApi.picture`: only
+  Slack's documented picture hosts (`slackPictureHosts`), `https`,
+  redirects followed by hand to those hosts only (two at most), at most
+  `slackPictureMaxBytes`, the kind from the bytes; anything else is the
+  one 404 `SlackPersonNotFound`. No Slack address ever leaves the
+  server.
 - An unknown author is read once (`users.info`, `team.info` for another
   company's name, `bots.info` for an app) with the first token of the
   channel that answers (`listSlackChannelReaders`: those in it first);
@@ -3349,6 +3387,15 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   one string (`slackAuthorKeyOf`), and group by Slack person
   (`messageGroups.ts`). "Open in Slack" opens through `openLink`, as any
   link.
+- Their picture is `zeke-file://slack-picture/<account>/<workspace>/<person>`
+  (`slackPictureUrl` in `@zeke/shared/slackPictures`), answered by
+  `SlackPictures` (`src/main/slackPictures`) through `fileProtocol.ts`:
+  only for a Slack author of a message on screen
+  (`Messages.heldSlackAuthor`), with the account's token, at most
+  `slackPictureMaxBytes`, its kind agreeing with its bytes and its
+  header at most `slackPictureMaxSide` a side before the window decodes
+  it, kept in memory for the run (`cacheMaxBytes`), a refusal remembered.
+  The view carries only `hasPicture`; the initial shows meanwhile.
 
 ### Guests
 
@@ -3902,8 +3949,12 @@ real Slack events (whether a user-token app gets `bot_message`, what
 `message_changed` carries for a reply, the skin-tone form in `text`),
 `team.info` of another company and `chat.getPermalink` with a user
 token, and the tag, the profile card and "Open in Slack" in a real
-window in both themes. Slack pictures are not fetched yet: the window
-draws initials.
+window in both themes. Slack pictures have run only against the
+stand-in's picture hosts and in jsdom: a real `avatars.slack-edge.com`
+or Gravatar answer (its redirect for a missing picture, its headers) and
+the picture in a real window are untried. The rewrite of authors after
+a match change has run only against the local Postgres, its queue
+messages handed over by the tests.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

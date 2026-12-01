@@ -190,8 +190,30 @@ tries a row is `failed` and left; the next events are not held up by it.
 
 The hourly sweep sends the queue again any row due for ten minutes that
 nothing is working on (a queue message lost to a deploy), up to 500 a
-run, and deletes rows done with or failed more than three days ago, up
-to 5,000 a run. A row done with keeps no message text.
+run, deletes rows done with or failed more than three days ago, up to
+5,000 a run, and deletes Slack pauses that ended. A row done with keeps
+no message text.
+
+The same queue carries the rewrite of a Slack person's messages when
+their match changes (an email, their own Slack account, an admin's match
+or "Not in Zeke", a person deleted in Slack): each pass changes at most
+2,000 messages and reactions, 500 to a statement, and sends the next
+pass itself while more waits. The hourly sweep sends a pass for every
+workspace whose people still wait (up to 100 a run), so a lost message
+only delays it. `select count(*) from slack_people where authors_due`
+shows how many people wait.
+
+A Slack reaction on a message Zeke does not have yet reads that message
+from Slack first (`conversations.history`, then `conversations.replies`
+for a reply), so it costs one or two more Slack reads. A reaction that
+would put more than Zeke's limit of different emoji on a message is not
+kept: Slack allows more.
+
+Pictures of people only in Slack and of Slack apps are fetched by the
+server, when an app asks for one, only from Slack's picture hosts
+(`avatars.slack-edge.com`, `a.slack-edge.com`, `secure.gravatar.com`),
+at most 256 KiB, and only PNG, JPEG, GIF or WebP. A picture from
+anywhere else shows the person's initial.
 
 What to look at:
 
