@@ -114,6 +114,28 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.reportSlackPeopleShown, { accountId, workspaceId, shown }),
   matchSlackPerson: (accountId, workspaceId, personId, choice) =>
     ipcRenderer.invoke(IpcChannel.matchSlackPerson, { accountId, workspaceId, personId, choice }),
+  searchSlackChannels: (accountId, workspaceId, query) =>
+    ipcRenderer.invoke(IpcChannel.searchSlackChannels, { accountId, workspaceId, query }),
+  moreSlackChannels: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.moreSlackChannels, { accountId, workspaceId }),
+  reportSlackChannelsShown: (accountId, workspaceId, shown) =>
+    ipcRenderer.invoke(IpcChannel.reportSlackChannelsShown, { accountId, workspaceId, shown }),
+  linkSlackChannel: (accountId, workspaceId, slackChannelId, target) =>
+    ipcRenderer.invoke(IpcChannel.linkSlackChannel, {
+      accountId,
+      workspaceId,
+      slackChannelId,
+      target,
+    }),
+  unlinkSlackChannel: (accountId, workspaceId, slackChannelId, linkId) =>
+    ipcRenderer.invoke(IpcChannel.unlinkSlackChannel, {
+      accountId,
+      workspaceId,
+      slackChannelId,
+      linkId,
+    }),
+  slackLinkChoices: (accountId, workspaceId, slackChannelId) =>
+    ipcRenderer.invoke(IpcChannel.slackLinkChoices, { accountId, workspaceId, slackChannelId }),
   onSlackChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: SlackViewEncoded) => listener(view);
     ipcRenderer.on(IpcChannel.slackChanged, handler);

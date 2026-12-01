@@ -1,8 +1,9 @@
 import type { MatchSlackPersonRequest } from "@zeke/shared";
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { MembersController } from "../lib/useMembers.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
+import { useSlackTabLoads } from "../lib/useSlackTabLoads.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { FailureLine } from "./slack-failure-line.tsx";
 import { MatchDialog, matchWords } from "./slack-match-dialog.tsx";
@@ -19,17 +20,12 @@ type SlackPersonRow = PeopleView["people"][number];
  */
 const notAllowedToSeePeople = "Only owners, admins and members can see the people from Slack.";
 
-/** How long typing pauses before the search goes to the server. */
-const searchPauseMillis = 250;
-
 /**
  * Settings › Slack › People: the people Zeke read from Slack and who each
  * is in Zeke, for everyone but guests. The main process holds the pages
- * loaded for one search only while this tab is on screen (it is told so on
- * mount and unmount, `reportSlackPeopleShown`); this asks for the first
- * page whenever it holds none and no request is out, and after a pause in
- * typing (the search box is the tabs row's, so `query` comes from there),
- * and for the next on Show more, after which the focus moves to the first
+ * loaded for one search only while this tab is on screen; this tab's loads
+ * are those of every paged tab (`useSlackTabLoads`), with the next page on
+ * Show more, after which the focus moves to the first
  * new row. Owners and admins match a person by hand ("Match", "Change");
  * members see the list without that column, and a match that failed says
  * so under its row, with Try again. Pictures are initials for now: the
@@ -58,51 +54,15 @@ export function SlackPeople({
   // The row's Match or Change button that opened the picker: it takes the
   // focus back when the picker closes, saved or not.
   const opener = useRef<HTMLElement | null>(null);
-  const lastAsked = useRef<string | undefined>(people === null ? undefined : people.query);
   const { act } = slack;
-  const noPeople = people === null;
-
-  // The main process holds the People tab only while it is on screen.
-  useEffect(() => {
-    void act(() => window.zeke.reportSlackPeopleShown(accountId, workspaceId, true));
-    return () => {
-      window.zeke.reportSlackPeopleShown(accountId, workspaceId, false).catch((error: unknown) => {
-        console.error("Could not say the Slack People tab closed", error);
-      });
-    };
-  }, [act, accountId, workspaceId]);
-
-  // No people held and no request out (the tab opened, or the main process
-  // dropped them): ask at once for the search in the box, read when asked.
-  // An ask that cannot start yet (no session, the workspace not on screen)
-  // is kept by the main process, which starts it once it can
-  // (`startWantedPeopleLoad`); a failure shows with Try again instead.
-  const askNow = useEffectEvent(() => {
-    lastAsked.current = query;
-    void act(() => window.zeke.searchSlackPeople(accountId, workspaceId, query));
+  const { searchAgain } = useSlackTabLoads({
+    slack,
+    held: people !== null,
+    heldQuery: people?.query,
+    query,
+    report: (shown) => window.zeke.reportSlackPeopleShown(accountId, workspaceId, shown),
+    search: (asked) => window.zeke.searchSlackPeople(accountId, workspaceId, asked),
   });
-  useEffect(() => {
-    if (noPeople) {
-      askNow();
-    }
-  }, [noPeople]);
-
-  // Each search after a pause in typing.
-  useEffect(() => {
-    if (noPeople || lastAsked.current === query) {
-      return undefined;
-    }
-    const timer = setTimeout(() => {
-      lastAsked.current = query;
-      void act(() => window.zeke.searchSlackPeople(accountId, workspaceId, query));
-    }, searchPauseMillis);
-    return () => clearTimeout(timer);
-  }, [noPeople, act, accountId, workspaceId, query]);
-
-  const searchAgain = () => {
-    lastAsked.current = query;
-    void act(() => window.zeke.searchSlackPeople(accountId, workspaceId, query));
-  };
   const matchAgain = (personId: string, choice: MatchSlackPersonRequest) =>
     void act(() => window.zeke.matchSlackPerson(accountId, workspaceId, personId, choice));
 

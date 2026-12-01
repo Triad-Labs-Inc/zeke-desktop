@@ -1,7 +1,10 @@
 import {
   AccountId,
+  ChannelId,
   maxPastedSlackCodeLength,
   SlackConnectPurpose,
+  slackChannelsQueryMaxLength,
+  type SlackLinkChoicesView,
   slackPeopleQueryMaxLength,
   SlackPersonId,
   SlackView,
@@ -11,6 +14,7 @@ import {
 import { Effect, Option, Schema } from "effect";
 import { IpcChannel, type SlackChannel } from "../../ipc.ts";
 import { Slack } from "./Slack.ts";
+import { slackNotices } from "./slackNotices.ts";
 
 /**
  * The main process's answers to the window's Slack requests, without
@@ -55,13 +59,41 @@ const decodeMatch = Schema.decodeUnknownOption(
   }),
 );
 
+const decodeChannelsSearch = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...onWorkspace.fields,
+    query: Schema.String.check(Schema.isMaxLength(slackChannelsQueryMaxLength)),
+  }),
+);
+/** A Slack channel's and a link's ids are Zeke's own UUIDs. */
+const zekeId = Schema.String.check(Schema.isUUID());
+const decodeLink = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...onWorkspace.fields,
+    slackChannelId: zekeId,
+    target: Schema.Union([
+      Schema.Struct({ kind: Schema.Literal("new") }),
+      Schema.Struct({ kind: Schema.Literal("existing"), channelId: ChannelId }),
+    ]),
+  }),
+);
+const decodeChoices = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onWorkspace.fields, slackChannelId: zekeId }),
+);
+const decodeUnlink = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onWorkspace.fields, slackChannelId: zekeId, linkId: zekeId }),
+);
+
 const refused = (what: string) =>
   Effect.logWarning(`The window sent ${what} that is not valid; nothing was done.`);
 
 export type SlackIpcHandlers = Record<
-  SlackChannel,
+  Exclude<SlackChannel, typeof IpcChannel.slackLinkChoices>,
   (input: unknown) => Effect.Effect<SlackViewEncoded>
->;
+> & {
+  /** The one call that answers something else than the view: the link dialog's choices. */
+  readonly [IpcChannel.slackLinkChoices]: (input: unknown) => Effect.Effect<SlackLinkChoicesView>;
+};
 
 export const makeSlackIpcHandlers = Effect.gen(function* () {
   const slack = yield* Slack;
@@ -139,6 +171,76 @@ export const makeSlackIpcHandlers = Effect.gen(function* () {
             )
           : refused("a Slack match request"),
       );
+    },
+    [IpcChannel.searchSlackChannels]: (input) => {
+      const request = decodeChannelsSearch(input);
+      return answer(
+        Option.isSome(request)
+          ? slack.searchChannels(
+              request.value.accountId,
+              request.value.workspaceId,
+              request.value.query,
+            )
+          : refused("a Slack channels search"),
+      );
+    },
+    [IpcChannel.reportSlackChannelsShown]: (input) => {
+      const report = decodeShown(input);
+      return answer(
+        Option.isSome(report)
+          ? slack.setChannelsShown(
+              report.value.accountId,
+              report.value.workspaceId,
+              report.value.shown,
+            )
+          : refused("a Slack Channels tab report"),
+      );
+    },
+    [IpcChannel.moreSlackChannels]: withWorkspace(
+      "a Slack channels page request",
+      (accountId, workspaceId) => slack.moreChannels(accountId, workspaceId),
+    ),
+    [IpcChannel.linkSlackChannel]: (input) => {
+      const request = decodeLink(input);
+      return answer(
+        Option.isSome(request)
+          ? slack.linkChannel(
+              request.value.accountId,
+              request.value.workspaceId,
+              request.value.slackChannelId,
+              request.value.target,
+            )
+          : refused("a Slack link request"),
+      );
+    },
+    [IpcChannel.unlinkSlackChannel]: (input) => {
+      const request = decodeUnlink(input);
+      return answer(
+        Option.isSome(request)
+          ? slack.unlinkChannel(
+              request.value.accountId,
+              request.value.workspaceId,
+              request.value.slackChannelId,
+              request.value.linkId,
+            )
+          : refused("a Slack unlink request"),
+      );
+    },
+    [IpcChannel.slackLinkChoices]: (input) => {
+      const request = decodeChoices(input);
+      return Option.isSome(request)
+        ? slack.slackLinkChoices(
+            request.value.accountId,
+            request.value.workspaceId,
+            request.value.slackChannelId,
+          )
+        : refused("a Slack link choices request").pipe(
+            Effect.as({
+              kind: "failed" as const,
+              notice: slackNotices.notDone,
+              canRetry: false,
+            }),
+          );
     },
     [IpcChannel.pasteSlackCode]: (input) => {
       const pasted = decodePasted(input);

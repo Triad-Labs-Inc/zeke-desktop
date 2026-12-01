@@ -256,7 +256,12 @@ export interface RoomReaction {
  * - `SessionEnded`: this session signed out: close its connections, and
  *   refuse a connect or a check with it for a while.
  * - `SlackChanged`: the workspace's Slack connection changed: tell every
- *   connection to read it again. It carries nothing.
+ *   connection to read it again. `linksChanged` says whether what the
+ *   channel list says of a link changed too. Missing from an older Worker
+ *   (one from before this field), it is not known, so the notice leaves it
+ *   out and every app loads `GET channels` on every `SlackChanged` until
+ *   the Worker is deployed: before this layer a `SlackChanged` never
+ *   reloaded the channel list at all.
  *
  * During a deploy an older Worker can call a newer room and the reverse,
  * so a field added to a command must read as "none" when missing (the
@@ -342,7 +347,11 @@ export type RoomCommand =
     }
   | { readonly kind: "AccessEnded"; readonly userIds: ReadonlyArray<string> }
   | { readonly kind: "SessionEnded"; readonly sessionId: string }
-  | { readonly kind: "SlackChanged" };
+  | {
+      readonly kind: "SlackChanged";
+      /** Whether the channel list's links changed; missing from an older Worker. */
+      readonly linksChanged?: boolean;
+    };
 
 /** What the check route hands the room: the person's note, read again, and the session it checked. */
 export interface RoomCheck {

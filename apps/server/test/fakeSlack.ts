@@ -30,10 +30,22 @@ import type { SlackSetUp } from "../src/Slack.ts";
  *   (https://docs.slack.dev/reference/methods/users.info).
  * - `team.info`: a team's name by `team`
  *   (https://docs.slack.dev/reference/methods/team.info).
+ * - `conversations.list`: the token's team's public channels and the
+ *   private ones its person is in ({@link FakeSlack.addChannel}), in pages,
+ *   archived ones left out when asked, with `num_members` and `is_member`
+ *   (https://docs.slack.dev/reference/methods/conversations.list).
+ * - `users.conversations`: every channel the token's person is in,
+ *   archived ones included, without `num_members` or `is_member`
+ *   (https://docs.slack.dev/reference/methods/users.conversations).
+ * - `conversations.history` with `limit`: the newest messages of a
+ *   public channel, or of a private one the person is in, else
+ *   `channel_not_found`
+ *   (https://docs.slack.dev/reference/methods/conversations.history).
  * - Any method can be made to answer `429` with `Retry-After`
  *   ({@link FakeSlack.rateLimitNext}, or its n-th call with
- *   {@link FakeSlack.rateLimitCall}) or fail with a 500
- *   ({@link FakeSlack.failNext}).
+ *   {@link FakeSlack.rateLimitCall}), fail with a 500
+ *   ({@link FakeSlack.failNext}), or refuse every call with an error code
+ *   ({@link FakeSlack.refuseCalls}).
  */
 
 /** Invented values only: no real Slack team, person or secret. */
@@ -165,6 +177,66 @@ export const slackUserObject = (user: FakeSlackUser, withEmail = true) => ({
   has_2fa: false,
 });
 
+/** A channel of the stand-in's Slack, as a test describes it. */
+export interface FakeSlackChannel {
+  readonly id: string;
+  readonly teamId: string;
+  readonly name: string;
+  readonly isPrivate?: boolean;
+  /** Shared with another company (Slack Connect). */
+  readonly isShared?: boolean;
+  readonly isArchived?: boolean;
+  /** Slack user ids of the people in it. */
+  readonly members: ReadonlyArray<string>;
+  /** Its messages' `ts`, oldest first. */
+  readonly messages?: ReadonlyArray<string>;
+}
+
+/**
+ * A conversation object in the shape of `conversations.list`'s documented
+ * example; `users.conversations` leaves out `num_members` and `is_member`.
+ */
+const channelObject = (channel: FakeSlackChannel, userId: string, full: boolean) => ({
+  id: channel.id,
+  name: channel.name,
+  is_channel: !(channel.isPrivate ?? false),
+  is_group: false,
+  is_im: false,
+  is_mpim: false,
+  created: 1_449_252_889,
+  creator: "U0000ADA01",
+  is_archived: channel.isArchived ?? false,
+  is_general: channel.name === "general",
+  unlinked: 0,
+  name_normalized: channel.name,
+  is_shared: channel.isShared ?? false,
+  is_ext_shared: channel.isShared ?? false,
+  is_org_shared: false,
+  pending_shared: [],
+  is_pending_ext_shared: false,
+  is_private: channel.isPrivate ?? false,
+  topic: { value: "", creator: "", last_set: 0 },
+  purpose: { value: "", creator: "", last_set: 0 },
+  previous_names: [],
+  ...(full
+    ? { is_member: channel.members.includes(userId), num_members: channel.members.length }
+    : {}),
+});
+
+/** A page of `items` from a stand-in cursor, or `undefined` for a cursor it never gave. */
+const pageOf = <T>(items: ReadonlyArray<T>, form: URLSearchParams) => {
+  const cursor = form.get("cursor") ?? "";
+  const start = cursor === "" ? 0 : Number(atob(cursor).replace("next:", ""));
+  if (!Number.isInteger(start) || start < 0 || start > items.length) {
+    return undefined;
+  }
+  const limit = Math.max(1, Number(form.get("limit") ?? "100"));
+  return {
+    page: items.slice(start, start + limit),
+    next: start + limit < items.length ? btoa(`next:${start + limit}`) : "",
+  };
+};
+
 const json = (body: unknown) =>
   new Response(JSON.stringify(body), {
     headers: { "content-type": "application/json; charset=utf-8" },
@@ -186,7 +258,9 @@ export const makeFakeSlack = () => {
   const rateLimited = new Map<string, number>();
   const rateLimitedCalls = new Map<string, { readonly call: number; readonly seconds: number }>();
   const users: Array<FakeSlackUser> = [];
+  const channels: Array<FakeSlackChannel> = [];
   const failing = new Set<string>();
+  const refusing = new Map<string, string>();
   let omitTeamName = false;
   let enterpriseInstall = false;
   let grantedScopes: string = fakeGrantedScopes;
@@ -333,6 +407,71 @@ export const makeFakeSlack = () => {
           response_metadata: { next_cursor: next },
         });
       }
+      case "conversations.list":
+      case "users.conversations":
+      case "conversations.history": {
+        const token = bearerToken(request);
+        const known = token === undefined ? undefined : tokens.get(token);
+        if (known === undefined) {
+          return json({ ok: false, error: "invalid_auth" });
+        }
+        if (known.revoked) {
+          return json({ ok: false, error: "token_revoked" });
+        }
+        const canSee = (channel: FakeSlackChannel) =>
+          channel.teamId === known.teamId &&
+          (!(channel.isPrivate ?? false) || channel.members.includes(known.userId));
+        if (method === "conversations.history") {
+          const channel = channels.find((entry) => entry.id === form.get("channel"));
+          if (channel === undefined || !canSee(channel)) {
+            return json({ ok: false, error: "channel_not_found" });
+          }
+          const scope = channel.isPrivate === true ? "groups:history" : "channels:history";
+          if (!known.scopes.includes(scope)) {
+            return json({ ok: false, error: "missing_scope" });
+          }
+          const limit = Math.max(1, Number(form.get("limit") ?? "100"));
+          const newest = (channel.messages ?? []).toReversed().slice(0, limit);
+          return json({
+            ok: true,
+            messages: newest.map((ts) => ({
+              type: "message",
+              user: "U0000ADA01",
+              text: "Hello",
+              ts,
+            })),
+            has_more: (channel.messages ?? []).length > limit,
+            pin_count: 0,
+          });
+        }
+        if (!known.scopes.includes("channels:read") || !known.scopes.includes("groups:read")) {
+          return json({ ok: false, error: "missing_scope" });
+        }
+        const listed =
+          method === "conversations.list"
+            ? channels.filter(
+                (channel) =>
+                  canSee(channel) &&
+                  !(form.get("exclude_archived") === "true" && channel.isArchived === true),
+              )
+            : channels.filter(
+                (channel) =>
+                  channel.teamId === known.teamId &&
+                  channel.members.includes(known.userId) &&
+                  !(form.get("exclude_archived") === "true" && channel.isArchived === true),
+              );
+        const paged = pageOf(listed, form);
+        if (paged === undefined) {
+          return json({ ok: false, error: "invalid_cursor" });
+        }
+        return json({
+          ok: true,
+          channels: paged.page.map((channel) =>
+            channelObject(channel, known.userId, method === "conversations.list"),
+          ),
+          response_metadata: { next_cursor: paged.next },
+        });
+      }
       default:
         return json({ ok: false, error: "unknown_method" });
     }
@@ -370,6 +509,10 @@ export const makeFakeSlack = () => {
     }
     if (failing.delete(method)) {
       return new Response("upstream failure", { status: 500 });
+    }
+    const refusal = refusing.get(method);
+    if (refusal !== undefined) {
+      return json({ ok: false, error: refusal });
     }
     if (method === "users.list") {
       const token = bearerToken(request);
@@ -429,6 +572,30 @@ export const makeFakeSlack = () => {
         users[index] = user;
       }
     },
+    /** Adds a channel to the stand-in's Slack (or replaces the one with that id). */
+    addChannel: (channel: FakeSlackChannel) => {
+      const index = channels.findIndex((entry) => entry.id === channel.id);
+      if (index === -1) {
+        channels.push(channel);
+      } else {
+        channels[index] = channel;
+      }
+    },
+    /** Changes a channel in place: its people, its name, archived, shared, its messages. */
+    changeChannel: (id: string, change: Partial<FakeSlackChannel>) => {
+      const index = channels.findIndex((entry) => entry.id === id);
+      const channel = channels[index];
+      if (channel !== undefined) {
+        channels[index] = { ...channel, ...change };
+      }
+    },
+    /** Removes a channel, as deleting it in Slack would. */
+    removeChannel: (id: string) => {
+      const index = channels.findIndex((entry) => entry.id === id);
+      if (index !== -1) {
+        channels.splice(index, 1);
+      }
+    },
     /** The `call`-th call of `method` (counting from 1, all calls so far included) answers 429. */
     rateLimitCall: (method: string, call: number, seconds: number) =>
       void rateLimitedCalls.set(method, { call, seconds }),
@@ -449,6 +616,9 @@ export const makeFakeSlack = () => {
     rateLimitNext: (method: string, seconds: number) => void rateLimited.set(method, seconds),
     /** The next call of `method` answers 500. */
     failNext: (method: string) => void failing.add(method),
+    /** Every call of `method` from now on answers `ok: false` with `error`; `null` stops. */
+    refuseCalls: (method: string, error: string | null) =>
+      void (error === null ? refusing.delete(method) : refusing.set(method, error)),
     /**
      * The next call of `method` is not answered until another call to
      * Slack arrives: one slow call that only a call made beside it ends.
@@ -509,6 +679,14 @@ export const signedEventRequest = (
   });
 
 /** Event bodies in the shapes of Slack's documented examples, with invented ids. */
+let lastEventTime = 1_700_000_000;
+
+/** A dispatch time (`event_time`, seconds) later than every one before. */
+const nextEventTime = () => {
+  lastEventTime += 1;
+  return lastEventTime;
+};
+
 export const slackEvents = {
   urlVerification: (challenge: string) => ({
     token: "Jhj5dZrVaK7ZwHHjRyZWjbDl",
@@ -553,6 +731,24 @@ export const slackEvents = {
     type: "event_callback",
     event_id: `Ev${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
     event_time: 1_700_000_000,
+  }),
+  /**
+   * A channel event (`channel_rename`, `member_left_channel`,
+   * `channel_id_changed`, a `message` of an archive subtype…) with the
+   * documented envelope, delivered through `userId`'s authorization.
+   */
+  channel: (teamId: string, event: Record<string, unknown>, userId: string = someoneId) => ({
+    token: "XXYYZZ",
+    team_id: teamId,
+    api_app_id: "A0000TEST1",
+    event,
+    type: "event_callback",
+    authorizations: [
+      { team_id: teamId, user_id: userId, is_bot: false, is_enterprise_install: false },
+    ],
+    event_id: `Ev${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
+    // Each later event dispatched a second later, as Slack's would be.
+    event_time: nextEventTime(),
   }),
   reactionAdded: (teamId: string) => ({
     token: "XXYYZZ",

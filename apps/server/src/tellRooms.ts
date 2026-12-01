@@ -14,6 +14,7 @@ import type { SignedInUser } from "./Auth.ts";
 import type { RoomCommand, RoomSentMessage } from "./live/roomProtocol.ts";
 import { Rooms } from "./Rooms.ts";
 import { RoutingNotes } from "./RoutingNotes.ts";
+import type { SlackChange } from "./Slack.ts";
 import { Workspaces } from "./Workspaces.ts";
 
 /**
@@ -565,16 +566,18 @@ export const tellSessionEnded = (user: SignedInUser, sessionId: string) =>
   tellEveryRoomOf(user, { kind: "SessionEnded", sessionId });
 
 /**
- * The workspace's Slack connection changed (connected, disconnected, or a
- * token ended by Slack): every connection in the workspace hears
- * `SlackChanged` and reads it again. `workspaceId` comes from our rows (a
- * `WorkspaceMember`, or the row a signed Slack event changed), never from
- * a request. In the background, like every telling.
+ * The workspace's Slack connection changed (connected, disconnected, a
+ * token ended by Slack, a channel linked or read): every connection in the
+ * workspace hears `SlackChanged` and reads it again; with `linksChanged`
+ * (a link made or turned off, a linked channel renamed or given a new id)
+ * the apps load their channels again too. `workspaceId` comes from our
+ * rows (a `WorkspaceMember`, or the row a signed Slack event changed),
+ * never from a request. In the background, like every telling.
  */
-export const tellSlackChanged = (workspaceId: string) =>
+export const tellSlackChanged = (workspaceId: string, linksChanged: boolean) =>
   Effect.gen(function* () {
     const rooms = yield* Rooms;
-    yield* rooms.inBackground(rooms.tell(workspaceId, { kind: "SlackChanged" }));
+    yield* rooms.inBackground(rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }));
   });
 
 /**
@@ -583,15 +586,16 @@ export const tellSlackChanged = (workspaceId: string) =>
  * answer to Slack. A failure of `work` is the service's to log; Slack's
  * later events, and the apps' next reload, heal what it missed.
  */
-export const tellSlackChangedAfter = (work: Effect.Effect<ReadonlyArray<string>, unknown>) =>
+export const tellSlackChangedAfter = (work: Effect.Effect<ReadonlyArray<SlackChange>, unknown>) =>
   Effect.gen(function* () {
     const rooms = yield* Rooms;
     yield* rooms.inBackground(
       work.pipe(
-        Effect.flatMap((workspaceIds) =>
+        Effect.flatMap((changes) =>
           Effect.forEach(
-            workspaceIds,
-            (workspaceId) => rooms.tell(workspaceId, { kind: "SlackChanged" }),
+            changes,
+            ({ workspaceId, linksChanged }) =>
+              rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }),
             { discard: true },
           ),
         ),

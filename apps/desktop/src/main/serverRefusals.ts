@@ -12,7 +12,11 @@ import {
   refusalStatuses,
   ReplyNotAllowed,
   SlackAlreadyConnected,
+  SlackChannelNotFound,
   SlackConnectNotFound,
+  SlackLinkNotFound,
+  SlackLinkNotPrivate,
+  SlackLinkTaken,
   SlackMatchTaken,
   SlackNotConnected,
   SlackNotSetUp,
@@ -173,6 +177,18 @@ export const slackPersonNotFound = new SlackPersonNotFound({ message: "No such p
 
 /** Only matching answers it: that member is matched to another Slack person. */
 export const slackMatchTaken = new SlackMatchTaken({ message: "That member is matched." });
+
+/** Only linking answers it: no such Slack channel to link now. */
+export const slackChannelNotFound = new SlackChannelNotFound({ message: "No such Slack channel." });
+
+/** Only linking answers it: either side is linked already. */
+export const slackLinkTaken = new SlackLinkTaken({ message: "That channel is linked already." });
+
+/** Only linking answers it: a private Slack channel to a public Zeke channel. */
+export const slackLinkNotPrivate = new SlackLinkNotPrivate({ message: "Not a private channel." });
+
+/** Only unlinking answers it: no such link. */
+export const slackLinkNotFound = new SlackLinkNotFound({ message: "No such link." });
 
 /** What every route under a workspace can refuse with: a role that may not, or a bad request. */
 export const notAllowedOrInvalid = [notAllowed, invalidRequest] as const;

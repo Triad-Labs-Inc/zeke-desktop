@@ -55,7 +55,8 @@ export interface SlackTeam extends Team {
 
 /**
  * A team (Ada owner, Grace admin, Linus member, Mary guest, Eve outside)
- * with a Slack. Reads of Slack's people run without pauses between pages.
+ * with a Slack. Reads of Slack's people and channels run without pauses
+ * between pages.
  */
 export const withSlackTeam = <A, E>(
   use: (team: SlackTeam) => Effect.Effect<A, E>,
@@ -76,8 +77,14 @@ export const withSlackTeam = <A, E>(
           setUp: withSetUp,
           fetch: slack.fetch,
           inBackground: team.rooms.inBackground,
-          tellChanged: (workspaceId) => team.rooms.tell(workspaceId, { kind: "SlackChanged" }),
+          tellChanged: (workspaceId, linksChanged) =>
+            team.rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }),
           peopleRead: { pageGap: Duration.zero, pageSize: options.pageSize ?? 200 },
+          channelsRead: {
+            listGap: Duration.zero,
+            membersGap: Duration.zero,
+            pageSize: options.pageSize ?? 200,
+          },
           // Test files run side by side on one Postgres: a sweep here never
           // takes another test's read, with another stand-in for Slack.
           sweepOnly: [team.workspaceId],
@@ -91,7 +98,7 @@ export const withSlackTeam = <A, E>(
             Effect.provideService(Members, team.members),
             Effect.provideService(Invites, Invites.unavailable),
             Effect.provideService(Channels, team.channels),
-            Effect.provideService(Conversations, Conversations.unavailable),
+            Effect.provideService(Conversations, Conversations.fromDatabase(team.database)),
             Effect.provideService(Messages, Messages.unavailable),
             Effect.provideService(MessageFiles, MessageFiles.unavailable),
             Effect.provideService(FileStore, FileStore.unavailable),

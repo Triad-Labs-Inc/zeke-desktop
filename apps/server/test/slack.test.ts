@@ -185,6 +185,7 @@ describe("connecting a workspace", () => {
             _tag: "SlackConnection",
             available: true,
             people: null,
+            channels: null,
             workspace: null,
             account: null,
           });
@@ -207,10 +208,10 @@ describe("connecting a workspace", () => {
           assert.strictEqual(finished.connection.workspace?.teamName, team.slack.teams.test.name);
           assert.strictEqual(finished.connection.workspace?.connectedByName, "Grace");
           assert.strictEqual(finished.connection.account?.status, "connected");
-          // The finish, then the first read of Slack's people after it.
+          // The finish, then the first reads of Slack's people and channels after it.
           assert.deepStrictEqual(
             slackChangedFor(team).map((entry) => entry.workspaceId),
-            [team.workspaceId, team.workspaceId],
+            [team.workspaceId, team.workspaceId, team.workspaceId],
           );
 
           // The code and the state work once.
@@ -439,20 +440,34 @@ describe("disconnecting, and Slack ending tokens", () => {
           assert.strictEqual(after.workspace?.status, "disconnected");
           assert.strictEqual(after.workspace?.disconnectedBy, "admin");
           assert.deepStrictEqual(team.slack.liveTokens(), []);
-          // The finish, the people read after it, and the disconnect.
-          assert.strictEqual(slackChangedFor(team).length, 3);
+          // The finish, the people and channels reads after it, and the disconnect.
+          assert.strictEqual(slackChangedFor(team).length, 4);
         }),
       ),
     timeout,
   );
 
   it.live(
-    "tokens_revoked marks the account, app_uninstalled disconnects, each telling the room",
+    "tokens_revoked marks the account and disconnects with the last one; app_uninstalled disconnects; each telling the room",
     () =>
       withSlackTeam((team) =>
         Effect.gen(function* () {
           const { finishCode } = yield* connectUntilCode(team, team.ada);
           yield* expectJson(yield* finish(team, team.ada, finishCode), 200, SlackConnectFinished);
+          const linus = yield* connectUntilCode(
+            team,
+            team.linus,
+            team.slack.people.linus,
+            undefined,
+            {
+              purpose: "own",
+            },
+          );
+          yield* expectJson(
+            yield* finish(team, team.linus, linus.finishCode),
+            200,
+            SlackConnectFinished,
+          );
           const read = () =>
             Effect.flatMap(
               team.fetchSlack(workspaceSlackPath(team.workspaceId), {
@@ -460,18 +475,41 @@ describe("disconnecting, and Slack ending tokens", () => {
               }),
               (response) => expectJson(response, 200, SlackConnection),
             );
+          const revoke = (slackUserId: string) =>
+            Effect.gen(function* () {
+              const response = yield* team.fetchSlack(
+                slackEventsPath,
+                yield* signedEventRequest(
+                  slackEvents.tokensRevoked(team.slack.teams.test.id, [slackUserId]),
+                ),
+              );
+              assert.strictEqual(response.status, 200);
+            });
 
-          const revoked = yield* team.fetchSlack(
-            slackEventsPath,
-            yield* signedEventRequest(
-              slackEvents.tokensRevoked(team.slack.teams.test.id, [team.slack.people.ada.id]),
-            ),
-          );
-          assert.strictEqual(revoked.status, 200);
+          let told = slackChangedFor(team).length;
+          yield* revoke(team.slack.people.ada.id);
           const afterRevoke = yield* read();
           assert.strictEqual(afterRevoke.account?.status, "revoked");
+          // Linus's account still connects the workspace.
           assert.strictEqual(afterRevoke.workspace?.status, "connected");
+          assert.strictEqual(slackChangedFor(team).length, told + 1);
 
+          // The last connected account: the workspace is disconnected by Slack.
+          told = slackChangedFor(team).length;
+          yield* revoke(team.slack.people.linus.id);
+          const afterLast = yield* read();
+          assert.strictEqual(afterLast.workspace?.status, "disconnected");
+          assert.strictEqual(afterLast.workspace?.disconnectedBy, "slack");
+          assert.strictEqual(slackChangedFor(team).length, told + 1);
+
+          // Connected again, then uninstalled.
+          const again = yield* connectUntilCode(team, team.ada, team.slack.people.ada);
+          yield* expectJson(
+            yield* finish(team, team.ada, again.finishCode),
+            200,
+            SlackConnectFinished,
+          );
+          told = slackChangedFor(team).length;
           const uninstalled = yield* team.fetchSlack(
             slackEventsPath,
             yield* signedEventRequest(slackEvents.appUninstalled(team.slack.teams.test.id)),
@@ -480,8 +518,7 @@ describe("disconnecting, and Slack ending tokens", () => {
           const afterUninstall = yield* read();
           assert.strictEqual(afterUninstall.workspace?.status, "disconnected");
           assert.strictEqual(afterUninstall.workspace?.disconnectedBy, "slack");
-          // The finish, the people read after it, and the two events.
-          assert.strictEqual(slackChangedFor(team).length, 4);
+          assert.strictEqual(slackChangedFor(team).length, told + 1);
         }),
       ),
     timeout,
@@ -719,7 +756,8 @@ describe("a dead token", () => {
             setUp: { ...fakeSlackSetUp, tokenKeyBytes: new Uint8Array(32).fill(0x2b) },
             fetch: team.slack.fetch,
             inBackground: team.rooms.inBackground,
-            tellChanged: (workspaceId) => team.rooms.tell(workspaceId, { kind: "SlackChanged" }),
+            tellChanged: (workspaceId, linksChanged) =>
+              team.rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }),
           });
           const member = yield* onDatabase(
             team.database,

@@ -146,6 +146,7 @@ describe("the channel routes", () => {
               isInChannel: true,
               isCreator: true,
               memberCount: 1,
+              slack: null,
             },
           );
 

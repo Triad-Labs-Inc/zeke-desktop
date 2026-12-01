@@ -41,7 +41,12 @@
 // the people read from Slack (`slackPeople.ts`), except saving a person from
 // a signed Slack event, and the steps of reading them (`slackPeopleReads.ts`),
 // which act for nobody on a connected workspace's own rows; each header
-// lists them.
+// lists them. So are the Slack channels (`slackChannels.ts`), except the
+// channel events, and the steps of reading them (`slackChannelReads.ts`),
+// and the links
+// (`slackLinks.ts`), except `findLinkedChannel`, the only way to a
+// `LinkedChannel`, built for a signed Slack event from an active link of a
+// workspace connected to its team.
 //
 // Who may do what is decided by the functions in
 // `@zeke/shared/workspacePermissions`, which every operation on members,
@@ -240,6 +245,58 @@ export {
   type SlackPeopleLease,
   type SlackReadToken,
 } from "./slackPeopleReads.ts";
+export {
+  applySlackChannelEvent,
+  countSlackChannels,
+  findSlackChannelRow,
+  listSlackChannels,
+  type SlackChannelEvent,
+  type SlackChannelEventOutcome,
+  type SlackChannelInput,
+  type SlackChannelRow,
+  type SlackChannelsCursor,
+  SlackChannelsNotConnected,
+  type SlackLinkAttention,
+} from "./slackChannels.ts";
+export {
+  claimSlackChannelsRead,
+  dropSlackChannelsPersonRead,
+  endSlackChannelsRead,
+  listDueSlackChannelsReads,
+  nextSlackChannelsPersonRead,
+  pauseSlackChannelsRead,
+  releaseSlackChannelsRead,
+  requestSlackChannelsRefresh,
+  saveSlackChannelsListPage,
+  saveSlackChannelsMemberPage,
+  saveSlackChannelsPersonPage,
+  skipSlackChannelsMember,
+  type SlackChannelsLease,
+  type SlackChannelsPageSaved,
+  type SlackChannelsPersonPageSaved,
+  type SlackChannelsPersonRead,
+} from "./slackChannelReads.ts";
+export {
+  emptyChannelBoundary,
+  findLinkedChannel,
+  findSlackLinkToRead,
+  type LinkedChannel,
+  linkSlackChannel,
+  listSlackLinkChoices,
+  listSlackLinksToRead,
+  markSlackLinkBoundaryFailed,
+  pauseSlackLinkBoundaryReads,
+  saveSlackLinkBoundary,
+  type SlackLinkToRead,
+  SlackChannelMissing,
+  type SlackLinkChoice,
+  type SlackLinkMade,
+  SlackLinkMissing,
+  SlackLinkNotPrivate,
+  SlackLinkTaken,
+  type SlackLinkTarget,
+  unlinkSlackChannel,
+} from "./slackLinks.ts";
 export { markThreadRead, type ThreadSeen } from "./threadReads.ts";
 export {
   listThreadReplies,

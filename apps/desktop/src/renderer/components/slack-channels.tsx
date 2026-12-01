@@ -1,0 +1,114 @@
+import type { SlackLinkRequest } from "@zeke/shared";
+import { spacedChannelName } from "@zeke/shared/channelNames";
+import { useRef, useState } from "react";
+import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
+import { useSlackTabLoads } from "../lib/useSlackTabLoads.ts";
+import { ChannelsBody, type SlackChannelRow } from "./slack-channel-rows.tsx";
+import { LinkDialog, StopSyncingDialog } from "./slack-link-dialog.tsx";
+
+/**
+ * Settings › Slack › Channels: the Slack channels Zeke read, which Zeke
+ * channel each is linked to, and how that link is doing, for everyone but
+ * guests. The main process holds the pages loaded for one search only
+ * while this tab is on screen; this tab's loads are those of every paged
+ * tab (`useSlackTabLoads`), with the next page on Show more.
+ *
+ * An owner or admin turns a row's switch on to open the link dialog, and
+ * off to confirm "Stop syncing" (`slack-link-dialog.tsx`); the switch
+ * moves only once the server answered, and stays focusable meanwhile. A
+ * link or an unlink that failed says so under its row, with Try again
+ * when sending it again can work. Members see the same list with the
+ * switches off-limits, described by the line that says who manages them.
+ * The rows are `slack-channel-rows.tsx`.
+ *
+ * A dialog follows its row as the tab reloads: when the row goes, or
+ * someone else links it (or turns its link off) while the dialog is open,
+ * the dialog closes and the tab says why (`dialogNotice`).
+ */
+export function SlackChannels({
+  view,
+  slack,
+  canManage,
+  query,
+}: {
+  view: SlackWorkspace;
+  slack: SlackController;
+  canManage: boolean;
+  query: string;
+}) {
+  const tab = view.channels;
+  const { accountId, workspaceId } = view;
+  const [linking, setLinking] = useState<SlackChannelRow | undefined>(undefined);
+  const [stopping, setStopping] = useState<SlackChannelRow | undefined>(undefined);
+  const [dialogNotice, setDialogNotice] = useState<string | null>(null);
+  // The switch last pressed: the dialogs give it the focus back.
+  const lastSwitch = useRef<HTMLElement | null>(null);
+  const { act } = slack;
+  const { searchAgain } = useSlackTabLoads({
+    slack,
+    held: tab !== null,
+    heldQuery: tab?.query,
+    query,
+    report: (shown) => window.zeke.reportSlackChannelsShown(accountId, workspaceId, shown),
+    search: (asked) => window.zeke.searchSlackChannels(accountId, workspaceId, asked),
+  });
+
+  const rowOf = (id: string | undefined) =>
+    id === undefined ? undefined : tab?.channels.find((row) => row.id === id);
+  const sendAgain = (slackChannelId: string, request: SlackLinkRequest) =>
+    void act(() =>
+      request.kind === "link"
+        ? window.zeke.linkSlackChannel(accountId, workspaceId, slackChannelId, request.target)
+        : window.zeke.unlinkSlackChannel(accountId, workspaceId, slackChannelId, request.linkId),
+    );
+
+  return (
+    <div className="flex flex-col gap-3.5">
+      <p role="status" className={dialogNotice === null ? "sr-only" : "text-[13px]/[18px]"}>
+        {dialogNotice}
+      </p>
+      <ChannelsBody
+        tab={tab}
+        query={query}
+        canManage={canManage}
+        onSwitch={(row, on, element) => {
+          lastSwitch.current = element;
+          setDialogNotice(null);
+          if (on) setLinking(row);
+          else setStopping(row);
+        }}
+        onSendAgain={sendAgain}
+        onTryAgain={searchAgain}
+        onMore={() => void act(() => window.zeke.moreSlackChannels(accountId, workspaceId))}
+      />
+      <LinkDialog
+        row={linking}
+        current={rowOf(linking?.id)}
+        view={view}
+        slack={slack}
+        finalFocus={() => lastSwitch.current}
+        onClose={() => setLinking(undefined)}
+        onGone={(name, linked) => {
+          setLinking(undefined);
+          setDialogNotice(
+            linked
+              ? `${spacedChannelName(name)} was linked by someone else meanwhile.`
+              : `${spacedChannelName(name)} is no longer in the list.`,
+          );
+        }}
+      />
+      <StopSyncingDialog
+        row={stopping}
+        current={rowOf(stopping?.id)}
+        view={view}
+        slack={slack}
+        finalFocus={() => lastSwitch.current}
+        onClose={() => setStopping(undefined)}
+        onGone={(name) => {
+          setStopping(undefined);
+          setDialogNotice(`The link of ${spacedChannelName(name)} was turned off meanwhile.`);
+        }}
+      />
+    </div>
+  );
+}

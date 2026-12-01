@@ -90,8 +90,8 @@ const makeDatabaseServices = (
         // Called as a plain function, never as a method of another object.
         fetch: (input, init) => fetch(input, init),
         inBackground: rooms.inBackground,
-        tellChanged: (workspaceId) =>
-          rooms.inBackground(rooms.tell(workspaceId, { kind: "SlackChanged" })),
+        tellChanged: (workspaceId, linksChanged) =>
+          rooms.inBackground(rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged })),
       }),
     };
   });
@@ -188,10 +188,11 @@ export default class Server extends Cloudflare.Worker<Server>()(
         runSweepsApart([
           sweepFiles(store, messageFiles),
           slack.sweep.pipe(
-            Effect.flatMap((workspaceIds) =>
+            Effect.flatMap((changes) =>
               Effect.forEach(
-                workspaceIds,
-                (workspaceId) => rooms.tell(workspaceId, { kind: "SlackChanged" }),
+                changes,
+                ({ workspaceId, linksChanged }) =>
+                  rooms.tell(workspaceId, { kind: "SlackChanged", linksChanged }),
                 { discard: true },
               ),
             ),

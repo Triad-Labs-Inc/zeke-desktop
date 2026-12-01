@@ -977,6 +977,22 @@ describe("disconnecting and Slack's revocations", () => {
             slackUserId: "U0000ADA01",
           });
           yield* finishSlackConnect(yield* team.memberOf(team.owner), held.finishCodeHash);
+          // A second connected account, written directly, so the workspace
+          // keeps one when the owner's is revoked.
+          yield* drizzleOf(yield* Database)
+            .insert(slackAccounts)
+            .values({
+              workspaceId: team.workspaceId,
+              userId: admin,
+              slackTeamId: teamId,
+              slackUserId: "U0000KEP01",
+              tokenCiphertext: new Uint8Array([2, 2, 2]),
+              tokenIv: new Uint8Array(12).fill(2),
+              tokenKeyVersion: 1,
+              scopes: "channels:read",
+              status: "connected",
+              connectedAt: sql`now()`,
+            });
           const revokedWaiting = yield* holdResult(team.memberOf, admin, {
             teamId,
             slackUserId: "U0000ADA01",
@@ -990,11 +1006,11 @@ describe("disconnecting and Slack's revocations", () => {
 
           assert.deepStrictEqual(
             yield* markSlackTokensRevoked({ teamId: newTeamId(), slackUserIds: ["U0000ADA01"] }),
-            [],
+            { workspaceIds: [], disconnected: false },
           );
           assert.deepStrictEqual(
             yield* markSlackTokensRevoked({ teamId, slackUserIds: ["U0000ADA01", "U0000NOBODY"] }),
-            [team.workspaceId],
+            { workspaceIds: [team.workspaceId], disconnected: false },
           );
           const revoked = yield* findSlackConnection(yield* team.memberOf(team.owner));
           assert.strictEqual(revoked.account?.status, "revoked");
@@ -1003,7 +1019,12 @@ describe("disconnecting and Slack's revocations", () => {
           const [row] = yield* drizzleOf(yield* Database)
             .select({ token: slackAccounts.tokenCiphertext })
             .from(slackAccounts)
-            .where(eq(slackAccounts.workspaceId, team.workspaceId));
+            .where(
+              and(
+                eq(slackAccounts.workspaceId, team.workspaceId),
+                eq(slackAccounts.userId, team.owner),
+              ),
+            );
           assert.isNull(row?.token);
           // The revoked user's waiting attempt ends (dead, so not queued);
           // another user's waits on.

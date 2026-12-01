@@ -6,6 +6,8 @@ import {
   type SlackConnection,
   SlackConnectNotFound,
   type SlackConnectPurpose,
+  type SlackLinkChoicesView,
+  type SlackLinkTarget,
   type SlackView,
   WorkspaceNotFound,
 } from "@zeke/shared";
@@ -40,6 +42,7 @@ import {
   withoutHeldCode,
   workspaceKey,
 } from "./slackLists.ts";
+import { makeChannelsActions } from "./slackChannelsActions.ts";
 import { noticeFor, slackNotices } from "./slackNotices.ts";
 import { makePeopleActions } from "./slackPeopleActions.ts";
 
@@ -95,12 +98,17 @@ export { slackNotices } from "./slackNotices.ts";
  * (`slackPeopleActions.ts`) is held only while the window shows it
  * (`setPeopleShown`), and an owner or admin matches a person by hand
  * (`matchPerson`) or reads the people from Slack again
- * (`refreshFromSlack`).
+ * (`refreshFromSlack`). The Channels tab (`slackChannelsActions.ts`) is
+ * held the same way (`setChannelsShown`), and an owner or admin links a
+ * Slack channel to a new or an existing Zeke channel (`linkChannel`) or
+ * turns a link off (`unlinkChannel`), choosing among the channels the
+ * server offers (`slackLinkChoices`); the row takes the server's answer
+ * at once, and the tab and the connection load again after it.
  *
  * `Live` calls `refreshQuietly` on a `SlackChanged` notice, and after each
- * live open and passed check, which loads the People tab's search again
- * too while the window shows it; the window asks again on focus while it
- * shows Settings › Slack.
+ * live open and passed check, which loads the People and Channels tabs'
+ * searches again too while the window shows them; the window asks again
+ * on focus while it shows Settings › Slack.
  */
 
 /** Hears about every change, to pass it on to the window. */
@@ -237,8 +245,9 @@ const makeSlack = ({ build }: SlackSettings) =>
       if (started !== undefined) {
         yield* Effect.forkIn(runLoad(started), scope);
       }
-      // The People tab's first page, if the window asked while it could not start.
+      // The tabs' first pages, if the window asked while they could not start.
       yield* Effect.forkIn(people.loadWanted, scope);
+      yield* Effect.forkIn(channels.loadWanted, scope);
     }).pipe(Semaphore.withPermit(followLock));
 
     /** The account's session for an action on the workspace on screen, or `undefined`. */
@@ -622,6 +631,17 @@ const makeSlack = ({ build }: SlackSettings) =>
       afterRefusal,
     });
 
+    const channels = makeChannelsActions({
+      server,
+      getState: Ref.get(state),
+      modifyState,
+      updateState,
+      sessionFor,
+      afterRefusal,
+      reloadConnection: reload,
+      inBackground: (effect) => Effect.forkIn(effect, scope).pipe(Effect.asVoid),
+    });
+
     const refresh = Effect.gen(function* () {
       yield* setNotice(null);
       const { target } = yield* Ref.get(state);
@@ -638,8 +658,9 @@ const makeSlack = ({ build }: SlackSettings) =>
       const { target } = yield* Ref.get(state);
       if (target?.token !== undefined) {
         yield* reload;
-        // Only while the window shows the People tab: hidden, none are held.
+        // Only while the window shows each tab: hidden, none are held.
         yield* people.reloadPeople;
+        yield* channels.reloadChannels;
       }
     });
 
@@ -665,6 +686,12 @@ const makeSlack = ({ build }: SlackSettings) =>
       morePeople: people.morePeople,
       setPeopleShown: people.setPeopleShown,
       matchPerson: people.matchPerson,
+      searchChannels: channels.searchChannels,
+      moreChannels: channels.moreChannels,
+      setChannelsShown: channels.setChannelsShown,
+      linkChannel: channels.linkChannel,
+      slackLinkChoices: channels.linkChoices,
+      unlinkChannel: channels.unlinkChannel,
     });
   });
 
@@ -715,6 +742,32 @@ export class Slack extends Context.Service<
       personId: string,
       choice: MatchSlackPersonRequest,
     ): Effect.Effect<void>;
+    /** Loads the Channels tab's first page for `query` (empty for everyone). */
+    searchChannels(accountId: string, workspaceId: string, query: string): Effect.Effect<void>;
+    /** Loads the Channels tab's next page. */
+    moreChannels(accountId: string, workspaceId: string): Effect.Effect<void>;
+    /** The window shows the Channels tab of the workspace on screen, or no longer does. */
+    setChannelsShown(accountId: string, workspaceId: string, shown: boolean): Effect.Effect<void>;
+    /** Links a Slack channel (the tab's `id`) to a new or an existing channel (owners and admins). */
+    linkChannel(
+      accountId: string,
+      workspaceId: string,
+      slackChannelId: string,
+      target: SlackLinkTarget,
+    ): Effect.Effect<void>;
+    /** Turns the link `linkId` of Slack channel `slackChannelId` off (owners and admins). */
+    unlinkChannel(
+      accountId: string,
+      workspaceId: string,
+      slackChannelId: string,
+      linkId: string,
+    ): Effect.Effect<void>;
+    /** The Zeke channels the link dialog offers for Slack channel `slackChannelId`, from the server. */
+    slackLinkChoices(
+      accountId: string,
+      workspaceId: string,
+      slackChannelId: string,
+    ): Effect.Effect<SlackLinkChoicesView>;
   }
 >()("@zeke/desktop/Slack") {
   static readonly layer = (settings: SlackSettings) => Layer.effect(Slack, makeSlack(settings));

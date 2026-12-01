@@ -90,6 +90,12 @@ export const Channel = Schema.TaggedStruct("Channel", {
   isCreator: Schema.Boolean,
   /** How many people can reach it now: guests whose end date passed are not counted. */
   memberCount: Schema.Int,
+  /**
+   * The Slack channel it is synced with, or `null` for none: the window
+   * shows Slack's mark after its name. Optional, so an answer from a
+   * server before it still reads, and an app before it ignores it.
+   */
+  slack: Schema.optionalKey(Schema.NullOr(Schema.Struct({ channelName: Schema.String }))),
 });
 
 export type Channel = typeof Channel.Type;

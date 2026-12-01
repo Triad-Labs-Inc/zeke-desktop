@@ -36,6 +36,9 @@ import {
   workspaces,
 } from "./schema.ts";
 import { lockSlackOf } from "./slackLock.ts";
+import { markSlackChannelsPersonReadDue, markSlackChannelsReadDue } from "./slackChannelReads.ts";
+import { forgetSlackChannelsOf, forgetSlackMembershipsOf } from "./slackChannels.ts";
+import { unlinkAllSlackLinks } from "./slackLinks.ts";
 import { endSlackMatchesOf, matchSlackAccountOf } from "./slackPeople.ts";
 import { markSlackPeopleReadDue } from "./slackPeopleReads.ts";
 import {
@@ -107,32 +110,71 @@ import {
  *   on the revocation queue.
  *
  * Lock order, extending the one beside `lockMemberRows`, kept by every
- * Slack write (here and in `slackPeople.ts`):
+ * Slack write (here, in `slackPeople.ts`, `slackPeopleReads.ts`,
+ * `slackChannels.ts`, `slackChannelReads.ts` and `slackLinks.ts`):
  *
- * 1. member rows (`lockMemberRows`): the actor's (`lockActor`), and for
- *    an admin's choice of a member in the People tab
- *    (`matchSlackPerson`) that member's too, in the same statement, in
+ * 1. member rows (`lockMemberRows`): the actor's (`lockActor`), plus
+ *    for an admin's choice of a member in the People tab
+ *    (`matchSlackPerson`) the chosen member's, in the same statement, in
  *    user id order, so a removal of that member cannot slip between the
  *    check and the match;
- * 2. the workspace's Slack lock ({@link lockSlackOf} in `slackLock.ts`,
+ * 2. a channel row (`lockChannel`): only a link to an existing channel
+ *    takes one (a link to a new channel creates its row, which nobody
+ *    else waits for);
+ * 3. the workspace's Slack lock ({@link lockSlackOf} in `slackLock.ts`,
  *    an advisory lock);
- * 3. `slack_oauth_attempts` rows, in `id` order;
- * 4. the workspace's `slack_workspaces` row;
- * 5. `slack_accounts` rows;
- * 6. the workspace's `slack_people_reads` row;
- * 7. `slack_people` rows;
- * 8. the revocation queue's rows.
+ * 4. `slack_oauth_attempts` rows, in `id` order;
+ * 5. the workspace's `slack_workspaces` row (a link holds it shared);
+ * 6. `slack_accounts` rows;
+ * 7. the workspace's `slack_people_reads` row;
+ * 8. `slack_people` rows;
+ * 9. the workspace's `slack_channel_reads` row, then its
+ *    `slack_channel_person_reads` rows;
+ * 10. `slack_channels` rows;
+ * 11. `slack_channel_departures` rows, then `slack_channel_members` rows;
+ * 12. `slack_links` rows;
+ * 13. the revocation queue's rows.
  *
  * A write skips the steps it does not need and never goes back to an
- * earlier one. The Slack lock is there because the
- * first connection has no `slack_workspaces` row to lock: two admins
- * finishing at once for two Slack workspaces would each find none, and
- * the second would take the workspace over. A write that makes someone
+ * earlier one. The channel writes that touch many of these, in that
+ * order: a channel event (`applySlackChannelEvent` decides first, then
+ * writes the read's row, the person reads, the channels, departures and
+ * memberships, the links); a channel id that changes (`mergeChannelIds`,
+ * inside that event: the channel rows, then the departures moved, the
+ * memberships, the links; the id update or delete cascades into
+ * memberships and links ahead of the departures, which cannot deadlock:
+ * every writer of departures or channel rows holds the Slack lock, and
+ * the writes without it, an account ending, touch neither and take
+ * memberships before links, as the cascade does, whose order is the
+ * order the foreign keys were created: `mergeChannelIds` says more);
+ * the end of a read (`endSlackChannelsRead`: the
+ * read's row, the channel rows, the departures, the memberships); and a
+ * connection to another Slack workspace (`forgetSlackChannelsOf`: the
+ * read's row, the person reads, the channel rows locked, the departures,
+ * the memberships, the links, then the channel rows deleted, since a
+ * cascade from them would take memberships and links before the
+ * departures). Every write that ends accounts deletes their membership
+ * rows after them and before the links (`forgetSlackMembershipsOf`),
+ * with the Slack lock or without it.
+ *
+ * No channel write (a send, a rename, a leave) takes the Slack lock or a
+ * Slack row, so a link may hold a channel row while it waits for the
+ * Slack lock. The Slack lock is there because the first connection has no
+ * `slack_workspaces` row to lock: two admins finishing at once for two
+ * Slack workspaces would each find none, and the second would take the
+ * workspace over. Every write of steps 9 to 11 holds it, except
+ * `forgetSlackMembershipsOf`, which only deletes (a page saved later puts
+ * nobody back: it writes memberships only of a connected account, whose
+ * row it holds for share). The
+ * lease's one-statement steps (claim, pause, release, the sweep's due
+ * reads) take a read's row alone. A write that makes someone
  * with no active row active (an end date extended, a lapsed guest's new
  * role, an invite accepted) ends their `slack_people` matches after their
  * member row, skipping the Slack lock, as a removal does
  * (`endSlackMatchesOf`). The events and
- * {@link markSlackAccountDead} skip the member row and the Slack lock. A
+ * {@link markSlackAccountDead} skip the member row and the Slack lock
+ * (the channel events, `applySlackChannelEvent`, take the Slack lock
+ * without a member row). A
  * member's leaving or removal ({@link takeSlackTokensOf}) holds member
  * rows but not the Slack lock, so a disconnect, the events and the sweep
  * can hold that person's attempts or account while it waits for them:
@@ -202,6 +244,10 @@ const releasedColumns = (table: typeof slackAccounts | typeof slackOAuthAttempts
   iv: table.tokenIv,
   keyVersion: table.tokenKeyVersion,
 });
+
+/** The Slack users of rows {@link releasedColumns} read, for their memberships. */
+const slackUserIdsOf = (rows: ReadonlyArray<{ readonly slackUserId: string | null }>) =>
+  rows.flatMap((row) => (row.slackUserId === null ? [] : [row.slackUserId]));
 
 /** A token leaving our rows, with whose it is: what the revocation queue keeps. */
 export interface SlackTokenToRevoke {
@@ -801,6 +847,14 @@ export const finishSlackConnect = (
           return yield* new WorkspaceRoleNotAllowed();
         }
         const teamId = attempt.slackTeamId;
+        // The attempt is spent now, while its row is the one locked above
+        // (step 4), so the write never goes back to an earlier step; a
+        // refusal below rolls this back with the rest.
+        yield* tx
+          .update(slackOAuthAttempts)
+          .set({ finishedAt: sql`now()`, ...noToken })
+          .where(eq(slackOAuthAttempts.id, attempt.id))
+          .pipe(Effect.mapError(toDatabaseError));
 
         const [current] = yield* tx
           .select({ slackTeamId: slackWorkspaces.slackTeamId, status: slackWorkspaces.status })
@@ -914,7 +968,7 @@ export const finishSlackConnect = (
         if (!ownOnly) {
           if (current !== undefined && current.slackTeamId !== teamId) {
             // Another Slack workspace than before: its people, their
-            // matches and the read's state go (steps 6 and 7), so the old
+            // matches and the read's state go (steps 7 and 8), so the old
             // one's never mix into the tab or hold a member's match.
             yield* tx
               .delete(slackPeopleReads)
@@ -932,11 +986,21 @@ export const finishSlackConnect = (
         // The member is the Slack person whose account they connected
         // (`slackPeople.ts` says when an admin's hand wins).
         yield* matchSlackAccountOf(tx, member.workspaceId, member.userId);
-        yield* tx
-          .update(slackOAuthAttempts)
-          .set({ finishedAt: sql`now()`, ...noToken })
-          .where(eq(slackOAuthAttempts.id, attempt.id))
-          .pipe(Effect.mapError(toDatabaseError));
+        if (!ownOnly && current !== undefined && current.slackTeamId !== teamId) {
+          // The old Slack workspace's channels go too, the read starting
+          // afresh (steps 9 and 10), with who is in them and their links
+          // (the foreign keys cascade, steps 11 and 12): a link to the old
+          // workspace's channel never syncs.
+          yield* forgetSlackChannelsOf(tx, member.workspaceId);
+        } else if (ownOnly) {
+          // Which channels this account is in (and its private ones) are
+          // read from Slack, theirs alone: a whole read under way goes on
+          // (`slackChannelReads.ts`, step 9).
+          yield* markSlackChannelsPersonReadDue(tx, member.workspaceId, attempt.slackUserId);
+        } else {
+          // The workspace's channels are read from Slack again (step 9).
+          yield* markSlackChannelsReadDue(tx, member.workspaceId);
+        }
         const replaced =
           previous !== undefined && previous.slackUserId !== attempt.slackUserId ? [previous] : [];
         const revokeIds = yield* queueReleased(tx, [...leftOver, ...replaced]);
@@ -980,7 +1044,8 @@ export const endSlackConnectAttempt = (
  * inside its transaction and after it locked that row: deletes all the
  * person's attempts and their Slack account, which the row's foreign keys
  * would delete with it, ends every match of a Slack person to them
- * (`endSlackMatchesOf`, at most one row, after the account), and moves
+ * (`endSlackMatchesOf`, at most one row, after the account), deletes
+ * their Slack channel memberships (`forgetSlackMembershipsOf`), and moves
  * their tokens to the revocation queue, answering the queued rows' ids. Two deletes, by the attempts' member
  * index and the account's primary key, and one insert only when a token
  * was held. They keep the lock order of the header: the attempts first,
@@ -1017,6 +1082,8 @@ export const takeSlackTokensOf = (
       .pipe(Effect.mapError(toDatabaseError));
     // Every match of theirs ends with their membership, an admin's too.
     yield* endSlackMatchesOf(tx, workspaceId, userId);
+    // After `slack_people` (the lock order).
+    yield* forgetSlackMembershipsOf(tx, workspaceId, slackUserIdsOf(account));
     return yield* queueReleased(tx, [...account, ...attempts]);
   });
 
@@ -1060,14 +1127,17 @@ export const disconnectSlackWorkspace = (
           )
           .returning({ workspaceId: slackWorkspaces.workspaceId })
           .pipe(Effect.mapError(toDatabaseError));
-        const accounts =
-          ended.length === 0
-            ? []
-            : yield* tx
-                .delete(slackAccounts)
-                .where(eq(slackAccounts.workspaceId, member.workspaceId))
-                .returning(releasedColumns(slackAccounts))
-                .pipe(Effect.mapError(toDatabaseError));
+        if (ended.length === 0) {
+          return yield* queueReleased(tx, attempts);
+        }
+        const accounts = yield* tx
+          .delete(slackAccounts)
+          .where(eq(slackAccounts.workspaceId, member.workspaceId))
+          .returning(releasedColumns(slackAccounts))
+          .pipe(Effect.mapError(toDatabaseError));
+        yield* forgetSlackMembershipsOf(tx, member.workspaceId, "all");
+        // Every linked channel stops syncing and stays a normal channel.
+        yield* unlinkAllSlackLinks(tx, member.workspaceId);
         return yield* queueReleased(tx, [...attempts, ...accounts]);
       }),
     );
@@ -1099,6 +1169,7 @@ export const disconnectOwnSlackAccount = (
           )
           .returning(releasedColumns(slackAccounts))
           .pipe(Effect.mapError(toDatabaseError));
+        yield* forgetSlackMembershipsOf(tx, member.workspaceId, slackUserIdsOf(removed));
         return yield* queueReleased(tx, removed);
       }),
     );
@@ -1120,20 +1191,31 @@ const revokedBy = (reason: "slack" | "unreadable") => ({
  * (`tokens_revoked`): every attempt holding a token of one of them, in any
  * workspace, ends (its token is dead, so it is dropped, not queued), and
  * each such account of the Zeke workspace connected to that Slack
- * workspace turns `revoked` and keeps no token. Answers the Zeke
- * workspace changed, or none. Two statements, through the attempts' held
- * index, the connected team's unique index and the accounts' one.
+ * workspace turns `revoked` and keeps no token. When that left the
+ * workspace no connected account, it turns `disconnected` (by Slack) and
+ * every linked channel stops syncing, as {@link markSlackAccountDead}
+ * does: nothing could sync any more, and a link would otherwise need
+ * attention for ever. Answers the Zeke workspace changed, or none, and
+ * whether it was disconnected. A few statements, through the attempts'
+ * held index, the connected team's unique index and the accounts' one,
+ * in the lock order: attempts, the workspace's row, its accounts, its
+ * links.
  */
 export const markSlackTokensRevoked = (input: {
   readonly teamId: string;
   readonly slackUserIds: ReadonlyArray<string>;
-}): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
+}): Effect.Effect<
+  { readonly workspaceIds: ReadonlyArray<string>; readonly disconnected: boolean },
+  DatabaseError,
+  Database
+> =>
   Effect.gen(function* () {
     const ids = input.slackUserIds
       .slice(0, revokedIdsPerEvent)
       .filter((id) => !id.includes("\u0000"));
+    const nothing = { workspaceIds: [], disconnected: false };
     if (ids.length === 0 || input.teamId.includes("\u0000")) {
-      return [];
+      return nothing;
     }
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
@@ -1145,7 +1227,8 @@ export const markSlackTokensRevoked = (input: {
             inArray(slackOAuthAttempts.slackUserId, ids),
           ),
         );
-        const connectedWorkspace = tx
+        // The lock order: the workspace's row before its accounts.
+        const [connected] = yield* tx
           .select({ workspaceId: slackWorkspaces.workspaceId })
           .from(slackWorkspaces)
           .where(
@@ -1153,20 +1236,47 @@ export const markSlackTokensRevoked = (input: {
               eq(slackWorkspaces.slackTeamId, input.teamId),
               eq(slackWorkspaces.status, "connected"),
             ),
-          );
+          )
+          .for("update")
+          .pipe(Effect.mapError(toDatabaseError));
+        if (connected === undefined) {
+          return nothing;
+        }
+        const { workspaceId } = connected;
         const rows = yield* tx
           .update(slackAccounts)
           .set(revokedBy("slack"))
           .where(
             and(
-              inArray(slackAccounts.workspaceId, connectedWorkspace),
+              eq(slackAccounts.workspaceId, workspaceId),
               inArray(slackAccounts.slackUserId, ids),
               eq(slackAccounts.status, "connected"),
             ),
           )
           .returning({ workspaceId: slackAccounts.workspaceId })
           .pipe(Effect.mapError(toDatabaseError));
-        return [...new Set(rows.map((row) => row.workspaceId))];
+        if (rows.length === 0) {
+          return nothing;
+        }
+        yield* forgetSlackMembershipsOf(tx, workspaceId, ids);
+        const [stillConnected] = yield* tx
+          .select({ userId: slackAccounts.userId })
+          .from(slackAccounts)
+          .where(
+            and(eq(slackAccounts.workspaceId, workspaceId), eq(slackAccounts.status, "connected")),
+          )
+          .limit(1)
+          .pipe(Effect.mapError(toDatabaseError));
+        if (stillConnected !== undefined) {
+          return { workspaceIds: [workspaceId], disconnected: false };
+        }
+        yield* tx
+          .update(slackWorkspaces)
+          .set({ status: "disconnected", disconnectedAt: sql`now()`, disconnectReason: "slack" })
+          .where(eq(slackWorkspaces.workspaceId, workspaceId))
+          .pipe(Effect.mapError(toDatabaseError));
+        yield* unlinkAllSlackLinks(tx, workspaceId);
+        return { workspaceIds: [workspaceId], disconnected: true };
       }),
     );
   }).pipe(Effect.withSpan("markSlackTokensRevoked"));
@@ -1213,6 +1323,8 @@ export const markSlackAppUninstalled = (input: {
             ),
           )
           .pipe(Effect.mapError(toDatabaseError));
+        yield* forgetSlackMembershipsOf(tx, ended.workspaceId, "all");
+        yield* unlinkAllSlackLinks(tx, ended.workspaceId);
         return ended.workspaceId;
       }),
     );
@@ -1279,6 +1391,7 @@ export const markSlackAccountDead = (input: {
           .set(revokedBy(input.reason))
           .where(ofThisToken)
           .pipe(Effect.mapError(toDatabaseError));
+        yield* forgetSlackMembershipsOf(tx, input.workspaceId, slackUserIdsOf(held));
         if (input.reason === "unreadable") {
           const queued = yield* queueReleased(tx, held);
           return { accountRevoked: true, workspaceDisconnected: false, queued };
@@ -1305,6 +1418,8 @@ export const markSlackAccountDead = (input: {
           .set({ status: "disconnected", disconnectedAt: sql`now()`, disconnectReason: "slack" })
           .where(eq(slackWorkspaces.workspaceId, input.workspaceId))
           .pipe(Effect.mapError(toDatabaseError));
+        // As for an uninstall: every linked channel stops syncing.
+        yield* unlinkAllSlackLinks(tx, input.workspaceId);
         return { accountRevoked: true, workspaceDisconnected: true, queued: [] };
       }),
     );

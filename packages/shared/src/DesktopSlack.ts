@@ -2,8 +2,11 @@ import { Schema } from "effect";
 import { AccountId } from "./DesktopAccounts.ts";
 import {
   MatchSlackPersonRequest,
+  SlackChannel,
   SlackConnectPurpose,
   slackConnectionFields,
+  SlackLinkChoice,
+  SlackLinkTarget,
   SlackPerson,
 } from "./Slack.ts";
 import { WorkspaceId } from "./Workspaces.ts";
@@ -72,6 +75,73 @@ export const SlackPeopleView = Schema.Struct({
 
 export type SlackPeopleView = typeof SlackPeopleView.Type;
 
+/** A link or an unlink the window asked for, as Try again sends it again. */
+export const SlackLinkRequest = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("link"), target: SlackLinkTarget }),
+  Schema.Struct({ kind: Schema.Literal("unlink"), linkId: Schema.String }),
+]);
+
+export type SlackLinkRequest = typeof SlackLinkRequest.Type;
+
+/**
+ * The Channels tab as the main process holds it: the pages loaded so far
+ * for one search, never a Slack id.
+ */
+export const SlackChannelsView = Schema.Struct({
+  /** The search these channels answer; empty for everyone. */
+  query: Schema.String,
+  /** `loading` until the search's first answer, `unreachable` when the last load failed. */
+  status: SlackStatus,
+  channels: Schema.Array(SlackChannel),
+  /** Whether the server has more channels after these. */
+  hasMore: Schema.Boolean,
+  /** Whether the next page is loading. */
+  loadingMore: Schema.Boolean,
+  /** The Slack channels (by `id`) whose link is being made or turned off. */
+  linking: Schema.Array(Schema.String),
+  /**
+   * The Slack channels (by `id`) whose link or unlink ended without the
+   * server's row as it is now: their switch may be out of date, so it is
+   * not offered until the tab's reload brings the row.
+   */
+  outdated: Schema.Array(Schema.String),
+  /** The last load was refused for the person's role (a guest now): the list is not theirs to see. */
+  refused: Schema.Boolean,
+  /**
+   * The links and unlinks that failed, each shown under its channel's row
+   * (or above the list once the row is gone, with the name it had), with
+   * Try again, which sends the same request, only when `canRetry`: the
+   * server could not be reached.
+   */
+  linkFailures: Schema.Array(
+    Schema.Struct({
+      slackChannelId: Schema.String,
+      channelName: Schema.String,
+      notice: Schema.String,
+      request: SlackLinkRequest,
+      canRetry: Schema.Boolean,
+    }),
+  ),
+});
+
+export type SlackChannelsView = typeof SlackChannelsView.Type;
+
+/**
+ * What the main process answers the link dialog when it opens: the Zeke
+ * channels the Slack channel may be linked to, read from the server, or
+ * why they could not be read, with Try again only when `canRetry`.
+ */
+export const SlackLinkChoicesView = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("choices"), channels: Schema.Array(SlackLinkChoice) }),
+  Schema.Struct({
+    kind: Schema.Literal("failed"),
+    notice: Schema.String,
+    canRetry: Schema.Boolean,
+  }),
+]);
+
+export type SlackLinkChoicesView = typeof SlackLinkChoicesView.Type;
+
 /** The workspace on screen and its Slack connection. */
 export const SlackWorkspaceView = Schema.Struct({
   accountId: AccountId,
@@ -99,6 +169,8 @@ export const SlackWorkspaceView = Schema.Struct({
   disconnectAccountFailure: Schema.NullOr(Schema.String),
   /** The People tab, or `null` while the window does not show it. */
   people: Schema.NullOr(SlackPeopleView),
+  /** The Channels tab, or `null` while the window does not show it. */
+  channels: Schema.NullOr(SlackChannelsView),
 });
 
 export type SlackWorkspaceView = typeof SlackWorkspaceView.Type;

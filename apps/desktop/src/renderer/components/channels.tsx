@@ -1,5 +1,10 @@
 import type { ChannelVisibility } from "@zeke/shared";
-import { channelNameMaxLength, channelNameRule, isChannelName } from "@zeke/shared/channelNames";
+import {
+  channelNameMaxLength,
+  channelNameRule,
+  isChannelName,
+  spacedChannelName,
+} from "@zeke/shared/channelNames";
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { BellOffIcon, LockIcon, PlusIcon } from "lucide-react";
 import {
@@ -17,8 +22,9 @@ import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
+import { SlackMark } from "./slack-mark.tsx";
 import { Badge } from "./ui/badge.tsx";
-import { Button } from "./ui/button.tsx";
+import { Button, PlainButton } from "./ui/button.tsx";
 import {
   Dialog,
   DialogClose,
@@ -82,12 +88,21 @@ export function ChannelLabel({
   unread: unreadMessages = false,
   mentionCount = 0,
   muted = false,
+  inHeading = false,
 }: {
-  channel: Pick<ChannelEntry, "name" | "visibility">;
+  channel: Pick<ChannelEntry, "name" | "visibility" | "slack">;
   unread?: boolean;
   mentionCount?: number;
   muted?: boolean;
+  /**
+   * The channel's heading: it says nothing of Slack, so the heading's name
+   * stays the channel's; the header puts {@link SlackSyncedMark} after the
+   * heading. Elsewhere Slack's mark sits at the end of the row, as
+   * decoration, and the name says ", synced with Slack".
+   */
+  inHeading?: boolean;
 }) {
+  const slackName = inHeading ? undefined : channel.slack?.channelName;
   // A muted channel's plain unread messages show nowhere, not even to a
   // screen reader: only a mention of the person makes it unread.
   const unread = muted ? mentionCount > 0 : unreadMessages || mentionCount > 0;
@@ -109,10 +124,14 @@ export function ChannelLabel({
         {channel.name}
       </span>
       {channel.visibility === "private" ? <span className="sr-only">, private</span> : null}
+      {slackName === undefined ? null : <span className="sr-only">, synced with Slack</span>}
       {unread ? <span className="sr-only">, unread</span> : null}
       {muted ? <span className="sr-only">, muted</span> : null}
-      {muted || mentionCount > 0 ? (
+      {muted || mentionCount > 0 || slackName !== undefined ? (
         <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-1">
+          {slackName !== undefined ? (
+            <SlackMark data-slack-mark="" className="size-[11px] text-slack-mark" />
+          ) : null}
           {muted ? <MutedMark /> : null}
           {mentionCount > 0 ? (
             <>
@@ -127,6 +146,33 @@ export function ChannelLabel({
         </span>
       ) : null}
     </>
+  );
+}
+
+/**
+ * Slack's small grey mark after a linked channel's name in its header,
+ * with "Synced with Slack # name" (the Slack channel's own name) in a
+ * tooltip and as its accessible name. A plain button, so the keyboard
+ * reaches it and the header's drag region leaves it its clicks; a press
+ * does nothing more.
+ */
+export function SlackSyncedMark({ slackName }: { slackName: string }) {
+  const label = `Synced with Slack ${spacedChannelName(slackName)}`;
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <PlainButton
+            variant="ghost"
+            aria-label={label}
+            className="size-5 shrink-0 p-0 text-slack-mark hover:text-muted-foreground"
+          />
+        }
+      >
+        <SlackMark className="size-[13px]" />
+      </TooltipTrigger>
+      <TooltipContent side="bottom">{label}</TooltipContent>
+    </Tooltip>
   );
 }
 

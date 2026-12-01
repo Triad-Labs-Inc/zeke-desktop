@@ -1075,18 +1075,19 @@ describe("What the room says", () => {
     }),
   );
 
-  it.effect("loads the Slack connection again when the room says it changed", () =>
+  it.effect("loads the Slack connection and the channels again when the room says it changed", () =>
     Effect.gen(function* () {
       const { world, liveWorld, room, engine } = adaWorld();
       const slackPath = `/api/workspaces/${engine}/slack`;
-      const count = () =>
-        world.server.requests.filter(
-          (request) => request.method === "GET" && request.path === slackPath,
-        ).length;
+      const count = (path = slackPath) =>
+        world.server.requests.filter((request) => request.method === "GET" && request.path === path)
+          .length;
+      const channelsPath = `/api/workspaces/${engine}/channels`;
       const view = yield* run(world, liveWorld, () =>
         Effect.gen(function* () {
           yield* settleALot;
           const before = count();
+          const channelsBefore = count(channelsPath);
           liveWorld.slackRoutes.connections.set(engine, {
             teamName: "Example Team",
             status: "connected",
@@ -1095,6 +1096,8 @@ describe("What the room says", () => {
           });
           room.openSockets(engine)[0]?.notify({ _tag: "SlackChanged" });
           yield* waitUntil("reloaded", () => count() > before);
+          // A link or an unlink changes a channel's Slack mark.
+          yield* waitUntil("channels reloaded", () => count(channelsPath) > channelsBefore);
           return yield* waitForSlack(
             (current) => current.workspace?.connection?.workspace?.status === "connected",
           );
@@ -1102,6 +1105,40 @@ describe("What the room says", () => {
       );
       assert.strictEqual(view.workspace?.connection?.workspace?.connectedByName, "Grace");
     }),
+  );
+
+  it.effect(
+    "loads the channels again on a Slack change only when it says a link changed, or does not say",
+    () =>
+      Effect.gen(function* () {
+        const { world, liveWorld, room, engine } = adaWorld();
+        const count = (path: string) =>
+          world.server.requests.filter(
+            (request) => request.method === "GET" && request.path === path,
+          ).length;
+        const slackPath = `/api/workspaces/${engine}/slack`;
+        const channelsPath = `/api/workspaces/${engine}/channels`;
+        const loads = yield* run(world, liveWorld, () =>
+          Effect.gen(function* () {
+            yield* settleALot;
+            const notify = (notice: { readonly _tag: "SlackChanged"; linksChanged?: boolean }) =>
+              Effect.gen(function* () {
+                const slackBefore = count(slackPath);
+                const channelsBefore = count(channelsPath);
+                room.openSockets(engine)[0]?.notify(notice);
+                yield* waitUntil("Slack reloaded", () => count(slackPath) > slackBefore);
+                yield* settleALot;
+                return count(channelsPath) - channelsBefore;
+              });
+            return {
+              quiet: yield* notify({ _tag: "SlackChanged", linksChanged: false }),
+              linked: yield* notify({ _tag: "SlackChanged", linksChanged: true }),
+              older: yield* notify({ _tag: "SlackChanged" }),
+            };
+          }),
+        );
+        assert.deepStrictEqual(loads, { quiet: 0, linked: 1, older: 1 });
+      }),
   );
 
   it.effect("loads the channels again when the members changed, for a person who left", () =>

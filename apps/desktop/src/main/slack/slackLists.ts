@@ -1,12 +1,16 @@
 import type {
+  SlackChannel,
   SlackConnecting,
   SlackConnection,
   SlackConnectPurpose,
+  SlackPerson,
   SlackStatus,
   SlackWorkspaceView,
 } from "@zeke/shared";
 import type { SlackFinishCode } from "./slackCode.ts";
-import { type PeopleState, type PeopleWish, peopleForView } from "./slackPeopleLists.ts";
+import { channelsForView, type LinkFailure } from "./slackChannelsLists.ts";
+import type { PagedTab } from "./slackPagedLists.ts";
+import { type MatchFailure, type PeopleExtra, peopleForView } from "./slackPeopleLists.ts";
 
 /**
  * What the app knows about the selected workspace's Slack connection, and
@@ -56,7 +60,8 @@ import { type PeopleState, type PeopleWish, peopleForView } from "./slackPeopleL
  *   `disconnectingAccount`, `refreshing`). A failed Refresh or own
  *   disconnect is kept per workspace too (`failures`), for the row it was
  *   taken from to say why with Try again, until that action runs again.
- * - The People tab is `slackPeopleLists.ts`.
+ * - The People tab is `slackPeopleLists.ts`, the Channels tab
+ *   `slackChannelsLists.ts`.
  */
 
 /** How many of this run's starts are remembered by their attempt's id. */
@@ -142,16 +147,10 @@ export interface SlackState {
   readonly failures: ReadonlyArray<ActionFailure>;
   readonly load: number | undefined;
   readonly lastLoad: number;
-  /** Whether the window shows the target's People tab. */
-  readonly peopleShown: boolean;
-  /**
-   * The People tab the window shows and the search in its box, as it last
-   * asked (`slackPeopleLists.ts`), whether or not that workspace was on
-   * screen with a session then.
-   */
-  readonly peopleWanted: PeopleWish | undefined;
-  readonly people: PeopleState | undefined;
-  readonly lastPeopleLoad: number;
+  /** The target's People tab (`slackPeopleLists.ts`). */
+  readonly people: PagedTab<SlackPerson, MatchFailure, PeopleExtra>;
+  /** The target's Channels tab (`slackChannelsLists.ts`). */
+  readonly channels: PagedTab<SlackChannel, LinkFailure, null>;
   readonly notice: string | null;
 }
 
@@ -181,10 +180,8 @@ export const noSlack: SlackState = {
   failures: [],
   load: undefined,
   lastLoad: 0,
-  peopleShown: false,
-  peopleWanted: undefined,
-  people: undefined,
-  lastPeopleLoad: 0,
+  people: { shown: false, wanted: undefined, list: undefined, lastLoad: 0 },
+  channels: { shown: false, wanted: undefined, list: undefined, lastLoad: 0 },
   notice: null,
 };
 
@@ -201,9 +198,19 @@ const keptAcrossTargets = (state: SlackState) => ({
   refreshing: state.refreshing,
   failures: state.failures,
   lastLoad: state.lastLoad,
-  lastPeopleLoad: state.lastPeopleLoad,
-  // It names its own workspace, which may be the new target.
-  peopleWanted: state.peopleWanted,
+  // A tab's ask names its own workspace, which may be the new target.
+  people: {
+    shown: false,
+    wanted: state.people.wanted,
+    list: undefined,
+    lastLoad: state.people.lastLoad,
+  },
+  channels: {
+    shown: false,
+    wanted: state.channels.wanted,
+    list: undefined,
+    lastLoad: state.channels.lastLoad,
+  },
 });
 
 /** One key per workspace through one account. */
@@ -549,6 +556,7 @@ export const slackForView = (state: SlackState): SlackWorkspaceView | null => {
     refreshing: state.refreshing.includes(key),
     refreshFailure: failureOf(state, key, "refreshing"),
     disconnectAccountFailure: failureOf(state, key, "disconnectingAccount"),
-    people: peopleForView(state.people),
+    people: peopleForView(state.people.list),
+    channels: channelsForView(state.channels.list),
   };
 };

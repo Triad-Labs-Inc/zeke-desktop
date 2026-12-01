@@ -121,6 +121,13 @@
    */
   --connected: #2f7d4f;
   /*
+   * The small grey Slack mark after a linked channel's name, in the
+   * sidebar and the channel's header (channels.tsx): the design's grey, a
+   * step closer to the background than --muted-foreground, so it reads
+   * as decoration.
+   */
+  --slack-mark: #9b9a97;
+  /*
    * Both clays are the design's own values. White 11px text on them is
    * below WCAG AA (about 4.2:1 here, 3.1:1 in dark): a known choice, and
    * every mark also says itself in words to screen readers.
@@ -157,6 +164,8 @@
   --shadow-menu-sm: 0px 4px 16px #00000066;
   /* Lighter, so it stands out on the dark page. */
   --connected: #4cc47e;
+  /* A step closer to the background than --muted-foreground, as in light. */
+  --slack-mark: #85827d;
   color-scheme: dark;
 }
 
@@ -164,6 +173,7 @@
   --font-display: var(--font-display);
   --color-online: var(--online);
   --color-connected: var(--connected);
+  --color-slack-mark: var(--slack-mark);
   --color-away: var(--away);
   --color-avatar-1: var(--avatar-1);
   --color-avatar-2: var(--avatar-2);

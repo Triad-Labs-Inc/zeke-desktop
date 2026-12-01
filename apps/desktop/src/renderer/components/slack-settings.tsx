@@ -43,8 +43,8 @@ import { Button } from "./ui/button.tsx";
  * meanwhile moves and says nothing.
  *
  * Under them, for everyone but guests, the connection's tabs
- * (`slack-connection-tabs.tsx`): People for now; Channels comes first once
- * it exists.
+ * (`slack-connection-tabs.tsx`): Channels (`slack-channels.tsx`), then
+ * People (`slack-people.tsx`).
  */
 /**
  * How long the polite region stays empty before a sentence: a sentence
@@ -170,11 +170,12 @@ export function SlackSettings({
           {canSeeSlackPeople(selected.workspace.role) ? (
             <ConnectionTabs
               // Another workspace starts its tabs afresh: the tab, the
-              // search and what the People tab asked for.
+              // search and what each tab asked for.
               key={keyOf(view)}
               view={view}
               slack={slack}
               members={members}
+              canManage={canManage}
               canMatch={canMatchSlackPeople(selected.workspace.role)}
             />
           ) : null}

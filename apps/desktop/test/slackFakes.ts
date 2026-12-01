@@ -53,6 +53,34 @@ const answerOf = (person: FakeSlackPerson) => ({ ...person, pinned: person.pinne
 /** The fake People tab's page size, small so tests page. */
 export const fakePeoplePageSize = 3;
 
+/** A channel of the fake server's Slack, as the Channels tab shows it. */
+export interface FakeSlackChannel {
+  readonly id: string;
+  readonly name: string;
+  readonly isPrivate: boolean;
+  readonly isShared: boolean;
+  readonly isArchived: boolean;
+  readonly memberCount: number | null;
+  link: {
+    readonly id: string;
+    readonly channel: {
+      readonly id: string;
+      readonly name: string;
+      readonly visibility: "public" | "private";
+    } | null;
+    readonly attention: "deleted" | "archived" | "unreadable" | "no-member" | null;
+  } | null;
+  /** Why Zeke turned its link off, for a channel with none. */
+  readonly unlinkedReason: "now-private" | null;
+}
+
+/** A field of a parsed JSON body, if it is an object with one. */
+const field = (value: unknown, key: string): unknown =>
+  typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
+
+/** The fake Channels tab's page size, small so tests page. */
+export const fakeChannelsPageSize = 3;
+
 const connectedAt = "2026-12-02T10:00:00.000Z";
 
 export const installSlackRoutes = (server: FakeServer) => {
@@ -68,31 +96,52 @@ export const installSlackRoutes = (server: FakeServer) => {
   const accounts = new Map<string, "connected" | "revoked">();
   const attempts: Array<FakeAttempt> = [];
   const people = new Map<string, Array<FakeSlackPerson>>();
+  const slackChannels = new Map<string, Array<FakeSlackChannel>>();
   const routes = {
     available: true,
     connections,
     accounts,
     attempts,
     people,
+    slackChannels,
     refreshes: 0,
     /** The people a page holds when the request names no `limit`. */
     peoplePageSize: fakePeoplePageSize,
     /** Each People request's `limit`, `null` for none. */
     peopleLimits: [] as Array<string | null>,
+    /** The Slack channels a page holds when the request names no `limit`. */
+    channelsPageSize: fakeChannelsPageSize,
+    /** Each Channels request's `limit`, `null` for none. */
+    channelsLimits: [] as Array<string | null>,
     /** Each match request's body, as sent. */
     matchRequests: [] as Array<unknown>,
     /** Whether a match's answer says who is matched (`false`: a server before it). */
     matchAnswersMatched: true,
     /** Starts of one's own account are refused for the role, with no sentence. */
     ownStartRefused: false,
+    /** A refusal every link answers with, by its tag, while set. */
+    linkRefusal: undefined as
+      undefined | { readonly status: number; readonly tag: string; readonly message?: string },
+    /** Whether a link's and an unlink's answers carry the row (`false`: a server before it). */
+    linkAnswersRow: true,
+    /** The link dialog's choices the server answers, for any Slack channel it knows. */
+    linkChoices: [] as Array<{
+      readonly id: string;
+      readonly name: string;
+      readonly visibility: "public" | "private";
+      readonly memberCount: number;
+    }>,
   };
   const peopleOf = (workspaceId: string) => people.get(workspaceId) ?? [];
+  const channelsOf = (workspaceId: string) => slackChannels.get(workspaceId) ?? [];
 
   const connectionOf = (workspaceId: string, userId: string) => {
     const workspace = connections.get(workspaceId);
     const account = accounts.get(`${workspaceId}/${userId}`);
     const listed = people.get(workspaceId);
+    const read = slackChannels.get(workspaceId);
     return {
+      ...(read === undefined ? {} : { channels: { count: read.length } }),
       _tag: "SlackConnection",
       available: routes.available,
       workspace: workspace === undefined ? null : { ...workspace, connectedAt },
@@ -121,7 +170,7 @@ export const installSlackRoutes = (server: FakeServer) => {
   server.answer = async (input, init) => {
     const url = requestUrl(input);
     const workspaceMatch =
-      /^\/api\/workspaces\/([^/]+)\/slack(?:\/(connect|disconnect|account\/disconnect|refresh|people|people\/[^/]+\/match))?$/.exec(
+      /^\/api\/workspaces\/([^/]+)\/slack(?:\/(connect|disconnect|account\/disconnect|refresh|people|people\/[^/]+\/match|channels|link-choices|links|links\/[^/]+))?$/.exec(
         url.pathname,
       );
     if (workspaceMatch === null && url.pathname !== "/api/slack/connect/finish") {
@@ -200,6 +249,97 @@ export const installSlackRoutes = (server: FakeServer) => {
         matchedUserIds: peopleOf(workspaceId).flatMap((person) =>
           person.match === null ? [] : [person.match.userId],
         ),
+      });
+    }
+    if (action === "channels") {
+      if (method !== "GET") return new Response("Not found", { status: 404 });
+      if (role === "guest") return json(403, { _tag: "WorkspaceActionNotAllowed", message: "" });
+      const query = (url.searchParams.get("query") ?? "").toLowerCase();
+      const start = Number(url.searchParams.get("cursor") ?? "0");
+      const matching = channelsOf(workspaceId).filter((channel) =>
+        channel.name.toLowerCase().includes(query),
+      );
+      routes.channelsLimits.push(url.searchParams.get("limit"));
+      const size = Number(url.searchParams.get("limit") ?? routes.channelsPageSize);
+      return json(200, {
+        _tag: "SlackChannelsPage",
+        channels: matching.slice(start, start + size),
+        nextCursor: start + size < matching.length ? String(start + size) : null,
+      });
+    }
+    if (action === "link-choices") {
+      if (method !== "GET") return new Response("Not found", { status: 404 });
+      if (!canManageSlack(role)) {
+        return json(403, { _tag: "WorkspaceActionNotAllowed", message: "" });
+      }
+      const known = channelsOf(workspaceId).some(
+        (channel) => channel.id === url.searchParams.get("slackChannelId") && channel.link === null,
+      );
+      return known
+        ? json(200, { _tag: "SlackLinkChoices", channels: routes.linkChoices })
+        : json(404, { _tag: "SlackChannelNotFound", message: "No." });
+    }
+    if (action === "links" || action.startsWith("links/")) {
+      const expected = action === "links" ? "POST" : "DELETE";
+      if (method !== expected || headers["content-type"] !== "application/json") {
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+      }
+      if (!canManageSlack(role)) {
+        return json(403, { _tag: "WorkspaceActionNotAllowed", message: "" });
+      }
+      if (action !== "links") {
+        const linkId = decodeURIComponent(action.slice("links/".length));
+        const linked = channelsOf(workspaceId).find((channel) => channel.link?.id === linkId);
+        if (linked?.link === null || linked?.link === undefined) {
+          return json(404, { _tag: "SlackLinkNotFound", message: "No." });
+        }
+        const channelId = linked.link.channel?.id ?? crypto.randomUUID();
+        linked.link = null;
+        return json(200, {
+          _tag: "SlackChannelUnlinked",
+          channelId,
+          ...(routes.linkAnswersRow ? { channel: { ...linked } } : {}),
+        });
+      }
+      if (routes.linkRefusal !== undefined) {
+        return json(routes.linkRefusal.status, {
+          _tag: routes.linkRefusal.tag,
+          message: routes.linkRefusal.message ?? "No.",
+        });
+      }
+      const parsed: unknown = JSON.parse(body ?? "{}");
+      const target = field(parsed, "target");
+      const targetChannelId = field(target, "channelId");
+      const channel = channelsOf(workspaceId).find(
+        (entry) => entry.id === field(parsed, "slackChannelId"),
+      );
+      if (channel === undefined) {
+        return json(404, { _tag: "SlackChannelNotFound", message: "No." });
+      }
+      if (channel.link !== null) {
+        return json(409, { _tag: "SlackLinkTaken", message: "Taken." });
+      }
+      const created = field(target, "kind") !== "existing";
+      const channelId = created
+        ? crypto.randomUUID()
+        : typeof targetChannelId === "string"
+          ? targetChannelId
+          : "";
+      channel.link = {
+        id: `link-${channel.id}`,
+        channel: {
+          id: channelId,
+          name: created ? channel.name : "existing",
+          visibility: channel.isPrivate ? "private" : "public",
+        },
+        attention: null,
+      };
+      return json(200, {
+        _tag: "SlackChannelLinked",
+        linkId: channel.link.id,
+        channelId,
+        created,
+        ...(routes.linkAnswersRow ? { channel: { ...channel } } : {}),
       });
     }
     const matchAction = /^people\/([^/]+)\/match$/.exec(action);
