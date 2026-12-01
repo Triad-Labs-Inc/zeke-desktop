@@ -24,8 +24,12 @@ Slack refuses the address.
    `apps/server/slack/manifest.yaml` as it is. Then, in Slack's editor,
    replace both `<your public address>` with that address (never in the
    repository's file). For a development copy, also change `name` there to
-   `Zeke Sync (dev)`, so the two are told apart in Slack. The app can be
-   installed only in that workspace, since it is not distributed.
+   `Zeke Sync (dev)`, so the two are told apart in Slack. A development
+   copy stays internal: it can be installed only in that workspace.
+   The production copy serves other teams' Slack workspaces, so on its
+   **Manage Distribution** page choose **Activate Public Distribution**
+   (unlisted, not in the Slack Marketplace: see the slow tier under
+   Known risks).
 3. On the app's **Basic Information** page, under **App Credentials**, copy
    the **Client ID**, the **Client Secret** and the **Signing Secret**.
 
@@ -51,8 +55,8 @@ them, or an encryption key that is not 32 bytes, the server refuses to
 start, with a message that names the problem and never the value.
 
 A fifth setting, `SLACK_READ_MARKS`, is optional and no secret: `off`
-stops asking for the scopes of read marks (see [Scopes](#scopes)). Unset,
-or `on`, asks for them. The server reads it as it reads `ZEKE_PUBLIC_URL`,
+stops asking for the scopes of read marks and stops every read mark (see
+[Scopes](#scopes)). Unset, or `on`, asks for them. The server reads it as it reads `ZEKE_PUBLIC_URL`,
 from Alchemy's settings: a value in the shell that runs `alchemy dev` or
 a deploy counts as much as Infisical's, so a stray `SLACK_READ_MARKS` in
 that shell flips it. Any value other than `on` or `off` stops the server
@@ -105,39 +109,10 @@ to approve Zeke Sync first.
 
 ## Scopes
 
-Every scope is a user scope; there are no bot scopes.
-
-| Scope                                | Why                                                                           |
-| ------------------------------------ | ----------------------------------------------------------------------------- |
-| `channels:read`, `groups:read`       | List public and private channels and their members, and hear channel events.  |
-| `channels:history`, `groups:history` | Read messages: the history copy, and new messages as they come.               |
-| `chat:write`                         | Post, edit and delete messages as the person who wrote them in Zeke.          |
-| `reactions:read`, `reactions:write`  | Bring reactions in, and send Zeke reactions out.                              |
-| `files:read`, `files:write`          | Bring files in, and send Zeke files out.                                      |
-| `users:read`                         | Names and pictures of people, apps and people from other companies.           |
-| `users:read.email`                   | Match Slack people to Zeke members by email.                                  |
-| `team:read`                          | The Slack workspace's name, and the other company's name in a shared channel. |
-| `channels:write`, `groups:write`     | Only for read marks (`conversations.mark`). Optional; see below.              |
-
-`channels:write` and `groups:write` are broad: besides read marks, they
-also allow archiving and renaming channels and inviting or removing
-people, and Slack has no narrower scope for read marks
-([channels:write](https://docs.slack.dev/reference/scopes/channels.write),
-[groups:write](https://docs.slack.dev/reference/scopes/groups.write)).
-Zeke uses them only to mark what people read. They are listed under
-`user_optional`, so each person can decline them when they approve and
-still connects
-([optional scopes](https://docs.slack.dev/authentication/installing-with-oauth#optional-scopes));
-Zeke keeps the scopes each person granted, and read marks stay off for
-whoever declined them.
-
-To never ask for them, do both at once: set `SLACK_READ_MARKS=off` in
-Infisical, and delete the two lines from `user` and the whole
-`user_optional` block in the settings in Slack's editor. The switch keeps
-the authorize address and the settings in step: Slack's documents do not
-say what asking for a scope missing from the app's settings does, so the
-server never asks for one the settings leave out. Deleting the lines
-alone, with the switch on, may stop people from connecting.
+Every scope is a user scope; there are no bot scopes. Why each one is
+there, and how to drop the two broad, optional scopes of read marks
+(`channels:write`, `groups:write`) with `SLACK_READ_MARKS=off`, is the
+[Scopes section of slack-bridge.md](slack-bridge.md#scopes).
 
 ## Events
 
@@ -182,12 +157,14 @@ tells Zeke that a channel it holds as public became private, so without
 - Slack's rate limits count per app, per Slack workspace and per method,
   not per token, so more connected people add no capacity
   ([rate limits](https://docs.slack.dev/apis/web-api/rate-limits)).
-- An internal app like this one is not under the 2025 limits on
-  `conversations.history` and `conversations.replies` for commercially
-  distributed apps
+- A development copy (internal, one Slack workspace) keeps Tier 3 for
+  `conversations.history` and `conversations.replies`. The production
+  copy, distributed outside the Slack Marketplace, is on Slack's slow tier
+  for them: one call a minute, 15 messages a call
   ([the change](https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps),
   [clarified](https://docs.slack.dev/changelog/2025/06/03/rate-limits-clarity)).
-  Distributing it outside its own workspace would change that.
+  The owner decided on no Marketplace listing for now; a listing would
+  remove the limit. [slack-bridge.md](slack-bridge.md) says what it slows.
 - Slack disables an app's event subscriptions when most deliveries fail
   for an hour, and someone must turn them back on in the app's settings
   ([events API](https://docs.slack.dev/apis/events-api)).

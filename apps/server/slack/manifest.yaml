@@ -1,7 +1,8 @@
 # The Slack app "Zeke Sync": its settings file (an app manifest), to paste
 # into "Create an app → From a manifest" at https://api.slack.com/apps.
-# docs/operations/slack-app.md says how, and why each scope and event is
-# here. Paste it as it is, then replace both <your public address> in
+# docs/operations/slack-app.md says how, and why each event is here;
+# docs/operations/slack-bridge.md says why each scope is. Paste it as it
+# is, then replace both <your public address> in
 # Slack's editor, never in this file: with your own tunnel's address for
 # development (docs/operations/dev-tunnel.md), or https://work.zeke.so for
 # production. A development copy may be renamed "Zeke Sync (dev)" there.
