@@ -3732,12 +3732,17 @@ them, with their own token (layer 6). The steps are the header of
   `setSlackReaction` each count the other's row as "theirs".
 - A post whose call may have gone (no answer, or any failure after its
   `posting`) is `unknown`, never `queued`: it never posts again by
-  itself. It reads Slack for a message of that user with that text about
-  a minute after the call and again at five minutes (page by page: 15 a
-  page for an app outside the Marketplace), and a read that fails waits;
-  found in neither, it fails `unavailable`, keeping its sent text, and
-  Try again looks once more, then posts (`author_retried`). Only a 429 or
-  Slack's pause, which no call passed, puts it back to `queued`.
+  itself. It reads Slack for a message of that user with that text, in
+  a window from a minute before the call to two minutes after it, about a
+  minute after the call and again at five minutes. The read goes page by
+  page (15 a page for an app outside the Marketplace) and keeps how far it
+  got on the job (`slack_ts`, `saveLostPostProgress`), so a read Slack
+  cuts short goes on where it stopped; a 429 on a try that read nothing
+  counts as a try. Not found, or not finished, by five minutes, it fails
+  `unavailable`, keeping its sent text and its progress; Try again goes
+  on with the read, then posts (`author_retried`, kept through a 429).
+  Slack's event of a failed post still adopts it. Only a 429 or Slack's
+  pause, which no call passed, puts it back to `queued`.
 - A failure (`slack_outbound.failure`) stamps its message, so the
   author's read says `slackNotSent` and the window shows "Not sent to
   Slack" with Try again (`POST …/slack-retry`). A tombstone keeps it too,

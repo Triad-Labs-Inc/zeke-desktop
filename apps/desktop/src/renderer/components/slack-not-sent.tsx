@@ -1,5 +1,5 @@
-import { useId } from "react";
-import { formatTime } from "../lib/messageGroups.ts";
+import { useId, useState } from "react";
+import { shortWhen } from "../lib/messageGroups.ts";
 import { Button } from "./ui/button.tsx";
 
 /**
@@ -48,6 +48,8 @@ export function SlackNotDeletedList({
   rows: ReadonlyArray<{ readonly messageId: string; readonly sentAt: string }>;
   onRetry: (messageId: string) => Promise<unknown>;
 }) {
+  // When the list came on screen, for "sent yesterday at 14:05".
+  const [now] = useState(() => new Date());
   if (rows.length === 0) {
     return null;
   }
@@ -56,7 +58,7 @@ export function SlackNotDeletedList({
       <ul className="flex flex-col gap-1">
         {rows.map((row) => (
           <li key={row.messageId}>
-            <SlackNotDeletedLine row={row} onRetry={onRetry} />
+            <SlackNotDeletedLine row={row} now={now} onRetry={onRetry} />
           </li>
         ))}
       </ul>
@@ -66,16 +68,18 @@ export function SlackNotDeletedList({
 
 function SlackNotDeletedLine({
   row,
+  now,
   onRetry,
 }: {
   row: { readonly messageId: string; readonly sentAt: string };
+  now: Date;
   onRetry: (messageId: string) => Promise<unknown>;
 }) {
   const reasonId = useId();
   return (
     <div className="flex flex-wrap items-center gap-2">
       <p id={reasonId} className="text-xs/[18px] text-muted-foreground">
-        A message you deleted (sent {formatTime(row.sentAt)}) is still in Slack.
+        A message you deleted (sent {shortWhen(row.sentAt, now)}) is still in Slack.
       </p>
       <Button
         variant="outline"

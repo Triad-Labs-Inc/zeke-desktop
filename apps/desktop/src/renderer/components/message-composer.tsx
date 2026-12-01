@@ -31,7 +31,7 @@ import {
 import { useComposerChoicesContext } from "../lib/useComposerChoices.ts";
 import { draftPlaceOf } from "../lib/useAttachments.ts";
 import { type ComposerFiles, useComposerFiles } from "../lib/useComposerFiles.ts";
-import { isSyncedWithSlack } from "./slack-connect-bar.tsx";
+import { isSyncedWithSlack } from "../lib/slackSync.ts";
 import { AddFilesButton, AttachmentTray, FileLines } from "./composer-files.tsx";
 import { useTextEdits } from "../lib/useTextEdits.ts";
 import { EmojiButton } from "./composer-emoji.tsx";

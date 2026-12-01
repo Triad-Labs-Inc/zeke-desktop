@@ -40,12 +40,8 @@ import { newLineIn, notifySettingIn, setChannelNotify } from "../lib/useUnread.t
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
-import {
-  isSlackLocked,
-  isSyncedWithSlack,
-  SlackConnectBar,
-  slackLockedReason,
-} from "./slack-connect-bar.tsx";
+import { isSyncedWithSlack } from "../lib/slackSync.ts";
+import { isSlackLocked, SlackConnectBar, slackLockedReason } from "./slack-connect-bar.tsx";
 import { SlackNotDeletedList } from "./slack-not-sent.tsx";
 import { ChannelPeopleButton } from "./channel-people.tsx";
 import { BrowseChannelsButton } from "./channel-browse.tsx";
