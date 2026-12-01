@@ -311,9 +311,9 @@ A pnpm workspace run by Turborepo.
   `slackRoutes.ts`, the routes; `callbackPage.ts`, the page Slack sends
   the browser back to; `peopleRead.ts`, reading Slack's people;
   `slackUsers.ts`, a Slack user object read into what is kept;
-  `peopleCursor.ts`, the People tab's cursor; `slackChannelsRead.ts`,
-  reading Slack's channels; `channelsCursor.ts`, the Channels tab's
-  cursor); `slack/manifest.yaml`, the Slack app's settings file;
+  `peopleCursor.ts` and `channelsCursor.ts`, the tabs' cursors in the
+  format of `pageCursor.ts`; `slackChannelsRead.ts`, reading Slack's
+  channels); `slack/manifest.yaml`, the Slack app's settings file;
   `test/fakeSlack.ts`, the local stand-in for Slack the tests use, and
   `test/slackTestTeam.ts`, the Slack routes' test harness. See "Slack
   bridge on the server" below. `scripts/devTunnel.ts`, `tunnelConfig.ts`
@@ -367,8 +367,9 @@ A pnpm workspace run by Turborepo.
   `messageFileReads.ts` and `messageFileRemoval.ts`), and a workspace's
   Slack connection (`slackConnections.ts`), the people read from its
   Slack (`slackPeople.ts`, the rows and their matches; `slackPeopleReads.ts`,
-  reading them), its Slack channels (`slackChannels.ts`) and their links
-  to Zeke channels (`slackLinks.ts`). It
+  reading them), its Slack channels (`slackChannels.ts`, the rows, the
+  events and the Channels tab; `slackChannelReads.ts`, reading them) and
+  their links to Zeke channels (`slackLinks.ts`). It
   exports operations and keeps its tables private, so the checks of design
   decision 1 live in one place. Better
   Auth's tables live here too, and reach Better Auth only through
@@ -482,12 +483,16 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    `user_change` or `team_join` event saves one person for the workspace
    whose connected row has the event's team, checked again under the
    workspace's Slack lock. Reading a workspace's Slack
-   channels acts the same way (`packages/db/src/slackChannels.ts` lists
-   its steps), and so does a channel event (`applySlackChannelEvent`). A
-   Slack message reaches a Zeke channel only through a `LinkedChannel`,
-   which only `findLinkedChannel` (`packages/db/src/slackLinks.ts`)
-   builds, from an active `slack_links` row of a workspace connected to
-   the event's team; the event's ids are lookup keys only.
+   channels acts the same way (`packages/db/src/slackChannelReads.ts`
+   lists its steps), and so does a channel event (`applySlackChannelEvent`),
+   and the steps of a link's boundary (reading it after the link commits,
+   and the hourly sweep's retry: `packages/db/src/slackLinks.ts` lists
+   them), on an active link of a connected workspace by ids read from our
+   rows. The message layer (layer 4) writes a Slack message into a Zeke
+   channel only through a `LinkedChannel`, which only `findLinkedChannel`
+   (`packages/db/src/slackLinks.ts`) builds, from an active `slack_links`
+   row of a workspace connected to the event's team; the event's ids are
+   lookup keys only.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -2959,23 +2964,47 @@ the steps are the header of
   account), on Refresh, when an event names a channel Zeke does not know,
   and daily in the sweep. Each read stamps its `read_id` on what it sees;
   its end marks the rest `gone`, unless a person was skipped.
+- A private Slack channel is for the people in it in Slack, admins
+  included: the tab, its count and the link dialog list one only for
+  someone whose own connected Slack account is in it (a
+  `slack_channel_members` row of their Slack user), or who is in the
+  Zeke channel it is linked to (`listedChannels` in `slackChannels.ts`).
+  Only someone in it in Slack links it: the write checks, under the Slack
+  lock, and refuses with 403 `SlackLinkNotInChannel`. Never widen this for
+  owners: a private channel's name and messages are not theirs by role.
 - "Needs attention" is worked out when the tab is read, never stored:
-  deleted, archived, `gone`, or nobody connected in it (membership rows
-  join the connected `slack_accounts`, so a disconnect needs no write
-  here). The window owns the words (`slackLinkAttentionLines`).
+  deleted, archived, `gone`, its boundary not read (`not-read`), or
+  nobody connected in it (membership rows join the connected
+  `slack_accounts`, so a disconnect needs no write here). The window owns
+  the words (`slackLinkAttentionLines`).
 - A link (`slackLinks.ts` says the rules) needs an owner or admin, by
   the role read with the request before any Slack call and again, locked,
-  in the write. Before the write the server reads the Slack channel's
-  newest `ts` (`conversations.history`, `limit=1`) with a connected token
-  that can read it, through `withStoredToken` like every call with a
-  stored token, as the link's `boundary_ts`. A link write holds
-  `slack_workspaces` shared, so an uninstall waits for it and then
-  unlinks it (the lock order above).
+  in the write. It commits with no `boundary_ts`; only then does the
+  server read the Slack channel's newest `ts` (`conversations.history`,
+  `limit=1`) with a connected token that can read it, through
+  `withStoredToken` like every call with a stored token, and save it once
+  (`saveSlackLinkBoundary`, only while still none; `0.000000` for an empty
+  channel). Read before the commit, a message posted in between would
+  belong to neither history nor live. A read that fails marks the link
+  (`boundary_failed_at`, "not-read") and the hourly sweep reads it again
+  (`listSlackLinksToRead`, `slack_links_boundary_due_idx`). For layer 4:
+  live events of a link whose `boundary_ts` is still none are held (tried
+  again later), never dropped; a message with `ts <= boundary_ts` is
+  history's, one after it live's. A link write holds `slack_workspaces`
+  shared, so an uninstall waits for it and then unlinks it (the lock
+  order above).
+- A read of the channels that someone's own connect makes due afresh
+  takes the lease from a run under way (`markSlackChannelsReadDue` clears
+  it): that run's next save finds another `read_id`, saves nothing and
+  gives the lease back, so the next run starts at once.
 - Unlinking keeps the channel and its messages and the row (so linking
   the same two again keeps `last_seen_ts`). Disconnecting the workspace,
-  by an admin or by Slack (an uninstall, or its last token found dead in
-  `markSlackAccountDead`), unlinks every channel in the same transaction
-  (`unlinkAllSlackLinks`). Connecting it to another Slack workspace than
+  by an admin or by Slack (an uninstall, its last token found dead in
+  `markSlackAccountDead`, or its last connected account's tokens revoked
+  in `markSlackTokensRevoked`), unlinks every channel in the same
+  transaction (`unlinkAllSlackLinks`). An unlink answers the channel's id
+  only to someone who can see it (`SlackChannelUnlinked`, `null` for a
+  private channel they are not in). Connecting it to another Slack workspace than
   before deletes the old one's channels with their links
   (`forgetSlackChannelsOf`), as it does the people.
 - `GET channels` reads each channel's active link and its Slack name in
@@ -3617,10 +3646,15 @@ tab, the link dialog and the Slack mark) has run only in tests: the
 server against the local Postgres and the stand-in for Slack, the main
 process with the fake server, and the screens in jsdom. Nothing has
 called real Slack: whether Slack accepts `channel_id_changed` and
-`group_deleted` under `user_events`, the shapes of real
-`users.conversations` answers for shared channels, and the switch, the
+`group_deleted` under `user_events` in the settings file, the shapes of
+real `users.conversations` answers for shared channels, a link's
+boundary read from real `conversations.history`, and the switch, the
 dialog, the tooltip and the grey mark in a real window in both themes
-are for a maintainer to confirm.
+are for a maintainer to confirm. The link dialog says "New messages go
+both ways straight away. The last 180 days are copied in the
+background.", which only the message layer (layer 4) and the history
+copy make true: it assumes layers 3 and 4 ship in one release (0.1.5, as
+one stack), as reactions assumed of editing and deleting.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

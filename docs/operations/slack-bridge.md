@@ -90,15 +90,23 @@ the Slack app and giving the server its secrets is
   people's read it saves its place and goes on in the hourly sweep.
 - **Linking.** An owner or admin turns a channel's switch on in
   Settings › Slack › Channels and picks a new or an existing Zeke
-  channel. The server reads the Slack channel's newest message first
+  channel. A private Slack channel shows, and can be linked, only for
+  someone whose own connected Slack account is in it (or who is in the
+  Zeke channel it is linked to): an owner who is not in it in Slack
+  connects their own account and joins it there first. Once the link is
+  saved, the server reads the Slack channel's newest message
   (`conversations.history`) with the token of someone connected who can
-  read it. Turning the switch off keeps the Zeke channel and its
-  messages. Disconnecting the workspace (by an admin, or by Slack: an uninstall or
-  its last token found dead) turns every link off.
+  read it; if Slack cannot be reached or asks to wait, the link shows
+  "Needs attention" and the hourly sweep reads it again. Turning the
+  switch off keeps the Zeke channel and its messages. Disconnecting the
+  workspace (by an admin, or by Slack: an uninstall, its last token found
+  dead, or its last connected account's tokens revoked) turns every link
+  off.
 - **Events.** Slack posts to `/api/slack/events`. The server checks
   Slack's signature and timestamp (five minutes either way) before reading
   anything, and answers at once. It acts on `tokens_revoked` (that
-  person's account shows as disconnected by Slack), `app_uninstalled`
+  person's account shows as disconnected by Slack, and the workspace too
+  when it was the last connected account), `app_uninstalled`
   (the workspace shows as disconnected by Slack), `user_change` and
   `team_join` (one person saved again), and the channel events (a
   rename, an archive, a delete, a share, a new channel id, connected
@@ -129,6 +137,9 @@ with one line. Each means Slack sends Zeke nothing from that channel:
   off.
 - **"It was deleted in Slack."** Turn the link off; what was already
   copied stays in Zeke.
+- **"Zeke could not read this channel in Slack yet."** Right after the
+  link, Slack could not be reached or asked Zeke to wait. The hourly
+  sweep tries again by itself; nothing to do unless it stays.
 
 If every connected person's token was ended by Slack, every link shows
 the first line: people connect their own accounts again.
