@@ -213,6 +213,54 @@ const firstConnectionRace = Effect.gen(function* () {
   ]);
 });
 
+/**
+ * An owner removes an admin who holds both a connected Slack account and
+ * an attempt waiting to finish, while another admin disconnects the
+ * workspace: both writes lock that person's attempt and account, so both
+ * must take them in one order. Both succeed, whichever goes first, and
+ * each token is queued exactly once.
+ */
+const removalDisconnectRace = Effect.gen(function* () {
+  const team = yield* makeTeam;
+  const leaving = yield* team.add("Leaving", "admin");
+  const disconnecting = yield* team.add("Disconnecting", "admin");
+  const teamId = newTeamId();
+  yield* finishSlackConnect(
+    yield* team.memberOf(team.owner),
+    (yield* holdResult(team.memberOf, team.owner, { teamId, slackUserId: "U0000ADA01" }))
+      .finishCodeHash,
+  );
+  yield* finishSlackConnect(
+    yield* team.memberOf(leaving),
+    (yield* holdResult(team.memberOf, leaving, {
+      teamId,
+      slackUserId: "U0000LIN01",
+      tokenByte: 3,
+    })).finishCodeHash,
+  );
+  yield* holdResult(team.memberOf, leaving, {
+    teamId,
+    slackUserId: "U0000LIN01",
+    tokenByte: 4,
+  });
+  const ownerMember = yield* team.memberOf(team.owner);
+  const disconnectingMember = yield* team.memberOf(disconnecting);
+  const [removed, disconnected] = yield* Effect.all(
+    [
+      Effect.exit(removeWorkspaceMember(ownerMember, leaving)),
+      Effect.exit(disconnectSlackWorkspace(disconnectingMember)),
+    ],
+    { concurrency: "unbounded" },
+  );
+  assert.isTrue(Exit.isSuccess(removed), String(removed));
+  assert.isTrue(Exit.isSuccess(disconnected), String(disconnected));
+  assert.deepStrictEqual(yield* queuedTokensOf(team.workspaceId), [
+    [leaving, 3],
+    [leaving, 4],
+    [team.owner, 7],
+  ]);
+});
+
 describe("connecting a workspace to Slack", () => {
   it.live(
     "starts for an owner or admin only, spends its state once, and finishes for its own person",
@@ -397,6 +445,19 @@ describe("connecting a workspace to Slack", () => {
           // Rounds, since a race shows only sometimes.
           for (let round = 0; round < raceRounds; round += 1) {
             yield* firstConnectionRace;
+          }
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "removing a member while another admin disconnects: both succeed, with no deadlock",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          for (let round = 0; round < raceRounds; round += 1) {
+            yield* removalDisconnectRace;
           }
         }),
       ),

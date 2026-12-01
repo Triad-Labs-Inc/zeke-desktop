@@ -245,8 +245,8 @@ export const findWorkspaceMember = (input: {
  *
  * The Slack connection's writes (`slackConnections.ts`) lock the actor's
  * member row (step 2), then the workspace's Slack lock (`lockSlackOf`, a
- * Postgres advisory lock keyed by the workspace), then their Slack rows,
- * which no other write locks. Only those writes take the Slack lock, and
+ * Postgres advisory lock keyed by the workspace), then their Slack rows in
+ * the order its header gives. Only those writes take the Slack lock, and
  * each takes it after its one member row and never waits for another
  * member row while holding it (its `slack_accounts` insert takes a share
  * lock on the actor's own row, already held), so a write that locks member
@@ -254,7 +254,9 @@ export const findWorkspaceMember = (input: {
  * before, so a Slack write never holds it while waiting for a member row
  * that a removal holds. Leaving and being removed delete the person's
  * Slack rows after their member row (`takeSlackTokensOf`), as the foreign
- * keys would.
+ * keys would. A disconnect, Slack's events and the sweep lock those same
+ * rows without the person's member row, so `takeSlackTokensOf` takes them
+ * in the header's order too (attempts, then the account).
  *
  * Conversations (`conversations.ts`) keep the same order: starting one, or
  * adding people to one, locks the member rows of the whole set of people

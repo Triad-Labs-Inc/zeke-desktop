@@ -95,19 +95,24 @@ import {
  *   {@link settleSlackTokenRevoke} act for nobody, on expired attempts and
  *   on the revocation queue.
  *
- * Lock order, extending the one beside `lockMemberRows`: a member row
- * first (`lockActor`), then the workspace's Slack lock
- * ({@link lockSlackOf}, an advisory lock), then `slack_oauth_attempts`
- * rows in `id` order, then the workspace's `slack_workspaces` row, then
- * `slack_accounts` rows. The Slack lock is there because the first
- * connection has no `slack_workspaces` row to lock: two admins finishing
- * at once for two Slack workspaces would each find none, and the second
- * would take the workspace over. The events skip the member row and the
- * Slack lock, and keep the rest of that order. A member's leaving or
- * removal ({@link takeSlackTokensOf}) holds that person's member row, so
- * no other write here can wait on the rows it deletes; only the sweep and
- * the events can, which lock attempts in `id` order too. The revocation
- * queue's rows are locked by nothing else: its claims skip locked rows.
+ * Lock order, extending the one beside `lockMemberRows`, kept by every
+ * write here: a member row first (`lockActor`), then the workspace's
+ * Slack lock ({@link lockSlackOf}, an advisory lock), then
+ * `slack_oauth_attempts` rows in `id` order, then the workspace's
+ * `slack_workspaces` row, then `slack_accounts` rows, then the
+ * revocation queue's rows. A write skips the steps it does not need and
+ * never goes back to an earlier one. The Slack lock is there because the
+ * first connection has no `slack_workspaces` row to lock: two admins
+ * finishing at once for two Slack workspaces would each find none, and
+ * the second would take the workspace over. The events and
+ * {@link markSlackAccountDead} skip the member row and the Slack lock. A
+ * member's leaving or removal ({@link takeSlackTokensOf}) holds member
+ * rows but not the Slack lock, so a disconnect, the events and the sweep
+ * can hold that person's attempts or account while it waits for them:
+ * it takes the attempts before the account, as they do, so neither
+ * waits in a circle. The revocation queue's rows are only inserted by
+ * those writes, which no other write waits on, and locked by the claims
+ * alone, which skip locked rows.
  *
  * Revoking. Every path that drops a token moves it to
  * `slack_tokens_to_revoke` in its own transaction, encrypted as it was:
@@ -126,7 +131,12 @@ import {
  * without calling Slack, a token whose Slack user of that team is live at
  * that moment: connected in any workspace, or held by an attempt whose
  * finish code still works. Whatever holds it then queues its own token
- * when it lets go (an expired attempt's goes with the sweep).
+ * when it lets go (an expired attempt's goes with the sweep). One window
+ * is left, accepted: a token claimed, then its Slack user connecting
+ * again while `auth.revoke` is out, gets the same grant back and so a
+ * token the revoke ends; it heals through the next call with it
+ * (`Slack.withAccountToken`, {@link markSlackAccountDead}), and the card
+ * then asks to connect again.
  */
 
 /** A token as the server encrypted it (`slackTokens.ts` in `apps/server`). */
@@ -872,15 +882,15 @@ export const endSlackConnectAttempt = (
 
 /**
  * For a write that deletes `userId`'s member row (leaving, being removed),
- * inside its transaction and after it locked that row: deletes the
- * person's Slack account and all their attempts, which the row's foreign
- * keys would delete with it, and moves their tokens to the revocation
- * queue, answering the queued rows' ids. Two deletes, by the account's
- * primary key and the attempts' member index, and one insert only when a
- * token was held. The attempts are locked in `id` order first, as the
- * sweep locks them, so the two never wait on each other in a circle;
- * deleting them all here leaves none for the foreign key's cascade, which
- * locks in no set order.
+ * inside its transaction and after it locked that row: deletes all the
+ * person's attempts and their Slack account, which the row's foreign keys
+ * would delete with it, and moves their tokens to the revocation queue,
+ * answering the queued rows' ids. Two deletes, by the attempts' member
+ * index and the account's primary key, and one insert only when a token
+ * was held. They keep the lock order of the header: the attempts first,
+ * locked in `id` order, then the account, so a disconnect, an event or
+ * the sweep never waits in a circle with it; deleting them all here
+ * leaves none for the foreign keys' cascade, which locks in no set order.
  */
 export const takeSlackTokensOf = (
   tx: Transaction,
@@ -888,11 +898,6 @@ export const takeSlackTokensOf = (
   userId: string,
 ): Effect.Effect<ReadonlyArray<string>, DatabaseError> =>
   Effect.gen(function* () {
-    const account = yield* tx
-      .delete(slackAccounts)
-      .where(and(eq(slackAccounts.workspaceId, workspaceId), eq(slackAccounts.userId, userId)))
-      .returning(releasedColumns(slackAccounts))
-      .pipe(Effect.mapError(toDatabaseError));
     const attempts = yield* tx
       .delete(slackOAuthAttempts)
       .where(
@@ -908,6 +913,11 @@ export const takeSlackTokensOf = (
         ),
       )
       .returning(releasedColumns(slackOAuthAttempts))
+      .pipe(Effect.mapError(toDatabaseError));
+    const account = yield* tx
+      .delete(slackAccounts)
+      .where(and(eq(slackAccounts.workspaceId, workspaceId), eq(slackAccounts.userId, userId)))
+      .returning(releasedColumns(slackAccounts))
       .pipe(Effect.mapError(toDatabaseError));
     return yield* queueReleased(tx, [...account, ...attempts]);
   });

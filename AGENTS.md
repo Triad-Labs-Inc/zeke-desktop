@@ -2770,7 +2770,12 @@ the steps are the header of
   the first connection has no `slack_workspaces` row to lock, and two
   admins finishing at once for two Slack workspaces would each find none.
   Its place in the lock order is beside `lockMemberRows` in
-  `packages/db/src/workspaces.ts`.
+  `packages/db/src/workspaces.ts`; after it, every Slack write takes
+  attempts (in `id` order), then the `slack_workspaces` row, then
+  `slack_accounts`, then the revocation queue (the header of
+  `slackConnections.ts`). A member's leaving takes the person's attempts
+  before their account too: a disconnect, an event or the sweep can hold
+  them without the member row.
 - A token that leaves our rows moves to `slack_tokens_to_revoke` in the
   same transaction, still encrypted for its row: a disconnect's, a
   refused finish's (`endSlackConnectAttempt`), a finish replacing another
@@ -2788,7 +2793,11 @@ the steps are the header of
   Slack's page), so connecting again as the same Slack user replaces the
   token and queues nothing, and the claim (`claimSlackTokensToRevoke`),
   just before Slack is called, forgets a token whose Slack user is
-  connected anywhere or held by an attempt whose finish code works.
+  connected anywhere or held by an attempt whose finish code works. One
+  window is accepted: that Slack user connecting again while the revoke
+  is out gets the same grant, which the revoke ends; the next call with
+  it (`Slack.withAccountToken`) marks it dead and the card asks to
+  connect again.
 - A disconnect, `tokens_revoked` and `app_uninstalled` end the attempts
   holding a token (a dead token never finishes); a start replaces the
   member's attempts holding none and refuses while five wait
