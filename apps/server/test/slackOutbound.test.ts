@@ -1445,7 +1445,8 @@ describe("writing to Slack: the review's fixes", () => {
           assert.strictEqual(noThread?.failure, "no-thread");
           // A message of files alone goes to Slack with its files (layer 7):
           // never "files-only". Here its bytes were never stored, so the
-          // post has nothing to upload and is skipped.
+          // post has nothing to upload and is skipped, on the history
+          // queue the live queue hands its uploads to.
           const fileJob = yield* onDatabase(
             team.database,
             Effect.gen(function* () {
@@ -1472,6 +1473,8 @@ describe("writing to Slack: the review's fixes", () => {
           assert.isDefined(fileJob);
           team.outbound.push(fileJob ?? "");
           yield* team.takeOutbound();
+          assert.deepStrictEqual(team.uploadsQueued, [fileJob]);
+          yield* team.takeUploads();
           const filesOnly = (yield* jobs(team)).find((job) => job.id === fileJob);
           assert.strictEqual(filesOnly?.state, "skipped");
           assert.isNull(filesOnly?.failure ?? null);

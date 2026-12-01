@@ -173,6 +173,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
             ...slackLive.work,
             enqueueHistory: slackHistory.enqueueHistory,
             enqueueSlackFiles: slackHistory.enqueueSlackFiles,
+            enqueueSlackUploads: slackHistory.enqueueSlackUploads,
           };
     // Message files: their private bucket (`files/messageFilesBucket.ts`),
     // for exactly a Worker with a database, decided by the same kind in
@@ -215,6 +216,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
         slackHistory.sendHistory,
         slack.takeFileStep,
         slackHistory.enqueueSlackFiles,
+        slack.takeUploadStep,
       );
     }
 

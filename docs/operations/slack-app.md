@@ -146,8 +146,14 @@ All are user events, sent for what the connected people can see:
 `channel_rename`, `group_rename`, `channel_archive`, `channel_deleted`,
 `channel_left`, `group_left`, `member_joined_channel`,
 `member_left_channel`, `channel_shared`, `channel_unshared`,
-`channel_id_changed`, `group_deleted`, `file_shared`, `file_change`, `file_deleted`, `user_change`, `team_join`,
-`tokens_revoked` and `app_uninstalled`.
+`channel_id_changed`, `group_deleted`, `file_deleted`, `file_unshared`,
+`user_change`, `team_join`, `tokens_revoked` and `app_uninstalled`.
+
+`file_deleted` and `file_unshared` (`files:read`) take a file Slack
+deleted, or stopped sharing in a synced channel, out of the Zeke
+messages that show it, its copy included. Neither names a channel, and
+Slack does not document whether it also sends `message_changed` then,
+so Zeke listens to both.
 
 `tokens_revoked` and `app_uninstalled` are app events, which need no scope
 ([events API](https://docs.slack.dev/apis/events-api#app-events)). With no

@@ -385,9 +385,6 @@ const toMessage = (message: ChannelMessage): Message => ({
   ...(message.slackAuthor === null ? {} : { slackAuthor: message.slackAuthor }),
   ...(message.openInSlackUrl === null ? {} : { openInSlack: message.openInSlackUrl }),
   ...(message.fromSlack ? { fromSlack: true } : {}),
-  ...(message.slackNotSentReason === null
-    ? {}
-    : { slackNotSentReason: message.slackNotSentReason }),
   ...(message.slackFiles.length === 0 ? {} : { slackFiles: message.slackFiles }),
   ...(message.slackHistory ? { slackHistory: true } : {}),
   ...(message.copiedFromSlack ? { copiedFromSlack: true } : {}),

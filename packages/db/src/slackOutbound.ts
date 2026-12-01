@@ -361,6 +361,60 @@ const waitsForEarlier = sql`(exists (
     and (earlier.created_at, earlier.id) < (${slackOutbound.createdAt}, ${slackOutbound.id})
 )))`;
 
+/** The columns a claim answers, as {@link toSlackJob} reads them. */
+const jobColumns = {
+  id: slackOutbound.id,
+  workspaceId: slackOutbound.workspaceId,
+  channelId: slackOutbound.channelId,
+  linkId: slackOutbound.linkId,
+  messageId: slackOutbound.messageId,
+  userId: slackOutbound.userId,
+  slackUserId: slackOutbound.slackUserId,
+  kind: slackOutbound.kind,
+  emoji: slackOutbound.emoji,
+  state: slackOutbound.state,
+  attempts: slackOutbound.attempts,
+  postingAt: slackOutbound.postingAt,
+  sentText: slackOutbound.sentText,
+  threadTs: slackOutbound.threadTs,
+  authorRetried: slackOutbound.authorRetried,
+  retriedAt: slackOutbound.retriedAt,
+  slackTs: slackOutbound.slackTs,
+  slackFileIds: slackOutbound.slackFileIds,
+  filesSharedAt: slackOutbound.filesSharedAt,
+  claimSeq: slackOutbound.claimSeq,
+  shareMayHaveGone: slackOutbound.shareMayHaveGone,
+  createdAt: slackOutbound.createdAt,
+};
+
+/** A claimed row as the job a consumer works. */
+const toSlackJob = (
+  row: Pick<typeof slackOutbound.$inferSelect, keyof typeof jobColumns>,
+): SlackJob => ({
+  id: row.id,
+  workspaceId: row.workspaceId,
+  channelId: row.channelId,
+  linkId: row.linkId,
+  messageId: row.messageId,
+  userId: row.userId,
+  slackUserId: row.slackUserId,
+  kind: row.kind,
+  emoji: row.emoji,
+  state: row.state === "posting" || row.state === "unknown" ? row.state : "queued",
+  attempts: row.attempts,
+  postingAt: row.postingAt,
+  sentText: row.sentText,
+  threadTs: row.threadTs,
+  authorRetried: row.authorRetried,
+  retried: row.retriedAt !== null,
+  slackTs: row.slackTs,
+  createdAt: row.createdAt,
+  slackFileIds: row.slackFileIds,
+  filesSharedAt: row.filesSharedAt,
+  claimSeq: row.claimSeq,
+  shareMayHaveGone: row.shareMayHaveGone,
+});
+
 /**
  * Claims the jobs `ids` that are still to do, due, held by no other
  * consumer and waiting for no earlier job of their message: each takes one
@@ -394,58 +448,51 @@ export const claimSlackJobs = (
           sql`not ${waitsForEarlier}`,
         ),
       )
-      .returning({
-        id: slackOutbound.id,
-        workspaceId: slackOutbound.workspaceId,
-        channelId: slackOutbound.channelId,
-        linkId: slackOutbound.linkId,
-        messageId: slackOutbound.messageId,
-        userId: slackOutbound.userId,
-        slackUserId: slackOutbound.slackUserId,
-        kind: slackOutbound.kind,
-        emoji: slackOutbound.emoji,
-        state: slackOutbound.state,
-        attempts: slackOutbound.attempts,
-        postingAt: slackOutbound.postingAt,
-        sentText: slackOutbound.sentText,
-        threadTs: slackOutbound.threadTs,
-        authorRetried: slackOutbound.authorRetried,
-        retriedAt: slackOutbound.retriedAt,
-        slackTs: slackOutbound.slackTs,
-        slackFileIds: slackOutbound.slackFileIds,
-        filesSharedAt: slackOutbound.filesSharedAt,
-        claimSeq: slackOutbound.claimSeq,
-        shareMayHaveGone: slackOutbound.shareMayHaveGone,
-        createdAt: slackOutbound.createdAt,
-      })
+      .returning(jobColumns)
       .pipe(Effect.mapError(toDatabaseError));
     return rows
       .toSorted((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1))
-      .map((row): SlackJob => ({
-        id: row.id,
-        workspaceId: row.workspaceId,
-        channelId: row.channelId,
-        linkId: row.linkId,
-        messageId: row.messageId,
-        userId: row.userId,
-        slackUserId: row.slackUserId,
-        kind: row.kind,
-        emoji: row.emoji,
-        state: row.state === "posting" || row.state === "unknown" ? row.state : "queued",
-        attempts: row.attempts,
-        postingAt: row.postingAt,
-        sentText: row.sentText,
-        threadTs: row.threadTs,
-        authorRetried: row.authorRetried,
-        retried: row.retriedAt !== null,
-        slackTs: row.slackTs,
-        createdAt: row.createdAt,
-        slackFileIds: row.slackFileIds,
-        filesSharedAt: row.filesSharedAt,
-        claimSeq: row.claimSeq,
-        shareMayHaveGone: row.shareMayHaveGone,
-      }));
+      .map(toSlackJob);
   }).pipe(Effect.withSpan("claimSlackJobs"));
+
+/**
+ * Claims post `id` for its uploads (`slackOutbound.ts` in the server, on
+ * the history queue): a post of files still `queued`, its files not yet
+ * shared, held by no other consumer and waiting for no earlier job, as
+ * {@link claimSlackJobs}, but whenever it is due or not: the live queue
+ * handed the uploads over and put the job off, so the uploads, not the
+ * live queue, decide when the next one goes. Takes an attempt and a lease
+ * as a claim does. One statement by the primary key.
+ */
+export const claimSlackJobForUploads = (
+  id: string,
+): Effect.Effect<SlackJob | undefined, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!uuidShape.test(id)) {
+      return undefined;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .update(slackOutbound)
+      .set({
+        attempts: sql`${slackOutbound.attempts} + 1`,
+        claimSeq: sql`${slackOutbound.claimSeq} + 1`,
+        leaseUntil: sql`now() + make_interval(mins => ${leaseMinutes})`,
+      })
+      .where(
+        and(
+          eq(slackOutbound.id, id),
+          eq(slackOutbound.kind, "post"),
+          eq(slackOutbound.state, "queued"),
+          sql`${slackOutbound.filesSharedAt} is null`,
+          sql`(${slackOutbound.leaseUntil} is null or ${slackOutbound.leaseUntil} < now())`,
+          sql`not ${waitsForEarlier}`,
+        ),
+      )
+      .returning(jobColumns)
+      .pipe(Effect.mapError(toDatabaseError));
+    return row === undefined ? undefined : toSlackJob(row);
+  }).pipe(Effect.withSpan("claimSlackJobForUploads"));
 
 /**
  * For the jobs of `ids` still to do that a claim did not take: how many

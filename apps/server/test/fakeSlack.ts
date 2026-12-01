@@ -292,6 +292,13 @@ export interface FakeSlackFile {
   readonly thumb?: Uint8Array;
   /** The download answers more bytes than it holds (a host that lies). */
   readonly extraBytes?: number;
+  /**
+   * The download's `content-length`, whatever it sends (a proxy that
+   * compressed the answer, or one that lies); none when left out.
+   */
+  readonly contentLength?: number;
+  /** The download sends this many bytes, then goes silent until Zeke gives up. */
+  readonly stallAfter?: number;
 }
 
 /** The address the stand-in serves file `file`'s bytes at. */
@@ -408,15 +415,28 @@ export const makeFakeSlack = () => {
   const pictures = new Map<string, () => Response>();
   const files = new Map<string, FakeSlackFile>();
   /** Every request outside the Web API: its address, and whether it carried a token. */
-  const fileRequests: Array<{ readonly url: string; readonly withToken: boolean }> = [];
+  const fileRequests: Array<{
+    readonly url: string;
+    readonly withToken: boolean;
+    readonly acceptEncoding: string | null;
+  }> = [];
   /** Uploads started with `files.getUploadURLExternal`, by their address. */
   const uploads = new Map<
     string,
-    { readonly id: string; readonly name: string; readonly length: number; bytes?: Uint8Array }
+    {
+      readonly id: string;
+      readonly name: string;
+      readonly length: number;
+      /** An address that answers a redirect to this one. */
+      readonly movedTo?: string;
+      bytes?: Uint8Array;
+    }
   >();
   /** Upload addresses whose `POST` answers this status instead of storing the bytes. */
   const uploadRefusals = new Set<string>();
   let refuseNextUpload = false;
+  /** How the next upload address is given: on Slack's host (as Slack does), off it, or redirecting. */
+  let nextUploadAddress: "slack" | "off-host" | "redirect" = "slack";
   let uploadsMade = 0;
   const picturesAsked: Array<string> = [];
   const rateLimited = new Map<string, number>();
@@ -944,8 +964,21 @@ export const makeFakeSlack = () => {
           }
           uploadsMade += 1;
           const id = `F0UP${String(uploadsMade).padStart(6, "0")}`;
-          const address = `https://files.slack.com/upload/v1/fake${uploadsMade}`;
-          uploads.set(address, { id, name, length });
+          const onSlack = `https://files.slack.com/upload/v1/fake${uploadsMade}`;
+          const address =
+            nextUploadAddress === "off-host"
+              ? `https://files.example.invalid/upload/v1/fake${uploadsMade}`
+              : nextUploadAddress === "redirect"
+                ? `https://files.slack.com/upload/v1/moved${uploadsMade}`
+                : onSlack;
+          if (nextUploadAddress === "redirect") {
+            uploads.set(address, { id, name, length, movedTo: onSlack });
+          }
+          nextUploadAddress = "slack";
+          uploads.set(onSlack, { id, name, length });
+          if (address !== onSlack && !uploads.has(address)) {
+            uploads.set(address, { id, name, length });
+          }
           written.push({ method, userId: known.userId, form: Object.fromEntries(form) });
           return json({ ok: true, upload_url: address, file_id: id });
         }
@@ -1013,7 +1046,11 @@ export const makeFakeSlack = () => {
   /** Slack's file hosts: a file's bytes, its small picture, and the upload addresses. */
   const answerFileHost = async (request: Request): Promise<Response> => {
     const withToken = request.headers.get("authorization") !== null;
-    fileRequests.push({ url: request.url, withToken });
+    fileRequests.push({
+      url: request.url,
+      withToken,
+      acceptEncoding: request.headers.get("accept-encoding"),
+    });
     const url = new URL(request.url);
     if (url.hostname !== "files.slack.com") {
       return new Response("not found", { status: 404 });
@@ -1022,6 +1059,10 @@ export const makeFakeSlack = () => {
       const upload = uploads.get(request.url);
       if (upload === undefined) {
         return new Response("", { status: 404 });
+      }
+      if (upload.movedTo !== undefined) {
+        await request.body?.cancel();
+        return new Response("", { status: 307, headers: { location: upload.movedTo } });
       }
       if (refuseNextUpload || uploadRefusals.has(request.url)) {
         refuseNextUpload = false;
@@ -1056,10 +1097,21 @@ export const makeFakeSlack = () => {
           file.extraBytes === undefined
             ? file.bytes
             : new Uint8Array([...file.bytes, ...new Uint8Array(file.extraBytes)]);
-        return new Response(new Blob([bytes.slice()]), {
-          status: 200,
-          headers: { "content-type": "application/octet-stream" },
-        });
+        const headers: Record<string, string> = { "content-type": "application/octet-stream" };
+        if (file.contentLength !== undefined) {
+          headers["content-length"] = String(file.contentLength);
+        }
+        if (file.stallAfter !== undefined) {
+          const first = bytes.slice(0, file.stallAfter);
+          // Sends the first bytes, then nothing until the reader cancels.
+          const silent = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(first);
+            },
+          });
+          return new Response(silent, { status: 200, headers });
+        }
+        return new Response(new Blob([bytes.slice()]), { status: 200, headers });
       }
     }
     return new Response("not found", { status: 404 });
@@ -1164,6 +1216,8 @@ export const makeFakeSlack = () => {
     picturesAsked,
     /** Adds a file to the stand-in's Slack (or replaces the one with that id). */
     addFile: (file: FakeSlackFile) => void files.set(file.id, file),
+    /** Deletes file `slackFileId`: `files.info` answers `file_not_found`. */
+    removeFile: (slackFileId: string) => void files.delete(slackFileId),
     /** Every request outside the Web API (file hosts and others): its address and whether it carried a token. */
     fileRequests,
     /** The bytes an upload sent, by the file's Slack id, once they arrived. */
@@ -1172,6 +1226,10 @@ export const makeFakeSlack = () => {
     /** The next `POST` of a file's bytes to an upload address answers 400. */
     refuseNextUpload: () => {
       refuseNextUpload = true;
+    },
+    /** The next `files.getUploadURLExternal` answers an address off Slack's hosts, or one that redirects. */
+    answerNextUploadAddress: (kind: "off-host" | "redirect") => {
+      nextUploadAddress = kind;
     },
     /** Answers `address` (a picture host's) with what `respond` makes, each time it is asked. */
     addPicture: (address: string, respond: () => Response) => {
@@ -1363,6 +1421,26 @@ export const slackEvents = {
     authorizations: [
       { team_id: teamId, user_id: someoneId, is_bot: false, is_enterprise_install: false },
     ],
+    event_id: `Ev${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
+    event_time: 1_700_000_000,
+  }),
+  /** `file_deleted`, as Slack's page shows it (https://docs.slack.dev/reference/events/file_deleted). */
+  fileDeleted: (teamId: string, slackFileId: string) => ({
+    token: "XXYYZZ",
+    team_id: teamId,
+    api_app_id: "A0000TEST1",
+    event: { type: "file_deleted", file_id: slackFileId, event_ts: "1700000000.000004" },
+    type: "event_callback",
+    event_id: `Ev${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
+    event_time: 1_700_000_000,
+  }),
+  /** `file_unshared`, as Slack's page shows it (https://docs.slack.dev/reference/events/file_unshared). */
+  fileUnshared: (teamId: string, slackFileId: string) => ({
+    token: "XXYYZZ",
+    team_id: teamId,
+    api_app_id: "A0000TEST1",
+    event: { type: "file_unshared", file_id: slackFileId, file: { id: slackFileId } },
+    type: "event_callback",
     event_id: `Ev${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
     event_time: 1_700_000_000,
   }),

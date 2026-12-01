@@ -32,6 +32,12 @@ import type { HistoryStepResult } from "./slackHistory.ts";
  *   up the live queue, and the files of a history copy's step come right
  *   after it. A Worker from before files acks such a message unread; the
  *   hourly sweep sends the files again (`listStuckSlackFiles`).
+ * - And the uploads of a post of files to Slack (`slackOutbound.ts`), by
+ *   its `slack_outbound` job id (`{ slackUploadsFor }`): one file a step,
+ *   the next sent as a new message, the share handed back to the live
+ *   queue, so an upload of up to 100 MiB never holds the live queue's one
+ *   lane. A Worker from before acks such a message unread; the live queue
+ *   hands the uploads over again when the post comes due.
  */
 export const slackHistoryQueueName = "zeke-desktop-slack-history";
 
@@ -50,6 +56,8 @@ const HistoryStepMessage = Schema.Struct({ copyId: Schema.String });
 const decodeHistoryStepMessage = Schema.decodeUnknownOption(HistoryStepMessage);
 const FileStepMessage = Schema.Struct({ slackFilesOf: Schema.String });
 const decodeFileStepMessage = Schema.decodeUnknownOption(FileStepMessage);
+const UploadStepMessage = Schema.Struct({ slackUploadsFor: Schema.String });
+const decodeUploadStepMessage = Schema.decodeUnknownOption(UploadStepMessage);
 
 /** Declares the queue and answers it with the producer its steps send to. */
 export const connectSlackHistoryQueue = Effect.gen(function* () {
@@ -85,7 +93,18 @@ export const connectSlackHistoryQueue = Effect.gen(function* () {
               ),
             ),
           );
-  return { queue, enqueueHistory, sendHistory, enqueueSlackFiles };
+  const enqueueSlackUploads = (jobIds: ReadonlyArray<string>) =>
+    jobIds.length === 0
+      ? Effect.void
+      : writer.sendBatch(jobIds.map((jobId) => ({ body: { slackUploadsFor: jobId } }))).pipe(
+          Effect.provide(RuntimeContext.phantom),
+          Effect.catch(() =>
+            Effect.logWarning(
+              "Uploads to Slack could not be sent to the queue; the live queue sends them again.",
+            ),
+          ),
+        );
+  return { queue, enqueueHistory, sendHistory, enqueueSlackFiles, enqueueSlackUploads };
 });
 
 /**
@@ -99,6 +118,7 @@ export const consumeSlackHistoryQueue = (
   sendHistory: (copyIds: ReadonlyArray<string>) => Effect.Effect<boolean>,
   fileStep: (messageId: string) => Effect.Effect<FileStepResult>,
   enqueueSlackFiles: (messageIds: ReadonlyArray<string>) => Effect.Effect<void>,
+  uploadStep: (jobId: string) => Effect.Effect<FileStepResult>,
 ) =>
   Cloudflare.Queues.consumeQueueMessages(queue, historyQueueSettings, (stream) =>
     Stream.runForEach(stream, (message) =>
@@ -112,6 +132,17 @@ export const consumeSlackHistoryQueue = (
           }
           if (result.kind === "next") {
             yield* enqueueSlackFiles([files.value.slackFilesOf]);
+          }
+          message.ack();
+          return;
+        }
+        const uploads = decodeUploadStepMessage(message.body);
+        if (Option.isSome(uploads)) {
+          // The next upload, or the share, is sent by the step itself.
+          const result = yield* uploadStep(uploads.value.slackUploadsFor);
+          if (result.kind === "retry") {
+            message.retry({ delaySeconds: Math.ceil(result.seconds) + 1 });
+            return;
           }
           message.ack();
           return;

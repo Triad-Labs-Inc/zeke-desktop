@@ -6,12 +6,18 @@ import {
   listMessagesBefore,
   recordSkippedSlackMessage,
   findLinkedChannel,
+  claimSlackFiles,
+  claimSlackJobForUploads,
+  finishSlackFileCopy,
+  listStuckSlackFiles,
+  startSlackFileCopy,
   claimSlackJobs,
   recordSlackUpload,
   settleSlackJob,
 } from "@zeke/db";
 import {
   deleteSkippedAsBeforeFilesForTests,
+  makeSlackFilesDueAgoForTests,
   makeSlackFilesDueForTests,
   tombstoneAsBeforeFilesForTests,
   makeSlackJobsDueForTests,
@@ -42,7 +48,7 @@ import {
   workspaceSlackLinksPath,
 } from "@zeke/shared";
 import { filePieceSize } from "@zeke/shared/messageFileRules";
-import { Effect, Schema } from "effect";
+import { Duration, Effect, Schema } from "effect";
 import { sweepFiles } from "../src/files/fileRemoval.ts";
 import { fileKeys } from "../src/FileStore.ts";
 import { MessageFiles } from "../src/MessageFiles.ts";
@@ -841,6 +847,361 @@ describe("files from Slack", () => {
       }),
     ),
   );
+  it.live(
+    "content-length only refuses an answer that says too much: a compressed or missing one copies by its bytes, asked as they are",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const zipped = fileIn(team, live(1), {
+            id: "F0000ZIP01",
+            name: "zipped.txt",
+            bytes: plainBytes(300),
+            contentLength: 120,
+          });
+          const bare = fileIn(team, live(1), {
+            id: "F0000BAR01",
+            name: "bare.txt",
+            bytes: plainBytes(200, 5),
+          });
+          const boasting = fileIn(team, live(2), {
+            id: "F0000BIG01",
+            name: "boasting.txt",
+            bytes: plainBytes(100),
+            contentLength: 900,
+          });
+          yield* deliver(
+            team,
+            messageEvent(team, {
+              user: dana,
+              text: "two",
+              ts: live(1),
+              files: [slackFileObject(zipped), slackFileObject(bare)],
+            }),
+            messageEvent(team, {
+              user: dana,
+              text: "one",
+              ts: live(2),
+              files: [slackFileObject(boasting)],
+            }),
+          );
+          yield* team.takeFiles();
+          const files = yield* slackFiles(team);
+          assert.deepStrictEqual(
+            files.map((entry) => [entry.state, entry.reason]),
+            [
+              ["copied", null],
+              ["copied", null],
+              ["in-slack", "unreadable"],
+            ],
+          );
+          const shown = yield* messageAt(team, yield* mainList(team, linked), live(1));
+          const zippedId = shown?.files.find((file) => file.name === "zipped.txt")?.id ?? "";
+          assert.isTrue(sameBytes(storedBytes(team, zippedId), zipped.bytes));
+          // Every read of Slack's file host asks for the bytes as they are.
+          const downloads = team.slack.fileRequests.filter((request) => request.withToken);
+          assert.isAbove(downloads.length, 0);
+          assert.isTrue(downloads.every((request) => request.acceptEncoding === "identity"));
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a host that goes silent, or a copy past its deadline, gives the try back for later and leaves nothing stored",
+    () =>
+      Effect.gen(function* () {
+        for (const fileCopy of [
+          { readStall: Duration.millis(150), deadline: Duration.seconds(30) },
+          { readStall: Duration.seconds(30), deadline: Duration.millis(150) },
+        ]) {
+          yield* withSlackTeam(
+            (team) =>
+              Effect.gen(function* () {
+                yield* linkGeneral(team);
+                const silent = fileIn(team, live(1), {
+                  id: "F0000SIL01",
+                  name: "silent.bin",
+                  bytes: plainBytes(500),
+                  stallAfter: 100,
+                });
+                yield* deliver(
+                  team,
+                  messageEvent(team, {
+                    user: dana,
+                    text: "silent",
+                    ts: live(1),
+                    files: [slackFileObject(silent)],
+                  }),
+                );
+                const [step] = yield* team.takeFiles(1);
+                assert.strictEqual(step?.kind, "retry");
+                const files = yield* slackFiles(team);
+                assert.deepStrictEqual(
+                  files.map((entry) => [entry.state, entry.attempts]),
+                  [["queued", 1]],
+                );
+                const rows = yield* onDatabase(
+                  team.database,
+                  messageFilesOfWorkspaceForTests(team.workspaceId),
+                );
+                assert.strictEqual(rows.length, 1);
+                assert.isTrue(rows.every((row) => row.status === "removing"));
+                assert.isUndefined(storedBytes(team, rows[0]?.id ?? ""));
+              }),
+            undefined,
+            { fileCopy },
+          );
+        }
+      }),
+    timeout,
+  );
+
+  it.live(
+    "a step never ends while a file of its message backs off: next while one is due, then back once the other is",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          yield* linkGeneral(team);
+          const first = fileIn(team, live(1), {
+            id: "F0000BCK01",
+            name: "first.txt",
+            bytes: plainBytes(40),
+          });
+          const second = fileIn(team, live(1), {
+            id: "F0000BCK02",
+            name: "second.txt",
+            bytes: plainBytes(41),
+          });
+          yield* deliver(
+            team,
+            messageEvent(team, {
+              user: dana,
+              text: "two",
+              ts: live(1),
+              files: [slackFileObject(first), slackFileObject(second)],
+            }),
+          );
+          team.slack.failNext("files.info");
+          const steps = yield* team.takeFiles(2);
+          assert.deepStrictEqual(
+            steps.map((step) => step.kind),
+            ["next", "retry"],
+          );
+          const back = steps[1];
+          assert.isTrue(back?.kind === "retry" && back.seconds > 0);
+          assert.deepStrictEqual(
+            (yield* slackFiles(team)).map((entry) => entry.state),
+            ["queued", "copied"],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a file of a Slack channel that turned private under a public Zeke channel stays in Slack, unread",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          yield* linkGeneral(team);
+          const notes = fileIn(team, live(1), {
+            id: "F0000PRV01",
+            name: "notes.txt",
+            bytes: plainBytes(40),
+          });
+          yield* deliver(
+            team,
+            messageEvent(team, {
+              user: dana,
+              text: "notes",
+              ts: live(1),
+              files: [slackFileObject(notes)],
+            }),
+          );
+          // The channel becomes private in Slack before the copy runs.
+          team.slack.changeChannel(general, { isPrivate: true });
+          yield* deliver(
+            team,
+            slackEvents.channel(team.slack.teams.test.id, {
+              type: "group_rename",
+              channel: { id: general, name: "general", created: 1_360_782_804 },
+            }),
+          );
+          yield* team.takeFiles();
+          assert.deepStrictEqual(
+            (yield* slackFiles(team)).map((entry) => [entry.state, entry.reason]),
+            [["in-slack", "unlinked"]],
+          );
+          assert.isFalse(team.slack.fileRequests.some((request) => request.url.includes("PRV01")));
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "file_deleted takes the file out of every message that shows it; file_unshared only where Slack stopped sharing it",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const kept = fileIn(team, live(1), {
+            id: "F0000KEP01",
+            name: "kept.txt",
+            bytes: plainBytes(40),
+          });
+          const doomed = fileIn(team, live(1), {
+            id: "F0000DOM01",
+            name: "doomed.txt",
+            bytes: plainBytes(41),
+          });
+          const shared = fileIn(team, live(2), {
+            id: "F0000SHR01",
+            name: "shared.txt",
+            bytes: plainBytes(42),
+          });
+          yield* deliver(
+            team,
+            messageEvent(team, {
+              user: dana,
+              text: "two",
+              ts: live(1),
+              files: [slackFileObject(kept), slackFileObject(doomed)],
+            }),
+            messageEvent(team, {
+              user: dana,
+              text: "one",
+              ts: live(2),
+              files: [slackFileObject(shared)],
+            }),
+          );
+          yield* team.takeFiles();
+          let shown = yield* mainList(team, linked);
+          const doomedId =
+            (yield* messageAt(team, shown, live(1)))?.files.find(
+              (file) => file.name === "doomed.txt",
+            )?.id ?? "";
+          team.recordedRooms.told.splice(0);
+          // Deleted in Slack: it leaves the message, its bytes too.
+          team.slack.removeFile(doomed.id);
+          yield* deliver(team, slackEvents.fileDeleted(team.slack.teams.test.id, doomed.id));
+          shown = yield* mainList(team, linked);
+          assert.deepStrictEqual(
+            (yield* messageAt(team, shown, live(1)))?.files.map((file) => file.name),
+            ["kept.txt"],
+          );
+          assert.isUndefined(storedBytes(team, doomedId));
+          assert.isTrue(
+            team.recordedRooms.told.some((entry) => entry.command.kind === "MessagesChanged"),
+          );
+          // Unshared elsewhere, still shared in general: it stays.
+          team.slack.addFile({
+            ...shared,
+            shares: { [general]: live(2) },
+          });
+          yield* deliver(team, slackEvents.fileUnshared(team.slack.teams.test.id, shared.id));
+          shown = yield* mainList(team, linked);
+          assert.strictEqual((yield* messageAt(team, shown, live(2)))?.files.length, 1);
+          // No longer shared in general: it leaves.
+          team.slack.addFile({ ...shared, shares: { [elsewhere]: live(9) } });
+          yield* deliver(team, slackEvents.fileUnshared(team.slack.teams.test.id, shared.id));
+          shown = yield* mainList(team, linked);
+          assert.deepStrictEqual((yield* messageAt(team, shown, live(2)))?.files, []);
+          // Another team's event for the same file id finds nothing.
+          yield* deliver(team, slackEvents.fileDeleted("T0000OTHR1", kept.id));
+          shown = yield* mainList(team, linked);
+          assert.strictEqual((yield* messageAt(team, shown, live(1)))?.files.length, 1);
+          assertTokensOnlyToSlack(team);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a copy that ran past its lease writes nothing once another step claimed the file; the sweep's list is the longest waiting first, bounded",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          yield* linkGeneral(team);
+          const one = fileIn(team, live(1), {
+            id: "F0000LSE01",
+            name: "one.txt",
+            bytes: plainBytes(30),
+          });
+          const two = fileIn(team, live(2), {
+            id: "F0000LSE02",
+            name: "two.txt",
+            bytes: plainBytes(31),
+          });
+          yield* deliver(
+            team,
+            messageEvent(team, {
+              user: dana,
+              text: "one",
+              ts: live(1),
+              files: [slackFileObject(one)],
+            }),
+            messageEvent(team, {
+              user: dana,
+              text: "two",
+              ts: live(2),
+              files: [slackFileObject(two)],
+            }),
+          );
+          team.filesQueued.splice(0);
+          const [first = "", second = ""] = (yield* slackFiles(team)).map(
+            (entry) => entry.messageId,
+          );
+          const late = yield* onDatabase(
+            team.database,
+            Effect.gen(function* () {
+              const [copy] = yield* claimSlackFiles(first, 1);
+              assert.isDefined(copy);
+              const fileId = yield* startSlackFileCopy(copy, { size: 30, name: null });
+              assert.isDefined(fileId);
+              return { copy, fileId };
+            }),
+          );
+          // Its lease ends and another step claims the file.
+          yield* onDatabase(team.database, makeSlackFilesDueForTests(team.workspaceId));
+          const [taken] = yield* onDatabase(team.database, claimSlackFiles(first, 1));
+          assert.isDefined(taken);
+          assert.isAbove(taken?.claimSeq ?? 0, late.copy.claimSeq);
+          // The first step's writes are refused, its lease held or not.
+          const finished = yield* onDatabase(
+            team.database,
+            finishSlackFileCopy(late.copy, {
+              fileId: late.fileId,
+              kind: null,
+              width: null,
+              height: null,
+              preview: null,
+            }),
+          );
+          assert.notStrictEqual(finished.kind, "copied");
+          assert.isUndefined(
+            yield* onDatabase(
+              team.database,
+              startSlackFileCopy(late.copy, { size: 30, name: null }),
+            ),
+          );
+          assert.deepStrictEqual(
+            (yield* slackFiles(team)).map((entry) => entry.state),
+            ["queued", "queued"],
+          );
+          // The sweep's list: the longest waiting first, at most `limit`,
+          // and nothing for a scope of no workspace.
+          yield* onDatabase(team.database, makeSlackFilesDueAgoForTests(first, 20));
+          yield* onDatabase(team.database, makeSlackFilesDueAgoForTests(second, 60));
+          const stuck = (limit: number, onlyWorkspaceIds = [team.workspaceId]) =>
+            onDatabase(team.database, listStuckSlackFiles({ limit, onlyWorkspaceIds }));
+          assert.deepStrictEqual(yield* stuck(1), [second]);
+          assert.deepStrictEqual(yield* stuck(5), [second, first]);
+          assert.deepStrictEqual(yield* stuck(5, []), []);
+        }),
+      ),
+    timeout,
+  );
 });
 
 /** Uploads `bytes` as one file in the linked channel as `session`: answers its id. */
@@ -896,8 +1257,9 @@ const sendWithFiles = (
   });
 
 /**
- * Runs the queued jobs to Slack `rounds` times, each made due first: a
- * post of files comes back a second later for each upload.
+ * Runs the queued jobs to Slack `rounds` times, each made due first, and
+ * after each the uploads they handed to the history queue: a post of
+ * files goes to the uploads, then comes back for its share.
  */
 const runJobs = (team: SlackTeam, rounds: number) =>
   Effect.gen(function* () {
@@ -908,6 +1270,7 @@ const runJobs = (team: SlackTeam, rounds: number) =>
         return;
       }
       yield* team.takeOutbound(1);
+      yield* team.takeUploads();
     }
   });
 
@@ -1209,5 +1572,152 @@ describe("files from Zeke to Slack", () => {
         assert.strictEqual(writesOf(team, "files.completeUploadExternal").length, 0);
       }),
     ),
+  );
+
+  it.live(
+    "the live queue hands a post's uploads to the history queue and never uploads itself; the share comes back to it",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const a = yield* uploadFile(team, linked, team.linus, plainBytes(70, 1), "a.txt");
+          const b = yield* uploadFile(team, linked, team.linus, plainBytes(71, 2), "b.txt");
+          yield* sendWithFiles(team, linked, team.linus, "two", [a, b]);
+          const [jobId] = team.outbound;
+          const [handedOver] = yield* team.takeOutbound(1);
+          // Put off for ten minutes: the uploads' chain brings it back.
+          assert.strictEqual(handedOver?.retryInSeconds, 600);
+          assert.deepStrictEqual(team.outbound.splice(0), [jobId]);
+          assert.deepStrictEqual(team.uploadsQueued, [jobId]);
+          assert.strictEqual(writesOf(team, "files.getUploadURLExternal").length, 0);
+          // One upload a step, each sending the next, the last the share.
+          const [first] = yield* team.takeUploads(1);
+          assert.strictEqual(first?.kind, "ended");
+          assert.deepStrictEqual(team.uploadsQueued, [jobId]);
+          assert.strictEqual(writesOf(team, "files.getUploadURLExternal").length, 1);
+          assert.deepStrictEqual(team.outbound, []);
+          yield* team.takeUploads(1);
+          assert.deepStrictEqual(team.uploadsQueued, []);
+          assert.deepStrictEqual(team.outbound, [jobId]);
+          assert.strictEqual(writesOf(team, "files.completeUploadExternal").length, 0);
+          // Due a second later (a settle's shortest wait): the live queue shares them.
+          yield* runJobs(team, 1);
+          assert.strictEqual(writesOf(team, "files.completeUploadExternal").length, 1);
+          const jobs = yield* onDatabase(team.database, slackJobsForTests(team.workspaceId));
+          assert.deepStrictEqual(
+            jobs.map((job) => job.state),
+            ["done"],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a consumer that stops in the middle of the uploads leaves the post to the live queue, which hands them over again",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const a = yield* uploadFile(team, linked, team.linus, plainBytes(70, 1), "a.txt");
+          const b = yield* uploadFile(team, linked, team.linus, plainBytes(71, 2), "b.txt");
+          yield* sendWithFiles(team, linked, team.linus, "two", [a, b]);
+          yield* team.takeOutbound(1);
+          yield* team.takeUploads(1);
+          // The next step's consumer claims the post, then stops: its
+          // queue message is lost with it.
+          const jobId = team.uploadsQueued.splice(0)[0] ?? "";
+          const held = yield* onDatabase(team.database, claimSlackJobForUploads(jobId));
+          assert.isDefined(held);
+          // Its lease ends and the post comes due: the live queue hands the
+          // uploads over again, and the post goes once.
+          yield* runJobs(team, 4);
+          assert.strictEqual(writesOf(team, "files.getUploadURLExternal").length, 2);
+          const shares = writesOf(team, "files.completeUploadExternal");
+          assert.strictEqual(shares.length, 1);
+          assert.deepStrictEqual(
+            Schema.decodeUnknownSync(FilesForm)(shares[0]?.form["files"] ?? "[]").map(
+              (entry) => entry.title,
+            ),
+            ["a.txt", "b.txt"],
+          );
+          const jobs = yield* onDatabase(team.database, slackJobsForTests(team.workspaceId));
+          assert.deepStrictEqual(
+            jobs.map((job) => job.state),
+            ["done"],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "an upload address off Slack's hosts, or one that redirects, is Slack out of reach: nothing is sent there",
+    () =>
+      Effect.gen(function* () {
+        for (const kind of ["off-host", "redirect"] as const) {
+          yield* withSlackTeam((team) =>
+            Effect.gen(function* () {
+              const linked = yield* linkGeneral(team);
+              const fileId = yield* uploadFile(team, linked, team.linus, plainBytes(80), "x.bin");
+              team.slack.answerNextUploadAddress(kind);
+              yield* sendWithFiles(team, linked, team.linus, "", [fileId]);
+              yield* runJobs(team, 3);
+              const jobs = yield* onDatabase(team.database, slackJobsForTests(team.workspaceId));
+              assert.deepStrictEqual(
+                jobs.map((job) => [job.state, job.failure]),
+                [["failed", "unavailable"]],
+              );
+              assert.isFalse(
+                team.slack.fileRequests.some((request) =>
+                  request.url.startsWith("https://files.example.invalid/upload/"),
+                ),
+              );
+              // A redirect is never followed to where it points.
+              assert.isFalse(
+                team.slack.fileRequests.some((request) => request.url.endsWith("/fake1")),
+              );
+              assert.strictEqual(writesOf(team, "files.completeUploadExternal").length, 0);
+            }),
+          );
+        }
+      }),
+    timeout,
+  );
+
+  it.live(
+    "a reply with files goes to its thread only, even one also sent to the channel",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const parent = yield* sendWithFiles(team, linked, team.linus, "Agenda", []);
+          yield* runJobs(team, 2);
+          const parentTs = (yield* onDatabase(team.database, slackTsOfMessageForTests(parent.id)))
+            ?.slackTs;
+          assert.isDefined(parentTs);
+          const fileId = yield* uploadFile(team, linked, team.linus, plainBytes(60), "notes.txt");
+          yield* expectJson(
+            yield* team.fetchSlack(
+              channelMessagesPath(team.workspaceId, linked.channelId),
+              jsonRequest("POST", team.linus.token, {
+                clientMessageId: crypto.randomUUID(),
+                text: "Notes",
+                fileIds: [fileId],
+                parentMessageId: parent.id,
+                alsoInChannel: true,
+              }),
+            ),
+            200,
+            MessageSent,
+          );
+          yield* runJobs(team, 4);
+          const [share] = writesOf(team, "files.completeUploadExternal");
+          assert.strictEqual(share?.form["thread_ts"], parentTs);
+          assert.isUndefined(share?.form["reply_broadcast"]);
+          assert.strictEqual(writesOf(team, "chat.postMessage").length, 1);
+        }),
+      ),
+    timeout,
   );
 });

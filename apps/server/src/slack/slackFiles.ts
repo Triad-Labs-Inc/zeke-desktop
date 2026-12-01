@@ -1,15 +1,17 @@
 import {
   claimSlackFiles,
   type Database,
+  dropSlackFiles,
   type DatabaseError,
   type FileObjects,
   finishSlackFileCopy,
+  findSlackFileHolders,
   findSlackFileLink,
-  hasSlackFilesDue,
   type LinkedChannel,
   recordSlackFileUpload,
   removeSlackFileCopy,
   settleSlackFile,
+  slackFilesDueIn,
   type SlackFileCopy,
   type SlackFileSettle,
   startSlackFileCopy,
@@ -104,6 +106,8 @@ export interface SlackFilesDeps {
   ) => Effect.Effect<Option.Option<A>, RetryLater>;
   /** Deletes the bytes of files marked `removing`, then their rows. Never fails. */
   readonly removeFiles: (objects: ReadonlyArray<FileObjects>) => Effect.Effect<void>;
+  /** {@link defaultFileCopyTiming} unless given. */
+  readonly timing?: FileCopyTiming;
 }
 
 /**
@@ -113,8 +117,24 @@ export interface SlackFilesDeps {
  */
 const downloadPause = "files.download";
 
-/** How long Slack's file host may go silent in the middle of a file. */
-const readStallTimeout = Duration.seconds(60);
+/**
+ * How long a copy may wait: `readStall`, how long Slack's file host may
+ * go silent in the middle of a file; `deadline`, how long one copy takes
+ * in all, from its start in the store to its attach, well inside the
+ * claim's 15-minute lease (`claimSlackFiles`), so a copy never outlives
+ * it (the attach is fenced by the claim as well). A 100 MiB file from a
+ * host slower than about 170 KiB/s fails the copy, which is tried again
+ * later.
+ */
+export interface FileCopyTiming {
+  readonly readStall: Duration.Duration;
+  readonly deadline: Duration.Duration;
+}
+
+export const defaultFileCopyTiming: FileCopyTiming = {
+  readStall: Duration.seconds(60),
+  deadline: Duration.minutes(10),
+};
 
 /** Why a copy stopped before it landed: the file's settle. */
 class CopyStopped {
@@ -192,6 +212,15 @@ class PieceBuffer {
   }
 }
 
+/** Releases a reader's lock; one a pending read still holds stays held (its stream is cancelled). */
+const releaseQuietly = (reader: ReadableStreamDefaultReader<Uint8Array>) => {
+  try {
+    reader.releaseLock();
+  } catch {
+    // A read still pending: the stream was cancelled, nothing more to do.
+  }
+};
+
 /** One piece's bytes as the store takes them: a stream of exactly its length. */
 const streamOf = (bytes: Uint8Array) =>
   new ReadableStream<Uint8Array>({
@@ -203,6 +232,8 @@ const streamOf = (bytes: Uint8Array) =>
 
 export const makeSlackFiles = (deps: SlackFilesDeps) => {
   const { slackApi, store } = deps;
+  const timing = deps.timing ?? defaultFileCopyTiming;
+  const readStallTimeout = timing.readStall;
 
   /** A query; a database failure tries the step again later. */
   const query = <A>(effect: Effect.Effect<A, DatabaseError, Database>) =>
@@ -300,7 +331,12 @@ export const makeSlackFiles = (deps: SlackFilesDeps) => {
         }
         return { pieces, head };
       } finally {
-        reader.releaseLock();
+        // An interrupted or stalled read may still be pending: cancel
+        // first, which settles it, and never let the release throw.
+        if (received !== input.size) {
+          void reader.cancel().catch(() => {});
+        }
+        releaseQuietly(reader);
       }
     });
 
@@ -396,10 +432,10 @@ export const makeSlackFiles = (deps: SlackFilesDeps) => {
         if (body === null) {
           return yield* stopped({ kind: "in-slack", reason: "unreadable" });
         }
-        if (body.length !== null && body.length !== judged.size) {
-          yield* Effect.promise(() => body.body.cancel().catch(() => {}));
-          return yield* stopped({ kind: "in-slack", reason: "unreadable" });
-        }
+        // `content-length` is no judge of the size here (a proxy may
+        // compress the answer, or drop it): `fetchSlackFile` refuses one
+        // that says more than `files.info`, and the stream is held to that
+        // size exactly.
         const streamed = yield* streamInto(body.body, {
           key: keys.file,
           uploadId,
@@ -440,6 +476,10 @@ export const makeSlackFiles = (deps: SlackFilesDeps) => {
         yield* discard;
         return "lost" as const;
       }).pipe(
+        Effect.timeoutOrElse({
+          duration: timing.deadline,
+          orElse: () => tryAgain(copy),
+        }),
         // What a copy that stopped stored is deleted, then its row.
         Effect.tapError(() => discard),
         Effect.catchTag("RetryLater", (later) =>
@@ -467,9 +507,20 @@ export const makeSlackFiles = (deps: SlackFilesDeps) => {
    */
   const step = (messageId: string): Effect.Effect<FileStepResult> =>
     Effect.gen(function* () {
+      // Next now, again once the earliest file backing off is due, or done:
+      // a step never ends while a file of the message still waits.
+      const whatIsLeft = query(slackFilesDueIn(messageId)).pipe(
+        Effect.map((seconds): FileStepResult =>
+          seconds === null
+            ? { kind: "ended" }
+            : seconds === 0
+              ? { kind: "next" }
+              : { kind: "retry", seconds },
+        ),
+      );
       const [copy] = yield* query(claimSlackFiles(messageId, 1));
       if (copy === undefined) {
-        return { kind: "ended" } as const;
+        return yield* whatIsLeft;
       }
       const settleAs = (outcome: SlackFileSettle) =>
         settle(copy, outcome).pipe(
@@ -492,13 +543,7 @@ export const makeSlackFiles = (deps: SlackFilesDeps) => {
       if (done.kind === "copied") {
         yield* Effect.logInfo("A Slack file was copied.");
       }
-      // A file to try again later: this message comes back then.
-      if (done.kind === "settled" && done.settled.kind === "queued") {
-        return { kind: "retry", seconds: done.settled.delaySeconds } as const;
-      }
-      return (yield* query(hasSlackFilesDue(messageId)))
-        ? ({ kind: "next" } as const)
-        : ({ kind: "ended" } as const);
+      return yield* whatIsLeft;
     }).pipe(
       Effect.catchTag("RetryLater", (later) =>
         Effect.succeed<FileStepResult>({ kind: "retry", seconds: later.seconds }),
@@ -510,5 +555,83 @@ export const makeSlackFiles = (deps: SlackFilesDeps) => {
       ),
     );
 
-  return { step };
+  /**
+   * Slack's `file_deleted`, or `file_unshared` (`kind`), for Slack file
+   * `slackFileId` of team `teamId`: the file leaves every Zeke message of
+   * that workspace that holds it (`dropSlackFiles`, its copy's bytes
+   * deleted after), or, unshared, every one whose Slack channel Slack no
+   * longer shares it in (`files.info` with a reader of the first such
+   * message's link; a file Slack no longer has leaves them all). Neither
+   * event names a channel (https://docs.slack.dev/reference/events/file_deleted,
+   * https://docs.slack.dev/reference/events/file_unshared). Run in the
+   * events request's background: never fails, and a failure leaves the
+   * file as it was, logged as a fixed sentence.
+   */
+  const removedInSlack = (input: {
+    readonly teamId: string;
+    readonly slackFileId: string;
+    readonly kind: "deleted" | "unshared";
+  }): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const holders = yield* deps.run(findSlackFileHolders(input));
+      const first = holders[0];
+      if (first === undefined) {
+        return;
+      }
+      // The Slack channels the file stays in: none for a deleted file.
+      let staysIn: ReadonlySet<string> = new Set();
+      if (input.kind === "unshared") {
+        const linked = yield* deps.run(findSlackFileLink(first));
+        if (typeof linked === "string") {
+          return;
+        }
+        const info = yield* deps.readSlack(linked, "files.info", 1, (token) =>
+          slackApi.fileInfo(token, input.slackFileId).pipe(
+            Effect.map((answer): SlackFileInfo | null => answer),
+            Effect.catchTag("SlackRefused", (refused) =>
+              refused.code === "file_not_found" || refused.code === "file_deleted"
+                ? Effect.succeed(null)
+                : Effect.fail(refused),
+            ),
+          ),
+        );
+        if (Option.isNone(info)) {
+          yield* Effect.logWarning("A Slack file unshared could not be read; it stays.");
+          return;
+        }
+        staysIn = new Set(info.value?.channelIds ?? []);
+      }
+      for (const holder of holders) {
+        if (staysIn.has(holder.slackChannelId)) {
+          continue;
+        }
+        const linked = yield* deps.run(findSlackFileLink(holder));
+        if (typeof linked === "string") {
+          continue;
+        }
+        const dropped = yield* deps
+          .run(dropSlackFiles(linked, { slackTs: holder.slackTs, keep: holder.keep }))
+          .pipe(
+            Effect.catchTags({
+              SlackLinkChanged: () => Effect.succeed({ kind: "unlinked" } as const),
+              SlackPersonGone: () => Effect.succeed({ kind: "unlinked" } as const),
+            }),
+          );
+        if (dropped.kind === "dropped") {
+          yield* deps.removeFiles(dropped.removed);
+          yield* tellSlackSyncChanged(dropped.place, dropped.change).pipe(
+            Effect.provideService(Rooms, deps.rooms),
+          );
+        }
+      }
+    }).pipe(
+      Effect.catch(() =>
+        Effect.logWarning("A Slack file removed in Slack could not be removed in Zeke."),
+      ),
+      Effect.catchDefect(() =>
+        Effect.logError("A Slack file removed in Slack could not be removed in Zeke."),
+      ),
+    );
+
+  return { step, removedInSlack };
 };

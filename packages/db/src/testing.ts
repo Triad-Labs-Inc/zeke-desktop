@@ -1103,6 +1103,17 @@ export const makeSlackFilesDueForTests = (workspaceId: string) =>
     return [...new Set(rows.map((row) => row.messageId))];
   });
 
+/** Makes message `messageId`'s queued Slack files due `minutes` ago, their leases ended. For tests only. */
+export const makeSlackFilesDueAgoForTests = (messageId: string, minutes: number) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackFiles)
+      .set({ nextTryAt: sql`now() - make_interval(mins => ${minutes})`, leaseUntil: null })
+      .where(and(eq(slackFiles.messageId, messageId), eq(slackFiles.state, "queued")))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
 /** The statuses of a workspace's message files, as `[id, status, message]`. For tests only. */
 export const messageFilesOfWorkspaceForTests = (workspaceId: string) =>
   Effect.gen(function* () {
