@@ -490,6 +490,14 @@ export type ChannelKind = (typeof channelKinds)[number];
  * what makes the same set of people always open the same conversation.
  * Being a channel row, its messages, sequences, live notices and the
  * channel check (`findChannelAccess`) work exactly as a private channel's.
+ *
+ * `positions_ready` says whether every message of the channel has its
+ * `position` (`messagePositions.ts`): true for every channel made since
+ * positions came (each insert sets it), false for older ones until the
+ * backfill has given each of their messages one. Writers read it in the
+ * statement that locks the channel row and write a position only when it
+ * is true. The default is false, so a channel a Worker from before
+ * positions makes (a rollback) waits for the backfill too.
  */
 export const channels = pgTable(
   "channels",
@@ -511,6 +519,7 @@ export const channels = pgTable(
       .defaultNow()
       .$onUpdate(() => new Date())
       .notNull(),
+    positionsReady: boolean("positions_ready").default(false).notNull(),
   },
   (table) => [
     // Names are unique per workspace. `channels.ts` turns a violation of
@@ -846,6 +855,14 @@ const unreadCandidateCondition = (
  * thread's reply after the boundary, posted before the link): history is
  * never unread (`unreadCountOf`) and never carries the "NEW" line. A
  * Worker from before them writes the defaults.
+ *
+ * `position` is the row's place in its channel by time, fixed once written
+ * and never changed (`messagePositions.ts` says the rules): odd for Zeke's
+ * own rows, even for messages copied from Slack's history at or before a
+ * link's boundary. `sequence` stays the send counter everything else reads.
+ * Null while its channel is not `positions_ready` (the backfill fills it)
+ * and for a row a Worker from before positions writes; nothing reads it
+ * yet.
  */
 export const messages = pgTable(
   "messages",
@@ -881,6 +898,7 @@ export const messages = pgTable(
     }),
     slackHistory: boolean("slack_history").default(false).notNull(),
     copiedFromSlack: boolean("copied_from_slack").default(false).notNull(),
+    position: bigint("position", { mode: "number" }),
   },
   (table) => [
     // Like `channel_members`: the channel and the row always belong to the
@@ -962,10 +980,22 @@ export const messages = pgTable(
     index("messages_slack_author_idx")
       .on(table.slackAuthorId, table.authorUserId, table.id)
       .where(sql`${table.slackAuthorId} is not null`),
+    // One message per position in a channel; its end is where the next
+    // position is read from (`nextLivePositions`). Built by its migration
+    // without `concurrently`: a large table would need `create index concurrently` first.
+    unique("messages_channel_id_position_key").on(table.channelId, table.position),
+    // The rows still without a position, which the backfill walks
+    // (`messagePositions.ts`): every row while a channel waits for it, none
+    // once every channel is ready. Built the same way.
+    index("messages_position_missing_idx")
+      .on(table.channelId, table.sequence)
+      .where(sql`${table.position} is null`),
     check("messages_sequence_check", sql`${table.sequence} >= 1`),
     check("messages_change_check", sql`${table.change} >= 1`),
-    // The same list as `messageKinds` above.
-    check("messages_kind_check", sql`${table.kind} in ('text', 'people-added')`),
+    // The list of `messageKinds` above, and `slack-linked`, the line a link
+    // to an existing channel will write: allowed before any Worker writes
+    // it, so a rollback from that Worker keeps working over this schema.
+    check("messages_kind_check", sql`${table.kind} in ('text', 'people-added', 'slack-linked')`),
     check("messages_event_check", sql`(${table.kind} = 'text') = (${table.event} is null)`),
     check(
       "messages_also_in_channel_check",
@@ -2339,6 +2369,11 @@ export const slackReactions = pgTable(
  * - `moved_at` is when a step last saved; the hourly sweep sends a copy
  *   that has not moved for a while to the queue again. `told_at` is when
  *   the rooms were last told, at most once a minute.
+ * - `top_position` is the `position` of the band's top row, the link's
+ *   place by time: every message the copy writes at or before its
+ *   boundary takes an even position below it (`copiedPositions`). Null
+ *   while the channel is not `positions_ready` (the backfill sets it) and
+ *   for a copy that found no room.
  */
 export const slackHistoryCopies = pgTable(
   "slack_history_copies",
@@ -2376,6 +2411,7 @@ export const slackHistoryCopies = pgTable(
     repliesUntil: text("replies_until").notNull(),
     waiting: text("waiting", { enum: slackHistoryWaitings }),
     doneAt: timestamp("done_at", { withTimezone: true }),
+    topPosition: bigint("top_position", { mode: "number" }),
   },
   (table) => [
     foreignKey({
@@ -2726,5 +2762,51 @@ export const slackReadMarks = pgTable(
       "slack_read_marks_ts_check",
       sql`${table.markedTs} is null or ${table.markedTs} ~ '^[0-9]{1,12}\\.[0-9]{1,9}$'`,
     ),
+  ],
+);
+
+/** The two passes of a channel's position backfill (`messagePositions.ts`). */
+export const positionBackfillPhases = ["outside-band", "band"] as const;
+
+/**
+ * Where the backfill of one channel's positions stands
+ * (`messagePositions.ts` says the passes): a row while a channel that is
+ * not `positions_ready` is being filled, deleted in the transaction that
+ * makes it ready.
+ *
+ * - `phase`: `outside-band`, every row but the history copies' bands, in
+ *   sequence order; then `band`, the copied rows, below their link's place.
+ * - `through_sequence`, `rank` and `running_max` carry the first pass
+ *   from one batch to the next: the last sequence it placed, how many rows
+ *   it placed, and the largest `c - 2i` so far (at least 1).
+ * - `lease_token` and `lease_until`: one runner per channel. Every batch
+ *   checks the token in its first statement and moves the lease on; a
+ *   runner whose lease ran out writes nothing.
+ */
+export const messagePositionBackfills = pgTable(
+  "message_position_backfills",
+  {
+    channelId: uuid("channel_id").primaryKey(),
+    workspaceId: uuid("workspace_id").notNull(),
+    phase: text("phase", { enum: positionBackfillPhases }).default("outside-band").notNull(),
+    throughSequence: bigint("through_sequence", { mode: "number" }).default(0).notNull(),
+    rank: bigint("rank", { mode: "number" }).default(0).notNull(),
+    runningMax: bigint("running_max", { mode: "number" }).default(1).notNull(),
+    leaseToken: uuid("lease_token").notNull(),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }).notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true }).defaultNow().notNull(),
+    movedAt: timestamp("moved_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      name: "message_position_backfills_channel_fkey",
+      columns: [table.channelId, table.workspaceId],
+      foreignColumns: [channels.id, channels.workspaceId],
+    }).onDelete("cascade"),
+    check(
+      "message_position_backfills_phase_check",
+      sql`${table.phase} in ${valueList(positionBackfillPhases)}`,
+    ),
+    check("message_position_backfills_running_max_check", sql`${table.runningMax} >= 1`),
   ],
 );
