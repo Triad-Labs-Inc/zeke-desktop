@@ -355,6 +355,21 @@ describe("the large view", () => {
     ).toBeNull();
   });
 
+  it("names someone only in Slack by their Slack name in the line under it", async () => {
+    const user = userEvent.setup();
+    renderFiles([
+      message("m-1", "", {
+        author: null,
+        slackAuthor: { slackPersonId: "s-dana", name: "Dana Okafor", kind: "person", company: null },
+        fromSlack: true,
+        files: [photo("f-1", "board.jpg")],
+      }),
+    ]);
+    await user.click(within(await mainList()).getByRole("button", { name: "Open board.jpg" }));
+    const viewer = await screen.findByRole("dialog", { name: "board.jpg" });
+    expect(within(viewer).getByText(`Dana Okafor in #general · today at ${time}`)).toBeTruthy();
+  });
+
   it("streams a picture with no preview once: a spinner stands in, never the tile's address", async () => {
     const user = userEvent.setup();
     renderFiles([

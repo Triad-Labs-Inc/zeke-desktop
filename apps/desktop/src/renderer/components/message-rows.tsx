@@ -833,7 +833,8 @@ const MessageRow = memo(function MessageRow({
           <MessageFiles
             filesKey={filesKey}
             messageId={messageId}
-            authorName={authorName}
+            // Someone only in Slack has no member: their Slack name.
+            authorName={authorName ?? slackAuthor?.name ?? null}
             sentAt={sentAt}
           />
           <FilesNotCarriedOver count={filesNotCopied} />
