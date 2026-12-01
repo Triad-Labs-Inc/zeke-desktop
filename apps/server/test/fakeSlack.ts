@@ -452,6 +452,8 @@ export const makeFakeSlack = () => {
   const readMarks = new Map<string, string>();
   /** Whether `conversations.info` leaves `last_read` out, as Slack may for a user token. */
   const lastReadOmitted = { value: false };
+  /** A `last_read` every member is answered with in place of their own, when set. */
+  const lastReadAnswer: { value: string | undefined } = { value: undefined };
   let posted = 0;
   let omitTeamName = false;
   let enterpriseInstall = false;
@@ -674,7 +676,9 @@ export const makeFakeSlack = () => {
               // Slack gives `last_read` only to a member of the channel.
               lastReadOmitted.value || !channel.members.includes(known.userId)
                 ? undefined
-                : (readMarks.get(`${known.userId}:${channel.id}`) ?? "0000000000.000000"),
+                : (lastReadAnswer.value ??
+                    readMarks.get(`${known.userId}:${channel.id}`) ??
+                    "0000000000.000000"),
             ),
           });
         }
@@ -1211,6 +1215,8 @@ export const makeFakeSlack = () => {
     readMarkOf: (userId: string, channelId: string) => readMarks.get(`${userId}:${channelId}`),
     /** `conversations.info` answers without `last_read` from now on. */
     omitLastRead: () => void (lastReadOmitted.value = true),
+    /** `conversations.info` answers every member this `last_read`, whatever it is. */
+    answerLastReadAs: (value: string) => void (lastReadAnswer.value = value),
     /** The person reads the channel in Slack itself, up to `ts`. */
     readInSlack: (userId: string, channelId: string, ts: string) =>
       void readMarks.set(`${userId}:${channelId}`, ts),

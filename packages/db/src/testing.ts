@@ -1262,3 +1262,33 @@ export const insertSlackMessagesForTests = (input: {
       )
       .pipe(Effect.mapError(toDatabaseError));
   });
+
+/**
+ * Marks a workspace's Slack channel as closed in our rows, as the channel
+ * events would: archived, deleted, or no longer seen (`gone`). For tests
+ * only.
+ */
+export const closeSlackChannelForTests = (input: {
+  readonly workspaceId: string;
+  readonly slackChannelId: string;
+  readonly how: "archived" | "deleted" | "gone";
+}): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackChannels)
+      .set(
+        input.how === "archived"
+          ? { isArchived: true }
+          : input.how === "deleted"
+            ? { isDeleted: true }
+            : { gone: true },
+      )
+      .where(
+        and(
+          eq(slackChannels.workspaceId, input.workspaceId),
+          eq(slackChannels.slackChannelId, input.slackChannelId),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  });

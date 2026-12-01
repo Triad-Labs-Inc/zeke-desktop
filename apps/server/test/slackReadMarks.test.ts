@@ -8,9 +8,11 @@ import {
   slackReadMarkWindow,
 } from "@zeke/db";
 import {
+  closeSlackChannelForTests,
   insertSlackMessagesForTests,
   loseSlackReadMarksForTests,
   makeSlackReadMarksDueForTests,
+  markSlackChannelPrivateForTests,
   slackReadMarksForTests,
 } from "@zeke/db/testing";
 import {
@@ -25,6 +27,7 @@ import {
   slackEventsPath,
   workspaceChannelsPath,
   workspaceSlackChannelsPath,
+  workspaceSlackLinkPath,
   workspaceSlackLinksPath,
   workspaceSlackPath,
 } from "@zeke/shared";
@@ -38,7 +41,7 @@ import {
   withSlackTeam,
 } from "./slackTestTeam.ts";
 import type { TestSession } from "./testBetterAuth.ts";
-import { bearer, expectJson, jsonRequest, onDatabase, timeout } from "./testRoutes.ts";
+import { bearer, expectJson, jsonHeaders, jsonRequest, onDatabase, timeout } from "./testRoutes.ts";
 
 /**
  * The Slack bridge's read marks against the local Postgres and the local
@@ -59,9 +62,11 @@ const dana = "U0000DAN01";
 const tsA = "1800000000.000100";
 const tsB = "1800000000.000200";
 const tsC = "1800000000.000300";
+const tsD = "1800000000.000400";
 
 interface Linked {
   readonly channelId: string;
+  readonly linkId: string;
 }
 
 /**
@@ -117,7 +122,7 @@ const linkGeneral = (team: SlackTeam, options: { readonly linusScopes?: string }
       SlackChannelLinked,
     );
     team.recordedRooms.told.splice(0);
-    return { channelId: linked.channelId } satisfies Linked;
+    return { channelId: linked.channelId, linkId: linked.linkId } satisfies Linked;
   });
 
 /** Dana writes in Slack at each `ts`, in the order given; the consumer takes each event. */
@@ -264,12 +269,19 @@ describe("read marks, Zeke to Slack", () => {
           yield* runDue(team);
           assert.lengthOf(marksOf(team), 1);
           assert.strictEqual(marksOf(team)[0]?.form["ts"], tsC);
-          // A read right after a call waits out the spacing, then finds nothing new.
+          // A read that does not move the position queues nothing.
           yield* read(team, linked, team.linus, sequenceOf(shown, tsC));
+          assert.lengthOf(team.readMarks, 0);
+          // A read that moves it right after a call waits out the spacing.
+          yield* danaWrites(team, tsD);
+          const newer = yield* mainList(team, linked);
+          yield* read(team, linked, team.linus, sequenceOf(newer, tsD));
           const [waiting] = yield* team.takeReadMarks();
           assert.isAtLeast(waiting?.retryInSeconds ?? 0, 30);
-          yield* runDue(team);
           assert.lengthOf(marksOf(team), 1);
+          yield* runDue(team);
+          assert.lengthOf(marksOf(team), 2);
+          assert.strictEqual(marksOf(team)[1]?.form["ts"], tsD);
         }),
       ),
     timeout,
@@ -509,33 +521,41 @@ describe("read marks, Zeke to Slack", () => {
   );
 
   it.live(
-    "once Slack answers without its cursor, marks go by what Zeke set and stop asking for it",
+    "once a member's answer lacks Slack's cursor, marks go by what Zeke set, stop asking, and never mark blind",
     () =>
       withSlackTeam((team) =>
         Effect.gen(function* () {
           const linked = yield* linkGeneral(team);
           const linus = team.slack.people.linus.id;
-          team.slack.omitLastRead();
-          yield* danaWrites(team, tsA, tsB);
+          yield* danaWrites(team, tsA, tsB, tsC);
           const shown = yield* mainList(team, linked);
           const infoCalls = () =>
             team.slack.calls.filter((method) => method === "conversations.info").length;
-          const before = infoCalls();
+          // While Slack answers its cursor, Linus's first mark goes.
           yield* read(team, linked, team.linus, sequenceOf(shown, tsA));
           yield* team.takeReadMarks();
           yield* runDue(team);
           assert.strictEqual(team.slack.readMarkOf(linus, general), tsA);
-          assert.strictEqual(infoCalls(), before + 1);
+          // Then it stops answering it: Linus goes by what Zeke set.
+          team.slack.omitLastRead();
+          const before = infoCalls();
           yield* read(team, linked, team.linus, sequenceOf(shown, tsB));
           yield* team.takeReadMarks();
           yield* runDue(team);
           assert.strictEqual(team.slack.readMarkOf(linus, general), tsB);
-          // No second read of the cursor; never back past what Zeke set.
           assert.strictEqual(infoCalls(), before + 1);
-          yield* read(team, linked, team.linus, sequenceOf(shown, tsB));
+          yield* read(team, linked, team.linus, sequenceOf(shown, tsC));
           yield* team.takeReadMarks();
           yield* runDue(team);
-          assert.lengthOf(marksOf(team), 2);
+          assert.strictEqual(team.slack.readMarkOf(linus, general), tsC);
+          // No second read of the cursor for the workspace.
+          assert.strictEqual(infoCalls(), before + 1);
+          // Ada, never marked: nothing says where her cursor is, so nothing goes.
+          yield* read(team, linked, team.ada, sequenceOf(shown, tsC));
+          yield* team.takeReadMarks();
+          yield* runDue(team);
+          assert.isUndefined(team.slack.readMarkOf(team.slack.people.ada.id, general));
+          assert.lengthOf(marksOf(team), 3);
         }),
       ),
     timeout,
@@ -568,6 +588,240 @@ describe("read marks, Zeke to Slack", () => {
           assert.strictEqual(infoCalls(), before + 2);
           assert.strictEqual(team.slack.readMarkOf(linus.id, general), "1900000000.000100");
           assert.lengthOf(marksOf(team), 0);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a dead token marks nothing, and its account shows as disconnected by Slack",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          yield* danaWrites(team, tsA);
+          const shown = yield* mainList(team, linked);
+          yield* read(team, linked, team.linus, sequenceOf(shown, tsA));
+          yield* team.takeReadMarks();
+          team.slack.revokePerson(team.slack.people.linus.id);
+          const [result] = yield* runDue(team);
+          assert.isNull(result?.retryInSeconds);
+          assert.lengthOf(marksOf(team), 0);
+          assert.strictEqual((yield* connectionOf(team, team.linus)).account?.status, "revoked");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "Slack out of reach waits a minute, then the mark goes",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          yield* danaWrites(team, tsA);
+          const shown = yield* mainList(team, linked);
+          yield* read(team, linked, team.linus, sequenceOf(shown, tsA));
+          yield* team.takeReadMarks();
+          team.slack.failNext("conversations.mark");
+          const [waiting] = yield* runDue(team);
+          assert.isAtLeast(waiting?.retryInSeconds ?? 0, 60);
+          assert.isUndefined(team.slack.readMarkOf(team.slack.people.linus.id, general));
+          yield* runDue(team);
+          assert.strictEqual(team.slack.readMarkOf(team.slack.people.linus.id, general), tsA);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a channel that is not synced marks nothing: private on a public link, archived, gone, unlinked",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          yield* danaWrites(team, tsA, tsB, tsC, tsD);
+          const shown = yield* mainList(team, linked);
+          const infoCalls = () =>
+            team.slack.calls.filter((method) => method === "conversations.info").length;
+          const tryAt = (ts: string) =>
+            Effect.gen(function* () {
+              const before = infoCalls();
+              yield* read(team, linked, team.linus, sequenceOf(shown, ts));
+              yield* team.takeReadMarks();
+              const results = yield* runDue(team);
+              assert.isTrue(results.every((result) => result.retryInSeconds === null));
+              // Nothing is asked of Slack for a channel that is not synced.
+              assert.strictEqual(infoCalls(), before);
+              assert.lengthOf(marksOf(team), 0);
+            });
+          yield* onDatabase(
+            team.database,
+            markSlackChannelPrivateForTests({
+              workspaceId: team.workspaceId,
+              slackChannelId: general,
+            }),
+          );
+          yield* tryAt(tsA);
+          yield* onDatabase(
+            team.database,
+            closeSlackChannelForTests({
+              workspaceId: team.workspaceId,
+              slackChannelId: general,
+              how: "archived",
+            }),
+          );
+          yield* tryAt(tsB);
+          yield* onDatabase(
+            team.database,
+            closeSlackChannelForTests({
+              workspaceId: team.workspaceId,
+              slackChannelId: general,
+              how: "gone",
+            }),
+          );
+          yield* tryAt(tsC);
+          const unlinked = yield* team.fetchSlack(
+            workspaceSlackLinkPath(team.workspaceId, linked.linkId),
+            { method: "DELETE", headers: jsonHeaders(team.ada.token) },
+          );
+          assert.strictEqual(unlinked.status, 200);
+          // Unlinked, the read route itself queues nothing.
+          yield* read(team, linked, team.linus, sequenceOf(shown, tsD));
+          assert.lengthOf(team.readMarks, 0);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a reply also sent to the channel is read, but the mark names the top-level message",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          yield* danaWrites(team, tsA);
+          const body = slackEvents.message(team.slack.teams.test.id, general, {
+            type: "message",
+            subtype: "thread_broadcast",
+            user: dana,
+            text: `Note ${tsB}`,
+            ts: tsB,
+            thread_ts: tsA,
+          });
+          const response = yield* team.fetchSlack(slackEventsPath, yield* signedEventRequest(body));
+          assert.strictEqual(response.status, 200);
+          yield* team.takeQueued();
+          const shown = yield* mainList(team, linked);
+          yield* read(team, linked, team.linus, sequenceOf(shown, tsB));
+          yield* team.takeReadMarks();
+          yield* runDue(team);
+          assert.strictEqual(team.slack.readMarkOf(team.slack.people.linus.id, general), tsA);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "connecting again clears Slack's refusal, and read marks are on again",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          yield* danaWrites(team, tsA);
+          const shown = yield* mainList(team, linked);
+          team.slack.refuseCalls("conversations.mark", "missing_scope");
+          yield* read(team, linked, team.linus, sequenceOf(shown, tsA));
+          yield* team.takeReadMarks();
+          yield* runDue(team);
+          assert.strictEqual((yield* connectionOf(team, team.linus)).account?.readMarks, "refused");
+          team.slack.refuseCalls("conversations.mark", null);
+          const again = yield* connectUntilCode(
+            team,
+            team.linus,
+            team.slack.people.linus,
+            undefined,
+            {
+              purpose: "own",
+            },
+          );
+          yield* finish(team, team.linus, again.finishCode);
+          assert.strictEqual((yield* connectionOf(team, team.linus)).account?.readMarks, "on");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "someone not in the Slack channel spends no mark, and waits an hour",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const { linus } = team.slack.people;
+          yield* danaWrites(team, tsA, tsB);
+          const shown = yield* mainList(team, linked);
+          team.slack.changeChannel(general, { members: [linus.id, dana] });
+          yield* read(team, linked, team.ada, sequenceOf(shown, tsA));
+          yield* team.takeReadMarks();
+          const [waiting] = yield* runDue(team);
+          assert.isAtLeast(waiting?.retryInSeconds ?? 0, 3_000);
+          assert.lengthOf(marksOf(team), 0);
+          assert.notInclude(team.slack.calls, "conversations.mark");
+          // A read within that hour is dropped while the mark waits.
+          const calls = team.slack.calls.length;
+          yield* read(team, linked, team.ada, sequenceOf(shown, tsB));
+          const late = team.readMarks.splice(-1);
+          const [dropped] = yield* team.slackService.takeReadMarks(late);
+          assert.isNull(dropped?.retryInSeconds);
+          assert.strictEqual(team.slack.calls.length, calls);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a cursor Slack answers that does not read skips the mark, never marking blind",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          yield* danaWrites(team, tsA);
+          const shown = yield* mainList(team, linked);
+          team.slack.answerLastReadAs("yesterday");
+          yield* read(team, linked, team.linus, sequenceOf(shown, tsA));
+          yield* team.takeReadMarks();
+          const [result] = yield* runDue(team);
+          assert.isNull(result?.retryInSeconds);
+          assert.lengthOf(marksOf(team), 0);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a mark the queue gave up on after its retries is sent again by the sweep",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          yield* danaWrites(team, tsA);
+          const shown = yield* mainList(team, linked);
+          yield* read(team, linked, team.linus, sequenceOf(shown, tsA));
+          yield* team.takeReadMarks();
+          // Rate limited time after time, each retry spends one of the queue's.
+          for (let retry = 0; retry < 3; retry += 1) {
+            team.slack.rateLimitNext("conversations.mark", 30);
+            const [limited] = yield* runDue(team);
+            assert.isAtLeast(limited?.retryInSeconds ?? 0, 30);
+          }
+          // The queue gives the message up (past its 20 retries): it is gone.
+          team.readMarks.splice(0);
+          yield* onDatabase(team.database, loseSlackReadMarksForTests(team.workspaceId));
+          yield* team.slackService.sweepInbox;
+          assert.lengthOf(team.readMarks, 1);
+          yield* runDue(team);
+          assert.strictEqual(team.slack.readMarkOf(team.slack.people.linus.id, general), tsA);
         }),
       ),
     timeout,
