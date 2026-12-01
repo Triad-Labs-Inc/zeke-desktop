@@ -2,8 +2,10 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { makeSupervisor } from "./tunnelChildren.ts";
 import {
   makeLineSplitter,
+  makeRedactor,
   readTunnelConfig,
   shownPath,
   tunnelConfigPath,
@@ -17,13 +19,17 @@ import {
  *
  * - `server`: runs `pnpm alchemy dev` with `ZEKE_PUBLIC_URL` set to the
  *   tunnel's address, and `cloudflared tunnel --config <file> run` beside
- *   it. When either stops, or on Ctrl-C, both stop.
+ *   it. When either stops, or on Ctrl-C, both stop (`tunnelChildren.ts`:
+ *   each in a process group of its own, signalled once as a group, so
+ *   `workerd` never keeps port 1337).
  * - `app`: runs `pnpm --filter @zeke/desktop dev` with `ZEKE_SERVER_URL`
  *   set to the same address.
  *
  * The address comes from the cloudflared config file (`tunnelConfig.ts`)
- * and is never printed: this script names the file instead, and replaces
- * the address with `<tunnel address>` in every line its children print.
+ * and is never printed: this script names the file instead, and in every
+ * line its children print replaces every ingress host name with
+ * `<tunnel address>`, the tunnel's id and the credentials file's path with
+ * placeholders, and the home folder with `~` (`makeRedactor`).
  * Without the file, or without `cloudflared`, it says what is missing and
  * how to set it up, and exits with 1. Plain `pnpm alchemy dev` on
  * `localhost` is unchanged.
@@ -68,6 +74,12 @@ if (!config.ok) {
 }
 const hostname = config.ok ? config.hostname : "";
 const publicUrl = `https://${hostname}`;
+const redactor = makeRedactor(
+  config.ok
+    ? config.privateValues
+    : { hostnames: [], tunnelId: undefined, credentialsFile: undefined },
+  home,
+);
 
 if (mode === "server") {
   const check = spawnSync("cloudflared", ["--version"], { stdio: "ignore" });
@@ -79,7 +91,7 @@ if (mode === "server") {
   }
 }
 
-/** Relays a child's output, line by line, with the address hidden and a prefix. */
+/** Relays a child's output, line by line, with what is private hidden and a prefix. */
 const relay = (child: ChildProcess, prefix: string) => {
   for (const [stream, target] of [
     [child.stdout, process.stdout],
@@ -88,7 +100,7 @@ const relay = (child: ChildProcess, prefix: string) => {
     if (stream === null) {
       continue;
     }
-    const lines = makeLineSplitter(hostname);
+    const lines = makeLineSplitter(redactor);
     stream.setEncoding("utf8");
     stream.on("data", (chunk: string) => {
       for (const line of lines.push(chunk)) {
@@ -103,56 +115,32 @@ const relay = (child: ChildProcess, prefix: string) => {
   }
 };
 
-const children: Array<ChildProcess> = [];
-let stopping = false;
-
-/** Stops every child still running, then exits with `code` once they all have. */
-const stopAll = (code: number) => {
-  if (stopping) {
-    return;
-  }
-  stopping = true;
-  process.exitCode = code;
-  for (const child of children) {
-    if (child.exitCode === null && child.signalCode === null) {
-      child.kill("SIGINT");
-    }
-  }
-  // A child that ignores the interrupt is stopped for good after a while.
-  setTimeout(() => {
-    for (const child of children) {
-      if (child.exitCode === null && child.signalCode === null) {
-        child.kill("SIGKILL");
-      }
-    }
-  }, 10_000).unref();
-};
+const supervisor = makeSupervisor<ChildProcess>({
+  spawn: (command, args, env) =>
+    spawn(command, args, {
+      cwd: repositoryRoot,
+      env: { ...process.env, ...env },
+      stdio: ["ignore", "pipe", "pipe"],
+      // A process group of its own, signalled as one (`tunnelChildren.ts`).
+      detached: true,
+    }),
+  killGroup: (pid, signal) => process.kill(-pid, signal),
+  say,
+  setExitCode: (code) => {
+    process.exitCode = code;
+  },
+  later: (run, milliseconds) => void setTimeout(run, milliseconds).unref(),
+});
 
 const start = (
   prefix: string,
   command: string,
   args: ReadonlyArray<string>,
   env: Readonly<Record<string, string>>,
-) => {
-  const child = spawn(command, args, {
-    cwd: repositoryRoot,
-    env: { ...process.env, ...env },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  children.push(child);
-  relay(child, prefix);
-  child.on("error", () => {
-    process.stderr.write(`${prefix} could not start.\n`);
-    stopAll(1);
-  });
-  child.on("exit", (code) => {
-    say(`${prefix} stopped.`);
-    stopAll(code ?? 1);
-  });
-};
+) => relay(supervisor.start(prefix, command, args, env), prefix);
 
-process.on("SIGINT", () => stopAll(0));
-process.on("SIGTERM", () => stopAll(0));
+process.on("SIGINT", supervisor.interrupt);
+process.on("SIGTERM", supervisor.interrupt);
 
 if (mode === "server") {
   say(`Starting the local server at the address in ${configName}, and the tunnel to it.`);

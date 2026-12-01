@@ -1,9 +1,14 @@
 import { describe, expect, it } from "@effect/vitest";
+import { EventEmitter } from "node:events";
+import { makeSupervisor, stopGraceMilliseconds } from "../scripts/tunnelChildren.ts";
 import {
   hiddenAddress,
+  hiddenCredentialsFile,
+  hiddenTunnelId,
   makeLineSplitter,
+  makeRedactor,
+  type PrivateTunnelValues,
   readTunnelConfig,
-  redactHostname,
   shownPath,
   tunnelConfigPath,
 } from "../scripts/tunnelConfig.ts";
@@ -16,18 +21,34 @@ ingress:
   # The local Worker.
   - hostname: zeke-dev.example.test
     service: http://localhost:1337
+  - hostname: other-dev.example.test
+    service: http://localhost:8080
   - service: http_status:404
 `;
 
+const privateValues: PrivateTunnelValues = {
+  hostnames: ["zeke-dev.example.test", "other-dev.example.test"],
+  tunnelId: "00000000-0000-4000-8000-000000000000",
+  credentialsFile: "/home/ada/.cloudflared/00000000-0000-4000-8000-000000000000.json",
+};
+
+/** A redactor of one host name only. */
+const ofHostname = (hostname: string) =>
+  makeRedactor({ hostnames: [hostname], tunnelId: undefined, credentialsFile: undefined }, "");
+
 describe("the tunnel's config file", () => {
   it("takes the first ingress hostname that forwards to the local Worker", () => {
-    expect(readTunnelConfig(config)).toEqual({ ok: true, hostname: "zeke-dev.example.test" });
+    expect(readTunnelConfig(config)).toEqual({
+      ok: true,
+      hostname: "zeke-dev.example.test",
+      privateValues,
+    });
   });
 
   it("reads quoted values, comments, CRLF line ends and the service before the hostname", () => {
     const text =
       "ingress:\r\n  - service: \"http://localhost:1337/\" # trailing slash\r\n    hostname: 'Zeke-Dev.Example.Test'\r\n  - service: http_status:404\r\n";
-    expect(readTunnelConfig(text)).toEqual({ ok: true, hostname: "zeke-dev.example.test" });
+    expect(readTunnelConfig(text)).toMatchObject({ ok: true, hostname: "zeke-dev.example.test" });
   });
 
   it("skips entries without a hostname before the first one with it", () => {
@@ -36,7 +57,7 @@ describe("the tunnel's config file", () => {
   - hostname: other.example.test
     service: http://localhost:1337
 `;
-    expect(readTunnelConfig(text)).toEqual({ ok: true, hostname: "other.example.test" });
+    expect(readTunnelConfig(text)).toMatchObject({ ok: true, hostname: "other.example.test" });
   });
 
   it("stops at the next top-level key", () => {
@@ -84,15 +105,25 @@ warp-routing:
 describe("the tunnel's address in output", () => {
   it("is replaced in every letter case", () => {
     expect(
-      redactHostname(
+      ofHostname("zeke-dev.example.test").redact(
         "Serving https://zeke-dev.example.test and ZEKE-DEV.EXAMPLE.TEST.",
-        "zeke-dev.example.test",
       ),
     ).toBe(`Serving https://${hiddenAddress} and ${hiddenAddress}.`);
   });
 
+  it("hides every ingress host name, the tunnel's id, the credentials file and the home folder", () => {
+    const redactor = makeRedactor(privateValues, "/home/ada");
+    const line =
+      "Registered tunnel 00000000-0000-4000-8000-000000000000 for zeke-dev.example.test and Other-Dev.Example.Test, credentials /home/ada/.cloudflared/00000000-0000-4000-8000-000000000000.json (~/.cloudflared/00000000-0000-4000-8000-000000000000.json), config /home/ada/.cloudflared/zeke-desktop-dev.yml";
+    expect(redactor.redact(line)).toBe(
+      `Registered tunnel ${hiddenTunnelId} for ${hiddenAddress} and ${hiddenAddress}, credentials ${hiddenCredentialsFile} (${hiddenCredentialsFile}), config ~/.cloudflared/zeke-desktop-dev.yml`,
+    );
+    // A home folder of one character is not replaced: it would hide every slash.
+    expect(makeRedactor(privateValues, "/").redact("/tmp/x")).toBe("/tmp/x");
+  });
+
   it("is redacted even when a chunk splits it, since output is relayed by whole lines", () => {
-    const lines = makeLineSplitter("zeke-dev.example.test");
+    const lines = makeLineSplitter(ofHostname("zeke-dev.example.test"));
     const out = [
       ...lines.push("first line\nconnected to https://zeke-dev.exa"),
       ...lines.push("mple.test now\nlast"),
@@ -103,7 +134,8 @@ describe("the tunnel's address in output", () => {
 
   it("lets a line that never ends out in parts, never splitting the address unredacted", () => {
     const hostname = "zeke-dev.example.test";
-    const lines = makeLineSplitter(hostname, 64);
+    const redactor = ofHostname(hostname);
+    const lines = makeLineSplitter(redactor, 64);
     const out: Array<string> = [];
     // Every cut position across the address, in chunks of 7 characters.
     const text = `${"x".repeat(50)}https://${hostname}/${"y".repeat(57)}${hostname}`.repeat(30);
@@ -118,7 +150,7 @@ describe("the tunnel's address in output", () => {
     for (const part of out) {
       expect(part.length).toBeLessThanOrEqual(64 + 7);
     }
-    expect(joined).toBe(redactHostname(text, hostname));
+    expect(joined).toBe(redactor.redact(text));
   });
 });
 
@@ -138,5 +170,94 @@ describe("the config file's place", () => {
       "~/.cloudflared/zeke-desktop-dev.yml",
     );
     expect(shownPath("/tmp/other.yml", "/home/ada")).toBe("/tmp/other.yml");
+  });
+});
+
+/** A child process that only records what happens to it. */
+class FakeChild extends EventEmitter {
+  constructor(readonly pid: number) {
+    super();
+  }
+}
+
+const makeFakeChildren = () => {
+  const signals: Array<[number, string]> = [];
+  const lines: Array<string> = [];
+  const timers: Array<() => void> = [];
+  const exitCodes: Array<number> = [];
+  let nextPid = 100;
+  const supervisor = makeSupervisor<FakeChild>({
+    spawn: () => new FakeChild((nextPid += 1)),
+    killGroup: (pid, signal) => void signals.push([pid, signal]),
+    say: (line) => void lines.push(line),
+    setExitCode: (code) => void exitCodes.push(code),
+    later: (run, milliseconds) => {
+      expect(milliseconds).toBe(stopGraceMilliseconds);
+      timers.push(run);
+    },
+  });
+  return { supervisor, signals, lines, timers, exitCodes };
+};
+
+describe("the command's children", () => {
+  it("on Ctrl-C signals each child's process group once, then kills what is left", () => {
+    const world = makeFakeChildren();
+    const server = world.supervisor.start("[server]", "pnpm", ["alchemy", "dev"], {});
+    const tunnel = world.supervisor.start("[tunnel]", "cloudflared", ["tunnel"], {});
+    world.supervisor.interrupt();
+    world.supervisor.interrupt();
+    expect(world.signals).toEqual([
+      [server.pid, "SIGINT"],
+      [tunnel.pid, "SIGINT"],
+    ]);
+    expect(world.exitCodes).toEqual([0]);
+    server.emit("exit", 130);
+    tunnel.emit("exit", 0);
+    expect(world.lines).toEqual(["[server] stopped.", "[tunnel] stopped."]);
+    // What a stopped child left in its group (workerd) is killed after the grace time.
+    for (const run of world.timers) run();
+    expect(world.signals.slice(2)).toEqual([
+      [server.pid, "SIGKILL"],
+      [tunnel.pid, "SIGKILL"],
+    ]);
+  });
+
+  it("a child that stops by itself, even with code 0, stops the others and fails the command", () => {
+    const world = makeFakeChildren();
+    const server = world.supervisor.start("[server]", "pnpm", ["alchemy", "dev"], {});
+    const tunnel = world.supervisor.start("[tunnel]", "cloudflared", ["tunnel"], {});
+    tunnel.emit("exit", 0);
+    expect(world.exitCodes).toEqual([1]);
+    expect(world.signals).toEqual([
+      [server.pid, "SIGINT"],
+      [tunnel.pid, "SIGINT"],
+    ]);
+    expect(world.lines).toEqual(["[tunnel] stopped by itself, so everything stops."]);
+    server.emit("exit", 0);
+    expect(world.exitCodes).toEqual([1]);
+  });
+
+  it("a child's own failing code is the command's, and one that cannot start fails it", () => {
+    const failing = makeFakeChildren();
+    failing.supervisor.start("[server]", "pnpm", [], {}).emit("exit", 3);
+    expect(failing.exitCodes).toEqual([3]);
+    const missing = makeFakeChildren();
+    missing.supervisor.start("[tunnel]", "cloudflared", [], {}).emit("error", new Error("ENOENT"));
+    expect(missing.exitCodes).toEqual([1]);
+    expect(missing.lines).toEqual(["[tunnel] could not start."]);
+  });
+
+  it("a group already gone is not an error", () => {
+    const supervisor = makeSupervisor<FakeChild>({
+      spawn: () => new FakeChild(7),
+      killGroup: () => {
+        throw new Error("ESRCH");
+      },
+      say: () => {},
+      setExitCode: () => {},
+      later: () => {},
+    });
+    supervisor.start("[server]", "pnpm", [], {});
+    expect(() => supervisor.interrupt()).not.toThrow();
   });
 });

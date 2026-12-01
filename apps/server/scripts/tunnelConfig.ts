@@ -1,11 +1,14 @@
 /**
  * The rules of `pnpm dev:tunnel` (`devTunnel.ts`), as pure functions the
  * tests call: where the cloudflared config file is, the public address its
- * `ingress` gives, and how that address is kept out of everything the
- * command prints. See `docs/operations/dev-tunnel.md`.
+ * `ingress` gives, and how what is private in it is kept out of everything
+ * the command prints. See `docs/operations/dev-tunnel.md`.
  *
- * The address is a developer's own, so nothing here ever puts it in a
- * sentence: problems name the file, never what is in it.
+ * The address, every other ingress host name, the tunnel's id, the
+ * credentials file's path and the home folder are a developer's own, so
+ * nothing here ever puts them in a sentence: problems name the file, never
+ * what is in it, and {@link makeRedactor} replaces each in the children's
+ * output.
  */
 
 /** The setting that names another cloudflared config file. */
@@ -19,6 +22,12 @@ export const localService = "http://localhost:1337";
 
 /** What the command prints in place of the address, in its own lines and in its children's. */
 export const hiddenAddress = "<tunnel address>";
+
+/** What the command prints in place of the tunnel's id. */
+export const hiddenTunnelId = "<tunnel id>";
+
+/** What the command prints in place of the credentials file's path. */
+export const hiddenCredentialsFile = "<credentials file>";
 
 /** The config file to read: the setting's value, or the default under `home`. */
 export const tunnelConfigPath = (
@@ -35,8 +44,16 @@ export const tunnelConfigPath = (
 export const shownPath = (path: string, home: string) =>
   home !== "" && path.startsWith(`${home}/`) ? `~/${path.slice(home.length + 1)}` : path;
 
+/** What the config file holds that the command's output must never show. */
+export interface PrivateTunnelValues {
+  /** Every ingress host name, not only the one the command uses. */
+  readonly hostnames: ReadonlyArray<string>;
+  readonly tunnelId: string | undefined;
+  readonly credentialsFile: string | undefined;
+}
+
 export type TunnelConfig =
-  | { readonly ok: true; readonly hostname: string }
+  | { readonly ok: true; readonly hostname: string; readonly privateValues: PrivateTunnelValues }
   | { readonly ok: false; readonly problem: string };
 
 /** A host name as cloudflared's `ingress` takes it: letters, digits, dots and hyphens, no wildcard. */
@@ -65,6 +82,32 @@ const keyValueOf = (text: string) => {
 };
 
 const indentOf = (line: string) => line.length - line.trimStart().length;
+
+/** A top-level `key: value` of the file, or `undefined`. */
+const topLevelValue = (text: string, key: string) => {
+  for (const line of text.split(/\r?\n/)) {
+    if (indentOf(line) !== 0) {
+      continue;
+    }
+    const pair = keyValueOf(line.trim());
+    if (pair !== undefined && pair.key === key && pair.value !== "") {
+      return pair.value;
+    }
+  }
+  return undefined;
+};
+
+/** What of `text` must never be printed (see {@link PrivateTunnelValues}). */
+const privateValuesOf = (
+  text: string,
+  entries: ReadonlyArray<Readonly<Record<string, string>>>,
+): PrivateTunnelValues => ({
+  hostnames: entries
+    .map((entry) => (entry["hostname"] ?? "").replace(/^\*\./, "").toLowerCase())
+    .filter((hostname) => hostname !== ""),
+  tunnelId: topLevelValue(text, "tunnel"),
+  credentialsFile: topLevelValue(text, "credentials-file"),
+});
 
 /**
  * The entries of the top-level `ingress:` list, each as its keys and
@@ -144,41 +187,89 @@ export const readTunnelConfig = (text: string): TunnelConfig => {
       problem: `the first ingress entry with a hostname must have service: ${localService}.`,
     };
   }
-  return { ok: true, hostname: hostname.toLowerCase() };
+  return {
+    ok: true,
+    hostname: hostname.toLowerCase(),
+    privateValues: privateValuesOf(text, entries),
+  };
 };
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** `text` with every mention of `hostname`, in any letter case, replaced by {@link hiddenAddress}. */
-export const redactHostname = (text: string, hostname: string) =>
-  hostname === "" ? text : text.replace(new RegExp(escapeRegExp(hostname), "gi"), hiddenAddress);
+/** Replaces what is private in a line of output; `longest` is its longest value. */
+export interface Redactor {
+  readonly redact: (text: string) => string;
+  readonly longest: number;
+}
+
+/**
+ * The redactor of the command's children's output: every value of
+ * `values` replaced by its placeholder (each host name by
+ * {@link hiddenAddress}, in any letter case; the tunnel's id by
+ * {@link hiddenTunnelId}; the credentials file's path, also as `~/…`, by
+ * {@link hiddenCredentialsFile}), and then the home folder `home` by `~`.
+ * The longest values go first, so a path holding the home folder is
+ * replaced whole.
+ */
+export const makeRedactor = (values: PrivateTunnelValues, home: string): Redactor => {
+  const pairs: Array<{ readonly value: string; readonly by: string; readonly anyCase: boolean }> = [
+    ...values.hostnames.map((value) => ({ value, by: hiddenAddress, anyCase: true })),
+    ...(values.tunnelId === undefined
+      ? []
+      : [{ value: values.tunnelId, by: hiddenTunnelId, anyCase: true }]),
+    ...(values.credentialsFile === undefined
+      ? []
+      : [
+          { value: values.credentialsFile, by: hiddenCredentialsFile, anyCase: false },
+          {
+            value: shownPath(values.credentialsFile, home),
+            by: hiddenCredentialsFile,
+            anyCase: false,
+          },
+        ]),
+  ]
+    .filter((pair) => pair.value.length > 0)
+    .toSorted((left, right) => right.value.length - left.value.length);
+  const homeFolder = home.replace(/\/+$/, "");
+  // A home folder of one or two characters would replace far too much.
+  const all =
+    homeFolder.length > 2 ? [...pairs, { value: homeFolder, by: "~", anyCase: false }] : pairs;
+  const patterns = all.map((pair) => ({
+    pattern: new RegExp(escapeRegExp(pair.value), pair.anyCase ? "gi" : "g"),
+    by: pair.by,
+  }));
+  return {
+    redact: (text) => patterns.reduce((done, { pattern, by }) => done.replace(pattern, by), text),
+    longest: Math.max(0, ...all.map((pair) => pair.value.length)),
+  };
+};
 
 /** The most of an unfinished line a splitter keeps before it lets part of it out. */
 export const maxPendingLength = 16 * 1024;
 
 /**
- * Splits a child's output into whole lines with every mention of
- * `hostname` redacted ({@link redactHostname}), so an address split across
- * two chunks is still redacted: `push` answers the complete lines so far
- * and keeps the rest, `flush` answers what is left when the output ends.
+ * Splits a child's output into whole lines, each redacted by `redactor`,
+ * so a value split across two chunks is still redacted: `push` answers the
+ * complete lines so far and keeps the rest, `flush` answers what is left
+ * when the output ends.
  *
  * A line that never ends is not kept whole: once more than `maxPending`
  * characters wait, the splitter redacts them and lets all but the last
- * `hostname.length - 1` out as a line of their own. Every mention lying
- * wholly in what waits is redacted before the cut, and a mention the next
- * chunk completes starts within the part kept, so no mention is ever let
- * out in pieces.
+ * `redactor.longest - 1` out as a line of their own. Every value lying
+ * wholly in what waits is redacted before the cut, and a value the next
+ * chunk completes starts within the part kept, so none is ever let out in
+ * pieces.
  */
-export const makeLineSplitter = (hostname: string, maxPending = maxPendingLength) => {
+export const makeLineSplitter = (redactor: Redactor, maxPending = maxPendingLength) => {
   let pending = "";
-  const carry = Math.max(hostname.length - 1, 0);
+  const carry = Math.max(redactor.longest - 1, 0);
   return {
     push: (chunk: string): ReadonlyArray<string> => {
       const lines = (pending + chunk).split("\n");
       pending = lines.pop() ?? "";
-      const out = lines.map((line) => redactHostname(line, hostname));
+      const out = lines.map(redactor.redact);
       if (pending.length > maxPending) {
-        const redacted = redactHostname(pending, hostname);
+        const redacted = redactor.redact(pending);
         const cut = Math.max(redacted.length - carry, 0);
         out.push(redacted.slice(0, cut));
         pending = redacted.slice(cut);
@@ -188,7 +279,7 @@ export const makeLineSplitter = (hostname: string, maxPending = maxPendingLength
     flush: (): ReadonlyArray<string> => {
       const rest = pending;
       pending = "";
-      return rest === "" ? [] : [redactHostname(rest, hostname)];
+      return rest === "" ? [] : [redactor.redact(rest)];
     },
   };
 };
