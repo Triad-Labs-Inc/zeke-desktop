@@ -192,7 +192,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
       yield* consumeSlackHistoryQueue(
         slackHistory.queue,
         slack.takeHistoryStep,
-        slackHistory.enqueueHistory,
+        slackHistory.sendHistory,
       );
     }
 

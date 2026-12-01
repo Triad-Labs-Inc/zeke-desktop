@@ -11,24 +11,33 @@ import type { HistoryStepResult } from "./slackHistory.ts";
  * database, by the same decision as the live queue; under `alchemy dev`
  * it is Alchemy's local queue.
  *
- * - One message at a time (`batchSize: 1`, `maxConcurrency: 1`): a step
- *   reads Slack a few times and writes one transaction, and steps of
- *   every copy share Slack's rate limits per workspace.
+ * - One message per batch (`batchSize: 1`), up to five batches at once
+ *   (`maxConcurrency: 5`): Slack's limits are per workspace, and its
+ *   `Retry-After` pauses a workspace's method for every consumer
+ *   (`slack_pauses`), so copies of different workspaces go side by side.
+ *   Two steps of one copy never write twice: each saves over the version
+ *   it read.
  * - A step done sends the next as a new message; a step to try again
  *   later (Slack's `Retry-After`, a failure) is a `retry` of its message
- *   with that delay, which counts toward `maxRetries`. A message dropped
- *   after them loses nothing: the copy's state is in Postgres, and the
- *   hourly sweep sends a copy that has not moved for a while again.
+ *   with that delay, which counts toward `maxRetries`. A next step the
+ *   queue does not take retries the message instead, after 30 seconds:
+ *   the step runs again from the saved copy, so it is not left for the
+ *   sweep. A message dropped after the retries loses nothing: the copy's
+ *   state is in Postgres, and the hourly sweep sends a copy that has not
+ *   moved for a while again.
  */
 export const slackHistoryQueueName = "zeke-desktop-slack-history";
 
 const historyQueueSettings = {
   batchSize: 1,
-  maxConcurrency: 1,
+  maxConcurrency: 5,
   maxRetries: 100,
   maxWaitTime: "1 second",
   retryDelay: "30 seconds",
 } as const;
+
+/** How soon a step whose next step the queue did not take runs again. */
+const nextStepRetrySeconds = 30;
 
 const HistoryStepMessage = Schema.Struct({ copyId: Schema.String });
 const decodeHistoryStepMessage = Schema.decodeUnknownOption(HistoryStepMessage);
@@ -39,18 +48,22 @@ export const connectSlackHistoryQueue = Effect.gen(function* () {
     name: slackHistoryQueueName,
   });
   const writer = yield* Cloudflare.Queues.WriteQueue(queue);
-  const enqueueHistory = (copyIds: ReadonlyArray<string>) =>
+  /** Sends the copies' steps; answers whether the queue took them. */
+  const sendHistory = (copyIds: ReadonlyArray<string>): Effect.Effect<boolean> =>
     copyIds.length === 0
-      ? Effect.void
+      ? Effect.succeed(true)
       : writer.sendBatch(copyIds.map((copyId) => ({ body: { copyId } }))).pipe(
           Effect.provide(RuntimeContext.phantom),
+          Effect.as(true),
           Effect.catch(() =>
             Effect.logWarning(
-              "A Slack history step could not be sent to the queue; the sweep sends it.",
-            ),
+              "A Slack history step could not be sent to the queue; it is tried again.",
+            ).pipe(Effect.as(false)),
           ),
         );
-  return { queue, enqueueHistory };
+  const enqueueHistory = (copyIds: ReadonlyArray<string>) =>
+    sendHistory(copyIds).pipe(Effect.asVoid);
+  return { queue, enqueueHistory, sendHistory };
 });
 
 /**
@@ -61,7 +74,7 @@ export const connectSlackHistoryQueue = Effect.gen(function* () {
 export const consumeSlackHistoryQueue = (
   queue: Cloudflare.Queues.Queue,
   step: (copyId: string) => Effect.Effect<HistoryStepResult>,
-  enqueueHistory: (copyIds: ReadonlyArray<string>) => Effect.Effect<void>,
+  sendHistory: (copyIds: ReadonlyArray<string>) => Effect.Effect<boolean>,
 ) =>
   Cloudflare.Queues.consumeQueueMessages(queue, historyQueueSettings, (stream) =>
     Stream.runForEach(stream, (message) =>
@@ -76,8 +89,10 @@ export const consumeSlackHistoryQueue = (
           message.retry({ delaySeconds: Math.ceil(result.seconds) + 1 });
           return;
         }
-        if (result.kind === "next") {
-          yield* enqueueHistory([decoded.value.copyId]);
+        if (result.kind === "next" && !(yield* sendHistory([decoded.value.copyId]))) {
+          // The next step was not taken: this message comes back instead.
+          message.retry({ delaySeconds: nextStepRetrySeconds });
+          return;
         }
         message.ack();
       }),

@@ -3,9 +3,13 @@ import {
   type Database,
   type DatabaseError,
   failSlackHistoryCopy,
+  giveUpSlackHistoryCopy,
+  isDeterministicDatabaseError,
+  markSlackHistoryWaiting,
   findSlackAuthors,
   findSlackHistoryCopy,
   findSlackPeopleNamed,
+  isSlackTs,
   isSlackTsAfter,
   namedMaxPeople,
   type LinkedChannel,
@@ -20,7 +24,7 @@ import {
   type UntoldSlackHistoryRows,
 } from "@zeke/db";
 import { emojiOfSlackName, slackUserIdsIn } from "@zeke/shared/slackText";
-import { Effect, Option, Predicate, type Redacted, Schema } from "effect";
+import { Data, Effect, Option, Predicate, type Redacted, Schema } from "effect";
 import type { TimeoutError } from "effect/Cause";
 import { Rooms } from "../Rooms.ts";
 import { tellHistoryCopied, tellHistoryRepliesWritten } from "../tellRooms.ts";
@@ -32,6 +36,7 @@ import {
   RetryLater,
   slackClientMessageId,
   SlackMessage,
+  slackPermalinkOf,
   slackTextOf,
   versionOf,
   zekeTextWithPeople,
@@ -134,6 +139,10 @@ export interface HistorySettings {
   readonly permalinksPerStep: number;
   /** How many reactors Zeke has no row for a step reads from Slack at most. */
   readonly reactorsReadPerStep: number;
+  /** How many authors Zeke has no row for a step reads from Slack at most. */
+  readonly authorsReadPerStep: number;
+  /** How long a copy's answer that its public channel is not private in Slack holds. */
+  readonly publicCheckSeconds: number;
   /** How long a copy's steps keep coming back for its link's boundary before the hourly sweep takes over. */
   readonly boundaryWaitSeconds: number;
 }
@@ -147,10 +156,26 @@ export const defaultHistorySettings: HistorySettings = {
   repliesCallsPerStep: 5,
   permalinksPerStep: 10,
   reactorsReadPerStep: 20,
+  authorsReadPerStep: 50,
+  publicCheckSeconds: 60,
   boundaryWaitSeconds: 15 * 60,
 };
 
 const optionalText = Schema.optional(Schema.NullOr(Schema.String));
+
+/** A database write the copy can never make (Postgres refused its data): the copy is given up. */
+export class CopyBroken extends Data.TaggedError("CopyBroken")<{}> {}
+
+/**
+ * What a failed query of the copy becomes: a statement Postgres refuses
+ * for its data (classes 22 and 23, `isDeterministicDatabaseError`) would
+ * fail the same way every time, so the copy is given up (`CopyBroken`);
+ * any other failure tries the step again later.
+ */
+export const copyQueryFailure = (error: DatabaseError | TimeoutError): CopyBroken | RetryLater =>
+  Predicate.isTagged(error, "DatabaseError") && isDeterministicDatabaseError(error)
+    ? new CopyBroken()
+    : new RetryLater({ seconds: backoffSeconds(1) });
 
 /**
  * A message object as the copy reads it: a live message's fields, with
@@ -175,6 +200,16 @@ interface Planned {
   /** A reply after the boundary: written above the band (`SlackHistoryMessage.aboveBand`). */
   readonly aboveBand: boolean;
 }
+
+/** A raw message's Slack `ts`, read before any decoding, or `null`. */
+const rawTsOf = (raw: unknown): string | null =>
+  typeof raw === "object" &&
+  raw !== null &&
+  "ts" in raw &&
+  typeof raw.ts === "string" &&
+  isSlackTs(raw.ts)
+    ? raw.ts
+    : null;
 
 /** The kinds of message the copy takes: as live, and a parent Slack shows as deleted. */
 const isCopiedKind = (message: HistoryMessage) =>
@@ -213,9 +248,38 @@ export interface SlackHistoryDeps {
 export const makeSlackHistory = (deps: SlackHistoryDeps) => {
   const { slackApi, reading, settings } = deps;
 
-  /** A query; a database failure tries the step again later. */
+  /**
+   * A query; a database failure tries the step again later, except one
+   * Postgres refuses for its data (classes 22 and 23), which would fail
+   * the same way every time: the copy is given up (`CopyBroken`).
+   */
   const query = <A>(effect: Effect.Effect<A, DatabaseError, Database>) =>
-    deps.run(effect).pipe(Effect.mapError(() => new RetryLater({ seconds: backoffSeconds(1) })));
+    deps.run(effect).pipe(Effect.mapError(copyQueryFailure));
+
+  /** When each copy last asked Slack whether its channel is private (`stillPublic`). */
+  const checkedPublicAt = new Map<string, number>();
+
+  /**
+   * Whether the channel may be written into: a public Zeke channel asks
+   * Slack (`conversations.info`) at most once a minute per copy, which
+   * costs a call on the slow tier; a private one never does.
+   */
+  const stillPublic = (copyId: string, linked: LinkedChannel) =>
+    Effect.gen(function* () {
+      const now = Date.now();
+      const last = checkedPublicAt.get(copyId);
+      if (
+        linked.channelVisibility !== "public" ||
+        (last !== undefined && now - last < settings.publicCheckSeconds * 1000)
+      ) {
+        return true;
+      }
+      const answer = yield* reading.stillPublic(linked);
+      if (answer) {
+        checkedPublicAt.set(copyId, now);
+      }
+      return answer;
+    });
 
   /**
    * Reads `threads`' replies, at most `calls` pages: the copy takes every
@@ -240,42 +304,71 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
       const replies: Array<Planned> = [];
       const left: Array<SlackHistoryThread> = [];
       let used = 0;
+      // Slack asked to wait after some threads were read (the slow tier
+      // allows one call a minute): what was read is saved, the rest waits.
+      let paused: RetryLater | null = null;
       for (const thread of threads) {
-        if (used >= calls) {
+        if (used >= calls || paused !== null) {
           left.push(thread);
           continue;
         }
         used += 1;
-        const page = yield* reading.readSlack(linked, "conversations.replies", 1, (token) =>
-          slackApi
-            .repliesPage(token, {
-              slackChannelId: linked.slackChannelId,
-              threadTs: thread.ts,
-              // After where the thread's read starts (the parent, or where an
-              // earlier link stopped), to the newest.
-              oldest: thread.after ?? thread.ts,
-              latest: null,
-              limit: settings.repliesPageSize,
-              cursor: thread.cursor ?? null,
-            })
-            .pipe(
-              // A saved cursor Slack no longer takes: the thread is read
-              // again from where its read starts (the map skips what was
-              // copied).
-              Effect.catchIf(
-                (failure) =>
-                  (thread.cursor ?? null) !== null &&
-                  Predicate.isTagged(failure, "SlackRefused") &&
-                  failure.code === "invalid_cursor",
-                () => Effect.succeed("invalid-cursor" as const),
+        const read1 = yield* reading
+          .readSlack(linked, "conversations.replies", 1, (token) =>
+            slackApi
+              .repliesPage(token, {
+                slackChannelId: linked.slackChannelId,
+                threadTs: thread.ts,
+                // After where the thread's read starts (the parent, or where an
+                // earlier link stopped), to the newest.
+                oldest: thread.after ?? thread.ts,
+                latest: null,
+                limit: settings.repliesPageSize,
+                cursor: thread.cursor ?? null,
+              })
+              .pipe(
+                // A saved cursor Slack no longer takes: the thread is read
+                // again from where its read starts (the map skips what was
+                // copied).
+                Effect.catchIf(
+                  (failure) =>
+                    (thread.cursor ?? null) !== null &&
+                    Predicate.isTagged(failure, "SlackRefused") &&
+                    failure.code === "invalid_cursor",
+                  () => Effect.succeed("invalid-cursor" as const),
+                ),
+                // A thread Slack no longer has (its parent deleted, or no
+                // thread at that `ts`): nothing more to read of it.
+                Effect.catchIf(
+                  (failure) =>
+                    Predicate.isTagged(failure, "SlackRefused") &&
+                    (failure.code === "thread_not_found" || failure.code === "message_not_found"),
+                  () => Effect.succeed("thread-gone" as const),
+                ),
               ),
+          )
+          .pipe(
+            Effect.map((page) => ({ kind: "read", page }) as const),
+            Effect.catchTag("RetryLater", (later) =>
+              replies.length > 0 || used > 1
+                ? Effect.succeed({ kind: "paused", later } as const)
+                : Effect.fail(later),
             ),
-        );
+          );
+        if (read1.kind === "paused") {
+          paused = read1.later;
+          left.push(thread);
+          continue;
+        }
+        const page = read1.page;
         if (Option.isNone(page)) {
           return Option.none();
         }
         if (page.value === "invalid-cursor") {
           left.push({ ts: thread.ts, after: thread.after, cursor: null });
+          continue;
+        }
+        if (page.value === "thread-gone") {
           continue;
         }
         const read: Array<HistoryMessage> = [];
@@ -309,7 +402,7 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
           left.push({ ts: thread.ts, after: thread.after, cursor: page.value.nextCursor });
         }
       }
-      return Option.some({ replies, left });
+      return Option.some({ replies, left, paused });
     });
 
   /** The authors and reactors of `planned`, from our rows, then Slack for those Zeke has none for. */
@@ -335,32 +428,56 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
       );
       const byUser = new Map(found.byUser);
       const byBot = new Map(found.byBot);
-      const authorIds = new Set<string>();
+      // Each author and reactor Zeke has no row for is read from Slack once
+      // a step (a miss is remembered), at most `authorsReadPerStep` authors.
+      const tried = new Set<string>();
+      let authorsRead = 0;
       for (const { message } of planned) {
         const botId = message.bot_id ?? null;
         const user = message.user ?? null;
-        if (botId !== null && !byBot.has(botId)) {
+        const key =
+          botId !== null
+            ? byBot.has(botId)
+              ? null
+              : `bot ${botId}`
+            : user !== null && !byUser.has(user)
+              ? `user ${user}`
+              : null;
+        if (key === null || tried.has(key)) {
+          continue;
+        }
+        if (authorsRead >= settings.authorsReadPerStep) {
+          // More new authors than a step reads: the step comes back to
+          // read the rest (those read are saved), never copying a message
+          // without its author.
+          return yield* new RetryLater({ seconds: 1 });
+        }
+        tried.add(key);
+        authorsRead += 1;
+        if (botId !== null) {
           const author = yield* reading.authorOf(linked, { user, botId }, 1);
           if (author !== undefined) {
             byBot.set(botId, author);
           }
-        } else if (botId === null && user !== null && !byUser.has(user)) {
+        } else if (user !== null) {
           const author = yield* reading.authorOf(linked, { user, botId: null }, 1);
           if (author !== undefined) {
             byUser.set(user, author);
           }
-        }
-        if (user !== null) {
-          authorIds.add(user);
         }
       }
       let reactorsRead = 0;
       for (const { message } of planned) {
         for (const reaction of message.reactions ?? []) {
           for (const user of reaction.users ?? []) {
-            if (byUser.has(user) || reactorsRead >= settings.reactorsReadPerStep) {
+            if (
+              byUser.has(user) ||
+              tried.has(`user ${user}`) ||
+              reactorsRead >= settings.reactorsReadPerStep
+            ) {
               continue;
             }
+            tried.add(`user ${user}`);
             reactorsRead += 1;
             const reactor = yield* reading.authorOf(linked, { user, botId: null }, 1);
             if (reactor !== undefined) {
@@ -435,11 +552,13 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
         let openInSlackUrl: string | null = null;
         if (hasInteractiveParts(message) && permalinks < settings.permalinksPerStep) {
           permalinks += 1;
-          openInSlackUrl = Option.getOrNull(
+          const permalink = Option.getOrNull(
             yield* reading.readSlack(linked, "chat.getPermalink", 1, (token) =>
               slackApi.permalink(token, { slackChannelId: linked.slackChannelId, ts: message.ts }),
             ),
           );
+          // Kept only as live keeps it: https on Slack's own hosts, not too long.
+          openInSlackUrl = permalink === null ? null : slackPermalinkOf(permalink);
         }
         const reactions = (message.reactions ?? []).flatMap((reaction) => {
           const emoji = emojiOfSlackName(reaction.name);
@@ -482,7 +601,8 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
     Effect.gen(function* () {
       if (copy.threads.length > 0 || copy.walkDone) {
         const read = yield* readReplies(linked, copy, copy.threads, settings.repliesCallsPerStep);
-        return Option.map(read, ({ replies, left }) => ({
+        return Option.map(read, ({ replies, left, paused }) => ({
+          paused,
           planned: replies,
           walkTs: copy.walkTs,
           walkDone: copy.walkDone,
@@ -509,20 +629,26 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
       const planned: Array<Planned> = [];
       const threads: Array<SlackHistoryThread> = [];
       let walkTs = copy.walkTs;
+      let undecodable = 0;
       for (const raw of page.value.messages) {
+        // The walk moves on by the raw `ts`, whether the message decodes or
+        // not, so a page that does not decode is never read again forever.
+        const rawTs = rawTsOf(raw);
+        const inRange =
+          rawTs !== null &&
+          !isSlackTsAfter(rawTs, copy.boundaryTs) &&
+          isSlackTsAfter(rawTs, copy.oldestTs);
+        if (inRange && (walkTs === null || isSlackTsAfter(walkTs, rawTs))) {
+          walkTs = rawTs;
+        }
         const decoded = decodeHistoryMessage(raw);
         if (Option.isNone(decoded)) {
+          undecodable += 1;
           continue;
         }
         const message = decoded.value;
-        if (
-          isSlackTsAfter(message.ts, copy.boundaryTs) ||
-          !isSlackTsAfter(message.ts, copy.oldestTs)
-        ) {
+        if (!inRange) {
           continue;
-        }
-        if (walkTs === null || isSlackTsAfter(walkTs, message.ts)) {
-          walkTs = message.ts;
         }
         if (!isCopiedKind(message)) {
           continue;
@@ -553,11 +679,17 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
           threads.push({ ts: message.ts, after: lower });
         }
       }
+      if (undecodable > 0) {
+        yield* Effect.logWarning(
+          `The Slack history copy could not read ${undecodable} messages of a page; it went past them.`,
+        );
+      }
       const walkDone = !page.value.hasMore;
       // The threads are read from the next step on, once their parents are
       // saved: a reply after the boundary is written above the band under
       // a parent already in Zeke.
       return Option.some({
+        paused: null,
         planned,
         walkTs,
         walkDone,
@@ -593,7 +725,7 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
   const start = (
     linked: LinkedChannel,
     copy: UnstartedSlackHistoryCopy,
-  ): Effect.Effect<HistoryStepResult | { readonly kind: "started" }, RetryLater> =>
+  ): Effect.Effect<HistoryStepResult | { readonly kind: "started" }, RetryLater | CopyBroken> =>
     Effect.gen(function* () {
       if (linked.boundaryTs === null) {
         if (copy.waitedSeconds < settings.boundaryWaitSeconds) {
@@ -636,6 +768,14 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
         }
         return { kind: "ended" } as const;
       }
+      if (found?.kind === "paused") {
+        // Archived, or not seen by the last read: the copy waits for it.
+        yield* query(markSlackHistoryWaiting(copyId, "channel-closed"));
+        yield* Effect.logInfo(
+          "A Slack history copy waits: its Slack channel is archived or cannot be seen.",
+        );
+        return { kind: "ended" } as const;
+      }
       if (
         found !== undefined &&
         found.linked.slackChannelPrivate &&
@@ -659,6 +799,7 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
       const { copy, linked } = found;
       const piece = yield* readPiece(linked, copy);
       if (Option.isNone(piece)) {
+        yield* query(markSlackHistoryWaiting(copyId, "no-reader"));
         yield* Effect.logWarning(
           "A Slack history copy waits: nobody connected can read its channel.",
         );
@@ -667,7 +808,7 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
       // Slack is asked whether the channel is private now before anything
       // read from it goes into a public channel, as live does for a
       // message it reads; a private one turns the link off.
-      if (!(yield* reading.stillPublic(linked))) {
+      if (!(yield* stillPublic(copyId, linked))) {
         return { kind: "ended" } as const;
       }
       const { copied: messages, filesAlone } = yield* toCopied(linked, piece.value.planned);
@@ -707,14 +848,39 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
         }).pipe(Effect.provideService(Rooms, deps.rooms));
       }
       if (saved.done) {
+        checkedPublicAt.delete(copyId);
         yield* deps.rooms.tell(linked.workspaceId, { kind: "SlackChanged" });
         yield* Effect.logInfo("A Slack history copy is done.");
         return { kind: "ended" } as const;
       }
+      if (piece.value.paused !== null) {
+        // Slack asked to wait mid-step: what was read is saved, and the
+        // step comes back after the wait.
+        yield* query(markSlackHistoryWaiting(copyId, "rate-limited"));
+        return { kind: "retry", seconds: piece.value.paused.seconds } as const;
+      }
       return { kind: "next" } as const;
     }).pipe(
       Effect.catchTag("RetryLater", (later) =>
-        Effect.succeed<HistoryStepResult>({ kind: "retry", seconds: later.seconds }),
+        (later.rateLimited === true
+          ? query(markSlackHistoryWaiting(copyId, "rate-limited")).pipe(
+              Effect.catch(() => Effect.void),
+            )
+          : Effect.void
+        ).pipe(Effect.as<HistoryStepResult>({ kind: "retry", seconds: later.seconds })),
+      ),
+      Effect.catchTag("CopyBroken", () =>
+        Effect.gen(function* () {
+          const ended = yield* deps
+            .run(giveUpSlackHistoryCopy(copyId))
+            .pipe(Effect.orElseSucceed(() => false));
+          if (ended) {
+            yield* Effect.logError(
+              "A Slack history copy was given up: the database refused what Slack sent.",
+            );
+          }
+          return { kind: "ended" } as const;
+        }),
       ),
       Effect.catchDefect(() =>
         Effect.logError("A Slack history step failed; it is tried again later.").pipe(

@@ -20,6 +20,9 @@ import {
   saveSlackApp,
   saveSlackPersonFromEvent,
   slackHistoryReadsThread,
+  slackLiveReadWaiting,
+  noteSlackLiveReadWaiting,
+  clearSlackLiveReadWaiting,
   sendSlackMessage,
   setSlackReaction,
   settleSlackInboxRow,
@@ -156,7 +159,18 @@ export interface InboxResult {
 /** Try the row (or the history step) again in `seconds`. */
 export class RetryLater extends Schema.TaggedError<RetryLater>()("RetryLater", {
   seconds: Schema.Number,
+  /** Slack asked to wait (`Retry-After`, or the method's pause): the history copy says so. */
+  rateLimited: Schema.optional(Schema.Boolean),
 }) {}
+
+/**
+ * The methods a live read and the history copy share on Slack's slow tier
+ * (1 call a minute for a non-Marketplace app,
+ * https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps):
+ * a live read waiting on one is noted (`noteSlackLiveReadWaiting`), and
+ * the copy steps aside for it.
+ */
+const sharedReadMethods = new Set(["conversations.history", "conversations.replies"]);
 
 /**
  * The link's boundary is not read yet (it is read after the link commits):
@@ -525,6 +539,9 @@ const fromEvent = (eventTime: number): Origin => ({
 /** The same event's origin, for a message read from Slack. */
 const readOf = (origin: Origin): Origin => ({ ...origin, readFromSlack: true });
 
+/** How long the copy steps aside for a live read waiting on the same method. */
+const liveReadYieldSeconds = 60;
+
 /**
  * For the history copy (`slackHistory.ts`), whose step is tried again
  * whole: work that would fail the same way every time (`GiveUp`) waits an
@@ -567,11 +584,26 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       token: Redacted.Redacted,
       reader: SlackChannelReader,
     ) => Effect.Effect<A, SlackCallFailure>,
+    byCopy = false,
   ): Effect.Effect<Option.Option<A>, RetryLater | GiveUp> =>
     Effect.gen(function* () {
+      // Live reads win the slow tier: a live read that has to wait notes
+      // it, and the copy does not spend the method's call while one does.
+      const shared = sharedReadMethods.has(method);
+      const liveWaits = shared && !byCopy;
+      if (
+        shared &&
+        byCopy &&
+        (yield* query(slackLiveReadWaiting(linked.workspaceId, method), attempts))
+      ) {
+        return yield* new RetryLater({ seconds: liveReadYieldSeconds, rateLimited: true });
+      }
       const paused = yield* query(slackPauseLeft(linked.workspaceId, method), attempts);
       if (paused > 0) {
-        return yield* new RetryLater({ seconds: paused });
+        if (liveWaits) {
+          yield* query(noteSlackLiveReadWaiting(linked.workspaceId, method), attempts);
+        }
+        return yield* new RetryLater({ seconds: paused, rateLimited: true });
       }
       const readers = yield* query(listSlackChannelReaders(linked), attempts);
       for (const reader of readers) {
@@ -579,6 +611,9 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           .withReaderToken(linked.workspaceId, reader, (token) => call(token, reader))
           .pipe(Effect.result);
         if (Result.isSuccess(answer)) {
+          if (liveWaits) {
+            yield* query(clearSlackLiveReadWaiting(linked.workspaceId, method), attempts);
+          }
           return Option.some(answer.success);
         }
         const failure = answer.failure;
@@ -587,8 +622,11 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
             pauseSlackMethod(linked.workspaceId, method, failure.retryAfterSeconds),
             attempts,
           );
+          if (liveWaits) {
+            yield* query(noteSlackLiveReadWaiting(linked.workspaceId, method), attempts);
+          }
           yield* Effect.logWarning("A Slack read was rate limited; the event waits.");
-          return yield* new RetryLater({ seconds: failure.retryAfterSeconds });
+          return yield* new RetryLater({ seconds: failure.retryAfterSeconds, rateLimited: true });
         }
         if (Predicate.isTagged(failure, "SlackUnavailable")) {
           return yield* new RetryLater({ seconds: backoffSeconds(attempts) });
@@ -1394,7 +1432,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       method: string,
       attempts: number,
       call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
-    ) => forCopy(readSlack(linked, method, attempts, call)),
+    ) => forCopy(readSlack(linked, method, attempts, call, true)),
     authorOf: (
       linked: LinkedChannel,
       who: { readonly user: string | null; readonly botId: string | null },

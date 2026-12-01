@@ -575,10 +575,13 @@ export interface SlackApi {
    * `conversations.history` by time, for the history copy: the messages
    * of the main list at or before `latest` (`inclusive`) and after
    * `oldest`, newest first, at most `limit` (Slack recommends no more
-   * than 200), and whether more are older. Tier 3; internal apps keep
-   * "50+ requests per minute" and limits up to 1,000
+   * than 200), and whether more are older. Tier 3 for internal and
+   * Marketplace apps; a commercially distributed app outside the
+   * Marketplace ("unlisted") gets one call a minute and at most 15
+   * messages a call, whatever `limit` asks
    * (https://docs.slack.dev/reference/methods/conversations.history,
    * https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps).
+   * The copy reads as many as Slack answers and waits out `Retry-After`.
    */
   readonly historyPage: (
     token: Redacted.Redacted,
@@ -594,8 +597,10 @@ export interface SlackApi {
    * `conversations.replies`: a thread's messages in order, after `oldest`
    * and before `latest` (both left out: `inclusive` would take both; no
    * `latest` reads to the thread's newest), at most `limit`, and the next
-   * page's cursor. Tier 3, as the history
-   * (https://docs.slack.dev/reference/methods/conversations.replies).
+   * page's cursor. Tier 3, or for an unlisted app one call a minute and at
+   * most 15 messages a call, as the history
+   * (https://docs.slack.dev/reference/methods/conversations.replies,
+   * https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps).
    */
   readonly repliesPage: (
     token: Redacted.Redacted,
