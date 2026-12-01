@@ -1,3 +1,4 @@
+import { type MentionClaims, mentionClaimsOf } from "./mentionClaims.ts";
 import { safeLinkUrl } from "./messageLinks.ts";
 import { channelToken, hereToken, maxMentionedPeople, personToken } from "./mentionTokens.ts";
 import { messageMaxLength } from "./messageText.ts";
@@ -26,9 +27,12 @@ import { slackEmojiNames } from "./slackEmojiNames.ts";
  * - The three entities `&amp;`, `&lt;` and `&gt;` become their
  *   characters. A `<` that was typed becomes `\<`, so it can never make a
  *   Zeke mention token, and a `\` before punctuation is doubled, since
- *   Slack shows it while Zeke would read it as an escape.
+ *   Slack shows it while Zeke would read it as an escape (a bare URL ends
+ *   before such an escape: `readBareUrl` in `messageMarkdown.ts`).
  * - `<url|label>` becomes `[label](url)`, `<url>` the bare URL, when Zeke
- *   takes the URL (`safeLinkUrl`); otherwise only the label is left.
+ *   takes the URL (`safeLinkUrl`), written as `safeLinkUrl` normalised it
+ *   (`<` and `>` percent-encoded, so a crafted address holds no token);
+ *   otherwise only the label is left.
  * - `<@U…>` becomes `<@userId>` for a Slack person matched to a member
  *   (at most `maxMentionedPeople` people; the rest are names), else
  *   `@` and the person's name, escaped so it can never make a token.
@@ -38,10 +42,20 @@ import { slackEmojiNames } from "./slackEmojiNames.ts";
  * - `:name:` (and `:name::skin-tone-N:`) becomes the emoji, from Slack's
  *   standard names (`slackEmojiNames.ts`). A custom emoji's name stays as
  *   typed: custom emoji are not carried over.
- * - Text past `messageMaxLength` is cut, with `…`.
+ * - Text that would be longer than `messageMaxLength` is cut, with `…`:
+ *   Slack's text is cut and converted again, never the converted text, so
+ *   a cut can never leave a code span open around a decoded `<`.
  *
  * Inside code nothing is read but the entities, and a token shows its
  * label as plain text.
+ *
+ * Slack's text is hostile: a person can type `&lt;!channel&gt;`. So the
+ * result is checked last (`mentionClaimsOf`): it may claim only the
+ * members this converter wrote tokens for, and `<!channel>` or `<!here>`
+ * only when Slack's own text had them. A result that claims more (which
+ * no known text does: `test/slackText.test.ts` fuzzes it) is converted
+ * again with code read as plain text, and failing that, every `<` is
+ * written as `‹`.
  */
 
 /** Who a Slack user named in a message is, for {@link slackTextToZeke}. */
@@ -158,8 +172,15 @@ const tokenInCode = (token: Token) => {
 
 class Converter {
   private readonly mentioned = new Set<string>();
+  private wroteChannel = false;
+  private wroteHere = false;
 
   constructor(private readonly context: SlackTextContext) {}
+
+  /** What the tokens this converter wrote claim: the most its result may claim. */
+  written(): MentionClaims {
+    return { userIds: [...this.mentioned], channel: this.wroteChannel, here: this.wroteHere };
+  }
 
   /** A token outside code, as Zeke Markdown. */
   token(token: Token): string {
@@ -181,9 +202,9 @@ class Converter {
       return plain(label ?? url);
     }
     if (label === undefined || label === "" || label === url) {
-      return linkTarget(url);
+      return linkTarget(safe);
     }
-    return `[${plain(label)}](${linkTarget(url)})`;
+    return `[${plain(label)}](${linkTarget(safe)})`;
   }
 
   private person(slackUserId: string, label: string | undefined) {
@@ -203,8 +224,10 @@ class Converter {
     switch (name) {
       case "channel":
       case "everyone":
+        this.wroteChannel = true;
         return channelToken;
       case "here":
+        this.wroteHere = true;
         return hereToken;
       case "subteam": {
         const shown = label ?? "@group";
@@ -217,8 +240,13 @@ class Converter {
     }
   }
 
-  /** Plain text outside code: entities, tokens, emoji names and backslashes. */
-  text(text: string): string {
+  /**
+   * Plain text outside code: entities, tokens, emoji names and
+   * backslashes. `next` is the character that follows `text` in the
+   * message (a backtick, when code starts there), so a backslash at the
+   * very end is doubled when it would escape it.
+   */
+  text(text: string, next: string | undefined = undefined): string {
     let out = "";
     let index = 0;
     while (index < text.length) {
@@ -257,9 +285,15 @@ class Converter {
           }
         }
       }
+      if (character === "`") {
+        // Only the plain reading hands text with a backtick here.
+        out += "\\`";
+        index += 1;
+        continue;
+      }
       if (character === "\\") {
-        const next = text[index + 1];
-        out += next !== undefined && /[!-/:-@[-`{-~]/.test(next) ? "\\\\" : "\\";
+        const after = index + 1 < text.length ? text[index + 1] : next;
+        out += after !== undefined && /[!-/:-@[-`{-~]/.test(after) ? "\\\\" : "\\";
         index += 1;
         continue;
       }
@@ -276,22 +310,20 @@ const codeText = (text: string) =>
     .replace(/<([^>]*)>/g, (_, inside: string) => tokenInCode(tokenOf(inside)))
     .replace(/&(amp|lt|gt);/g, (entity) => decodeEntities(entity));
 
-/** `text` cut to `messageMaxLength`, ending with `…` when cut, never inside a surrogate pair. */
-const cut = (text: string) => {
-  if (text.length <= messageMaxLength) {
-    return text;
-  }
-  let end = messageMaxLength - 1;
-  const last = text.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) {
-    end -= 1;
-  }
-  return `${text.slice(0, end)}…`;
-};
+/** How code is read: kept as code, or (the stricter fallback) as plain text. */
+type CodeReading = "code" | "plain";
 
-/** Slack's message text as Zeke Markdown (see the top of this file). */
-export const slackTextToZeke = (text: string, context: SlackTextContext): string => {
+/** Slack's text as Zeke Markdown, uncut, with what its tokens claim. */
+const convertWhole = (
+  text: string,
+  context: SlackTextContext,
+  reading: CodeReading,
+): { readonly text: string; readonly written: MentionClaims } => {
   const converter = new Converter(context);
+  if (reading === "plain") {
+    // Every backtick is typed text, so nothing decoded is ever left in code.
+    return { text: converter.text(text), written: converter.written() };
+  }
   let out = "";
   let index = 0;
   while (index < text.length) {
@@ -301,7 +333,7 @@ export const slackTextToZeke = (text: string, context: SlackTextContext): string
       out += converter.text(text.slice(index));
       break;
     }
-    out += converter.text(text.slice(index, tick));
+    out += converter.text(text.slice(index, tick), "`");
     if (tick === fence) {
       const close = text.indexOf("```", fence + 3);
       if (close === -1) {
@@ -329,5 +361,81 @@ export const slackTextToZeke = (text: string, context: SlackTextContext): string
     out += `\`${codeText(text.slice(tick + 1, close))}\``;
     index = close + 1;
   }
-  return cut(out);
+  return { text: out, written: converter.written() };
 };
+
+/** Where `text` may be cut at `end` or before, never inside a surrogate pair. */
+const cutPoint = (text: string, end: number) => {
+  const last = text.charCodeAt(end - 1);
+  return last >= 0xd800 && last <= 0xdbff ? end - 1 : end;
+};
+
+/**
+ * Slack's text converted within `messageMaxLength`: whole when it fits,
+ * else the longest start of Slack's text whose conversion fits with `…`.
+ * Slack's text is cut, not the result, so the converter reads whatever
+ * the cut leaves (an unclosed fence, half a token) as typed text.
+ */
+const convertWithin = (text: string, context: SlackTextContext, reading: CodeReading) => {
+  const whole = convertWhole(text, context, reading);
+  if (whole.text.length <= messageMaxLength) {
+    return whole;
+  }
+  // The longest start that fits lies in [low, high).
+  let low = 0;
+  let high = text.length;
+  let best = { text: "", written: new Converter(context).written() };
+  while (low < high) {
+    const middle = cutPoint(text, Math.ceil((low + high) / 2));
+    if (middle <= low) {
+      break;
+    }
+    const converted = convertWhole(text.slice(0, middle), context, reading);
+    if (converted.text.length + 1 <= messageMaxLength) {
+      best = converted;
+      low = middle;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return { text: `${best.text}…`, written: best.written };
+};
+
+/** Whether `text` claims nothing beyond `written`. */
+const claimsAtMost = (text: string, written: MentionClaims) => {
+  const claims = mentionClaimsOf(text);
+  const allowed = new Set(written.userIds);
+  return (
+    claims.userIds.every((userId) => allowed.has(userId)) &&
+    (!claims.channel || written.channel) &&
+    (!claims.here || written.here)
+  );
+};
+
+/**
+ * {@link slackTextToZeke} with which reading gave the result: `code` for
+ * the usual one, `plain` or `no-tokens` for the fallbacks. Tests use it to
+ * prove the usual reading holds for every text they try.
+ */
+export const convertSlackText = (
+  text: string,
+  context: SlackTextContext,
+): { readonly text: string; readonly reading: CodeReading | "no-tokens" } => {
+  // Zeke reads `\r` and `\r\n` as a line break; reading them alike keeps
+  // this converter's lines (and so its code spans) the parser's.
+  const source = text.replace(/\r\n?/g, "\n");
+  for (const reading of ["code", "plain"] as const) {
+    const converted = convertWithin(source, context, reading);
+    if (claimsAtMost(converted.text, converted.written)) {
+      return { text: converted.text, reading };
+    }
+  }
+  return {
+    text: convertWithin(source, context, "plain").text.replaceAll("<", "‹"),
+    reading: "no-tokens",
+  };
+};
+
+/** Slack's message text as Zeke Markdown (see the top of this file). */
+export const slackTextToZeke = (text: string, context: SlackTextContext): string =>
+  convertSlackText(text, context).text;

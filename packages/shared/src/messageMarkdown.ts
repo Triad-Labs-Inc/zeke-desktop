@@ -66,7 +66,8 @@ import { safeLinkUrl } from "./messageLinks.ts";
  *   `[label](url)` as typed. `![alt](url)` is a `!` followed by a link:
  *   there are no images.
  * - A bare `http://` or `https://` URL becomes a link, without trailing
- *   punctuation such as `.` `,` `!` `?` or an unbalanced `)`.
+ *   punctuation such as `.` `,` `!` `?` or an unbalanced `)`. It ends
+ *   before a backslash that escapes punctuation, so the escape holds.
  * - A backslash before ASCII punctuation makes that character plain, so
  *   `\- not a list`, `\> not a quote` and `1\. not a list` stay lines of
  *   text.
@@ -805,6 +806,12 @@ function readBareUrl(
   let open = 0;
   let close = 0;
   while (end < to && !endsBareUrl(source[end]!)) {
+    // A backslash before punctuation is an escape, not part of the URL
+    // (`safeLinkUrl` refuses every URL with a backslash anyway), so
+    // `https://a.example/\<!here>` keeps its `<` plain.
+    if (source[end] === "\\" && end + 1 < to && escapable.has(source[end + 1]!)) {
+      break;
+    }
     if (source[end] === "(") {
       open += 1;
     } else if (source[end] === ")") {

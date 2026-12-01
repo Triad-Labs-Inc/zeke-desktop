@@ -2,6 +2,7 @@ import { safeLinkUrl } from "../src/messageLinks.ts";
 import { describe, expect, it } from "vitest";
 import {
   blocksWithSpacing,
+  countedMentions,
   formattingSpans,
   lineMarker,
   type MessageBlock,
@@ -604,6 +605,18 @@ describe("mention tokens", () => {
         link("https://example.com/", text("https://example.com")),
         mention({ kind: "person", userId: "u-ada" }),
       ),
+    ]);
+  });
+
+  it("end a bare URL before a backslash that escapes punctuation, so the escape holds", () => {
+    expect(countedMentions("https://example.com/a\\<!channel>")).toEqual([]);
+    expect(countedMentions("https://example.com/a\\<@u-ada>")).toEqual([]);
+    expect(parseMessage("https://example.com/a\\<!here>")).toEqual([
+      paragraph(link("https://example.com/a", text("https://example.com/a")), text("<!here>")),
+    ]);
+    // A backslash before a letter is no escape: the URL is refused as before.
+    expect(parseMessage("https://example.com/a\\b")).toEqual([
+      paragraph(text("https://example.com/a\\b")),
     ]);
   });
 });

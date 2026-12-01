@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { mentionClaimsOf } from "../src/mentionClaims.ts";
 import { countedMentions } from "../src/messageMarkdown.ts";
 import { maxMentionedPeople } from "../src/mentionTokens.ts";
 import { messageMaxLength } from "../src/messageText.ts";
 import {
+  convertSlackText,
   emojiOfSlackName,
   type SlackMentioned,
   slackTextToZeke,
@@ -112,6 +114,177 @@ describe("slackTextToZeke", () => {
     const converted = convert("a".repeat(messageMaxLength + 50));
     expect(converted).toHaveLength(messageMaxLength);
     expect(converted.endsWith("…")).toBe(true);
+  });
+});
+
+describe("slackTextToZeke against crafted text", () => {
+  const nothing = { userIds: [], channel: false, here: false };
+
+  it("writes a bare link as normalised, so a typed token in its address stays encoded", () => {
+    const converted = convert("<https://x.example/&lt;!channel&gt;>");
+    expect(converted).toBe("https://x.example/%3C!channel%3E");
+    expect(mentionClaimsOf(converted)).toEqual(nothing);
+    expect(mentionClaimsOf(convert("<https://x.example/&lt;@user-ada&gt;|label>"))).toEqual(
+      nothing,
+    );
+  });
+
+  it("keeps a typed < plain right after a link, a bare URL or a backslash", () => {
+    for (const token of ["&lt;!channel&gt;", "&lt;!here&gt;", "&lt;@user-ada&gt;"]) {
+      for (const before of [
+        "<https://x.example/a>",
+        "https://x.example/a",
+        "https://x.example/a\\",
+        "<https://x.example/a>\\",
+      ]) {
+        const result = convertSlackText(`${before}${token}`, { person: () => undefined });
+        expect(mentionClaimsOf(result.text)).toEqual(nothing);
+        expect(result.reading).toBe("code");
+      }
+    }
+  });
+
+  it("doubles a backslash just before code, so it never escapes the backtick", () => {
+    const converted = convert("a\\`&lt;!channel&gt;`");
+    expect(converted).toBe("a\\\\`<!channel>`");
+    expect(mentionClaimsOf(converted)).toEqual(nothing);
+  });
+
+  it("reads \\r as a line break, as Zeke does, so code never spans what Zeke splits", () => {
+    expect(mentionClaimsOf(convert("`a\r&lt;!channel&gt;`"))).toEqual(nothing);
+    expect(convert("one\r\ntwo")).toBe("one\ntwo");
+  });
+
+  it("keeps the mentions Slack's text made", () => {
+    expect(mentionClaimsOf(convert("<!everyone> <@U0000ADA01> <!here>"))).toEqual({
+      userIds: ["user-ada"],
+      channel: true,
+      here: true,
+    });
+  });
+
+  /** A small random generator with a seed, so a failure can be replayed. */
+  const random = (seed: number) => () => {
+    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+    return seed / 2_147_483_648;
+  };
+
+  const pieces = [
+    "<https://x.example/a>",
+    "<https://x.example/a|label>",
+    "<https://x.example/&lt;!channel&gt;>",
+    "https://x.example/b",
+    "<mailto:ada@example.com>",
+    "&lt;",
+    "&gt;",
+    "&amp;",
+    "&lt;!channel&gt;",
+    "&lt;!here&gt;",
+    "&lt;@user-ada&gt;",
+    "&lt;@user-evil&gt;",
+    "<!channel>",
+    "<!here>",
+    "<!everyone>",
+    "<!foo|label>",
+    "<@U0000ADA01>",
+    "<@U0000DAN01>",
+    "<@U0000ODD01>",
+    "<#C0000GEN01|general>",
+    "\\",
+    "`",
+    "```",
+    "*",
+    "_",
+    "~",
+    "[",
+    "]",
+    "(",
+    ")",
+    "<",
+    ">",
+    "|",
+    "!",
+    "@",
+    "\n",
+    "\r",
+    "> ",
+    "- ",
+    " ",
+    "a",
+    "h",
+    ":tada:",
+  ];
+
+  it("never claims more than Slack's text mentioned, for any mix of the awkward pieces", () => {
+    const next = random(20_261_201);
+    for (let round = 0; round < 20_000; round += 1) {
+      const length = 1 + Math.floor(next() * 12);
+      let text = "";
+      for (let index = 0; index < length; index += 1) {
+        text += pieces[Math.floor(next() * pieces.length)];
+      }
+      const result = convertSlackText(text, { person: (slackUserId) => people[slackUserId] });
+      const claims = mentionClaimsOf(result.text);
+      const context = JSON.stringify(text);
+      expect(result.reading, context).toBe("code");
+      expect(
+        claims.userIds.every((userId) => userId === "user-ada" && text.includes("<@U0000ADA01>")),
+        context,
+      ).toBe(true);
+      expect(
+        !claims.channel || text.includes("<!channel>") || text.includes("<!everyone>"),
+        context,
+      ).toBe(true);
+      expect(!claims.here || text.includes("<!here>"), context).toBe(true);
+    }
+  });
+});
+
+describe("slackTextToZeke's edges", () => {
+  it("keeps a < with no > as typed", () => {
+    expect(convert("a < b")).toBe("a \\< b");
+    expect(convert("1 <2")).toBe("1 \\<2");
+  });
+
+  it("drops an unknown command, or keeps only its label", () => {
+    expect(convert("a <!foo> b")).toBe("a  b");
+    expect(convert("a <!foo|the label> b")).toBe("a the label b");
+  });
+
+  it("names a member inside bold and italics", () => {
+    expect(convert("*hi <@U0000ADA01>*")).toBe("*hi <@user-ada>*");
+    expect(convert("_hi <@U0000ADA01>_")).toBe("_hi <@user-ada>_");
+    expect(countedMentions(convert("*hi <@U0000ADA01>*"))).toHaveLength(1);
+  });
+
+  it("keeps quotes of several lines", () => {
+    expect(convert("&gt; one\n&gt; two\nafter")).toBe("> one\n> two\nafter");
+  });
+
+  it("drops a skin tone from an emoji that takes none", () => {
+    expect(convert(":tada::skin-tone-3:")).toBe("🎉");
+  });
+
+  it("cuts Slack's text, never the result, so a cut leaves no fence open or link split", () => {
+    const fence = convert(
+      `${"a".repeat(messageMaxLength - 20)}\`\`\`${"&lt;!channel&gt;".repeat(10)}\`\`\``,
+    );
+    expect(fence.length).toBeLessThanOrEqual(messageMaxLength);
+    expect(fence.endsWith("…")).toBe(true);
+    expect(mentionClaimsOf(fence).channel).toBe(false);
+    const inline = convert(`${"a".repeat(messageMaxLength - 8)}\`&lt;!here&gt;\``);
+    expect(mentionClaimsOf(inline).here).toBe(false);
+    const linkCut = convert(
+      `${"a".repeat(messageMaxLength - 10)}<https://x.example/long/address|label>`,
+    );
+    expect(linkCut.length).toBeLessThanOrEqual(messageMaxLength);
+    expect(linkCut).not.toContain("](");
+    const tokens = convert("<@U0000ADA01> ".repeat(2000));
+    expect(tokens.length).toBeLessThanOrEqual(messageMaxLength);
+    expect(tokens.endsWith("…")).toBe(true);
+    // Half a token left by the cut is typed text.
+    expect(tokens.endsWith("\\<@…")).toBe(true);
+    expect(mentionClaimsOf(tokens).userIds).toEqual(["user-ada"]);
   });
 });
 
