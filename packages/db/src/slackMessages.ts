@@ -266,6 +266,7 @@ export const listSlackChannelReaders = (
       .select({
         userId: slackAccounts.userId,
         slackUserId: slackAccounts.slackUserId,
+        scopes: slackAccounts.scopes,
         ciphertext: slackAccounts.tokenCiphertext,
         iv: slackAccounts.tokenIv,
         keyVersion: slackAccounts.tokenKeyVersion,
@@ -318,6 +319,7 @@ export const listSlackChannelReaders = (
             {
               userId: row.userId,
               slackUserId: row.slackUserId,
+              scopes: row.scopes,
               inChannel: row.inChannel,
               token: { ciphertext: row.ciphertext, iv: row.iv, keyVersion: row.keyVersion },
             },
@@ -370,8 +372,21 @@ const mappedIn = (
  * `seenTs` when given (the newest Slack message synced, for copying what
  * was missed when the pair is linked again). Answers the channel's kind
  * and visibility, or `undefined` when the link is gone.
+ *
+ * With `slackPersonId` (a message's author, a reaction's reactor), it also
+ * answers the active member matched to that Slack person now
+ * (`authorUserId`, `null` for someone only in Slack), read under a share
+ * lock of the person's row (step 8, before the link's row): a match that
+ * changes meanwhile either waits for this write to commit, so its rewrite
+ * (`slackAuthors.ts`) finds the row, or commits first and is read here.
+ * `matched_user_id` alone never decides: the member must be active.
  */
-const lockLinked = (tx: Transaction, linked: LinkedChannel, seenTs: string | null) =>
+const lockLinked = (
+  tx: Transaction,
+  linked: LinkedChannel,
+  seenTs: string | null,
+  slackPersonId?: string,
+) =>
   Effect.gen(function* () {
     const [channel] = yield* tx
       .select({ kind: channels.kind, visibility: channels.visibility })
@@ -382,6 +397,8 @@ const lockLinked = (tx: Transaction, linked: LinkedChannel, seenTs: string | nul
     if (channel === undefined) {
       return undefined;
     }
+    const authorUserId =
+      slackPersonId === undefined ? null : yield* lockAuthorNow(tx, linked, slackPersonId);
     const [link] = yield* tx
       .update(slackLinks)
       .set({
@@ -405,8 +422,34 @@ const lockLinked = (tx: Transaction, linked: LinkedChannel, seenTs: string | nul
       )
       .returning({ id: slackLinks.id })
       .pipe(Effect.mapError(toDatabaseError));
-    return link === undefined ? undefined : { kind: channel.kind, visibility: channel.visibility };
+    return link === undefined
+      ? undefined
+      : { kind: channel.kind, visibility: channel.visibility, authorUserId };
   });
+
+/**
+ * The active member matched to the linked workspace's Slack person
+ * `slackPersonId` now, or `null`, locking the person's row for share (see
+ * {@link lockLinked}). One statement by the primary keys.
+ */
+const lockAuthorNow = (tx: Transaction, linked: LinkedChannel, slackPersonId: string) =>
+  tx
+    .select({ userId: workspaceMembers.userId })
+    .from(slackPeople)
+    .leftJoin(
+      workspaceMembers,
+      and(
+        eq(workspaceMembers.workspaceId, slackPeople.workspaceId),
+        eq(workspaceMembers.userId, slackPeople.matchedUserId),
+        activeMember,
+      ),
+    )
+    .where(and(eq(slackPeople.id, slackPersonId), eq(slackPeople.workspaceId, linked.workspaceId)))
+    .for("share", { of: slackPeople })
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map(([row]) => row?.userId ?? null),
+    );
 
 /** What {@link sendSlackMessage} did. */
 export type SlackSendOutcome =
@@ -458,7 +501,7 @@ export const sendSlackMessage = (
     const scope = scopeOf(linked);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const channel = yield* lockLinked(tx, linked, input.slackTs);
+        const channel = yield* lockLinked(tx, linked, input.slackTs, input.author.slackPersonId);
         if (channel === undefined) {
           return { kind: "unlinked" } as const;
         }
@@ -488,7 +531,7 @@ export const sendSlackMessage = (
           alsoInChannel: parentMessageId !== null && input.alsoInChannel,
           mentions,
           fileCount: 0,
-          authorUserId: input.author.matchedUserId,
+          authorUserId: channel.authorUserId,
           slackAuthorId: input.author.slackPersonId,
           onlineUserIds: input.onlineUserIds,
         });
@@ -719,7 +762,7 @@ export const setSlackReaction = (
     const scope = scopeOf(linked);
     const written = yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const channel = yield* lockLinked(tx, linked, null);
+        const channel = yield* lockLinked(tx, linked, null, input.reactor.slackPersonId);
         if (channel === undefined) {
           return { kind: "unlinked" } as const;
         }
@@ -731,7 +774,10 @@ export const setSlackReaction = (
           return { kind: "gone" } as const;
         }
         const messageId = mapped.messageId;
-        const { matchedUserId, slackPersonId } = input.reactor;
+        // The member matched now, read under the person's lock, not the
+        // reactor's match read before this write.
+        const { slackPersonId } = input.reactor;
+        const matchedUserId = channel.authorUserId;
         const mine =
           matchedUserId === null
             ? sql`exists (select 1 from ${slackReactions} as reaction

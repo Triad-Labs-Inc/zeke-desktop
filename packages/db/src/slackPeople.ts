@@ -1101,7 +1101,7 @@ const applyChoice = (
         .set({
           ...values,
           authorsDue: authorsDueIf(
-            values.matchedUserId === null ? sql`null` : sql`${values.matchedUserId}::uuid`,
+            values.matchedUserId === null ? sql`null` : sql`${values.matchedUserId}`,
           ),
           updatedAt: sql`now()`,
         })
