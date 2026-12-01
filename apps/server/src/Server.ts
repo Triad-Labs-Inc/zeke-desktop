@@ -180,10 +180,23 @@ export default class Server extends Cloudflare.Worker<Server>()(
     if (serverDatabase.kind !== "none") {
       fileStore = yield* connectMessageFiles(serverDatabase.kind);
       const store = fileStore;
-      // The same hourly run sweeps expired Slack connection attempts, on
-      // its own: a failure of one sweep never skips the other.
+      // The same hourly run sweeps expired Slack connection attempts and
+      // goes on with the reads of Slack's people still due, telling the
+      // rooms of the workspaces whose people changed, each sweep on its
+      // own: a failure of one never skips the other.
       yield* Cloudflare.Workers.cron(sweepSchedule, () =>
-        runSweepsApart([sweepFiles(store, messageFiles), slack.sweep]),
+        runSweepsApart([
+          sweepFiles(store, messageFiles),
+          slack.sweep.pipe(
+            Effect.flatMap((workspaceIds) =>
+              Effect.forEach(
+                workspaceIds,
+                (workspaceId) => rooms.tell(workspaceId, { kind: "SlackChanged" }),
+                { discard: true },
+              ),
+            ),
+          ),
+        ]),
       );
     }
 

@@ -45,8 +45,10 @@ import { Workspaces } from "./Workspaces.ts";
  *   `<id>/conversations`, and `GET <id>/conversation-candidates`.
  * - The live routes (`liveRoutes.ts`): `GET <id>/live`, the WebSocket, and
  *   `POST <id>/live/check`.
- * - The Slack routes (`slack/slackRoutes.ts`): `GET <id>/slack`, and
- *   `POST <id>/slack/connect` and `<id>/slack/disconnect`.
+ * - The Slack routes (`slack/slackRoutes.ts`): `GET <id>/slack`,
+ *   `POST <id>/slack/connect`, `<id>/slack/disconnect`,
+ *   `<id>/slack/account/disconnect` and `<id>/slack/refresh`,
+ *   `GET <id>/slack/people` and `PUT <id>/slack/people/<personId>/match`.
  *
  * Success is 200, never 201: the desktop app reads a success's body only
  * from a 200. A refusal (400, 403, 404, 409) must carry its tagged JSON
@@ -123,6 +125,9 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
   if (collection === "conversations" || collection === "conversation-candidates") {
     return routeConversations(method, workspaceId, underWorkspace);
   }
+  if (collection === "slack") {
+    return routeWorkspaceSlack(method, workspaceId, underWorkspace.slice(1));
+  }
   if (rest.length > 0) {
     return undefined;
   }
@@ -131,9 +136,6 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
   }
   if (collection === "live") {
     return routeLive(method, workspaceId, item);
-  }
-  if (collection === "slack") {
-    return routeWorkspaceSlack(method, workspaceId, item);
   }
   if (collection === "leave" && item === undefined) {
     return method === "POST" ? answerFailures(leave(workspaceId)) : undefined;

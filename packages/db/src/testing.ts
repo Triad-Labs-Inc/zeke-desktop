@@ -27,6 +27,7 @@ import {
   messageFiles,
   messages,
   slackOAuthAttempts,
+  slackPeopleReads,
   slackTokensToRevoke,
   type WorkspaceRole,
   workspaceInvites,
@@ -374,5 +375,22 @@ export const makeSlackRevokesDueForTests = (
       .update(slackTokensToRevoke)
       .set({ nextTryAt: sql`now() - interval '1 second'` })
       .where(eq(slackTokensToRevoke.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Ends the pause Slack's `Retry-After` put on a workspace's read of its
+ * people, and any lease on it, so the next run takes the read at once.
+ * For tests only: a pause ends on its own when its time is up.
+ */
+export const endSlackPeopleReadPauseForTests = (
+  workspaceId: string,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackPeopleReads)
+      .set({ pausedUntil: null, leaseId: null, leaseUntil: null })
+      .where(eq(slackPeopleReads.workspaceId, workspaceId))
       .pipe(Effect.mapError(toDatabaseError));
   });

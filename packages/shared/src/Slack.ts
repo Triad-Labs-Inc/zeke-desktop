@@ -234,7 +234,7 @@ export const slackPeoplePageSize = 50;
 export const slackPeopleQueryMaxLength = 100;
 
 /** The longest cursor a people page takes back; the server's are far shorter. */
-export const slackPeopleCursorMaxLength = 512;
+export const slackPeopleCursorMaxLength = 1024;
 
 /**
  * How a Slack person is matched to a member: by the same email, because

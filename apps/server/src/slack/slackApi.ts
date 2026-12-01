@@ -207,6 +207,24 @@ const AuthTestAnswer = Schema.Struct({
 
 const RevokeAnswer = Schema.Struct({ ok: Schema.Literal(true) });
 
+/**
+ * `users.list`: each member is decoded on its own later
+ * (`slackUsers.ts`), so one Slack changed the shape of skips that person
+ * only.
+ */
+const UsersListAnswer = Schema.Struct({
+  ok: Schema.Literal(true),
+  members: Schema.Array(Schema.Unknown),
+  response_metadata: Schema.optional(
+    Schema.Struct({ next_cursor: Schema.optional(Schema.String) }),
+  ),
+});
+
+const TeamInfoAnswer = Schema.Struct({
+  ok: Schema.Literal(true),
+  team: Schema.Struct({ id: Schema.String, name: Schema.optional(Schema.String) }),
+});
+
 /** What `oauth.v2.access` gave for a user-scope-only install. */
 export interface SlackUserGrant {
   /**
@@ -247,6 +265,28 @@ export interface SlackApi {
   >;
   /** `auth.revoke`: ends the token at Slack (https://docs.slack.dev/reference/methods/auth.revoke). */
   readonly revoke: (token: Redacted.Redacted) => Effect.Effect<void, SlackCallFailure>;
+  /**
+   * `users.list`: one page of the Slack workspace's people, deleted ones
+   * included, and the next page's cursor (`null` after the last). Tier 2,
+   * `users:read`; emails need `users:read.email`
+   * (https://docs.slack.dev/reference/methods/users.list).
+   */
+  readonly listUsers: (
+    token: Redacted.Redacted,
+    page: { readonly cursor: string | null; readonly limit: number },
+  ) => Effect.Effect<
+    { readonly members: ReadonlyArray<unknown>; readonly nextCursor: string | null },
+    SlackCallFailure
+  >;
+  /**
+   * `team.info` with `team`: a Slack workspace's name, here another
+   * company's, for its people in a shared channel. Tier 3, `team:read`
+   * (https://docs.slack.dev/reference/methods/team.info).
+   */
+  readonly teamName: (
+    token: Redacted.Redacted,
+    teamId: string,
+  ) => Effect.Effect<string | null, SlackCallFailure>;
 }
 
 /** Slack's Web API over `fetch`: `globalThis.fetch` in the Worker, the stand-in in tests. */
@@ -277,4 +317,23 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
     ),
   revoke: (token) =>
     callSlack(fetch, "auth.revoke", { kind: "token", token }, {}, RevokeAnswer).pipe(Effect.asVoid),
+  listUsers: (token, page) =>
+    callSlack(
+      fetch,
+      "users.list",
+      { kind: "token", token },
+      page.cursor === null
+        ? { limit: String(page.limit) }
+        : { limit: String(page.limit), cursor: page.cursor },
+      UsersListAnswer,
+    ).pipe(
+      Effect.map((answer) => {
+        const next = answer.response_metadata?.next_cursor ?? "";
+        return { members: answer.members, nextCursor: next === "" ? null : next };
+      }),
+    ),
+  teamName: (token, teamId) =>
+    callSlack(fetch, "team.info", { kind: "token", token }, { team: teamId }, TeamInfoAnswer).pipe(
+      Effect.map((answer) => answer.team.name ?? null),
+    ),
 });

@@ -1,0 +1,116 @@
+import type { SlackPersonInput } from "@zeke/db";
+import { Option, Schema } from "effect";
+
+/**
+ * A Slack user object (`users.list`, `user_change`, `team_join`) read into
+ * what Zeke keeps of a person (`slack_people` in `@zeke/db`). Pure: tests
+ * call it directly. Field meanings are those of
+ * https://docs.slack.dev/reference/objects/user-object:
+ *
+ * - An app: `is_bot` (or `is_workflow_bot`), with `profile.bot_id` and
+ *   `profile.api_app_id`, and Slackbot, for which `is_bot` is false.
+ *   `is_app_user` is no app: it says the person authorized the calling app.
+ * - Another company: a `team_id` other than the connected Slack
+ *   workspace's, `is_stranger`, or `is_external`.
+ * - The email (`profile.email`, given with `users:read.email`) is kept, in
+ *   lower case, only for a person of the connected workspace: no one else
+ *   is ever matched.
+ * - The picture: `image_72`, else `image_48`, only an `https` address.
+ */
+
+/** Slackbot's fixed id: Slack's own bot, whose `is_bot` is false. */
+const slackbotId = "USLACKBOT";
+
+const optionalText = Schema.optional(Schema.NullOr(Schema.String));
+const optionalFlag = Schema.optional(Schema.NullOr(Schema.Boolean));
+
+const SlackUser = Schema.Struct({
+  id: Schema.String,
+  team_id: optionalText,
+  name: optionalText,
+  real_name: optionalText,
+  deleted: optionalFlag,
+  is_bot: optionalFlag,
+  is_workflow_bot: optionalFlag,
+  is_stranger: optionalFlag,
+  is_external: optionalFlag,
+  profile: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        real_name: optionalText,
+        display_name: optionalText,
+        email: optionalText,
+        image_72: optionalText,
+        image_48: optionalText,
+        bot_id: optionalText,
+        api_app_id: optionalText,
+        team: optionalText,
+      }),
+    ),
+  ),
+});
+
+const decodeUser = Schema.decodeUnknownOption(SlackUser);
+
+/** The longest picture address kept. */
+const imageUrlMaxLength = 1024;
+
+/** `text` without its spaces, or `null` when nothing is left. */
+const present = (text: string | null | undefined) => {
+  const trimmed = text?.trim() ?? "";
+  return trimmed === "" ? null : trimmed;
+};
+
+/** An `https` picture address, or `null`. */
+const httpsImage = (address: string | null | undefined) => {
+  const value = present(address);
+  if (value === null || value.length > imageUrlMaxLength) {
+    return null;
+  }
+  try {
+    return new URL(value).protocol === "https:" ? value : null;
+  } catch {
+    return null;
+  }
+};
+
+/** An email as kept for matching: lower case, with an `@`, or `null`. */
+const matchingEmail = (email: string | null | undefined) => {
+  const value = present(email)?.toLowerCase() ?? null;
+  return value !== null && value.includes("@") ? value : null;
+};
+
+/**
+ * What Zeke keeps of the Slack user `value`, for a workspace connected to
+ * the Slack team `connectedTeamId`, or `None` for something that is not a
+ * Slack user. The company name is left for the read to fill in.
+ */
+export const toPersonInput = (
+  value: unknown,
+  connectedTeamId: string,
+): Option.Option<SlackPersonInput> =>
+  Option.map(decodeUser(value), (user) => {
+    const profile = user.profile ?? null;
+    const teamId = present(user.team_id) ?? present(profile?.team);
+    const isApp = user.is_bot === true || user.is_workflow_bot === true || user.id === slackbotId;
+    const isExternal =
+      user.is_stranger === true ||
+      user.is_external === true ||
+      (teamId !== null && teamId !== connectedTeamId);
+    const name =
+      present(profile?.real_name) ?? present(user.real_name) ?? present(user.name) ?? user.id;
+    return {
+      slackUserId: user.id,
+      slackTeamId: teamId,
+      name,
+      displayName: present(profile?.display_name),
+      imageUrl: httpsImage(profile?.image_72) ?? httpsImage(profile?.image_48),
+      email: isApp || isExternal ? null : matchingEmail(profile?.email),
+      kind: isApp ? "app" : "person",
+      botId: present(profile?.bot_id),
+      appId: present(profile?.api_app_id),
+      isExternal,
+      companyName: null,
+      deleted: user.deleted === true,
+    };
+  });

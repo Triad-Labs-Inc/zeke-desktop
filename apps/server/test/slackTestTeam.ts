@@ -1,0 +1,220 @@
+import { assert } from "@effect/vitest";
+import {
+  localServerOrigin,
+  SlackConnectFinished,
+  slackConnectFinishPath,
+  SlackConnectStarted,
+  slackOAuthCallbackPath,
+  workspaceSlackConnectPath,
+} from "@zeke/shared";
+import { Duration, Effect, Logger } from "effect";
+import * as HttpEffect from "effect/http/HttpEffect";
+import { Auth } from "../src/Auth.ts";
+import { authFromBetterAuth } from "../src/betterAuth.ts";
+import { Channels } from "../src/Channels.ts";
+import { Conversations } from "../src/Conversations.ts";
+import { DatabaseHealth } from "../src/DatabaseHealth.ts";
+import { Downloads } from "../src/Downloads.ts";
+import { FileStore } from "../src/FileStore.ts";
+import { handleRequest } from "../src/handleRequest.ts";
+import { Invites } from "../src/Invites.ts";
+import { Members } from "../src/Members.ts";
+import { MessageFiles } from "../src/MessageFiles.ts";
+import { Messages } from "../src/Messages.ts";
+import { NotificationSettings } from "../src/NotificationSettings.ts";
+import { RoutingNotes } from "../src/RoutingNotes.ts";
+import { Rooms } from "../src/Rooms.ts";
+import { Slack, type SlackSetUp } from "../src/Slack.ts";
+import { slackReadMarkScopes, slackRequiredUserScopes } from "../src/slack/slackOAuth.ts";
+import { Workspaces } from "../src/Workspaces.ts";
+import { type FakeSlack, fakeSlackApp, fakeSlackSetUp, makeFakeSlack } from "./fakeSlack.ts";
+import type { TestSession } from "./testBetterAuth.ts";
+import { bodyText, expectJson, jsonRequest, type Team, withTeam } from "./testRoutes.ts";
+
+/**
+ * The Slack routes' test harness, shared by `slack.test.ts` and
+ * `slackPeople.test.ts`: a team with the local stand-in for Slack, the
+ * server's whole request handler over it with the logs collected, and the
+ * steps of a connection as the browser and the app take them.
+ */
+
+export const redirectUri = `${localServerOrigin}${slackOAuthCallbackPath}`;
+
+export interface SlackTeam extends Team {
+  readonly slack: FakeSlack;
+  readonly logLines: Array<string>;
+  readonly fetchSlack: (path: string, init?: RequestInit) => Effect.Effect<Response>;
+  /** The server's Slack service, for the hourly sweep. */
+  readonly slackService: Slack["Service"];
+  /** The same server on the same database, with other Slack secrets (another token key). */
+  readonly withSetUp: (setUp: SlackSetUp) => {
+    readonly service: Slack["Service"];
+    readonly fetchSlack: (path: string, init?: RequestInit) => Effect.Effect<Response>;
+  };
+}
+
+/**
+ * A team (Ada owner, Grace admin, Linus member, Mary guest, Eve outside)
+ * with a Slack. Reads of Slack's people run without pauses between pages.
+ */
+export const withSlackTeam = <A, E>(
+  use: (team: SlackTeam) => Effect.Effect<A, E>,
+  /** `null` for a server without the Slack app's secrets. */
+  setUp: SlackSetUp | null = fakeSlackSetUp,
+  options: { readonly pageSize?: number } = {},
+) =>
+  withTeam((team) =>
+    Effect.gen(function* () {
+      const slack = makeFakeSlack();
+      const logLines: Array<string> = [];
+      const collectLogs = Logger.make((logOptions) => {
+        logLines.push(JSON.stringify(Logger.formatStructured.log(logOptions)));
+      });
+      const serviceWith = (withSetUp: SlackSetUp | undefined) =>
+        Slack.fromDatabase(team.database, {
+          publicOrigin: localServerOrigin,
+          setUp: withSetUp,
+          fetch: slack.fetch,
+          inBackground: team.rooms.inBackground,
+          tellChanged: (workspaceId) => team.rooms.tell(workspaceId, { kind: "SlackChanged" }),
+          peopleRead: { pageGap: Duration.zero, pageSize: options.pageSize ?? 200 },
+        });
+      const fetchWith = (service: Slack["Service"]) => {
+        const handler = HttpEffect.toWebHandler(
+          handleRequest.pipe(
+            Effect.provideService(DatabaseHealth, DatabaseHealth.none),
+            Effect.provideService(Auth, authFromBetterAuth(team.betterAuth)),
+            Effect.provideService(Workspaces, team.workspaces),
+            Effect.provideService(Members, team.members),
+            Effect.provideService(Invites, Invites.unavailable),
+            Effect.provideService(Channels, team.channels),
+            Effect.provideService(Conversations, Conversations.unavailable),
+            Effect.provideService(Messages, Messages.unavailable),
+            Effect.provideService(MessageFiles, MessageFiles.unavailable),
+            Effect.provideService(FileStore, FileStore.unavailable),
+            Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
+            Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
+            Effect.provideService(Rooms, team.rooms),
+            Effect.provideService(Downloads, Downloads.none),
+            Effect.provideService(Slack, service),
+            Effect.provide(Logger.layer([collectLogs])),
+          ),
+        );
+        return (path: string, init?: RequestInit) =>
+          Effect.promise(() => handler(new Request(new URL(path, localServerOrigin), init)));
+      };
+      const slackService = serviceWith(setUp ?? undefined);
+      const fetchSlack = fetchWith(slackService);
+      const withSetUp = (other: SlackSetUp) => {
+        const service = serviceWith(other);
+        return { service, fetchSlack: fetchWith(service) };
+      };
+      return yield* use({ ...team, slack, logLines, fetchSlack, slackService, withSetUp }).pipe(
+        Effect.provide(Logger.layer([collectLogs])),
+      );
+    }),
+  );
+
+/**
+ * Presses Connect as `session` (`purpose` `workspace` unless said):
+ * answers the state and the `team` hint in Slack's address, after
+ * checking the rest of it.
+ */
+export const startConnectAnswer = (
+  team: SlackTeam,
+  session: TestSession,
+  purpose: "workspace" | "own" = "workspace",
+  workspaceId = team.workspaceId,
+) =>
+  Effect.gen(function* () {
+    const response = yield* team.fetchSlack(
+      workspaceSlackConnectPath(workspaceId),
+      jsonRequest("POST", session.token, { purpose, desktopBuild: "development" }),
+    );
+    const started = yield* expectJson(response, 200, SlackConnectStarted);
+    const url = new URL(started.authorizeUrl);
+    assert.strictEqual(`${url.origin}${url.pathname}`, "https://slack.com/oauth/v2/authorize");
+    assert.strictEqual(url.searchParams.get("client_id"), fakeSlackApp.clientId);
+    assert.strictEqual(
+      url.searchParams.get("user_scope"),
+      [...slackRequiredUserScopes, ...slackReadMarkScopes].join(","),
+    );
+    assert.isNull(url.searchParams.get("scope"));
+    assert.strictEqual(url.searchParams.get("redirect_uri"), redirectUri);
+    return {
+      state: url.searchParams.get("state") ?? "",
+      team: url.searchParams.get("team"),
+      attemptId: started.attemptId,
+    };
+  });
+
+/** Presses Connect for the workspace as `session`: answers the state in Slack's address. */
+export const startConnect = (
+  team: SlackTeam,
+  session: TestSession,
+  workspaceId = team.workspaceId,
+) =>
+  startConnectAnswer(team, session, "workspace", workspaceId).pipe(
+    Effect.map((answer) => answer.state),
+  );
+
+/** Slack sends the browser back: answers the page's response. */
+export const callback = (team: SlackTeam, query: Record<string, string>) =>
+  team.fetchSlack(`${slackOAuthCallbackPath}?${new URLSearchParams(query).toString()}`);
+
+/** The finish code the page shows, and the app link its button opens. */
+export const pageCode = (html: string) => {
+  const code = /id="code"[^>]*value="([^"]+)"/.exec(html)?.[1] ?? "";
+  const link = /data-link="([^"]+)"/.exec(html)?.[1] ?? "";
+  return { code, link };
+};
+
+/** Connect, approve at Slack, and read the page: answers the finish code. */
+export const connectUntilCode = (
+  team: SlackTeam,
+  session: TestSession,
+  person: { readonly id: string; readonly teamId: string } = team.slack.people.ada,
+  workspaceId = team.workspaceId,
+  options: { readonly purpose?: "workspace" | "own"; readonly scopes?: string } = {},
+) =>
+  Effect.gen(function* () {
+    const { state, attemptId } = yield* startConnectAnswer(
+      team,
+      session,
+      options.purpose,
+      workspaceId,
+    );
+    const code = team.slack.approve(person, redirectUri, options.scopes);
+    const page = yield* callback(team, { code, state });
+    assert.strictEqual(page.status, 200);
+    assert.strictEqual(page.headers.get("cache-control"), "no-store");
+    assert.strictEqual(page.headers.get("referrer-policy"), "no-referrer");
+    assert.match(page.headers.get("content-security-policy") ?? "", /script-src 'self'/);
+    const html = yield* bodyText(page);
+    assert.notInclude(html, "<script>");
+    const shown = pageCode(html);
+    assert.match(shown.code, /^[A-Za-z0-9_-]{43}$/);
+    assert.strictEqual(
+      shown.link,
+      `zeke-desktop-dev://slack#code=${shown.code}&amp;attempt=${attemptId}`,
+    );
+    assert.include(html, "Never share this code.");
+    return { state, finishCode: shown.code, html };
+  });
+
+export const finish = (team: SlackTeam, session: TestSession, code: string) =>
+  team.fetchSlack(slackConnectFinishPath, jsonRequest("POST", session.token, { code }));
+
+/** Connects the workspace as `session` with `person`'s Slack account, all the way. */
+export const connectWorkspace = (
+  team: SlackTeam,
+  session: TestSession,
+  person: { readonly id: string; readonly teamId: string } = team.slack.people.ada,
+) =>
+  Effect.gen(function* () {
+    const { finishCode } = yield* connectUntilCode(team, session, person);
+    return yield* expectJson(yield* finish(team, session, finishCode), 200, SlackConnectFinished);
+  });
+
+export const slackChangedFor = (team: Team) =>
+  team.recordedRooms.told.filter((entry) => entry.command.kind === "SlackChanged");

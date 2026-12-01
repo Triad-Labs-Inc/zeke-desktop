@@ -19,8 +19,20 @@ import type { SlackSetUp } from "../src/Slack.ts";
  * - Approving again as a person whose token still works answers that same
  *   token, as Slack hands the same grant back with the scopes added
  *   (https://docs.slack.dev/authentication/installing-with-oauth#appending_scopes).
+ * - `users.list`: the token's team's people ({@link FakeSlack.addUser}),
+ *   deleted ones and apps included, in pages of `limit` with
+ *   `response_metadata.next_cursor`, emails only for a token granted
+ *   `users:read.email`, and `missing_scope` without `users:read`
+ *   (https://docs.slack.dev/reference/methods/users.list). People of
+ *   another team are listed too when {@link FakeSlack.addUser} says they
+ *   share a channel with this one.
+ * - `users.info`: one person by `user`, any team's
+ *   (https://docs.slack.dev/reference/methods/users.info).
+ * - `team.info`: a team's name by `team`
+ *   (https://docs.slack.dev/reference/methods/team.info).
  * - Any method can be made to answer `429` with `Retry-After`
- *   ({@link FakeSlack.rateLimitNext}) or fail with a 500
+ *   ({@link FakeSlack.rateLimitNext}, or its n-th call with
+ *   {@link FakeSlack.rateLimitCall}) or fail with a 500
  *   ({@link FakeSlack.failNext}).
  */
 
@@ -46,29 +58,105 @@ export const fakeSlackSetUp: SlackSetUp = {
 export const fakeGrantedScopes =
   "channels:read,groups:read,channels:history,groups:history,chat:write,reactions:read,reactions:write,files:read,files:write,users:read,users:read.email,team:read,channels:write,groups:write";
 
-export const fakeTeams = {
-  test: { id: "T0000TEST1", name: "Example Team" },
-  other: { id: "T0000TEST2", name: "Other Example" },
-} as const;
+/**
+ * The stand-in's Slack teams. Each stand-in has teams of its own (the
+ * ids end in a random part), since one Slack team connects to one Zeke
+ * workspace at a time and test files run side by side.
+ */
+const makeFakeTeams = () => {
+  const suffix = crypto.randomUUID().slice(0, 6).toUpperCase();
+  return {
+    test: { id: `T0TEST1${suffix}`, name: "Example Team" },
+    other: { id: `T0TEST2${suffix}`, name: "Other Example" },
+    partner: { id: `T0PART1${suffix}`, name: "Example Partner" },
+  } as const;
+};
 
-export const fakePeople = {
-  ada: { id: "U0000ADA01", teamId: fakeTeams.test.id },
-  linus: { id: "U0000LIN01", teamId: fakeTeams.test.id },
-  grace: { id: "U0000GRA01", teamId: fakeTeams.other.id },
-} as const;
+export type FakeTeams = ReturnType<typeof makeFakeTeams>;
+
+/** The stand-in's people who approve the app in the tests: Ada and Linus of the test team, Grace of another. */
+const makeFakePeople = (teams: FakeTeams) =>
+  ({
+    ada: { id: "U0000ADA01", teamId: teams.test.id },
+    linus: { id: "U0000LIN01", teamId: teams.test.id },
+    grace: { id: "U0000GRA01", teamId: teams.other.id },
+  }) as const;
+
+/** The Slack ids of the people events name when a test does not care whose. */
+const someoneId = "U0000ADA01";
+const someoneElseId = "U0000LIN01";
 
 interface PendingCode {
   readonly teamId: string;
   readonly userId: string;
   readonly redirectUri: string;
+  /** The scopes granted, or `undefined` for those of {@link FakeSlack.grantScopes} at the exchange. */
+  readonly scopes: string | undefined;
   used: boolean;
 }
 
 interface IssuedToken {
   readonly teamId: string;
   readonly userId: string;
+  readonly scopes: ReadonlyArray<string>;
   revoked: boolean;
 }
+
+/** A person of the stand-in's Slack, as a test describes them. */
+export interface FakeSlackUser {
+  readonly id: string;
+  readonly teamId: string;
+  readonly realName: string;
+  readonly displayName?: string;
+  readonly email?: string;
+  readonly isBot?: boolean;
+  readonly botId?: string;
+  readonly appId?: string;
+  readonly deleted?: boolean;
+  /** For a person of another team: the team whose `users.list` lists them too. */
+  readonly sharedWith?: string;
+}
+
+/**
+ * A user object in the shape of `users.list`'s documented example
+ * (https://docs.slack.dev/reference/methods/users.list), with the email
+ * only when `withEmail`.
+ */
+export const slackUserObject = (user: FakeSlackUser, withEmail = true) => ({
+  id: user.id,
+  team_id: user.teamId,
+  name: user.realName.toLowerCase().replaceAll(" ", "."),
+  deleted: user.deleted ?? false,
+  color: "9f69e7",
+  real_name: user.realName,
+  tz: "Europe/London",
+  tz_label: "Greenwich Mean Time",
+  tz_offset: 0,
+  profile: {
+    avatar_hash: "ge3b51ca72de",
+    real_name: user.realName,
+    display_name: user.displayName ?? "",
+    real_name_normalized: user.realName,
+    display_name_normalized: user.displayName ?? "",
+    ...(withEmail && user.email !== undefined ? { email: user.email } : {}),
+    image_24: "https://avatars.example.invalid/24.png",
+    image_48: "https://avatars.example.invalid/48.png",
+    image_72: "https://avatars.example.invalid/72.png",
+    image_192: "https://avatars.example.invalid/192.png",
+    ...(user.botId === undefined ? {} : { bot_id: user.botId }),
+    ...(user.appId === undefined ? {} : { api_app_id: user.appId }),
+    team: user.teamId,
+  },
+  is_admin: false,
+  is_owner: false,
+  is_primary_owner: false,
+  is_restricted: false,
+  is_ultra_restricted: false,
+  is_bot: user.isBot ?? false,
+  updated: 1_700_000_000,
+  is_app_user: false,
+  has_2fa: false,
+});
 
 const json = (body: unknown) =>
   new Response(JSON.stringify(body), {
@@ -80,14 +168,17 @@ const bearerToken = (request: Request) => {
   return header.startsWith("Bearer ") ? header.slice("Bearer ".length) : undefined;
 };
 
-const teamName = (teamId: string) =>
-  Object.values(fakeTeams).find((team) => team.id === teamId)?.name ?? "Unnamed";
-
 export const makeFakeSlack = () => {
+  const teams = makeFakeTeams();
+  const people = makeFakePeople(teams);
+  const teamName = (teamId: string) =>
+    Object.values(teams).find((team) => team.id === teamId)?.name ?? "Unnamed";
   const codes = new Map<string, PendingCode>();
   const tokens = new Map<string, IssuedToken>();
   const calls: Array<string> = [];
   const rateLimited = new Map<string, number>();
+  const rateLimitedCalls = new Map<string, { readonly call: number; readonly seconds: number }>();
+  const users: Array<FakeSlackUser> = [];
   const failing = new Set<string>();
   let omitTeamName = false;
   let enterpriseInstall = false;
@@ -112,6 +203,7 @@ export const makeFakeSlack = () => {
           return json({ ok: false, error: "bad_redirect_uri" });
         }
         pending.used = true;
+        const scopes = pending.scopes ?? grantedScopes;
         // The same grant again while it works; an Enterprise install is a grant of its own.
         const sameGrant = enterpriseInstall
           ? undefined
@@ -123,13 +215,18 @@ export const makeFakeSlack = () => {
             )?.[0];
         issued += sameGrant === undefined ? 1 : 0;
         const token = sameGrant ?? `fake-user-token-${issued}-${crypto.randomUUID()}`;
-        tokens.set(token, { teamId: pending.teamId, userId: pending.userId, revoked: false });
+        tokens.set(token, {
+          teamId: pending.teamId,
+          userId: pending.userId,
+          scopes: scopes.split(","),
+          revoked: false,
+        });
         return json({
           ok: true,
           app_id: "A0000TEST1",
           authed_user: {
             id: pending.userId,
-            scope: grantedScopes,
+            scope: scopes,
             access_token: token,
             token_type: "user",
           },
@@ -174,6 +271,55 @@ export const makeFakeSlack = () => {
           user_id: known.userId,
         });
       }
+      case "users.list":
+      case "users.info":
+      case "team.info": {
+        const token = bearerToken(request);
+        const known = token === undefined ? undefined : tokens.get(token);
+        if (known === undefined) {
+          return json({ ok: false, error: "invalid_auth" });
+        }
+        if (known.revoked) {
+          return json({ ok: false, error: "token_revoked" });
+        }
+        if (method === "team.info") {
+          if (!known.scopes.includes("team:read")) {
+            return json({ ok: false, error: "missing_scope" });
+          }
+          const teamId = form.get("team") ?? known.teamId;
+          const team = Object.values(teams).find((entry) => entry.id === teamId);
+          return team === undefined
+            ? json({ ok: false, error: "team_not_found" })
+            : json({ ok: true, team: { id: team.id, name: team.name, domain: "example" } });
+        }
+        if (!known.scopes.includes("users:read")) {
+          return json({ ok: false, error: "missing_scope" });
+        }
+        const withEmail = known.scopes.includes("users:read.email");
+        if (method === "users.info") {
+          const user = users.find((entry) => entry.id === form.get("user"));
+          return user === undefined
+            ? json({ ok: false, error: "user_not_found" })
+            : json({ ok: true, user: slackUserObject(user, withEmail) });
+        }
+        const listed = users.filter(
+          (user) => user.teamId === known.teamId || user.sharedWith === known.teamId,
+        );
+        const cursor = form.get("cursor") ?? "";
+        const start = cursor === "" ? 0 : Number(atob(cursor).replace("next:", ""));
+        if (!Number.isInteger(start) || start < 0 || start > listed.length) {
+          return json({ ok: false, error: "invalid_cursor" });
+        }
+        const limit = Math.max(1, Number(form.get("limit") ?? "1000"));
+        const page = listed.slice(start, start + limit);
+        const next = start + limit < listed.length ? btoa(`next:${start + limit}`) : "";
+        return json({
+          ok: true,
+          members: page.map((user) => slackUserObject(user, withEmail)),
+          cache_ts: 1_700_000_000,
+          response_metadata: { next_cursor: next },
+        });
+      }
       default:
         return json({ ok: false, error: "unknown_method" });
     }
@@ -193,6 +339,17 @@ export const makeFakeSlack = () => {
     if (heldUntilNext.delete(method)) {
       await new Promise<void>((resolve) => releases.push(resolve));
     }
+    const numbered = rateLimitedCalls.get(method);
+    if (
+      numbered !== undefined &&
+      calls.filter((call) => call === method).length === numbered.call
+    ) {
+      rateLimitedCalls.delete(method);
+      return new Response("", {
+        status: 429,
+        headers: { "retry-after": String(numbered.seconds) },
+      });
+    }
     const retryAfter = rateLimited.get(method);
     if (retryAfter !== undefined) {
       rateLimited.delete(method);
@@ -206,16 +363,51 @@ export const makeFakeSlack = () => {
 
   return {
     fetch,
+    /** This stand-in's teams. */
+    teams,
+    /** This stand-in's people who approve the app. */
+    people,
     /** Every method called, in order: names only. */
     calls,
     /**
      * The person approves the app at Slack: answers the code Slack sends
-     * the browser back with, for `redirectUri`.
+     * the browser back with, for `redirectUri`, granting `scopes` (those of
+     * {@link grantScopes} when left out).
      */
-    approve: (person: { readonly id: string; readonly teamId: string }, redirectUri: string) => {
+    approve: (
+      person: { readonly id: string; readonly teamId: string },
+      redirectUri: string,
+      scopes?: string,
+    ) => {
       const code = `0000.${crypto.randomUUID()}`;
-      codes.set(code, { teamId: person.teamId, userId: person.id, redirectUri, used: false });
+      codes.set(code, {
+        teamId: person.teamId,
+        userId: person.id,
+        redirectUri,
+        scopes,
+        used: false,
+      });
       return code;
+    },
+    /** Adds a person to the stand-in's Slack (or replaces the one with that id). */
+    addUser: (user: FakeSlackUser) => {
+      const index = users.findIndex((entry) => entry.id === user.id);
+      if (index === -1) {
+        users.push(user);
+      } else {
+        users[index] = user;
+      }
+    },
+    /** The `call`-th call of `method` (counting from 1, all calls so far included) answers 429. */
+    rateLimitCall: (method: string, call: number, seconds: number) =>
+      void rateLimitedCalls.set(method, { call, seconds }),
+    /** Revokes every token of a person at Slack, as their removing the app would. */
+    revokePerson: (userId: string) => {
+      for (const token of tokens.values()) {
+        if (token.userId === userId) {
+          token.revoked = true;
+        }
+      }
     },
     /** The tokens issued so far that Slack still accepts. */
     liveTokens: () =>
@@ -308,8 +500,26 @@ export const slackEvents = {
     event: { type: "app_uninstalled" },
     type: "event_callback",
     authorizations: [
-      { team_id: teamId, user_id: fakePeople.ada.id, is_bot: false, is_enterprise_install: false },
+      { team_id: teamId, user_id: someoneId, is_bot: false, is_enterprise_install: false },
     ],
+    event_id: `Ev${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
+    event_time: 1_700_000_000,
+  }),
+  userChange: (teamId: string, user: FakeSlackUser) => ({
+    token: "XXYYZZ",
+    team_id: teamId,
+    api_app_id: "A0000TEST1",
+    event: { type: "user_change", user: slackUserObject(user), cache_ts: 1_700_000_000 },
+    type: "event_callback",
+    event_id: `Ev${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
+    event_time: 1_700_000_000,
+  }),
+  teamJoin: (teamId: string, user: FakeSlackUser) => ({
+    token: "XXYYZZ",
+    team_id: teamId,
+    api_app_id: "A0000TEST1",
+    event: { type: "team_join", user: slackUserObject(user) },
+    type: "event_callback",
     event_id: `Ev${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
     event_time: 1_700_000_000,
   }),
@@ -319,9 +529,9 @@ export const slackEvents = {
     api_app_id: "A0000TEST1",
     event: {
       type: "reaction_added",
-      user: fakePeople.linus.id,
+      user: someoneElseId,
       reaction: "thumbsup",
-      item_user: fakePeople.ada.id,
+      item_user: someoneId,
       item: { type: "message", channel: "C0000GEN01", ts: "1360782400.498405" },
       event_ts: "1360782804.083113",
     },
