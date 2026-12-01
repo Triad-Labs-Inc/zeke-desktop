@@ -22,9 +22,12 @@ the Slack app and giving the server its secrets is
   takes their Slack token with them.
 - **Revoking.** Every token that leaves Zeke (a disconnect, a member
   leaving, a refused or expired attempt, a token the callback did not
-  keep, an account whose token no longer decrypts) moves to the `slack_tokens_to_revoke` table in the same
-  transaction, still encrypted, and is revoked at Slack right after, each
-  apart from the others. Whatever Slack did not confirm stays there: the
+  keep, an account whose token no longer decrypts) moves to the
+  `slack_tokens_to_revoke` table in the same transaction, still
+  encrypted. Each one Zeke can read is revoked at Slack right after,
+  apart from the others; one that no longer decrypts cannot be sent to
+  Slack, so it only waits there (see "Zeke can no longer read this
+  connection" below). Whatever Slack did not confirm stays there: the
   hourly sweep tries again (at most 50 a run), after Slack's
   `Retry-After` or a backoff that grows to six hours, and gives up after
   seven days ("Zeke gave up revoking … Slack tokens after 7 days of
@@ -77,14 +80,23 @@ problem.
   stored under. Each account Zeke found that way keeps no token: its
   token went to the revocation queue, still encrypted under the old key,
   so its owner or admin must connect again whatever key the server has.
-  Putting the old key back does two things only: accounts not found yet
-  (nobody opened their Settings › Slack or used them since the change)
-  read as before, and the queued tokens are revoked at Slack by the next
-  sweeps, as long as the key is back within seven days of the change
-  (after that Zeke gives up on them, and they stay valid at Slack until
-  the person removes Zeke Sync there). It never reconnects an account.
-  Tokens queued for any other reason under the old key wait the same
-  way.
+  - Putting the old key back helps little and costs a lot. It lets
+    accounts not found yet (nobody opened their Settings › Slack or used
+    them since the change) read as before, and lets the queued tokens be
+    revoked by the next sweeps, if it is back within seven days of each
+    token being queued (when Zeke found it unreadable, not when the key
+    changed); after that Zeke gives up on them, and they stay valid at
+    Slack until the person removes Zeke Sync there.
+  - It never reconnects an account. And every account connected under
+    the new key since the change stops decrypting in turn and must
+    connect again.
+  - A queued token whose person has meanwhile connected again as the same
+    Slack user is dropped without being revoked: Slack may have handed
+    back the same grant, now in use.
+  - So change the key only on purpose, while nobody is connecting, and
+    expect every connection to need connecting again. While two versions
+    of the Worker serve during a deploy, one can find the other's new
+    tokens unreadable and mark them so.
 - **A workspace shows as disconnected by Slack.** Zeke Sync was
   uninstalled in Slack, which also happens by itself when the person who
   installed it leaves the Slack workspace or becomes a guest there. An

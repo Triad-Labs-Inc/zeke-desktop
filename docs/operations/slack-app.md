@@ -65,7 +65,8 @@ values: the Stack reads Infisical as its machine identity, which sees the
 shared values only. So everyone on one `dev` shares one test Slack app,
 and its encryption key.
 
-That works for connecting: each developer adds their own address's
+That should work for connecting, though it has not been tried with a
+real Slack app yet: each developer adds their own address's
 `<your tunnel address>/api/slack/oauth/callback` to the app's **Redirect
 URLs** (Slack keeps a list, and the server always sends its own), and
 each local server keeps its own connections in its own Postgres. Events
