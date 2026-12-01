@@ -5,7 +5,6 @@ import path from "node:path";
 import {
   makeLineSplitter,
   readTunnelConfig,
-  redactHostname,
   shownPath,
   tunnelConfigPath,
   tunnelConfigVariable,
@@ -89,16 +88,16 @@ const relay = (child: ChildProcess, prefix: string) => {
     if (stream === null) {
       continue;
     }
-    const lines = makeLineSplitter();
+    const lines = makeLineSplitter(hostname);
     stream.setEncoding("utf8");
     stream.on("data", (chunk: string) => {
       for (const line of lines.push(chunk)) {
-        target.write(`${prefix} ${redactHostname(line, hostname)}\n`);
+        target.write(`${prefix} ${line}\n`);
       }
     });
     stream.on("end", () => {
       for (const line of lines.flush()) {
-        target.write(`${prefix} ${redactHostname(line, hostname)}\n`);
+        target.write(`${prefix} ${line}\n`);
       }
     });
   }

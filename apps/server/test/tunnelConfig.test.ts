@@ -92,13 +92,33 @@ describe("the tunnel's address in output", () => {
   });
 
   it("is redacted even when a chunk splits it, since output is relayed by whole lines", () => {
-    const lines = makeLineSplitter();
+    const lines = makeLineSplitter("zeke-dev.example.test");
     const out = [
       ...lines.push("first line\nconnected to https://zeke-dev.exa"),
       ...lines.push("mple.test now\nlast"),
       ...lines.flush(),
-    ].map((line) => redactHostname(line, "zeke-dev.example.test"));
+    ];
     expect(out).toEqual(["first line", `connected to https://${hiddenAddress} now`, "last"]);
+  });
+
+  it("lets a line that never ends out in parts, never splitting the address unredacted", () => {
+    const hostname = "zeke-dev.example.test";
+    const lines = makeLineSplitter(hostname, 64);
+    const out: Array<string> = [];
+    // Every cut position across the address, in chunks of 7 characters.
+    const text = `${"x".repeat(50)}https://${hostname}/${"y".repeat(57)}${hostname}`.repeat(30);
+    for (let start = 0; start < text.length; start += 7) {
+      out.push(...lines.push(text.slice(start, start + 7)));
+    }
+    out.push(...lines.flush());
+    const joined = out.join("");
+    expect(out.length).toBeGreaterThan(1);
+    expect(joined.toLowerCase()).not.toContain(hostname);
+    // Each part is bounded: the cap and one chunk.
+    for (const part of out) {
+      expect(part.length).toBeLessThanOrEqual(64 + 7);
+    }
+    expect(joined).toBe(redactHostname(text, hostname));
   });
 });
 

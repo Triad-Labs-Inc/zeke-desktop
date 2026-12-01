@@ -153,23 +153,42 @@ const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&
 export const redactHostname = (text: string, hostname: string) =>
   hostname === "" ? text : text.replace(new RegExp(escapeRegExp(hostname), "gi"), hiddenAddress);
 
+/** The most of an unfinished line a splitter keeps before it lets part of it out. */
+export const maxPendingLength = 16 * 1024;
+
 /**
- * Splits a child's output into whole lines, so an address split across two
- * chunks is still redacted: `push` answers the complete lines so far and
- * keeps the rest, `flush` answers what is left when the output ends.
+ * Splits a child's output into whole lines with every mention of
+ * `hostname` redacted ({@link redactHostname}), so an address split across
+ * two chunks is still redacted: `push` answers the complete lines so far
+ * and keeps the rest, `flush` answers what is left when the output ends.
+ *
+ * A line that never ends is not kept whole: once more than `maxPending`
+ * characters wait, the splitter redacts them and lets all but the last
+ * `hostname.length - 1` out as a line of their own. Every mention lying
+ * wholly in what waits is redacted before the cut, and a mention the next
+ * chunk completes starts within the part kept, so no mention is ever let
+ * out in pieces.
  */
-export const makeLineSplitter = () => {
+export const makeLineSplitter = (hostname: string, maxPending = maxPendingLength) => {
   let pending = "";
+  const carry = Math.max(hostname.length - 1, 0);
   return {
     push: (chunk: string): ReadonlyArray<string> => {
       const lines = (pending + chunk).split("\n");
       pending = lines.pop() ?? "";
-      return lines;
+      const out = lines.map((line) => redactHostname(line, hostname));
+      if (pending.length > maxPending) {
+        const redacted = redactHostname(pending, hostname);
+        const cut = Math.max(redacted.length - carry, 0);
+        out.push(redacted.slice(0, cut));
+        pending = redacted.slice(cut);
+      }
+      return out;
     },
     flush: (): ReadonlyArray<string> => {
       const rest = pending;
       pending = "";
-      return rest === "" ? [] : [rest];
+      return rest === "" ? [] : [redactHostname(rest, hostname)];
     },
   };
 };
