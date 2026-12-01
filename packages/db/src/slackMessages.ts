@@ -143,7 +143,7 @@ export class SlackPersonGone extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("SlackPersonGone", {}) {}
 
-const placeOf = (linked: LinkedChannel, visibility: ChannelVisibility): SlackWritePlace => ({
+export const placeOf = (linked: LinkedChannel, visibility: ChannelVisibility): SlackWritePlace => ({
   workspaceId: linked.workspaceId,
   channelId: linked.channelId,
   visibility,
@@ -184,7 +184,7 @@ export const isSlackTsAfter = (a: string, b: string) => {
 const nobody = "";
 
 /** The scope the message helpers read with: the channel's ids, read as {@link nobody}. */
-const scopeOf = (linked: LinkedChannel): ChannelScope => ({
+export const scopeOf = (linked: LinkedChannel): ChannelScope => ({
   workspaceId: linked.workspaceId,
   channelId: linked.channelId,
   userId: nobody,
@@ -419,7 +419,8 @@ export const findSlackMessages = (
     return yield* mappedIn(drizzle, linked, wanted);
   }).pipe(Effect.withSpan("findSlackMessages"));
 
-const mappedIn = (
+/** The map's rows for `tses`, inside a write too. Shared with `slackHistory.ts`; not exported from the package. */
+export const mappedIn = (
   db: Transaction | ReturnType<typeof drizzleOf>,
   linked: LinkedChannel,
   tses: ReadonlyArray<string>,
@@ -462,8 +463,9 @@ const mappedIn = (
  * changes meanwhile either waits for this write to commit, so its rewrite
  * (`slackAuthors.ts`) finds the row, or commits first and is read here.
  * `matched_user_id` alone never decides: the member must be active.
+ * Shared with `slackHistory.ts`; not exported from the package.
  */
-const lockLinked = (
+export const lockLinked = (
   tx: Transaction,
   linked: LinkedChannel,
   seenTs: string | null,

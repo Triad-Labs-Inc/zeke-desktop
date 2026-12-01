@@ -25,6 +25,7 @@ import {
   slackMessages,
   slackWorkspaces,
 } from "./schema.ts";
+import { historyStatusOf, latestHistoryOf, type SlackHistoryStatus } from "./historyBand.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import { uuidShape, type WorkspaceMember, WorkspaceRoleNotAllowed } from "./workspaces.ts";
 import { cleanSlackText } from "./slackNames.ts";
@@ -114,6 +115,8 @@ export interface SlackChannelRow {
       readonly visibility: "public" | "private";
     } | null;
     readonly attention: SlackLinkAttention | null;
+    /** How its history copy stands (`historyBand.ts`), or `null` for none. */
+    readonly history: SlackHistoryStatus | null;
   } | null;
   /**
    * For a channel with no active link: why Zeke turned its link off
@@ -1542,6 +1545,7 @@ const selectChannelRows = (member: WorkspaceMember, filter: SQL | undefined, lim
             where ${earlierLinks.workspaceId} = ${slackChannels.workspaceId}
               and ${earlierLinks.slackChannelId} = ${slackChannels.slackChannelId}
               and ${earlierLinks.unlinkedReason} = 'now-private'))`,
+          history: sql<unknown>`case when ${slackLinks.id} is null then null else ${latestHistoryOf(slackLinks.id)} end`,
         })
         .from(slackChannels)
         .$dynamic(),
@@ -1575,6 +1579,7 @@ const selectChannelRows = (member: WorkspaceMember, filter: SQL | undefined, lim
                     }
                   : null,
               attention: attentionOf(row),
+              history: historyStatusOf(row.history),
             },
       unlinkedReason: row.unlinkedNowPrivate ? ("now-private" as const) : null,
     }));

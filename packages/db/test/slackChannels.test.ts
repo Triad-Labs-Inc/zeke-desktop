@@ -439,7 +439,7 @@ describe("linking", () => {
           const created = listed.find((entry) => entry.id === made.channelId);
           assert.strictEqual(created?.name, "hiring-team");
           assert.strictEqual(created?.visibility, "private");
-          assert.deepStrictEqual(created?.slack, { channelName: "Hiring Team" });
+          assert.deepStrictEqual(created?.slack, { channelName: "Hiring Team", history: null });
           assert.isNull(listed.find((entry) => entry.isGeneral)?.slack);
 
           // The link commits with no boundary: the server reads it next.
@@ -476,6 +476,8 @@ describe("linking", () => {
             id: made.linkId,
             channel: { id: made.channelId, name: "hiring-team", visibility: "private" },
             attention: null,
+            // A boundary older than 180 days leaves nothing to copy.
+            history: null,
           });
           // The member is in the new channel, so the private row is theirs to see.
           assert.deepStrictEqual(
@@ -1172,7 +1174,7 @@ describe("channel events", () => {
           assert.isNull(row.link?.attention);
           assert.deepStrictEqual(
             (yield* listChannelsOf(owner)).find((entry) => entry.id === made.channelId)?.slack,
-            { channelName: "recruiting" },
+            { channelName: "recruiting", history: null },
           );
 
           const unknown = yield* applySlackChannelEvent({
