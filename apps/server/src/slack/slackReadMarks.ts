@@ -43,7 +43,11 @@ import type { SlackWork } from "./slackWork.ts";
  *    person who read further in Slack keeps it, never moved back; a 429 or
  *    a pause there skips the mark, never marking blind; once an answer
  *    to a member of the channel carries no `last_read`, that workspace's
- *    marks go only by what Zeke set (`withoutLastRead`);
+ *    marks go only by what Zeke set (`withoutLastRead`), and a person Zeke
+ *    never marked is not marked at all (nothing says where Slack's cursor
+ *    is); a `last_read` that does not read skips the mark; someone not in
+ *    the Slack channel (`is_member: false`, `not_in_channel`) waits an
+ *    hour;
  * 3. marks (`conversations.mark`).
  *
  * Slack's `Retry-After` pauses the method for every consumer
@@ -91,6 +95,13 @@ export interface SlackReadMarksDeps {
 /** How long a mark waits when Slack is out of reach. */
 const unavailableWaitSeconds = 60;
 
+/**
+ * How long a person and channel wait when they are not in the Slack
+ * channel (`is_member: false`, or `not_in_channel`): an hour, so reads
+ * meanwhile spend no Tier 3 call on a refusal.
+ */
+const notInChannelWaitSeconds = 60 * 60;
+
 /** The most lost marks one hourly sweep sends again. */
 const sweepReadMarks = 200;
 
@@ -113,6 +124,7 @@ export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
 
   type Step = { readonly kind: "done" } | { readonly kind: "wait"; readonly seconds: number };
   const done: Step = { kind: "done" };
+  const outOfChannel: Step = { kind: "wait", seconds: notInChannelWaitSeconds };
 
   /** A Slack failure as the mark's next step (a rate limit is saved for every consumer first). */
   const stepOf = (
@@ -128,6 +140,9 @@ export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
       }
       if (Predicate.isTagged(failure, "SlackUnavailable")) {
         return { kind: "wait", seconds: unavailableWaitSeconds } as const;
+      }
+      if (Predicate.isTagged(failure, "SlackNotInChannel")) {
+        return outOfChannel;
       }
       yield* Effect.logInfo("A read mark in Slack was not made: Slack refused it.");
       return done;
@@ -161,6 +176,10 @@ export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
         return done;
       }
       const readsCursor = !withoutLastRead.has(key.workspaceId);
+      if (!readsCursor && facts.markedTs === null) {
+        // Slack's cursor is not known and Zeke set none: a mark could move it back.
+        return done;
+      }
       const paused = Math.max(
         readsCursor ? yield* run(slackPauseLeft(key.workspaceId, "conversations.info")) : 0,
         yield* run(slackPauseLeft(key.workspaceId, "conversations.mark")),
@@ -176,6 +195,10 @@ export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
         if (Result.isFailure(info)) {
           return yield* stepOf(key, "conversations.info", info.failure);
         }
+        if (info.success.isMember === false) {
+          // Slack would refuse the mark: the person is not in the channel there.
+          return outOfChannel;
+        }
         const slackAt = info.success.lastRead;
         if (slackAt === null) {
           // Slack gives `last_read` only to a member: a non-member's answer
@@ -183,7 +206,14 @@ export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
           if (info.success.isMember === true) {
             withoutLastRead.add(key.workspaceId);
           }
-        } else if (isSlackTs(slackAt) && !isSlackTsAfter(targetTs, slackAt)) {
+          if (facts.markedTs === null) {
+            // Slack's cursor is not known and Zeke set none: never mark blind.
+            return done;
+          }
+        } else if (!isSlackTs(slackAt)) {
+          // A cursor that does not read is no cursor: never mark blind.
+          return done;
+        } else if (!isSlackTsAfter(targetTs, slackAt)) {
           // The person read this far in Slack already: Zeke never moves it back.
           yield* run(
             saveSlackReadMark(key, { slackUserId: account.slackUserId, ts: slackAt, called: true }),

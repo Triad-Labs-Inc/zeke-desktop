@@ -28,7 +28,8 @@ import { activeMember, uuidShape } from "./workspaces.ts";
  * Slack message they read in Zeke.
  *
  * - The mark route adds nothing but its one statement's answer
- *   (`slackReadMark`) and, when it says so, one queue message of ids
+ *   (`slackReadMark`: the position moved and the channel may need a
+ *   mark) and, when it says so, one queue message of ids
  *   (workspace, channel, person). Everything else happens here, on the
  *   queue.
  * - One call per person and channel per `slackReadMarkSpacingSeconds`:
@@ -37,9 +38,12 @@ import { activeMember, uuidShape } from "./workspaces.ts";
  *   is dropped; the promised one reads the position as it is when it runs,
  *   so the newest read wins. The first mark after a quiet time waits
  *   `slackReadMarkDelaySeconds`, as Slack asks.
- * - What is marked ({@link readSlackReadMarkFacts}): the newest Slack
- *   message at or below the person's read position, among the main-list
- *   messages of the channel that the map holds for its link (so only
+ * - What is marked ({@link readSlackReadMarkFacts}): the newest top-level
+ *   Slack message at or below the person's read position (a reply also
+ *   sent to the channel counts as read and as unread, but is never the
+ *   target: `conversations.mark` documents a message's `ts`, and Slack's
+ *   documents never say a reply's works for the channel's cursor), among
+ *   the main-list messages of the channel that the map holds for its link (so only
  *   messages that exist in Slack; copied history counts) and that are not
  *   deleted, and strictly before every such message past the position: a
  *   message Slack has at an earlier `ts` that Zeke numbered later (it
@@ -311,7 +315,8 @@ export const readSlackReadMarkFacts = (
               and not (slack_channel.is_private and channel.visibility = 'public')
           ),
           read_rows as (
-            select ${messages.id} as id from ${messages}, person
+            select ${messages.id} as id, ${messages.parentMessageId} is null as top_level
+            from ${messages}, person
             where ${messages.channelId} = ${key.channelId}::uuid
               and ${isMainListRow}
               and ${messages.sequence} <= person.position
@@ -341,6 +346,7 @@ export const readSlackReadMarkFacts = (
             join slack_messages as mapped on mapped.message_id = read_rows.id
             join synced on mapped.slack_channel_id = synced.slack_channel_id
             where mapped.channel_id = ${key.channelId}::uuid
+              and read_rows.top_level
               and ((select ts from first_unread) is null
                 or mapped.slack_ts::numeric < (select ts from first_unread))
               -- A full window past the position may hide an earlier unread one.
