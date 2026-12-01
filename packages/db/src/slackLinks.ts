@@ -57,11 +57,14 @@ import {
  *   normal channel. Disconnecting the workspace, by an admin or by Slack,
  *   unlinks every channel (`unlinkAllSlackLinks`).
  *
- * Lock order (the one beside `lockMemberRows` in `workspaces.ts`): member
- * rows, then a channel row, then the workspace's Slack lock, then the
- * `slack_workspaces` row (shared) and Slack rows. A link to an existing
- * channel takes its channel row through `lockChannel`; a new channel's
- * row is its own, so nobody else waits for it.
+ * Lock order: the one list in the header of `slackConnections.ts`. A
+ * link takes member rows, then (to an existing channel) its channel row
+ * through `lockChannel`, then the workspace's Slack lock, then the
+ * `slack_workspaces` row shared, then its `slack_links` row (whose insert
+ * takes a share lock on its `slack_channels` row). A new channel's row is
+ * its own, so nobody else waits for it. An unlink takes the member row,
+ * the Slack lock and the link. A disconnect, by an admin or by Slack,
+ * unlinks after the workspace's row and its accounts.
  *
  * Exception to design decision 1: {@link findLinkedChannel} builds a
  * {@link LinkedChannel} for a signed Slack event, whose ids are only

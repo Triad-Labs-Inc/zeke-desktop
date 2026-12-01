@@ -21,6 +21,7 @@ import {
   listChannelsOf,
   listDueSlackChannelsReads,
   listSlackChannels,
+  markSlackAccountDead,
   markSlackAppUninstalled,
   NoChannelAccess,
   pauseSlackChannelsRead,
@@ -675,6 +676,73 @@ describe("unlinking", () => {
       ),
     timeout,
   );
+
+  it.live(
+    "every link when Slack says the workspace's last token is dead, and none of another Slack workspace stays",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          yield* readUsual(team);
+          const owner = yield* team.memberOf(team.owner);
+          const made = yield* linkSlackChannel(owner, {
+            slackChannelRowId: rowNamed(yield* tabOf(team, team.owner), "design").id,
+            target: { kind: "new" },
+            boundaryTs: null,
+          });
+          const dead = yield* markSlackAccountDead({
+            workspaceId: team.workspaceId,
+            userId: team.owner,
+            tokenIv: fakeToken.iv,
+            reason: "slack",
+          });
+          assert.isTrue(dead.workspaceDisconnected);
+          assert.isNull(
+            (yield* listChannelsOf(owner)).find((entry) => entry.id === made.channelId)?.slack,
+          );
+          assert.isUndefined(
+            yield* findLinkedChannel({ teamId: team.teamId, slackChannelId: "C0000DES01" }),
+          );
+
+          // Connected to another Slack workspace: the old one's channels,
+          // their read and their links go; the Zeke channel stays.
+          const otherTeamId = newTeamId();
+          const stateHash = `state-${crypto.randomUUID()}`;
+          yield* startSlackConnectAttempt(owner, {
+            purpose: "workspace",
+            desktopBuild: "development",
+            stateHash,
+          });
+          const spent = yield* spendSlackConnectState(stateHash);
+          const finishCodeHash = `finish-${crypto.randomUUID()}`;
+          yield* holdSlackConnectResult(spent?.attemptId ?? "", {
+            slackTeamId: otherTeamId,
+            slackTeamName: "Other Example",
+            slackUserId: "U0000OTH01",
+            scopes: "channels:read,groups:read",
+            token: fakeToken,
+            finishCodeHash,
+          });
+          yield* finishSlackConnect(yield* team.memberOf(team.owner), finishCodeHash);
+          assert.deepStrictEqual(yield* tabOf(team, team.owner), []);
+          const drizzle = drizzleOf(yield* Database);
+          const links = yield* drizzle
+            .select({ id: slackLinks.id })
+            .from(slackLinks)
+            .where(eq(slackLinks.workspaceId, team.workspaceId));
+          assert.deepStrictEqual(links, []);
+          const [nextRead] = yield* drizzle
+            .select({ due: slackChannelReads.due, phase: slackChannelReads.phase })
+            .from(slackChannelReads)
+            .where(eq(slackChannelReads.workspaceId, team.workspaceId));
+          assert.deepStrictEqual(nextRead, { due: true, phase: "list" });
+          assert.isDefined(
+            (yield* listChannelsOf(owner)).find((entry) => entry.id === made.channelId),
+          );
+        }),
+      ),
+    timeout,
+  );
 });
 
 describe("needing attention", () => {
@@ -801,6 +869,15 @@ describe("channel events", () => {
             event: { kind: "renamed", slackChannelId: "C0000NEW01", name: "brand-new" },
           });
           assert.deepStrictEqual(unknown, {
+            workspaceId: team.workspaceId,
+            changed: false,
+            readDue: true,
+          });
+          const unknownId = yield* applySlackChannelEvent({
+            teamId: team.teamId,
+            event: { kind: "idChanged", oldChannelId: "G0000OLD01", newChannelId: "C0000OLD01" },
+          });
+          assert.deepStrictEqual(unknownId, {
             workspaceId: team.workspaceId,
             changed: false,
             readDue: true,

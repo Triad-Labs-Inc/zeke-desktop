@@ -2796,22 +2796,25 @@ the steps are the header of
 - A Slack workspace connects to one Zeke workspace at a time (the partial
   unique index on `slack_workspaces`), since events are routed by team.
 - A Slack write takes the workspace's Slack lock (`lockSlackOf`, an
-  advisory lock) after its member rows (the actor's; an admin's choice
-  of a member in the People tab locks that member's row in the same
-  statement, in user id order, so a removal cannot slip between the
-  check and the match) and before any Slack row:
-  the first connection has no `slack_workspaces` row to lock, and two
-  admins finishing at once for two Slack workspaces would each find none.
-  Its place in the lock order is beside `lockMemberRows` in
-  `packages/db/src/workspaces.ts`; after it, every Slack write takes
-  attempts (all it needs in one statement, in `id` order, whatever they
-  hold), then the `slack_workspaces` row, then `slack_accounts`, then the
-  revocation queue (the header of `slackConnections.ts`). A member's
-  leaving takes the person's attempts before their account too: a
-  disconnect, an event or the sweep can hold them without the member
-  row. The sweep locks the attempts with and without a token together:
-  one statement per kind locked a person's attempts out of `id` order
-  and deadlocked with that person's removal.
+  advisory lock) after its member rows and before any Slack row: the
+  first connection has no `slack_workspaces` row to lock, and two admins
+  finishing at once for two Slack workspaces would each find none. The
+  one combined lock order is the list in the header of
+  `slackConnections.ts`: member rows (the actor's, plus for an admin's
+  choice in the People tab the chosen member's, in the same statement,
+  so a removal cannot slip between the check and the match), a channel
+  row (only a link to an existing channel, through `lockChannel`), the
+  Slack lock, attempts (all a write needs in one statement, in `id`
+  order, whatever they hold), `slack_workspaces`, `slack_accounts`,
+  `slack_people_reads`, `slack_people`, `slack_channel_reads`,
+  `slack_channels`, `slack_channel_members`, `slack_links`, the
+  revocation queue. A write skips steps, never goes back; no channel
+  write takes the Slack lock. A member's leaving takes the person's
+  attempts before their account too: a disconnect, an event or the sweep
+  can hold them without the member row. The sweep locks the attempts
+  with and without a token together: one statement per kind locked a
+  person's attempts out of `id` order and deadlocked with that person's
+  removal.
 - A token that leaves our rows moves to `slack_tokens_to_revoke` in the
   same transaction, still encrypted for its row: a disconnect's, a
   refused finish's (`endSlackConnectAttempt`), a finish replacing another
@@ -2850,8 +2853,8 @@ the steps are the header of
   Slack, so a test's sweep keeps to its own workspaces (`sweepOnly` in
   `Slack.fromDatabase`, the `onlyWorkspaceIds` of the sweep's `@zeke/db`
   operations): one file's sweep otherwise takes another's expired
-  attempts, queued tokens or due read of people, and the second test
-  fails now and then in `pnpm check` only.
+  attempts, queued tokens or due read of people or channels, and the
+  second test fails now and then in `pnpm check` only.
 - Every change tells the workspace's room `SlackChanged`, from our rows'
   workspace id only (`tellSlackChanged`, `tellSlackChangedAfter` for an
   event's write or a read of people). Nothing is added to sending or
@@ -2964,15 +2967,17 @@ the steps are the header of
   the role read with the request before any Slack call and again, locked,
   in the write. Before the write the server reads the Slack channel's
   newest `ts` (`conversations.history`, `limit=1`) with a connected token
-  that can read it, as the link's `boundary_ts`. A link write locks
-  member rows, then the channel row (an existing channel, through
-  `lockChannel`), then the Slack lock, then `slack_workspaces` shared, so
-  an uninstall waits for it and then unlinks it. A Slack write that takes
-  a channel row takes it before the Slack lock.
+  that can read it, through `withStoredToken` like every call with a
+  stored token, as the link's `boundary_ts`. A link write holds
+  `slack_workspaces` shared, so an uninstall waits for it and then
+  unlinks it (the lock order above).
 - Unlinking keeps the channel and its messages and the row (so linking
   the same two again keeps `last_seen_ts`). Disconnecting the workspace,
-  by an admin or by Slack, unlinks every channel in the same transaction
-  (`unlinkAllSlackLinks`).
+  by an admin or by Slack (an uninstall, or its last token found dead in
+  `markSlackAccountDead`), unlinks every channel in the same transaction
+  (`unlinkAllSlackLinks`). Connecting it to another Slack workspace than
+  before deletes the old one's channels with their links
+  (`forgetSlackChannelsOf`), as it does the people.
 - `GET channels` reads each channel's active link and its Slack name in
   its one statement, both through indexes (`channelListQuery`, with a
   plan test), at most one link per channel.
@@ -2987,10 +2992,6 @@ the steps are the header of
   `group_left` (the leaver is the event's authorization). Slack documents
   `group_archive` and the unarchives for RTM only, so they are read from
   `message` events of those subtypes (`channelEventOf` in `slackRoutes.ts`).
-- The tests' sweep takes only the team's own workspaces
-  (`sweepsWorkspace` in `slackTestTeam.ts`): every test file shares one
-  database, and a read with another file's stand-in ends its tokens. A
-  test that needs a read to go on uses Refresh.
 
 ### Slack in the desktop app
 

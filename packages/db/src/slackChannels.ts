@@ -74,10 +74,12 @@ import {
  * ids only.
  *
  * Every write that changes these rows takes the workspace's Slack lock
- * (`lockSlackOf`) first, after the actor's member row if any, so it never
- * waits on another Slack write in a different order. The lease's
- * one-statement steps (claim, pause, release, the sweep's due reads) take
- * a `slack_channel_reads` row alone.
+ * (`lockSlackOf`) first, after the actor's member row if any, then the
+ * `slack_channel_reads` row, `slack_channels` rows and
+ * `slack_channel_members` rows in that order (the one list in the header
+ * of `slackConnections.ts`). The lease's one-statement steps (claim,
+ * pause, release, the sweep's due reads) take a `slack_channel_reads` row
+ * alone.
  */
 
 /** A channel as the server read it from Slack, before it is stored. */
@@ -246,6 +248,19 @@ export const markSlackChannelsReadDue = (tx: Transaction, workspaceId: string) =
     .values({ workspaceId, due: true, phase: "list" })
     .onConflictDoUpdate({ target: slackChannelReads.workspaceId, set: freshRead })
     .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+
+/**
+ * Inside the transaction that connects the workspace to another Slack
+ * workspace than before: the old one's channels go, with the read's
+ * state, who is in each and their links (`slack_channel_members` and
+ * `slack_links` cascade from `slack_channels`). Unlinking first would
+ * change nothing: the rows go either way. The next read starts afresh.
+ */
+export const forgetSlackChannelsOf = (tx: Transaction, workspaceId: string) =>
+  Effect.gen(function* () {
+    yield* tx.delete(slackChannelReads).where(eq(slackChannelReads.workspaceId, workspaceId));
+    yield* tx.delete(slackChannels).where(eq(slackChannels.workspaceId, workspaceId));
+  }).pipe(Effect.mapError(toDatabaseError));
 
 /**
  * Refresh from Slack: an owner or admin (`canManageSlack`) makes a read of
@@ -818,6 +833,17 @@ export const applySlackChannelEvent = (input: {
           case "shared":
             return yield* known(yield* setField(event.slackChannelId, { isShared: event.shared }));
           case "idChanged": {
+            const [old] = yield* tx
+              .select({ id: slackChannels.id })
+              .from(slackChannels)
+              .where(channelOf(workspaceId, event.oldChannelId))
+              .pipe(Effect.mapError(toDatabaseError));
+            if (old === undefined) {
+              // Unknown here: the read finds it under its new id. Marked
+              // before any channel row is locked (the lock order).
+              yield* markDue(tx, workspaceId);
+              return outcome(false, true);
+            }
             const [taken] = yield* tx
               .select({ id: slackChannels.id })
               .from(slackChannels)
@@ -844,13 +870,13 @@ export const applySlackChannelEvent = (input: {
                 .where(channelOf(workspaceId, event.newChannelId))
                 .pipe(Effect.mapError(toDatabaseError));
             }
-            const moved = yield* setField(event.oldChannelId, {
-              slackChannelId: event.newChannelId,
-              isShared: true,
-            });
-            return moved
-              ? outcome(true)
-              : yield* markDue(tx, workspaceId).pipe(Effect.as(outcome(false, true)));
+            // Under the Slack lock the row read above is still there.
+            return outcome(
+              yield* setField(event.oldChannelId, {
+                slackChannelId: event.newChannelId,
+                isShared: true,
+              }),
+            );
           }
           default: {
             const [account] = yield* tx

@@ -243,20 +243,21 @@ export const findWorkspaceMember = (input: {
  * insert takes a share lock on the channel row it already holds and on the
  * author's `users` row, which no write in this package locks.
  *
- * The Slack writes (`slackConnections.ts`, `slackPeople.ts`) lock the
- * actor's member row (step 2; an admin's choice of a member in the People
- * tab locks that member's row too, in the same statement), then the
- * workspace's Slack lock (`lockSlackOf` in `slackLock.ts`, a Postgres
- * advisory lock keyed by the workspace), then their Slack rows in the
- * order `slackConnections.ts`'s header gives. Only those writes take the
- * Slack lock, and each takes it after its member rows and never waits for
- * another member row while holding it (its `slack_accounts` insert takes a share
- * lock on the actor's own row, already held), so a write that locks member
- * rows can never wait in a circle with it. It sits after step 2, not
- * before, so a Slack write never holds it while waiting for a member row
- * that a removal holds. A Slack write that also takes a channel row (a
- * link, `slackLinks.ts`) takes it before the Slack lock, after its member
- * rows, and no channel write takes the Slack lock. Leaving and being removed delete the person's
+ * The Slack writes (`slackConnections.ts`, `slackPeople.ts`,
+ * `slackChannels.ts`, `slackLinks.ts`) lock their member rows (step 2:
+ * the actor's, and for an admin's choice of a member in the People tab
+ * that member's too, in the same statement), then, for a link to an
+ * existing channel only, its channel row (step 3, through `lockChannel`),
+ * then the workspace's Slack lock (`lockSlackOf` in `slackLock.ts`, a
+ * Postgres advisory lock keyed by the workspace), then their Slack rows:
+ * the one combined list is in the header of `slackConnections.ts`. Only
+ * those writes take the Slack lock, and none waits for a member or
+ * channel row while holding it (inserts take share locks on rows the
+ * write already holds, or created), so a write that locks member or
+ * channel rows can never wait in a circle with it. It sits after steps 2
+ * and 3, not before, so a Slack write never holds it while waiting for a
+ * member row that a removal holds, or a channel row a send holds. Leaving
+ * and being removed delete the person's
  * Slack rows after their member row (`takeSlackTokensOf`), as the foreign
  * keys would. A disconnect, Slack's events and the sweep lock those same
  * rows without the person's member row, so `takeSlackTokensOf` takes them

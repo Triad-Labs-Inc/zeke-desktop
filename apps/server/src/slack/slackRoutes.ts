@@ -167,13 +167,8 @@ const disconnectOwn = (rawWorkspaceId: string) =>
  * Runs a read of Slack's people or channels after the answer, and tells
  * the room if it changed anything.
  */
-const readInBackground = (
-  workspaceId: string,
-  read: Effect.Effect<{ readonly ended: boolean }>,
-) =>
-  tellSlackChangedAfter(
-    read.pipe(Effect.map((outcome) => (outcome.ended ? [workspaceId] : []))),
-  );
+const readInBackground = (workspaceId: string, read: Effect.Effect<{ readonly ended: boolean }>) =>
+  tellSlackChangedAfter(read.pipe(Effect.map((outcome) => (outcome.ended ? [workspaceId] : []))));
 
 /**
  * The people's read, then the channels', one after the other in the
