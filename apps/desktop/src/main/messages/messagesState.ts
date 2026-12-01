@@ -1,4 +1,5 @@
 import type {
+  Message,
   MessageFileView,
   MessagesStatus,
   MessageViewEncoded,
@@ -6,6 +7,7 @@ import type {
   RevealMessageView,
 } from "@zeke/shared";
 import { slackReplierPersonId } from "@zeke/shared/threadSummaries";
+import { DateTime } from "effect";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import type { ChannelOnScreen } from "../channels/channelLists.ts";
 import type { SequenceSpan } from "../cache/messageRuns.ts";
@@ -78,6 +80,15 @@ export interface ChannelMessages {
    * own tombstones.
    */
   readonly dropped: ReadonlyMap<number, string>;
+  /**
+   * The person's messages of this channel deleted in Zeke whose delete did
+   * not reach Slack (a deleted message read with `slackNotSent`), by id:
+   * when each was sent. The window lists them ("Not deleted in Slack"),
+   * with Try again, since a deleted message shows nowhere else. Only for
+   * this stay of the channel on screen, from what was read meanwhile (the
+   * catch-up of changes reads the stamp of a failed delete).
+   */
+  readonly slackNotDeleted: ReadonlyMap<string, string>;
   /**
    * What a notification's click asks the window to do once
    * (`revealMessage` in `messageLists.ts`); it goes with the channel.
@@ -431,4 +442,32 @@ export const markOffline = (
     next.delete(accountId);
   }
   return { ...state, offline: next };
+};
+
+/**
+ * `held` (`ChannelMessages.slackNotDeleted`) after reading `messages`: a
+ * deleted message read with `slackNotSent` joins it, any other read of
+ * one of its messages (Try again took it back to the queue, or Slack took
+ * the delete) leaves it. The same map when nothing changes.
+ */
+export const withSlackNotDeleted = (
+  held: ReadonlyMap<string, string>,
+  messages: ReadonlyArray<Message>,
+): ReadonlyMap<string, string> => {
+  let next: Map<string, string> | undefined;
+  for (const message of messages) {
+    const notDeleted =
+      message.deletedAt !== undefined &&
+      message.deletedAt !== null &&
+      message.slackNotSent === true;
+    const has = (next ?? held).has(message.id);
+    if (notDeleted && !has) {
+      next ??= new Map(held);
+      next.set(message.id, DateTime.formatIso(message.createdAt));
+    } else if (!notDeleted && has) {
+      next ??= new Map(held);
+      next.delete(message.id);
+    }
+  }
+  return next ?? held;
 };

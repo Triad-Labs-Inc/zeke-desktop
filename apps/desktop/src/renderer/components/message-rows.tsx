@@ -243,11 +243,14 @@ export function MessageRows({
     const canEdit = offersEdit(message, deletes);
     const canDelete = deleteAsOf(message, deleting.moderates) !== null;
     // A message from Slack is changed from Zeke only by its own Slack
-    // author (`canEdit`, which Zeke then sends to Slack as them); a
-    // moderator's Delete shows off, with the reason (`deleteAsOf` is off).
+    // author while the channel is synced (`canEdit`, which Zeke then sends
+    // to Slack as them). Otherwise the More menu shows what the person
+    // would do, off, with "Change it in Slack": its own author once the
+    // channel is no longer synced (the main process turned `canEdit` off),
+    // and a moderator (`deleteAsOf` is off for it).
     const fromSlack = message.fromSlack === true;
-    const editInSlack = false;
-    const deleteInSlack = fromSlack && !message.isOwn && deleting.moderates;
+    const editInSlack = fromSlack && message.isOwn && !message.canEdit;
+    const deleteInSlack = fromSlack && !canDelete && (message.isOwn || deleting.moderates);
     return message.event === null ? (
       <MessageRow
         key={message.id}

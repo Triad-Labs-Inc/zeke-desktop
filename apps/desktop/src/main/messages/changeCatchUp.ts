@@ -19,7 +19,7 @@ import { hasDeleteOut, withoutMessagesGone } from "./messageDeletes.ts";
 import { hasEditOut } from "./messageEdits.ts";
 import { hasReactionOut, withoutFailuresOf } from "./messageReactions.ts";
 import { type StartedMessagesLoad, startNewestLoad, withSummariesFrom } from "./messageLists.ts";
-import { heldMessage, type MessagesState } from "./messagesState.ts";
+import { heldMessage, type MessagesState, withSlackNotDeleted } from "./messagesState.ts";
 import {
   type DroppedMessages,
   mergeBySequence,
@@ -422,7 +422,9 @@ const withChangedCopies = (
   const lateAdded = channel.lateAdded + late.listed.length;
   const gone = withoutMessagesGone(heard, key, droppedIds);
   const reactionFailures = withoutFailuresOf(heard.reactionFailures, key, droppedIds);
+  const slackNotDeleted = withSlackNotDeleted(channel.slackNotDeleted, messages);
   if (
+    slackNotDeleted === channel.slackNotDeleted &&
     listed === channel.messages &&
     changesKnown === channel.changesKnown &&
     dropped === channel.dropped &&
@@ -439,7 +441,15 @@ const withChangedCopies = (
     edits: gone.edits,
     deletes: gone.deletes,
     reactionFailures,
-    channel: { ...channel, messages: listed, changesKnown, dropped, hasOlder, lateAdded },
+    channel: {
+      ...channel,
+      messages: listed,
+      changesKnown,
+      dropped,
+      hasOlder,
+      lateAdded,
+      slackNotDeleted,
+    },
     thread: nextThread,
   };
 };

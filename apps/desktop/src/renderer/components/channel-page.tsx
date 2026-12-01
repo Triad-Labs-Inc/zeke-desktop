@@ -40,7 +40,13 @@ import { newLineIn, notifySettingIn, setChannelNotify } from "../lib/useUnread.t
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
-import { isSlackLocked, SlackConnectBar, slackLockedReason } from "./slack-connect-bar.tsx";
+import {
+  isSlackLocked,
+  isSyncedWithSlack,
+  SlackConnectBar,
+  slackLockedReason,
+} from "./slack-connect-bar.tsx";
+import { SlackNotDeletedList } from "./slack-not-sent.tsx";
 import { ChannelPeopleButton } from "./channel-people.tsx";
 import { BrowseChannelsButton } from "./channel-browse.tsx";
 import {
@@ -199,6 +205,7 @@ export function ChannelPage({
     canPostInChannel(channel) &&
     (conversation === undefined || canPostInConversation(conversation.conversation));
   const shownMessages = channel === undefined ? undefined : messagesOf(messages, entry, channel);
+  const slackActions = useSlackRetry(messages, entry, channel);
   const thread = shownMessages?.thread ?? null;
   const mainEditing = useMessageEditing(channel === undefined ? "" : channelKey(entry, channel));
   // A channel synced with Slack takes writes only from someone whose own
@@ -206,9 +213,7 @@ export function ChannelPage({
   // and Edit, Delete and reacting are off with the same reason.
   const slackView = slackOf(slack.view, entry.accountId, entry.workspace.id);
   const slackLocked =
-    canPost &&
-    conversation === undefined &&
-    isSlackLocked(channel?.slack !== undefined && channel.slack !== null, slackView);
+    canPost && conversation === undefined && isSlackLocked(isSyncedWithSlack(channel), slackView);
   const editBlocked = slackLocked
     ? slackLockedReason
     : editBlockedReason(shownMessages?.editAvailability, shownLive?.connection === "reconnecting");
@@ -355,6 +360,10 @@ export function ChannelPage({
                   mentions={composerMentions}
                 />
               </div>
+              <SlackNotDeletedList
+                rows={shownMessages?.slackNotDeleted ?? []}
+                onRetry={slackActions.retrySlackSync}
+              />
               {postingBar ?? (
                 <MessageComposer
                   key={`text box ${channelKey(entry, channel)}`}
@@ -841,5 +850,29 @@ function LeaveChannelDialog({
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
+  );
+}
+
+/**
+ * Try again for what did not reach Slack in the channel on screen, naming
+ * the channel, so a press after it changed does nothing to another.
+ */
+function useSlackRetry(
+  messages: MessagesController,
+  entry: AccountWorkspace,
+  channel: ChannelEntry | undefined,
+) {
+  const { act } = messages;
+  const { accountId } = entry;
+  const workspaceId = entry.workspace.id;
+  const channelId = channel?.id;
+  return useMemo(
+    () => ({
+      retrySlackSync: (messageId: string) =>
+        channelId === undefined
+          ? Promise.resolve(undefined)
+          : act(() => window.zeke.retrySlackSync(accountId, workspaceId, channelId, messageId)),
+    }),
+    [act, accountId, workspaceId, channelId],
   );
 }

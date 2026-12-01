@@ -7,6 +7,7 @@ import type {
   SlackViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
+import { slackMessageRefusal } from "@zeke/shared/workspacePermissions";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import { slackLockedReason } from "../src/renderer/components/slack-connect-bar.tsx";
@@ -217,6 +218,91 @@ describe("what did not reach Slack", () => {
         name: "retrySlackSync",
         arguments: [adaAccount.id, engineId, "c-general", "m-1"],
       },
+    ]);
+  });
+});
+
+/** The channels view with general's Slack side not synced any more (archived in Slack, say). */
+const notSyncedChannels: ChannelsViewEncoded = {
+  ...channels,
+  workspace: {
+    ...channels.workspace!,
+    channels: channels.workspace!.channels.map((channel) => ({
+      ...channel,
+      slack: { channelName: "general", history: null, synced: false },
+    })),
+  },
+};
+
+describe("a channel whose Slack side is not synced any more", () => {
+  it("keeps the usual box, and the own author's message from Slack says to change it in Slack", async () => {
+    const user = userEvent.setup();
+    stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels: notSyncedChannels,
+      // The main process turned `canEdit` off for it (`withSlackEditsOff`).
+      messages: messages([{ ...own("Written in Slack", false), fromSlack: true, canEdit: false }]),
+      slack: slack(null),
+    });
+    render(<App />);
+    expect(await screen.findByRole("textbox", { name: "Message #general" })).toBeTruthy();
+    expect(screen.queryByText(slackLockedReason)).toBeNull();
+    const list = screen.getByRole("region", { name: "Messages in #general" });
+    const row = within(list).getAllByRole("listitem")[0]!;
+    await user.hover(row);
+    const bar = within(row).getByRole("toolbar", { name: "Message actions" });
+    await user.click(within(bar).getByRole("button", { name: "More" }));
+    const menu = await screen.findByRole("menu");
+    const items = within(menu).getAllByRole("menuitem");
+    expect(items.map((item) => item.textContent)).toEqual([
+      `Edit message, ${slackMessageRefusal}`,
+      "Copy text",
+      `Delete message…, ${slackMessageRefusal}`,
+    ]);
+    expect(items.map((item) => item.getAttribute("aria-disabled"))).toEqual(["true", null, "true"]);
+  });
+
+  it("caps the box at Slack's 4,000 characters only while synced", async () => {
+    const user = userEvent.setup();
+    stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels,
+      messages: messages([]),
+      slack: slack("connected"),
+    });
+    render(<App />);
+    const box = await screen.findByRole("textbox", { name: "Message #general" });
+    await user.click(box);
+    await user.paste("a".repeat(4001));
+    expect(screen.getByRole("alert").textContent).toBe("This message is 1 character too long.");
+  });
+});
+
+describe("deletes Slack did not take", () => {
+  it("are listed above the box, Not deleted in Slack, each with Try again", async () => {
+    const user = userEvent.setup();
+    const shown = messages([]);
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces,
+      channels,
+      messages: {
+        ...shown,
+        channel: {
+          ...shown.channel!,
+          slackNotDeleted: [{ messageId: "m-gone", sentAt: "2026-11-25T10:00:00.000Z" }],
+        },
+      },
+      slack: slack("connected"),
+    });
+    render(<App />);
+    const list = await screen.findByRole("region", { name: "Not deleted in Slack" });
+    expect(list.textContent).toContain("A message you deleted");
+    await user.click(within(list).getByRole("button", { name: "Try again" }));
+    expect(zeke.messageCalls.filter((call) => call.name === "retrySlackSync")).toEqual([
+      { name: "retrySlackSync", arguments: [adaAccount.id, engineId, "c-general", "m-gone"] },
     ]);
   });
 });

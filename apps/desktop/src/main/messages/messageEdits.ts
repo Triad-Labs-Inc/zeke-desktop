@@ -1,4 +1,6 @@
 import {
+  SlackAccountNeeded,
+  SlackTextTooLong,
   ChannelNotFound,
   ConversationPersonGone,
   InvalidWorkspaceRequest,
@@ -283,7 +285,10 @@ export const classifyMessageChangeFailure = (
   if (failure instanceof MessageNotFound) {
     return { kind: "gone" };
   }
-  if (failure instanceof WorkspaceActionNotAllowed) {
+  // Their own Slack account is not connected in a channel synced with
+  // Slack: they may not change it now, and the window says why where Edit,
+  // Delete and reacting are.
+  if (failure instanceof WorkspaceActionNotAllowed || failure instanceof SlackAccountNeeded) {
     return { kind: "failed", problem: "not-allowed" };
   }
   if (failure instanceof ChannelNotFound || failure instanceof WorkspaceNotFound) {
@@ -297,7 +302,7 @@ export const classifyEditFailure = (failure: EditMessageFailure): EditFailureOut
   if (failure instanceof ConversationPersonGone) {
     return { kind: "failed", problem: "person-left" };
   }
-  if (failure instanceof InvalidWorkspaceRequest) {
+  if (failure instanceof InvalidWorkspaceRequest || failure instanceof SlackTextTooLong) {
     return { kind: "failed", problem: "invalid" };
   }
   return classifyMessageChangeFailure(failure);

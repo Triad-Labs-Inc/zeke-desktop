@@ -63,7 +63,9 @@ import {
   MessageReactionChanged,
   messageReactionPath,
   messageSlackRetryPath,
+  SlackAccountNeeded,
   SlackSyncRetried,
+  SlackTextTooLong,
   type ReactingTooFast,
   type TooManyReactions,
   MessageEdited,
@@ -179,6 +181,8 @@ import {
   notAllowedOrInvalid,
   personGone,
   reactingTooFast,
+  slackAccountNeeded,
+  slackTextTooLong,
   refusalTagOf,
   slackAlreadyConnected,
   slackChannelNotFound,
@@ -386,7 +390,9 @@ export type SendMessageFailure =
   | MessageNotFound
   | ReplyNotAllowed
   | FileNotFound
-  | FileNotReady;
+  | FileNotReady
+  | SlackAccountNeeded
+  | SlackTextTooLong;
 
 /**
  * Every way a call of a file's upload can fail: a channel call's failures
@@ -443,14 +449,19 @@ export interface FileBody {
  * or an author no longer in the channel), a one-to-one whose other person
  * left, and a message that is not a message of the channel.
  */
-export type EditMessageFailure = ChannelsCallFailure | ConversationPersonGone | MessageNotFound;
+export type EditMessageFailure =
+  | ChannelsCallFailure
+  | ConversationPersonGone
+  | MessageNotFound
+  | SlackAccountNeeded
+  | SlackTextTooLong;
 
 /**
  * Every way deleting a message can fail: a channel call's failures, and a
  * message that is not a message of the channel (any more: one already
  * deleted answers the same).
  */
-export type DeleteMessageFailure = ChannelsCallFailure | MessageNotFound;
+export type DeleteMessageFailure = ChannelsCallFailure | MessageNotFound | SlackAccountNeeded;
 
 /**
  * Every way adding or taking back a reaction can fail: a channel call's
@@ -464,7 +475,8 @@ export type SetReactionFailure =
   | ConversationPersonGone
   | MessageNotFound
   | TooManyReactions
-  | ReactingTooFast;
+  | ReactingTooFast
+  | SlackAccountNeeded;
 
 /**
  * Every way reading a thread can fail: a channel call's failures, and a
@@ -736,7 +748,7 @@ export class ServerApi extends Context.Service<
       workspaceId: string,
       channelId: string,
       messageId: string,
-    ): Effect.Effect<SlackSyncRetried, ChannelsCallFailure>;
+    ): Effect.Effect<SlackSyncRetried, ChannelsCallFailure | SlackAccountNeeded>;
 
     /**
      * The messages of a channel changed after change `changedAfter`, from
@@ -1894,6 +1906,8 @@ const makeServerApi = ({
             cannotReply,
             noSuchFile,
             fileNotReady,
+            slackAccountNeeded,
+            slackTextTooLong,
           ],
           decodeMessageSent,
         );
@@ -1973,7 +1987,14 @@ const makeServerApi = ({
         return yield* sendReadingRefusals(
           messagePath(workspaceId, channelId, messageId),
           jsonRequest("PATCH", body, bearer(token)),
-          [noSuchWorkspace, noSuchChannel, personGone, noSuchMessage],
+          [
+            noSuchWorkspace,
+            noSuchChannel,
+            personGone,
+            noSuchMessage,
+            slackAccountNeeded,
+            slackTextTooLong,
+          ],
           decodeMessageEdited,
         );
       }),
@@ -1982,7 +2003,7 @@ const makeServerApi = ({
       sendReadingRefusals(
         messagePath(workspaceId, channelId, messageId),
         bodylessJsonRequest("DELETE", bearer(token)),
-        [noSuchWorkspace, noSuchChannel, noSuchMessage],
+        [noSuchWorkspace, noSuchChannel, noSuchMessage, slackAccountNeeded],
         decodeMessageDeleted,
       ),
 
@@ -1990,7 +2011,7 @@ const makeServerApi = ({
       sendReadingRefusals(
         messageSlackRetryPath(workspaceId, channelId, messageId),
         bodylessJsonRequest("POST", bearer(token)),
-        [noSuchWorkspace, noSuchChannel],
+        [noSuchWorkspace, noSuchChannel, slackAccountNeeded],
         decodeSlackSyncRetried,
       ),
 
@@ -2013,6 +2034,7 @@ const makeServerApi = ({
               noSuchMessage,
               tooManyReactions,
               reactingTooFast,
+              slackAccountNeeded,
             ],
             decodeMessageReactionChanged,
           ),

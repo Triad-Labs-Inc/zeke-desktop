@@ -287,6 +287,7 @@ export const followChannel = (
           changeLoad: undefined,
           lateAdded: 0,
           dropped: new Map(),
+          slackNotDeleted: new Map(),
           reveal: undefined,
         },
       },
@@ -841,6 +842,21 @@ export const withoutUnreachableReveal = (state: MessagesState): MessagesState =>
 };
 
 /**
+ * `messages` with Edit off on every message from Slack (its own Slack
+ * author's `canEdit`), for a channel no longer synced with Slack: Zeke
+ * cannot change it in Slack any more, and the window says "Change it in
+ * Slack" there. The same array when none is affected.
+ */
+const withSlackEditsOff = <M extends { readonly fromSlack?: boolean; readonly canEdit: boolean }>(
+  messages: ReadonlyArray<M>,
+): ReadonlyArray<M> =>
+  messages.some((message) => message.fromSlack === true && message.canEdit)
+    ? messages.map((message) =>
+        message.fromSlack === true && message.canEdit ? { ...message, canEdit: false } : message,
+      )
+    : messages;
+
+/**
  * The messages as the window sees them: no token, no load numbers, and no
  * id the window has no use for. `null` when no channel is on screen. The
  * messages are the stored array itself, already as the window gets it;
@@ -858,19 +874,32 @@ export const messagesForView = (
     readonly rows: ReadonlyArray<UnsentMessageView>;
     /** Whether the person may delete others' messages here (`ChannelMessagesView.moderates`). */
     readonly moderates: boolean;
+    /**
+     * Whether a message from Slack may be changed from Zeke here: `false`
+     * once the channel is no longer synced with Slack, and then its own
+     * Slack author's `canEdit` is off ({@link withSlackEditsOff}).
+     */
+    readonly slackWritable: boolean;
   },
 ): ChannelMessagesViewEncoded | null => {
   const { channel, thread } = state;
   if (channel === undefined) {
     return null;
   }
-  const { rows, moderates, ...queue } = sending;
+  const { rows, moderates, slackWritable, ...queue } = sending;
   const marked = withThreadMarksShown(state, channel.messages, thread?.parent);
   // The person's reactions not answered yet show at once (`messageReactions.ts`).
-  const shown = withReactionWishesShown(state.reactionWishes, channel.target, {
+  const wished = withReactionWishesShown(state.reactionWishes, channel.target, {
     ...marked,
     replies: thread?.replies ?? [],
   });
+  const shown = slackWritable
+    ? wished
+    : {
+        messages: withSlackEditsOff(wished.messages),
+        parent: wished.parent === undefined ? undefined : withSlackEditsOff([wished.parent])[0],
+        replies: withSlackEditsOff(wished.replies),
+      };
   return {
     accountId: channel.target.accountId,
     workspaceId: channel.target.workspaceId,
@@ -893,6 +922,14 @@ export const messagesForView = (
     edits: editsForView(state.edits, channel.target),
     deletes: deletesForView(state.deletes, channel.target),
     ...(channel.dropped.size === 0 ? {} : { droppedIds: [...channel.dropped.values()] }),
+    ...(channel.slackNotDeleted.size === 0
+      ? {}
+      : {
+          slackNotDeleted: [...channel.slackNotDeleted].map(([messageId, sentAt]) => ({
+            messageId,
+            sentAt,
+          })),
+        }),
     moderates,
     reactionFailures: reactionFailuresForView(state.reactionFailures, channel.target),
   };

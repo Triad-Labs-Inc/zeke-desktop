@@ -1,4 +1,6 @@
 import {
+  SlackAccountNeeded,
+  SlackTextTooLong,
   ChannelNameTaken,
   ChannelNotFound,
   ConversationPersonGone,
@@ -124,6 +126,16 @@ describe("classifySendFailure", () => {
       "a file not ready to send",
       new FileNotReady({ message: "" }),
       { kind: "refused", problem: "files-gone", gone: undefined },
+    ],
+    [
+      "a write in a channel synced with Slack without the person's own Slack account",
+      new SlackAccountNeeded({ message: "" }),
+      { kind: "refused", problem: "slack-account", gone: undefined },
+    ],
+    [
+      "a text past Slack's limit in a channel synced with Slack",
+      new SlackTextTooLong({ message: "" }),
+      { kind: "refused", problem: "slack-too-long", gone: undefined },
     ],
     [
       "a request the app could not build",

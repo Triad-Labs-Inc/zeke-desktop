@@ -11,6 +11,7 @@ import {
   ReactingTooFast,
   refusalStatuses,
   ReplyNotAllowed,
+  SlackAccountNeeded,
   SlackAlreadyConnected,
   SlackChannelNotFound,
   SlackConnectNotFound,
@@ -23,6 +24,7 @@ import {
   SlackOtherTeam,
   SlackPersonNotFound,
   SlackTeamTaken,
+  SlackTextTooLong,
   SlackTooManyAttempts,
   TooManyFileWrites,
   TooManyOpenUploads,
@@ -110,6 +112,18 @@ export const noSuchMessage = new MessageNotFound({ message: "No such message." }
 
 /** Only a reply's send answers it: the message it replies to cannot have a thread. */
 export const cannotReply = new ReplyNotAllowed({ message: "This message cannot be replied to." });
+
+/**
+ * A write in a channel synced with Slack, from someone whose own Slack
+ * account is not connected there: the send, edit, delete, reaction and
+ * Try again of what did not reach Slack answer it.
+ */
+export const slackAccountNeeded = new SlackAccountNeeded({
+  message: "Connect your Slack to write in this channel",
+});
+
+/** Only a send and an edit answer it: past Slack's 4,000 characters in a channel synced with Slack. */
+export const slackTextTooLong = new SlackTextTooLong({ message: "Too long for Slack." });
 
 /** Only a reaction answers it: the message carries the most different emoji already. */
 export const tooManyReactions = new TooManyReactions({

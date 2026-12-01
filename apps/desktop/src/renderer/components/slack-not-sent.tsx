@@ -1,4 +1,5 @@
 import { useId } from "react";
+import { formatTime } from "../lib/messageGroups.ts";
 import { Button } from "./ui/button.tsx";
 
 /**
@@ -27,6 +28,61 @@ export function SlackNotSentLine({
         aria-describedby={reasonId}
         pendingAnnouncement="Sending to Slack"
         onClick={() => onRetry(messageId)}
+      >
+        Try again
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * The person's messages deleted in Zeke whose delete did not reach Slack
+ * (`ChannelMessagesView.slackNotDeleted`): a deleted message shows nowhere
+ * else, so they are listed above the message box, "Not deleted in Slack",
+ * each with Try again, which asks the server to delete it in Slack again.
+ */
+export function SlackNotDeletedList({
+  rows,
+  onRetry,
+}: {
+  rows: ReadonlyArray<{ readonly messageId: string; readonly sentAt: string }>;
+  onRetry: (messageId: string) => Promise<unknown>;
+}) {
+  if (rows.length === 0) {
+    return null;
+  }
+  return (
+    <section aria-label="Not deleted in Slack" className="shrink-0 px-6 pb-2">
+      <ul className="flex flex-col gap-1">
+        {rows.map((row) => (
+          <li key={row.messageId}>
+            <SlackNotDeletedLine row={row} onRetry={onRetry} />
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function SlackNotDeletedLine({
+  row,
+  onRetry,
+}: {
+  row: { readonly messageId: string; readonly sentAt: string };
+  onRetry: (messageId: string) => Promise<unknown>;
+}) {
+  const reasonId = useId();
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <p id={reasonId} className="text-xs/[18px] text-muted-foreground">
+        A message you deleted (sent {formatTime(row.sentAt)}) is still in Slack.
+      </p>
+      <Button
+        variant="outline"
+        className="px-2 py-0.5"
+        aria-describedby={reasonId}
+        pendingAnnouncement="Deleting in Slack"
+        onClick={() => onRetry(row.messageId)}
       >
         Try again
       </Button>

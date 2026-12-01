@@ -52,6 +52,7 @@ import {
   type MessagesState,
   noMessages,
   refuseToken,
+  withSlackNotDeleted,
 } from "../src/main/messages/messagesState.ts";
 
 /** The state an answer leaves, whatever load it starts. */
@@ -755,6 +756,7 @@ const idleSending = {
   savedOnComputer: true,
   editAvailability: "available",
   moderates: false,
+  slackWritable: true,
   reactionFailures: [],
 } as const;
 
@@ -773,6 +775,38 @@ describe("messagesForView", () => {
     const channel = loaded.channel!;
     const dropped = { ...loaded, channel: { ...channel, dropped: new Map([[2, "m-gone"]]) } };
     expect(messagesForView(dropped, idleSending)?.droppedIds).toEqual(["m-gone"]);
+  });
+
+  it("turns Edit off on the own author's messages from Slack once the channel is not synced", () => {
+    const loaded = loadedWith(
+      page(
+        [{ ...message(1, { author: "ada" }), fromSlack: true }, message(2, { author: "ada" })],
+        2,
+        false,
+      ),
+    );
+    const synced = messagesForView(loaded, idleSending)?.messages;
+    expect(synced?.map((entry) => entry.canEdit)).toEqual([true, true]);
+    const notSynced = messagesForView(loaded, { ...idleSending, slackWritable: false })?.messages;
+    expect(notSynced?.map((entry) => entry.canEdit)).toEqual([false, true]);
+  });
+
+  it("lists the person's deletes Slack did not take, and forgets one Slack took", () => {
+    const deleted = (slackNotSent: boolean): Message => ({
+      ...message(3, { author: "ada" }),
+      text: "",
+      deletedAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 27, 13)),
+      ...(slackNotSent ? { slackNotSent: true } : {}),
+    });
+    const held = withSlackNotDeleted(new Map(), [deleted(true), message(4)]);
+    expect([...held]).toEqual([[uuid(3), "2026-11-27T12:00:03.000Z"]]);
+    expect(withSlackNotDeleted(held, [message(4)])).toBe(held);
+    expect([...withSlackNotDeleted(held, [deleted(false)])]).toEqual([]);
+    const loaded = loadedWith(page(range(1, 2), 2, false));
+    const shown = { ...loaded, channel: { ...loaded.channel!, slackNotDeleted: held } };
+    expect(messagesForView(shown, idleSending)?.slackNotDeleted).toEqual([
+      { messageId: uuid(3), sentAt: "2026-11-27T12:00:03.000Z" },
+    ]);
   });
 });
 

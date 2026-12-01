@@ -1,5 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-import { type MessagesViewEncoded, SendMessageRequest, type WorkspacesView } from "@zeke/shared";
+import {
+  type MessagesViewEncoded,
+  SendMessageRequest,
+  workspaceChannelsPath,
+  type WorkspacesView,
+} from "@zeke/shared";
 import { Effect, Fiber, Layer, Logger, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
@@ -705,6 +710,45 @@ describe("Sending a message", () => {
         );
         // Each try carried the same id: Try again would too.
         assert.strictEqual(new Set(clientIdsSentTo(world, path).slice(0, 3)).size, 1);
+      }),
+  );
+
+  it.effect(
+    "marks a message refused for a Slack account not sent, in its own words, and reloads no channel",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general } = adaWorld();
+        const path = messagesPath(engine, general.id);
+        const view = yield* run(world, (messages) =>
+          Effect.gen(function* () {
+            const channelLoadsBefore = requestsTo(
+              world,
+              "GET",
+              workspaceChannelsPath(engine),
+            ).length;
+            answerSendsWith(world.server, 403, {
+              path,
+              body: JSON.stringify({
+                _tag: "SlackAccountNeeded",
+                message: "Connect your Slack to write in this channel",
+              }),
+            });
+            yield* messages.send(ada.id, engine, general.id, "Needs Slack", null);
+            const done = yield* waitForMessages(
+              (current) => current.channel?.unsent[0]?.status === "not-sent",
+            );
+            for (let index = 0; index < 5; index += 1) yield* settle;
+            assert.strictEqual(
+              requestsTo(world, "GET", workspaceChannelsPath(engine)).length,
+              channelLoadsBefore,
+            );
+            return done;
+          }),
+        );
+        assert.deepStrictEqual(
+          view.channel?.unsent.map((row) => [row.text, row.status, row.problem]),
+          [["Needs Slack", "not-sent", problemSentences["slack-account"]]],
+        );
       }),
   );
 

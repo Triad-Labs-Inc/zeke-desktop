@@ -472,11 +472,24 @@ const makeMessages = Effect.gen(function* () {
   // channel's kind pass `canDeleteMessage` for a message they did not
   // write. Read from what `Workspaces` and `Channels` already hold, again
   // whenever either changes (`refreshModeration`), never with a request.
-  let moderation: { readonly key: string; readonly moderates: boolean } | undefined;
+  // With it, whether a message from Slack may be changed there from Zeke:
+  // `false` once the list says the channel is not synced with Slack.
+  let moderation:
+    | { readonly key: string; readonly moderates: boolean; readonly slackWritable: boolean }
+    | undefined;
 
   /** Whether the person may delete others' messages in `key`, as last read (`moderation`). */
   const moderatesIn = (key: ChannelKey) =>
     moderation !== undefined && moderation.key === channelKeyText(key) && moderation.moderates;
+
+  /**
+   * Whether a message from Slack may be changed from Zeke in `key`: not
+   * once the channel's list says it is no longer synced with Slack (its
+   * link turned off, its Slack channel closed); unknown (a list read from
+   * the cache) leaves it to the server.
+   */
+  const slackWritableIn = (key: ChannelKey) =>
+    moderation === undefined || moderation.key !== channelKeyText(key) || moderation.slackWritable;
 
   /**
    * Reads again whether the person may delete others' messages in the
@@ -504,18 +517,26 @@ const makeMessages = Effect.gen(function* () {
         : undefined;
     // In a channel synced with Slack nobody deletes another's message from
     // Zeke (`slackModeratorRefusal`): Slack lets a token delete only its own.
+    const synced =
+      onList?.slack === undefined
+        ? undefined
+        : onList.slack !== null && onList.slack.synced !== false;
     const moderates =
       role !== undefined &&
       onList !== undefined &&
-      (onList.slack ?? null) === null &&
+      synced !== true &&
       canDeleteMessage({
         isAuthor: false,
         role,
         kind: onList.conversation === null ? "channel" : "conversation",
       });
     const key = channelKeyText(target);
-    const changed = moderation?.key !== key || moderation.moderates !== moderates;
-    moderation = { key, moderates };
+    const slackWritable = synced !== false;
+    const changed =
+      moderation?.key !== key ||
+      moderation.moderates !== moderates ||
+      moderation.slackWritable !== slackWritable;
+    moderation = { key, moderates, slackWritable };
     return changed;
   });
 
@@ -545,6 +566,7 @@ const makeMessages = Effect.gen(function* () {
       channel = messagesForView(current, {
         rows: unsentRowsFor(queue, target, current.sending, failedOnce, authorName),
         moderates: moderatesIn(target),
+        slackWritable: slackWritableIn(target),
         sendQueueStatus: sendQueueStatusOf({
           offline,
           unconfirmed,

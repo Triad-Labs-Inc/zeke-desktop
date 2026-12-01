@@ -1,3 +1,4 @@
+import { slackAccountNeededRefusal } from "@zeke/shared/workspacePermissions";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
 import { SlackMark } from "./slack-mark.tsx";
 import { Button } from "./ui/button.tsx";
@@ -7,7 +8,17 @@ import { Button } from "./ui/button.tsx";
  * while the person's own Slack account is not connected: what they write
  * there goes to Slack as them (the server's `slackAccountNeededRefusal`).
  */
-export const slackLockedReason = "Connect your Slack to write in this channel";
+export const slackLockedReason = slackAccountNeededRefusal;
+
+/**
+ * Whether writes in `channel` go to Slack now: it is linked and its Slack
+ * side is active (`Channel.slack.synced`; a server before it says nothing,
+ * which reads as synced). A conversation never is.
+ */
+export const isSyncedWithSlack = (
+  channel: { readonly slack?: { readonly synced?: boolean } | null } | undefined,
+): boolean =>
+  channel?.slack !== undefined && channel.slack !== null && channel.slack.synced !== false;
 
 /**
  * Whether the channel on screen is synced with Slack and the person's own

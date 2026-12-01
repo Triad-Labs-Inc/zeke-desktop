@@ -52,6 +52,11 @@ export type UnsentStatus = "waiting" | "not-sent";
  *   an upload never sent a day after it started, so a message that waited
  *   longer than that (offline) cannot go with them.
  *
+ * - `slack-account`: in a channel synced with Slack, the person's own Slack
+ *   account is not connected there (what they write goes to Slack as them).
+ * - `slack-too-long`: in a channel synced with Slack, longer than Slack's
+ *   4,000 characters.
+ *
  * An older app reads a problem it does not know as `not-done`.
  */
 export type UnsentProblem =
@@ -63,7 +68,9 @@ export type UnsentProblem =
   | "person-left"
   | "thread-gone"
   | "cannot-reply"
-  | "files-gone";
+  | "files-gone"
+  | "slack-account"
+  | "slack-too-long";
 
 export const unsentProblems: ReadonlyArray<UnsentProblem> = [
   "not-in-channel",
@@ -75,6 +82,8 @@ export const unsentProblems: ReadonlyArray<UnsentProblem> = [
   "thread-gone",
   "cannot-reply",
   "files-gone",
+  "slack-account",
+  "slack-too-long",
 ];
 
 /**
