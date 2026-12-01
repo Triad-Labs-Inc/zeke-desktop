@@ -3095,10 +3095,12 @@ the steps are the header of
   commit, a message posted in between would belong to neither history
   nor live. A read that fails marks the link
   (`boundary_failed_at`, "not-read") and the hourly sweep reads it again
-  (`listSlackLinksToRead`, `slack_links_boundary_due_idx`). For layer 4:
-  live events of a link whose `boundary_ts` is still none are held (tried
-  again later), never dropped; a message with `ts <= boundary_ts` is
-  history's, one after it live's. A link write holds `slack_workspaces`
+  (`listSlackLinksToRead`, `slack_links_boundary_due_idx`). Live events
+  of a link whose `boundary_ts` is still none are held (`HeldForBoundary`
+  in `slackInbound.ts`: tried again later, the claim's attempt given
+  back, `failed` only once `slackInboxHoldHours` old), never dropped and
+  never written; a message with `ts <= boundary_ts` is history's, one
+  after it live's. A link write holds `slack_workspaces`
   shared, so an uninstall waits for it and then unlinks it (the lock
   order above). A `Retry-After` on a boundary read pauses every boundary
   read of the workspace (`boundary_paused_until` on
@@ -3192,10 +3194,11 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   `Slack.takeEvents` themselves (`takeQueued` in `slackTestTeam.ts`).
 - Every write takes a `LinkedChannel` (decision 1's exception) and
   checks the link again after the channel's lock (`lockLinked`, which
-  also moves `last_seen_ts`). Lock order: steps 2, 12, 14 and 15 of the
-  one list in the header of `slackConnections.ts` (the channel row, the
-  link row, `slack_messages`, the channel's messages and reactions);
-  never a member row and never the Slack lock. A Slack person saved for
+  also moves `last_seen_ts`). Lock order: steps 2, 8, 12, 14 and 15 of
+  the one list in the header of `slackConnections.ts` (the channel row,
+  the author's `slack_people` row for share, the link row,
+  `slack_messages`, the channel's messages and reactions); never a member
+  row and never the Slack lock. A Slack person saved for
   an event is a transaction of its own before it, holding no channel row.
 - `slack_messages` makes one Slack message one Zeke message: its key is
   written in the message's transaction. A row with no message records a
@@ -3207,7 +3210,12 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   `ChannelScope` (ids and the reader), which a `ChannelAccess` is, and
   the Slack writer's scope reads as nobody. Never export a helper that
   takes one. `author_user_id` is the member matched to the Slack person
-  at write time, `slack_author_id` always the Slack person; a reply by
+  and active (`activeMember`) at write time, read inside the write under
+  a share lock of the person's row (`lockAuthorNow`), never
+  `matched_user_id` alone and never a read from before the write, so a
+  match changing meanwhile either waits for the write or is read by it
+  (a reaction's member the same way); `slack_author_id` always the Slack
+  person; a reply by
   someone only in Slack changes neither the recent repliers nor
   `thread_reads` (`countReply`'s `authorIsMember`).
 - `ts` at or before the link's `boundary_ts` is history's: skipped

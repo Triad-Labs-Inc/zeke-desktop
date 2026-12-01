@@ -188,6 +188,14 @@ per method and Slack workspace, so a pause is saved (`slack_pauses`) and
 every event that needs that method waits it out together. After 12
 tries a row is `failed` and left; the next events are not held up by it.
 
+An event of a channel linked a moment ago waits until Zeke has read the
+channel's newest message in Slack (the link's boundary), which says
+whether the event belongs to the history copy or to live sync. That wait
+is tried again every minute, then every quarter of an hour, and never
+counts toward the 12 tries; a link that "needs attention" because the
+read failed keeps its events waiting until the hourly sweep reads it,
+and an event still waiting after a day is `failed`.
+
 The hourly sweep sends the queue again any row due for ten minutes that
 nothing is working on (a queue message lost to a deploy), up to 500 a
 run, deletes rows done with or failed more than three days ago, up to
