@@ -12,6 +12,7 @@ import {
   endSlackConnectAttempt,
   findReadySlackBotOfTeam,
   findSlackAccountToken,
+  findSlackBotTarget,
   findSlackBotToken,
   findSlackJobToken,
   findSlackChannelRow,
@@ -29,6 +30,8 @@ import {
   listDueSlackPeopleReads,
   listSlackChannels,
   listSlackPeople,
+  listSlackBotTargets,
+  listSlackBotTargetsDue,
   listSlackLinksToRead,
   listSlackReadTokens,
   listStuckSlackHistoryCopies,
@@ -55,6 +58,7 @@ import {
   type SlackReadMarkKey,
   type SlackReadToken,
   type SlackBotGrant,
+  type SlackBotTarget,
   type SlackConnectionDetails,
   type SlackPeopleSummary,
   slackRevokeGiveUpDays,
@@ -154,6 +158,7 @@ import {
 import { toPersonInput } from "./slack/slackUsers.ts";
 import { Rooms } from "./Rooms.ts";
 import { makeSlackInbox } from "./slack/slackInbox.ts";
+import { makeBotMembership } from "./slack/slackBotMembership.ts";
 import {
   defaultHistorySettings,
   type HistorySettings,
@@ -339,6 +344,17 @@ export const revokeRetrySeconds = (tries: number) =>
 /** The longest `state` or `code` the callback reads from the address; Slack's are far shorter. */
 const callbackValueMaxLength = 1024;
 
+/**
+ * How many linked channels the bot is put in after Zeke Sync is approved,
+ * within the background's time after the request: a join or an invite
+ * each. The sweep takes the public ones left, and marks the private ones
+ * for a person to add.
+ */
+const approvalTargetsAtMost = 20;
+
+/** How many linked channels one hourly sweep puts the bot in. */
+const sweepBotTargetsPerRun = 20;
+
 /** The most history copies one hourly sweep sends the history queue again. */
 const historySweepCopies = 50;
 
@@ -522,6 +538,12 @@ export class Slack extends Context.Service<
          * background.
          */
         readonly readChannels: Effect.Effect<ChannelsReadOutcome>;
+        /**
+         * After Zeke Sync was approved (`SLACK_BOT=on`): the bot put in
+         * the workspace's linked channels, for the route to run in the
+         * background; nothing otherwise.
+         */
+        readonly addBot: Effect.Effect<ReadonlyArray<SlackChange>>;
       },
       | SlackNotSetUp
       | SlackConnectNotFound
@@ -655,6 +677,25 @@ export class Slack extends Context.Service<
       | WorkspaceActionNotAllowed
       | WorkspacesUnavailable
     >;
+
+    /**
+     * "Add Zeke Sync": puts the bot in the link's Slack channel again,
+     * owners and admins only, even one someone took it out of in Slack (a
+     * private channel with the member's own token, if they can invite).
+     * Answers the tab's row after the try, or `None` on a server with
+     * `SLACK_BOT=off` (asked first, before the role) or no ready bot: the
+     * route answers 404 for any signed-in member of the workspace.
+     */
+    readonly addBot: (
+      member: WorkspaceMember,
+      linkId: string,
+    ) => Effect.Effect<
+      Option.Option<{ readonly channel: SlackChannel | null }>,
+      SlackLinkNotFound | WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
+    >;
+
+    /** `SLACK_BOT=on`: the bot's routes and keys exist. */
+    readonly botOn: boolean;
 
     /** Turns a link off, keeping its channel: owners and admins. */
     readonly unlink: (
@@ -914,6 +955,8 @@ export class Slack extends Context.Service<
     refreshPeople: () => Effect.fail(workspacesUnavailable),
     channels: () => Effect.fail(workspacesUnavailable),
     link: () => Effect.fail(workspacesUnavailable),
+    addBot: () => Effect.fail(workspacesUnavailable),
+    botOn: false,
     unlink: () => Effect.fail(workspacesUnavailable),
     linkChoices: () => Effect.fail(workspacesUnavailable),
     channelChanged: () => Effect.fail(workspacesUnavailable),
@@ -1525,11 +1568,74 @@ export class Slack extends Context.Service<
       ...(options.fileDownload === undefined ? {} : { timing: options.fileDownload }),
     });
 
+    const botMembership = makeBotMembership({
+      botOn: setUp?.botOn === true,
+      run,
+      slackApi,
+      withBotToken,
+      withAccountToken,
+    });
+
+    /** Whether the workspace's linked rows say where the bot stands: `SLACK_BOT=on`. */
+    const withBot = setUp?.botOn === true;
+
+    /**
+     * Puts the bot in each of `targets`' channels, one after another, as
+     * `actor`; a method Slack asked to wait is not called again in the
+     * workspace in the same run. Answers whether the tab shows something
+     * else.
+     */
+    const ensureBotIn = (
+      targets: ReadonlyArray<SlackBotTarget>,
+      actor: WorkspaceMember | null,
+      ensureOptions: { readonly recheck?: boolean } = {},
+    ) =>
+      Effect.gen(function* () {
+        const paused = new Set<string>();
+        let changed = false;
+        for (const target of targets) {
+          const key = `${target.workspaceId}:${target.isPrivate ? "invite" : "join"}`;
+          if (paused.has(key)) {
+            continue;
+          }
+          const tried = yield* botMembership.ensure(target, actor, ensureOptions);
+          changed ||= tried.changed;
+          if (tried.paused) {
+            paused.add(key);
+          }
+        }
+        return changed;
+      });
+
+    /**
+     * After Zeke Sync was approved by `member`: the bot put in the
+     * workspace's linked channels it was not taken out of, at most
+     * {@link approvalTargetsAtMost} (the sweep takes the public ones left),
+     * whether or not Zeke saw it there before (a bot approved again may
+     * not be), as the approver, whose token alone invites it to a private
+     * channel they are in.
+     */
+    const addApprovedBot = (member: WorkspaceMember) =>
+      run(
+        listSlackBotTargets({ workspaceId: member.workspaceId, limit: approvalTargetsAtMost }),
+      ).pipe(
+        Effect.flatMap((targets) => ensureBotIn(targets, member, { recheck: true })),
+        Effect.map((changed): ReadonlyArray<SlackChange> =>
+          changed ? [{ workspaceId: member.workspaceId, linksChanged: false }] : [],
+        ),
+        Effect.catch(() =>
+          Effect.logWarning(
+            "Adding Zeke Sync to the linked Slack channels failed: a query failed.",
+          ).pipe(Effect.as<ReadonlyArray<SlackChange>>([])),
+        ),
+      );
+
     const channelsReader = makeChannelsReader({
       run,
       slackApi,
       withToken: withReadToken,
       settings: options.channelsRead ?? defaultChannelsReadSettings,
+      afterWholeRead: botMembership.readBotChannels,
     });
 
     /** A read of the workspace's channels after a request, within the background's time. */
@@ -1545,7 +1651,8 @@ export class Slack extends Context.Service<
       eventTime: number | null,
     ): Effect.Effect<ReadonlyArray<SlackChange>, WorkspacesUnavailable> =>
       Effect.gen(function* () {
-        const outcome = yield* run(applySlackChannelEvent({ teamId, event, eventTime }));
+        // With `SLACK_BOT=off` the bot's Slack user is a stranger's, as before the bot.
+        const outcome = yield* run(applySlackChannelEvent({ teamId, event, eventTime, withBot }));
         if (outcome === undefined) {
           return [];
         }
@@ -1659,7 +1766,7 @@ export class Slack extends Context.Service<
      * again, as for a server before the answer carried it).
      */
     const rowAfterChange = (member: WorkspaceMember, slackChannelRowId: string) =>
-      run(findSlackChannelRow(member, slackChannelRowId)).pipe(
+      run(findSlackChannelRow(member, slackChannelRowId, { withBot })).pipe(
         Effect.map((row): SlackChannel | null => row ?? null),
         Effect.orElseSucceed(() => undefined),
       );
@@ -2027,6 +2134,10 @@ export class Slack extends Context.Service<
                 ? readPeopleSoon(member.workspaceId)
                 : Effect.succeed<PeopleReadOutcome>({ ended: false }),
             readChannels: readChannelsSoon(member.workspaceId),
+            addBot:
+              finished.botApproved && withBot
+                ? addApprovedBot(member)
+                : Effect.succeed<ReadonlyArray<SlackChange>>([]),
           };
         }),
 
@@ -2119,7 +2230,7 @@ export class Slack extends Context.Service<
         Effect.gen(function* () {
           const after = yield* decodeChannelsCursor(input.cursor);
           const page = yield* run(
-            listSlackChannels(member, { query: input.query, after, limit: input.limit }),
+            listSlackChannels(member, { query: input.query, after, limit: input.limit, withBot }),
           ).pipe(
             Effect.catchTags({
               ...databaseFailures,
@@ -2170,12 +2281,54 @@ export class Slack extends Context.Service<
               ),
             );
           }
+          // The bot, once approved (`SLACK_BOT=on`): put in the channel,
+          // as the person who linked (their token alone invites it to a
+          // private one).
+          if (withBot) {
+            const target = yield* run(
+              findSlackBotTarget({ workspaceId: member.workspaceId, linkId: made.linkId }),
+            ).pipe(Effect.orElseSucceed(() => undefined));
+            if (target !== undefined) {
+              yield* botMembership.ensure(target, member);
+            }
+          }
           // Queued after the boundary read; a step finds a boundary not
           // read yet and waits for it (the hourly sweep reads it again).
           if (made.historyCopyIds.length > 0) {
             yield* options.work.enqueueHistory(made.historyCopyIds);
           }
           return { ...made, channel: yield* rowAfterChange(member, request.slackChannelId) };
+        }),
+
+      botOn: withBot,
+
+      addBot: (member, linkId) =>
+        Effect.gen(function* () {
+          // With `SLACK_BOT=off` the same answer for every member, before
+          // anything else is asked.
+          if (!withBot) {
+            return Option.none();
+          }
+          // The role read with this request; the bot is put back only by
+          // an owner's or admin's press.
+          if (!canManageSlack(member.role)) {
+            return yield* workspaceActionNotAllowed;
+          }
+          const ready = yield* run(findSlackBotToken(member.workspaceId)).pipe(
+            Effect.catchTags(databaseFailures),
+          );
+          if (ready === undefined) {
+            return Option.none();
+          }
+          const target = yield* run(
+            findSlackBotTarget({ workspaceId: member.workspaceId, linkId }),
+          ).pipe(Effect.catchTags(databaseFailures));
+          if (target === undefined) {
+            return yield* linkNotFound;
+          }
+          yield* botMembership.ensure(target, member, { force: true });
+          const channel = yield* rowAfterChange(member, target.slackChannelRowId);
+          return Option.some({ channel: channel ?? null });
         }),
 
       unlink: (member, linkId) =>
@@ -2413,6 +2566,26 @@ export class Slack extends Context.Service<
           if (read.saved) {
             // A boundary changes only the tab's attention, never the channel list.
             note(link.workspaceId, false);
+          }
+        }
+        // The bot, once approved (`SLACK_BOT=on`): public links to try
+        // again, private ones never tried (noted for a person to add).
+        if (withBot) {
+          const botTargets = yield* run(
+            listSlackBotTargetsDue(
+              options.sweepOnly === undefined
+                ? { limit: sweepBotTargetsPerRun }
+                : { limit: sweepBotTargetsPerRun, onlyWorkspaceIds: options.sweepOnly },
+            ),
+          ).pipe(
+            Effect.catchTags(databaseFailures),
+            Effect.orElseSucceed((): ReadonlyArray<SlackBotTarget> => []),
+          );
+          for (const workspaceId of new Set(botTargets.map((target) => target.workspaceId))) {
+            const ofWorkspace = botTargets.filter((target) => target.workspaceId === workspaceId);
+            if (yield* ensureBotIn(ofWorkspace, null)) {
+              note(workspaceId, false);
+            }
           }
         }
         return [...changed].map(([workspaceId, linksChanged]) => ({ workspaceId, linksChanged }));

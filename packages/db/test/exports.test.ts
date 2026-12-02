@@ -312,6 +312,7 @@ describe("@zeke/db exports", () => {
       "endGuestAccessForTests",
       "endSlackChannelsReadPauseForTests",
       "endSlackInboxLeasesForTests",
+      "endSlackPausesForTests",
       "endSlackPeopleReadPauseForTests",
       "expireSlackConnectAttemptsForTests",
       "expireWorkspaceInvitesForTests",

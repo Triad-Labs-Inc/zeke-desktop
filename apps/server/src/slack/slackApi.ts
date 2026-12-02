@@ -972,6 +972,29 @@ export interface SlackApi {
     input: { readonly slackChannelId: string; readonly ts: string },
   ) => Effect.Effect<void, SlackCallFailure>;
   /**
+   * `conversations.join` with the bot's token: the Zeke Sync bot joins a
+   * public channel. Tier 3, the bot scope `channels:join`. Slack answers
+   * `ok` with the warning `already_in_channel` when it is in already, so
+   * that is a success too
+   * (https://docs.slack.dev/reference/methods/conversations.join).
+   */
+  readonly joinChannel: (
+    token: Redacted.Redacted,
+    slackChannelId: string,
+  ) => Effect.Effect<void, SlackCallFailure>;
+  /**
+   * `conversations.invite` with a person's token: they invite `slackUserId`
+   * (the bot's Slack user) to a channel they are in. Tier 3, the user
+   * scope `groups:write.invites` (or `groups:write`) for a private one.
+   * Slack lists `already_in_channel` among its errors; it is a success
+   * here: the bot is where it should be
+   * (https://docs.slack.dev/reference/methods/conversations.invite).
+   */
+  readonly inviteToChannel: (
+    token: Redacted.Redacted,
+    input: { readonly slackChannelId: string; readonly slackUserId: string },
+  ) => Effect.Effect<void, SlackCallFailure>;
+  /**
    * `chat.postMessage` as the token's own person, answering the message's
    * `ts`: `text` is mrkdwn already escaped (`zekeTextToSlack`), posted
    * with `parse=none` and `link_names=false` so Slack links nothing on its
@@ -1361,6 +1384,28 @@ export const makeSlackApi = (fetch: typeof globalThis.fetch): SlackApi => ({
       { channel: input.slackChannelId, ts: input.ts },
       OkAnswer,
     ).pipe(Effect.asVoid),
+  joinChannel: (token, slackChannelId) =>
+    callSlack(
+      fetch,
+      "conversations.join",
+      { kind: "token", token },
+      { channel: slackChannelId },
+      OkAnswer,
+    ).pipe(Effect.asVoid),
+  inviteToChannel: (token, input) =>
+    callSlack(
+      fetch,
+      "conversations.invite",
+      { kind: "token", token },
+      { channel: input.slackChannelId, users: input.slackUserId },
+      OkAnswer,
+    ).pipe(
+      Effect.asVoid,
+      Effect.catchIf(
+        (failure) => failure instanceof SlackRefused && failure.code === "already_in_channel",
+        () => Effect.void,
+      ),
+    ),
   postMessage: (token, input) =>
     callSlack(
       fetch,

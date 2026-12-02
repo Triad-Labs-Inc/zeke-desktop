@@ -63,6 +63,10 @@ import {
  * - A save that answers `false` (the lease was taken, the read was made
  *   due afresh, the workspace disconnected) ends the run and gives back
  *   what lease it may still hold, so the next run never waits for it.
+ * - A whole read that ended then reads the Zeke Sync bot's own channels
+ *   ({@link makeChannelsReader}'s `afterWholeRead`: `users.conversations`
+ *   with the bot's token, only with `SLACK_BOT=on` and a ready bot), which
+ *   says where the bot is.
  *
  * Every failure is logged as a fixed sentence: never a token, a name or an id.
  */
@@ -199,6 +203,11 @@ export const makeChannelsReader = (deps: {
     call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
   ) => Effect.Effect<A, SlackCallFailure>;
   readonly settings: ChannelsReadSettings;
+  /**
+   * Run once a whole read ended, for the workspace: the read of the Zeke
+   * Sync bot's own channels (`slackBotMembership.ts`). Never fails.
+   */
+  readonly afterWholeRead?: (workspaceId: string) => Effect.Effect<unknown>;
 }): ChannelsReader => {
   const { run, slackApi, settings } = deps;
 
@@ -413,6 +422,8 @@ export const makeChannelsReader = (deps: {
           const ended = yield* run(endSlackChannelsRead({ lease }));
           if (!ended) {
             yield* release(lease, true);
+          } else if (deps.afterWholeRead !== undefined) {
+            yield* deps.afterWholeRead(lease.workspaceId);
           }
           return { ended };
         }

@@ -7,6 +7,7 @@ import {
   MatchSlackPersonRequest,
   SlackChannelLinked,
   SlackChannelsPage,
+  SlackLinkBotAdded,
   SlackLinkChoices,
   slackChannelsPageSize,
   slackChannelsQueryMaxLength,
@@ -71,7 +72,10 @@ import { slackEventsMaxBodySize } from "./slackSignature.ts";
  *   guests (`limit`, up to `slackChannelsReloadMaxSize`, as for people);
  *   `GET slack/link-choices?slackChannelId`, `POST slack/links` with
  *   `LinkSlackChannelRequest` and `DELETE slack/links/<linkId>`, an
- *   owner's or admin's. Sign-in, then
+ *   owner's or admin's; `POST slack/links/<linkId>/bot` ("Add Zeke
+ *   Sync"), an owner's or admin's; on a server with `SLACK_BOT=off` (or no
+ *   ready bot) it answers 404 for any signed-in member of the workspace,
+ *   before the body or the role is looked at. Sign-in, then
  *   membership, then the body, then the role (in `@zeke/db`), as every
  *   workspace route.
  * - `POST /api/slack/connect/finish` with `FinishSlackConnectRequest` and
@@ -100,6 +104,7 @@ const encodeChannelsPage = HttpServerResponse.schemaJson(SlackChannelsPage);
 const encodeLinkChoices = HttpServerResponse.schemaJson(SlackLinkChoices);
 const encodeChannelLinked = HttpServerResponse.schemaJson(SlackChannelLinked);
 const encodeChannelUnlinked = HttpServerResponse.schemaJson(SlackChannelUnlinked);
+const encodeLinkBotAdded = HttpServerResponse.schemaJson(SlackLinkBotAdded);
 
 const invalidChannelsQuery = new InvalidWorkspaceRequest({
   message: `Search with at most ${slackChannelsQueryMaxLength} characters.`,
@@ -373,6 +378,33 @@ const unlinkChannel = (rawWorkspaceId: string, linkId: string) =>
   });
 
 /**
+ * `POST /api/workspaces/<id>/slack/links/<linkId>/bot`: "Add Zeke Sync".
+ * Everyone in the workspace hears `SlackChanged` (the tab's row). Sign-in
+ * and membership come first, as on every workspace route; then a server
+ * with `SLACK_BOT=off` answers 404 for any signed-in member of the
+ * workspace, before the body or the role is looked at (as does one with
+ * no ready bot, after the role).
+ */
+const addLinkBot = (rawWorkspaceId: string, linkId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    const slack = yield* Slack;
+    if (!slack.botOn) {
+      return HttpServerResponse.text("Not found", { status: 404 });
+    }
+    yield* requireJsonContentType;
+    const added = yield* slack.addBot(member, linkId);
+    if (Option.isNone(added)) {
+      return HttpServerResponse.text("Not found", { status: 404 });
+    }
+    yield* tellSlackChanged(member.workspaceId, false);
+    return yield* encodeLinkBotAdded(
+      { _tag: "SlackLinkBotAdded", channel: added.value.channel },
+      privateResponse,
+    );
+  });
+
+/**
  * `GET /api/workspaces/<id>/slack/link-choices?slackChannelId=`: the Zeke
  * channels an owner or admin may link that Slack channel to.
  */
@@ -412,6 +444,11 @@ export const routeWorkspaceSlack = (
       : undefined;
   }
   if (item === "links") {
+    if (third === "bot" && second !== undefined) {
+      return method === "POST"
+        ? answerFailures(addLinkBot(rawWorkspaceId, decodeSegment(second)))
+        : undefined;
+    }
     if (third !== undefined) {
       return undefined;
     }
@@ -465,7 +502,19 @@ const finishConnect = Effect.gen(function* () {
   const finished = yield* (yield* Slack).finish(user, body.code);
   // A workspace connects only while disconnected, so with no link on.
   yield* tellSlackChanged(finished.workspaceId, false);
-  yield* readBothInBackground(finished.workspaceId, finished);
+  yield* readInBackground(finished.workspaceId, finished.readPeople);
+  // The channels' read, then (Zeke Sync approved, `SLACK_BOT=on`) the bot
+  // into the linked channels: the approver's memberships are read first,
+  // which say where their token may invite it.
+  const { workspaceId } = finished;
+  yield* tellSlackChangedAfter(
+    Effect.gen(function* () {
+      const read = yield* finished.readChannels;
+      const linksChanged = read.linksChanged;
+      const added = yield* finished.addBot;
+      return [...(read.ended || linksChanged ? [{ workspaceId, linksChanged }] : []), ...added];
+    }),
+  );
   return yield* encodeFinished(
     {
       _tag: "SlackConnectFinished",
