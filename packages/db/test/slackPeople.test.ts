@@ -201,7 +201,7 @@ describe("connecting one's own Slack account", () => {
             teamId,
             slackUserId: "U0000OWN01",
           });
-          assert.deepStrictEqual(done, { purpose: "workspace", revokeIds: [] });
+          assert.deepStrictEqual(done, { purpose: "workspace", revokeIds: [], botApproved: false });
 
           const started = yield* startSlackConnectAttempt(yield* team.memberOf(member), {
             purpose: "own",
@@ -226,7 +226,7 @@ describe("connecting one's own Slack account", () => {
 
           assert.deepStrictEqual(
             yield* connect(team, guest, { purpose: "own", teamId, slackUserId: "U0000GST01" }),
-            { purpose: "own", revokeIds: [] },
+            { purpose: "own", revokeIds: [], botApproved: false },
           );
           const seen = yield* findSlackConnection(yield* team.memberOf(guest));
           assert.strictEqual(seen.account?.status, "connected");

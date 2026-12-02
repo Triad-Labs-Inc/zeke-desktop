@@ -1141,7 +1141,12 @@ export const finishSlackConnect = (
   member: WorkspaceMember,
   finishCodeHash: string,
 ): Effect.Effect<
-  { readonly purpose: "workspace" | "own"; readonly revokeIds: ReadonlyArray<string> },
+  {
+    readonly purpose: "workspace" | "own";
+    readonly revokeIds: ReadonlyArray<string>;
+    /** A `workspace` finish that stored the Zeke Sync bot's token, ready (an approval). */
+    readonly botApproved: boolean;
+  },
   | SlackFinishNotFound
   | SlackTeamInUse
   | SlackWorkspaceOnOtherTeam
@@ -1459,7 +1464,7 @@ export const finishSlackConnect = (
         const replaced =
           previous !== undefined && previous.slackUserId !== attempt.slackUserId ? [previous] : [];
         const revokeIds = yield* queueReleased(tx, [...leftOver, ...replaced], botsReleased);
-        return { purpose: attempt.purpose, revokeIds };
+        return { purpose: attempt.purpose, revokeIds, botApproved: !ownOnly && bot !== undefined };
       }),
     );
   }).pipe(Effect.withSpan("finishSlackConnect"));

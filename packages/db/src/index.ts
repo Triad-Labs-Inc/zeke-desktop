@@ -46,7 +46,10 @@
 // and the links
 // (`slackLinks.ts`), except `findLinkedChannel`, the only way to a
 // `LinkedChannel`, built for a signed Slack event from an active link of a
-// workspace connected to its team. The messages of a
+// workspace connected to its team. The Zeke Sync bot's membership of
+// linked channels (`slackBotMembership.ts`) acts for nobody by ids from
+// our rows, except `canInviteSlackBot`, which takes the inviter's
+// `WorkspaceMember`. The messages of a
 // linked channel that come from Slack (`slackMessages.ts`) are written with
 // a `LinkedChannel`; the Slack events waiting for that work
 // (`slackInbox.ts`) are stored for a signed event's team and then handled
@@ -277,6 +280,18 @@ export {
   SlackChannelsNotConnected,
   type SlackLinkAttention,
 } from "./slackChannels.ts";
+export {
+  canInviteSlackBot,
+  findSlackBotTarget,
+  listSlackBotTargets,
+  listSlackBotTargetsDue,
+  markSlackBotJoined,
+  markSlackBotJoinFailed,
+  saveSlackBotChannels,
+  slackBotCheckStart,
+  type SlackBotJoinFailure,
+  type SlackBotTarget,
+} from "./slackBotMembership.ts";
 export {
   claimSlackChannelsRead,
   dropSlackChannelsPersonRead,
