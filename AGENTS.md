@@ -72,11 +72,10 @@ The build order is the `desktop` issues on the
   in words for people; published beside the feed as `release-notes.json`.
 - **Zeke Sync**: the Slack app that keeps chosen Slack channels in step
   with a workspace. People who connect their own Slack accounts act as
-  themselves; its bot (also "Zeke Sync", `SLACK_BOT=on` only) is decided
-  to post for people with no connected account, under their Zeke name,
-  never as itself, joining only linked channels (being built: so far the
-  server keeps its token, puts it in the linked channels and serves the
-  pictures its posts will use). Never call it "Zeke". See
+  themselves; its bot (also "Zeke Sync", `SLACK_BOT=on` only) posts for
+  people with no connected account, under their Zeke name and picture,
+  never as itself, joining only linked channels (it does not read for
+  Zeke yet). Never call it "Zeke". See
   "Slack bridge on the server" below.
 
 ## How it works
@@ -584,14 +583,18 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    workspace (`findLinkedChannelOfLink`), and holds and wakes stored
    events by their row ids under that `LinkedChannel`. What Zeke writes
    to Slack (`slack_outbound`, `packages/db/src/slackOutbound.ts`): a
-   Zeke write inserts its job under its own `ChannelAccess`; the
-   consumer's steps act for nobody on the ids of our own job rows its
-   queue message carries, post only with the token of the job's author
-   as the job's Slack user (`findSlackJobToken`), and the echo checks
-   take a signed event's `LinkedChannel`. The file copy of Slack's files
-   (`slack_files`, `packages/db/src/slackFiles.ts`) acts for nobody, as
-   the history copy does: on our own rows' ids its queue message carries,
-   through a `LinkedChannel` built only from an active link
+   Zeke write inserts its job under its own `ChannelAccess`, with who it
+   goes as decided there; the consumer's steps act for nobody on the ids
+   of our own job rows its queue message carries, post only with the
+   token of the job's author as the job's Slack user, or for a job of the
+   Zeke Sync bot the bot's token while that bot is ready and still the
+   job's Slack user (`findSlackJobToken`), read a bot post's author's name
+   by the author id the job holds (`findSlackJobAuthorName`) and make
+   their icon token with the `WorkspaceMember` built from it, and the echo
+   checks take a signed event's `LinkedChannel`. The file copy of Slack's
+   files (`slack_files`, `packages/db/src/slackFiles.ts`) acts for nobody,
+   as the history copy does: on our own rows' ids its queue message
+   carries, through a `LinkedChannel` built only from an active link
    (`findLinkedChannelOfLink`), writing a `message_files` row with no
    uploader. Slack's `file_deleted` and `file_unshared` find the file's
    messages in the workspace whose connected row has the event's team
@@ -3067,8 +3070,8 @@ the steps are the header of
   the bot.
 - Decided (owner): Zeke Sync posts, under the author's Zeke name, for
   people with no connected account; never as itself; joins only linked
-  channels. So far its token is kept and it is put in the linked
-  channels; later layers add the rest.
+  channels. Its token is kept, it is put in the linked channels, and it
+  posts (see "Writing to Slack from Zeke"); reading for Zeke comes later.
 - The bot in linked channels (`slackBotMembership.ts` in `@zeke/db` says
   the rules, `slack/slackBotMembership.ts` makes the calls; only with
   `SLACK_BOT=on` and a `ready` bot, else nothing is tried, listed or
@@ -3098,7 +3101,7 @@ the steps are the header of
   The tab row's `bot` and `canAddBot` are optional keys, left out with
   `SLACK_BOT=off`.
 - The bot posts' pictures (`slackIcons.ts` in `@zeke/shared` and
-  `@zeke/db`, `slack/slackIcons.ts`): a post's `icon_url` will be
+  `@zeke/db`, `slack/slackIcons.ts`): a bot post's `icon_url` is
   `GET /api/slack/icons/<token>`, a random token per member of a
   workspace and picture (`slack_icons`; `ensureSlackIcon` makes it, and a
   new one when the picture changes, retiring the old). A member's picture
@@ -3113,8 +3116,10 @@ the steps are the header of
   and no cookie, and keeps it in `caches.default` keyed by the server's
   own address and the token alone (a refused fetch as a marker for five
   minutes, so Google is not asked on every hit; read only after the
-  token's check; written after the answer). Only GET: HEAD is the 404
-  too. Every token not served, and
+  token's check; written after the answer). `HEAD` is answered as `GET`
+  (same checks, status and headers, no body). A picture that changed, or
+  a member who left, leaves their old posts with the app's icon in Slack
+  (the old token is the 404, by design). Every token not served, and
   every token with `SLACK_BOT=off` (asked first), is the plain 404 of an
   unknown address: never tell them apart. No picture means no `icon_url`
   (Slack shows the app's icon). Never log a token. Writes are single
@@ -3542,7 +3547,11 @@ headers of `packages/db/src/slackInbox.ts`, `slackMessages.ts` and
   a private one's text included, and nothing of the others is kept.
   The payload is made safe for `jsonb` first (`jsonbSafe`: no NUL, no
   lone surrogate). Unique `event_id`: a retry or a second delivery adds
-  nothing. It hands the row
+  nothing; and unique `dedupe_key` per workspace (`slackEventDedupeKey`
+  in `slackRoutes.ts`: type, subtype, channel and Slack's own times, never
+  the `event_id`), so one message seen through a person's subscription
+  and the bot's, or in one delivery naming several authorizations, is
+  stored and worked once. It hands the row
   id to the queue `zeke-desktop-slack-live` and answers 200; a failed
   store answers 503 so Slack sends it again. An archive comes as a
   `message` too and stays on the inline path (`channelEventOf` first).
@@ -3663,6 +3672,17 @@ channel, Zeke channel, ts)` is written in the message's transaction,
 - A guest's check of a Slack person's picture walks at most 500 of the
   person's messages and as many reactions (`slackPictureStatement`); a
   person found in none of them is refused, as one with no picture.
+- The Zeke Sync bot's own posts (`isZekeSyncPost` in
+  `slack/zekeSyncPosts.ts`, shared with the consumer's lost-post read:
+  never a message with a person's `user`; else the workspace's bot id, its
+  bot user, or our app's id on a bot's message, from
+  `LinkedChannel.zekeSyncBot`) are never written as new messages: one
+  whose answer is not back is adopted by its bot job (thread, text, and
+  the name it carried), any other is dropped with a fixed log line; a
+  `message_changed` of one the map holds as posted by the bot is ignored;
+  `message_deleted` applies. Another app's `bot_message` is written as
+  before. The history copy and the pickup still write a bot post the map
+  lacks as the Zeke Sync app (a known limit).
 - A message from Slack (one with `slack_author_id`) is edited and
   deleted from Zeke only by its own Slack author while the channel is
   synced (see "Writing to Slack from Zeke"); otherwise `editMessage` and
@@ -4002,17 +4022,41 @@ channel, newest first, through the history queue. Running it is
 
 ### Writing to Slack from Zeke
 
-What a member writes in a channel synced with Slack goes to Slack as
-them, with their own token (layer 6). The steps, timings and reasons are
-the headers of `packages/db/src/slackOutbound.ts` and
+What a member writes in a channel synced with Slack goes to Slack as them,
+with their own token (layer 6), or, with no connected account and
+`SLACK_BOT=on`, through the Zeke Sync bot under their Zeke name. The
+steps, timings and reasons are the headers of
+`packages/db/src/slackOutbound.ts` and
 `apps/server/src/slack/slackOutbound.ts`; the conversion is
 `zekeTextToSlack` in `packages/shared/src/slackText.ts`; why a write did
 not reach Slack, and the window's words for it, are
 `packages/shared/src/slackNotSent.ts`. The decisions and traps:
 
+- Who a write goes as (`slack_outbound.poster`, `person` or `bot`) is
+  decided once, in the write's transaction, and never changed, but Try
+  again on a post that never went decides again (one that may have gone
+  keeps it): a new message as the writer's own account, else through the
+  bot where it may post (`chooseSlackPoster`, `SlackSyncBot.canPost`:
+  ready, and in the channel or a public one nobody took it out of; an
+  agent always the bot); an edit or a delete with the token that posted
+  it (`checkSlackChange`: `slack_messages.posted_by`, else the open
+  post's poster), so a bot post is changed by the bot even after its
+  author connects, and one posted as its author without their account
+  now is refused with `slackPostedAsYouRefusal`; a reaction without an
+  account stays in Zeke where the bot posts for them (`slackReactionAs`).
+  With `SLACK_BOT=off` (`slackBot` not handed to the write) the bot is
+  never chosen: every rule, word and answer is as before the bot, and a
+  queued bot job fails `bot` without calling Slack. A bot post carries
+  `slackBotUsername` of the author's name (no Slack formatting, at most
+  80 characters) and their icon address (`ensureSlackIcon`, outside any
+  transaction; none or a failure leaves `icon_url` out); a bot post's
+  `not_in_channel` notes the bot out (`markSlackBotNotInChannel`, no
+  removal) and joins a public channel once. The not-sent reason `bot` is
+  a plain string on the wire (`Message.slackNotSentReason`), which an
+  app that does not know it shows as "Slack refused it."
 - Synced means exactly what `findLinkedChannel` takes events for
-  (`slackSyncOf`). There every write needs the writer's own connected
-  Slack account (`SlackAccountNeeded`), a text of at most
+  (`slackSyncOf`). There every write needs someone to go as
+  (`SlackAccountNeeded`), a text of at most
   `slackTextMaxLength` counted as Slack's text (`slackLengthOf`; the box
   counts the same), and nobody deletes another's message
   (`slackModeratorRefusal`, checked before the account). Taking one's own
@@ -4021,8 +4065,8 @@ not reach Slack, and the window's words for it, are
 - The job is inserted in the write's own transaction, and only Zeke's
   four writes make jobs: nothing from Slack goes back.
 - Never call Slack with a token other than the job's author's, as the
-  job's Slack user, of the Slack workspace connected now
-  (`findSlackJobToken`).
+  job's Slack user, or for a bot job the ready bot's of that Slack user,
+  of the Slack workspace connected now (`findSlackJobToken`).
 - A post whose call may have gone is `unknown` and never posts again by
   itself: it is looked for in Slack, then left to its author's Try again.
   Try again under another Slack account than the post's is refused
@@ -4776,7 +4820,17 @@ maintainer to confirm, following `docs/operations/slack-app.md` and
   whether a retired token breaks an old post's picture), Google's picture
   hosts beyond `lh3.googleusercontent.com` and whether they redirect,
   `caches.default` in the deployed Worker, and whether Slack's image
-  proxy sends a HEAD first (answered 404).
+  proxy sends a HEAD first (answered as GET, with no body).
+- The bot's posts: how Slack shapes the event of a bot post with a
+  `username` and `icon_url` (which of `bot_id`, `user` and `app_id` it
+  carries, and its subtype), whether `chat.update` keeps that name and
+  picture, whether a person's own post through our app carries our
+  `app_id`, `@channel` and `@here` posted by the bot, `conversations.join`
+  after a bot post's `not_in_channel`, and which duplicate shape Slack
+  sends a message seen by a person and the bot in (two deliveries, or one
+  naming several authorizations). Known, cosmetic: two people with the
+  same Zeke name who post the same text in one thread at once can have
+  their posts' echoes swapped, if both answers are lost.
 - The history copy on Slack's slow tier, and the lost-post lookup's
   pages of 15.
 - Writing to Slack: whether a user-token post shows an app label, whether

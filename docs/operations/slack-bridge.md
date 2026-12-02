@@ -3,10 +3,9 @@
 The Slack bridge keeps chosen Slack channels in step with a Zeke workspace
 through Zeke Sync, a Slack app. People who connect their own Slack
 accounts read and write as themselves. Its bot (also Zeke Sync, with
-`SLACK_BOT=on` only) is being added: decided, it will post for people
-with no connected account, under their Zeke name, never as itself, and
-join only linked channels; so far the server keeps its token and puts it
-in the linked channels (it posts nothing yet). This
+`SLACK_BOT=on` only) posts for people with no connected account, under
+their Zeke name and picture, never as itself, and joins only linked
+channels; it does not read for Zeke yet. This
 is the operator's
 procedure for a server: set it up, know what runs, read each failure
 state, and roll back. Creating the Slack app step by step is
@@ -177,10 +176,9 @@ again, and is never taken for a removal. Unlinking leaves the bot in the
 Slack channel. With `SLACK_BOT=off` nothing joins, invites or reads as the
 bot, and the tab says nothing of it.
 
-The bot's posts will carry their author's Zeke picture as `icon_url`:
+The bot's posts carry their author's Zeke picture as `icon_url`:
 `https://<server>/api/slack/icons/<token>`, a random token per member of
-a workspace and picture, which names nobody (the posting comes in a
-later release; nothing gives Slack such an address yet). A member's
+a workspace and picture, which names nobody. A member's
 picture has one source today: the one Google's sign-in gave when the
 account was made (`users.image`); Zeke stores no picture of its own. The
 server fetches it from Google's picture hosts alone, at most 256 KiB,
@@ -189,9 +187,14 @@ PNG, JPEG or GIF by its bytes, and keeps it a day in Cloudflare's cache
 again after five minutes.
 A changed picture gets a new token and the old one stops; so does the
 token of someone removed, who left, or a guest whose access ended.
-Someone with no picture gets none, and Slack shows the app's icon. Every
-token not served answers the same 404 as any unknown address, and with
-`SLACK_BOT=off` every token does.
+Someone with no picture gets none, and Slack shows the app's icon. When
+a member's picture changes, or they leave, their earlier bot posts lose
+their picture in Slack: the old token answers 404 by design, and Slack
+shows the app's icon there instead (once its own copy of the picture
+expires, untried). Every token not served answers the same 404 as any
+unknown address, and with `SLACK_BOT=off` every token does. `HEAD` is
+answered as `GET`, with the same status and headers and no body, at the
+cost of the same cache read or fetch.
 
 ### Messages from Slack (live)
 
@@ -201,12 +204,17 @@ stores a linked channel's `message`, `reaction_added` and
 `reaction_removed` events (`slack_inbox`; other channels' are never
 kept), handing their row ids to the live queue, which one consumer works
 a batch at a time in Slack's order. Revocations, uninstalls, people and
-channel events are handled at once; anything else is answered and
-dropped. A Slack message becomes a Zeke message through the same send
-path as Zeke's own (notifications, mentions, unread), with its edits,
-deletes, reactions and thread replies following. A reply belongs to live
-sync or history by its thread's first message. A message from Slack is
-edited, deleted and reacted to in Slack: Zeke refuses for its author too.
+channel events are handled at once; anything else is answered and dropped.
+One message (or change, delete or reaction) is stored once, whatever
+delivered it: Slack can send it through a person's subscription and the
+bot's under two event ids, or once naming several readers, and
+`slack_inbox.dedupe_key` (its type, subtype, channel and Slack's own
+times) keeps the second out. A Slack message becomes a Zeke message
+through the same send path as Zeke's own (notifications, mentions,
+unread), with its edits, deletes, reactions and thread replies following.
+A reply belongs to live sync or history by its thread's first message. A
+message from Slack is edited, deleted and reacted to in Slack: Zeke
+refuses for its author too.
 
 ### History
 
@@ -231,15 +239,42 @@ Slack.
 ### Writing to Slack
 
 What a member writes in a synced channel (a message, a reply, an edit, a
-delete, a reaction) goes to Slack as them, with their own token; Zeke Sync
-never posts as itself, and nothing from Slack is posted back. Someone
-whose own account is not connected reads the channel but cannot write
-there ("Connect your Slack to write in this channel"). A message there is
-at most 4,000 characters as Slack holds its text (`&` counts as five, `<`
-and `>` as four), and an owner or admin cannot delete someone else's
-message from Zeke (a Slack admin can, in Slack). `@channel` and `@here`
-notify the Slack channel only from the main list; in a plain thread
-reply they are plain text.
+delete, a reaction) goes to Slack, and nothing from Slack is posted
+back. Who a write goes as (the job's `poster`) is decided once, in the
+write, and kept:
+
+| The writer                                                      | Message, reply, broadcast                               | Edit, delete                                                                                                                                                        | Reaction                                    |
+| --------------------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| Own account connected                                           | as themselves                                           | with the token that posted it: their own, or the bot's for a bot post                                                                                               | as themselves                               |
+| No account, `SLACK_BOT=on`, the bot may post in the channel     | through the bot, under their Zeke name and picture      | a bot post: the bot; one posted as themselves: refused ("Connect your Slack to change this message: it was posted to Slack as you."); one never in Slack: Zeke only | Zeke only: no job, no refusal               |
+| No account, and the bot is off, not ready or may not post there | refused ("Connect your Slack to write in this channel") | with `SLACK_BOT=on`, a bot post: the bot (failing `bot` while it cannot act); otherwise refused (for a post made as themselves while on, with the words above)      | refused, as before (taking back: Zeke only) |
+
+The bot may post in a linked channel when it is approved and ready, and
+it is in the channel, or the channel is public and nobody took it out
+(`bot_removed_at`). A bot post carries the author's Zeke name as its
+`username` (each character Slack reads specially, `<`, `>`, `&`, `@`,
+`*`, `_`, `~` and `` ` ``, written as a look-alike, controls dropped, at
+most 80 characters) and their picture as `icon_url` (left out when they
+have none, or it cannot be read then), with Slack's App label beside it:
+a Slack person of the same name is told apart by that label. A bot post
+is edited and deleted by the bot, even after its author connects their
+own account. A bot post Slack answers `not_in_channel` notes the bot out
+of the channel (no removal) and, in a public channel nobody took it out
+of, joins it once and posts again; otherwise it fails as `bot`. Try
+again on a post that never went decides again (as the author once they
+connected); one that may have gone keeps who it went as. Slack's events
+of the bot's own posts (its bot id, its bot user, or the app's id on a
+bot's message) are never new messages: a post whose answer was lost is
+adopted by its job (its thread, its text and the name it carried), and
+any other is dropped with "A Slack message Zeke Sync posted was not
+saved as a new message."; a change of one the map holds as the bot's is
+ignored, a delete applies.
+With `SLACK_BOT=off` the bot is never chosen and every rule is as before
+it. A message there is at most 4,000 characters as Slack holds its text
+(`&` counts as five, `<` and `>` as four), and an owner or admin cannot
+delete someone else's message from Zeke (a Slack admin can, in Slack).
+`@channel` and `@here` notify the Slack channel only from the main list;
+in a plain thread reply they are plain text.
 
 Each write leaves a job (`slack_outbound`) run by the live queue in the
 order a message's jobs were made, and an author's posts in a link in the
@@ -511,7 +546,12 @@ stop syncing yet:
   would not take a file: its type, its size, a workspace that takes no
   files or only images, a Slack Connect rule; the app offers no Try
   again, since the same file would be refused again, and says to delete
-  the message and send it again without that file).
+  the message and send it again without that file), `bot` (Zeke Sync
+  could not post, change or look for it: the bot is no longer approved,
+  not in the channel and could not join, or `SLACK_BOT=off`; its author
+  connects their Slack and presses Try again, which posts a message that
+  never went as them, or an admin adds Zeke Sync to the channel). Slack's
+  answers to the bot's own token (dead, missing scope) also give `bot`.
 - **A message from "Deleted account".** Zeke could not read its Slack
   author: nobody connected can read the channel, or the connection lacks
   `users:read`.
@@ -612,9 +652,27 @@ by kind` stays under 1,000 a workspace; past that new events wait.
 - **The bot posts' pictures** come only from Google's picture hosts
   (`lh3` to `lh6.googleusercontent.com`); a member whose picture is
   elsewhere, larger than 256 KiB or not PNG, JPEG or GIF has none.
-  Slack may keep a picture after its token stops (untried). Only GET is
-  answered: whether Slack's image proxy sends a HEAD first, which gets
-  the 404, is untried.
+  Slack may keep a picture after its token stops (untried). `HEAD` is
+  answered as `GET`, with no body, in case Slack's image proxy asks it
+  first (untried).
+- **The bot's posts in the history copy and the pickup.** A bot post the
+  map does not hold (one made before a link to another Zeke channel, say)
+  is copied as the Zeke Sync app, under Slack's name for the app, not as
+  its author. Live, Zeke's own bot posts are never copied back.
+- **Untried with real Slack:** how Slack shapes the event of a bot post
+  with a `username` and `icon_url` (which of `bot_id`, `user` and
+  `app_id` it carries, and its subtype; any one id counts as ours, never
+  with a person's `user`), whether `chat.update` keeps the name and
+  picture of a bot post, whether a person's own post through our app
+  carries our `app_id`, `@channel` and `@here` posted by the bot (they
+  are sent as for a person's post; a workspace that limits them answers
+  `restricted`), `conversations.join` after a bot post's
+  `not_in_channel`, and which duplicate shape Slack sends a message seen
+  by a person and the bot in.
+- **Two people with the same Zeke name** who post the same text in one
+  thread at once, both answers lost, can have their posts' echoes
+  swapped (cosmetic: each Zeke message then maps to the other's Slack
+  post).
 - **A channel made private whose convert message was missed** keeps
   showing reactions on messages Zeke already has (who and which emoji,
   never text) in the public Zeke channel until the next channel read
@@ -659,7 +717,19 @@ earlier `add-by-hand` until someone presses **Add Zeke Sync**. With
 and reads nothing as the bot, and treats the bot's membership events
 as a stranger's. The posts' pictures (`slack_icons`) only add a table an
 older Worker never reads; its icon addresses answer 404 there, as they
-do with `SLACK_BOT=off`.
+do with `SLACK_BOT=off`. The bot's posts (`slack_bot_posts`) only add
+columns (`slack_outbound.poster`, which an older Worker's inserts leave
+`person`, `sent_username`, `slack_messages.posted_by`, null read as
+`person`, `slack_inbox.dedupe_key`), one index, checks, and `bot` in the
+failure check. With `SLACK_BOT=off` the new Worker chooses no bot:
+people without an account are refused as before, a bot post's edit or
+delete goes as before the bot (with the person's own account, which
+Slack refuses for a bot's message as `not-allowed`), and every queued
+bot job fails as `bot` without calling Slack, so its author sees it and
+can connect and Try again. An older Worker cannot run a bot job (no
+account holds the bot's Slack user): it fails it as `account`; and it
+applies Slack's events of bot posts as new messages from the app,
+deduplicating only by `event_id`.
 
 Otherwise, rolling the Worker back
 ([production-deploy.md](production-deploy.md), section 9) past a layer
