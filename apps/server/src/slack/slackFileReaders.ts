@@ -129,7 +129,8 @@ const botSource = (deps: SlackFileReaderDeps, readAsBot: ReadAsBot): SlackFileRe
                   source: "bot",
                   key: "bot",
                   use: (call) =>
-                    readAsBot(target.linked, call, found).pipe(
+                    // One method for both of its reads: both need `files:read`.
+                    readAsBot(target.linked, "files.info", call, found).pipe(
                       Effect.flatMap(
                         Option.match({
                           onNone: () => Effect.fail(new SlackTokenRevoked()),

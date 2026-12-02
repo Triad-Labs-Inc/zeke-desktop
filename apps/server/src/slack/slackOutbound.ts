@@ -637,7 +637,7 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
         const asBot =
           job.poster === "bot"
             ? Result.succeed(Option.none<SlackMessagesPage>())
-            : yield* deps.readAsBot(linked, readPage).pipe(Effect.result);
+            : yield* deps.readAsBot(linked, method, readPage).pipe(Effect.result);
         const botAnswered = Result.isSuccess(asBot)
           ? Option.isSome(asBot.success)
           : isWait(asBot.failure);

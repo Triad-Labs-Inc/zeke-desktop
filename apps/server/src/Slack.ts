@@ -1855,7 +1855,7 @@ export class Slack extends Context.Service<
             return undefined;
           });
         // The bot first, where it is in the channel (`SLACK_BOT=on`).
-        const asBot = yield* readAsBot(link, (token) =>
+        const asBot = yield* readAsBot(link, "conversations.history", (token) =>
           slackApi.newestMessageTs(token, link.slackChannelId),
         ).pipe(Effect.result);
         if (Result.isSuccess(asBot) && Option.isSome(asBot.success)) {

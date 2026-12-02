@@ -825,7 +825,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         });
       if (botReadMethods.has(method)) {
         const asBot = yield* deps
-          .readAsBot(linked, (token) => call(token, null))
+          .readAsBot(linked, method, (token) => call(token, null))
           .pipe(Effect.result);
         if (Result.isSuccess(asBot) && Option.isSome(asBot.success)) {
           return yield* answered(asBot.success.value);

@@ -1,6 +1,6 @@
 import { type Database, findSlackBotReader, markSlackBotNotInChannel } from "@zeke/db";
 import { WorkspacesUnavailable } from "@zeke/shared";
-import { Effect, Option, Predicate, type Redacted, Result } from "effect";
+import { Clock, Effect, Option, Predicate, type Redacted, Result } from "effect";
 import type { TimeoutError } from "effect/Cause";
 import { SlackTokenRevoked } from "./slackApi.ts";
 
@@ -34,7 +34,9 @@ import { SlackTokenRevoked } from "./slackApi.ts";
  * same run: `not_in_channel` (or `channel_not_found`) notes the bot out
  * of the channel (`markSlackBotNotInChannel`, never a removal: nobody is
  * known to have taken it out), and a dead or unreadable token turns the
- * bot `revoked` (`Slack.withBotToken`). Every other answer goes to the
+ * bot `revoked` (`Slack.withBotToken`). A missing scope also makes it
+ * `None`, and the bot is not asked for that method in that workspace for
+ * {@link botMissingScopeMillis}. Every other answer goes to the
  * caller as a person's would: Slack's rate limit or Slack out of reach
  * waits, since the limit is per app, workspace and method, whatever the
  * token (https://docs.slack.dev/apis/web-api/rate-limits), and the caller
@@ -53,16 +55,29 @@ export interface SlackBotReader {
 }
 
 /**
- * A read as the bot of the linked channel; see the top of this file.
- * `found` is the reader a caller already looked up (the download's `bot`
- * source), so it is not looked up again. Fails with the call's own
- * failures but those it handles.
+ * A read as the bot of the linked channel, with Slack's `method` (for its
+ * missing scope, below); see the top of this file. `found` is the reader
+ * a caller already looked up (the download's `bot` source), so it is not
+ * looked up again. Fails with the call's own failures but those it
+ * handles.
  */
 export type ReadAsBot = <A, E>(
   channel: { readonly workspaceId: string; readonly slackChannelId: string },
+  method: string,
   call: (token: Redacted.Redacted) => Effect.Effect<A, E>,
   found?: SlackBotReader,
 ) => Effect.Effect<Option.Option<A>, E>;
+
+/**
+ * How long the bot is not asked again for a method whose call Slack
+ * refused for a missing scope (`missing_scope`), in a workspace: an hour.
+ * Its scopes change only with a new approval, so an hour of people's
+ * tokens costs little, and a bot missing a scope never spends a failed
+ * call on every read (the slow tier allows one a minute). Kept in the
+ * Worker's memory, like read marks' `withoutLastRead`: a new Worker asks
+ * once again.
+ */
+export const botMissingScopeMillis = 60 * 60 * 1000;
 
 export interface SlackBotReadsDeps {
   /** `SLACK_BOT=on`: with it off the bot reads nothing, and no query is made. */
@@ -83,10 +98,12 @@ const skipped = <A>(reason: string) =>
     Effect.as(Option.none<A>()),
   );
 
-export const makeReadAsBot =
-  (deps: SlackBotReadsDeps): ReadAsBot =>
-  <A, E>(
+export const makeReadAsBot = (deps: SlackBotReadsDeps): ReadAsBot => {
+  /** `<workspace>:<method>` the bot lacks a scope for, until when (our clock, ms). */
+  const missingScope = new Map<string, number>();
+  return <A, E>(
     channel: { readonly workspaceId: string; readonly slackChannelId: string },
+    method: string,
     call: (token: Redacted.Redacted) => Effect.Effect<A, E>,
     found?: SlackBotReader,
   ): Effect.Effect<Option.Option<A>, E> =>
@@ -94,6 +111,12 @@ export const makeReadAsBot =
       if (!deps.botOn) {
         return Option.none<A>();
       }
+      const scopeKey = `${channel.workspaceId}:${method}`;
+      const now = yield* Clock.currentTimeMillis;
+      if ((missingScope.get(scopeKey) ?? 0) > now) {
+        return Option.none<A>();
+      }
+      missingScope.delete(scopeKey);
       const looked =
         found === undefined
           ? yield* deps.run(findSlackBotReader(channel)).pipe(Effect.result)
@@ -120,6 +143,13 @@ export const makeReadAsBot =
       }
       if (failure instanceof WorkspacesUnavailable) {
         return yield* skipped<A>("a query failed");
+      }
+      if (Predicate.isTagged(failure, "SlackMissingScope")) {
+        missingScope.set(scopeKey, now + botMissingScopeMillis);
+        yield* Effect.logWarning(
+          "Zeke Sync lacks a scope for a Slack read; people's accounts read it for an hour.",
+        );
+        return Option.none<A>();
       }
       if (!Predicate.isTagged(failure, "SlackNotInChannel")) {
         // Every other answer is the caller's, as a person's would be.
@@ -149,3 +179,4 @@ export const makeReadAsBot =
       );
       return Option.none<A>();
     });
+};

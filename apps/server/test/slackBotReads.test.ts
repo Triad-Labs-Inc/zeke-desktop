@@ -30,6 +30,7 @@ import {
   type FakeBotApproval,
   type FakeSlackFile,
   fakeBotId,
+  fakeBotScopes,
   fakeBotUserId,
   fakeSlackSetUp,
   signedEventRequest,
@@ -120,7 +121,10 @@ const tabOf = (team: SlackTeam, session: TestSession, fetchSlack = team.fetchSla
  * Slack's general (public, Ada and Linus) is linked to Zeke's general,
  * and with the bot on, the bot joins it.
  */
-const setUp = (team: SlackTeam, options: { readonly bot?: boolean } = {}) =>
+const setUp = (
+  team: SlackTeam,
+  options: { readonly bot?: boolean; readonly botScopes?: string } = {},
+) =>
   Effect.gen(function* () {
     const teamId = team.slack.teams.test.id;
     const { ada, linus } = team.slack.people;
@@ -133,7 +137,14 @@ const setUp = (team: SlackTeam, options: { readonly bot?: boolean } = {}) =>
       members: [ada.id, linus.id],
       messages: [boundary],
     });
-    yield* connect(team, team.ada, ada, options.bot === false ? {} : { bot: {} });
+    yield* connect(
+      team,
+      team.ada,
+      ada,
+      options.bot === false
+        ? {}
+        : { bot: options.botScopes === undefined ? {} : { scopes: options.botScopes } },
+    );
     yield* connect(team, team.linus, linus, { purpose: "own" });
     const row = (yield* tabOf(team, team.ada)).find((channel) => channel.name === "general");
     const zeke = yield* expectJson(
@@ -1536,6 +1547,43 @@ describe("an app's message nobody can read", () => {
             const results = yield* deliverAndTake(team, appMessage(team, "Nobody to ask"));
             assert.lengthOf(results, 1);
             assert.isNotNull(results[0]?.retryInSeconds);
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+});
+
+describe("a bot missing a scope", () => {
+  it.live(
+    "is not asked again for that method for a while: people's tokens read meanwhile",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            // Approved without channels:history: its reads of general are refused.
+            const linked = yield* setUp(team, {
+              botScopes: fakeBotScopes.replace(",channels:history", ""),
+            });
+            assert.include(team.slack.membersOf(general), botUserOf(team));
+            yield* reactOnUnseen(team, "First read");
+            assert.deepStrictEqual(callersOf(team, "conversations.history"), [
+              botUserOf(team),
+              team.slack.people.ada.id,
+            ]);
+            yield* reactOnUnseen(team, "Second read");
+            assert.deepStrictEqual(callersOf(team, "conversations.history"), [
+              team.slack.people.ada.id,
+            ]);
+            const texts = yield* textsOf(team, linked);
+            assert.include(texts, "First read");
+            assert.include(texts, "Second read");
+            assert.lengthOf(
+              team.logLines.filter((line) =>
+                line.includes("Zeke Sync lacks a scope for a Slack read"),
+              ),
+              1,
+            );
           }),
         botOn,
       ),
