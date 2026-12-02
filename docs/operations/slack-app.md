@@ -174,10 +174,12 @@ again once it is on, and the server refuses an expiring token
   has the whole table). Untried with a real Slack: the event shape of a
   bot post with a name and a picture, whether `chat.update` keeps them,
   whether a person's own post through our app carries our `app_id`,
-  `@channel` from the bot, `conversations.join` after a bot post's
-  `not_in_channel`, and which duplicate shape Slack sends; and two people
-  with the same Zeke name posting the same text in one thread at once can
-  have their echoes swapped (cosmetic).
+  `conversations.join` after a bot post's `not_in_channel`, and which
+  duplicate shape Slack sends; and two people with the same Zeke name
+  posting the same text in one thread at once can have their echoes
+  swapped, only when both posts' answers were lost (cosmetic). A bot
+  post's `@channel` and `@here` are written `＠channel` and `＠here`,
+  never a broadcast.
 - With `SLACK_BOT=off` the server works as before the bot, with
   either settings file: no `scope=`, nothing in the app promises the bot,
   nothing joins, invites, reads or posts as the bot, and people without

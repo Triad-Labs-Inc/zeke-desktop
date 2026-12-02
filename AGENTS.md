@@ -4057,9 +4057,15 @@ not reach Slack, and the window's words for it, are
   nothing visible is left) and their icon address (`ensureSlackIcon`,
   outside any transaction; none or a failure leaves `icon_url` out); a bot
   post's `not_in_channel` notes the bot out (`markSlackBotNotInChannel`,
-  no removal) and joins a public channel once. The not-sent reason `bot`
-  is a plain string on the wire (`Message.slackNotSentReason`), which an
-  app that does not know it shows as "Slack refused it."
+  no removal) and joins a public channel once. A bot post (and its edit)
+  never carries Slack's broadcast: `@channel` and `@here` are written with
+  a full-width at sign (`broadcast: false` for `zekeTextToSlack`, then
+  `quietSlackBroadcasts`), in a file share's comment too, so a member with
+  no Slack account never pings a Slack channel through the bot. The echo
+  rules and the store-once key run with `SLACK_BOT=off` too (accepted).
+  The not-sent reason `bot` is a plain string on the wire
+  (`Message.slackNotSentReason`), which an app that does not know it shows
+  as "Slack refused it."
 - Synced means exactly what `findLinkedChannel` takes events for
   (`slackSyncOf`). There every write needs someone to go as
   (`SlackAccountNeeded`), a text of at most
@@ -4085,8 +4091,9 @@ not reach Slack, and the window's words for it, are
   in a link go in order (`waitsForEarlier`).
 - Nothing goes while the link's boundary is not read, so the history copy
   never copies a post back.
-- `@channel` and `@here` are Slack's broadcast only in the main list; in
-  a plain thread reply they are plain text.
+- `@channel` and `@here` are Slack's broadcast only in the main list and
+  only in a person's own post; in a plain thread reply they are plain
+  text, and in a bot post or its edit `＠channel` and `＠here`.
 - Whatever cannot go says so to its author, never silently: the job fails
   with its reason, which stamps the message (`slackNotSent`,
   `slackNotSentReason`). Try again's own stamp reads as on its way
@@ -4831,12 +4838,12 @@ maintainer to confirm, following `docs/operations/slack-app.md` and
   `username` and `icon_url` (which of `bot_id`, `user` and `app_id` it
   carries, and its subtype), whether `chat.update` keeps that name and
   picture, whether a person's own post through our app carries our
-  `app_id`, `@channel` and `@here` posted by the bot, `conversations.join`
-  after a bot post's `not_in_channel`, and which duplicate shape Slack
-  sends a message seen by a person and the bot in (two deliveries, or one
-  naming several authorizations). Known, cosmetic: two people with the
-  same Zeke name who post the same text in one thread at once can have
-  their posts' echoes swapped, if both answers are lost.
+  `app_id`, `conversations.join` after a bot post's `not_in_channel`, and
+  which duplicate shape Slack sends a message seen by a person and the bot
+  in (two deliveries, or one naming several authorizations). Known,
+  cosmetic: two people with the same Zeke name who post the same text in
+  one thread at once can have their posts' echoes swapped, only when both
+  posts' answers were lost.
 - The history copy on Slack's slow tier, and the lost-post lookup's
   pages of 15.
 - Writing to Slack: whether a user-token post shows an app label, whether

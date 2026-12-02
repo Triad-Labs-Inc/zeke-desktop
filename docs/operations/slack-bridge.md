@@ -262,9 +262,13 @@ Slack person of the same name is told apart by that label. A bot post
 is edited and deleted by the bot, even after its author connects their
 own account. A bot post Slack answers `not_in_channel` notes the bot out
 of the channel (no removal) and, in a public channel nobody took it out
-of, joins it once and posts again; otherwise it fails as `bot`. Try
-again on a post that never went decides again (as the author once they
-connected); one that may have gone keeps who it went as. Slack's events
+of, joins it once and posts again; otherwise it fails as `bot`.
+`@channel` and `@here` in a bot post (its text, a file share's comment,
+and its edit) are written with a full-width at sign (`＠channel`,
+`＠here`), never Slack's broadcast: someone with no Slack account never
+pings a Slack channel through the bot, whatever the workspace allows.
+Try again on a post that never went decides again (as the author once
+they connected); one that may have gone keeps who it went as. Slack's events
 of the bot's own posts (its bot id, its bot user, or the app's id on a
 bot's message) are never new messages: a post whose answer was lost is
 adopted by its job (its thread, its text and the name it carried), and
@@ -275,9 +279,11 @@ With `SLACK_BOT=off` the bot is never chosen and every rule is as before
 it, except that a bot post's edit or delete is refused. A message there is
 at most 4,000 characters as Slack holds its text (`&` counts as five, `<`
 and `>` as four), and an owner or admin cannot delete someone else's
-message from Zeke (a Slack admin can, in Slack).
-`@channel` and `@here` notify the Slack channel only from the main list;
-in a plain thread reply they are plain text.
+message from Zeke (a Slack admin can, in Slack). `@channel` and `@here`
+notify the Slack channel only from a person's own post in the main list;
+in a plain thread reply they are plain text, and in a bot post or its
+edit they are written with a full-width at sign (`＠channel`, `＠here`),
+which Slack never reads as a broadcast.
 
 Each write leaves a job (`slack_outbound`) run by the live queue in the
 order a message's jobs were made, and an author's posts in a link in the
@@ -668,15 +674,16 @@ by kind` stays under 1,000 a workspace; past that new events wait.
   another person's `user`; with our bot user unknown, a message with a
   `user` counts only by our bot id), whether `chat.update` keeps the name
   and picture of a bot post, whether a person's own post through our app
-  carries our `app_id`, `@channel` and `@here` posted by the bot (they
-  are sent as for a person's post; a workspace that limits them answers
-  `restricted`), `conversations.join` after a bot post's
+  carries our `app_id`, `conversations.join` after a bot post's
   `not_in_channel`, and which duplicate shape Slack sends a message seen
   by a person and the bot in.
 - **Two people with the same Zeke name** who post the same text in one
-  thread at once, both answers lost, can have their posts' echoes
-  swapped (cosmetic: each Zeke message then maps to the other's Slack
-  post).
+  thread at once can have their posts' echoes swapped, only when both
+  posts' answers were lost (cosmetic: each Zeke message then maps to the
+  other's Slack post).
+- **With `SLACK_BOT=off`** the bot's echoes are still dropped and the
+  store-once key still applies (accepted: neither chooses the bot, and
+  both only keep a message from being written twice).
 - **A channel made private whose convert message was missed** keeps
   showing reactions on messages Zeke already has (who and which emoji,
   never text) in the public Zeke channel until the next channel read

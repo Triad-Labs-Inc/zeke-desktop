@@ -796,6 +796,41 @@ const connectGrace = (team: SlackTeam, fetchSlack = team.fetchSlack) =>
     return grace;
   });
 
+describe("broadcasts from the bot", () => {
+  it.live(
+    "@channel and @here in a bot post and its edit go with a full-width at sign; a person's post keeps Slack's broadcast",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team);
+            yield* sent(team, linked, team.linus, "<!channel> from Linus");
+            const fromBot = yield* sent(team, linked, team.grace, "<!channel> and <!here> please");
+            yield* runJobs(team);
+            const [person, bot] = writesOf(team, "chat.postMessage");
+            assert.strictEqual(person?.form["text"], "<!channel> from Linus");
+            assert.strictEqual(bot?.userId, botUserOf(team));
+            assert.strictEqual(bot?.form["text"], "\uff20channel and \uff20here please");
+            // Its edit too: chat.update of a bot post carries no broadcast.
+            assert.strictEqual(
+              (yield* editRequest(team, linked, team.grace, fromBot.id, "<!here> again")).status,
+              200,
+            );
+            yield* runJobs(team);
+            const [update] = writesOf(team, "chat.update");
+            assert.strictEqual(update?.userId, botUserOf(team));
+            assert.strictEqual(update?.form["text"], "\uff20here again");
+            for (const call of [bot, update]) {
+              assert.notInclude(call?.form["text"] ?? "", "<!");
+              assert.notMatch(call?.form["text"] ?? "", /@(channel|here|everyone)/);
+            }
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+});
+
 describe("changes go with the token that posted", () => {
   it.live(
     "a bot post is edited and deleted by the bot, even after its author connects",
@@ -1109,7 +1144,7 @@ describe("files through the bot", () => {
               channelMessagesPath(team.workspaceId, linked.channelId),
               jsonRequest("POST", team.grace.token, {
                 clientMessageId: crypto.randomUUID(),
-                text: "The minutes",
+                text: "<!here> the minutes",
                 fileIds: [started.fileId],
               }),
             );
@@ -1123,6 +1158,8 @@ describe("files through the bot", () => {
             const [share] = writesOf(team, "files.completeUploadExternal");
             assert.strictEqual(share?.userId, botUserOf(team));
             assert.strictEqual(share?.form["username"], "Grace");
+            // A share's comment takes no `parse`: no broadcast there either.
+            assert.strictEqual(share?.form["initial_comment"], "\uff20here the minutes");
             assert.match(share?.form["icon_url"] ?? "", new RegExp(slackIconsPathPrefix));
             const mapped = yield* onDatabase(team.database, slackTsOfMessageForTests(saved.id));
             assert.strictEqual(mapped?.postedBy, "bot");

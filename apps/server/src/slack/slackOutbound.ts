@@ -31,6 +31,7 @@ import {
 import {
   slackNameOfEmoji,
   slackTextMaxLength,
+  quietSlackBroadcasts,
   slackUserIdsIn,
   zekeTextToSlack,
 } from "@zeke/shared/slackText";
@@ -70,7 +71,9 @@ import { isZekeSyncPost, senderOf, showsSentName } from "./zekeSyncPosts.ts";
  *   mentions written as Slack's for the members matched to Slack people;
  *   a reply under its parent's Slack `ts` (waiting while the parent's own
  *   post is out), `reply_broadcast` for one also sent to the channel;
- *   `@channel` and `@here` as Slack's broadcast only in the main list. The
+ *   `@channel` and `@here` as Slack's broadcast only in the main list,
+ *   and never in a bot post (written `＠channel` there, edits and file
+ *   shares included). The
  *   answer's `ts` goes in the map in the same step as the job is done. A
  *   message deleted before it ran posts nothing.
  * - `post` of a message with files: Slack's upload steps, as the author.
@@ -362,7 +365,9 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
    * `@channel` and `@here` are Slack's broadcast only for a message of the
    * main list (a top-level one, or a reply also sent to the channel); in a
    * plain thread reply they are plain text, as such a reply notifies
-   * nobody in Zeke.
+   * nobody in Zeke. In a bot post (or its edit) they are never a
+   * broadcast, written with a full-width at sign (`quietSlackBroadcasts`):
+   * the bot never pings a channel for someone.
    */
   const slackTextOf = (job: SlackJob, message: NonNullable<SlackJobFacts["message"]>) =>
     Effect.gen(function* () {
@@ -370,8 +375,12 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
         findSlackMentionPeople(job.workspaceId, message.mentionedUserIds),
       );
       const byId = new Map(people.map((person) => [person.userId, person]));
-      return zekeTextToSlack(message.text, {
-        broadcast: message.parentMessageId === null || message.alsoInChannel,
+      const text = zekeTextToSlack(message.text, {
+        // Never from the bot: a member with no Slack account would ping a
+        // whole Slack channel through it, past the workspace's own rule of
+        // who may.
+        broadcast:
+          job.poster === "person" && (message.parentMessageId === null || message.alsoInChannel),
         person: (userId) => {
           const person = byId.get(userId);
           if (person === undefined) {
@@ -382,6 +391,9 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
             : { kind: "slack", slackUserId: person.slackUserId, name: person.name };
         },
       });
+      // And never as plain text Slack might still expand (a file share's
+      // comment takes no `parse`): a full-width at sign.
+      return job.poster === "bot" ? quietSlackBroadcasts(text) : text;
     });
 
   /** A Slack failure as the job's outcome (a rate limit is saved for every consumer first). */

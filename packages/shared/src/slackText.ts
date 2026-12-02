@@ -628,6 +628,19 @@ export const zekeTextToSlack = (text: string, context: ZekeTextContext): string 
   convertZekeText(text, context).text;
 
 /**
+ * `slackText` (Slack's text, as {@link zekeTextToSlack} wrote it) with
+ * every `@channel`, `@here` and `@everyone` not inside a word written
+ * with a full-width at sign (`＠channel`), which Slack never reads as a
+ * broadcast, wherever the text goes (a post with `parse=none`, or a file
+ * share's `initial_comment`, which takes no such setting). For the Zeke
+ * Sync bot's posts and edits, so a member with no Slack account never
+ * pings a Slack channel through the bot. An address such as
+ * `ada@here.example` is left as it is.
+ */
+export const quietSlackBroadcasts = (slackText: string): string =>
+  slackText.replace(/(^|[^\p{L}\p{N}_])@(channel|here|everyone)(?![\p{L}\p{N}_])/giu, "$1\uff20$2");
+
+/**
  * A stand-in Slack user for {@link slackLengthOf}: as long as a real id
  * (Slack's are 9 to 11 characters today), so a mention counts about as it
  * will in Slack.

@@ -11,6 +11,7 @@ import {
   slackNameOfEmoji,
   slackUserIdsIn,
   convertZekeText,
+  quietSlackBroadcasts,
   type ZekeMentioned,
   zekeTextToSlack,
 } from "../src/slackText.ts";
@@ -518,5 +519,19 @@ describe("slackNameOfEmoji", () => {
       expect(emojiOfSlackName(back)).toBe(emoji);
     }
     expect(slackNameOfEmoji("x")).toBeNull();
+  });
+});
+
+describe("quietSlackBroadcasts", () => {
+  it("writes every broadcast word with a full-width at sign, and leaves the rest", () => {
+    expect(quietSlackBroadcasts("@channel and @here, @everyone!")).toBe(
+      "\uff20channel and \uff20here, \uff20everyone!",
+    );
+    expect(quietSlackBroadcasts("(@HERE) @Channel")).toBe("(\uff20HERE) \uff20Channel");
+    expect(quietSlackBroadcasts("ada@here.example and @channels and @hereby")).toBe(
+      "ada@here.example and @channels and @hereby",
+    );
+    expect(quietSlackBroadcasts("@ada and <!channel>")).toBe("@ada and <!channel>");
+    expect(quietSlackBroadcasts("@here").length).toBe("@here".length);
   });
 });
