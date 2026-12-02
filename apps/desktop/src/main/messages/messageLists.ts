@@ -780,10 +780,11 @@ export interface SavedSend extends ChannelKey {
  *   and `load` brings it with what came before it: the newest page when there
  *   is no run, as for a channel the app has nothing of, else the page after the
  *   run's end. `Messages` keeps it in the queue, shown as being sent but
- *   holding up no other message, until a load brings the run to it, or fails
- *   (`settleSavedSends`). `load` is `undefined` while a load of the newest
- *   messages is out already: that load's caller catches up after it, as far as
- *   this message, since its channel is now known up to it.
+ *   holding up no other message, until a load brings the run to it,
+ *   however many fail first (`settleSavedSends`). `load` is `undefined`
+ *   while a load of the newest messages is out already: that load's
+ *   caller catches up after it, as far as this message, since its channel
+ *   is now known up to it.
  *
  * A send's answer never leaves the open thread `stale` (only a run
  * replaced does), so no thread load comes from it.

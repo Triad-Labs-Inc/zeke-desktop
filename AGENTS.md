@@ -1749,11 +1749,12 @@ explained in the file named:
   (`sentStretchAfter`). One the run cannot take (there is none yet, or
   someone posted between) is left out and stays shown as being sent,
   in the queue but holding up nothing and counted nowhere as unsent
-  (`savedNotShown` in `Messages.ts`), until a load brings the run there,
-  that load fails, or its channel leaves the screen (the next open loads
-  it); the view keeps it from the moment a page takes it out of the
-  queue until the run reaches it, so it never vanishes for a frame nor
-  shows twice.
+  (`savedNotShown` in `Messages.ts`), until a load brings the run there
+  or its channel leaves the screen (the next open loads it); a load that
+  fails leaves it shown for the next one, and it is never sent again.
+  The view keeps it from the moment a page takes it out of the queue
+  until the run reaches it, so it never vanishes for a frame nor shows
+  twice.
 - Every read the app makes of messages is by position
   (`listMessagesByPosition`, `positions=1` on a thread, a send,
   `?changedAfter=` and the catch-up's `channel-sequences`). A page with

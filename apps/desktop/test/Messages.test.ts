@@ -2286,34 +2286,46 @@ describe("Sending by position", () => {
       }),
   );
 
-  it.effect("lets a left-out send leave the queue once the page that would bring it fails", () =>
-    Effect.gen(function* () {
-      const { world, engine, general, messageRoutes } = adaWorld();
-      const path = messagesPath(engine, general.id);
-      const [failed, shown] = yield* run(world, (messages) =>
-        Effect.gen(function* () {
-          messageRoutes.post(general, grace, "Unheard");
-          const answering = world.server.answer;
-          const gets = holdGets(world, path);
-          yield* messages.send(ada.id, engine, general.id, "Saved", null);
-          yield* waitUntil("the page after the run asked", () => gets.held() === 1);
-          gets.release("fail");
-          const afterFailure = yield* waitForMessages(
-            (current) => current.channel?.unsent.length === 0,
-          );
-          world.server.answer = answering;
-          // Saved: the next load that works brings it.
-          yield* messages.refresh;
-          return [
-            afterFailure,
-            yield* waitForMessages((current) => (current.channel?.messages.length ?? 0) === 4),
-          ] as const;
-        }),
-      );
-      assert.deepStrictEqual(textsOf(failed), ["Hello from Grace", "Hello from Ada"]);
-      assert.deepStrictEqual(failed.unsentCounts, []);
-      assert.deepStrictEqual(textsOf(shown)?.slice(2), ["Unheard", "Saved"]);
-    }),
+  it.effect(
+    "keeps a left-out send shown as being sent when the page that would bring it fails, until a load shows it",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = adaWorld();
+        const messagesWorld = makeMessagesWorld();
+        const path = messagesPath(engine, general.id);
+        const [failed, shown] = yield* run(
+          world,
+          (messages) =>
+            Effect.gen(function* () {
+              messageRoutes.post(general, grace, "Unheard");
+              const answering = world.server.answer;
+              const gets = holdGets(world, path);
+              yield* messages.send(ada.id, engine, general.id, "Saved", null);
+              yield* waitUntil("the page after the run asked", () => gets.held() === 1);
+              gets.release("fail");
+              const afterFailure = yield* waitForMessages(
+                (current) => current.channel?.status === "unreachable",
+              );
+              world.server.answer = answering;
+              // Saved: the next load that works brings it, and it was never sent again.
+              yield* messages.refresh;
+              return [
+                afterFailure,
+                yield* waitForMessages(
+                  (current) =>
+                    current.channel?.unsent.length === 0 &&
+                    (current.channel?.messages.length ?? 0) === 4,
+                ),
+              ] as const;
+            }),
+          messagesWorld,
+        );
+        assert.deepStrictEqual(unsentOf(failed), [["Saved", "sending"]]);
+        assert.deepStrictEqual(failed.unsentCounts, []);
+        assert.deepStrictEqual(textsOf(shown)?.slice(2), ["Unheard", "Saved"]);
+        assert.strictEqual(requestsTo(world, "POST", path).length, 1);
+        assert.isTrue(shownWithoutGap(messagesWorld.messagesViews, "Saved"));
+      }),
   );
 
   it.effect(
