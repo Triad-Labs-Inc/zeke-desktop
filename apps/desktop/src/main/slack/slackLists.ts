@@ -10,7 +10,12 @@ import type {
 import type { SlackFinishCode } from "./slackCode.ts";
 import { channelsForView, type LinkFailure } from "./slackChannelsLists.ts";
 import type { PagedTab } from "./slackPagedLists.ts";
-import { type MatchFailure, type PeopleExtra, peopleForView } from "./slackPeopleLists.ts";
+import {
+  type MatchFailure,
+  type PeopleExtra,
+  type PeopleShow,
+  peopleForView,
+} from "./slackPeopleLists.ts";
 
 /**
  * What the app knows about the selected workspace's Slack connection, and
@@ -148,9 +153,9 @@ export interface SlackState {
   readonly load: number | undefined;
   readonly lastLoad: number;
   /** The target's People tab (`slackPeopleLists.ts`). */
-  readonly people: PagedTab<SlackPerson, MatchFailure, PeopleExtra>;
+  readonly people: PagedTab<SlackPerson, MatchFailure, PeopleExtra, PeopleShow>;
   /** The target's Channels tab (`slackChannelsLists.ts`). */
-  readonly channels: PagedTab<SlackChannel, LinkFailure, null>;
+  readonly channels: PagedTab<SlackChannel, LinkFailure, null, null>;
   readonly notice: string | null;
 }
 

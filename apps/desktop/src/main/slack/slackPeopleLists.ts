@@ -1,6 +1,9 @@
 import type {
   MatchSlackPersonRequest,
+  SlackMembersCounts,
+  SlackMembersFilter,
   SlackPeoplePage,
+  SlackPeopleTab,
   SlackPeopleView,
   SlackPerson,
 } from "@zeke/shared";
@@ -9,13 +12,27 @@ import type { SlackState } from "./slackLists.ts";
 import { listForView, type PagedList, type TabKind, withTabList } from "./slackPagedLists.ts";
 
 /**
- * Settings › Slack › People as the main process holds it: a paged tab
- * (`slackPagedLists.ts` says its rules) of the people Zeke read from
- * Slack, whose rows' action is an owner's or admin's match, and whose
- * pages also say who is matched. `Slack` runs it (`slackPeopleActions.ts`).
- * A match that fails stays on its person's row with Try again, until that
- * person's next match.
+ * Settings › Slack › Members and Apps as the main process holds them: one
+ * paged tab (`slackPagedLists.ts` says its rules) of the people Zeke read
+ * from Slack, whose search's filter is which of the two it is and, for
+ * Members, its filter ({@link PeopleShow}): the window shows one at a
+ * time, and a hidden tab's rows are dropped anyway, so switching is a new
+ * search. Its rows' action is an owner's or admin's match, and its pages
+ * also say who is matched and, on the Members tab, how many each filter
+ * choice holds. `Slack` runs it (`slackPeopleActions.ts`). A match that
+ * fails stays on its person's row with Try again, until that person's
+ * next match.
+ *
+ * A server before tabs ignores them and answers every person: its pages
+ * are held as they come, with no counts (the window then shows them as
+ * Members, as 0.1.10 did, with no filter and no Apps tab).
  */
+
+/** Which people the tab lists: the Members tab with a filter, or the Apps tab (`all`). */
+export interface PeopleShow {
+  readonly tab: SlackPeopleTab;
+  readonly filter: SlackMembersFilter;
+}
 
 export interface MatchFailure {
   readonly personId: string;
@@ -26,21 +43,34 @@ export interface MatchFailure {
 /** What the People tab's pages say besides their rows. */
 export interface PeopleExtra {
   readonly matchedUserIds: ReadonlyArray<string>;
+  /** The Members tab's counts, from its first page; `null` when none said. */
+  readonly counts: SlackMembersCounts | null;
 }
 
-export type PeopleList = PagedList<SlackPerson, MatchFailure, PeopleExtra>;
+export type PeopleList = PagedList<SlackPerson, MatchFailure, PeopleExtra, PeopleShow>;
 
 /** The People tab in `SlackState`, and how its pages read. */
-export const peopleTab: TabKind<SlackPerson, MatchFailure, PeopleExtra, SlackPeoplePage> = {
+export const peopleTab: TabKind<
+  SlackPerson,
+  MatchFailure,
+  PeopleExtra,
+  SlackPeoplePage,
+  PeopleShow
+> = {
   get: (state) => state.people,
   set: (state, people) => ({ ...state, people }),
+  sameFilter: (one, other) => one.tab === other.tab && one.filter === other.filter,
   pageSize: slackPeoplePageSize,
   reloadMaxSize: slackPeopleReloadMaxSize,
-  emptyExtra: { matchedUserIds: [] },
-  readPage: (page) => ({
+  emptyExtra: { matchedUserIds: [], counts: null },
+  readPage: (page, previous) => ({
     rows: page.people,
     nextCursor: page.nextCursor,
-    extra: { matchedUserIds: page.matchedUserIds },
+    // Only the first page counts; a next one keeps what it said.
+    extra: {
+      matchedUserIds: page.matchedUserIds,
+      counts: page.counts ?? previous?.counts ?? null,
+    },
   }),
   failureRowId: (failure) => failure.personId,
 };
@@ -65,7 +95,10 @@ export const withPersonMatched = (
   withTabList(peopleTab, state, accountId, workspaceId, (list) => ({
     ...list,
     rows: list.rows.map((row) => (row.id === answer.person.id ? answer.person : row)),
-    extra: { matchedUserIds: answer.matchedUserIds ?? list.extra.matchedUserIds },
+    extra: {
+      ...list.extra,
+      matchedUserIds: answer.matchedUserIds ?? list.extra.matchedUserIds,
+    },
   }));
 
 /** The window's view of the People tab, or `null` while it holds none. */
@@ -74,6 +107,8 @@ export const peopleForView = (people: PeopleList | undefined): SlackPeopleView |
     ? null
     : {
         ...listForView(people),
+        ...people.filter,
+        counts: people.extra.counts,
         people: people.rows,
         matchedUserIds: people.extra.matchedUserIds,
         matching: people.saving,

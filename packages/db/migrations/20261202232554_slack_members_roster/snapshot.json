@@ -1,0 +1,273 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "479b3b9a-8be4-4a7c-af75-beae6a24b20a",
+  "prevIds": [
+    "bc564574-1ea4-4db0-8cb1-42aee0f2036c"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_people",
+        "full_member"
+      ],
+      "writes": [
+        "s|col|public.slack_people.full_member",
+        "n|col|public.slack_people.full_member",
+        "e|col|public.slack_people.full_member"
+      ],
+      "reads": [
+        "n|tbl|public.slack_people",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "workspace_invites",
+        "slack_person_id"
+      ],
+      "writes": [
+        "s|col|public.workspace_invites.slack_person_id",
+        "n|col|public.workspace_invites.slack_person_id",
+        "e|col|public.workspace_invites.slack_person_id"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_invites",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_people",
+        "slack_people_roster_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_people_roster_idx",
+        "n|idx|public.slack_people_roster_idx",
+        "e|idx|public.slack_people_roster_idx",
+        "n|rel|public.slack_people_roster_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_people",
+        "n|sch|public",
+        "n|col|public.slack_people.workspace_id",
+        "n|col|public.slack_people.sort_key",
+        "n|col|public.slack_people.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "slack_people",
+        "slack_people_apps_idx"
+      ],
+      "writes": [
+        "s|idx|public.slack_people_apps_idx",
+        "n|idx|public.slack_people_apps_idx",
+        "e|idx|public.slack_people_apps_idx",
+        "n|rel|public.slack_people_apps_idx"
+      ],
+      "reads": [
+        "n|tbl|public.slack_people",
+        "n|sch|public",
+        "n|col|public.slack_people.workspace_id",
+        "n|col|public.slack_people.sort_key",
+        "n|col|public.slack_people.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workspace_invites",
+        "workspace_invites_slack_person_idx"
+      ],
+      "writes": [
+        "s|idx|public.workspace_invites_slack_person_idx",
+        "n|idx|public.workspace_invites_slack_person_idx",
+        "e|idx|public.workspace_invites_slack_person_idx",
+        "n|rel|public.workspace_invites_slack_person_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_invites",
+        "n|sch|public",
+        "n|col|public.workspace_invites.slack_person_id"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_invites"
+      ],
+      "writes": [
+        "s|ck|public.workspace_invites.workspace_invites_used_at_check"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_invites",
+        "n|sch|public",
+        "n|col|public.workspace_invites.used_at",
+        "n|col|public.workspace_invites.role",
+        "n|col|public.workspace_invites.slack_person_id",
+        "e|col|public.workspace_invites.used_at",
+        "e|col|public.workspace_invites.role"
+      ],
+      "sqlHash": "7d40c888f4135d54"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_people",
+        "name": "full_member",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_invites",
+        "name": "slack_person_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_people",
+        "name": "slack_people_roster_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "sort_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "(\"kind\" = 'person' and not \"is_external\" and not \"deleted\" and \"full_member\")",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_people",
+        "name": "slack_people_apps_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "sort_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "(\"kind\" = 'app' and not \"deleted\")",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_invites",
+        "name": "workspace_invites_slack_person_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "slack_person_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"slack_person_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"workspace_invites\",\"workspace_invites_used_at_check\"]",
+      "set": {
+        "value": "\"used_at\" is null or \"role\" in ('admin', 'guest') or \"slack_person_id\" is not null"
+      }
+    }
+  ]
+}

@@ -196,7 +196,10 @@ export const withSlackTeam = <A, E>(
             Effect.provideService(Auth, authFromBetterAuth(team.betterAuth)),
             Effect.provideService(Workspaces, team.workspaces),
             Effect.provideService(Members, team.members),
-            Effect.provideService(Invites, Invites.unavailable),
+            Effect.provideService(
+              Invites,
+              Invites.fromDatabase(team.database, "http://localhost:1337"),
+            ),
             Effect.provideService(
               Channels,
               Channels.fromDatabase(team.database, { slackBot: withSetUp?.botOn === true }),

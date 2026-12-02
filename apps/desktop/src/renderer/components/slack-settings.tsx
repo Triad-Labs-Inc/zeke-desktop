@@ -1,5 +1,6 @@
 import {
   canManageSlack,
+  canCreateInvite,
   canMatchSlackPeople,
   canSeeSlackPeople,
 } from "@zeke/shared/workspacePermissions";
@@ -181,6 +182,7 @@ export function SlackSettings({
               zekeChannels={channelsOf(channels, selected)}
               canManage={canManage}
               canMatch={canMatchSlackPeople(selected.workspace.role)}
+              canInvite={canCreateInvite(selected.workspace.role, "member")}
             />
           ) : null}
         </>

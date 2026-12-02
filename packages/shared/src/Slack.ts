@@ -1,11 +1,14 @@
 import { Schema } from "effect";
 import { slackFinishCodeMaxLength } from "./desktopSlackLinks.ts";
+import { slackMembersFilters, slackPeopleTabs } from "./slackPeopleLimits.ts";
 import { slackReadMarkStates } from "./slackReadMarks.ts";
 export {
+  slackMembersFilters,
   slackPeopleCursorMaxLength,
   slackPeoplePageSize,
   slackPeopleQueryMaxLength,
   slackPeopleReloadMaxSize,
+  slackPeopleTabs,
 } from "./slackPeopleLimits.ts";
 export {
   slackChannelsCursorMaxLength,
@@ -44,7 +47,10 @@ import { WorkspaceId, workspacePath } from "./Workspaces.ts";
  * `POST workspaceSlackAccountDisconnectPath` disconnects it.
  *
  * The people Zeke read from Slack: `GET workspaceSlackPeoplePath` pages
- * them ({@link SlackPeoplePage}), for everyone but guests;
+ * them ({@link SlackPeoplePage}), for everyone but guests: every person
+ * not deleted, or with `?tab=` (desktop 0.1.11) the Members tab's roster
+ * (the connected Slack workspace's own active members, no guest) or the
+ * Apps tab's apps and bots;
  * `PUT workspaceSlackPersonMatchPath` matches one to a member by hand or
  * undoes a match ({@link MatchSlackPersonRequest}), and
  * `POST workspaceSlackRefreshPath` reads them from Slack again, both for
@@ -91,6 +97,10 @@ export const workspaceSlackRefreshPath = (workspaceId: string) =>
 /**
  * `GET` pages the people Zeke read from Slack, with `?query=` (part of a
  * name) and `?cursor=` (the last page's `nextCursor`). Everyone but guests.
+ * `?tab=` ({@link SlackPeopleTab}) lists one tab's people, and for
+ * `members` `?filter=` ({@link SlackMembersFilter}) narrows it; with no
+ * `tab` it lists every person not deleted, as before them (desktop 0.1.10
+ * and earlier). A server before them ignores both.
  */
 export const workspaceSlackPeoplePath = (workspaceId: string) =>
   `${workspaceSlackPath(workspaceId)}/people`;
@@ -327,6 +337,12 @@ export const slackConnectionFields = {
         readAt: Schema.NullOr(Schema.DateTimeUtcFromString),
         /** How many the People tab lists; `null` for a guest, who does not see it. */
         count: Schema.NullOr(Schema.Int),
+        /**
+         * How many the Members tab lists (its roster) and the Apps tab, each
+         * `null` for a guest. Optional: a server before them leaves them out.
+         */
+        members: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+        apps: Schema.optionalKey(Schema.NullOr(Schema.Int)),
         /** Whether one of them is matched to the person asking (by email, their own account or an admin). */
         ownPersonFound: Schema.Boolean,
       }),
@@ -384,9 +400,43 @@ export const SlackPerson = Schema.Struct({
   ),
   /** An owner or admin said "Not in Zeke" for them: nothing matches them by itself. */
   pinned: Schema.Boolean,
+  /**
+   * Matched to no member, with a live Zeke invite link an owner or admin
+   * made for them from their row ("Invited"). Optional: a server before it
+   * leaves it out.
+   */
+  invited: Schema.optionalKey(Schema.Boolean),
 });
 
 export type SlackPerson = typeof SlackPerson.Type;
+
+/**
+ * The people tab a page lists (`?tab=`): the connected Slack workspace's
+ * own active members (`members`: no app, no one of another company, no
+ * guest, no one deactivated) or its apps and bots (`apps`).
+ */
+export const SlackPeopleTab = Schema.Literals(slackPeopleTabs);
+
+export type SlackPeopleTab = typeof SlackPeopleTab.Type;
+
+/**
+ * The Members tab's filter (`?filter=`): everyone on it, those matched to
+ * a member (`inZeke`), those with a live invite link made for them and no
+ * match (`invited`), or the rest (`notInZeke`).
+ */
+export const SlackMembersFilter = Schema.Literals(slackMembersFilters);
+
+export type SlackMembersFilter = typeof SlackMembersFilter.Type;
+
+/** How many the Members tab's filter holds for each choice, over the whole roster. */
+export const SlackMembersCounts = Schema.Struct({
+  all: Schema.Int,
+  inZeke: Schema.Int,
+  invited: Schema.Int,
+  notInZeke: Schema.Int,
+});
+
+export type SlackMembersCounts = typeof SlackMembersCounts.Type;
 
 /** `GET workspaceSlackPeoplePath`: one page of people, by name. */
 export const SlackPeoplePage = Schema.TaggedStruct("SlackPeoplePage", {
@@ -395,6 +445,14 @@ export const SlackPeoplePage = Schema.TaggedStruct("SlackPeoplePage", {
   nextCursor: Schema.NullOr(Schema.String),
   /** Every member matched to someone, so a match picker offers only the others. */
   matchedUserIds: Schema.Array(Schema.String),
+  /**
+   * The tab the page lists, as the request named it: left out for a
+   * request with no `tab`, and by a server before tabs, which then lists
+   * every person whatever was asked.
+   */
+  tab: Schema.optionalKey(SlackPeopleTab),
+  /** On the Members tab's first page: how many each filter choice holds. */
+  counts: Schema.optionalKey(SlackMembersCounts),
 });
 
 export type SlackPeoplePage = typeof SlackPeoplePage.Type;

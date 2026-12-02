@@ -118,7 +118,7 @@ Right after the workspace connects, on Refresh from Slack (the ⋯ menu)
 and once a day, the server reads Slack's people (`users.list`, 200 a page,
 a page every 3 seconds) with a connected member's token, saving its place:
 about 2,000 people per workspace an hour, so a large Slack fills the
-People tab over several runs. A member is matched to their Slack person
+Members and Apps tabs over several runs. A member is matched to their Slack person
 by their own connected account, else by the same verified email; an owner
 or admin can match by hand or choose "Not in Zeke", which stays until
 "Match automatically". People of another company in a shared channel are
@@ -719,7 +719,7 @@ by kind` stays under 1,000 a workspace; past that new events wait.
 
 - **Another Slack workspace.** Disconnecting and connecting a different
   Slack workspace keeps every message; the old workspace's people leave
-  the People tab and their messages are detached by the authors' rewrite
+  the Members and Apps tabs and their messages are detached by the authors' rewrite
   (a member's stay theirs; someone only in Slack shows as "Deleted
   account"), and the old channels' links are turned off.
 - **Pictures** of people only in Slack and of apps come only from Slack's
@@ -828,7 +828,7 @@ again picks it up. What each costs:
 1. **Connecting.** The Slack routes answer 404 and Slack's events fail:
    Slack turns event subscriptions off after an hour of failures (turn
    them back on). Stored tokens stay encrypted; queued revocations wait.
-2. **People.** The People tab stops changing; matches stay.
+2. **People.** The Members and Apps tabs stop changing; matches stay.
 3. **Channels and links** (shipped together with layer 4: rolling back
    one rolls back both). Links stay saved but
    nothing syncs; the next channel read after coming back corrects what

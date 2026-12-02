@@ -23,7 +23,7 @@ import {
   requireJsonContentType,
   toWorkspace,
 } from "./jsonRoutes.ts";
-import { tellInviteAccepted } from "./tellRooms.ts";
+import { tellInviteAccepted, tellSlackChanged } from "./tellRooms.ts";
 import { Workspaces } from "./Workspaces.ts";
 
 /**
@@ -74,6 +74,7 @@ const toInviteFields = (invite: WorkspaceInviteDetails) => ({
   guestAccessEndsAt:
     invite.guestAccessEndsAt === null ? null : DateTime.fromDateUnsafe(invite.guestAccessEndsAt),
   createdByName: invite.createdByName,
+  ...(invite.slackPersonId === null ? {} : { forSlackPerson: true as const }),
 });
 
 const toInvite = (invite: WorkspaceInviteDetails): Invite => ({
@@ -92,6 +93,15 @@ export const listInvites = (rawWorkspaceId: string) =>
     return yield* inviteListResponse(yield* (yield* Invites).list(member));
   });
 
+/**
+ * A link made for a Slack person (Settings › Slack › Members) was made,
+ * revoked or spent: that person's row says Invited, or no longer does, so
+ * the apps showing the tab load it again. No link of a channel changed.
+ * Every change to such a link tells it here, from the row the write read.
+ */
+const tellSlackPersonInvite = (workspaceId: string, slackPersonId: string | null) =>
+  slackPersonId === null ? Effect.void : tellSlackChanged(workspaceId, false);
+
 /** `POST /api/workspaces/<id>/invites`. */
 export const createInvite = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
@@ -102,7 +112,9 @@ export const createInvite = (rawWorkspaceId: string) =>
       role: body.role,
       guestAccessEndsAt:
         body.guestAccessEndsAt == null ? null : DateTime.toDate(body.guestAccessEndsAt),
+      slackPersonId: body.slackPersonId ?? null,
     });
+    yield* tellSlackPersonInvite(member.workspaceId, invite.slackPersonId);
     return yield* encodeCreatedInvite(
       { _tag: "CreatedInvite", ...toInviteFields(invite), link },
       privateResponse,
@@ -116,7 +128,8 @@ export const revokeInvite = (rawWorkspaceId: string, rawInviteId: string) =>
     const member = yield* (yield* Workspaces).memberOf(user, rawWorkspaceId);
     yield* requireJsonContentType;
     const invites = yield* Invites;
-    yield* invites.revoke(member, rawInviteId);
+    const { slackPersonId } = yield* invites.revoke(member, rawInviteId);
+    yield* tellSlackPersonInvite(member.workspaceId, slackPersonId);
     return yield* inviteListResponse(yield* invites.list(member));
   });
 
@@ -134,6 +147,7 @@ const acceptInvite = Effect.gen(function* () {
   const accepted = yield* (yield* Invites).accept(user, body.code);
   if (!accepted.alreadyMember) {
     yield* tellInviteAccepted(user, accepted.workspace.id);
+    yield* tellSlackPersonInvite(accepted.workspace.id, accepted.slackPersonId);
   }
   return yield* encodeAcceptedInvite(
     {

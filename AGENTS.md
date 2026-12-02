@@ -3296,7 +3296,7 @@ the steps are the header of
   finishing at once for two Slack workspaces would each find none. The
   one combined lock order is the list in the header of
   `slackConnections.ts`: member rows (the actor's, plus for an admin's
-  choice in the People tab the chosen member's, in the same statement,
+  choice in the Members tab the chosen member's, in the same statement,
   so a removal cannot slip between the check and the match), a channel
   row (a link to an existing channel, and a Slack event's write into its
   linked channel, through `lockChannel`), the Slack lock, attempts (all
@@ -3440,7 +3440,7 @@ the steps are the header of
   write, and the next rematch makes the account and email ones again;
   an admin's choice locks the chosen member's row. Matches
   are worked out again lazily: after a read, after an event for that
-  person, and before the People tab's first page without a search, once
+  person, and before a people tab's first page without a search, once
   a minute at most (`rematched_at`, claimed in one statement before the
   Slack lock). Joining a workspace writes nothing here; keep it so. Every
   write of `slack_people`, and of `slack_people_reads` from a member or a
@@ -3467,7 +3467,41 @@ the steps are the header of
   the calling app): an app is `is_bot`, `is_workflow_bot` or Slackbot.
 - A `user_change` (sent for status changes too) costs one upsert that
   writes nothing unless something kept changed, and tells the room only
-  when the People tab would show something else (a new person, a match).
+  when the Members or Apps tab would show something else (a new person,
+  a match, a person who joins or leaves either tab).
+- The Members tab (desktop 0.1.11) is a roster, not a match rule: the
+  connected Slack workspace's own full members who are not apps or
+  deactivated (`isSlackRosterMember` in `schema.ts`, the condition of
+  `slack_people_roster_idx`, which every roster query repeats); the Apps
+  tab is `isSlackListedApp` (`slack_people_apps_idx`). A guest is matched
+  and shown in messages as anyone else. `slack_people.full_member` is
+  Slack's word that they are no guest (`is_restricted`,
+  `is_ultra_restricted`) and no invitee who has not joined
+  (`is_invited_user`), read by `toPersonInput` and told or not as an
+  email is: a read that says nothing keeps the stored fact. A row no
+  read has told (`null`: a person kept while not read yet, a Slack
+  Connect outsider or guest seen only in a message, and rows from before
+  the column) is off the roster until a read tells. So Members is not
+  empty after the deploy, the migration `slack_people_read_again` makes
+  every read not under way due from its first page: the next hourly
+  sweep (or Refresh) tells every row; a read already under way goes on,
+  and the pages it read before wait for the next daily read.
+  The queries are `slackPeopleTabs.ts` (rows read through
+  `slackPeopleRows.ts`). `GET …/slack/people` lists a tab only with
+  `?tab=` (`members`, with `?filter=`, or `apps`), and with none every
+  person not deleted (`everyone`), as desktop 0.1.10 and earlier ask; its
+  first Members page answers each filter's count in one statement over
+  the roster (`membersCountsQuery`), whatever the search, the
+  connection's summary every listing's count in one more
+  (`listingCountsQuery`), and a plan test holds them to their indexes.
+  "Invited" is the one honest fact Zeke has, since invites are links: an
+  owner or admin made a link from that person's row
+  (`workspace_invites.slack_person_id`, a plain id with no foreign key, so
+  deleting people never locks an invite row), it is still live
+  (`isLiveInvite`), and the person is matched to no active member. Such a
+  link works once (`isSingleUseInvite`), and its create, revoke and
+  accept tell the room `SlackChanged` (`tellSlackPersonInvite` in
+  `inviteRoutes.ts`).
 - Slack's channels (`slack_channels`, `slack_channel_members`;
   `slackChannels.ts` says the rules) are read in two phases:
   `conversations.list` with one token (Tier 2, every public channel),
@@ -3853,7 +3887,7 @@ channel, Zeke channel, ts)` is written in the message's transaction,
   and their links turned off (`forgetSlackChannelsOf`): deleting them
   would cascade through one map row per message.
 - Pictures: `GET …/slack/people/<id>/picture` (whoever may see the
-  People list, `canSeeSlackPeople`; a guest only for a Slack person who
+  Members and Apps tabs, `canSeeSlackPeople`; a guest only for a Slack person who
   wrote or reacted in a channel the guest is in, `findSlackPersonPicture`)
   fetches the person's stored address with `SlackApi.picture`: only
   Slack's documented picture hosts (`slackPictureHosts`), `https`,
@@ -4076,14 +4110,24 @@ channel, newest first, through the history queue. Running it is
   again only when the server could not be reached (`canRetry`); a
   refusal that cannot succeed says why and the row loads again, and an
   unlink refused because the link is already off counts as done.
-- The People and Channels tabs are one paged tab each, built on one
+- The Members, Apps and Channels tabs are paged tabs, built on one
   state and runner (`slackPagedLists.ts`, `slackPagedActions.ts`, told
   which tab by a `TabKind`; the window's effects are `useSlackTabLoads`).
-  The People tab (`slack-people.tsx`; the main process's side is
-  `slackPeopleLists.ts` and `slackPeopleActions.ts`) is held only while
+  A search is its text and its `filter`, typed by the kind and compared
+  with its `sameFilter` (`null` for Channels). The window's Members
+  (`slack-people.tsx`) and Apps (`slack-apps.tsx`) share one people tab
+  in the main process (`slackPeopleLists.ts` and
+  `slackPeopleActions.ts`), whose filter is which and, for Members, its
+  filter (`PeopleShow`): only one shows at a time, so switching is a new
+  search, and each draws the held pages only when they are its own
+  (`view.people.tab`). A server before tabs (its summary has no
+  `members` count) gets no Apps tab and no filter: Members shows its
+  pages as they come, as 0.1.10 did. The people tab is held only while
   the window shows it: the window reports it (`reportSlackPeopleShown`,
   on mount and unmount; a search says so too), and hidden, its people
-  are dropped and nothing reloads them. One search at a time, page by
+  are dropped and nothing reloads them. "Invite to Zeke" on a member's
+  row is the members page's invite link (`createInvite` with the row's
+  `slackPersonId`), shown once in a dialog (`CreatedInvite`). One search at a time, page by
   page; a reload after `SlackChanged` or a live open loads the search
   shown again from its first page with as many rows as are shown
   (`limit`, up to `slackPeopleReloadMaxSize`), so Show more's pages stay,
@@ -4125,8 +4169,8 @@ channel, newest first, through the history queue. Running it is
   channel read from the cache shows no mark until the server answers.
 - A Slack person is drawn by the one `InitialAvatar`: their initial
   tinted by `avatarTint` of the Slack person's id (`slackPersonId`, the
-  People tab's `id`), on the neutral colour and square for an app, in the
-  People tab and in messages alike; in a message, their Slack picture
+  Members and Apps tabs' `id`), on the neutral colour and square for an
+  app, in those tabs and in messages alike; in a message, their Slack picture
   over it once it loads, when the view says `hasPicture`.
 - "History from Slack, from 5 June" (`slack-history.tsx`) is a list item
   of its own above the oldest copied message (`Message.slackHistory`),

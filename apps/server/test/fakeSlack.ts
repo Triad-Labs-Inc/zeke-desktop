@@ -268,6 +268,10 @@ export interface FakeSlackUser {
   readonly sharedWith?: string;
   /** Their picture's address (`image_48` and `image_72`); an unreachable one when left out. */
   readonly image?: string;
+  /** A guest of the team: `multi` is `is_restricted`, `single` both flags. */
+  readonly guest?: "multi" | "single";
+  /** Invited to the team and not joined yet (`is_invited_user`, given only when `true`). */
+  readonly invitedUser?: boolean;
 }
 
 /**
@@ -303,8 +307,9 @@ export const slackUserObject = (user: FakeSlackUser, withEmail = true) => ({
   is_admin: false,
   is_owner: false,
   is_primary_owner: false,
-  is_restricted: false,
-  is_ultra_restricted: false,
+  is_restricted: user.guest !== undefined,
+  is_ultra_restricted: user.guest === "single",
+  ...(user.invitedUser === true ? { is_invited_user: true } : {}),
   is_bot: user.isBot ?? false,
   ...(user.emailConfirmed === null ? {} : { is_email_confirmed: user.emailConfirmed ?? true }),
   updated: 1_700_000_000,

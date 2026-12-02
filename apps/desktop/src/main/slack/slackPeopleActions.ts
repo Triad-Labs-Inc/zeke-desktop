@@ -10,7 +10,7 @@ import type { ServerApi } from "../ServerApi.ts";
 import { noticeFor, slackNotices } from "./slackNotices.ts";
 import { makeTabLoads, type TabDeps } from "./slackPagedActions.ts";
 import { withRowFailed, withRowSaving } from "./slackPagedLists.ts";
-import { peopleTab, withPersonMatched } from "./slackPeopleLists.ts";
+import { type PeopleShow, peopleTab, withPersonMatched } from "./slackPeopleLists.ts";
 
 /**
  * The People tab's calls, for `Slack`: loading its pages, the window
@@ -27,6 +27,7 @@ export const makePeopleActions = (deps: TabDeps & { readonly server: ServerApi["
         query: load.query,
         cursor: load.cursor,
         ...(load.limit === undefined ? {} : { limit: load.limit }),
+        ...load.filter,
       }),
     "Slack's people",
     deps,
@@ -96,8 +97,9 @@ export const makePeopleActions = (deps: TabDeps & { readonly server: ServerApi["
     });
 
   return {
-    /** Loads the People tab's first page for `query` (empty for everyone). */
-    searchPeople: loads.search,
+    /** Loads the first page of `show` (Members with a filter, or Apps) for `query` (empty for everyone). */
+    searchPeople: (accountId: string, workspaceId: string, query: string, show: PeopleShow) =>
+      loads.search(accountId, workspaceId, query, show),
     /** Loads the People tab's next page. */
     morePeople: loads.more,
     /** Starts the search the window asked for, if it could not start then and can now. */

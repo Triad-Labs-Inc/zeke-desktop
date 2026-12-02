@@ -25,6 +25,17 @@ import { Option, Schema } from "effect";
  *   match stay. So an object without the flag can never form an email
  *   match: anyone can set an unconfirmed address on their Slack profile.
  * - The picture: `image_72`, else `image_48`, only an `https` address.
+ * - A full member of the Slack workspace (`fullMember`, the Members
+ *   tab's roster): not a guest, `is_restricted` (a multi-channel guest)
+ *   or `is_ultra_restricted` (a single-channel one, which Slack marks
+ *   restricted too), and not an invitee who has not joined yet,
+ *   `is_invited_user`. Any of them `true` tells "not a full member";
+ *   `is_restricted` `false` with none of them `true` tells "a full
+ *   member"; anything else (`is_restricted` left out or `null`) says
+ *   nothing, so the stored fact stays, as a missing email does.
+ *   `users.list`, `users.info` (the bot's too: the flags need only
+ *   `users:read`) and the `user_change` and `team_join` events carry the
+ *   whole object.
  */
 
 /** Slackbot's fixed id: Slack's own bot, whose `is_bot` is false. */
@@ -44,6 +55,9 @@ const SlackUser = Schema.Struct({
   is_stranger: optionalFlag,
   is_external: optionalFlag,
   is_email_confirmed: optionalFlag,
+  is_restricted: optionalFlag,
+  is_ultra_restricted: optionalFlag,
+  is_invited_user: optionalFlag,
   profile: Schema.optional(
     Schema.NullOr(
       Schema.Struct({
@@ -109,6 +123,18 @@ const emailOf = (
   return email === null ? { email: null, emailTold: false } : { email, emailTold: true };
 };
 
+/** Whether the object says they are a full member, `false` that they are not, `null` neither (see the header). */
+const fullMemberOf = (user: typeof SlackUser.Type): boolean | null => {
+  if (
+    user.is_restricted === true ||
+    user.is_ultra_restricted === true ||
+    user.is_invited_user === true
+  ) {
+    return false;
+  }
+  return user.is_restricted === false ? true : null;
+};
+
 /**
  * What Zeke keeps of the Slack user `value`, for a workspace connected to
  * the Slack team `connectedTeamId`, or `None` for something that is not a
@@ -148,5 +174,6 @@ export const toPersonInput = (
       isExternal,
       companyName: null,
       deleted: user.deleted === true,
+      fullMember: fullMemberOf(user),
     };
   });

@@ -442,6 +442,7 @@ const makeMembers = ({ build }: MembersSettings) =>
       workspaceId: string,
       role: GrantableRole,
       guestAccessEndDay: CalendarDate | null,
+      slackPersonId: string | null = null,
     ) =>
       Effect.gen(function* () {
         const guestAccessEndsAt = yield* accessEnd(guestAccessEndDay);
@@ -451,7 +452,8 @@ const makeMembers = ({ build }: MembersSettings) =>
         yield* act(
           accountId,
           workspaceId,
-          (token) => server.createInvite(token, workspaceId, { role, guestAccessEndsAt }),
+          (token) =>
+            server.createInvite(token, workspaceId, { role, guestAccessEndsAt, slackPersonId }),
           applyAnswer(workspaceId, addCreatedInvite),
           badRequestNotice(guestAccessEndsAt !== null),
         );
@@ -531,12 +533,16 @@ export class Members extends Context.Service<
     remove(accountId: string, workspaceId: string, userId: string): Effect.Effect<void>;
     /** The person leaves the workspace; it leaves the rail. */
     leave(accountId: string, workspaceId: string): Effect.Effect<void>;
-    /** Creates an invite link and keeps it to show once. */
+    /**
+     * Creates an invite link and keeps it to show once; `slackPersonId`
+     * names the Slack person of Settings › Slack › Members it is made for.
+     */
     createInvite(
       accountId: string,
       workspaceId: string,
       role: GrantableRole,
       guestAccessEndDay: CalendarDate | null,
+      slackPersonId?: string | null,
     ): Effect.Effect<void>;
     revokeInvite(accountId: string, workspaceId: string, inviteId: string): Effect.Effect<void>;
     /** Copies the link just created to the clipboard. */

@@ -36,12 +36,14 @@ export interface LinkFailure {
   readonly canRetry: boolean;
 }
 
-export type ChannelsList = PagedList<SlackChannel, LinkFailure, null>;
+export type ChannelsList = PagedList<SlackChannel, LinkFailure, null, null>;
 
 /** The Channels tab in `SlackState`, and how its pages read. */
-export const channelsTab: TabKind<SlackChannel, LinkFailure, null, SlackChannelsPage> = {
+export const channelsTab: TabKind<SlackChannel, LinkFailure, null, SlackChannelsPage, null> = {
   get: (state) => state.channels,
   set: (state, channels) => ({ ...state, channels }),
+  // A search is its text alone.
+  sameFilter: () => true,
   pageSize: slackChannelsPageSize,
   reloadMaxSize: slackChannelsReloadMaxSize,
   emptyExtra: null,

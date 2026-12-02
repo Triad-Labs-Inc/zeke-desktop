@@ -162,10 +162,11 @@ describe("canCreateInvite", () => {
 });
 
 describe("isSingleUseInvite", () => {
-  it("spends admin and guest links on their first use, never member links", () => {
+  it("spends admin and guest links on their first use, and member links only made for a Slack person", () => {
     assert.isTrue(isSingleUseInvite("admin"));
     assert.isFalse(isSingleUseInvite("member"));
     assert.isTrue(isSingleUseInvite("guest"));
+    assert.isTrue(isSingleUseInvite("member", true));
   });
 });
 

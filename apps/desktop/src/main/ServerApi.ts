@@ -148,6 +148,8 @@ import {
   type SlackNotSetUp,
   type SlackOtherTeam,
   SlackPeoplePage,
+  type SlackPeopleTab,
+  type SlackMembersFilter,
   type SlackPersonNotFound,
   SlackPersonMatched,
   type SlackTeamTaken,
@@ -540,6 +542,8 @@ export type AcceptInviteFailure = NotSignedIn | InviteNotFound | ServerUnreachab
 export interface NewInvite {
   readonly role: GrantableRole;
   readonly guestAccessEndsAt: DateTime.Utc | null;
+  /** The Slack person of Settings › Slack › Members it is made for, if any. */
+  readonly slackPersonId?: string | null;
 }
 
 /** How long one request may take before the server counts as unreachable. */
@@ -1169,6 +1173,9 @@ export class ServerApi extends Context.Service<
         readonly cursor: string | null;
         /** How many people the page holds, when more than a page (a reload of the rows shown). */
         readonly limit?: number;
+        /** The tab (`?tab=`), and for `members` its filter. */
+        readonly tab: SlackPeopleTab;
+        readonly filter: SlackMembersFilter;
       },
     ): Effect.Effect<SlackPeoplePage, SlackCallFailure>;
 
@@ -1783,6 +1790,10 @@ const makeServerApi = ({
       if (page.limit !== undefined) {
         search.set("limit", String(page.limit));
       }
+      search.set("tab", page.tab);
+      if (page.tab === "members") {
+        search.set("filter", page.filter);
+      }
       return sendReadingRefusals(
         `${workspaceSlackPeoplePath(workspaceId)}?${search.toString()}`,
         { method: "GET", headers: bearer(token) },
@@ -1901,11 +1912,13 @@ const makeServerApi = ({
       Effect.gen(function* () {
         // The end date's key is left out of a link that has none.
         const body = yield* encodeBody(
-          encodeCreateInvite(
-            invite.guestAccessEndsAt === null
-              ? { role: invite.role }
-              : { role: invite.role, guestAccessEndsAt: invite.guestAccessEndsAt },
-          ),
+          encodeCreateInvite({
+            role: invite.role,
+            ...(invite.guestAccessEndsAt === null
+              ? {}
+              : { guestAccessEndsAt: invite.guestAccessEndsAt }),
+            ...(invite.slackPersonId == null ? {} : { slackPersonId: invite.slackPersonId }),
+          }),
         );
         return yield* sendReadingRefusals(
           workspaceInvitesPath(workspaceId),

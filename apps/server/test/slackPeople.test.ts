@@ -1,6 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import { allowSlackRematchForTests, endSlackPeopleReadPauseForTests } from "@zeke/db/testing";
 import {
+  CreatedInvite,
+  InviteList,
   InvalidWorkspaceRequest,
   MemberNotFound,
   SlackConnection,
@@ -14,6 +16,8 @@ import {
   SlackPersonNotFound,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
+  workspaceInvitePath,
+  workspaceInvitesPath,
   workspaceSlackAccountDisconnectPath,
   workspaceSlackConnectPath,
   workspaceSlackPath,
@@ -773,6 +777,176 @@ describe("matching by hand and the People tab's routes", () => {
         }
       }),
     ),
+  );
+});
+
+/** The names a page lists, in its order. */
+const namesOf = (page: SlackPeoplePage) => page.people.map((person) => person.name);
+
+describe("the Members and Apps tabs' routes", () => {
+  it.live(
+    "lists a tab's people with the Members filter and counts, keeps the answer of an app before tabs, and marks a person invited",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          fillDirectory(team);
+          team.slack.addUser({
+            id: "U0000GUS01",
+            teamId: team.slack.teams.test.id,
+            realName: "Gus Example",
+            guest: "single",
+          });
+          team.slack.addUser({
+            id: "U0000GUM01",
+            teamId: team.slack.teams.test.id,
+            realName: "Gum Example",
+            guest: "multi",
+          });
+          team.slack.addUser({
+            id: "U0000INV01",
+            teamId: team.slack.teams.test.id,
+            realName: "Ivy Example",
+            invitedUser: true,
+          });
+          yield* connectWorkspace(team, team.ada);
+          yield* onDatabase(team.database, allowSlackRematchForTests(team.workspaceId));
+          const tabOf = (search: Record<string, string>) =>
+            team.fetchSlack(
+              `${workspaceSlackPeoplePath(team.workspaceId)}?${new URLSearchParams(search).toString()}`,
+              { headers: bearer(team.grace.token) },
+            );
+
+          // No tab: everyone, and the answer as it was before tabs.
+          const everyone = yield* expectJson(yield* tabOf({}), 200, SlackPeoplePage);
+          assert.includeMembers(namesOf(everyone), [
+            "Alerts Example",
+            "Partner Example",
+            "Gus Example",
+          ]);
+          assert.isFalse("tab" in everyone);
+          assert.isFalse("counts" in everyone);
+
+          const members = yield* expectJson(yield* tabOf({ tab: "members" }), 200, SlackPeoplePage);
+          assert.strictEqual(members.tab, "members");
+          // No app, no partner, no guest of either kind, no one deactivated.
+          assert.deepStrictEqual(namesOf(members), [
+            "Ada Example",
+            "Eve Example",
+            "linus",
+            "Mary Example",
+            "Nomail Example",
+          ]);
+          // Ada and Linus by email; Mary, a Zeke guest, by email too.
+          assert.deepStrictEqual(members.counts, {
+            all: 5,
+            inZeke: 3,
+            invited: 0,
+            notInZeke: 2,
+          });
+          const apps = yield* expectJson(yield* tabOf({ tab: "apps" }), 200, SlackPeoplePage);
+          assert.deepStrictEqual(namesOf(apps), ["Alerts Example"]);
+          assert.isUndefined(apps.counts);
+          const connection = yield* getConnection(team, team.grace);
+          assert.strictEqual(connection.people?.members, 5);
+          assert.strictEqual(connection.people?.apps, 1);
+
+          // Invite to Zeke from Nomail's row: Invited, and the apps are told.
+          const nomail = members.people.find((person) => person.name === "Nomail Example");
+          const told = slackChangedFor(team).length;
+          const made = yield* expectJson(
+            yield* team.fetchSlack(
+              workspaceInvitesPath(team.workspaceId),
+              jsonRequest("POST", team.grace.token, { role: "member", slackPersonId: nomail?.id }),
+            ),
+            200,
+            CreatedInvite,
+          );
+          // Made for one person, so it works once.
+          assert.isTrue(made.forSlackPerson);
+          assert.strictEqual(slackChangedFor(team).length, told + 1);
+          const invited = yield* expectJson(
+            yield* tabOf({ tab: "members", filter: "invited" }),
+            200,
+            SlackPeoplePage,
+          );
+          assert.deepStrictEqual(namesOf(invited), ["Nomail Example"]);
+          assert.isTrue(invited.people[0]?.invited);
+          assert.deepStrictEqual(invited.counts, {
+            all: 5,
+            inZeke: 3,
+            invited: 1,
+            notInZeke: 1,
+          });
+          assert.deepStrictEqual(
+            namesOf(
+              yield* expectJson(
+                yield* tabOf({ tab: "members", filter: "notInZeke" }),
+                200,
+                SlackPeoplePage,
+              ),
+            ),
+            ["Eve Example"],
+          );
+          // Revoking the link tells the apps too: Nomail is no longer Invited.
+          const live = yield* expectJson(
+            yield* team.fetchSlack(workspaceInvitesPath(team.workspaceId), {
+              headers: bearer(team.grace.token),
+            }),
+            200,
+            InviteList,
+          );
+          const forNomail = live.invites.find((invite) => invite.forSlackPerson === true);
+          assert.isDefined(forNomail);
+          yield* expectJson(
+            yield* team.fetchSlack(
+              workspaceInvitePath(team.workspaceId, forNomail?.id ?? ""),
+              jsonRequest("DELETE", team.grace.token, {}),
+            ),
+            200,
+            InviteList,
+          );
+          assert.strictEqual(slackChangedFor(team).length, told + 2);
+          // A link made for no one tells nothing.
+          yield* expectJson(
+            yield* team.fetchSlack(
+              workspaceInvitesPath(team.workspaceId),
+              jsonRequest("POST", team.grace.token, { role: "member" }),
+            ),
+            200,
+            CreatedInvite,
+          );
+          assert.strictEqual(slackChangedFor(team).length, told + 2);
+
+          // Search stays within the tab.
+          assert.deepStrictEqual(
+            namesOf(
+              yield* expectJson(
+                yield* tabOf({ tab: "apps", query: "example" }),
+                200,
+                SlackPeoplePage,
+              ),
+            ),
+            ["Alerts Example"],
+          );
+          // A tab or filter it does not know, or a filter off the Members tab.
+          for (const search of [
+            { tab: "people" },
+            { tab: "members", filter: "everyone" },
+            { tab: "apps", filter: "inZeke" },
+            { filter: "all" },
+          ]) {
+            yield* expectJson(yield* tabOf(search), 400, InvalidWorkspaceRequest);
+          }
+          yield* expectJson(
+            yield* team.fetchSlack(`${workspaceSlackPeoplePath(team.workspaceId)}?tab=members`, {
+              headers: bearer(team.mary.token),
+            }),
+            403,
+            WorkspaceActionNotAllowed,
+          );
+        }),
+      ),
+    timeout,
   );
 });
 

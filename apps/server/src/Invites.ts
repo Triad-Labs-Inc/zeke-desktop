@@ -66,7 +66,12 @@ export class Invites extends Context.Service<
      */
     readonly create: (
       member: WorkspaceMember,
-      input: { readonly role: GrantableRole; readonly guestAccessEndsAt: Date | null },
+      input: {
+        readonly role: GrantableRole;
+        readonly guestAccessEndsAt: Date | null;
+        /** The Slack person of the Members tab it is made for (`createWorkspaceInvite`). */
+        readonly slackPersonId?: string | null;
+      },
     ) => Effect.Effect<
       { readonly invite: WorkspaceInviteDetails; readonly link: string },
       | WorkspaceNotFound
@@ -83,12 +88,12 @@ export class Invites extends Context.Service<
       WorkspaceActionNotAllowed | WorkspacesUnavailable
     >;
 
-    /** Revokes one live link of the workspace. */
+    /** Revokes one live link of the workspace; answers the Slack person it was made for, if any. */
     readonly revoke: (
       member: WorkspaceMember,
       rawInviteId: string,
     ) => Effect.Effect<
-      void,
+      { readonly slackPersonId: string | null },
       WorkspaceNotFound | WorkspaceActionNotAllowed | InviteNotFound | WorkspacesUnavailable
     >;
 
@@ -109,7 +114,12 @@ export class Invites extends Context.Service<
       user: SignedInUser,
       code: string,
     ) => Effect.Effect<
-      { readonly workspace: WorkspaceOfMember; readonly alreadyMember: boolean },
+      {
+        readonly workspace: WorkspaceOfMember;
+        readonly alreadyMember: boolean;
+        /** The Slack person a link spent now was made for, else `null`. */
+        readonly slackPersonId: string | null;
+      },
       InviteNotFound | WorkspacesUnavailable
     >;
   }

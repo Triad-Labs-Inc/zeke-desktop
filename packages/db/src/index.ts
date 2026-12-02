@@ -245,20 +245,23 @@ export {
   sweepSlackConnectAttempts,
 } from "./slackConnections.ts";
 export {
-  findSlackPeopleSummary,
-  listSlackPeople,
   matchSlackPerson,
   saveSlackPersonFromEvent,
   SlackMatchMemberMissing,
   SlackMemberMatched,
-  type SlackPeopleCursor,
   SlackPeopleNotConnected,
-  type SlackPeopleSummary,
   type SlackPersonInput,
   type SlackPersonChoice,
   SlackPersonMissing,
-  type SlackPersonRow,
 } from "./slackPeople.ts";
+export { type SlackPersonRow } from "./slackPeopleRows.ts";
+export {
+  findSlackPeopleSummary,
+  listSlackPeople,
+  type SlackPeopleCursor,
+  type SlackPeopleListing,
+  type SlackPeopleSummary,
+} from "./slackPeopleTabs.ts";
 export {
   claimSlackPeopleRead,
   knownSlackCompanyNames,

@@ -459,16 +459,33 @@ export const workspaceInvites = pgTable(
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     usedAt: timestamp("used_at", { withTimezone: true }),
     guestAccessEndsAt: timestamp("guest_access_ends_at", { withTimezone: true }),
+    /**
+     * The Slack person (`slack_people.id`) an owner or admin made this link
+     * for, from their row in Settings › Slack › Members: that row shows
+     * "Invited" while the link is live and the person is matched to no
+     * member. Such a link is single-use (`isSingleUseInvite`): it is for
+     * that one person. A plain id with no foreign key, like a summary's repliers: a
+     * person deleted (the workspace connected to another Slack) leaves it
+     * naming nobody, and no delete of `slack_people` ever reaches an invite
+     * row, which revoking and accepting lock before member rows.
+     */
+    slackPersonId: uuid("slack_person_id"),
   },
   (table) => [
     // Listing a workspace's links, newest first.
     index("workspace_invites_workspace_id_idx").on(table.workspaceId, table.createdAt),
+    // The Members tab's "Invited": a person's links, by the person.
+    index("workspace_invites_slack_person_idx")
+      .on(table.slackPersonId)
+      .where(sql`${table.slackPersonId} is not null`),
     // The same list as `grantableRoles`, spelled out in SQL; never `owner`.
     // Change the two together.
     check("workspace_invites_role_check", sql`${table.role} in ('admin', 'member', 'guest')`),
+    // Only a single-use link is marked used: an admin or guest link, or one
+    // made for a Slack person (`isSingleUseInvite`).
     check(
       "workspace_invites_used_at_check",
-      sql`${table.usedAt} is null or ${table.role} in ('admin', 'guest')`,
+      sql`${table.usedAt} is null or ${table.role} in ('admin', 'guest') or ${table.slackPersonId} is not null`,
     ),
     check(
       "workspace_invites_guest_access_ends_at_check",
@@ -476,6 +493,13 @@ export const workspaceInvites = pgTable(
     ),
   ],
 );
+
+/**
+ * The one condition for "this invite can still be used", by Postgres' clock:
+ * not revoked, not expired, not used up (only single-use links are ever
+ * marked used), and for a guest link, an end date still ahead.
+ */
+export const isLiveInvite = sql`(${workspaceInvites.revokedAt} is null and ${workspaceInvites.expiresAt} > now() and ${workspaceInvites.usedAt} is null and (${workspaceInvites.guestAccessEndsAt} is null or ${workspaceInvites.guestAccessEndsAt} > now()))`;
 
 /**
  * Who can find a channel. The `channels` CHECK constraint allows exactly
@@ -1752,6 +1776,30 @@ export const slackTokensToRevoke = pgTable(
  *   The foreign key to `users` clears `matched_user_id` when the user is
  *   deleted; a row with no member reads as `none` whatever `match` says.
  */
+/**
+ * Whether a `slack_people` row is one of the Members tab's roster: a
+ * person (no app or bot) of the connected Slack workspace (no one of
+ * another company), not deactivated, and a full member there by a read's
+ * word (`full_member`: no guest, no invitee who has not joined). A row no
+ * read has told (`full_member` null: a person kept while not read yet,
+ * and rows from before the column until the next read) is left out. The
+ * partial index `slack_people_roster_idx` is built on this condition, and
+ * every roster query repeats it through {@link isSlackRosterMember}:
+ * Postgres uses a partial index only for a query whose condition implies
+ * the index's.
+ */
+const rosterMemberCondition = (table: {
+  readonly kind: AnyPgColumn;
+  readonly isExternal: AnyPgColumn;
+  readonly deleted: AnyPgColumn;
+  readonly fullMember: AnyPgColumn;
+}) =>
+  sql`(${table.kind} = 'person' and not ${table.isExternal} and not ${table.deleted} and ${table.fullMember})`;
+
+/** Whether a `slack_people` row is one of the Apps tab's: an app or bot, not deactivated. */
+const listedAppCondition = (table: { readonly kind: AnyPgColumn; readonly deleted: AnyPgColumn }) =>
+  sql`(${table.kind} = 'app' and not ${table.deleted})`;
+
 export const slackPeople = pgTable(
   "slack_people",
   {
@@ -1772,6 +1820,17 @@ export const slackPeople = pgTable(
     isExternal: boolean("is_external").notNull(),
     companyName: text("company_name"),
     deleted: boolean("deleted").notNull(),
+    /**
+     * Whether a read of Slack said they are a full member of their Slack
+     * workspace: not a guest (`is_restricted`, `is_ultra_restricted`) and
+     * not an invitee who has not joined yet (`is_invited_user`); `false`
+     * when it said otherwise, `null` while no read has said (a person kept
+     * while not read yet, and rows from before the column until the next
+     * read). A read that does not say keeps the stored value. Only the
+     * Members tab's roster reads it ({@link isSlackRosterMember}): matching
+     * and messages never do.
+     */
+    fullMember: boolean("full_member"),
     matchedUserId: text("matched_user_id").references(() => users.id, { onDelete: "set null" }),
     match: text("match", { enum: slackMatchKinds }).notNull(),
     adminUnmatched: boolean("admin_unmatched").notNull(),
@@ -1821,10 +1880,20 @@ export const slackPeople = pgTable(
     index("slack_people_matched_idx")
       .on(table.workspaceId)
       .where(sql`${table.matchedUserId} is not null`),
-    // The People tab's pages and count, in order.
+    // The People tab's pages and count, in order: every person not deleted,
+    // as an app before 0.1.11 asks for them (no `tab`).
     index("slack_people_listed_idx")
       .on(table.workspaceId, table.sortKey, table.id)
       .where(sql`not ${table.deleted}`),
+    // The Members tab's pages and counts, in order: the condition every
+    // such query repeats through `isSlackRosterMember`.
+    index("slack_people_roster_idx")
+      .on(table.workspaceId, table.sortKey, table.id)
+      .where(rosterMemberCondition(table)),
+    // The Apps tab's pages and count, in order (`isSlackListedApp`).
+    index("slack_people_apps_idx")
+      .on(table.workspaceId, table.sortKey, table.id)
+      .where(listedAppCondition(table)),
     // Matching by email.
     index("slack_people_email_idx")
       .on(table.workspaceId, table.email)
@@ -1847,6 +1916,12 @@ export const slackPeople = pgTable(
     ),
   ],
 );
+
+/** {@link rosterMemberCondition} over `slack_people`, for `slack_people_roster_idx`. */
+export const isSlackRosterMember = rosterMemberCondition(slackPeople);
+
+/** {@link listedAppCondition} over `slack_people`, for `slack_people_apps_idx`. */
+export const isSlackListedApp = listedAppCondition(slackPeople);
 
 /**
  * Where reading a workspace's people from Slack stands, one row per

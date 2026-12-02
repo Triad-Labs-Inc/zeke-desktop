@@ -64,6 +64,7 @@ import {
   type SlackBotGrant,
   type SlackBotTarget,
   type SlackConnectionDetails,
+  type SlackPeopleListing,
   type SlackPeopleSummary,
   slackRevokeGiveUpDays,
   spendSlackConnectState,
@@ -97,6 +98,7 @@ import {
   SlackOtherTeam,
   type MatchSlackPersonRequest,
   type SlackPeoplePage,
+  type SlackMembersFilter,
   type SlackPerson,
   SlackPersonNotFound,
   SlackTeamTaken,
@@ -392,6 +394,8 @@ const toConnection = (
       : {
           readAt: people.readAt === null ? null : DateTime.fromDateUnsafe(people.readAt),
           count: people.count,
+          members: people.members,
+          apps: people.apps,
           ownPersonFound: people.ownPersonFound,
         },
   workspace:
@@ -605,7 +609,15 @@ export class Slack extends Context.Service<
     /** One page of the people read from Slack: everyone but guests. */
     readonly people: (
       member: WorkspaceMember,
-      input: { readonly query: string; readonly cursor: string | null; readonly limit: number },
+      input: {
+        readonly query: string;
+        readonly cursor: string | null;
+        readonly limit: number;
+        /** `everyone` for a request with no `tab` (desktop 0.1.10 and earlier). */
+        readonly listing: SlackPeopleListing;
+        /** The Members tab's filter; the other listings ignore it. */
+        readonly filter: SlackMembersFilter;
+      },
     ) => Effect.Effect<
       SlackPeoplePage,
       InvalidWorkspaceRequest | WorkspaceActionNotAllowed | WorkspacesUnavailable
@@ -2355,7 +2367,13 @@ export class Slack extends Context.Service<
         Effect.gen(function* () {
           const after = yield* decodePeopleCursor(input.cursor);
           const page = yield* run(
-            listSlackPeople(member, { query: input.query, after, limit: input.limit }),
+            listSlackPeople(member, {
+              listing: input.listing,
+              filter: input.filter,
+              query: input.query,
+              after,
+              limit: input.limit,
+            }),
           ).pipe(
             Effect.catchTags({
               ...databaseFailures,
@@ -2370,6 +2388,10 @@ export class Slack extends Context.Service<
             people: page.people,
             nextCursor: page.next === null ? null : encodePeopleCursor(page.next),
             matchedUserIds: page.matchedUserIds,
+            // Only for a request that named a tab: an answer to an app before
+            // tabs stays as it was.
+            ...(input.listing === "everyone" ? {} : { tab: input.listing }),
+            ...(page.counts === null ? {} : { counts: page.counts }),
           };
         }),
 

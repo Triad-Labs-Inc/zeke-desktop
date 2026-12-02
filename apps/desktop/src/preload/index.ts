@@ -67,12 +67,13 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.removeMember, { accountId, workspaceId, userId }),
   leaveWorkspace: (accountId, workspaceId) =>
     ipcRenderer.invoke(IpcChannel.leaveWorkspace, { accountId, workspaceId }),
-  createInvite: (accountId, workspaceId, role, guestAccessEndDay) =>
+  createInvite: (accountId, workspaceId, role, guestAccessEndDay, slackPersonId) =>
     ipcRenderer.invoke(IpcChannel.createInvite, {
       accountId,
       workspaceId,
       role,
       guestAccessEndDay,
+      ...(slackPersonId === undefined ? {} : { slackPersonId }),
     }),
   revokeInvite: (accountId, workspaceId, inviteId) =>
     ipcRenderer.invoke(IpcChannel.revokeInvite, { accountId, workspaceId, inviteId }),
@@ -107,8 +108,14 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.disconnectOwnSlack, { accountId, workspaceId }),
   refreshSlackPeople: (accountId, workspaceId) =>
     ipcRenderer.invoke(IpcChannel.refreshSlackPeople, { accountId, workspaceId }),
-  searchSlackPeople: (accountId, workspaceId, query) =>
-    ipcRenderer.invoke(IpcChannel.searchSlackPeople, { accountId, workspaceId, query }),
+  searchSlackPeople: (accountId, workspaceId, query, tab, filter) =>
+    ipcRenderer.invoke(IpcChannel.searchSlackPeople, {
+      accountId,
+      workspaceId,
+      query,
+      tab,
+      filter,
+    }),
   moreSlackPeople: (accountId, workspaceId) =>
     ipcRenderer.invoke(IpcChannel.moreSlackPeople, { accountId, workspaceId }),
   reportSlackPeopleShown: (accountId, workspaceId, shown) =>

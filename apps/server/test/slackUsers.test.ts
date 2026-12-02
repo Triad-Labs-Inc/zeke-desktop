@@ -45,8 +45,33 @@ describe("reading a Slack user", () => {
         isExternal: false,
         companyName: null,
         deleted: false,
+        // No `is_restricted`: Slack said nothing of a full member.
+        fullMember: null,
       },
     );
+  });
+
+  it("reads a full member from the guest and invitee flags, and nothing when not told", () => {
+    const base = { id: "U0000GST01", team_id: teamId, real_name: "Gus Example" };
+    // https://docs.slack.dev/reference/objects/user-object: a multi-channel
+    // guest is `is_restricted`, a single-channel one both, and an invitee
+    // who has not joined `is_invited_user`.
+    assert.isFalse(read({ ...base, is_restricted: true, is_ultra_restricted: false })?.fullMember);
+    assert.isFalse(read({ ...base, is_restricted: true, is_ultra_restricted: true })?.fullMember);
+    assert.isFalse(read({ ...base, is_ultra_restricted: true })?.fullMember);
+    assert.isFalse(read({ ...base, is_restricted: false, is_invited_user: true })?.fullMember);
+    assert.isFalse(read({ ...base, is_invited_user: true })?.fullMember);
+    // A full member says `is_restricted` false.
+    assert.isTrue(read({ ...base, is_restricted: false, is_ultra_restricted: false })?.fullMember);
+    assert.isTrue(read({ ...base, is_restricted: false, is_invited_user: false })?.fullMember);
+    // Not told: the stored fact stays.
+    assert.isNull(read(base)?.fullMember);
+    assert.isNull(read({ ...base, is_restricted: null, is_ultra_restricted: false })?.fullMember);
+    // The bot's read says it too: the flags need no email scope.
+    const byBot = toPersonInput({ ...base, is_restricted: true }, teamId, false, {
+      tellsNoEmail: true,
+    });
+    assert.isFalse(Option.getOrUndefined(byBot)?.fullMember);
   });
 
   it("tells an email only when Slack marks it confirmed, and none when Slack marks it unconfirmed", () => {

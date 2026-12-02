@@ -171,21 +171,26 @@ function CreateInviteForm({
 
 /**
  * The link just created. The server shows it only once, so this is the one
- * chance to copy it; "Done" forgets it. The main process copies it, so the
- * window never touches the clipboard.
+ * chance to copy it; "Done" forgets it (and then runs `onDone`: Settings ›
+ * Slack › Members shows it in a dialog it closes). The main process copies
+ * it, so the window never touches the clipboard.
  */
-function CreatedInvite({
+export function CreatedInvite({
   workspace,
   created,
   members,
+  onDone,
 }: {
   workspace: WorkspaceMembers;
   created: NonNullable<WorkspaceMembers["createdInvite"]>;
   members: MembersController;
+  onDone?: () => void;
 }) {
   const [copied, setCopied] = useState(false);
   const linkId = useId();
-  const usage = isSingleUseInvite(created.role) ? "It works once." : "It works many times.";
+  const usage = isSingleUseInvite(created.role, created.forSlackPerson === true)
+    ? "It works once."
+    : "It works many times.";
 
   return (
     <div className="flex flex-col gap-3 rounded-md border bg-muted/40 p-4">
@@ -225,11 +230,12 @@ function CreatedInvite({
       </p>
       <div>
         <Button
-          onClick={() =>
-            members.act(() =>
+          onClick={async () => {
+            await members.act(() =>
               window.zeke.dismissInviteLink(workspace.accountId, workspace.workspaceId),
-            )
-          }
+            );
+            onDone?.();
+          }}
         >
           Done
         </Button>
@@ -252,7 +258,9 @@ function InviteRow({
   return (
     <li className="flex items-center gap-3 py-2.5">
       <div className="min-w-0 flex-1">
-        <p className="font-medium">{role} link</p>
+        <p className="font-medium">
+          {role} link{invite.forSlackPerson === true ? " for someone in Slack" : ""}
+        </p>
         <p className="text-xs/[18px] text-muted-foreground">
           {invite.createdByName === null
             ? "Made by someone no longer here"

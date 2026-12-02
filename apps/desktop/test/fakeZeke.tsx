@@ -691,8 +691,17 @@ export function stubZeke(
       respondMembers("removeMember", accountId, workspaceId, userId),
     leaveWorkspace: (accountId, workspaceId) =>
       respondMembers("leaveWorkspace", accountId, workspaceId),
-    createInvite: (accountId, workspaceId, role, guestAccessEndDay) =>
-      respondMembers("createInvite", accountId, workspaceId, role, guestAccessEndDay),
+    createInvite: (accountId, workspaceId, role, guestAccessEndDay, slackPersonId) =>
+      slackPersonId === undefined
+        ? respondMembers("createInvite", accountId, workspaceId, role, guestAccessEndDay)
+        : respondMembers(
+            "createInvite",
+            accountId,
+            workspaceId,
+            role,
+            guestAccessEndDay,
+            slackPersonId,
+          ),
     revokeInvite: (accountId, workspaceId, inviteId) =>
       respondMembers("revokeInvite", accountId, workspaceId, inviteId),
     copyInviteLink: (accountId, workspaceId) =>
@@ -719,8 +728,8 @@ export function stubZeke(
       respondSlack("disconnectOwnSlack", accountId, workspaceId),
     refreshSlackPeople: (accountId, workspaceId) =>
       respondSlack("refreshSlackPeople", accountId, workspaceId),
-    searchSlackPeople: (accountId, workspaceId, query) =>
-      respondSlack("searchSlackPeople", accountId, workspaceId, query),
+    searchSlackPeople: (accountId, workspaceId, query, tab, filter) =>
+      respondSlack("searchSlackPeople", accountId, workspaceId, query, tab, filter),
     moreSlackPeople: (accountId, workspaceId) =>
       respondSlack("moreSlackPeople", accountId, workspaceId),
     reportSlackPeopleShown: (accountId, workspaceId, shown) =>
