@@ -74,8 +74,8 @@ The build order is the `desktop` issues on the
   with a workspace. People who connect their own Slack accounts act as
   themselves; its bot (also "Zeke Sync", `SLACK_BOT=on` only) posts for
   people with no connected account, under their Zeke name and picture,
-  never as itself, joining only linked channels (it does not read for
-  Zeke yet). Never call it "Zeke". See
+  never as itself, joining only linked channels, and reads those it is
+  in for Zeke before people's tokens. Never call it "Zeke". See
   "Slack bridge on the server" below.
 
 ## How it works
@@ -326,8 +326,9 @@ A pnpm workspace run by Turborepo.
   `src/slackFileRoutes.ts`);
   `slackReadMarks.ts`, its consumer of read marks;
   `slackBotMembership.ts`, putting the Zeke Sync bot in linked channels
-  and reading where it is; `slackIcons.ts`, the pictures of its posts
-  (`GET /api/slack/icons/<token>`), fetched through
+  and reading where it is; `slackBotReads.ts`, its reads for Zeke in
+  linked channels it is in (`readAsBot`); `slackIcons.ts`, the pictures
+  of its posts (`GET /api/slack/icons/<token>`), fetched through
   `src/pictureFetch.ts`, the one fetch of another site's picture (Slack
   people's too);
   `slackInbox.ts`, storing events, the inbox's sweep and the authors'
@@ -548,8 +549,9 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    call made with it (matched by that token's IV), and the workspace's
    bot token the same way (`markSlackBotDead`), reading the bot token of
    a connected workspace for a call that acts for nobody
-   (`findSlackBotToken`), reading the picture behind a bot post's icon
-   token for a public request (`findSlackIconPicture`: the token is the
+   (`findSlackBotToken`) or whether it may read a linked channel it is
+   in (`findSlackBotReader`), reading the picture behind a bot post's
+   icon token for a public request (`findSlackIconPicture`: the token is the
    capability), queueing a token the
    callback did not keep, sweeping expired attempts, and claiming and
    settling the revocation queue (`slack_tokens_to_revoke`, which acts
@@ -3071,7 +3073,60 @@ the steps are the header of
 - Decided (owner): Zeke Sync posts, under the author's Zeke name, for
   people with no connected account; never as itself; joins only linked
   channels. Its token is kept, it is put in the linked channels, and it
-  posts (see "Writing to Slack from Zeke"); reading for Zeke comes later.
+  posts (see "Writing to Slack from Zeke"), and reads for Zeke (below).
+- The bot as a reader (`slack/slackBotReads.ts` says the rules;
+  `SLACK_BOT=on` only, else no query is made and every read goes as
+  before): in a linked channel it is in (`findSlackBotReader`: a ready
+  bot, an active link, `botInNow`), `readAsBot` reads first, through
+  `withBotToken`, for `conversations.history`, `conversations.replies`,
+  `users.info` and `bots.info` in `readSlack` (the history copy, live
+  reads such as `liveMessageAt`, a message's author), the link's boundary,
+  the lost-post read of a person's post (a bot post's is read once, with
+  the bot's token), and downloads of files left in Slack (the `bot` source
+  of `slackFileReaders.ts`, which takes one of the four readers' places);
+  people's tokens read only when it does not. Never a channel that is not
+  linked, and its answer goes only where a person's would; a private
+  channel is still listed by people's own memberships alone
+  (`listedChannels`). `not_in_channel` (or any `channel_not_found`) notes
+  the bot out (`markSlackBotNotInChannel`, never a removal) and a dead
+  token marks it revoked; both fall back to people's tokens in the same
+  run. Every other answer is the caller's, as a person's would be: a rate
+  limit or Slack out of reach waits, pausing the method in `slack_pauses`
+  (Slack's limit is per app, workspace and method, whatever the token), so
+  no other token spends the shared call; a deleted file ends a download;
+  another refusal tries people's tokens. A missing scope (`missing_scope`)
+  keeps the bot off that method in that workspace for an hour
+  (`botMissingScopeMillis`, the Worker's memory), people's tokens reading
+  meanwhile. The bot has `users:read` and never `users:read.email`: a
+  person it reads tells Zeke no email (`emailTold` false), so a stored
+  email and its match stay. Its `team.info`, `conversations.info`,
+  `chat.getPermalink` and the file copy keep people's tokens. With
+  `SLACK_BOT=on`, a message whose author nobody can read is never dropped:
+  a Slack user is kept as "Slack user" (`saveUnreadSlackPerson`, never
+  over a row a read saved, then `rematch`, so a member whose own account
+  it is is matched at once). Such a row counts as not read (a person named
+  "Slack user" with no display name, picture or match, no column of its
+  own): `users.info` is asked again for a message of theirs an hour after
+  the last try (`rereadDue`, `markSlackPersonReadTried` on `updated_at`),
+  and a read, the next read of Slack's people or a `user_change` writes it
+  over, the authors' pass then naming and matching their messages. An app
+  known only by its bot id is skipped when Slack refused it, as before,
+  and tried again later only when nobody could ask. With it off, such a
+  message is skipped, as before the bot. Slack's `message.*` deliveries
+  through the bot are stored like any (the route never reads
+  `authorizations`, which names one installation of several) and once
+  (`dedupe_key`). With `SLACK_BOT=off` the live consumer skips a message
+  delivered through the bot alone (every stored `authorizations` entry
+  `is_bot`) of a private linked channel nobody connected is in
+  (`slackChannelHasConnectedMember`, the tab's `no-member` test), as
+  before the bot, its edits and deletes included; a delivery naming a
+  person, or whose `authorizations` do not read, is worked as before. In a
+  narrow case, a message of someone who just joined, delivered through the
+  bot alone, is skipped before Zeke has read their membership. Reactions
+  are not part of that skip (the bot has no reaction events, so none come
+  through it alone). Decided: if the last connected person leaves a
+  private channel the bot is in, the bot keeps syncing it to the private
+  Zeke channel's members, as it does while another connected person stays.
 - The bot in linked channels (`slackBotMembership.ts` in `@zeke/db` says
   the rules, `slack/slackBotMembership.ts` makes the calls; only with
   `SLACK_BOT=on` and a `ready` bot, else nothing is tried, listed or
@@ -3436,15 +3491,17 @@ the steps are the header of
   convert message; not one Slack dispatched strictly before the newest
   `channel_convert_to_public` (`public_event_time`); one in the same
   second counts. Group events reach Zeke only through someone connected
-  who is in the channel: a private channel with none of them sends
-  nothing (the tab says `no-member`). `channel_id_changed` makes both
-  rows private ("only sent for private channels your app has access
-  to", https://docs.slack.dev/reference/events/channel_id_changed),
-  starts a fresh read and reads everyone in or once in either id.
+  who is in the channel, or (`SLACK_BOT=on`) the bot in it: a private
+  channel with none of them sends nothing (the tab says `no-member`).
+  `channel_id_changed` makes both rows private ("only sent for private
+  channels your app has access to",
+  https://docs.slack.dev/reference/events/channel_id_changed), starts a
+  fresh read and reads everyone in or once in either id.
 - "Needs attention" is worked out when the tab is read, never stored:
   deleted, archived, `gone`, its boundary not read (`not-read`), or
   nobody connected in it (membership rows join the connected
-  `slack_accounts`, so a disconnect needs no write here). The window owns
+  `slack_accounts`, so a disconnect needs no write here) and, with
+  `SLACK_BOT=on`, no ready bot in it either (`botInNow`). The window owns
   the words (`slackLinkAttentionLines`).
 - A link (`slackLinks.ts` says the rules) needs an owner or admin, by
   the role read with the request before any Slack call and again, locked,
@@ -3744,10 +3801,11 @@ channel, Zeke channel, ts)` is written in the message's transaction,
   server.
 - An unknown author is read once (`users.info`, `team.info` for another
   company's name, `bots.info` for an app) with the first token of the
-  channel that answers (`listSlackChannelReaders`: those in it first);
-  a revoked token marks that account and the next one is tried. Slack's
-  `Retry-After` is saved per workspace and method in `slack_pauses`, so
-  every consumer waits it out.
+  channel that answers (with `SLACK_BOT=on`, the bot first for
+  `users.info` and `bots.info`; then `listSlackChannelReaders`: those in
+  it first); a revoked token marks that account and the next one is tried.
+  Slack's `Retry-After` is saved per workspace and method in
+  `slack_pauses`, so every consumer waits it out.
 - Text: `packages/shared/src/slackText.ts` reads Slack's `text` (not its
   blocks) into Zeke's Markdown; `<@U…>` becomes a member's token for a
   matched person (so they are notified as for any mention), else the
@@ -3811,7 +3869,9 @@ channel, newest first, through the history queue. Running it is
   `conversations.history` and `conversations.replies`, for an unlisted
   app) is shared through `slack_pauses` with layer 3's boundary read and
   layer 4's live reads and layer 6's lookup of a lost post (a live read
-  too). Live reads win: a live read that finds the method paused notes it (`slack_live_reads_waiting`), and a copy step
+  too), whatever the token: the Zeke Sync bot's reads of them share the
+  same pauses and checks. Live reads win: a live read that finds the
+  method paused notes it (`slack_live_reads_waiting`), and a copy step
   steps aside while the note is fresh. Never let the copy spend a shared
   call ahead of a waiting live read.
 - A reply belongs to the copy by its parent's `ts`; the copy reads every
@@ -4179,22 +4239,23 @@ identity`) and held to `files.info`'s size.
   (`GET …/messages/<id>/slack-files/<position>/download`,
   `slackFileRoutes.ts`): streamed from Slack, never stored or buffered,
   for anyone who can read the channel, whether or not they connected
-  Slack. The token is the author's own account's first, then the linked
-  channel's readers (`slackFileReaders.ts`; a Zeke Sync bot would go
-  first), each person once, at most four; `files.info` and the download
-  go as the copy's (`judgeSlackFile`, `fetchSlackFile`), and a pause of
-  `files.info` or `files.download` answers 429 `SlackFileTryLater` before
-  any call. Before that, the workspace's room counts the person's start
-  (`Rooms.admitSlackDownload`, `live/slackDownloadLimits.ts`, in memory
-  as `admitReaction`: at most `slackDownloadStartLimit` a minute, refused
-  ones counted, and one download per person and file, held as a lease
-  until the stream ends, is cancelled or fails, or 15 minutes pass), else
-  429 `DownloadingTooFast`; the lease ends inside `exactLength`
-  (`whenStreamEnds`), so the Worker still sees a `FixedLengthStream`. A
-  request any other page made (`sec-fetch-site` other than
-  `same-origin` or `none`) is refused, since a cookie also signs a `GET`
-  in. Everything before the stream has 20 seconds; the stream has
-  no deadline, so a deploy that replaces the Worker cuts a long one (Try
+  Slack. The token is, in order: the Zeke Sync bot's where it is in the
+  channel (`SLACK_BOT=on`), the author's own account's, then the linked
+  channel's readers (`slackFileReaders.ts`), each once, at most four;
+  `files.info` and the download go as the copy's (`judgeSlackFile`,
+  `fetchSlackFile`), and a pause of `files.info` or `files.download`
+  answers 429 `SlackFileTryLater` before any call. Before that, the
+  workspace's room counts the person's start (`Rooms.admitSlackDownload`,
+  `live/slackDownloadLimits.ts`, in memory as `admitReaction`: at most
+  `slackDownloadStartLimit` a minute, refused ones counted, and one
+  download per person and file, held as a lease until the stream ends, is
+  cancelled or fails, or 15 minutes pass), else 429 `DownloadingTooFast`;
+  the lease ends inside `exactLength` (`whenStreamEnds`), so the Worker
+  still sees a `FixedLengthStream`. A request any other page made
+  (`sec-fetch-site` other than `same-origin` or `none`) is refused, since
+  a cookie also signs a `GET` in. Everything before the stream has 20
+  seconds; the stream has no deadline, so a deploy that replaces the
+  Worker cuts a long one (Try
   again starts it over), and there is no `Range` yet. The answer is
   always `application/octet-stream`, an attachment, held to `files.info`'s
   size (`exactLength`). Every file the person may not download is the one
@@ -4846,6 +4907,20 @@ maintainer to confirm, following `docs/operations/slack-app.md` and
   posts' answers were lost.
 - The history copy on Slack's slow tier, and the lost-post lookup's
   pages of 15.
+- The bot as a reader: `conversations.history` and `conversations.replies`
+  with the bot's token (their tier and limit for our app, and whether its
+  calls share a person's limit of the method, as Zeke assumes), which
+  answer a bot not in the channel gets (Slack lists `not_in_channel` for
+  `conversations.history`, only `channel_not_found` for
+  `conversations.replies`; both count as not in), whether a refused call
+  counts toward the limit (if it does, the fallback right after it waits
+  for the pause), and `files.info` and a file download with the bot's
+  token, and `users.info` and `bots.info` with it. Any `channel_not_found`
+  notes the bot out, a passing one or one of a channel id change included;
+  in a private channel that means no bot posts until someone adds it
+  again. (Which duplicate shape Slack sends is listed with the bot's
+  posts; Slack's events page says one delivery per event, naming one
+  installation.)
 - Writing to Slack: whether a user-token post shows an app label, whether
   its event carries `client_msg_id` and the text unchanged, the clock
   difference between Slack's `ts` and Postgres (the echo checks allow 15

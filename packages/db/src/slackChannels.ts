@@ -649,8 +649,9 @@ interface EventPlan {
  *   out and notes it was taken out (`bot_removed_at`).
  *
  * Group events reach Zeke only through someone who connected their own
- * account and is in the channel: a private channel with none of them in
- * it sends nothing, which the Channels tab says (`no-member`).
+ * account and is in the channel, or, with `SLACK_BOT=on`, through the
+ * Zeke Sync bot in it: a private channel with neither sends nothing,
+ * which the Channels tab says (`no-member`).
  *
  * `undefined` when no workspace is connected to that team.
  */
@@ -1552,6 +1553,36 @@ const hasConnectedMember = sql<boolean>`exists (
     and ${slackChannelMembers.slackChannelId} = ${slackChannels.slackChannelId})`;
 
 /**
+ * Whether someone connected now is in the Slack channel `slackChannelId`
+ * of the workspace (the Channels tab's `no-member` test), for the live
+ * consumer with `SLACK_BOT=off`: a message delivered through the bot
+ * alone, of a private channel with nobody connected in it, is skipped,
+ * as before the bot. Acts for nobody, by ids
+ * from a `LinkedChannel`. One statement: the channel by its unique key,
+ * then {@link hasConnectedMember}.
+ */
+export const slackChannelHasConnectedMember = (input: {
+  readonly workspaceId: string;
+  readonly slackChannelId: string;
+}): Effect.Effect<boolean, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!uuidShape.test(input.workspaceId) || !isSlackIdShape(input.slackChannelId)) {
+      return false;
+    }
+    const [row] = yield* drizzleOf(yield* Database)
+      .select({ hasMember: hasConnectedMember })
+      .from(slackChannels)
+      .where(
+        and(
+          eq(slackChannels.workspaceId, input.workspaceId),
+          eq(slackChannels.slackChannelId, input.slackChannelId),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return row?.hasMember === true;
+  }).pipe(Effect.withSpan("slackChannelHasConnectedMember"));
+
+/**
  * Whether the person's own connected Slack account is in the Slack channel
  * `slackChannels` names: the accounts' primary key (one row at most) and
  * one primary-key read of `slack_channel_members`, per row.
@@ -1606,19 +1637,27 @@ const slackBotStateOf = (row: {
   return "adding";
 };
 
-/** Why a link needs attention, from the row's facts; `null` for none. */
+/**
+ * Why a link needs attention, from the row's facts; `null` for none.
+ * `botReads`: with `SLACK_BOT=on`, the ready Zeke Sync bot is in the
+ * channel (since its current approval), so Slack sends its messages and
+ * the bot reads it: nobody connected in it is no longer a reason. It
+ * changes nothing else: who sees the row is still people's own
+ * memberships ({@link listedChannels}).
+ */
 const attentionOf = (row: {
   readonly isDeleted: boolean;
   readonly isArchived: boolean;
   readonly gone: boolean;
   readonly boundaryFailed: boolean;
   readonly hasMember: boolean;
+  readonly botReads: boolean;
 }): SlackLinkAttention | null => {
   if (row.isDeleted) return "deleted";
   if (row.isArchived) return "archived";
   if (row.gone) return "unreadable";
   if (row.boundaryFailed) return "not-read";
-  if (!row.hasMember) return "no-member";
+  if (!row.hasMember && !row.botReads) return "no-member";
   return null;
 };
 
@@ -1788,7 +1827,10 @@ const selectChannelRows = (
                       visibility: row.channelVisibility,
                     }
                   : null,
-              attention: attentionOf(row),
+              attention: attentionOf({
+                ...row,
+                botReads: withBot && row.botReady && row.botMember,
+              }),
               history: historyStatusOf(row.history),
               ...(withBot && row.botReady ? botOfRow(row, ownScopes) : {}),
             },

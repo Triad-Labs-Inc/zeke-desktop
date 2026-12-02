@@ -1083,6 +1083,19 @@ export const ageSlackJobsForTests = (workspaceId: string, seconds: number) =>
       .pipe(Effect.mapError(toDatabaseError));
   });
 
+/** Moves a Slack person's last write `seconds` back, as if it were that old. For tests only. */
+export const ageSlackPersonForTests = (workspaceId: string, slackUserId: string, seconds: number) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackPeople)
+      .set({ updatedAt: sql`${slackPeople.updatedAt} - make_interval(secs => ${seconds})` })
+      .where(
+        and(eq(slackPeople.workspaceId, workspaceId), eq(slackPeople.slackUserId, slackUserId)),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
 /** The Slack `ts` the map holds for a Zeke message, or `null`. For tests only. */
 export const slackTsOfMessageForTests = (messageId: string) =>
   Effect.gen(function* () {

@@ -67,6 +67,19 @@ describe("reading a Slack user", () => {
     }
   });
 
+  it("a read that tells no email says nothing of it, whatever Slack marks", () => {
+    const profile = { real_name: "Ada Example", email: "ada@example.invalid" };
+    for (const flag of [true, false]) {
+      const byBot = toPersonInput(
+        { id: "U0000ADA01", team_id: teamId, is_email_confirmed: flag, profile },
+        teamId,
+        false,
+        { tellsNoEmail: true },
+      );
+      assert.deepInclude(Option.getOrUndefined(byBot) ?? {}, { email: null, emailTold: false });
+    }
+  });
+
   it("says nothing of an email it could not see or that holds none", () => {
     const profile = { real_name: "Ada Example", email: "ada@example.invalid" };
     // A token without `users:read.email`.

@@ -2312,6 +2312,8 @@ describe("live sync's safe side: privacy, order and failures", () => {
               },
               slackApi: makeSlackApi(team.slack.fetch),
               withReaderToken: () => Effect.die(new Error("No Slack read expected.")),
+              readAsBot: () => Effect.die(new Error("No Slack read expected.")),
+              botOn: false,
               rooms: team.rooms,
               channelMadePrivate: () => Effect.void,
               enqueueFiles: () => Effect.void,

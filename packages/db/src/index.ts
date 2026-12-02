@@ -275,6 +275,7 @@ export {
   countSlackChannels,
   findSlackChannelRow,
   listSlackChannels,
+  slackChannelHasConnectedMember,
   type SlackChannelEvent,
   type SlackChannelEventOutcome,
   type SlackChannelInput,
@@ -285,6 +286,7 @@ export {
 } from "./slackChannels.ts";
 export {
   canInviteSlackBot,
+  findSlackBotReader,
   findSlackBotTarget,
   listSlackBotTargets,
   listSlackBotTargetsDue,
@@ -424,6 +426,8 @@ export {
   listSlackChannelReaders,
   recordSkippedSlackMessage,
   saveSlackApp,
+  saveUnreadSlackPerson,
+  markSlackPersonReadTried,
   sendSlackMessage,
   setSlackReaction,
   type SlackAppInput,

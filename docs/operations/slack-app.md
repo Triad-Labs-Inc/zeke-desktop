@@ -180,6 +180,35 @@ again once it is on, and the server refuses an expiring token
   swapped, only when both posts' answers were lost (cosmetic). A bot
   post's `@channel` and `@here` are written `＠channel` and `＠here`,
   never a broadcast.
+- **Reading.** In a linked channel it is in, the bot reads for Zeke before
+  anyone's own token (`channels:history`, `groups:history`, `files:read`,
+  `users:read`): the link's boundary, the history copy, a message a live
+  event needs and its author, the look for a lost post, and a download of
+  a file left in Slack (as one of its four readers). It never has
+  `users:read.email`, so it reads no email. A workspace approved before
+  the bot had `users:read` must press **Approve Zeke Sync in Slack**
+  again for the bot to read authors. A missing scope keeps it off that
+  read for an hour. A message whose author nobody can read is kept under
+  "Slack user" until a later read names them (an hourly ask, or the next
+  read of Slack's people). Its
+  `message.channels` and `message.groups` deliveries are worked like a
+  person's and stored once, so a private linked channel nobody connected
+  is in keeps syncing while the bot is in it. It never reads a channel
+  that is not linked, and who sees a private channel in Zeke still goes by
+  people's own memberships. Untried with a real Slack:
+  `conversations.history` and `conversations.replies` with the bot's token
+  (their tier and limit for the app, and whether its calls share a
+  person's limit of the method), which answer a bot not in the channel
+  gets (`not_in_channel` or `channel_not_found`; both count as not in),
+  whether a refused call counts toward the limit (if it does, the fallback
+  right after it waits for the pause), and `files.info` and a file
+  download with the bot's token, and `users.info` and `bots.info` with it.
+  Any `channel_not_found` notes the bot out, a passing one or one of a
+  channel id change included; in a private channel that means no bot posts
+  until someone adds it again. Decided: if the last connected person
+  leaves a private channel the bot is in, the bot keeps syncing it to the
+  private Zeke channel's members, as it does while another connected
+  person stays.
 - With `SLACK_BOT=off` the server works as before the bot, with
   either settings file: no `scope=`, nothing in the app promises the bot,
   nothing joins, invites, reads or posts as the bot, and people without
@@ -225,7 +254,16 @@ unreadable and retries them); they are revoked once the new Worker is
 deployed again, within seven days of their queueing. A disconnect or an
 uninstall by the older Worker leaves the bot's token unqueued; the new
 Worker, deployed again, queues it at the next sweep, or at the next
-connection of that workspace.
+connection of that workspace. With `SLACK_BOT=off` the bot reads
+nothing, but it stays in its Slack channels and Slack may keep
+delivering their messages through it: the Worker skips a delivery
+through the bot alone of a private linked channel nobody connected is
+in, its edits and deletes included, as before the bot (a Worker from
+before that skip writes it); one that names a person is written as
+before. In a narrow case, a message of someone who just joined,
+delivered through the bot alone, is skipped before Zeke has read their
+membership. Reactions are not part of that skip: the bot has no reaction
+events.
 
 ## Scopes
 
@@ -268,7 +306,7 @@ The bot events:
 | ---------------------------------------------- | ------------------------------------ | -------------------------------------------------------------------------------- |
 | `member_joined_channel`, `member_left_channel` | `channels:read`, `groups:read`       | Whether the bot is in a linked channel.                                          |
 | `channel_left`, `group_left`                   | `channels:read`, `groups:read`       | The bot left or was removed from a channel.                                      |
-| `message.channels`, `message.groups`           | `channels:history`, `groups:history` | Messages of linked channels the bot is in (read by a later layer; stored once).  |
+| `message.channels`, `message.groups`           | `channels:history`, `groups:history` | Messages of linked channels the bot is in, worked like a person's; stored once.  |
 | `tokens_revoked`, `app_uninstalled`            | none                                 | A connection that ended in Slack: a person's token, the bot's, or the whole app. |
 
 `file_deleted` and `file_unshared` name no channel, and Slack does not
@@ -282,7 +320,9 @@ only to an install with the bot, so a workspace not approved yet hears
 them as user events. One event may then arrive twice; the second changes
 nothing (a test holds it). A message event seen through a person's
 subscription and the bot's is stored once (by its channel, subtype and
-Slack's times, not its event id); which shape Slack sends is untried.
+Slack's times, not its event id); which shape Slack sends is untried
+(Slack's events page says one delivery per event, naming one
+installation, so the route never decides by `authorizations`).
 `channel_id_changed` and `channel_archive` need no scope, and Slack's
 documents do not say whether it accepts them as user events: if Slack
 refuses `channel_id_changed` there, delete its line, and the next read of

@@ -48,7 +48,8 @@ import type { SlackSetUp } from "../src/Slack.ts";
  *   (https://docs.slack.dev/reference/methods/conversations.info).
  * - `conversations.history` with `limit`: the newest messages of a
  *   public channel, or of a private one the person is in, else
- *   `channel_not_found`
+ *   `channel_not_found`; a bot token reads only a channel its bot user is
+ *   in, else `not_in_channel` (both listed among the method's errors)
  *   (https://docs.slack.dev/reference/methods/conversations.history).
  * - `chat.postMessage`, `chat.update`, `chat.delete`, `reactions.add` and
  *   `reactions.remove`, as the token's person, in a channel they are in
@@ -135,7 +136,7 @@ export const fakeSlackSetUp: SlackSetUp = {
 
 /** The bot's scopes the stand-in grants unless told otherwise. */
 export const fakeBotScopes =
-  "chat:write,chat:write.customize,channels:join,files:write,files:read,channels:read,groups:read,channels:history,groups:history";
+  "chat:write,chat:write.customize,channels:join,files:write,files:read,channels:read,groups:read,channels:history,groups:history,users:read";
 
 /** The stand-in's bot user of a team (Zeke Sync's), and the bot's id. */
 export const fakeBotUserId = (teamId: string) => `U0BOT${teamId.slice(-6)}`;
@@ -855,6 +856,10 @@ export const makeFakeSlack = () => {
           const scope = channel.isPrivate === true ? "groups:history" : "channels:history";
           if (!known.scopes.includes(scope)) {
             return json({ ok: false, error: "missing_scope" });
+          }
+          // A bot reads only a channel it is in, public ones too.
+          if (known.botId !== undefined && !channel.members.includes(known.userId)) {
+            return json({ ok: false, error: "not_in_channel" });
           }
           const full = messagesOf.get(channel.id);
           if (full !== undefined) {

@@ -4,11 +4,10 @@ The Slack bridge keeps chosen Slack channels in step with a Zeke workspace
 through Zeke Sync, a Slack app. People who connect their own Slack
 accounts read and write as themselves. Its bot (also Zeke Sync, with
 `SLACK_BOT=on` only) posts for people with no connected account, under
-their Zeke name and picture, never as itself, and joins only linked
-channels; it does not read for Zeke yet. This
-is the operator's
-procedure for a server: set it up, know what runs, read each failure
-state, and roll back. Creating the Slack app step by step is
+their Zeke name and picture, never as itself, joins only linked
+channels, and reads the linked channels it is in for Zeke. This is the
+operator's procedure for a server: set it up, know what runs, read each
+failure state, and roll back. Creating the Slack app step by step is
 [slack-app.md](slack-app.md); a development address of your own is
 [dev-tunnel.md](dev-tunnel.md).
 
@@ -175,6 +174,58 @@ revoked, uninstalled or disconnected, then approved again) is asked for
 again, and is never taken for a removal. Unlinking leaves the bot in the
 Slack channel. With `SLACK_BOT=off` nothing joins, invites or reads as the
 bot, and the tab says nothing of it.
+
+In a linked channel it is in, the bot also reads for Zeke before anyone's
+own token: the link's boundary, the history copy, a message a live event
+needs (a reaction's message, a reply's thread), the look for a post whose
+answer was lost, and the download of a file left in Slack. Its
+`message.channels` and `message.groups` deliveries are worked like a
+person's, and a message delivered through both is written once. So a
+private linked channel nobody connected is in keeps syncing while the bot
+is in it. It reads nothing else: never a channel that is not linked, and
+who sees a private channel in Zeke is still decided by people's own
+memberships alone. If the last connected person leaves a private channel
+the bot is in, the bot keeps syncing it to the private Zeke channel's
+members, by decision, as it does while another connected person stays.
+The bot also reads a message's author (`users.info`, `bots.info`, with
+`users:read`; never an email, so a person it reads keeps any email Zeke
+has). People's tokens still read another company's name (`team.info`), a
+channel's privacy (`conversations.info`), links and the file copy. A
+download tries the bot as one of its four readers. With `SLACK_BOT=on`, a
+message whose author nobody can read is kept under "Slack user" until a
+later read names them (an hourly ask, or the next read of Slack's
+people); an app known only by its bot id is skipped when Slack refused
+it, and tried again later only when nobody could ask.
+
+If Slack answers that the bot is not in the channel, the row turns
+`adding` (not `removed`) and someone's own token reads in the same run; a
+dead bot token turns the bot revoked, the same way. Slack's rate limit on
+the bot's read pauses the method for everyone (Slack counts the app, the
+workspace and the method, whatever the token), so no one else's token is
+tried meanwhile; any other answer is taken as a person's would be (a file
+Slack deleted ends a download at once). A missing scope keeps the bot off
+that method in that workspace for an hour, people's tokens reading
+meanwhile.
+
+With `SLACK_BOT=off` the bot reads nothing. A delivery through the bot
+alone of a private linked channel nobody connected is in, which a bot left
+in it may still bring after a rollback, is skipped, its edits and deletes
+included, as before the bot. One that names a person, or whose
+authorizations do not read, is worked as before. In a narrow case, a
+message of someone who just joined, delivered through the bot alone, is
+skipped before Zeke has read their membership. Reactions are not part of
+that skip: the bot has no reaction events.
+
+Untried with a real Slack: `conversations.history` and
+`conversations.replies` with the bot's token (their tier and limit for the
+app, and whether its calls share a person's limit of the method), which
+answer a bot not in the channel gets (`not_in_channel` or
+`channel_not_found`; both count as not in), whether a refused call counts
+toward the limit (if it does, the fallback right after it waits for the
+pause), and `files.info` and a file download with the bot's token, and
+`users.info` and `bots.info` with it. Any `channel_not_found` notes the
+bot out, a passing one or one of a channel id change included; in a
+private channel that means no bot posts until someone adds it again.
 
 The bot's posts carry their author's Zeke picture as `icon_url`:
 `https://<server>/api/slack/icons/<token>`, a random token per member of
@@ -506,7 +557,8 @@ Each line means Slack sends Zeke nothing from that channel:
 - **"Nobody who connected their Slack is in it."** Slack sends a user
   token's events only for channels its person is in. Someone connected
   joins it in Slack; it clears at `member_joined_channel` or the next
-  Refresh from Slack. If every connected token was ended by Slack, every
+  Refresh from Slack. With `SLACK_BOT=on` the bot in the channel clears it
+  too (its row says `in`). If every connected token was ended by Slack, every
   link shows this: people connect again.
 - **"Zeke can't read it in Slack."** It was deleted, or it is private and
   nobody connected is in it any more. Someone connected joins it, then
@@ -518,8 +570,10 @@ Each line means Slack sends Zeke nothing from that channel:
 - **"This channel became private in Slack, so it stopped syncing."** Link
   it to a private Zeke channel.
 
-Where the bot stands (`SLACK_BOT=on`, once approved), which does not
-stop syncing yet:
+Where the bot stands (`SLACK_BOT=on`, once approved). A channel syncs
+without the bot while someone connected is in it; one with nobody
+connected in it syncs only while the bot is (else its row also says
+"Nobody who connected their Slack is in it"):
 
 - **`add-by-hand`.** A private channel with nobody acting who could
   invite the bot, or Slack refused the join or the invite. Someone in the
@@ -563,7 +617,17 @@ stop syncing yet:
   answers to the bot's own token (dead, missing scope) also give `bot`.
 - **A message from "Deleted account".** Zeke could not read its Slack
   author: nobody connected can read the channel, or the connection lacks
-  `users:read`.
+  `users:read`. A message whose author nobody can read when it comes is
+  not written at all with `SLACK_BOT=off`, as before the bot; with it on
+  it is kept under "Slack user" (below).
+- **A message from "Slack user"** (`SLACK_BOT=on`). Nobody could read its
+  author when it came, neither the bot nor a person. Zeke asks Slack
+  again for a message of theirs an hour after the last try, and the next
+  read of Slack's people (daily, or Refresh from Slack) names them too,
+  matching them to a member where it can. Someone of another company in
+  a Slack Connect channel is not in that read, so only the hourly ask
+  names them; a workspace approved before the bot had `users:read` must
+  approve again for the bot to ask.
 - **`failed` events.** "A Slack event was given up; its row is marked
   failed." after its last try, or at once when the database refused its
   data.
@@ -575,8 +639,9 @@ each goes on by itself:
 
 - `rate-limited`: Slack asked to wait, or a live read waits for the same
   method. Expected on the slow tier.
-- `no-reader`: nobody connected can read the channel. Someone connected
-  joins it in Slack.
+- `no-reader`: nobody connected can read the channel, and the bot is not
+  in it. Someone connected joins it in Slack, or (`SLACK_BOT=on`) the bot
+  is added.
 - `archived`: unarchive it in Slack.
 - `starting`: the boundary is not read yet; after 15 minutes the copy
   waits for the hourly sweep.
@@ -676,7 +741,10 @@ by kind` stays under 1,000 a workspace; past that new events wait.
   and picture of a bot post, whether a person's own post through our app
   carries our `app_id`, `conversations.join` after a bot post's
   `not_in_channel`, and which duplicate shape Slack sends a message seen
-  by a person and the bot in.
+  by a person and the bot in (Slack's events page says one delivery per
+  event, naming one installation).
+- **Untried with real Slack, the bot as a reader:** listed above, under
+  the bot in linked channels.
 - **Two people with the same Zeke name** who post the same text in one
   thread at once can have their posts' echoes swapped, only when both
   posts' answers were lost (cosmetic: each Zeke message then maps to the
@@ -853,6 +921,7 @@ a server with `SLACK_BOT=on`:
 | `channels:join`                                    | Join a linked public channel (it joins nothing else).                         |
 | `channels:read`, `groups:read`                     | Its own membership of the linked channels.                                    |
 | `channels:history`, `groups:history`, `files:read` | Read the linked channels it is in.                                            |
+| `users:read`                                       | Read their authors (never `users:read.email`: the bot reads no email).        |
 
 The events the app subscribes to, and the doubts about some of them, are
 in [slack-app.md](slack-app.md#events).

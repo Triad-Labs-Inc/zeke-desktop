@@ -24,6 +24,10 @@ import {
   recordSkippedSlackMessage,
   saveSlackApp,
   saveSlackPersonFromEvent,
+  saveUnreadSlackPerson,
+  markSlackPersonReadTried,
+  findSlackBotReader,
+  slackChannelHasConnectedMember,
   slackHistoryReadsThread,
   slackLiveReadWaiting,
   noteSlackLiveReadWaiting,
@@ -56,7 +60,13 @@ import {
   tellSlackChanged,
   tellSlackSyncChanged,
 } from "../tellRooms.ts";
-import { type SlackApi, type SlackCallFailure } from "./slackApi.ts";
+import {
+  type SlackApi,
+  type SlackCallFailure,
+  type SlackRateLimited,
+  type SlackUnavailable,
+} from "./slackApi.ts";
+import type { ReadAsBot } from "./slackBotReads.ts";
 import { grantsEmails } from "./slackOAuth.ts";
 import { toPersonInput } from "./slackUsers.ts";
 import { isZekeSyncPost, senderOf, showsSentName } from "./zekeSyncPosts.ts";
@@ -151,11 +161,22 @@ import { isZekeSyncPost, senderOf, showsSentName } from "./zekeSyncPosts.ts";
  * Postgres refuses for its data (a constraint, a NUL in a text), which
  * would fail the same way: the row is `failed` at once.
  *
+ * With `SLACK_BOT=off`, a message event that came through the bot's
+ * authorization alone (every one of the stored payload's
+ * `authorizations` `is_bot`) is skipped when its linked channel is
+ * private and nobody connected is in it (the Channels tab's
+ * `no-member`): after a rollback Slack may still deliver such a channel's
+ * messages through a bot left in it, and before the bot nothing came
+ * from it. A delivery that names a person, names nobody, or whose
+ * `authorizations` do not read, is worked as before.
+ *
  * Every Slack read uses a connected account's token that may read the
  * channel (`listSlackChannelReaders`): a token Slack says is revoked marks
- * that account revoked and the next one is tried. Slack's `Retry-After`
- * is saved per workspace and method (`slack_pauses`), so every consumer
- * waits it out, and the row is tried again after it.
+ * that account revoked and the next one is tried. A channel's or a
+ * thread's messages are read as the Zeke Sync bot first where it is in
+ * the linked channel (`SLACK_BOT=on`, `slackBotReads.ts`). Slack's
+ * `Retry-After` is saved per workspace and method (`slack_pauses`), so
+ * every consumer waits it out, and the row is tried again after it.
  *
  * Logs are fixed sentences: never a text, a name or an id.
  */
@@ -188,6 +209,22 @@ export class RetryLater extends Schema.TaggedError<RetryLater>()("RetryLater", {
  * the copy steps aside for it.
  */
 const sharedReadMethods = new Set(["conversations.history", "conversations.replies"]);
+
+/**
+ * The methods the Zeke Sync bot reads first in a linked channel it is in
+ * (`slackBotReads.ts`): a channel's and a thread's messages
+ * (`channels:history`, `groups:history`) and their authors (`users.info`,
+ * `bots.info`: `users:read`, never `users:read.email`, so a person read by
+ * the bot never tells Zeke an email). The others keep people's tokens:
+ * `team.info` (no `team:read`), `conversations.info`,
+ * `chat.getPermalink` and the file copy's reads.
+ */
+const botReadMethods = new Set([...sharedReadMethods, "users.info", "bots.info"]);
+
+/** Slack's rate limit or Slack out of reach: a read waits, whatever the token. */
+export const isWait = (failure: unknown): failure is SlackRateLimited | SlackUnavailable =>
+  Predicate.isTagged(failure, "SlackRateLimited") ||
+  Predicate.isTagged(failure, "SlackUnavailable");
 
 /**
  * The link's boundary is not read yet (it is read after the link commits):
@@ -514,6 +551,29 @@ const ReactionEvent = Schema.Struct({
 const Envelope = Schema.Struct({ team_id: Schema.String, event: Schema.Unknown });
 
 const decodeEnvelope = Schema.decodeUnknownOption(Envelope);
+
+/**
+ * The installations a delivery came through: one of those who see it
+ * (https://docs.slack.dev/apis/events-api/), a bot's with `is_bot`. Read
+ * on its own, so a shape Zeke does not expect never drops the event.
+ */
+const Authorizations = Schema.Struct({
+  authorizations: Schema.Array(Schema.Struct({ is_bot: Schema.optional(Schema.Boolean) })),
+});
+
+const decodeAuthorizations = Schema.decodeUnknownOption(Authorizations);
+
+/**
+ * Whether a stored delivery came through the bot's authorization alone:
+ * at least one authorization, each a bot's. Any other shape, none
+ * included, is not.
+ */
+const throughBotOnlyOf = (payload: unknown) =>
+  Option.match(decodeAuthorizations(payload), {
+    onNone: () => false,
+    onSome: ({ authorizations }) =>
+      authorizations.length > 0 && authorizations.every((entry) => entry.is_bot === true),
+  });
 const decodeMessageEvent = Schema.decodeUnknownOption(MessageEvent);
 const decodeReactionEvent = Schema.decodeUnknownOption(ReactionEvent);
 
@@ -618,6 +678,14 @@ export interface SlackInboundDeps {
     reader: SlackChannelReader,
     call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
   ) => Effect.Effect<A, SlackCallFailure>;
+  /** A read as the Zeke Sync bot, first, in a linked channel it is in (`slackBotReads.ts`). */
+  readonly readAsBot: ReadAsBot;
+  /**
+   * `SLACK_BOT=on`. Off, a message delivered through the bot alone, of a
+   * private linked channel nobody connected is in, is skipped, as before
+   * the bot.
+   */
+  readonly botOn: boolean;
   readonly rooms: Rooms["Service"];
   /**
    * Slack's channel event `madePrivate` for the channel (`Slack`'s
@@ -696,7 +764,11 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
 
   /**
    * A Slack read with the first token of the linked channel that answers:
-   * `None` when nobody could read it (no reader, or each refused).
+   * `None` when nobody could read it (no reader, or each refused). For
+   * the methods the bot reads ({@link botReadMethods}), the Zeke Sync bot
+   * goes first where it is in the channel (`readAsBot`, `SLACK_BOT=on`
+   * only), after the same pause and live-read checks, and people's tokens
+   * read only when it does not; `reader` is `null` for the bot.
    */
   const readSlack = <A>(
     linked: LinkedChannel,
@@ -704,7 +776,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
     attempts: number,
     call: (
       token: Redacted.Redacted,
-      reader: SlackChannelReader,
+      reader: SlackChannelReader | null,
     ) => Effect.Effect<A, SlackCallFailure>,
     byCopy = false,
   ): Effect.Effect<Option.Option<A>, RetryLater | GiveUp> =>
@@ -727,19 +799,20 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         }
         return yield* new RetryLater({ seconds: paused, rateLimited: true });
       }
-      const readers = yield* query(listSlackChannelReaders(linked), attempts);
-      for (const reader of readers) {
-        const answer = yield* deps
-          .withReaderToken(linked.workspaceId, reader, (token) => call(token, reader))
-          .pipe(Effect.result);
-        if (Result.isSuccess(answer)) {
+      const answered = (value: A) =>
+        Effect.gen(function* () {
           if (liveWaits) {
             yield* query(clearSlackLiveReadWaiting(linked.workspaceId, method), attempts);
           }
-          return Option.some(answer.success);
-        }
-        const failure = answer.failure;
-        if (Predicate.isTagged(failure, "SlackRateLimited")) {
+          return Option.some(value);
+        });
+      // Slack's limit is per app, workspace and method, whatever the token:
+      // a rate limit or Slack out of reach waits, never tries another token.
+      const waitFor = (failure: SlackRateLimited | SlackUnavailable) =>
+        Effect.gen(function* () {
+          if (Predicate.isTagged(failure, "SlackUnavailable")) {
+            return yield* new RetryLater({ seconds: backoffSeconds(attempts) });
+          }
           yield* query(
             pauseSlackMethod(linked.workspaceId, method, failure.retryAfterSeconds),
             attempts,
@@ -749,9 +822,31 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           }
           yield* Effect.logWarning("A Slack read was rate limited; the event waits.");
           return yield* new RetryLater({ seconds: failure.retryAfterSeconds, rateLimited: true });
+        });
+      if (botReadMethods.has(method)) {
+        const asBot = yield* deps
+          .readAsBot(linked, method, (token) => call(token, null))
+          .pipe(Effect.result);
+        if (Result.isSuccess(asBot) && Option.isSome(asBot.success)) {
+          return yield* answered(asBot.success.value);
         }
-        if (Predicate.isTagged(failure, "SlackUnavailable")) {
-          return yield* new RetryLater({ seconds: backoffSeconds(attempts) });
+        if (Result.isFailure(asBot) && isWait(asBot.failure)) {
+          return yield* waitFor(asBot.failure);
+        }
+        // The bot does not read it, or Slack refused it: people's tokens
+        // read, as before the bot.
+      }
+      const readers = yield* query(listSlackChannelReaders(linked), attempts);
+      for (const reader of readers) {
+        const answer = yield* deps
+          .withReaderToken(linked.workspaceId, reader, (token) => call(token, reader))
+          .pipe(Effect.result);
+        if (Result.isSuccess(answer)) {
+          return yield* answered(answer.success);
+        }
+        const failure = answer.failure;
+        if (isWait(failure)) {
+          return yield* waitFor(failure);
         }
         // A dead or unreadable token was marked by `withReaderToken`; any
         // other refusal tries the next reader.
@@ -794,20 +889,31 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       }
       const slackUserId = who.user;
       const found = yield* query(findSlackAuthor(linked, { slackUserId }), attempts);
-      if (found !== undefined) {
+      // A person kept while not read yet is read again, at most hourly.
+      if (found !== undefined && found.rereadDue !== true) {
         return found;
       }
       // Its email counts only when the token that read it may see emails.
       const user = yield* readSlack(linked, "users.info", attempts, (token, reader) =>
-        slackApi
-          .userInfo(token, slackUserId)
-          .pipe(Effect.map((value) => ({ value, emailsReadable: grantsEmails(reader.scopes) }))),
+        slackApi.userInfo(token, slackUserId).pipe(
+          Effect.map((value) => ({
+            value,
+            byBot: reader === null,
+            emailsReadable: reader !== null && grantsEmails(reader.scopes),
+          })),
+        ),
       );
-      const person = Option.flatMap(user, ({ value, emailsReadable }) =>
-        toPersonInput(value, linked.teamId, emailsReadable),
+      // Read by the bot (no `users:read.email`): it tells no email, never a
+      // new one and never none, so a stored email and its match stay.
+      const person = Option.flatMap(user, ({ value, byBot, emailsReadable }) =>
+        toPersonInput(value, linked.teamId, emailsReadable, { tellsNoEmail: byBot }),
       );
       if (Option.isNone(person)) {
-        return undefined;
+        if (found !== undefined) {
+          // Still unread: kept as it is, and asked again an hour later.
+          yield* query(markSlackPersonReadTried(linked, slackUserId), attempts);
+        }
+        return found;
       }
       let input = person.value;
       if (input.isExternal && input.companyName === null && input.slackTeamId !== null) {
@@ -826,6 +932,51 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       if (saved?.shownChanged === true) {
         yield* tellOf(tellSlackChanged(saved.workspaceId, false));
       }
+      return yield* query(findSlackAuthor(linked, { slackUserId }), attempts);
+    });
+
+  /**
+   * With `SLACK_BOT=on`, a message whose author nobody could read is never
+   * dropped (the bot may be all a private channel has): a Slack user is
+   * kept as a person Zeke has not read yet (`saveUnreadSlackPerson`, named
+   * "Slack user"), whom a later read names and the authors' pass then
+   * names and matches on their messages. An app known only by its bot id
+   * is tried again later, as a database failure is, only when nobody
+   * could ask Slack about it (neither the bot nor a person may read the
+   * channel): no read fills an app in by its bot id, and one Slack
+   * refused is skipped, as before. With `SLACK_BOT=off`, `undefined`: the
+   * message is skipped, as before the bot.
+   */
+  const unreadAuthorOf = (
+    linked: LinkedChannel,
+    message: SlackMessage,
+    attempts: number,
+  ): Effect.Effect<SlackAuthorRef | undefined, RetryLater | GiveUp> =>
+    Effect.gen(function* () {
+      if (!deps.botOn) {
+        return undefined;
+      }
+      const slackUserId = message.user ?? null;
+      if (slackUserId === null) {
+        if ((message.bot_id ?? null) === null) {
+          return undefined;
+        }
+        const someoneAsked =
+          (yield* query(
+            findSlackBotReader({
+              workspaceId: linked.workspaceId,
+              slackChannelId: linked.slackChannelId,
+            }),
+            attempts,
+          )) !== undefined || (yield* query(listSlackChannelReaders(linked), attempts)).length > 0;
+        if (someoneAsked) {
+          return undefined;
+        }
+        yield* Effect.logInfo("A Slack app's message waits until someone can read the app.");
+        return yield* new RetryLater({ seconds: backoffSeconds(attempts) });
+      }
+      yield* query(saveUnreadSlackPerson(linked, slackUserId), attempts);
+      yield* Effect.logInfo("A Slack message's author could not be read; kept as a Slack user.");
       return yield* query(findSlackAuthor(linked, { slackUserId }), attempts);
     });
 
@@ -1051,11 +1202,12 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       if (origin.readFromSlack && !(yield* stillPublic(linked, attempts, origin))) {
         return;
       }
-      const author = yield* authorOf(
-        linked,
-        { user: message.user ?? null, botId: message.bot_id ?? null },
-        attempts,
-      );
+      const author =
+        (yield* authorOf(
+          linked,
+          { user: message.user ?? null, botId: message.bot_id ?? null },
+          attempts,
+        )) ?? (yield* unreadAuthorOf(linked, message, attempts));
       if (author === undefined) {
         yield* Effect.logInfo("A Slack message with no author Zeke can read was skipped.");
         return;
@@ -1362,7 +1514,13 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       return true;
     });
 
-  const onMessage = (teamId: string, event: unknown, attempts: number, eventTime: number) =>
+  const onMessage = (
+    teamId: string,
+    event: unknown,
+    attempts: number,
+    eventTime: number,
+    throughBotOnly: boolean,
+  ) =>
     Effect.gen(function* () {
       const decoded = decodeMessageEvent(event);
       if (Option.isNone(decoded)) {
@@ -1381,6 +1539,29 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       // channel's visibility is the one `findLinkedChannel` read.
       if (decoded.value.channel_type === "group" && linked.channelVisibility === "public") {
         yield* turnOffPublicLink(teamId, channel, attempts, eventTime);
+        return;
+      }
+      // With `SLACK_BOT=off`, a delivery through the bot alone, of a
+      // private channel with nobody connected in it, is skipped, as
+      // before the bot: after a rollback Slack may still deliver its messages
+      // through a bot left in it. Slack names one installation of those
+      // who see a message, so a public channel's, or one people are
+      // known to be in, is worked as before whoever is named.
+      if (
+        !deps.botOn &&
+        throughBotOnly &&
+        linked.slackChannelPrivate &&
+        !(yield* query(
+          slackChannelHasConnectedMember({
+            workspaceId: linked.workspaceId,
+            slackChannelId: linked.slackChannelId,
+          }),
+          attempts,
+        ))
+      ) {
+        yield* Effect.logInfo(
+          "A message delivered through Zeke Sync alone, with the bot off, was skipped.",
+        );
         return;
       }
       if (subtype === undefined || subtype === null || newMessageSubtypes.has(subtype)) {
@@ -1603,7 +1784,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       }
       const { team_id: teamId, event } = envelope.value;
       if (row.eventType === "message") {
-        yield* onMessage(teamId, event, row.attempts, row.eventTime);
+        yield* onMessage(teamId, event, row.attempts, row.eventTime, throughBotOnlyOf(row.payload));
       } else if (row.eventType === "reaction_added" || row.eventType === "reaction_removed") {
         yield* onReaction(teamId, event, row.attempts, row.eventTime);
       }
