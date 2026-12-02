@@ -7,6 +7,7 @@ import {
   createWorkspace,
   disconnectSlackWorkspace,
   endSlackConnectAttempt,
+  findSlackBotToken,
   findSlackConnectFinish,
   findSlackConnection,
   findWorkspaceMember,
@@ -15,6 +16,7 @@ import {
   leaveWorkspace,
   markSlackAccountDead,
   markSlackAppUninstalled,
+  markSlackBotDead,
   markSlackTokensRevoked,
   queueSlackTokenRevoke,
   removeWorkspaceMember,
@@ -33,6 +35,7 @@ import {
   slackAccounts,
   slackOAuthAttempts,
   slackTokensToRevoke,
+  slackWorkspaces,
   type WorkspaceRole,
 } from "../src/schema.ts";
 import { addWorkspaceMemberForTests } from "../src/testing.ts";
@@ -73,7 +76,13 @@ const makeTeam = Effect.gen(function* () {
 const holdResult = (
   memberOf: (userId: string) => ReturnType<typeof findWorkspaceMember>,
   userId: string,
-  result: { teamId: string; slackUserId: string; tokenByte?: number },
+  result: {
+    teamId: string;
+    slackUserId: string;
+    tokenByte?: number;
+    /** The Zeke Sync bot Slack gave too: its Slack user and its fake token's byte. */
+    bot?: { botUserId: string; tokenByte: number };
+  },
 ) =>
   Effect.gen(function* () {
     const stateHash = `state-${crypto.randomUUID()}`;
@@ -92,6 +101,17 @@ const holdResult = (
       scopes: "channels:read,chat:write",
       token: fakeToken(result.tokenByte ?? 7),
       finishCodeHash,
+      ...(result.bot === undefined
+        ? {}
+        : {
+            bot: {
+              token: fakeToken(result.bot.tokenByte),
+              botUserId: result.bot.botUserId,
+              botId: `B${result.bot.botUserId}`,
+              appId: "A0000TEST1",
+              scopes: "chat:write,chat:write.customize",
+            },
+          }),
     });
     assert.isTrue(held);
     return { stateHash, finishCodeHash, attemptId: spent?.attemptId ?? "" };
@@ -1008,11 +1028,11 @@ describe("disconnecting and Slack's revocations", () => {
 
           assert.deepStrictEqual(
             yield* markSlackTokensRevoked({ teamId: newTeamId(), slackUserIds: ["U0000ADA01"] }),
-            { workspaceIds: [], disconnected: false },
+            { workspaceIds: [], disconnected: false, queued: [] },
           );
           assert.deepStrictEqual(
             yield* markSlackTokensRevoked({ teamId, slackUserIds: ["U0000ADA01", "U0000NOBODY"] }),
-            { workspaceIds: [team.workspaceId], disconnected: false },
+            { workspaceIds: [team.workspaceId], disconnected: false, queued: [] },
           );
           const revoked = yield* findSlackConnection(yield* team.memberOf(team.owner));
           assert.strictEqual(revoked.account?.status, "revoked");
@@ -1036,7 +1056,10 @@ describe("disconnecting and Slack's revocations", () => {
 
           assert.isUndefined(yield* markSlackAppUninstalled({ teamId: newTeamId() }));
           assert.isNotNull(yield* tokenOfAttempt(otherWaiting.attemptId));
-          assert.strictEqual(yield* markSlackAppUninstalled({ teamId }), team.workspaceId);
+          assert.deepStrictEqual(yield* markSlackAppUninstalled({ teamId }), {
+            workspaceId: team.workspaceId,
+            queued: [],
+          });
           const uninstalled = yield* findSlackConnection(yield* team.memberOf(team.owner));
           assert.strictEqual(uninstalled.workspace?.status, "disconnected");
           assert.strictEqual(uninstalled.workspace?.disconnectedBy, "slack");
@@ -1148,6 +1171,564 @@ describe("disconnecting and Slack's revocations", () => {
               ),
             );
           assert.deepStrictEqual(ownerRow, { reason: null, status: "connected" });
+        }),
+      ),
+    timeout,
+  );
+});
+
+/** The queued tokens of a workspace, as `[kind, user id, Slack user, first byte]`, sorted by byte. */
+const queuedWithKindOf = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const rows = yield* drizzleOf(yield* Database)
+      .select({
+        kind: slackTokensToRevoke.kind,
+        userId: slackTokensToRevoke.userId,
+        slackUserId: slackTokensToRevoke.slackUserId,
+        token: slackTokensToRevoke.tokenCiphertext,
+      })
+      .from(slackTokensToRevoke)
+      .where(eq(slackTokensToRevoke.workspaceId, workspaceId));
+    return rows
+      .map((row) => [row.kind, row.userId, row.slackUserId, row.token[0]] as const)
+      .toSorted((left, right) => (left[3] ?? 0) - (right[3] ?? 0));
+  });
+
+/** The workspace's bot as its row holds it. */
+const botOf = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const [row] = yield* drizzleOf(yield* Database)
+      .select({
+        state: slackWorkspaces.botState,
+        botUserId: slackWorkspaces.botUserId,
+        token: slackWorkspaces.botTokenCiphertext,
+        approvedBy: slackWorkspaces.botApprovedBy,
+        revokedAt: slackWorkspaces.botRevokedAt,
+      })
+      .from(slackWorkspaces)
+      .where(eq(slackWorkspaces.workspaceId, workspaceId));
+    return row === undefined
+      ? undefined
+      : {
+          state: row.state,
+          botUserId: row.botUserId,
+          tokenByte: row.token?.[0] ?? null,
+          approvedBy: row.approvedBy,
+          revoked: row.revokedAt !== null,
+        };
+  });
+
+/** The bot token an attempt still holds, or `null`. */
+const botTokenOfAttempt = (attemptId: string) =>
+  Effect.gen(function* () {
+    const [row] = yield* drizzleOf(yield* Database)
+      .select({ token: slackOAuthAttempts.botTokenCiphertext })
+      .from(slackOAuthAttempts)
+      .where(eq(slackOAuthAttempts.id, attemptId));
+    return row?.token ?? null;
+  });
+
+/** Connects the workspace as `userId`, with the bot `bot` when given. */
+const connectWith = (
+  team: Effect.Success<typeof makeTeam>,
+  userId: string,
+  result: Parameters<typeof holdResult>[2],
+) =>
+  Effect.gen(function* () {
+    const held = yield* holdResult(team.memberOf, userId, result);
+    return yield* finishSlackConnect(yield* team.memberOf(userId), held.finishCodeHash);
+  });
+
+describe("the Zeke Sync bot's token", () => {
+  it.live(
+    "a connection with the bot keeps it ready; the same bot user replaces it in place, another bot user's is queued, and one without the bot keeps it",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const admin = yield* team.add("Admin", "admin");
+          const teamId = newTeamId();
+          const first = yield* connectWith(team, team.owner, {
+            teamId,
+            slackUserId: "U0000ADA01",
+            tokenByte: 1,
+            bot: { botUserId: "U0000BOT01", tokenByte: 50 },
+          });
+          assert.deepStrictEqual(first.revokeIds, []);
+          assert.deepStrictEqual(yield* botOf(team.workspaceId), {
+            state: "ready",
+            botUserId: "U0000BOT01",
+            tokenByte: 50,
+            approvedBy: team.owner,
+            revoked: false,
+          });
+          const view = yield* findSlackConnection(yield* team.memberOf(admin));
+          assert.strictEqual(view.workspace?.botState, "ready");
+          assert.strictEqual(view.workspace?.botApprovedByName, "Owner");
+          assert.deepStrictEqual(yield* findSlackBotToken(team.workspaceId), {
+            slackTeamId: teamId,
+            botUserId: "U0000BOT01",
+            token: fakeToken(50),
+          });
+
+          // Approving again (the admin), the same bot user: replaced, nothing queued.
+          const again = yield* connectWith(team, admin, {
+            teamId,
+            slackUserId: "U0000GRA01",
+            tokenByte: 2,
+            bot: { botUserId: "U0000BOT01", tokenByte: 51 },
+          });
+          assert.deepStrictEqual(again.revokeIds, []);
+          assert.deepStrictEqual(yield* botOf(team.workspaceId), {
+            state: "ready",
+            botUserId: "U0000BOT01",
+            tokenByte: 51,
+            approvedBy: admin,
+            revoked: false,
+          });
+          assert.deepStrictEqual(yield* queuedWithKindOf(team.workspaceId), []);
+
+          // A connection without the bot (SLACK_BOT=off) leaves it as it is.
+          const plain = yield* connectWith(team, team.owner, {
+            teamId,
+            slackUserId: "U0000ADA01",
+            tokenByte: 3,
+          });
+          assert.deepStrictEqual(plain.revokeIds, []);
+          assert.strictEqual((yield* botOf(team.workspaceId))?.tokenByte, 51);
+
+          // Another bot user: the old one's token is queued, as the bot's.
+          const other = yield* connectWith(team, team.owner, {
+            teamId,
+            slackUserId: "U0000ADA01",
+            tokenByte: 3,
+            bot: { botUserId: "U0000BOT02", tokenByte: 52 },
+          });
+          assert.strictEqual(other.revokeIds.length, 1);
+          assert.deepStrictEqual(yield* queuedWithKindOf(team.workspaceId), [
+            ["bot", "", "U0000BOT01", 51],
+          ]);
+          assert.deepStrictEqual(
+            (yield* claimSlackTokensToRevoke({ ids: other.revokeIds })).claimed.map((row) => [
+              row.kind,
+              row.userId,
+              row.kind === "bot" ? row.slackTeamId : null,
+              row.token.ciphertext[0],
+            ]),
+            [["bot", "", teamId, 51]],
+          );
+          assert.strictEqual((yield* botOf(team.workspaceId))?.botUserId, "U0000BOT02");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "connecting to another Slack workspace queues the old team's bot, with or without a new one",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const oldTeam = newTeamId();
+          yield* connectWith(team, team.owner, {
+            teamId: oldTeam,
+            slackUserId: "U0000ADA01",
+            tokenByte: 1,
+            bot: { botUserId: "U0000BOT01", tokenByte: 50 },
+          });
+          yield* disconnectSlackWorkspace(yield* team.memberOf(team.owner));
+          // The disconnect queued it already: the row says revoked.
+          assert.deepStrictEqual(yield* botOf(team.workspaceId), {
+            state: "revoked",
+            botUserId: "U0000BOT01",
+            tokenByte: null,
+            approvedBy: team.owner,
+            revoked: true,
+          });
+          const queuedAtDisconnect = yield* queuedWithKindOf(team.workspaceId);
+          assert.deepStrictEqual(queuedAtDisconnect, [
+            ["user", team.owner, "U0000ADA01", 1],
+            ["bot", "", "U0000BOT01", 50],
+          ]);
+
+          const secondTeam = newTeamId();
+          yield* connectWith(team, team.owner, {
+            teamId: secondTeam,
+            slackUserId: "U0000ADA01",
+            tokenByte: 2,
+            bot: { botUserId: "U0000BOT09", tokenByte: 60 },
+          });
+          // Disconnected by a Worker from before the bot (a rollback), which
+          // leaves the bot ready on the disconnected row.
+          yield* drizzleOf(yield* Database)
+            .update(slackWorkspaces)
+            .set({
+              status: "disconnected",
+              disconnectedAt: sql`now()`,
+              disconnectReason: "admin",
+            })
+            .where(eq(slackWorkspaces.workspaceId, team.workspaceId));
+          const thirdTeam = newTeamId();
+          const moved = yield* connectWith(team, team.owner, {
+            teamId: thirdTeam,
+            slackUserId: "U0000ADA01",
+            tokenByte: 3,
+          });
+          // The second team's account and bot both leave with the new team.
+          const queued = yield* queuedTokens(moved.revokeIds);
+          assert.deepStrictEqual(queued, [
+            [team.owner, 2],
+            ["", 60],
+          ]);
+          assert.strictEqual((yield* botOf(team.workspaceId))?.state, "revoked");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "an uninstall and the last user token going queue the bot; tokens_revoked of the bot ends it alone",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const admin = yield* team.add("Admin", "admin");
+          const teamId = newTeamId();
+          yield* connectWith(team, team.owner, {
+            teamId,
+            slackUserId: "U0000ADA01",
+            tokenByte: 1,
+            bot: { botUserId: "U0000BOT01", tokenByte: 50 },
+          });
+          yield* connectWith(team, admin, { teamId, slackUserId: "U0000GRA01", tokenByte: 2 });
+          // An admin's approval waiting to finish holds a bot token of that bot.
+          const waiting = yield* holdResult(team.memberOf, admin, {
+            teamId,
+            slackUserId: "U0000GRA01",
+            tokenByte: 3,
+            bot: { botUserId: "U0000BOT01", tokenByte: 51 },
+          });
+
+          // Slack revoked the bot: it alone, dead (nothing queued); the
+          // workspace and both accounts stay; the waiting attempt keeps
+          // its person's token and loses the bot's.
+          const botGone = yield* markSlackTokensRevoked({
+            teamId,
+            slackUserIds: [],
+            botUserIds: ["U0000BOT01", "U0000NOBOT"],
+          });
+          assert.deepStrictEqual(botGone, {
+            workspaceIds: [team.workspaceId],
+            disconnected: false,
+            queued: [],
+          });
+          assert.deepStrictEqual(yield* botOf(team.workspaceId), {
+            state: "revoked",
+            botUserId: "U0000BOT01",
+            tokenByte: null,
+            approvedBy: team.owner,
+            revoked: true,
+          });
+          const view = yield* findSlackConnection(yield* team.memberOf(team.owner));
+          assert.strictEqual(view.workspace?.status, "connected");
+          assert.strictEqual(view.workspace?.botState, "revoked");
+          assert.isNull(view.workspace?.botApprovedByName);
+          assert.strictEqual(view.account?.status, "connected");
+          assert.isNotNull(yield* tokenOfAttempt(waiting.attemptId));
+          assert.isNull(yield* botTokenOfAttempt(waiting.attemptId));
+          assert.deepStrictEqual(yield* queuedWithKindOf(team.workspaceId), []);
+          // A bot user that is not this one changes nothing.
+          assert.deepStrictEqual(
+            yield* markSlackTokensRevoked({ teamId, slackUserIds: [], botUserIds: ["U0000BOT01"] }),
+            { workspaceIds: [], disconnected: false, queued: [] },
+          );
+
+          // Approved again, then the last user tokens go: the bot is queued.
+          yield* finishSlackConnect(
+            yield* team.memberOf(admin),
+            (yield* holdResult(team.memberOf, admin, {
+              teamId,
+              slackUserId: "U0000GRA01",
+              tokenByte: 4,
+              bot: { botUserId: "U0000BOT01", tokenByte: 52 },
+            })).finishCodeHash,
+          );
+          const oneLeft = yield* markSlackTokensRevoked({ teamId, slackUserIds: ["U0000ADA01"] });
+          assert.deepStrictEqual(oneLeft.queued, []);
+          assert.strictEqual((yield* botOf(team.workspaceId))?.state, "ready");
+          const last = yield* markSlackTokensRevoked({ teamId, slackUserIds: ["U0000GRA01"] });
+          assert.isTrue(last.disconnected);
+          assert.strictEqual(last.queued.length, 1);
+          assert.deepStrictEqual(yield* queuedTokens(last.queued), [["", 52]]);
+          assert.strictEqual((yield* botOf(team.workspaceId))?.state, "revoked");
+
+          // An uninstall queues it too.
+          const again = yield* connectWith(team, team.owner, {
+            teamId,
+            slackUserId: "U0000ADA01",
+            tokenByte: 5,
+            bot: { botUserId: "U0000BOT01", tokenByte: 53 },
+          });
+          assert.deepStrictEqual(again.revokeIds, []);
+          const uninstalled = yield* markSlackAppUninstalled({ teamId });
+          assert.strictEqual(uninstalled?.workspaceId, team.workspaceId);
+          assert.deepStrictEqual(yield* queuedTokens(uninstalled?.queued ?? []), [["", 53]]);
+          assert.strictEqual((yield* botOf(team.workspaceId))?.state, "revoked");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "the last account's dead token queues the bot; a dead bot token is queued by its IV alone",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const teamId = newTeamId();
+          yield* connectWith(team, team.owner, {
+            teamId,
+            slackUserId: "U0000ADA01",
+            tokenByte: 1,
+            bot: { botUserId: "U0000BOT01", tokenByte: 50 },
+          });
+          // Another IV (a token replaced meanwhile) is left alone.
+          assert.deepStrictEqual(
+            yield* markSlackBotDead({
+              workspaceId: team.workspaceId,
+              tokenIv: new Uint8Array(12).fill(49),
+            }),
+            { botRevoked: false, queued: [] },
+          );
+          const dead = yield* markSlackBotDead({
+            workspaceId: team.workspaceId,
+            tokenIv: new Uint8Array(12).fill(50),
+          });
+          assert.isTrue(dead.botRevoked);
+          assert.deepStrictEqual(yield* queuedTokens(dead.queued), [["", 50]]);
+          assert.strictEqual((yield* botOf(team.workspaceId))?.state, "revoked");
+          assert.isUndefined(yield* findSlackBotToken(team.workspaceId));
+          // The workspace stays connected.
+          const view = yield* findSlackConnection(yield* team.memberOf(team.owner));
+          assert.strictEqual(view.workspace?.status, "connected");
+
+          yield* connectWith(team, team.owner, {
+            teamId,
+            slackUserId: "U0000ADA01",
+            tokenByte: 2,
+            bot: { botUserId: "U0000BOT01", tokenByte: 51 },
+          });
+          const lastDead = yield* markSlackAccountDead({
+            workspaceId: team.workspaceId,
+            userId: team.owner,
+            tokenIv: new Uint8Array(12).fill(2),
+            reason: "slack",
+          });
+          assert.isTrue(lastDead.workspaceDisconnected);
+          assert.deepStrictEqual(yield* queuedTokens(lastDead.queued), [["", 51]]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "an attempt's bot token leaves with it: a refused finish, a member leaving and the sweep queue it",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const admin = yield* team.add("Admin", "admin");
+          const teamId = newTeamId();
+          const refused = yield* holdResult(team.memberOf, team.owner, {
+            teamId,
+            slackUserId: "U0000ADA01",
+            tokenByte: 1,
+            bot: { botUserId: "U0000BOT01", tokenByte: 50 },
+          });
+          const endedId = yield* endSlackConnectAttempt(
+            yield* team.memberOf(team.owner),
+            refused.finishCodeHash,
+          );
+          assert.isDefined(endedId);
+          assert.isNull(yield* botTokenOfAttempt(refused.attemptId));
+          const leaving = yield* holdResult(team.memberOf, admin, {
+            teamId,
+            slackUserId: "U0000GRA01",
+            tokenByte: 2,
+            bot: { botUserId: "U0000BOT01", tokenByte: 51 },
+          });
+          yield* leaveWorkspace(yield* team.memberOf(admin));
+          assert.isNull(yield* botTokenOfAttempt(leaving.attemptId));
+          const expired = yield* holdResult(team.memberOf, team.owner, {
+            teamId,
+            slackUserId: "U0000ADA01",
+            tokenByte: 3,
+            bot: { botUserId: "U0000BOT01", tokenByte: 52 },
+          });
+          yield* ageAttempt(expired.attemptId);
+          yield* sweepSlackConnectAttempts({ onlyWorkspaceIds: [team.workspaceId] });
+          assert.deepStrictEqual(yield* queuedWithKindOf(team.workspaceId), [
+            ["user", team.owner, "U0000ADA01", 1],
+            ["user", admin, "U0000GRA01", 2],
+            ["user", team.owner, "U0000ADA01", 3],
+            ["bot", "", "U0000BOT01", 50],
+            ["bot", "", "U0000BOT01", 51],
+            ["bot", "", "U0000BOT01", 52],
+          ]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "an attempt ended for its person's revoked token queues its bot token; a Worker from before the bot can empty the user token alone, and the sweep queues the bot's",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const admin = yield* team.add("Admin", "admin");
+          const teamId = newTeamId();
+          yield* connectWith(team, team.owner, { teamId, slackUserId: "U0000ADA01", tokenByte: 1 });
+          const waiting = yield* holdResult(team.memberOf, admin, {
+            teamId,
+            slackUserId: "U0000GRA01",
+            tokenByte: 2,
+            bot: { botUserId: "U0000BOT01", tokenByte: 50 },
+          });
+          const revoked = yield* markSlackTokensRevoked({ teamId, slackUserIds: ["U0000GRA01"] });
+          assert.isNull(yield* tokenOfAttempt(waiting.attemptId));
+          assert.isNull(yield* botTokenOfAttempt(waiting.attemptId));
+          // Grace's own token is dead (dropped); the bot's is queued.
+          assert.deepStrictEqual(yield* queuedTokens(revoked.queued), [["", 50]]);
+
+          // A finish by a Worker from before the bot empties only the user
+          // token: the check lets it, and the sweep later queues the bot's.
+          const old = yield* holdResult(team.memberOf, team.owner, {
+            teamId,
+            slackUserId: "U0000ADA01",
+            tokenByte: 3,
+            bot: { botUserId: "U0000BOT01", tokenByte: 51 },
+          });
+          yield* drizzleOf(yield* Database)
+            .update(slackOAuthAttempts)
+            .set({
+              finishedAt: sql`now()`,
+              tokenCiphertext: null,
+              tokenIv: null,
+              tokenKeyVersion: null,
+            })
+            .where(eq(slackOAuthAttempts.id, old.attemptId));
+          assert.isNotNull(yield* botTokenOfAttempt(old.attemptId));
+          // A bot token left on a finished attempt keeps nothing live.
+          const queuedAgain = yield* queueSlackTokenRevoke({
+            kind: "bot",
+            workspaceId: team.workspaceId,
+            userId: "",
+            slackTeamId: teamId,
+            slackUserId: "U0000BOT01",
+            token: fakeToken(52),
+          });
+          assert.strictEqual(
+            (yield* claimSlackTokensToRevoke({ ids: [queuedAgain] })).claimed.length,
+            1,
+          );
+          yield* ageAttempt(old.attemptId);
+          const swept = yield* sweepSlackConnectAttempts({ onlyWorkspaceIds: [team.workspaceId] });
+          assert.deepStrictEqual(yield* queuedTokens(swept.queued), [["", 51]]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "the claim forgets a queued bot token while that bot is ready on a connected row of its team, and hands it out otherwise",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const teamId = newTeamId();
+          yield* connectWith(team, team.owner, {
+            teamId,
+            slackUserId: "U0000ADA01",
+            tokenByte: 1,
+            bot: { botUserId: "U0000BOT01", tokenByte: 50 },
+          });
+          const queueBot = (botUserId: string, byte: number, slackTeamId = teamId) =>
+            queueSlackTokenRevoke({
+              kind: "bot",
+              workspaceId: team.workspaceId,
+              userId: "",
+              slackTeamId,
+              slackUserId: botUserId,
+              token: fakeToken(byte),
+            });
+          const sameBot = yield* queueBot("U0000BOT01", 60);
+          const otherBot = yield* queueBot("U0000BOT02", 61);
+          const otherTeam = yield* queueBot("U0000BOT01", 62, newTeamId());
+          // A person's token named by the bot user's id is not the bot's.
+          const asUser = yield* queueSlackTokenRevoke({
+            workspaceId: team.workspaceId,
+            userId: team.owner,
+            slackTeamId: teamId,
+            slackUserId: "U0000BOT01",
+            token: fakeToken(63),
+          });
+          const claim = yield* claimSlackTokensToRevoke({
+            ids: [sameBot, otherBot, otherTeam, asUser],
+          });
+          assert.strictEqual(claim.forgotten, 1);
+          assert.deepStrictEqual(
+            claim.claimed
+              .map((row) => [row.kind, row.token.ciphertext[0] ?? 0] as const)
+              .toSorted((left, right) => left[1] - right[1]),
+            [
+              ["bot", 61],
+              ["bot", 62],
+              ["user", 63],
+            ],
+          );
+          assert.deepStrictEqual(yield* queuedTokens([sameBot]), []);
+
+          // Once the bot is not ready, its queued token is revoked.
+          yield* markSlackTokensRevoked({ teamId, slackUserIds: [], botUserIds: ["U0000BOT01"] });
+          const later = yield* queueBot("U0000BOT01", 64);
+          assert.deepStrictEqual(
+            (yield* claimSlackTokensToRevoke({ ids: [later] })).claimed.map(
+              (row) => row.token.ciphertext[0],
+            ),
+            [64],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "the table refuses a ready bot without its token, and a bot's queued row naming a person",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          yield* connectWith(team, team.owner, { teamId: newTeamId(), slackUserId: "U0000ADA01" });
+          const drizzle = drizzleOf(yield* Database);
+          const readyWithout = yield* Effect.exit(
+            drizzle
+              .update(slackWorkspaces)
+              .set({ botState: "ready" })
+              .where(eq(slackWorkspaces.workspaceId, team.workspaceId)),
+          );
+          assert.include(String(readyWithout), "slack_workspaces_bot_token_check");
+          const botAsPerson = yield* Effect.exit(
+            queueSlackTokenRevoke({
+              kind: "bot",
+              workspaceId: team.workspaceId,
+              userId: team.owner,
+              slackTeamId: newTeamId(),
+              slackUserId: "U0000BOT01",
+              token: fakeToken(9),
+            }),
+          );
+          assert.include(String(botAsPerson), "slack_tokens_to_revoke_kind_check");
         }),
       ),
     timeout,

@@ -1532,7 +1532,11 @@ describe("revoked tokens", () => {
             teamId: team.teamId,
             slackUserIds: ["U0000MEM01"],
           });
-          assert.deepStrictEqual(first, { workspaceIds: [team.workspaceId], disconnected: false });
+          assert.deepStrictEqual(first, {
+            workspaceIds: [team.workspaceId],
+            disconnected: false,
+            queued: [],
+          });
           assert.isDefined(
             yield* findLinkedChannel({ teamId: team.teamId, slackChannelId: "C0000DES01" }),
           );
@@ -1541,7 +1545,11 @@ describe("revoked tokens", () => {
             teamId: team.teamId,
             slackUserIds: ["U0000OWN01"],
           });
-          assert.deepStrictEqual(last, { workspaceIds: [team.workspaceId], disconnected: true });
+          assert.deepStrictEqual(last, {
+            workspaceIds: [team.workspaceId],
+            disconnected: true,
+            queued: [],
+          });
           assert.isUndefined(
             yield* findLinkedChannel({ teamId: team.teamId, slackChannelId: "C0000DES01" }),
           );
@@ -1553,7 +1561,7 @@ describe("revoked tokens", () => {
           // The workspace is no longer connected to that team: nothing more changes.
           assert.deepStrictEqual(
             yield* markSlackTokensRevoked({ teamId: team.teamId, slackUserIds: ["U0000OWN01"] }),
-            { workspaceIds: [], disconnected: false },
+            { workspaceIds: [], disconnected: false, queued: [] },
           );
         }),
       ),

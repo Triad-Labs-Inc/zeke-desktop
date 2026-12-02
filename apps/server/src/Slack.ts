@@ -1134,6 +1134,10 @@ export class Slack extends Context.Service<
               ).pipe(
                 // A workspace's last token: every link was turned off with it.
                 Effect.andThen(tellChanged(owner.workspaceId, changed.workspaceDisconnected)),
+                // The bot's token, queued with the workspace's last one.
+                Effect.andThen(
+                  changed.workspaceDisconnected ? revokeQueuedSoon(changed.queued) : Effect.void,
+                ),
               ),
         ),
         Effect.catchTags({
@@ -1969,6 +1973,8 @@ export class Slack extends Context.Service<
                 )
               : Effect.void,
           ),
+          // The bot's token, when the workspace's last user token went.
+          Effect.tap((revoked) => revokeQueuedSoon(revoked.queued)),
           Effect.map((revoked) =>
             revoked.workspaceIds.map((workspaceId) => ({
               workspaceId,
@@ -1979,7 +1985,14 @@ export class Slack extends Context.Service<
         ),
 
       appUninstalled: (teamId) =>
-        run(markSlackAppUninstalled({ teamId })).pipe(Effect.catchTags(databaseFailures)),
+        run(markSlackAppUninstalled({ teamId })).pipe(
+          // The bot's token, queued with the uninstall.
+          Effect.tap((ended) =>
+            ended === undefined ? Effect.void : revokeQueuedSoon(ended.queued),
+          ),
+          Effect.map((ended) => ended?.workspaceId),
+          Effect.catchTags(databaseFailures),
+        ),
 
       ...inbox,
 
