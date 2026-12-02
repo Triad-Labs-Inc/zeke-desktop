@@ -774,16 +774,19 @@ const MessageRow = memo(function MessageRow({
   const deleting = deleteStatus === "deleting";
   const bar = useMessageBar(messageId);
   const hasBar = bar === "shown";
+  // On the band (an open thread or an edit), a message's details keep the
+  // muted grey: the quieter `--message-meta` is too faint on the band's tint.
+  const onBand = threadIsOpen || isEditing;
+  const metaClass = onBand ? "text-muted-foreground" : "text-message-meta";
   const edited = useMemo(
     () =>
       deleting ? (
         <span className="text-xs text-muted-foreground">{deletingLabel}</span>
       ) : editedAt === null ? null : (
-        <EditedMark editedAt={editedAt} />
+        <EditedMark editedAt={editedAt} onBand={onBand} />
       ),
-    [editedAt, deleting],
+    [editedAt, deleting, onBand],
   );
-  const onBand = threadIsOpen || isEditing;
   const slackAuthor = useMemo(() => slackAuthorOfKey(slackAuthorKey), [slackAuthorKey]);
   const name = authorName ?? slackAuthor?.name ?? deletedAccountName;
   const mentions = useMemo(() => mentionNamesOf(mentionsKey, readerId), [mentionsKey, readerId]);
@@ -878,7 +881,8 @@ const MessageRow = memo(function MessageRow({
             <time
               dateTime={sentAt}
               className={cn(
-                "flex w-8 shrink-0 justify-end text-[11px]/[22px] whitespace-nowrap text-message-meta",
+                "flex w-8 shrink-0 justify-end text-[11px]/[22px] whitespace-nowrap",
+                metaClass,
                 hasBar ? "opacity-100" : "opacity-0",
               )}
             >
@@ -901,7 +905,7 @@ const MessageRow = memo(function MessageRow({
               ) : (
                 <SlackAuthorName author={slackAuthor} />
               )}
-              <time dateTime={sentAt} className="shrink-0 text-xs/[22px] text-message-meta">
+              <time dateTime={sentAt} className={cn("shrink-0 text-xs/[22px]", metaClass)}>
                 {when}
               </time>
             </p>
@@ -1340,7 +1344,12 @@ function ThreadLine({
         )}
         {words.lastReply === null ? null : (
           <>
-            <span className="text-xs/5 text-message-meta group-hover/line:hidden group-focus-visible/line:hidden">
+            <span
+              className={cn(
+                "text-xs/5 group-hover/line:hidden group-focus-visible/line:hidden",
+                onBand ? "text-muted-foreground" : "text-message-meta",
+              )}
+            >
               {words.lastReply}
             </span>
             <span className="hidden text-xs/5 text-muted-foreground group-hover/line:inline group-focus-visible/line:inline">

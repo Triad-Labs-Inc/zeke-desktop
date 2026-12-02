@@ -696,7 +696,8 @@ ui-sdk.dev) as the behaviour layer underneath.
   dots, `connected`, `working` in clay and `attention` in
   `--destructive`), and the small grey Slack mark after a linked
   channel's name (`--slack-mark`), and the blue of links in a message
-  (`--link`, also the message box's focus ring at 65%), the quieter grey
+  (`--link`, also the focus ring of the message box alone, at 65%;
+  every other focus ring stays `--ring`), the quieter grey
   of a message's times and "(edited)" (`--message-meta`, never the
   placeholder's), the background behind the message under the pointer
   (`--message-hover`) and the pressed "Aa" (`--pressed`). The size of a

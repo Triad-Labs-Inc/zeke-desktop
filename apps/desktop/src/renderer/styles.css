@@ -136,11 +136,13 @@
   /*
    * The quieter grey of a message's details: its times, "(edited)" and
    * the thread line's last reply (message-rows.tsx). A step quieter than
-   * --muted-foreground, still 4.6:1 on white. Only for those details:
-   * the box's placeholder and every other muted text keep
-   * --muted-foreground.
+   * --muted-foreground: 5.4:1 on white, 4.8:1 on the hover tint
+   * (--message-hover), where a grouped message's time shows. On the band
+   * of an open thread or an edit (--thread-tint) the details keep
+   * --muted-foreground, as do the box's placeholder and every other
+   * muted text.
    */
-  --message-meta: #767571;
+  --message-meta: #6b6a67;
   /*
    * The background behind the message under the pointer or the keyboard
    * (message-rows.tsx): warm, and a step stronger than --sidebar.
@@ -192,8 +194,11 @@
   --slack-mark: #85827d;
   /* #83b5f0 on #191816 is about 8.3:1. */
   --link: #83b5f0;
-  /* About 5.1:1 on #191816. */
-  --message-meta: #8c8985;
+  /*
+   * 5.7:1 on #191816, 4.7:1 on the hover tint (#2b2724). Too low on the
+   * band (#3a3524), which keeps --muted-foreground (4.7:1 there).
+   */
+  --message-meta: #94918d;
   --message-hover: #2b2724;
   --pressed: #34312f;
   color-scheme: dark;

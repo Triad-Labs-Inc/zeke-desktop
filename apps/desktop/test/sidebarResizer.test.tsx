@@ -2,7 +2,10 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
-import { sidebarWidthAfterKey } from "../src/renderer/lib/useSidebarWidth.ts";
+import {
+  sidebarKeySaveDelayMillis,
+  sidebarWidthAfterKey,
+} from "../src/renderer/lib/useSidebarWidth.ts";
 import { adaAccount, emptyView, installDialogShims, stubZeke } from "./fakeZeke.tsx";
 
 /**
@@ -59,18 +62,36 @@ describe("The sidebar's edge", () => {
     expect(column.style.width).toBe("332px");
   });
 
-  it("moves with the keys and remembers each width", () => {
-    const { zeke, handle, column } = show();
-    act(() => handle.focus());
-    fireEvent.keyDown(handle, { key: "ArrowRight" });
-    fireEvent.keyDown(handle, { key: "ArrowRight", shiftKey: true });
-    expect(column.style.width).toBe("348px");
-    fireEvent.keyDown(handle, { key: "End" });
-    fireEvent.keyDown(handle, { key: "ArrowRight" });
-    expect(handle.getAttribute("aria-valuenow")).toBe("360");
-    fireEvent.keyDown(handle, { key: "Home" });
-    expect(column.style.width).toBe("240px");
-    expect(zeke.sidebarWidthCalls).toEqual([308, 348, 360, 360, 240]);
+  it("moves with the keys, and remembers the width a moment after the last key", () => {
+    vi.useFakeTimers();
+    try {
+      const { zeke, handle, column } = show();
+      act(() => handle.focus());
+      fireEvent.keyDown(handle, { key: "ArrowRight" });
+      fireEvent.keyDown(handle, { key: "ArrowRight", shiftKey: true });
+      expect(column.style.width).toBe("348px");
+      fireEvent.keyDown(handle, { key: "End" });
+      fireEvent.keyDown(handle, { key: "ArrowRight" });
+      expect(handle.getAttribute("aria-valuenow")).toBe("360");
+      // Held keys write nothing until they stop.
+      expect(zeke.sidebarWidthCalls).toEqual([]);
+      act(() => {
+        vi.advanceTimersByTime(sidebarKeySaveDelayMillis);
+      });
+      expect(zeke.sidebarWidthCalls).toEqual([360]);
+      fireEvent.keyDown(handle, { key: "Home" });
+      expect(column.style.width).toBe("240px");
+      act(() => {
+        vi.advanceTimersByTime(sidebarKeySaveDelayMillis - 1);
+      });
+      expect(zeke.sidebarWidthCalls).toEqual([360]);
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(zeke.sidebarWidthCalls).toEqual([360, 240]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("follows a drag within its limits, and remembers the width only when the press ends", () => {

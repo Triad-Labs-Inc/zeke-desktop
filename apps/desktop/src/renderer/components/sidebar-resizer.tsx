@@ -12,8 +12,8 @@ import { type SidebarWidth, sidebarWidthAfterKey } from "../lib/useSidebarWidth.
  * person drags (the width follows the pointer, and is remembered when the
  * press ends), or focuses with Tab and moves with the arrow keys (Shift
  * for bigger steps), Home and End (the narrowest and the widest) and
- * Enter (back to 300); a double click goes back to 300 too. Each key's
- * width is remembered at once. It is the sidebar's last 8 pixels, inside
+ * Enter (back to 300); a double click goes back to 300 too. The keys'
+ * width is remembered a moment after the last key. It is the sidebar's last 8 pixels, inside
  * the column so no part of it lies under the main column's header (a
  * drag region on macOS, which takes every press over it), and shows the
  * focus ring and, on hover, a line beside the border.
@@ -77,7 +77,7 @@ export function SidebarResizer({ sidebar }: { sidebar: SidebarWidth }) {
       return;
     }
     event.preventDefault();
-    sidebar.commit(next);
+    sidebar.commitSoon(next);
   };
 
   return (
