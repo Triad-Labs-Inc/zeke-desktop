@@ -94,6 +94,27 @@ describe("The sidebar's edge", () => {
     }
   });
 
+  it("lets a drag that ends before a key's save win, the key's save never coming", () => {
+    vi.useFakeTimers();
+    try {
+      const { zeke, handle, column } = show();
+      handle.setPointerCapture = () => {};
+      handle.releasePointerCapture = () => {};
+      handle.hasPointerCapture = () => true;
+      fireEvent.keyDown(handle, { key: "End" });
+      fireEvent.pointerDown(handle, { pointerId: 1, button: 0, clientX: 360 });
+      fireEvent.pointerMove(handle, { pointerId: 1, clientX: 280 });
+      fireEvent.pointerUp(handle, { pointerId: 1, clientX: 280 });
+      expect(column.style.width).toBe("280px");
+      act(() => {
+        vi.advanceTimersByTime(sidebarKeySaveDelayMillis);
+      });
+      expect(zeke.sidebarWidthCalls).toEqual([280]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("follows a drag within its limits, and remembers the width only when the press ends", () => {
     const { zeke, handle, column } = show();
     // jsdom has no pointer capture.

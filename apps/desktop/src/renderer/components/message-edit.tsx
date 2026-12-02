@@ -19,7 +19,6 @@ import { mentionNamesOf, pendingEditMentionNames, toTypedText } from "../lib/men
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import type { MessageEditing, TypedDraft } from "../lib/useMessageEditing.ts";
 import type { MessageActions, MessagesController } from "../lib/useMessages.ts";
-import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import type { ComposerMentions } from "./mention-picker.tsx";
 import { type DeleteRequest, listScroller, listTextBox } from "./message-delete.tsx";
@@ -269,7 +268,7 @@ const editedWhen = (editedAt: string, now: Date) => {
  * opens, from the clock then, so it never says "today" of yesterday when
  * it shows.
  */
-export function EditedMark({ editedAt, onBand }: { editedAt: string; onBand: boolean }) {
+export function EditedMark({ editedAt }: { editedAt: string }) {
   const [now, setNow] = useState(() => new Date());
   const when = editedWhen(editedAt, now);
   return (
@@ -282,13 +281,7 @@ export function EditedMark({ editedAt, onBand }: { editedAt: string; onBand: boo
       }}
     >
       <TooltipTrigger
-        render={
-          <Button
-            variant="inline"
-            size="inline"
-            className={cn("text-xs", onBand ? "text-muted-foreground" : "text-message-meta")}
-          />
-        }
+        render={<Button variant="inline" size="inline" className="text-xs text-message-meta" />}
       >
         (edited)
       </TooltipTrigger>
