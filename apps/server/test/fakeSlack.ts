@@ -87,6 +87,17 @@ import type { SlackSetUp } from "../src/Slack.ts";
  *   can be answered as a test says ({@link FakeSlack.answerFileAt}).
  *   Each Web API call's person is kept ({@link FakeSlack.callers}), and a
  *   test can mint a token for a bot of its own ({@link FakeSlack.issueToken}).
+ * - `conversations.join` (the bot's `channels:join`, or a person's
+ *   `channels:write`): the token's person joins a public channel
+ *   (`method_not_supported_for_channel_type` for a private one,
+ *   `is_archived`), answering the `already_in_channel` warning on `ok`
+ *   when in already; `conversations.invite`, by a person in the channel
+ *   (`not_in_channel` otherwise) with `groups:write.invites` or
+ *   `groups:write` for a private one (`missing_scope` otherwise), adds one
+ *   user, `already_in_channel` as an error when in already. Both keep the
+ *   call in {@link FakeSlack.written}
+ *   (https://docs.slack.dev/reference/methods/conversations.join,
+ *   https://docs.slack.dev/reference/methods/conversations.invite).
  * - `conversations.mark`, as the token's person, in a channel they are in:
  *   `channels:write` (or `groups:write` for a private one), else
  *   `missing_scope`; it sets their read cursor, which `conversations.info`
@@ -943,6 +954,72 @@ export const makeFakeSlack = () => {
         readMarks.set(`${known.userId}:${channel.id}`, ts);
         return json({ ok: true });
       }
+      case "conversations.join":
+      case "conversations.invite": {
+        const token = bearerToken(request);
+        const known = token === undefined ? undefined : tokens.get(token);
+        if (known === undefined) {
+          return json({ ok: false, error: "invalid_auth" });
+        }
+        if (known.revoked) {
+          return json({ ok: false, error: "token_revoked" });
+        }
+        const index = channels.findIndex((entry) => entry.id === form.get("channel"));
+        const channel = channels[index];
+        const isPrivate = channel?.isPrivate ?? false;
+        if (
+          channel === undefined ||
+          channel.teamId !== known.teamId ||
+          (isPrivate && !channel.members.includes(known.userId))
+        ) {
+          return json({ ok: false, error: "channel_not_found" });
+        }
+        if (channel.isArchived === true) {
+          return json({ ok: false, error: "is_archived" });
+        }
+        const joining = method === "conversations.join" ? known.userId : (form.get("users") ?? "");
+        if (method === "conversations.join") {
+          if (isPrivate) {
+            return json({ ok: false, error: "method_not_supported_for_channel_type" });
+          }
+          const scope = known.botId === undefined ? "channels:write" : "channels:join";
+          if (!known.scopes.includes(scope)) {
+            return json({ ok: false, error: "missing_scope" });
+          }
+        } else {
+          if (!channel.members.includes(known.userId)) {
+            return json({ ok: false, error: "not_in_channel" });
+          }
+          const scopes = isPrivate
+            ? ["groups:write.invites", "groups:write"]
+            : ["channels:write.invites", "channels:write"];
+          if (!scopes.some((scope) => known.scopes.includes(scope))) {
+            return json({ ok: false, error: "missing_scope" });
+          }
+          if (joining === "" || joining.includes(",")) {
+            return json({ ok: false, error: "user_not_found" });
+          }
+          if (channel.members.includes(joining)) {
+            return json({ ok: false, error: "already_in_channel" });
+          }
+        }
+        written.push({ method, userId: known.userId, form: Object.fromEntries(form) });
+        const already = channel.members.includes(joining);
+        if (!already) {
+          channels[index] = { ...channel, members: [...channel.members, joining] };
+        }
+        const object = channelObject(channels[index] ?? channel, joining, true);
+        return json(
+          already
+            ? {
+                ok: true,
+                channel: object,
+                warning: "already_in_channel",
+                response_metadata: { warnings: ["already_in_channel"] },
+              }
+            : { ok: true, channel: object },
+        );
+      }
       case "chat.postMessage":
       case "chat.update":
       case "chat.delete":
@@ -1499,6 +1576,8 @@ export const makeFakeSlack = () => {
         channels[index] = { ...channel, ...change };
       }
     },
+    /** The Slack user ids in a channel now, as joins and invites leave them. */
+    membersOf: (id: string) => channels.find((entry) => entry.id === id)?.members ?? [],
     /** Removes a channel, as deleting it in Slack would. */
     removeChannel: (id: string) => {
       const index = channels.findIndex((entry) => entry.id === id);

@@ -1,0 +1,247 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "ce34eb51-6b13-4ef6-a668-5157d8f70436",
+  "prevIds": [
+    "96bb58ac-4efc-4500-b5a0-c865889c5db2"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_channels",
+        "bot_member"
+      ],
+      "writes": [
+        "s|col|public.slack_channels.bot_member",
+        "n|col|public.slack_channels.bot_member",
+        "e|col|public.slack_channels.bot_member"
+      ],
+      "reads": [
+        "n|tbl|public.slack_channels",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_channels",
+        "bot_member_event_time"
+      ],
+      "writes": [
+        "s|col|public.slack_channels.bot_member_event_time",
+        "n|col|public.slack_channels.bot_member_event_time",
+        "e|col|public.slack_channels.bot_member_event_time"
+      ],
+      "reads": [
+        "n|tbl|public.slack_channels",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_channels",
+        "bot_member_marked_at"
+      ],
+      "writes": [
+        "s|col|public.slack_channels.bot_member_marked_at",
+        "n|col|public.slack_channels.bot_member_marked_at",
+        "e|col|public.slack_channels.bot_member_marked_at"
+      ],
+      "reads": [
+        "n|tbl|public.slack_channels",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_channels",
+        "bot_removed_at"
+      ],
+      "writes": [
+        "s|col|public.slack_channels.bot_removed_at",
+        "n|col|public.slack_channels.bot_removed_at",
+        "e|col|public.slack_channels.bot_removed_at"
+      ],
+      "reads": [
+        "n|tbl|public.slack_channels",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_links",
+        "bot_join_tried_at"
+      ],
+      "writes": [
+        "s|col|public.slack_links.bot_join_tried_at",
+        "n|col|public.slack_links.bot_join_tried_at",
+        "e|col|public.slack_links.bot_join_tried_at"
+      ],
+      "reads": [
+        "n|tbl|public.slack_links",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "slack_links",
+        "bot_join_failure"
+      ],
+      "writes": [
+        "s|col|public.slack_links.bot_join_failure",
+        "n|col|public.slack_links.bot_join_failure",
+        "e|col|public.slack_links.bot_join_failure"
+      ],
+      "reads": [
+        "n|tbl|public.slack_links",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_links"
+      ],
+      "writes": [
+        "s|ck|public.slack_links.slack_links_bot_join_check",
+        "n|ck|public.slack_links.slack_links_bot_join_check",
+        "e|ck|public.slack_links.slack_links_bot_join_check",
+        "n|con|public.slack_links.slack_links_bot_join_check"
+      ],
+      "reads": [
+        "n|tbl|public.slack_links",
+        "n|sch|public",
+        "n|col|public.slack_links.bot_join_failure",
+        "n|col|public.slack_links.bot_join_tried_at"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_channels",
+        "name": "bot_member",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_channels",
+        "name": "bot_member_event_time",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_channels",
+        "name": "bot_member_marked_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_channels",
+        "name": "bot_removed_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_links",
+        "name": "bot_join_tried_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_links",
+        "name": "bot_join_failure",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "slack_links",
+        "name": "slack_links_bot_join_check",
+        "value": "\"bot_join_failure\" is null or (\"bot_join_failure\" in ('no-inviter', 'refused', 'rate-limited') and \"bot_join_tried_at\" is not null)",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

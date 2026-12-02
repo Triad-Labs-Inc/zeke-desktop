@@ -1,5 +1,6 @@
+import { grantsBotInvites, type SlackBotChannelState } from "@zeke/shared/slackBot";
 import type { SlackUnlinkReason } from "@zeke/shared/slackChannelLimits";
-import { canSeeSlackPeople } from "@zeke/shared/workspacePermissions";
+import { canManageSlack, canSeeSlackPeople } from "@zeke/shared/workspacePermissions";
 import { and, asc, eq, inArray, ne, or, type SQL, type SQLWrapper, sql } from "drizzle-orm";
 import { alias, type PgSelect, type PgUpdateSetSource } from "drizzle-orm/pg-core";
 import { Effect, Schema } from "effect";
@@ -123,6 +124,17 @@ export interface SlackChannelRow {
     readonly attention: SlackLinkAttention | null;
     /** How its history copy stands (`historyBand.ts`), or `null` for none. */
     readonly history: SlackHistoryStatus | null;
+    /**
+     * Where the Zeke Sync bot stands in it ({@link slackBotStateOf}), only
+     * when asked for (`SLACK_BOT=on`) and the workspace's bot is ready.
+     */
+    readonly bot?: SlackBotChannelState;
+    /**
+     * The person asking may press "Add Zeke Sync": an owner or admin, the
+     * bot not in it, and for a private channel their own connected account
+     * in it with a scope that invites. Only beside `bot`.
+     */
+    readonly canAddBot?: true;
   } | null;
   /**
    * For a channel with no active link: why Zeke turned its link off
@@ -627,6 +639,14 @@ interface EventPlan {
  *   join to a channel Zeke does not know makes a read due; to a linked
  *   channel, or one the last read did not see (`gone`), it reads the
  *   joiner's own channels, which say whether it is private now.
+ * - `memberJoined` and `memberLeft` of the Zeke Sync bot (with `withBot`,
+ *   `SLACK_BOT=on`: the Slack user of the workspace's bot while it is
+ *   `ready`; with it off, or any other bot user, it is no
+ *   connected account and changes nothing, as before the bot): its
+ *   `bot_member` columns, ordered by `bot_member_event_time`, with the
+ *   same doubt rule. A join in the same second as its newest membership
+ *   event, or undated, never puts it in: a read is due. A leave takes it
+ *   out and notes it was taken out (`bot_removed_at`).
  *
  * Group events reach Zeke only through someone who connected their own
  * account and is in the channel: a private channel with none of them in
@@ -638,6 +658,11 @@ export const applySlackChannelEvent = (input: {
   readonly teamId: string;
   readonly event: SlackChannelEvent;
   readonly eventTime?: number | null;
+  /**
+   * `SLACK_BOT=on`: the ready bot's joins and leaves are its own. Off (the
+   * default), its Slack user is a stranger's, as before the bot.
+   */
+  readonly withBot?: boolean;
 }): Effect.Effect<SlackChannelEventOutcome | undefined, DatabaseError, Database> =>
   Effect.gen(function* () {
     const { event } = input;
@@ -657,7 +682,13 @@ export const applySlackChannelEvent = (input: {
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         const [connected] = yield* tx
-          .select({ workspaceId: slackWorkspaces.workspaceId })
+          .select({
+            workspaceId: slackWorkspaces.workspaceId,
+            // The Zeke Sync bot's Slack user, only while its bot is ready.
+            readyBotUserId: sql<
+              string | null
+            >`case when ${slackWorkspaces.botState} = 'ready' then ${slackWorkspaces.botUserId} end`,
+          })
           .from(slackWorkspaces)
           .where(
             and(
@@ -669,7 +700,7 @@ export const applySlackChannelEvent = (input: {
         if (connected === undefined) {
           return undefined;
         }
-        const { workspaceId } = connected;
+        const { workspaceId, readyBotUserId } = connected;
         yield* lockSlackOf(tx, workspaceId);
 
         const plan: EventPlan = {
@@ -704,6 +735,7 @@ export const applySlackChannelEvent = (input: {
               unarchiveEventTime: secondsOf(slackChannels.unarchiveEventTime),
               renamedEventTime: secondsOf(slackChannels.renamedEventTime),
               sharedEventTime: secondsOf(slackChannels.sharedEventTime),
+              botMemberEventTime: secondsOf(slackChannels.botMemberEventTime),
               linked: sql<boolean>`exists (select 1 from ${slackLinks}
                 where ${slackLinks.workspaceId} = ${slackChannels.workspaceId}
                   and ${slackLinks.slackChannelId} = ${slackChannels.slackChannelId}
@@ -722,6 +754,7 @@ export const applySlackChannelEvent = (input: {
                       unarchiveEventTime: asSeconds(row.unarchiveEventTime),
                       renamedEventTime: asSeconds(row.renamedEventTime),
                       sharedEventTime: asSeconds(row.sharedEventTime),
+                      botMemberEventTime: asSeconds(row.botMemberEventTime),
                     },
               ),
             );
@@ -748,6 +781,50 @@ export const applySlackChannelEvent = (input: {
 
         const slackChannelId = event.kind === "idChanged" ? undefined : event.slackChannelId;
         const row = slackChannelId === undefined ? undefined : yield* stateOf(slackChannelId);
+
+        /**
+         * The bot joined or left the channel (`slackBotMembership.ts` says
+         * the rules), ordered against its newest membership event
+         * (`bot_member_event_time`). One Slack dispatched strictly before
+         * it changes nothing. A join strictly newer puts the bot in (no
+         * longer taken out); one in the same second, or undated, is no
+         * evidence: a read is due, which reads the bot's own channels at
+         * its end. A leave takes it out and notes the removal, and in the
+         * same second, or undated, also makes a read due.
+         */
+        const planBotMembership = (kind: "memberJoined" | "memberLeft", botChannelId: string) => {
+          if (row === undefined) {
+            wantRead("due");
+            return;
+          }
+          const order = orderOf(seconds, row.botMemberEventTime);
+          if (order === "older") return;
+          const doubt = order === "tie" || order === "unknown";
+          if (kind === "memberJoined") {
+            if (doubt) {
+              wantRead("due");
+              return;
+            }
+            plan.channelWrites.push(
+              setField(botChannelId, {
+                botMember: true,
+                botMemberEventTime: newest(slackChannels.botMemberEventTime),
+                botMemberMarkedAt: sql`now()`,
+                botRemovedAt: null,
+              }),
+            );
+            return;
+          }
+          if (doubt) wantRead("due");
+          plan.channelWrites.push(
+            setField(botChannelId, {
+              botMember: false,
+              botMemberEventTime: newest(slackChannels.botMemberEventTime),
+              botMemberMarkedAt: sql`now()`,
+              botRemovedAt: sql`coalesce(${slackChannels.botRemovedAt}, now())`,
+            }),
+          );
+        };
         // A private channel's event, unless Slack dispatched it before the
         // channel was last made public.
         if (
@@ -905,6 +982,15 @@ export const applySlackChannelEvent = (input: {
           case "memberJoined":
           case "memberLeft": {
             const { slackUserId } = event;
+            if (
+              input.withBot === true &&
+              readyBotUserId !== null &&
+              slackUserId === readyBotUserId
+            ) {
+              // The Zeke Sync bot (only while ready): its own columns.
+              planBotMembership(event.kind, event.slackChannelId);
+              break;
+            }
             const [account] = yield* tx
               .select({ slackUserId: slackAccounts.slackUserId })
               .from(slackAccounts)
@@ -1063,6 +1149,18 @@ export const applySlackChannelEvent = (input: {
   }).pipe(Effect.withSpan("applySlackChannelEvent"));
 
 /**
+ * Inside {@link mergeChannelIds}: the row that stays keeps the Zeke Sync
+ * bot's removal noted on the other one: one Slack channel, and someone
+ * took the bot out of it.
+ */
+const keepRemovalOf = (other: { readonly botRemovedAt: string | null } | undefined) =>
+  other === undefined || other.botRemovedAt === null
+    ? {}
+    : {
+        botRemovedAt: sql`coalesce(${slackChannels.botRemovedAt}, ${other.botRemovedAt}::timestamptz)`,
+      };
+
+/**
  * `idChanged`, inside the event's transaction, after the read and the
  * person reads it makes due: both rows turn private, then the row of the
  * old id takes the new one. When a read already stored the new id:
@@ -1105,6 +1203,7 @@ const mergeChannelIds = (
       .select({
         slackChannelId: slackChannels.slackChannelId,
         isPrivate: slackChannels.isPrivate,
+        botRemovedAt: sql<string | null>`${slackChannels.botRemovedAt}::text`,
       })
       .from(slackChannels)
       .where(
@@ -1166,6 +1265,7 @@ const mergeChannelIds = (
           isShared: true,
           sharedMarkedAt: sql`now()`,
           updatedAt: sql`now()`,
+          ...keepRemovalOf(taken),
         })
         .where(channelOf(workspaceId, oldChannelId))
         .pipe(Effect.mapError(toDatabaseError));
@@ -1180,7 +1280,12 @@ const mergeChannelIds = (
       .pipe(Effect.mapError(toDatabaseError));
     yield* tx
       .update(slackChannels)
-      .set({ isShared: true, sharedMarkedAt: sql`now()`, updatedAt: sql`now()` })
+      .set({
+        isShared: true,
+        sharedMarkedAt: sql`now()`,
+        updatedAt: sql`now()`,
+        ...keepRemovalOf(old),
+      })
       .where(channelOf(workspaceId, newChannelId))
       .pipe(Effect.mapError(toDatabaseError));
     // Departures before memberships (the lock order): the old id's leaves
@@ -1462,6 +1567,45 @@ const ownAccountIn = (member: WorkspaceMember) => sql<boolean>`exists (
     and ${slackAccounts.status} = 'connected'
     and ${slackAccounts.slackTeamId} = ${slackChannels.slackTeamId})`;
 
+/**
+ * Whether the Zeke Sync bot is in the channel `slack_channels` names, as
+ * written since its current approval (`slack_workspaces.bot_approved_at`,
+ * in the statement): a membership written under an earlier approval (a
+ * bot since revoked, uninstalled or disconnected) counts as unknown, so
+ * not in, and is asked for again (`slackBotMembership.ts` says the
+ * rules).
+ */
+export const botInNow = sql<boolean>`(${slackChannels.botMember} and coalesce(${slackChannels.botMemberMarkedAt} >= ${slackWorkspaces.botApprovedAt}, false))`;
+
+/** Whether the link `slack_links` names was tried for the bot since its current approval. */
+export const botTriedNow = sql<boolean>`coalesce(${slackLinks.botJoinTriedAt} >= ${slackWorkspaces.botApprovedAt}, false)`;
+
+/** That try's failure, or `null` (none, or no try since the current approval). */
+export const botFailureNow = sql<
+  string | null
+>`(case when ${botTriedNow} then ${slackLinks.botJoinFailure} end)`;
+
+/**
+ * Where the Zeke Sync bot stands in a linked channel, from the row's
+ * facts (since the bot's current approval): in it; taken out in Slack
+ * (only "Add Zeke Sync" puts it back); Zeke could not put it there
+ * (nobody to invite it into a private channel, or Slack refused: added
+ * by hand); else Zeke is putting it there, or tries again (a
+ * rate-limited private one becomes `add-by-hand` at the next sweep).
+ */
+const slackBotStateOf = (row: {
+  readonly botMember: boolean;
+  readonly botRemoved: boolean;
+  readonly botJoinFailure: string | null;
+}): SlackBotChannelState => {
+  if (row.botMember) return "in";
+  if (row.botRemoved) return "removed";
+  if (row.botJoinFailure === "no-inviter" || row.botJoinFailure === "refused") {
+    return "add-by-hand";
+  }
+  return "adding";
+};
+
 /** Why a link needs attention, from the row's facts; `null` for none. */
 const attentionOf = (row: {
   readonly isDeleted: boolean;
@@ -1553,11 +1697,34 @@ const earlierLinks = alias(slackLinks, "earlier_links");
  * by name, at most `limit`, each with its active link and why the link
  * needs attention, or why Zeke turned its link off. The page walks
  * `slack_channels_listed_idx` in order; each row adds its link's and Zeke
- * channel's primary-key reads and one membership check.
+ * channel's primary-key reads and one membership check. With `withBot`
+ * (`SLACK_BOT=on`), a linked row of a workspace whose bot is ready also
+ * says where the bot stands, and whether the person may add it.
  */
-const selectChannelRows = (member: WorkspaceMember, filter: SQL | undefined, limit: number) =>
+const selectChannelRows = (
+  member: WorkspaceMember,
+  filter: SQL | undefined,
+  limit: number,
+  withBot: boolean,
+) =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
+    // An owner's or admin's own scopes (`""` with no connected account), for
+    // "Add Zeke Sync"; `null` for anyone else, who may not press it.
+    const ownScopes =
+      withBot && canManageSlack(member.role)
+        ? ((yield* drizzle
+            .select({ scopes: slackAccounts.scopes })
+            .from(slackAccounts)
+            .where(
+              and(
+                eq(slackAccounts.workspaceId, member.workspaceId),
+                eq(slackAccounts.userId, member.userId),
+                eq(slackAccounts.status, "connected"),
+              ),
+            )
+            .pipe(Effect.mapError(toDatabaseError)))[0]?.scopes ?? "")
+        : null;
     const rows = yield* listedChannels(
       drizzle
         .select({
@@ -1583,6 +1750,12 @@ const selectChannelRows = (member: WorkspaceMember, filter: SQL | undefined, lim
               and ${earlierLinks.slackChannelId} = ${slackChannels.slackChannelId}
               and ${earlierLinks.unlinkedReason} = 'now-private'))`,
           history: sql<unknown>`case when ${slackLinks.id} is null then null else ${latestHistoryOf(slackLinks.id)} end`,
+          botReady: sql<boolean>`(${slackWorkspaces.botState} = 'ready')`,
+          botMember: botInNow,
+          botRemoved: sql<boolean>`(${slackChannels.botRemovedAt} is not null)`,
+          botJoinFailure: botFailureNow,
+          // Only asked for a linked private row when the person could add the bot.
+          ownIn: sql<boolean>`(${ownScopes !== null} and ${slackLinks.id} is not null and ${slackChannels.isPrivate} and ${ownAccountIn(member)})`,
         })
         .from(slackChannels)
         .$dynamic(),
@@ -1617,10 +1790,34 @@ const selectChannelRows = (member: WorkspaceMember, filter: SQL | undefined, lim
                   : null,
               attention: attentionOf(row),
               history: historyStatusOf(row.history),
+              ...(withBot && row.botReady ? botOfRow(row, ownScopes) : {}),
             },
       unlinkedReason: row.unlinkedNowPrivate ? ("now-private" as const) : null,
     }));
   });
+
+/**
+ * A linked row's `bot` and `canAddBot`: an owner or admin (`ownScopes`
+ * not `null`) may add the bot where it is not, to a private channel only
+ * through their own account in it with a scope that invites.
+ */
+const botOfRow = (
+  row: {
+    readonly isPrivate: boolean;
+    readonly botMember: boolean;
+    readonly botRemoved: boolean;
+    readonly botJoinFailure: string | null;
+    readonly ownIn: boolean;
+  },
+  ownScopes: string | null,
+): { readonly bot: SlackBotChannelState; readonly canAddBot?: true } => {
+  const bot = slackBotStateOf(row);
+  const canAdd =
+    bot !== "in" &&
+    ownScopes !== null &&
+    (!row.isPrivate || (row.ownIn && grantsBotInvites(ownScopes)));
+  return canAdd ? { bot, canAddBot: true } : { bot };
+};
 
 /**
  * One page of the Channels tab, for everyone but guests
@@ -1635,6 +1832,8 @@ export const listSlackChannels = (
     readonly query: string;
     readonly after: SlackChannelsCursor | null;
     readonly limit: number;
+    /** `SLACK_BOT=on`: linked rows say where the bot stands. */
+    readonly withBot?: boolean;
   },
 ): Effect.Effect<
   { readonly channels: ReadonlyArray<SlackChannelRow>; readonly next: SlackChannelsCursor | null },
@@ -1656,6 +1855,7 @@ export const listSlackChannels = (
           : sql`(${slackChannels.name}, ${slackChannels.id}) > (${after.name}, ${after.id}::uuid)`,
       ),
       input.limit + 1,
+      input.withBot === true,
     );
     const page = rows.slice(0, input.limit);
     const last = page.at(-1);
@@ -1676,12 +1876,18 @@ export const listSlackChannels = (
 export const findSlackChannelRow = (
   member: WorkspaceMember,
   slackChannelRowId: string,
+  options: { readonly withBot?: boolean } = {},
 ): Effect.Effect<SlackChannelRow | undefined, DatabaseError, Database> =>
   Effect.gen(function* () {
     if (!canSeeSlackPeople(member.role) || !uuidShape.test(slackChannelRowId)) {
       return undefined;
     }
-    const [row] = yield* selectChannelRows(member, eq(slackChannels.id, slackChannelRowId), 1);
+    const [row] = yield* selectChannelRows(
+      member,
+      eq(slackChannels.id, slackChannelRowId),
+      1,
+      options.withBot === true,
+    );
     return row;
   }).pipe(Effect.withSpan("findSlackChannelRow"));
 

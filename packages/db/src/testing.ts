@@ -612,6 +612,17 @@ export const hasSlackPausesForTests = (workspaceId: string) =>
     return rows.length > 0;
   });
 
+/** Ends every Slack pause of a workspace, as time passing does. For tests only. */
+export const endSlackPausesForTests = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackPauses)
+      .set({ pausedUntil: sql`now() - interval '1 second'` })
+      .where(eq(slackPauses.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
 /**
  * Moves a guest's end date a minute into the past, with nothing else
  * written, as time passing does. For tests only: shipped code never needs

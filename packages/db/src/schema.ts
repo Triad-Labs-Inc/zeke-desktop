@@ -75,6 +75,14 @@ export const slackBotStates = ["none", "ready", "revoked"] as const;
 /** Whose Slack token waits to be revoked (`slack_tokens_to_revoke.kind`). */
 export const slackRevokeKinds = ["user", "bot"] as const;
 
+/**
+ * Why Zeke's last try to put the Zeke Sync bot in a linked channel did
+ * not (`slack_links.bot_join_failure`): a private channel with nobody
+ * acting who can invite it, Slack refusing the join or the invite, or
+ * Slack's rate limit (the sweep tries a public channel again).
+ */
+export const slackBotJoinFailures = ["no-inviter", "refused", "rate-limited"] as const;
+
 /** Whether a member's Slack token works (`slack_accounts.status`). */
 export const slackAccountStatuses = ["connected", "revoked"] as const;
 
@@ -1906,6 +1914,16 @@ export const slackPeopleReads = pgTable(
  *   before one of these is older and changes nothing; one in the same
  *   second takes the safe side and starts a read. Never compared with
  *   our clock.
+ * - `bot_member`: whether the workspace's Zeke Sync bot is in it, as
+ *   Slack last said (its `member_joined_channel` and leaves, a join or an
+ *   invite that answered, a read of the bot's own channels);
+ *   `bot_member_event_time` (Slack's clock) the newest membership event
+ *   of the bot Slack dispatched, and `bot_member_marked_at` (our clock)
+ *   when Zeke last wrote it, which a read or a join started before it
+ *   never overrides. `bot_removed_at`: when Zeke learnt the bot was taken
+ *   out (a leave, or a read no longer finding it where it was), cleared
+ *   when it is in again; while it is set nothing puts the bot back but an
+ *   admin's "Add Zeke Sync" (`slackBotMembership.ts` says the rules).
  *
  * Which connected people are in each channel is `slack_channel_members`.
  */
@@ -1935,6 +1953,10 @@ export const slackChannels = pgTable(
     unarchiveEventTime: timestamp("unarchive_event_time", { withTimezone: true }),
     renamedEventTime: timestamp("renamed_event_time", { withTimezone: true }),
     sharedEventTime: timestamp("shared_event_time", { withTimezone: true }),
+    botMember: boolean("bot_member").notNull().default(false),
+    botMemberEventTime: timestamp("bot_member_event_time", { withTimezone: true }),
+    botMemberMarkedAt: timestamp("bot_member_marked_at", { withTimezone: true }),
+    botRemovedAt: timestamp("bot_removed_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -2124,6 +2146,10 @@ export const slackChannelReads = pgTable(
  *   missed when the pair is linked again. Written by the later layers.
  * - The foreign key to `slack_channels` follows a Slack channel id that
  *   changes (Slack Connect).
+ * - `bot_join_tried_at` and `bot_join_failure`: when Zeke last tried to
+ *   put the Zeke Sync bot in the channel for this activation, and why it
+ *   did not, or `null` (never tried, or it went in). Linking the pair
+ *   again clears both.
  */
 export const slackLinks = pgTable(
   "slack_links",
@@ -2157,6 +2183,8 @@ export const slackLinks = pgTable(
     /** When reading the boundary last failed; the hourly sweep tries again. */
     boundaryFailedAt: timestamp("boundary_failed_at", { withTimezone: true }),
     lastSeenTs: text("last_seen_ts"),
+    botJoinTriedAt: timestamp("bot_join_tried_at", { withTimezone: true }),
+    botJoinFailure: text("bot_join_failure", { enum: slackBotJoinFailures }),
   },
   (table) => [
     foreignKey({
@@ -2199,6 +2227,11 @@ export const slackLinks = pgTable(
     check(
       "slack_links_unlinked_check",
       sql`(${table.status} = 'unlinked') = (${table.unlinkedAt} is not null)`,
+    ),
+    // A failure is always of a try.
+    check(
+      "slack_links_bot_join_check",
+      sql`${table.botJoinFailure} is null or (${table.botJoinFailure} in ${valueList(slackBotJoinFailures)} and ${table.botJoinTriedAt} is not null)`,
     ),
   ],
 );

@@ -485,6 +485,9 @@ const activateLinkRow = (
           // Read again after the commit: what was missed is copied up to it.
           boundaryTs: null,
           boundaryFailedAt: null,
+          // The Zeke Sync bot is tried again for the new activation.
+          botJoinTriedAt: null,
+          botJoinFailure: null,
         },
       })
       .returning({ id: slackLinks.id })

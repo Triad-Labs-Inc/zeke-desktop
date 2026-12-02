@@ -1,4 +1,5 @@
 import { slackAuthorizeAddress, slackOAuthCallbackPath } from "@zeke/shared";
+import { slackBotInviteScopes } from "@zeke/shared/slackBot";
 import { grantsReadMarks, slackReadMarkScopes } from "@zeke/shared/slackReadMarks";
 
 /**
@@ -52,13 +53,12 @@ export { grantsReadMarks, slackReadMarkScopes };
 
 /**
  * The user scope that lets a person add the bot to a private channel
- * (`conversations.invite`, and nothing else:
- * https://docs.slack.dev/reference/scopes/groups.write.invites), for a
- * private linked channel, with the token of the person who acts. An
+ * (`conversations.invite`, and nothing else), from `@zeke/shared/slackBot`,
+ * for a private linked channel, with the token of the person who acts. An
  * optional scope (`user_optional`), asked for whenever `SLACK_BOT=on`,
  * whatever `SLACK_READ_MARKS` says.
  */
-export const slackBotInviteScopes = ["groups:write.invites"] as const;
+export { slackBotInviteScopes };
 
 /** The user scopes the authorize address asks for, with or without read marks' and the bot's invite. */
 export const slackUserScopesToAsk = (

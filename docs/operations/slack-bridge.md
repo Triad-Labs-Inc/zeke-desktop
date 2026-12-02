@@ -5,7 +5,8 @@ through Zeke Sync, a Slack app. People who connect their own Slack
 accounts read and write as themselves. Its bot (also Zeke Sync, with
 `SLACK_BOT=on` only) is being added: decided, it will post for people
 with no connected account, under their Zeke name, never as itself, and
-join only linked channels; so far the server only keeps its token. This
+join only linked channels; so far the server keeps its token and puts it
+in the linked channels (it posts nothing yet). This
 is the operator's
 procedure for a server: set it up, know what runs, read each failure
 state, and roll back. Creating the Slack app step by step is
@@ -138,6 +139,43 @@ copy's. A Slack channel made private while linked to a public Zeke
 channel stops syncing ("now private"); link it to a private Zeke channel
 to sync it again. Turning a link off keeps the Zeke channel and its
 messages; linking the same pair again resumes and copies what was missed.
+
+With `SLACK_BOT=on` and Zeke Sync approved, the bot goes into each linked
+channel. A public one it joins with its own token (`conversations.join`):
+right after the link (or the same pair linked again), for every link after
+Approve (the first 20 in the background, the rest by the sweep), and from
+the hourly sweep. Approve's pass waits for the channels read the
+connection starts (8 seconds): on a large workspace that read may not
+finish, and private channels not read yet fall to `add-by-hand` until the
+next read. A private one it cannot join: the person who links it,
+approves, or presses **Add Zeke Sync** invites it (`conversations.invite`)
+with their own Slack account, only if that account is in the channel and
+granted `groups:write.invites` or `groups:write`; never anyone else's.
+Pressing **Add Zeke Sync** for a private channel the tab does not list for
+that person answers 404 and writes nothing, and Approve's pass skips such
+channels for the approver. Each linked row of the Channels tab says where
+it stands: `in`, `adding` (being added: a public channel's join waits for
+Slack's rate limit or the sweep; a private channel's rate-limited invite
+turns `add-by-hand` at the next sweep), `add-by-hand` (nobody could invite
+it, or Slack refused: someone runs `/invite @Zeke Sync` in the channel in
+Slack) or `removed`. Someone who takes it out in Slack keeps it out: only
+an owner's or admin's **Add Zeke Sync** brings it back, not the sweep, a
+link again or Approve again. Zeke learns where it is from its own
+membership events (the same doubt rule as people's: a join in the same
+second as its newest membership event, or undated, never puts it in), from
+each join's or invite's answer, and from a read of the bot's own channels
+(`users.conversations` with its token) at the end of each whole read of
+the channels, which also notes a removal Zeke never heard. Untried with a
+real Slack: whether the bot hears its own join and removal,
+`users.conversations` with the bot's token, and whether revoking only the
+bot's token takes the bot out of the channels while the app stays
+installed: if so, people's `member_left_channel` events for the bot could
+be handled before `tokens_revoked` and count as a person's removal, which
+lasts across approvals. What Zeke held under an earlier approval (a bot
+revoked, uninstalled or disconnected, then approved again) is asked for
+again, and is never taken for a removal. Unlinking leaves the bot in the
+Slack channel. With `SLACK_BOT=off` nothing joins, invites or reads as the
+bot, and the tab says nothing of it.
 
 ### Messages from Slack (live)
 
@@ -353,8 +391,16 @@ mark itself: Slack documents a message's `ts` for it, not a reply's).
   for ten minutes, files due for ten minutes, read marks promised more
   than ten minutes ago, authors' rewrites), deletes what was done with
   three days ago and pauses that ended, retries revocations and boundary
-  reads, and goes on with the people and channel reads. A lost queue
-  message costs at most an hour.
+  reads, and goes on with the people and channel reads. With
+  `SLACK_BOT=on` it also puts the bot in linked public channels it is
+  not in (never tried, tried with no answer, rate-limited, `no-inviter`
+  from when the channel was private, or refused a day ago), 20 a run,
+  the least recently tried first, so links Slack keeps failing take
+  turns with newer ones; it notes a private one never tried, tried with
+  no answer, or rate-limited as needing a person (nothing it does uses
+  anyone's token to invite). A try with no answer (Slack unreachable, no
+  token) is neither a failure nor a removal. A lost queue message costs
+  at most an hour.
 - **The rewrite of authors.** When a Slack person's match changes, their
   messages and reactions are rewritten on the live queue, 2,000 a pass,
   each pass sending the next.
@@ -411,6 +457,22 @@ Each line means Slack sends Zeke nothing from that channel:
   failed right after the link; the hourly sweep retries by itself.
 - **"This channel became private in Slack, so it stopped syncing."** Link
   it to a private Zeke channel.
+
+Where the bot stands (`SLACK_BOT=on`, once approved), which does not
+stop syncing yet:
+
+- **`add-by-hand`.** A private channel with nobody acting who could
+  invite the bot, or Slack refused the join or the invite. Someone in the
+  channel runs `/invite @Zeke Sync` there, or an owner or admin who is in
+  it in Slack, with the scope, presses **Add Zeke Sync**. A refused
+  public join is tried again by the sweep a day later.
+- **`removed`.** Someone took the bot out in Slack. Nothing adds it back
+  by itself; an owner or admin presses **Add Zeke Sync**.
+- **`adding`** for more than an hour, in a public channel: Slack keeps
+  answering `Retry-After` for `conversations.join` (see `slack_pauses`),
+  or Slack was unreachable; the sweep goes on trying. A private channel
+  stays `adding` at most until the next sweep, which turns a
+  rate-limited invite `add-by-hand`.
 
 ### Messages and jobs
 
@@ -565,7 +627,15 @@ leaves the bot ready on the disconnected workspace; the new Worker,
 deployed again, queues that token at its next hourly sweep, or at the
 next connection of that workspace. Its migration (`slack_bot_token`)
 only adds columns and checks, and the attempts' check allows what an
-older Worker writes (it empties the user token alone).
+older Worker writes (it empties the user token alone). The bot's
+membership (`slack_bot_membership`) only adds columns, with defaults, and
+a check that an older Worker's writes never touch: such a Worker neither
+joins nor invites, and a pair it links again keeps its last try: a
+public one is joined by the new Worker's sweep, a private one keeps an
+earlier `add-by-hand` until someone presses **Add Zeke Sync**. With
+`SLACK_BOT=off` the new Worker behaves the same way: it joins, invites
+and reads nothing as the bot, and treats the bot's membership events
+as a stranger's.
 
 Otherwise, rolling the Worker back
 ([production-deploy.md](production-deploy.md), section 9) past a layer

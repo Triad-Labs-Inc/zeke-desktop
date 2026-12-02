@@ -5,8 +5,9 @@ Zeke workspace. It is not an AI agent. People who connect their own Slack
 accounts read and write as themselves, with their own permissions. Its
 bot user, also called Zeke Sync, is being added: decided, it will post
 for people who have not connected Slack, under their Zeke name, never as
-itself, and join only linked channels. So far the server only asks for
-the bot and keeps its token, and only with `SLACK_BOT=on`
+itself, and join only linked channels. So far the server asks for the
+bot, keeps its token, and puts it in the linked channels (it posts
+nothing yet), and only with `SLACK_BOT=on`
 ([The Zeke Sync bot](#the-zeke-sync-bot)).
 
 Each server has its own copy of the app: one for production, and one per
@@ -139,8 +140,34 @@ again once it is on, and the server refuses an expiring token
   admin approval for apps asks a Slack admin to approve it. Whether
   approving again hands back the same bot token is untried with a real
   Slack. Slack revoking the bot's token leaves the workspace connected.
+- **In the linked channels.** Once approved, the bot joins each linked
+  public channel itself (`conversations.join`, the bot scope
+  `channels:join`), when the channel is linked or linked again, after
+  Approve, and from the hourly sweep. It cannot join a private channel:
+  the person who acts (who links it, who presses Approve, or who presses
+  **Add Zeke Sync**) invites it with their own Slack account, if they are
+  in the channel and granted `groups:write.invites` (or read marks'
+  `groups:write`). Nobody else's account is ever used. When nobody can,
+  the Channels tab says to add it by hand: someone in the channel runs
+  `/invite @Zeke Sync` in Slack. Approve's pass waits for the channels
+  read the connection starts (8 seconds): on a large workspace that read
+  may not finish, and private channels not read yet fall to add-by-hand
+  until the next read. Someone who takes the bot out in Slack keeps it
+  out: nothing puts it back by itself, not the sweep, a link again or
+  Approve again, only an owner's or admin's **Add Zeke Sync**. Unlinking
+  leaves the bot in the Slack channel. Untried with a real Slack: the
+  join's `already_in_channel` warning, an invite by a person with
+  `groups:write.invites` alone (and its `already_in_channel`), whether the
+  bot hears its own join and removal (`member_joined_channel`,
+  `member_left_channel`, `channel_left`), `users.conversations` with the
+  bot's token, joins in shared (Slack Connect) channels, and whether
+  revoking only the bot's token takes the bot out of the channels while
+  the app stays installed: if so, people's `member_left_channel` events
+  for the bot could be handled before `tokens_revoked` and count as a
+  person's removal, which lasts across approvals.
 - With `SLACK_BOT=off` the server works as before the bot, with
-  either settings file: no `scope=`, nothing in the app promises the bot.
+  either settings file: no `scope=`, nothing in the app promises the bot,
+  and nothing joins, invites or reads as the bot.
   One difference is deliberate, and applies whatever the switch says: a
   grant whose person's token carries `refresh_token` or `expires_in`
   (token rotation on) is refused and its tokens queued for revoking. It
