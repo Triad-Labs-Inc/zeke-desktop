@@ -16,11 +16,11 @@ import { fakeSlackSetUp } from "./fakeSlack.ts";
 import { makeTestDatabase } from "./testBetterAuth.ts";
 import { makeRecordingRooms } from "./testRooms.ts";
 import { type SlackTeam, withSlackTeam } from "./slackTestTeam.ts";
-import { bearer, onDatabase, timeout } from "./testRoutes.ts";
+import { bearer, bodyText, onDatabase, timeout } from "./testRoutes.ts";
 
 /**
- * `GET /api/slack/icons/<token>`, the picture of a Zeke Sync bot post's
- * author, through the server's whole request handler: served from
+ * `GET /api/slack/icons/<token>` (and its `HEAD`), the picture of a Zeke
+ * Sync bot post's author, through the server's whole request handler: served from
  * Google's picture hosts alone, bounded, by its bytes, with the icon's
  * headers and no cookie, the cache keyed by the token alone; one same
  * 404, alike to any unknown address, for every token not served and for
@@ -160,6 +160,16 @@ describe("Slack icons", () => {
               new Uint8Array(yield* Effect.promise(() => first.arrayBuffer())),
               tinyPng(),
             );
+            assert.deepStrictEqual(team.slack.picturesAsked, [address]);
+
+            // HEAD: the same status and headers, no body, from the same cache entry.
+            const head = yield* on.fetchSlack(path, { method: "HEAD" });
+            assert.strictEqual(head.status, 200);
+            assert.deepStrictEqual(
+              Object.fromEntries(head.headers.entries()),
+              Object.fromEntries(first.headers.entries()),
+            );
+            assert.strictEqual(yield* bodyText(head), "");
             assert.deepStrictEqual(team.slack.picturesAsked, [address]);
 
             // Signed in, with a cookie, with a query: the same picture,
@@ -348,12 +358,14 @@ describe("Slack icons", () => {
           ]) {
             assert.deepStrictEqual(yield* seen(yield* on.fetchSlack(path)), plain);
           }
-          // Any method but GET, HEAD included: Slack's fetch of an icon is
-          // a GET (whether it sends a HEAD first is untried).
+          // Any method but GET and HEAD: Slack's fetch of an icon is a GET.
           const posted = yield* on.fetchSlack(slackIconPath(guestToken), { method: "POST" });
           assert.deepStrictEqual(yield* seen(posted), plain);
-          const head = yield* on.fetchSlack(slackIconPath(guestToken), { method: "HEAD" });
-          assert.strictEqual(head.status, 404);
+          // HEAD of a token not served: the plain 404's status and headers, no body.
+          assert.deepStrictEqual(
+            yield* seen(yield* on.fetchSlack(slackIconPath(guestToken), { method: "HEAD" })),
+            { ...plain, body: "" },
+          );
         }),
       ),
     timeout,
@@ -387,6 +399,11 @@ describe("Slack icons", () => {
               plain,
             );
             assert.isTrue(Option.isNone(yield* team.slackService.icon(token)));
+            // HEAD too: the plain 404's status and headers, with no body.
+            assert.deepStrictEqual(
+              yield* seen(yield* team.fetchSlack(slackIconPath(token), { method: "HEAD" })),
+              { ...plain, body: "" },
+            );
             assert.deepStrictEqual(team.slack.picturesAsked, []);
             assert.deepStrictEqual(matched, []);
 

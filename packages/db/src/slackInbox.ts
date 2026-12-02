@@ -16,8 +16,11 @@ import { uuidShape } from "./workspaces.ts";
  *    active link: Slack sends every message and reaction its connected
  *    people see, and those of any other channel (a private one's text
  *    included) are never kept. A second delivery of the same `event_id`
- *    adds nothing. The route then hands the row's id to the live queue
- *    and answers Slack.
+ *    adds nothing, nor does another delivery of the same message or
+ *    reaction under another `event_id` (its `dedupe_key`: one Slack
+ *    message can come through a person's subscription and the bot's):
+ *    each is stored, and so worked, once. The route then hands the row's
+ *    id to the live queue and answers Slack.
  * 2. The queue's consumer claims the rows of a batch
  *    ({@link claimSlackInboxRows}): only rows still `queued`, due, and
  *    held by no other consumer's lease, so a row sent to the queue twice
@@ -106,7 +109,8 @@ export const jsonbSafe = (value: unknown): unknown => {
  * `channel`, or a reaction's `item.channel`) has an active link there, and
  * answers its row's id while it is still to do: the new row, or the one a
  * first delivery stored (Slack retries when our answer was lost, and the
- * queue message may have been lost with it). `undefined` when no
+ * queue message may have been lost with it), by its `event_id` or its
+ * `dedupeKey`. `undefined` when no
  * workspace is connected to that team, the channel has no active link
  * (nothing of it is kept), or the event is done with. One statement
  * through the connected team's and the active links' unique indexes,
@@ -119,6 +123,12 @@ export const storeSlackEvent = (input: {
   readonly eventType: string;
   readonly eventTime: number;
   readonly payload: unknown;
+  /**
+   * What the event is about, whatever delivered it (`slackEventDedupeKey`
+   * in the server): a second event with the same key in the workspace
+   * adds nothing. `null` stores it by its `event_id` alone.
+   */
+  readonly dedupeKey?: string | null;
 }): Effect.Effect<string | undefined, DatabaseError, Database> =>
   Effect.gen(function* () {
     if (
@@ -130,12 +140,20 @@ export const storeSlackEvent = (input: {
     ) {
       return undefined;
     }
+    const dedupeKey =
+      input.dedupeKey === undefined ||
+      input.dedupeKey === null ||
+      input.dedupeKey.length === 0 ||
+      input.dedupeKey.length > 512
+        ? null
+        : input.dedupeKey;
     const drizzle = drizzleOf(yield* Database);
     const inserted = yield* drizzle
       .execute<{ readonly id: string }>(
-        sql`insert into ${slackInbox} (workspace_id, event_id, event_type, event_time, payload)
+        sql`insert into ${slackInbox}
+            (workspace_id, event_id, event_type, event_time, payload, dedupe_key)
           select ${slackWorkspaces.workspaceId}, ${input.eventId}, ${input.eventType},
-            ${input.eventTime}, ${JSON.stringify(jsonbSafe(input.payload))}::jsonb
+            ${input.eventTime}, ${JSON.stringify(jsonbSafe(input.payload))}::jsonb, ${dedupeKey}
           from ${slackWorkspaces}
           where ${slackWorkspaces.slackTeamId} = ${input.teamId}
             and ${slackWorkspaces.status} = 'connected'
@@ -143,7 +161,7 @@ export const storeSlackEvent = (input: {
               where ${slackLinks.workspaceId} = ${slackWorkspaces.workspaceId}
                 and ${slackLinks.slackChannelId} = ${input.slackChannelId}
                 and ${slackLinks.status} = 'active')
-          on conflict (event_id) do nothing
+          on conflict do nothing
           returning id`,
         "objects",
       )
@@ -151,13 +169,42 @@ export const storeSlackEvent = (input: {
     if (inserted[0] !== undefined) {
       return inserted[0].id;
     }
+    // The same delivery again, or the same message through another one:
+    // its row, while still to do.
     const [stored] = yield* drizzle
-      .select({ id: slackInbox.id })
-      .from(slackInbox)
-      .where(and(eq(slackInbox.eventId, input.eventId), eq(slackInbox.state, "queued")))
+      .execute<{ readonly id: string }>(
+        storedSlackEventStatement({ ...input, dedupeKey }),
+        "objects",
+      )
       .pipe(Effect.mapError(toDatabaseError));
     return stored?.id;
   }).pipe(Effect.withSpan("storeSlackEvent"));
+
+/**
+ * The row still to do that an event already stored: by its `event_id`
+ * (`slack_inbox_event_id_idx`), or by its `dedupeKey` in the workspace
+ * connected to Slack team `teamId` (`slack_inbox_dedupe_idx`). For
+ * {@link storeSlackEvent}, and its plan test.
+ */
+export const storedSlackEventStatement = (input: {
+  readonly teamId: string;
+  readonly eventId: string;
+  readonly dedupeKey: string | null;
+}) =>
+  sql`select id from ${slackInbox}
+    where event_id = ${input.eventId} and state = 'queued'
+    ${
+      input.dedupeKey === null
+        ? sql``
+        : sql`union all
+      select inbox.id from ${slackInbox} as inbox
+      join ${slackWorkspaces} as connected on connected.workspace_id = inbox.workspace_id
+      where connected.slack_team_id = ${input.teamId}
+        and connected.status = 'connected'
+        and inbox.dedupe_key = ${input.dedupeKey}
+        and inbox.state = 'queued'`
+    }
+    limit 1`;
 
 /**
  * Claims the rows `ids` that are still to do, due, and not held by

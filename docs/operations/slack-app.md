@@ -3,11 +3,9 @@
 Zeke Sync is the Slack app that keeps chosen Slack channels in step with a
 Zeke workspace. It is not an AI agent. People who connect their own Slack
 accounts read and write as themselves, with their own permissions. Its
-bot user, also called Zeke Sync, is being added: decided, it will post
-for people who have not connected Slack, under their Zeke name, never as
-itself, and join only linked channels. So far the server asks for the
-bot, keeps its token, and puts it in the linked channels (it posts
-nothing yet), and only with `SLACK_BOT=on`
+bot user, also called Zeke Sync, posts for people who have not connected
+Slack, under their Zeke name and picture with Slack's App label, never
+as itself, and joins only linked channels; only with `SLACK_BOT=on`
 ([The Zeke Sync bot](#the-zeke-sync-bot)).
 
 Each server has its own copy of the app: one for production, and one per
@@ -165,9 +163,32 @@ again once it is on, and the server refuses an expiring token
   the app stays installed: if so, people's `member_left_channel` events
   for the bot could be handled before `tokens_revoked` and count as a
   person's removal, which lasts across approvals.
+- **Posting.** In a linked channel the bot is in (or a public one nobody
+  took it out of), someone with no connected Slack account posts through
+  the bot: the message shows in Slack under their Zeke name and picture
+  (`chat:write.customize`), with the App label. Their reactions stay in
+  Zeke. A bot post is edited and deleted by the bot, even once its author
+  connects; someone who posted as themselves and disconnected is asked to
+  connect again to change it. Who posts is decided when the message is
+  written and kept ([slack-bridge.md](slack-bridge.md#writing-to-slack)
+  has the whole table). Untried with a real Slack: the event shape of a
+  bot post with a name and a picture, whether `chat.update` keeps them,
+  whether a person's own post through our app carries our `app_id`,
+  `conversations.join` after a bot post's `not_in_channel`, and which
+  duplicate shape Slack sends; and two people with the same Zeke name
+  posting the same text in one thread at once can have their echoes
+  swapped, only when both posts' answers were lost (cosmetic). A bot
+  post's `@channel` and `@here` are written `＠channel` and `＠here`,
+  never a broadcast.
 - With `SLACK_BOT=off` the server works as before the bot, with
   either settings file: no `scope=`, nothing in the app promises the bot,
-  and nothing joins, invites or reads as the bot.
+  nothing joins, invites, reads or posts as the bot, and people without
+  an account are refused as before. Bot posts waiting when it is turned
+  off fail as "Zeke Sync can't post here now" and their authors can
+  connect and press Try again. An edit or a delete of a message posted
+  through the bot is refused while it is off ("This message was posted
+  through Zeke Sync, which is off. Try again later."), before Zeke
+  changes anything: only the bot may change it in Slack.
   One difference is deliberate, and applies whatever the switch says: a
   grant whose person's token carries `refresh_token` or `expires_in`
   (token rotation on) is refused and its tokens queued for revoking. It
@@ -247,7 +268,7 @@ The bot events:
 | ---------------------------------------------- | ------------------------------------ | -------------------------------------------------------------------------------- |
 | `member_joined_channel`, `member_left_channel` | `channels:read`, `groups:read`       | Whether the bot is in a linked channel.                                          |
 | `channel_left`, `group_left`                   | `channels:read`, `groups:read`       | The bot left or was removed from a channel.                                      |
-| `message.channels`, `message.groups`           | `channels:history`, `groups:history` | Messages of linked channels the bot is in (read by a later layer).               |
+| `message.channels`, `message.groups`           | `channels:history`, `groups:history` | Messages of linked channels the bot is in (read by a later layer; stored once).  |
 | `tokens_revoked`, `app_uninstalled`            | none                                 | A connection that ended in Slack: a person's token, the bot's, or the whole app. |
 
 `file_deleted` and `file_unshared` name no channel, and Slack does not
@@ -255,16 +276,18 @@ document whether it also sends `message_changed` then, so Zeke listens
 to both.
 
 `tokens_revoked` and `app_uninstalled` are app events, which need no scope
-([events API](https://docs.slack.dev/apis/events-api#app-events)). They are
-listed both as user events and as bot events: Slack sends bot events only
-to an install with the bot, so a workspace not approved yet hears them
-as user events. One event may then arrive twice; the second changes
-nothing (a test holds it). `channel_id_changed` and
-`channel_archive` need no scope, and Slack's documents do not say whether
-it accepts them as user events: if Slack refuses
-`channel_id_changed` there, delete its line, and the next read of the
-channels finds the new id (the link then needs turning on again); if it
-refuses `channel_archive`, delete its line, and the `channel_archive`
+([events API](https://docs.slack.dev/apis/events-api#app-events)). They
+are listed both as user events and as bot events: Slack sends bot events
+only to an install with the bot, so a workspace not approved yet hears
+them as user events. One event may then arrive twice; the second changes
+nothing (a test holds it). A message event seen through a person's
+subscription and the bot's is stored once (by its channel, subtype and
+Slack's times, not its event id); which shape Slack sends is untried.
+`channel_id_changed` and `channel_archive` need no scope, and Slack's
+documents do not say whether it accepts them as user events: if Slack
+refuses `channel_id_changed` there, delete its line, and the next read of
+the channels finds the new id (the link then needs turning on again); if
+it refuses `channel_archive`, delete its line, and the `channel_archive`
 message that `message.channels` delivers still tells Zeke.
 `group_deleted` ([group_deleted](https://docs.slack.dev/reference/events/group_deleted))
 is a user event of `groups:read`; if Slack refuses it in the settings

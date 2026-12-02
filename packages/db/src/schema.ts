@@ -17,6 +17,7 @@ import {
 } from "@zeke/shared/messageFileRules";
 import { slackUnlinkReasons } from "@zeke/shared/slackChannelLimits";
 import { slackFileReasons, slackFilesPerMessage } from "@zeke/shared/slackFiles";
+import { slackPosters } from "@zeke/shared/slackBot";
 import { slackNotSentReasons } from "@zeke/shared/slackNotSent";
 import { slackHistoryFailures, slackHistoryWaitings } from "@zeke/shared/slackHistoryFailures";
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
@@ -194,6 +195,13 @@ export const slackOutboundStates = [
  * their words are `slackNotSent.ts` in `@zeke/shared`, for the window too.
  */
 export const slackOutboundFailures = slackNotSentReasons;
+
+/**
+ * Who a job to Slack goes as (`slack_outbound.poster`), and who posted a
+ * message Zeke wrote to Slack (`slack_messages.posted_by`):
+ * `slackPosters` in `@zeke/shared/slackBot`.
+ */
+export const slackOutboundPosters = slackPosters;
 
 /**
  * One row per service. `checkDatabase` (behind `GET /health`) only reads
@@ -2245,6 +2253,12 @@ export const slackLinks = pgTable(
  *
  * - `event_id` is Slack's, "globally unique across all workspaces": a
  *   retry or a second delivery of an event finds its row and adds nothing.
+ * - `dedupe_key` names what the event is about, not the delivery: its
+ *   kind, subtype, channel and Slack times (`slackEventDedupeKey` in the
+ *   server). One Slack message can come once through each subscription
+ *   (a person's and the bot's) under two `event_id`s; the second finds
+ *   the first's row and adds nothing. `null` (a Worker from before it, or
+ *   an event without those times) is never deduplicated.
  * - `payload` is the event's envelope as Slack sent it. It can hold
  *   message text, so it is never logged, and it goes with the row: done
  *   rows are deleted three days later by the hourly sweep.
@@ -2268,9 +2282,14 @@ export const slackInbox = pgTable(
     leaseUntil: timestamp("lease_until", { withTimezone: true }),
     receivedAt: timestamp("received_at", { withTimezone: true }).defaultNow().notNull(),
     doneAt: timestamp("done_at", { withTimezone: true }),
+    dedupeKey: text("dedupe_key"),
   },
   (table) => [
     uniqueIndex("slack_inbox_event_id_idx").on(table.eventId),
+    // One Slack message (or reaction) stored once, whatever delivered it.
+    uniqueIndex("slack_inbox_dedupe_idx")
+      .on(table.dedupeKey, table.workspaceId)
+      .where(sql`${table.dedupeKey} is not null`),
     // The sweep's rows still to do, oldest due first.
     index("slack_inbox_due_idx")
       .on(table.nextTryAt)
@@ -2283,6 +2302,10 @@ export const slackInbox = pgTable(
     check("slack_inbox_state_check", sql`${table.state} in ${valueList(slackInboxStates)}`),
     check("slack_inbox_attempts_check", sql`${table.attempts} >= 0`),
     check("slack_inbox_done_check", sql`(${table.state} = 'queued') = (${table.doneAt} is null)`),
+    check(
+      "slack_inbox_dedupe_check",
+      sql`char_length(coalesce(${table.dedupeKey}, 'x')) between 1 and 512`,
+    ),
   ],
 );
 
@@ -2336,6 +2359,11 @@ export const slackPauses = pgTable(
  *   writes over a newer one.
  * - `open_in_slack_url` is the message's Slack permalink, kept only for a
  *   message whose buttons or menus do not work in Zeke.
+ * - `posted_by`, for a message Zeke posted (`origin` `zeke`), says whose
+ *   token posted it: the author's own account (`person`) or the Zeke Sync
+ *   bot (`bot`), so its edits and deletes go with that same token. `null`
+ *   (a row from Slack, or one a Worker from before it wrote) reads as
+ *   `person`.
  * - The foreign key to `slack_channels` follows a Slack channel id that
  *   changes (Slack Connect), as `slack_links`' does.
  */
@@ -2354,6 +2382,7 @@ export const slackMessages = pgTable(
     skippedAt: timestamp("skipped_at", { withTimezone: true }),
     skipReason: text("skip_reason", { enum: slackSkipReasons }),
     versionTs: text("version_ts"),
+    postedBy: text("posted_by", { enum: slackOutboundPosters }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -2401,6 +2430,10 @@ export const slackMessages = pgTable(
     check(
       "slack_messages_version_check",
       sql`${table.versionTs} is null or ${table.versionTs} ~ '^[0-9]{1,12}\\.[0-9]{1,9}$'`,
+    ),
+    check(
+      "slack_messages_posted_by_check",
+      sql`${table.postedBy} is null or ${table.postedBy} in ${valueList(slackOutboundPosters)}`,
     ),
     check(
       "slack_messages_url_check",
@@ -2638,7 +2671,15 @@ export const slackLiveReadsWaiting = pgTable(
  * when the job runs, so a later edit is what Slack gets.
  *
  * - `slack_user_id` is the author's own Slack user when they wrote: the
- *   job posts only with that Slack user's token, never another's.
+ *   job posts only with that Slack user's token, never another's. For a
+ *   job of the Zeke Sync bot (`poster` `bot`), the bot's Slack user.
+ * - `poster`: who the job goes as, decided once in the write's
+ *   transaction and never changed after (but Try again on a post that
+ *   never went decides again): `person`, the author's own token, or
+ *   `bot`, the bot's token under the author's Zeke name. A Worker from
+ *   before it writes `person` (the default).
+ * - `sent_username`: the name a bot post carries, kept with `sent_text`
+ *   while its call may be out, so Slack's event of it is known for ours.
  * - `sent_text` is the Slack text of a post while its call may be out
  *   (`posting`, `unknown`, and `failed` after one may have gone), so the
  *   event Slack sends for it is known for ours (`slack_outbound_echo_idx`);
@@ -2674,6 +2715,7 @@ export const slackOutbound = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     slackUserId: text("slack_user_id").notNull(),
+    poster: text("poster", { enum: slackOutboundPosters }).default("person").notNull(),
     kind: text("kind", { enum: slackOutboundKinds }).notNull(),
     emoji: text("emoji"),
     reactionOn: boolean("reaction_on"),
@@ -2686,6 +2728,7 @@ export const slackOutbound = pgTable(
     leaseUntil: timestamp("lease_until", { withTimezone: true }),
     postingAt: timestamp("posting_at", { withTimezone: true }),
     sentText: text("sent_text"),
+    sentUsername: text("sent_username"),
     threadTs: text("thread_ts"),
     slackTs: text("slack_ts"),
     slackFileIds: text("slack_file_ids")
@@ -2737,6 +2780,11 @@ export const slackOutbound = pgTable(
       .on(table.doneAt)
       .where(sql`${table.state} in ('done', 'skipped')`),
     check("slack_outbound_kind_check", sql`${table.kind} in ${valueList(slackOutboundKinds)}`),
+    check(
+      "slack_outbound_poster_check",
+      sql`${table.poster} in ${valueList(slackOutboundPosters)}
+        and char_length(coalesce(${table.sentUsername}, 'x')) between 1 and 400`,
+    ),
     check("slack_outbound_state_check", sql`${table.state} in ${valueList(slackOutboundStates)}`),
     check(
       "slack_outbound_failure_check",

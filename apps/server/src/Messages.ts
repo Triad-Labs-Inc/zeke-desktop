@@ -41,6 +41,8 @@ import {
   ReplyNotAllowed,
   SlackAccountNeeded,
   slackAccountNeededRefusal,
+  slackBotPostOffRefusal,
+  slackPostedAsYouRefusal,
   SlackTextTooLong,
   slackMessageRefusal,
   slackModeratorRefusal,
@@ -123,6 +125,23 @@ const fromSlack = new WorkspaceActionNotAllowed({ message: slackMessageRefusal }
  */
 const slackAccountNeeded = new SlackAccountNeeded({ message: slackAccountNeededRefusal });
 
+/**
+ * The answer to an edit or a delete of a message posted to Slack as its
+ * author, by that author once their account is gone (only where Zeke Sync
+ * posts for people without one): only their own token may change it.
+ */
+const slackPostedAsYou = new SlackAccountNeeded({ message: slackPostedAsYouRefusal });
+
+/**
+ * The answer to an edit or a delete of a message posted through Zeke Sync
+ * while the bot is off: only the bot may change it in Slack.
+ */
+const slackBotPostOff = new WorkspaceActionNotAllowed({ message: slackBotPostOffRefusal });
+
+/** The answer to `SlackAccountNeeded`, with its words. */
+const accountNeeded = (refusal: { readonly postedAsYou: boolean }) =>
+  Effect.fail(refusal.postedAsYou ? slackPostedAsYou : slackAccountNeeded);
+
 /** The answer to an owner's or admin's delete of another's message in a channel synced with Slack. */
 const slackModerator = new WorkspaceActionNotAllowed({ message: slackModeratorRefusal });
 
@@ -131,7 +150,7 @@ const slackTextTooLong = new SlackTextTooLong({ message: slackTextTooLongMessage
 
 /** The refusals every write in a channel synced with Slack may answer. */
 const slackWriteFailures = {
-  SlackAccountNeeded: () => Effect.fail(slackAccountNeeded),
+  SlackAccountNeeded: accountNeeded,
   SlackTextTooLong: () => Effect.fail(slackTextTooLong),
 } as const;
 
@@ -391,9 +410,17 @@ export class Messages extends Context.Service<
     markThreadRead: () => Effect.fail(workspacesUnavailable),
   });
 
-  /** For a server with a database. */
-  static readonly fromDatabase = (database: Database["Service"]) => {
+  /**
+   * For a server with a database. `slackBot`: `SLACK_BOT=on`, so Zeke Sync
+   * posts for people without a connected Slack account in synced
+   * channels; off (the default), every write is as before the bot.
+   */
+  static readonly fromDatabase = (
+    database: Database["Service"],
+    settings: { readonly slackBot?: boolean } = {},
+  ) => {
     const run = runOn(database);
+    const slackBot = settings.slackBot === true;
     const readFailures = {
       ...databaseFailures,
       NoChannelAccess: () => Effect.fail(channelNotFound),
@@ -401,7 +428,7 @@ export class Messages extends Context.Service<
 
     return Messages.of({
       send: (access, input) =>
-        run(sendMessage(access, input)).pipe(
+        run(sendMessage(access, { ...input, slackBot })).pipe(
           Effect.catchTags({
             ...channelFailures,
             WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelFirst),
@@ -416,7 +443,7 @@ export class Messages extends Context.Service<
         ),
 
       edit: (access, input) =>
-        run(editMessage(access, input)).pipe(
+        run(editMessage(access, { ...input, slackBot })).pipe(
           Effect.catchTags({
             ...channelFailures,
             WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelFirst),
@@ -431,13 +458,14 @@ export class Messages extends Context.Service<
                     : notEditable,
               ),
             EditEmptiesMessage: () => Effect.fail(editEmptiesMessage),
+            SlackBotPostOff: () => Effect.fail(slackBotPostOff),
             TooManyMentions: () => Effect.fail(tooManyMentions),
             ...slackWriteFailures,
           }),
         ),
 
       remove: (access, input) =>
-        run(deleteMessage(access, input)).pipe(
+        run(deleteMessage(access, { ...input, slackBot })).pipe(
           Effect.catchTags({
             ...databaseFailures,
             NotAWorkspaceMember: channelFailures.NotAWorkspaceMember,
@@ -453,12 +481,13 @@ export class Messages extends Context.Service<
                       ? slackModerator
                       : notDeletable,
               ),
-            SlackAccountNeeded: () => Effect.fail(slackAccountNeeded),
+            SlackAccountNeeded: accountNeeded,
+            SlackBotPostOff: () => Effect.fail(slackBotPostOff),
           }),
         ),
 
       react: (access, input) =>
-        run(setReaction(access, input)).pipe(
+        run(setReaction(access, { ...input, slackBot })).pipe(
           Effect.catchTags({
             ...channelFailures,
             WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelFirst),
@@ -471,7 +500,7 @@ export class Messages extends Context.Service<
         ),
 
       retrySlack: (access, input) =>
-        run(retrySlackJobs(access, input)).pipe(
+        run(retrySlackJobs(access, { ...input, botOn: slackBot })).pipe(
           Effect.catchTags({
             ...databaseFailures,
             NotAWorkspaceMember: channelFailures.NotAWorkspaceMember,

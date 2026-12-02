@@ -185,6 +185,13 @@ class LinkedChannel {
    * it again under its locks (`slackMessages.ts`).
    */
   readonly slackChannelPrivate: boolean;
+  /**
+   * The workspace's Zeke Sync bot, as Slack names it (its bot id, its bot
+   * user, its app), kept from its approval even once its token went, or
+   * `null` for none: a message Slack sends with any of them is the bot's
+   * own post (Zeke's), never a new message.
+   */
+  readonly zekeSyncBot: ZekeSyncBotIds | null;
 
   constructor(fields: {
     readonly workspaceId: string;
@@ -196,6 +203,9 @@ class LinkedChannel {
     readonly lastSeenTs: string | null;
     readonly channelVisibility: ChannelVisibility;
     readonly slackChannelPrivate: boolean;
+    readonly botId: string | null;
+    readonly botUserId: string | null;
+    readonly appId: string | null;
   }) {
     this.workspaceId = fields.workspaceId;
     this.channelId = fields.channelId;
@@ -206,11 +216,22 @@ class LinkedChannel {
     this.lastSeenTs = fields.lastSeenTs;
     this.channelVisibility = fields.channelVisibility;
     this.slackChannelPrivate = fields.slackChannelPrivate;
+    this.zekeSyncBot =
+      fields.botId === null && fields.botUserId === null && fields.appId === null
+        ? null
+        : { botId: fields.botId, botUserId: fields.botUserId, appId: fields.appId };
     Object.freeze(this);
   }
 }
 
 export type { LinkedChannel };
+
+/** How Slack names the workspace's Zeke Sync bot: any may be missing. */
+export interface ZekeSyncBotIds {
+  readonly botId: string | null;
+  readonly botUserId: string | null;
+  readonly appId: string | null;
+}
 
 /** A Slack `ts`: seconds, a dot and a fraction. Anything else is never stored. */
 const slackTsPattern = /^\d{1,12}\.\d{1,9}$/;
@@ -1249,6 +1270,9 @@ export const findLinkedChannel = (input: {
         lastSeenTs: slackLinks.lastSeenTs,
         channelVisibility: channels.visibility,
         slackChannelPrivate: slackChannels.isPrivate,
+        botId: slackWorkspaces.botId,
+        botUserId: slackWorkspaces.botUserId,
+        appId: slackWorkspaces.appId,
       })
       .from(slackLinks)
       .innerJoin(
@@ -1328,6 +1352,9 @@ export const findLinkedChannelOfLink = (
         receives: sql<boolean>`coalesce(not (${slackChannels.gone} or ${slackChannels.isDeleted}
           or ${slackChannels.isArchived}), false)`,
         deleted: sql<boolean>`coalesce(${slackChannels.isDeleted}, false)`,
+        botId: slackWorkspaces.botId,
+        botUserId: slackWorkspaces.botUserId,
+        appId: slackWorkspaces.appId,
       })
       .from(slackLinks)
       .innerJoin(

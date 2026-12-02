@@ -48,6 +48,13 @@ export const slackNotSentReasons = [
    * workspace's rule): the same file would be refused again.
    */
   "file-refused",
+  /**
+   * Zeke Sync could not post, change or look for it for its author: the
+   * bot is no longer approved or in the channel, or the bot is turned off
+   * on the server. Try again decides again who posts a message that never
+   * went: as the author once they connect their Slack.
+   */
+  "bot",
 ] as const;
 
 export type SlackNotSentReason = (typeof slackNotSentReasons)[number];
@@ -71,6 +78,7 @@ const sentences: Readonly<Record<SlackNotSentReason, string>> = {
   "other-account": "It may already be in Slack from the Slack account you used before.",
   "file-refused":
     "Slack refused a file in this message. Delete the message and send it again without that file.",
+  bot: "Zeke Sync can't post here now. Connect your Slack, or ask an admin to add Zeke Sync.",
 };
 
 /** The window's sentence for a reason; an unknown one (a newer server) gets the general one. */

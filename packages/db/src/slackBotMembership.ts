@@ -397,6 +397,63 @@ export const markSlackBotJoined = (input: {
   }).pipe(Effect.withSpan("markSlackBotJoined"));
 
 /**
+ * Slack answered a bot post in the channel `not_in_channel`, for a call
+ * that started at `startedAt`: the channel's row says the bot is not in
+ * it, unless something wrote it after that start, and only while
+ * `botUserId` is still the workspace's ready bot under the approval the
+ * call counted under. Not a removal (`bot_removed_at` stays as it is):
+ * nobody is known to have taken it out, so a public channel may be
+ * joined again. In one transaction: the Slack lock, then the channel
+ * row. Answers whether the Channels tab shows something else.
+ */
+export const markSlackBotNotInChannel = (input: {
+  readonly workspaceId: string;
+  readonly slackChannelId: string;
+  readonly botUserId: string;
+  readonly startedAt: string;
+}): Effect.Effect<boolean, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (
+      !uuidShape.test(input.workspaceId) ||
+      !isSlackIdShape(input.slackChannelId) ||
+      !isSlackIdShape(input.botUserId) ||
+      !timestampShape.test(input.startedAt)
+    ) {
+      return false;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        yield* lockSlackOf(tx, input.workspaceId);
+        const approval = yield* currentApproval(
+          tx,
+          input.workspaceId,
+          input.startedAt,
+          input.botUserId,
+        );
+        if (approval === undefined) {
+          return false;
+        }
+        const channel = yield* tx
+          .update(slackChannels)
+          .set({ botMember: false, botMemberMarkedAt: sql`now()` })
+          .where(
+            and(
+              eq(slackChannels.workspaceId, input.workspaceId),
+              eq(slackChannels.slackChannelId, input.slackChannelId),
+              eq(slackChannels.slackTeamId, approval.teamId),
+              markedBefore(input.startedAt),
+              inUnder(approval.approvedAt),
+            ),
+          )
+          .returning({ id: slackChannels.id })
+          .pipe(Effect.mapError(toDatabaseError));
+        return channel.length > 0;
+      }),
+    );
+  }).pipe(Effect.withSpan("markSlackBotNotInChannel"));
+
+/**
  * A try of the link's activation got no answer (Slack out of reach, or no
  * token to call with): only when is noted, keeping the last failure, so
  * the sweep takes the least recently tried first and a link that keeps

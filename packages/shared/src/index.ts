@@ -523,8 +523,10 @@ export {
   type PersonInChannel,
   type PersonInWorkspace,
   slackAccountNeededRefusal,
+  slackBotPostOffRefusal,
   slackMessageRefusal,
   slackModeratorRefusal,
+  slackPostedAsYouRefusal,
   slackTextTooLongMessage,
 } from "./workspacePermissions.ts";
 export { type RefusalTag, refusalStatuses } from "./refusalStatuses.ts";

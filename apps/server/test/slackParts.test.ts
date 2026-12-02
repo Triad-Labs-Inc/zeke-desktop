@@ -24,7 +24,8 @@ import {
   slackUserScopesToAsk,
 } from "../src/slack/slackOAuth.ts";
 import { SlackMessage, slackFilesOf } from "../src/slack/slackInbound.ts";
-import { slackUserEvents } from "../src/slack/slackRoutes.ts";
+import { slackEventDedupeKey, slackUserEvents } from "../src/slack/slackRoutes.ts";
+import { isZekeSyncPost, senderOf } from "../src/slack/zekeSyncPosts.ts";
 import { askReadMarksOf, botOnOf, slackSetUpOf } from "../src/slack/slackSetUp.ts";
 import { isSlackSigned, slackSignatureOf } from "../src/slack/slackSignature.ts";
 import {
@@ -560,4 +561,133 @@ describe("Slack's file host", () => {
       assert.deepStrictEqual(asked, ["https://files.slack.com/upload/v1/x"]);
     }),
   );
+});
+
+/** An `event_callback` envelope around `event`. */
+const envelope = (event: Record<string, unknown>, eventId = "Ev0000000001") => ({
+  type: "event_callback",
+  event_id: eventId,
+  event,
+});
+
+describe("what a stored Slack event is about", () => {
+  it("is the same for every delivery of one message, change, delete or reaction", () => {
+    const message = { type: "message", channel: "C0000GEN01", ts: "1800000000.000100" };
+    assert.strictEqual(
+      slackEventDedupeKey(envelope(message, "Ev0000000001")),
+      slackEventDedupeKey(envelope(message, "Ev0000000002")),
+    );
+    const reaction = {
+      type: "reaction_added",
+      user: "U0000ADA01",
+      reaction: "eyes",
+      item: { type: "message", channel: "C0000GEN01", ts: "1800000000.000100" },
+      event_ts: "1800000001.000200",
+    };
+    assert.strictEqual(
+      slackEventDedupeKey(envelope(reaction, "Ev0000000003")),
+      slackEventDedupeKey(envelope(reaction, "Ev0000000004")),
+    );
+  });
+
+  it("differs for different events, and is none without Slack's times", () => {
+    const keys = [
+      { type: "message", channel: "C0000GEN01", ts: "1800000000.000100" },
+      { type: "message", channel: "C0000GEN01", ts: "1800000000.000101" },
+      { type: "message", channel: "C0000DES01", ts: "1800000000.000100" },
+      {
+        type: "message",
+        subtype: "message_changed",
+        channel: "C0000GEN01",
+        ts: "1800000005.000100",
+        message: { ts: "1800000000.000100" },
+      },
+      {
+        type: "message",
+        subtype: "message_changed",
+        channel: "C0000GEN01",
+        ts: "1800000006.000100",
+        message: { ts: "1800000000.000100" },
+      },
+      {
+        type: "message",
+        subtype: "message_deleted",
+        channel: "C0000GEN01",
+        ts: "1800000007.000100",
+        deleted_ts: "1800000000.000100",
+      },
+      {
+        type: "reaction_added",
+        user: "U0000ADA01",
+        reaction: "eyes",
+        item: { channel: "C0000GEN01", ts: "1800000000.000100" },
+        event_ts: "1800000001.000200",
+      },
+      {
+        type: "reaction_removed",
+        user: "U0000ADA01",
+        reaction: "eyes",
+        item: { channel: "C0000GEN01", ts: "1800000000.000100" },
+        event_ts: "1800000001.000200",
+      },
+      {
+        type: "reaction_added",
+        user: "U0000LIN01",
+        reaction: "eyes",
+        item: { channel: "C0000GEN01", ts: "1800000000.000100" },
+        event_ts: "1800000001.000200",
+      },
+    ].map((event) => slackEventDedupeKey(envelope(event)));
+    assert.strictEqual(new Set(keys).size, keys.length);
+    assert.notInclude(keys, null);
+    assert.isNull(slackEventDedupeKey(envelope({ type: "message", channel: "C0000GEN01" })));
+    assert.isNull(
+      slackEventDedupeKey(
+        envelope({
+          type: "reaction_added",
+          user: "U0000ADA01",
+          reaction: "eyes",
+          item: { channel: "C0000GEN01", ts: "1800000000.000100" },
+        }),
+      ),
+    );
+    assert.isNull(slackEventDedupeKey(envelope({ type: "channel_rename" })));
+  });
+});
+
+describe("a message of the workspace's own Zeke Sync bot", () => {
+  const ours = { botId: "B0000ZEK01", botUserId: "U0000ZEK01", appId: "A0000ZEK01" };
+  const withoutUser = { ...ours, botUserId: null };
+
+  it("is known by any of its ids, never with another person's user once the bot user is known", () => {
+    assert.isTrue(isZekeSyncPost(ours, senderOf({ bot_id: "B0000ZEK01" })));
+    assert.isTrue(isZekeSyncPost(ours, senderOf({ user: "U0000ZEK01" })));
+    assert.isTrue(isZekeSyncPost(ours, senderOf({ bot_id: "B0000OTH01", app_id: "A0000ZEK01" })));
+    assert.isFalse(isZekeSyncPost(ours, senderOf({ app_id: "A0000ZEK01" })));
+    assert.isFalse(
+      isZekeSyncPost(
+        ours,
+        senderOf({ user: "U0000ADA01", bot_id: "B0000ZEK01", app_id: "A0000ZEK01" }),
+      ),
+    );
+    assert.isFalse(isZekeSyncPost(null, senderOf({ bot_id: "B0000ZEK01" })));
+  });
+
+  it("with its bot user unknown, a message with a user is ours by our bot id alone, never our app id", () => {
+    assert.isTrue(
+      isZekeSyncPost(withoutUser, senderOf({ user: "U0000ZEK01", bot_id: "B0000ZEK01" })),
+    );
+    assert.isFalse(
+      isZekeSyncPost(withoutUser, senderOf({ user: "U0000ADA01", app_id: "A0000ZEK01" })),
+    );
+    assert.isFalse(
+      isZekeSyncPost(
+        withoutUser,
+        senderOf({ user: "U0000ADA01", bot_id: "B0000OTH01", app_id: "A0000ZEK01" }),
+      ),
+    );
+    assert.isTrue(
+      isZekeSyncPost(withoutUser, senderOf({ bot_id: "B0000OTH01", app_id: "A0000ZEK01" })),
+    );
+  });
 });

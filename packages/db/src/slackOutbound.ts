@@ -19,8 +19,10 @@ import {
   slackAccounts,
   slackOutbound,
   type slackOutboundFailures,
+  type slackOutboundPosters,
   slackPeople,
   slackWorkspaces,
+  users,
 } from "./schema.ts";
 import type { EncryptedSlackToken } from "./slackConnections.ts";
 import { findLinkedChannelOfLink, type LinkedChannel } from "./slackLinks.ts";
@@ -33,21 +35,35 @@ const isSlackTs = (ts: string) => /^\d{1,12}\.\d{1,9}$/.test(ts);
  * What Zeke writes to Slack as a member (`slack_outbound`): the jobs a
  * Zeke write in a channel synced with Slack leaves for the live queue's
  * consumer (`slackOutbound.ts` in `apps/server`), which posts each with
- * the author's own Slack token. Zeke Sync has no bot and never posts as
- * itself; a message that came from Slack is never posted back, since only
- * the writes of `messages.ts`, `messageEdits.ts`, `messageDeletes.ts` and
- * `messageReactions.ts` make jobs, and the Slack writer (`slackMessages.ts`)
- * makes none.
+ * the author's own Slack token, or, for someone with no connected account
+ * where `SLACK_BOT=on`, with the Zeke Sync bot's token under the author's
+ * Zeke name (never as itself); a message that came from Slack is never
+ * posted back, since only the writes of `messages.ts`, `messageEdits.ts`,
+ * `messageDeletes.ts` and `messageReactions.ts` make jobs, and the Slack
+ * writer (`slackMessages.ts`) makes none.
  *
  * - A channel is synced ({@link slackSyncOf}) while it has an active link
  *   of a connected workspace whose Slack channel is not gone, deleted or
  *   archived, and not private with a public Zeke channel: exactly when
  *   `findLinkedChannel` would carry Slack's messages into it. There, every
- *   write needs the writer's own connected Slack account
- *   ({@link SlackAccountNeeded}; taking one's own reaction back does not),
- *   a message or an edit at most `slackTextMaxLength` characters as
- *   Slack's text ({@link SlackTextTooLong}), and the write's own
- *   transaction inserts its job.
+ *   write needs someone to go as ({@link SlackAccountNeeded} otherwise), a
+ *   message or an edit at most `slackTextMaxLength` characters as Slack's
+ *   text ({@link SlackTextTooLong}), and the write's own transaction
+ *   inserts its job, with who it goes as (`poster`), decided there once
+ *   and never changed (but Try again on a post that never went decides
+ *   again):
+ *   - a new message ({@link checkSlackPost}): the writer's own connected
+ *     account; else, with the bot on, the Zeke Sync bot where it may post
+ *     ({@link SlackSyncBot.canPost}); an agent always the bot;
+ *   - an edit or a delete ({@link checkSlackChange}): the token that
+ *     posted it, so a bot post is changed by the bot even once its author
+ *     connected, and one posted as its author needs their account
+ *     (`postedAsYou`);
+ *   - a reaction ({@link slackReactionAs}): the writer's own account;
+ *     without one, where the bot posts for them, it stays in Zeke (the bot
+ *     never reacts); taking one's own back needs none.
+ *   With the bot off (`botOn` false, the default) the bot is never chosen
+ *   and every rule is as before it.
  * - Every new message gets its post job, and the consumer decides what can
  *   go: a reply whose thread is not in Slack fails with its reason, so the
  *   author is told. A message with files posts them with its text, one
@@ -57,10 +73,10 @@ const isSlackTs = (ts: string) => /^\d{1,12}\.\d{1,9}$/.test(ts);
  *   event of it, known by its files. An
  *   edit, a delete or a reaction gets one only for a message in Slack, or
  *   on its way ({@link isInSlack}).
- * - A job names the message and the author's Slack user at the write; the
- *   consumer reads the text and the reaction from Zeke when it runs, so the
- *   newest is what Slack gets, and posts only with that Slack user's
- *   token.
+ * - A job names the message and the Slack user it goes as at the write
+ *   (the author's, or the bot's); the consumer reads the text and the
+ *   reaction from Zeke when it runs, so the newest is what Slack gets, and
+ *   posts only with that Slack user's token ({@link findSlackJobToken}).
  * - A message's jobs run in order, and an author's posts in a link too
  *   ({@link claimSlackJobs} waits for every earlier one still out), at
  *   most {@link slackJobMaxAttempts} times. A message holds at most one
@@ -81,8 +97,10 @@ const isSlackTs = (ts: string) => /^\d{1,12}\.\d{1,9}$/.test(ts);
  * Exceptions to design decision 1, each acting only on our own rows: the
  * consumer's steps ({@link claimSlackJobs} to {@link mapSlackPost}) act
  * for nobody on the ids of our own job rows that our own queue message
- * carried; the echo checks take the `LinkedChannel` of a signed Slack
- * event, whose ids are lookup keys only. A Zeke write and Try again
+ * carried (a bot post's author's name, {@link findSlackJobAuthorName},
+ * by the author id the job holds); the echo checks take the
+ * `LinkedChannel` of a signed Slack event, whose ids are lookup keys
+ * only. A Zeke write and Try again
  * ({@link retrySlackJobs}) take the `ChannelAccess`.
  *
  * Lock order (the list in the header of `slackConnections.ts`): the jobs
@@ -94,11 +112,27 @@ const isSlackTs = (ts: string) => /^\d{1,12}\.\d{1,9}$/.test(ts);
  * Nothing here logs, or puts in an error, a text, a name or an id.
  */
 
-/** The writer's own Slack account is not connected, in a channel synced with Slack. */
+/**
+ * The writer has no Slack account to write with here, in a channel synced
+ * with Slack: their own is not connected, and Zeke Sync may not post for
+ * them. `postedAsYou`: an edit or a delete of a message Zeke posted to
+ * Slack with their own account, which only that account may change (given
+ * only where Zeke Sync posts for people without an account).
+ */
 export class SlackAccountNeeded extends Schema.TaggedError<
   SlackAccountNeeded,
   { readonly brand: unique symbol }
->()("SlackAccountNeeded", {}) {}
+>()("SlackAccountNeeded", { postedAsYou: Schema.Boolean }) {}
+
+/**
+ * An edit or a delete of a message posted through the Zeke Sync bot while
+ * the bot is off (`SLACK_BOT=off`, after a rollback): only the bot may
+ * change it in Slack, so Zeke refuses it before changing anything.
+ */
+export class SlackBotPostOff extends Schema.TaggedError<
+  SlackBotPostOff,
+  { readonly brand: unique symbol }
+>()("SlackBotPostOff", {}) {}
 
 /** A message or an edit longer than `slackTextMaxLength`, in a channel synced with Slack. */
 export class SlackTextTooLong extends Schema.TaggedError<
@@ -128,35 +162,80 @@ const filesEchoWaitSeconds = 120;
 /** How long after Slack shared a post's files its event is still taken for it. */
 const filesEchoKeepHours = 24;
 
+/** Who a write's job goes as: the author's own account, or the Zeke Sync bot (`slackPosters`). */
+export type SlackPoster = (typeof slackOutboundPosters)[number];
+
+/** Who a job goes as, and as which Slack user: the author's own, or the bot's. */
+export interface SlackPostAs {
+  readonly poster: SlackPoster;
+  readonly slackUserId: string;
+}
+
+/** What kind of member writes: a person, or (later) an agent, which always goes through the bot. */
+export type SlackAuthorKind = "person" | "agent";
+
+/** The Zeke Sync bot of a channel synced with Slack, as a write reads it. */
+export interface SlackSyncBot {
+  /** The bot's Slack user, stored since its approval (kept once its token went). */
+  readonly slackUserId: string;
+  /** Approved and its token kept (`bot_state` `ready`). */
+  readonly ready: boolean;
+  /**
+   * It may post here now: ready, and in the Slack channel (as written
+   * since its current approval), or the channel is public and nobody
+   * took it out (`bot_removed_at`), so a post's `not_in_channel` joins it.
+   */
+  readonly canPost: boolean;
+}
+
 /** A channel synced with Slack, as a Zeke write reads it under its channel's lock. */
 export interface SlackSync {
   readonly linkId: string;
   readonly slackChannelId: string;
   /** The writer's own connected Slack user there, or `null` for none. */
   readonly slackUserId: string | null;
+  /**
+   * Zeke Sync posts for people without an account (`SLACK_BOT=on`, the
+   * server's switch, which the write is handed). With it off every rule
+   * here is as before the bot: the bot is never chosen.
+   */
+  readonly botOn: boolean;
+  /** With {@link botOn}: the workspace's bot, or `null` for none. Always `null` with it off. */
+  readonly bot: SlackSyncBot | null;
 }
 
 /**
- * Whether the channel `scope` names is synced with Slack now, and the
- * writer's (`scope.userId`) own connected Slack user, inside a write's
- * transaction after the channel's lock (a link or an unlink of an existing
- * channel takes that lock too, so the answer holds for the write). One
- * statement through the active links' unique index on the channel and the
- * primary keys of the workspace's connection, its Slack channel and the
- * writer's account. `undefined` for a channel not synced, which costs only
- * the index probe that finds no link.
+ * Whether the channel `scope` names is synced with Slack now, the
+ * writer's (`scope.userId`) own connected Slack user, and with `botOn`
+ * the workspace's Zeke Sync bot and whether it may post in the channel,
+ * inside a write's transaction after the channel's lock (a link or an
+ * unlink of an existing channel takes that lock too, so the answer holds
+ * for the write). One statement through the active links' unique index on
+ * the channel and the primary keys of the workspace's connection, its
+ * Slack channel and the writer's account. `undefined` for a channel not
+ * synced, which costs only the index probe that finds no link.
  */
 export const slackSyncOf = (
   tx: Transaction,
   scope: ChannelScope,
+  options: { readonly botOn?: boolean } = {},
 ): Effect.Effect<SlackSync | undefined, DatabaseError> =>
   tx
     .execute<{
       readonly link_id: string;
       readonly slack_channel_id: string;
       readonly slack_user_id: string | null;
+      readonly bot_user_id: string | null;
+      readonly bot_ready: boolean;
+      readonly bot_can_post: boolean;
     }>(
-      sql`select link.id as link_id, link.slack_channel_id, account.slack_user_id
+      sql`select link.id as link_id, link.slack_channel_id, account.slack_user_id,
+          connected.bot_user_id, connected.bot_state = 'ready' as bot_ready,
+          (connected.bot_state = 'ready' and (
+            (slack_channel.bot_member
+              and coalesce(slack_channel.bot_member_marked_at >= connected.bot_approved_at, false))
+            or (not slack_channel.is_private and slack_channel.bot_removed_at is null)
+          )) as bot_can_post
         from slack_links as link
         join slack_workspaces as connected
           on connected.workspace_id = link.workspace_id and connected.status = 'connected'
@@ -181,69 +260,214 @@ export const slackSyncOf = (
     )
     .pipe(
       Effect.mapError(toDatabaseError),
-      Effect.map(([row]) =>
-        row === undefined
-          ? undefined
-          : {
-              linkId: row.link_id,
-              slackChannelId: row.slack_channel_id,
-              slackUserId: row.slack_user_id,
-            },
-      ),
+      Effect.map(([row]) => {
+        if (row === undefined) {
+          return undefined;
+        }
+        const botOn = options.botOn === true;
+        const sync: SlackSync = {
+          linkId: row.link_id,
+          slackChannelId: row.slack_channel_id,
+          slackUserId: row.slack_user_id,
+          botOn,
+          bot:
+            botOn && row.bot_user_id !== null
+              ? {
+                  slackUserId: row.bot_user_id,
+                  ready: row.bot_ready,
+                  canPost: row.bot_can_post,
+                }
+              : null,
+        };
+        return sync;
+      }),
     );
 
 /**
- * The check every Zeke write in a synced channel passes: the writer's own
- * Slack account connected ({@link SlackAccountNeeded}). Answers their
- * Slack user.
+ * Who a new post goes as, decided once, in the write's transaction, and
+ * kept on its job: a person with their own Slack account connected goes
+ * as themselves; anyone else (and an agent, always) through the Zeke Sync
+ * bot under their Zeke name, when it may post in the channel
+ * ({@link SlackSyncBot.canPost}); otherwise {@link SlackAccountNeeded}.
+ * With the bot off the bot is never chosen.
  */
-export const checkSlackAccount = (sync: SlackSync): Effect.Effect<string, SlackAccountNeeded> =>
-  sync.slackUserId === null
-    ? Effect.fail(new SlackAccountNeeded())
-    : Effect.succeed(sync.slackUserId);
+export const chooseSlackPoster = (
+  authorKind: SlackAuthorKind,
+  sync: SlackSync,
+): Effect.Effect<SlackPostAs, SlackAccountNeeded> => {
+  const as = posterFor(authorKind, sync);
+  return as === null
+    ? Effect.fail(new SlackAccountNeeded({ postedAsYou: false }))
+    : Effect.succeed(as);
+};
+
+/** The writer's own connected account as who a job goes as, or `null` for none. */
+const ownPostAs = (sync: SlackSync): SlackPostAs | null =>
+  sync.slackUserId === null ? null : { poster: "person", slackUserId: sync.slackUserId };
+
+/** The Zeke Sync bot as who a job goes as, while it may post in the channel; else `null`. */
+const botPostAs = (sync: SlackSync): SlackPostAs | null =>
+  sync.bot !== null && sync.bot.canPost
+    ? { poster: "bot", slackUserId: sync.bot.slackUserId }
+    : null;
+
+/** {@link chooseSlackPoster}'s rule: `null` where nobody may post. */
+const posterFor = (authorKind: SlackAuthorKind, sync: SlackSync): SlackPostAs | null =>
+  (authorKind === "person" ? ownPostAs(sync) : null) ?? botPostAs(sync);
+
+/** A text of at most `slackTextMaxLength` characters written as Slack's, or {@link SlackTextTooLong}. */
+export const checkSlackLength = (text: string): Effect.Effect<void, SlackTextTooLong> =>
+  text.length > slackTextMaxLength || slackLengthOf(text) > slackTextMaxLength
+    ? Effect.fail(new SlackTextTooLong())
+    : Effect.void;
 
 /**
- * {@link checkSlackAccount}, and for a message or an edit, a text of at
- * most `slackTextMaxLength` characters written as Slack's
- * ({@link SlackTextTooLong}, `slackLengthOf`), so a message Slack
- * would refuse is refused before it shows.
+ * The check of a new message in a synced channel: who posts it
+ * ({@link chooseSlackPoster}), then a text of at most
+ * `slackTextMaxLength` characters written as Slack's
+ * ({@link SlackTextTooLong}, `slackLengthOf`), so a message Slack would
+ * refuse is refused before it shows.
  */
-export const checkSlackWrite = (
+export const checkSlackPost = (
   sync: SlackSync,
   text: string,
-): Effect.Effect<string, SlackAccountNeeded | SlackTextTooLong> =>
-  checkSlackAccount(sync).pipe(
-    Effect.flatMap((slackUserId) =>
-      text.length > slackTextMaxLength || slackLengthOf(text) > slackTextMaxLength
-        ? Effect.fail(new SlackTextTooLong())
-        : Effect.succeed(slackUserId),
-    ),
-  );
+  authorKind: SlackAuthorKind = "person",
+): Effect.Effect<SlackPostAs, SlackAccountNeeded | SlackTextTooLong> =>
+  chooseSlackPoster(authorKind, sync).pipe(Effect.tap(() => checkSlackLength(text)));
+
+/**
+ * The statement of {@link slackPosterOf}, for its plan test: the map's
+ * unique index on the message, then `slack_outbound_message_idx`.
+ */
+export const slackPosterStatement = (scope: ChannelScope, messageId: string) =>
+  sql`select coalesce(
+      (select coalesce(mapped.posted_by, 'person') from slack_messages as mapped
+        where mapped.message_id = ${messageId}::uuid),
+      (select job.poster from ${slackOutbound} as job
+        where job.message_id = ${messageId}::uuid
+          and job.channel_id = ${scope.channelId}::uuid
+          and job.kind = 'post'
+          and job.state in ('queued', 'posting', 'unknown', 'done')
+        order by job.created_at desc
+        limit 1)
+    ) as poster`;
+
+/**
+ * Who posted message `messageId` to Slack, when it is there or on its way
+ * ({@link isInSlack}): the map's `posted_by` (`person` for a row from
+ * Slack, or one written before it), else its newest post's `poster` while
+ * not given up. `undefined` for a message not in Slack. One statement
+ * ({@link slackPosterStatement}).
+ */
+const slackPosterOf = (
+  tx: Transaction,
+  scope: ChannelScope,
+  messageId: string,
+): Effect.Effect<SlackPoster | undefined, DatabaseError> =>
+  tx
+    .execute<{ readonly poster: string | null }>(slackPosterStatement(scope, messageId), "objects")
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map(([row]) =>
+        row?.poster === "bot" ? "bot" : row?.poster === "person" ? "person" : undefined,
+      ),
+    );
+
+/** Who an edit or a delete in a synced channel goes as, and whether its message is in Slack. */
+export interface SlackChange {
+  /**
+   * Who changes it in Slack: the token that posted it. `null`: the writer
+   * has no account, the message is not in Slack, and Zeke Sync may post
+   * for them here, so the change is Zeke's alone, as a message of theirs
+   * that never reached Slack.
+   */
+  readonly as: SlackPostAs | null;
+  /** The message is in Slack or on its way: the change gets its job. */
+  readonly inSlack: boolean;
+}
+
+/**
+ * The check of an edit or a delete of message `messageId` (its Slack
+ * author `slackAuthorId`, for a message from Slack) in a synced channel:
+ * it goes with the token that posted it ({@link slackPosterOf}).
+ *
+ * - With the bot off: a message the bot posted is refused
+ *   ({@link SlackBotPostOff}: only the bot may change it); any other goes
+ *   with the writer's own account, as before the bot
+ *   ({@link SlackAccountNeeded} without one).
+ * - A message the bot posted: the bot, even once its author connected
+ *   their own account (Slack lets only the bot change it). Its job fails
+ *   `bot` when the bot cannot act by then.
+ * - A message posted as its author, or from Slack: their own account;
+ *   without one, {@link SlackAccountNeeded} with `postedAsYou`.
+ * - A message not in Slack: their own account when connected; else,
+ *   where the bot may post for them, Zeke's alone (`as: null`); else
+ *   {@link SlackAccountNeeded}.
+ */
+export const checkSlackChange = (
+  tx: Transaction,
+  scope: ChannelScope,
+  sync: SlackSync,
+  input: { readonly messageId: string; readonly fromSlack: boolean },
+): Effect.Effect<SlackChange, SlackAccountNeeded | SlackBotPostOff | DatabaseError> =>
+  Effect.gen(function* () {
+    const posted = input.fromSlack ? "person" : yield* slackPosterOf(tx, scope, input.messageId);
+    const inSlack = posted !== undefined;
+    const own = ownPostAs(sync);
+    if (!sync.botOn) {
+      // A bot post (which only exists once the bot was on): only the bot
+      // changes it, so nothing changes while it is off.
+      if (posted === "bot") {
+        return yield* new SlackBotPostOff();
+      }
+      if (own === null) {
+        return yield* new SlackAccountNeeded({ postedAsYou: false });
+      }
+      return { as: own, inSlack };
+    }
+    if (posted === "bot" && sync.bot !== null) {
+      return { as: { poster: "bot", slackUserId: sync.bot.slackUserId }, inSlack };
+    }
+    if (own !== null) {
+      return { as: own, inSlack };
+    }
+    if (posted === "person") {
+      return yield* new SlackAccountNeeded({ postedAsYou: true });
+    }
+    if (posted === undefined && botPostAs(sync) !== null) {
+      return { as: null, inSlack };
+    }
+    return yield* new SlackAccountNeeded({ postedAsYou: false });
+  });
+
+/**
+ * Who a reaction in a synced channel goes as: the writer's own account
+ * (taking one back needs none: without one it changes Zeke only). Adding
+ * one without an account is Zeke's alone (`null`: no job, no refusal)
+ * where Zeke Sync may post for them; the bot never reacts. Otherwise
+ * {@link SlackAccountNeeded}, as before the bot.
+ */
+export const slackReactionAs = (
+  sync: SlackSync,
+  on: boolean,
+): Effect.Effect<SlackPostAs | null, SlackAccountNeeded> => {
+  const own = ownPostAs(sync);
+  if (own !== null) {
+    return Effect.succeed(own);
+  }
+  if (!on || botPostAs(sync) !== null) {
+    return Effect.succeed(null);
+  }
+  return Effect.fail(new SlackAccountNeeded({ postedAsYou: false }));
+};
 
 /**
  * Whether message `messageId` is in Slack or on its way there: the map
  * holds it (written in Slack, or posted from Zeke), or a post of it is not
- * given up. One statement through the map's unique index on the message
- * and `slack_outbound_message_idx`.
+ * given up. The one rule, {@link slackPosterOf}: someone posted it.
  */
 export const isInSlack = (tx: Transaction, scope: ChannelScope, messageId: string) =>
-  tx
-    .execute<{ readonly in_slack: boolean }>(
-      sql`select exists (
-          select 1 from slack_messages as mapped where mapped.message_id = ${messageId}::uuid
-        ) or exists (
-          select 1 from ${slackOutbound} as job
-          where job.message_id = ${messageId}::uuid
-            and job.channel_id = ${scope.channelId}::uuid
-            and job.kind = 'post'
-            and job.state in ('queued', 'posting', 'unknown', 'done')
-        ) as in_slack`,
-      "objects",
-    )
-    .pipe(
-      Effect.mapError(toDatabaseError),
-      Effect.map(([row]) => row?.in_slack === true),
-    );
+  slackPosterOf(tx, scope, messageId).pipe(Effect.map((poster) => poster !== undefined));
 
 /**
  * Whether the Slack person `slackAuthorId` (a message's Slack author) is
@@ -267,8 +491,9 @@ export const isSlackAuthor = (
 
 /**
  * Inserts the job of a Zeke write, inside its transaction after its
- * message is written, and answers its id. `slackUserId` is the writer's
- * own Slack user, which {@link checkSlackWrite} answered.
+ * message is written, and answers its id. `as` is who it goes as, which
+ * {@link checkSlackPost}, {@link checkSlackChange} or
+ * {@link slackReactionAs} answered.
  */
 export const queueSlackJob = (
   tx: Transaction,
@@ -276,7 +501,7 @@ export const queueSlackJob = (
   sync: SlackSync,
   input: {
     readonly messageId: string;
-    readonly slackUserId: string;
+    readonly as: SlackPostAs;
     readonly kind: "post" | "edit" | "delete" | "reaction";
     readonly emoji?: string;
   },
@@ -289,7 +514,8 @@ export const queueSlackJob = (
       linkId: sync.linkId,
       messageId: input.messageId,
       userId: scope.userId,
-      slackUserId: input.slackUserId,
+      slackUserId: input.as.slackUserId,
+      poster: input.as.poster,
       kind: input.kind,
       emoji: input.kind === "reaction" ? (input.emoji ?? null) : null,
     })
@@ -312,6 +538,8 @@ export interface SlackJob {
   readonly messageId: string;
   readonly userId: string;
   readonly slackUserId: string;
+  /** Who it goes as: the author's own token, or the Zeke Sync bot's under their name. */
+  readonly poster: SlackPoster;
   readonly kind: "post" | "edit" | "delete" | "reaction";
   readonly emoji: string | null;
   /** The state it was claimed in: `posting` or `unknown` when an earlier call may have gone. */
@@ -319,6 +547,8 @@ export interface SlackJob {
   readonly attempts: number;
   readonly postingAt: Date | null;
   readonly sentText: string | null;
+  /** For a bot post whose call may be out: the name it carried. */
+  readonly sentUsername: string | null;
   readonly threadTs: string | null;
   /** The author pressed Try again since its last call (`author_retried`). */
   readonly authorRetried: boolean;
@@ -370,12 +600,14 @@ const jobColumns = {
   messageId: slackOutbound.messageId,
   userId: slackOutbound.userId,
   slackUserId: slackOutbound.slackUserId,
+  poster: slackOutbound.poster,
   kind: slackOutbound.kind,
   emoji: slackOutbound.emoji,
   state: slackOutbound.state,
   attempts: slackOutbound.attempts,
   postingAt: slackOutbound.postingAt,
   sentText: slackOutbound.sentText,
+  sentUsername: slackOutbound.sentUsername,
   threadTs: slackOutbound.threadTs,
   authorRetried: slackOutbound.authorRetried,
   retriedAt: slackOutbound.retriedAt,
@@ -398,12 +630,14 @@ const toSlackJob = (
   messageId: row.messageId,
   userId: row.userId,
   slackUserId: row.slackUserId,
+  poster: row.poster,
   kind: row.kind,
   emoji: row.emoji,
   state: row.state === "posting" || row.state === "unknown" ? row.state : "queued",
   attempts: row.attempts,
   postingAt: row.postingAt,
   sentText: row.sentText,
+  sentUsername: row.sentUsername,
   threadTs: row.threadTs,
   authorRetried: row.authorRetried,
   retried: row.retriedAt !== null,
@@ -553,19 +787,58 @@ export const nextWaitingSlackPost = (
     return row?.id;
   }).pipe(Effect.withSpan("nextWaitingSlackPost"));
 
+/** The stored token a job calls Slack with, and whose it is. */
+export type SlackJobToken =
+  | { readonly kind: "person"; readonly token: EncryptedSlackToken }
+  | { readonly kind: "bot"; readonly slackTeamId: string; readonly token: EncryptedSlackToken };
+
 /**
- * The author's own stored Slack token for `job`: their account in the
- * job's workspace, while connected and still the job's Slack user (never
- * another Slack user's, even should the person have connected another
- * account since), of the Slack workspace connected now (never a token of
- * another company's Slack the person used before). `undefined` otherwise.
- * One lookup by each primary key.
+ * The stored Slack token `job` calls Slack with, of the Slack workspace
+ * connected now (never a token of another company's Slack the person
+ * used before). `undefined` otherwise. One lookup by each primary key.
+ *
+ * - A job as its author (`poster` `person`): the author's own account in
+ *   the job's workspace, while connected and still the job's Slack user
+ *   (never another Slack user's, even should the person have connected
+ *   another account since).
+ * - A job of the Zeke Sync bot: the workspace's bot token, while the bot
+ *   is ready and still the job's Slack user (`bot_user_id`), never a
+ *   person's token.
  */
 export const findSlackJobToken = (
   job: SlackJob,
-): Effect.Effect<EncryptedSlackToken | undefined, DatabaseError, Database> =>
+): Effect.Effect<SlackJobToken | undefined, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
+    if (job.poster === "bot") {
+      const [bot] = yield* drizzle
+        .select({
+          slackTeamId: slackWorkspaces.slackTeamId,
+          ciphertext: slackWorkspaces.botTokenCiphertext,
+          iv: slackWorkspaces.botTokenIv,
+          keyVersion: slackWorkspaces.botTokenKeyVersion,
+        })
+        .from(slackWorkspaces)
+        .where(
+          and(
+            eq(slackWorkspaces.workspaceId, job.workspaceId),
+            eq(slackWorkspaces.status, "connected"),
+            eq(slackWorkspaces.botState, "ready"),
+            eq(slackWorkspaces.botUserId, job.slackUserId),
+          ),
+        )
+        .pipe(Effect.mapError(toDatabaseError));
+      return bot === undefined ||
+        bot.ciphertext === null ||
+        bot.iv === null ||
+        bot.keyVersion === null
+        ? undefined
+        : {
+            kind: "bot" as const,
+            slackTeamId: bot.slackTeamId,
+            token: { ciphertext: bot.ciphertext, iv: bot.iv, keyVersion: bot.keyVersion },
+          };
+    }
     const [row] = yield* drizzle
       .select({
         ciphertext: slackAccounts.tokenCiphertext,
@@ -595,8 +868,31 @@ export const findSlackJobToken = (
       row.iv === null ||
       row.keyVersion === null
       ? undefined
-      : { ciphertext: row.ciphertext, iv: row.iv, keyVersion: row.keyVersion };
+      : {
+          kind: "person" as const,
+          token: { ciphertext: row.ciphertext, iv: row.iv, keyVersion: row.keyVersion },
+        };
   }).pipe(Effect.withSpan("findSlackJobToken"));
+
+/**
+ * The Zeke name of `job`'s author (`users.name`), which a bot post
+ * carries as its `username` once made safe (`slackBotUsername`), or
+ * `undefined` for an account gone. One lookup by the primary key. Acts
+ * for nobody, as every consumer step does, on the author id our own job
+ * row holds.
+ */
+export const findSlackJobAuthorName = (
+  job: SlackJob,
+): Effect.Effect<string | undefined, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .select({ name: users.name })
+      .from(users)
+      .where(eq(users.id, job.userId))
+      .pipe(Effect.mapError(toDatabaseError));
+    return row?.name;
+  }).pipe(Effect.withSpan("findSlackJobAuthorName"));
 
 /**
  * The {@link LinkedChannel} a job writes to, by the rules of
@@ -852,6 +1148,8 @@ export const startSlackPosting = (
     readonly reactionOn: boolean | null;
     /** The call shares the post's uploaded files (`files.completeUploadExternal`). */
     readonly sharesFiles?: boolean;
+    /** A bot post's name (`username`), kept as its sent text is. */
+    readonly sentUsername?: string | null;
   },
 ): Effect.Effect<boolean, DatabaseError, Database> =>
   Effect.gen(function* () {
@@ -863,6 +1161,7 @@ export const startSlackPosting = (
         postingAt: sql`now()`,
         shareMayHaveGone: input.sharesFiles === true,
         sentText: input.sentText,
+        sentUsername: input.sentUsername ?? null,
         threadTs: input.threadTs !== null && isSlackTs(input.threadTs) ? input.threadTs : null,
         slackTs: input.slackTs !== null && isSlackTs(input.slackTs) ? input.slackTs : null,
         reactionOn: input.reactionOn,
@@ -992,7 +1291,13 @@ export const settleSlackJob = (
     if (outcome.kind === "done" || outcome.kind === "skipped") {
       const end = drizzle
         .update(slackOutbound)
-        .set({ state: outcome.kind, doneAt: sql`now()`, leaseUntil: null, sentText: null })
+        .set({
+          state: outcome.kind,
+          doneAt: sql`now()`,
+          leaseUntil: null,
+          sentText: null,
+          sentUsername: null,
+        })
         .where(mine)
         .pipe(Effect.mapError(toDatabaseError));
       if (!job.retried) {
@@ -1007,7 +1312,13 @@ export const settleSlackJob = (
           const visibility = yield* lockChannelRow(tx, job.workspaceId, job.channelId);
           yield* tx
             .update(slackOutbound)
-            .set({ state: outcome.kind, doneAt: sql`now()`, leaseUntil: null, sentText: null })
+            .set({
+              state: outcome.kind,
+              doneAt: sql`now()`,
+              leaseUntil: null,
+              sentText: null,
+              sentUsername: null,
+            })
             .where(mine)
             .pipe(Effect.mapError(toDatabaseError));
           const settled: SlackJobSettled = {
@@ -1084,6 +1395,10 @@ export const settleSlackJob = (
               ? sql`case when ${slackOutbound.postingAt} is not null
                   then ${slackOutbound.sentText} end`
               : null,
+            sentUsername: mayHaveGone
+              ? sql`case when ${slackOutbound.postingAt} is not null
+                  then ${slackOutbound.sentUsername} end`
+              : null,
             // Likewise for a share of files: kept only while it may have gone.
             shareMayHaveGone: mayHaveGone ? sql`${slackOutbound.shareMayHaveGone}` : false,
           })
@@ -1129,6 +1444,7 @@ export const mapSlackPost = (
           slackChannelId: input.slackChannelId,
           slackTs: input.slackTs,
           messageId: job.messageId,
+          postedBy: job.poster,
         });
         // Slack's event for it may have been adopted first, with this `ts`.
         const mapped =
@@ -1158,6 +1474,7 @@ export const mapSlackPost = (
             doneAt: sql`now()`,
             leaseUntil: null,
             sentText: null,
+            sentUsername: null,
           })
           .where(claimedAs(job))
           .pipe(Effect.mapError(toDatabaseError));
@@ -1179,15 +1496,17 @@ const insertMapRow = (
     readonly slackChannelId: string;
     readonly slackTs: string;
     readonly messageId: string;
+    /** Whose token posted it, so its edits and deletes go with the same. */
+    readonly postedBy: SlackPoster;
   },
 ) =>
   tx
     .execute<{ readonly slack_ts: string }>(
       sql`insert into slack_messages
           (workspace_id, slack_channel_id, channel_id, slack_ts, message_id, origin,
-            version_ts)
+            version_ts, posted_by)
         select ${row.workspaceId}::uuid, ${row.slackChannelId}, ${row.channelId}::uuid,
-          ${row.slackTs}, ${row.messageId}::uuid, 'zeke', ${row.slackTs}
+          ${row.slackTs}, ${row.messageId}::uuid, 'zeke', ${row.slackTs}, ${row.postedBy}
         where exists (
           select 1 from slack_channels as slack_channel
           where slack_channel.workspace_id = ${row.workspaceId}::uuid
@@ -1273,6 +1592,10 @@ export interface SlackPostOut {
   readonly messageId: string;
   /** The Slack text it sent; `null` for a post of files Slack shared, known by its files. */
   readonly sentText: string | null;
+  /** Who it went as: the bot's posts are listed by the bot's Slack user. */
+  readonly poster: SlackPoster;
+  /** For a bot post: the name it carried (`username`), which Slack's event of it shows. */
+  readonly sentUsername: string | null;
   readonly threadTs: string | null;
   /** Seconds since its call started. */
   readonly ageSeconds: number;
@@ -1305,6 +1628,8 @@ export const listSlackPostsOut = (
         id: slackOutbound.id,
         messageId: slackOutbound.messageId,
         sentText: slackOutbound.sentText,
+        poster: slackOutbound.poster,
+        sentUsername: slackOutbound.sentUsername,
         threadTs: slackOutbound.threadTs,
         ageSeconds: sql<number>`extract(epoch from (now() - ${slackOutbound.postingAt}))`.mapWith(
           Number,
@@ -1374,6 +1699,7 @@ export const adoptSlackPost = (
           tx
             .select({
               messageId: slackOutbound.messageId,
+              poster: slackOutbound.poster,
               state: slackOutbound.state,
               retriedAt: slackOutbound.retriedAt,
             })
@@ -1400,6 +1726,7 @@ export const adoptSlackPost = (
           slackChannelId: linked.slackChannelId,
           slackTs: input.slackTs,
           messageId: job.messageId,
+          postedBy: job.poster,
         });
         if (!mapped) {
           return none;
@@ -1413,6 +1740,7 @@ export const adoptSlackPost = (
             doneAt: sql`now()`,
             leaseUntil: null,
             sentText: null,
+            sentUsername: null,
           })
           .where(eq(slackOutbound.id, input.jobId))
           .pipe(Effect.mapError(toDatabaseError));
@@ -1550,19 +1878,36 @@ export interface SlackJobsRetried {
 
 /**
  * Try again, for the person's own jobs of message `messageId` that failed:
- * each is queued again from its first attempt, as their Slack user now,
- * and the message takes the channel's next change, so their app reads the
- * line gone. In one transaction after `lockChannel`, only in a channel
- * still synced with Slack and with the person's own account connected
- * ({@link SlackAccountNeeded} otherwise). Nothing failed: nothing changes.
+ * each is queued again from its first attempt, and the message takes the
+ * channel's next change, so their app reads the line gone. In one
+ * transaction after `lockChannel`, only in a channel still synced with
+ * Slack, and only for someone who can write there now: their own account
+ * connected, or, with `botOn`, Zeke Sync able to post for them
+ * ({@link SlackAccountNeeded} otherwise). Nothing failed: nothing
+ * changes.
  *
- * A post whose call may have gone under another Slack user than the
- * person's now is not tried again: its read would look for the wrong
- * user's message and post it twice. It stays failed as `other-account`,
- * which the window says; connected again as that Slack user, Try again
- * takes it as any other.
+ * Who each goes as:
+ *
+ * - A post that never went decides again, as a new one does
+ *   ({@link chooseSlackPoster}): as the person once they connected, else
+ *   through the bot.
+ * - A post one of whose calls may have gone keeps its poster: its read
+ *   would look for the wrong sender's message and post it twice. Gone as
+ *   another Slack user than the person's now, it stays failed as
+ *   `other-account`, which the window says (connected again as that
+ *   Slack user, Try again takes it as any other); gone as the bot, it
+ *   goes again only while that bot is ready, else it stays failed as
+ *   `bot`.
+ * - An edit, a delete or a reaction goes as it went: the bot's while it
+ *   is ready (else `bot`), the person's with their account now (else it
+ *   stays as it is).
+ *
+ * With the bot off everything goes as the person, as before the bot.
  */
-export const retrySlackJobs = (access: ChannelAccess, input: { readonly messageId: string }) =>
+export const retrySlackJobs = (
+  access: ChannelAccess,
+  input: { readonly messageId: string; readonly botOn?: boolean },
+) =>
   Effect.gen(function* () {
     const none: SlackJobsRetried = { ids: [], change: null };
     if (!uuidShape.test(input.messageId)) {
@@ -1572,11 +1917,13 @@ export const retrySlackJobs = (access: ChannelAccess, input: { readonly messageI
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         const { actor } = yield* lockChannel(tx, access, []);
-        const sync = yield* slackSyncOf(tx, access);
+        const sync = yield* slackSyncOf(tx, access, { botOn: input.botOn === true });
         if (sync === undefined) {
           return none;
         }
-        const slackUserId = yield* checkSlackAccount(sync);
+        if (posterFor("person", sync) === null) {
+          return yield* new SlackAccountNeeded({ postedAsYou: false });
+        }
         // Someone who may no longer post here takes back only their deletes,
         // as a delete needs no right to post.
         const mayPost = canPostInChannel({ isInChannel: actor.isInChannel });
@@ -1591,47 +1938,71 @@ export const retrySlackJobs = (access: ChannelAccess, input: { readonly messageI
         const mayHaveGone = sql`(${slackOutbound.kind} = 'post'
           and ${slackOutbound.postingAt} is not null
           and (${slackOutbound.sentText} is not null or ${slackOutbound.shareMayHaveGone}))`;
-        const mayHaveGoneAsAnother = sql`(${mayHaveGone}
-          and ${slackOutbound.slackUserId} <> ${slackUserId})`;
-        const heldBack = yield* tx
-          .update(slackOutbound)
-          .set({ failure: "other-account" })
-          .where(and(mine, mayHaveGoneAsAnother, sql`${slackOutbound.failure} <> 'other-account'`))
-          .returning({ id: slackOutbound.id })
-          .pipe(Effect.mapError(toDatabaseError));
-        const retried = yield* tx
-          .update(slackOutbound)
-          .set({
-            // A post one of whose calls may have gone looks in Slack first
-            // (its `posting_at` and `sent_text` kept), then posts, since its
-            // author asked.
-            state: sql`case when ${mayHaveGone} then 'unknown' else 'queued' end`,
-            failure: null,
-            attempts: 0,
-            nextTryAt: sql`now()`,
-            doneAt: null,
-            leaseUntil: null,
-            authorRetried: true,
-            retriedAt: sql`now()`,
-            // A post's uploads start afresh (Slack drops files never
-            // shared), unless its share's call may have gone (no answer of
-            // Slack to it): then `files.info` looks for those files first.
-            slackFileIds: sql`case when ${slackOutbound.shareMayHaveGone}
-              then ${slackOutbound.slackFileIds} else '{}'::text[] end`,
-            slackUserId,
-            linkId: sync.linkId,
-            // A post's read starts afresh over its whole window.
-            slackTs: null,
+        const failed = yield* tx
+          .select({
+            id: slackOutbound.id,
+            kind: slackOutbound.kind,
+            poster: slackOutbound.poster,
+            slackUserId: slackOutbound.slackUserId,
+            failure: slackOutbound.failure,
+            mayHaveGone: sql<boolean>`${mayHaveGone}`,
           })
-          .where(
-            and(
-              mine,
-              sql`not ${mayHaveGoneAsAnother}`,
-              mayPost ? undefined : eq(slackOutbound.kind, "delete"),
-            ),
-          )
-          .returning({ id: slackOutbound.id })
+          .from(slackOutbound)
+          .where(mine)
           .pipe(Effect.mapError(toDatabaseError));
+        const decided = failed.flatMap((job) => {
+          const decision = retryAs(job, sync);
+          // Someone who may no longer post here takes back only their
+          // deletes; what stays failed says why all the same.
+          return decision === undefined ||
+            (decision.kind === "retry" && !mayPost && job.kind !== "delete")
+            ? []
+            : [{ job, decision }];
+        });
+        const heldBack: Array<string> = [];
+        const retried: Array<string> = [];
+        for (const { job, decision } of decided) {
+          if (decision.kind === "held") {
+            if (job.failure === decision.failure) {
+              continue;
+            }
+            yield* tx
+              .update(slackOutbound)
+              .set({ failure: decision.failure })
+              .where(and(mine, eq(slackOutbound.id, job.id)))
+              .pipe(Effect.mapError(toDatabaseError));
+            heldBack.push(job.id);
+            continue;
+          }
+          yield* tx
+            .update(slackOutbound)
+            .set({
+              // A post one of whose calls may have gone looks in Slack first
+              // (its `posting_at` and `sent_text` kept), then posts, since its
+              // author asked.
+              state: sql`case when ${mayHaveGone} then 'unknown' else 'queued' end`,
+              failure: null,
+              attempts: 0,
+              nextTryAt: sql`now()`,
+              doneAt: null,
+              leaseUntil: null,
+              authorRetried: true,
+              retriedAt: sql`now()`,
+              // A post's uploads start afresh (Slack drops files never
+              // shared), unless its share's call may have gone (no answer of
+              // Slack to it): then `files.info` looks for those files first.
+              slackFileIds: sql`case when ${slackOutbound.shareMayHaveGone}
+                then ${slackOutbound.slackFileIds} else '{}'::text[] end`,
+              slackUserId: decision.as.slackUserId,
+              poster: decision.as.poster,
+              linkId: sync.linkId,
+              // A post's read starts afresh over its whole window.
+              slackTs: null,
+            })
+            .where(and(mine, eq(slackOutbound.id, job.id)))
+            .pipe(Effect.mapError(toDatabaseError));
+          retried.push(job.id);
+        }
         if (retried.length === 0 && heldBack.length === 0) {
           return none;
         }
@@ -1640,11 +2011,58 @@ export const retrySlackJobs = (access: ChannelAccess, input: { readonly messageI
           channelId: access.channelId,
           messageId: input.messageId,
         });
-        const done: SlackJobsRetried = { ids: retried.map((row) => row.id), change };
+        const done: SlackJobsRetried = { ids: retried, change };
         return done;
       }),
     );
   }).pipe(Effect.withSpan("retrySlackJobs"));
+
+/** What Try again does with one failed job: go again as `as`, or stay failed as `failure`. */
+type RetryDecision =
+  | { readonly kind: "retry"; readonly as: SlackPostAs }
+  | { readonly kind: "held"; readonly failure: (typeof slackOutboundFailures)[number] };
+
+/**
+ * Who one failed job goes as on Try again ({@link retrySlackJobs} says
+ * the rules), or why it stays failed; `undefined` leaves it as it is.
+ */
+const retryAs = (
+  job: {
+    readonly kind: "post" | "edit" | "delete" | "reaction";
+    readonly poster: SlackPoster;
+    readonly slackUserId: string;
+    readonly mayHaveGone: boolean;
+  },
+  sync: SlackSync,
+): RetryDecision | undefined => {
+  const own = ownPostAs(sync);
+  // The bot that made a job of the bot's, ready now: only it may finish it.
+  const sameBot =
+    sync.bot !== null && sync.bot.ready && sync.bot.slackUserId === job.slackUserId
+      ? ({ poster: "bot", slackUserId: sync.bot.slackUserId } as const)
+      : null;
+  if (job.kind === "post" && !job.mayHaveGone) {
+    // Decides again, as a new post: someone may post (Try again asked first).
+    const as = posterFor("person", sync);
+    return as === null ? undefined : { kind: "retry", as };
+  }
+  if (job.kind === "post") {
+    if (job.poster === "bot") {
+      return sameBot === null ? { kind: "held", failure: "bot" } : { kind: "retry", as: sameBot };
+    }
+    return own !== null && own.slackUserId === job.slackUserId
+      ? { kind: "retry", as: own }
+      : { kind: "held", failure: "other-account" };
+  }
+  if (job.poster === "bot") {
+    // Only that bot changes a bot post: with the bot off, or another bot,
+    // it stays failed as `bot`.
+    return sameBot === null || !sync.botOn
+      ? { kind: "held", failure: "bot" }
+      : { kind: "retry", as: sameBot };
+  }
+  return own === null ? undefined : { kind: "retry", as: own };
+};
 
 /**
  * At most `limit` jobs still to do that have been due for a while with no

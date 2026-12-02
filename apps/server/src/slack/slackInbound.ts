@@ -59,6 +59,7 @@ import {
 import { type SlackApi, type SlackCallFailure } from "./slackApi.ts";
 import { grantsEmails } from "./slackOAuth.ts";
 import { toPersonInput } from "./slackUsers.ts";
+import { isZekeSyncPost, senderOf, showsSentName } from "./zekeSyncPosts.ts";
 
 /**
  * The live queue's consumer: reads the Slack events the events address
@@ -313,6 +314,10 @@ export const SlackMessage = Schema.Struct({
   text: optionalText,
   user: optionalText,
   bot_id: optionalText,
+  /** The app that posted it, beside `bot_id`: the Zeke Sync bot's own posts carry ours. */
+  app_id: optionalText,
+  /** The name a bot post was given (`chat:write.customize`). */
+  username: optionalText,
   thread_ts: optionalText,
   /** Who edited it last and when: `ts` is the version of its text. */
   edited: Schema.optional(Schema.NullOr(Schema.Struct({ ts: optionalText, user: optionalText }))),
@@ -404,6 +409,10 @@ const slackFileIdsOf = (message: SlackMessage): ReadonlyArray<string> =>
   });
 
 const decodeMessage = Schema.decodeUnknownOption(SlackMessage);
+
+/** Whether `message` is a post of the workspace's own Zeke Sync bot (`isZekeSyncPost`). */
+const isOurs = (linked: LinkedChannel, message: SlackMessage) =>
+  isZekeSyncPost(linked.zekeSyncBot, senderOf(message));
 
 /**
  * A Slack text read into Zeke's Markdown (`slackText.ts`), each person it
@@ -905,13 +914,12 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
     message: SlackMessage,
     threadTs: string | null,
     attempts: number,
+    sender: { readonly slackUserId: string; readonly poster: "person" | "bot" },
   ): Effect.Effect<"adopted" | "none", RetryLater | GiveUp> =>
     Effect.gen(function* () {
-      const user = message.user ?? null;
-      if (user === null || (message.bot_id ?? null) !== null) {
-        return "none";
-      }
-      const out = yield* query(listSlackPostsOut(linked, user), attempts);
+      const out = (yield* query(listSlackPostsOut(linked, sender.slackUserId), attempts)).filter(
+        (post) => post.poster === sender.poster,
+      );
       if (out.length === 0) {
         return "none";
       }
@@ -925,8 +933,13 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         yield* query(findSlackPeopleNamed(linked, slackUserIdsIn(shownText)), attempts),
       );
       const fileIds = slackFileIdsOf(message);
+      const shownBy = senderOf(message);
       for (const post of out) {
         if (post.threadTs !== threadTs) {
+          continue;
+        }
+        // A bot post is one author's by the name it carried, when Slack shows it.
+        if (post.poster === "bot" && !showsSentName(post.sentUsername, shownBy)) {
           continue;
         }
         // A post of files is known by its files, which Slack's event carries
@@ -1015,6 +1028,26 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       if (threadTs !== null && !isLive(linked, threadTs)) {
         yield* holdForThread(linked, threadTs, attempts);
       }
+      // The Zeke Sync bot's own post is never a new message: it is the
+      // post of a Zeke message, adopted by its job when its answer is not
+      // back, else known already (or dropped: never written twice).
+      if (isOurs(linked, message)) {
+        const known = yield* query(findSlackMessages(linked, [message.ts]), attempts);
+        if (known.some((row) => !row.skipped)) {
+          return;
+        }
+        const botUserId = linked.zekeSyncBot?.botUserId ?? null;
+        const adopted =
+          botUserId !== null &&
+          (yield* ownPost(linked, message, threadTs, attempts, {
+            slackUserId: botUserId,
+            poster: "bot",
+          })) === "adopted";
+        if (!adopted) {
+          yield* Effect.logInfo("A Slack message Zeke Sync posted was not saved as a new message.");
+        }
+        return;
+      }
       if (origin.readFromSlack && !(yield* stillPublic(linked, attempts, origin))) {
         return;
       }
@@ -1035,7 +1068,15 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         yield* query(recordSkippedSlackMessage(linked, { slackTs: message.ts }), attempts);
         return;
       }
-      if ((yield* ownPost(linked, message, threadTs, attempts)) === "adopted") {
+      const user = message.user ?? null;
+      if (
+        user !== null &&
+        (message.bot_id ?? null) === null &&
+        (yield* ownPost(linked, message, threadTs, attempts, {
+          slackUserId: user,
+          poster: "person",
+        })) === "adopted"
+      ) {
         return;
       }
       const openInSlackUrl = hasInteractiveParts(message)
@@ -1176,6 +1217,15 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       if (message.subtype === "tombstone") {
         yield* remove(linked, message.ts, attempts);
         return;
+      }
+      // A change of a post Zeke made through the Zeke Sync bot (the map
+      // says so) is Zeke's edit, or Slack's own change of it: Zeke holds
+      // the text and files already.
+      if (isOurs(linked, message) && isSlackTs(message.ts)) {
+        const mapped = yield* query(findSlackMessages(linked, [message.ts]), attempts);
+        if (mapped.some((row) => row.postedByBot)) {
+          return;
+        }
       }
       yield* syncFiles(linked, message, previous, attempts);
       if (Option.isSome(previous) && slackTextOf(previous.value) === slackTextOf(message)) {

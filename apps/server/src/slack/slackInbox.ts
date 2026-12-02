@@ -57,12 +57,15 @@ export const makeSlackInbox = (deps: SlackInboxDeps) => {
     /**
      * A signed `message`, `reaction_added` or `reaction_removed` event of
      * Slack channel `slackChannelId`: stored only when that channel has an
-     * active link (a second delivery adds nothing) and handed to the live
-     * queue. Answers `false` only when the database failed.
+     * active link (a second delivery adds nothing, nor does the same
+     * message or reaction under another `event_id`: `dedupeKey`) and
+     * handed to the live queue. Answers `false` only when the database
+     * failed.
      */
     receiveEvent: (input: {
       readonly teamId: string;
       readonly slackChannelId: string;
+      readonly dedupeKey: string | null;
       readonly eventId: string;
       readonly eventType: string;
       readonly eventTime: number;

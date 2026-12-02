@@ -116,7 +116,7 @@ const makeDatabaseServices = (
       invites: Invites.fromDatabase(database, publicOrigin),
       channels: Channels.fromDatabase(database),
       conversations: Conversations.fromDatabase(database),
-      messages: Messages.fromDatabase(database),
+      messages: Messages.fromDatabase(database, { slackBot: slackSetUp?.botOn === true }),
       messageFiles: MessageFiles.fromDatabase(database),
       notificationSettings: NotificationSettings.fromDatabase(database),
       routingNotes: RoutingNotes.fromDatabase(database),
