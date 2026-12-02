@@ -923,11 +923,11 @@ describe("where files show", () => {
       }),
     ]);
     const list = await mainList();
-    // A first message under its day (102), its picture's 240 and the gap of 6.
-    expect(rowOf(list, "m-1").style.containIntrinsicSize).toBe("auto 348px");
-    // No line of text (64 less 22), a row of tiles (110), a card (56), two gaps.
+    // A first message under its day (94), its picture's 240 and the gap of 6.
+    expect(rowOf(list, "m-1").style.containIntrinsicSize).toBe("auto 340px");
+    // No line of text (56 less 22), a row of tiles (110), a card (56), two gaps.
     expect(rowOf(list, "m-2").style.containIntrinsicSize).toBe(
-      `auto ${64 - 22 + 6 + 110 + 6 + 56}px`,
+      `auto ${56 - 22 + 6 + 110 + 6 + 56}px`,
     );
   });
 
@@ -941,8 +941,8 @@ describe("where files show", () => {
     const row = rowOf(list, "m-2");
     // Its name shows, not only for screen readers.
     expect(within(row).getByText("Grace Hopper").classList.contains("sr-only")).toBe(false);
-    // A group's start with no line of text (64 less 22), its picture's 240 and the gap of 6.
-    expect(row.style.containIntrinsicSize).toBe(`auto ${64 - 22 + 6 + 240}px`);
+    // A group's start with no line of text (56 less 22), its picture's 240 and the gap of 6.
+    expect(row.style.containIntrinsicSize).toBe(`auto ${56 - 22 + 6 + 240}px`);
   });
 
   it("says how many files a copied history left behind, even with no text", async () => {

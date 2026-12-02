@@ -804,7 +804,13 @@ const MessageRow = memo(function MessageRow({
   // A message with files and no text draws no line of text.
   const showsText = text !== "" || pendingText !== null || edited !== null;
   const estimatedHeight =
-    (startsNew ? (dayLabel !== null ? 132 : 94) : dayLabel !== null ? 102 : startsGroup ? 64 : 22) -
+    (startsNew
+      ? (dayLabel !== null ? 112 : 74) + messageGroupGap
+      : dayLabel !== null
+        ? 82 + messageGroupGap
+        : startsGroup
+          ? 44 + messageGroupGap
+          : 22) -
     (showsText || isEditing ? 0 : 22) +
     filesHeight +
     slackFilesHeightOf(slackFileCount) +
@@ -840,11 +846,12 @@ const MessageRow = memo(function MessageRow({
       {/* The band of a message whose thread is open reaches over the row's
           padding, edge to edge, and leaves the day above out. It has 6
           pixels of its own above and below the message; a group's gap
-          stays outside it, the same 20 pixels in all. */}
+          stays outside it, the same 12 pixels in all
+          ({@link messageGroupGap}). */}
       <div
         className={cn(
           "relative flex gap-3",
-          startsGroup && (onBand ? "mt-3.5" : "pt-5"),
+          startsGroup && (onBand ? "mt-1.5" : "pt-3"),
           onBand && "-mx-6 bg-thread-tint px-6",
           isEditing ? "py-2" : threadIsOpen && "py-1.5",
           deleting && "opacity-60",
@@ -871,7 +878,7 @@ const MessageRow = memo(function MessageRow({
             <time
               dateTime={sentAt}
               className={cn(
-                "flex w-8 shrink-0 justify-end text-[11px]/[22px] whitespace-nowrap text-muted-foreground",
+                "flex w-8 shrink-0 justify-end text-[11px]/[22px] whitespace-nowrap text-message-meta",
                 hasBar ? "opacity-100" : "opacity-0",
               )}
             >
@@ -894,7 +901,7 @@ const MessageRow = memo(function MessageRow({
               ) : (
                 <SlackAuthorName author={slackAuthor} />
               )}
-              <time dateTime={sentAt} className="shrink-0 text-xs/[22px] text-muted-foreground">
+              <time dateTime={sentAt} className="shrink-0 text-xs/[22px] text-message-meta">
                 {when}
               </time>
             </p>
@@ -994,7 +1001,7 @@ const MessageRow = memo(function MessageRow({
               lastReplyAt={lastReplyAt}
               repliersKey={repliersKey}
               hasNew={hasNew}
-              onBand={threadIsOpen}
+              onBand={onBand}
               waiting={unsentWaiting}
               notSent={unsentNotSent}
               onOpenThread={onOpenThread}
@@ -1003,13 +1010,14 @@ const MessageRow = memo(function MessageRow({
         </div>
         {hasBar && !onBand ? (
           // The pointer's background, from 6 pixels above the message (in a
-          // group's gap) to its end, edge to edge, behind the row's content
-          // (the row is `isolate`). Not on the band, which keeps its tint.
+          // group's 12-pixel gap) to its end, edge to edge, behind the row's
+          // content (the row is `isolate`). Not on the band, which keeps its
+          // tint.
           <div
             aria-hidden="true"
             className={cn(
-              "absolute -inset-x-6 bottom-0 -z-10 bg-sidebar",
-              startsGroup ? "top-3.5" : "top-0",
+              "absolute -inset-x-6 bottom-0 -z-10 bg-message-hover",
+              startsGroup ? "top-1.5" : "top-0",
             )}
           />
         ) : null}
@@ -1023,7 +1031,7 @@ const MessageRow = memo(function MessageRow({
               threadIsOpen
                 ? "-top-3.5 right-5"
                 : startsGroup
-                  ? "top-0 -right-1"
+                  ? "-top-2 -right-1"
                   : "-top-3.5 -right-1"
             }
             openThreadId={openThreadId}
@@ -1222,6 +1230,22 @@ const slackNotSentHeight = 28;
 const noIds: ReadonlyArray<string> = [];
 
 /**
+ * The gap above the first message of an author's group, `pt-3` on the
+ * row. The hover background starts 6 pixels into it (`top-1.5`), and an
+ * open thread's band takes 6 of it as its own padding (`mt-1.5` with
+ * `py-1.5`): change those classes with it. The rows' estimates add it.
+ */
+const messageGroupGap = 12;
+
+/**
+ * The class of every list of message rows (the main list, the thread
+ * panel's parent, replies and unsent replies): a message's text is 15 on
+ * 22 (`--text-message` in `styles.css`), where the rest of the window
+ * keeps the body's 14.
+ */
+export const messageListClass = "text-message";
+
+/**
  * The height of {@link ReactionPills} in one line: 6 pixels above it and
  * its 26-pixel pills. Many reactions in a narrow column wrap, taller.
  */
@@ -1316,7 +1340,7 @@ function ThreadLine({
         )}
         {words.lastReply === null ? null : (
           <>
-            <span className="text-xs/5 text-muted-foreground group-hover/line:hidden group-focus-visible/line:hidden">
+            <span className="text-xs/5 text-message-meta group-hover/line:hidden group-focus-visible/line:hidden">
               {words.lastReply}
             </span>
             <span className="hidden text-xs/5 text-muted-foreground group-hover/line:inline group-focus-visible/line:inline">
@@ -1473,9 +1497,9 @@ const DeletedRow = memo(function DeletedRow({
 }) {
   const hasThreadLine =
     openThreadId !== null && (replyCount > 0 || unsentWaiting + unsentNotSent > 0);
-  // 20 above the group, the 32-pixel line, a day's 38, the line under it.
+  // The group's gap above, the 32-pixel line, a day's 38, the line under it.
   const estimatedHeight =
-    52 + (dayLabel !== null ? 38 : 0) + (hasThreadLine ? threadLineHeight : 0);
+    messageGroupGap + 32 + (dayLabel !== null ? 38 : 0) + (hasThreadLine ? threadLineHeight : 0);
   return (
     <li
       data-message-id={messageId}
@@ -1488,7 +1512,7 @@ const DeletedRow = memo(function DeletedRow({
       <div
         className={cn(
           "flex gap-3",
-          threadIsOpen ? "-mx-6 mt-3.5 bg-thread-tint px-6 py-1.5" : "pt-5",
+          threadIsOpen ? "-mx-6 mt-1.5 bg-thread-tint px-6 py-1.5" : "pt-3",
         )}
       >
         <span
@@ -1610,7 +1634,7 @@ const UnsentRow = memo(function UnsentRow({
   const reasonId = useId();
   return (
     <li data-status={status} className="px-6">
-      <div className={cn("flex gap-3", startsGroup && "pt-5")}>
+      <div className={cn("flex gap-3", startsGroup && "pt-3")}>
         {startsGroup ? (
           <InitialAvatar userId={authorId} name={authorName} />
         ) : (

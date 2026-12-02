@@ -12,6 +12,7 @@ import { useReleaseNotes } from "../lib/useReleaseNotes.ts";
 import { useSettings } from "../lib/useSettings.ts";
 import { useSlack } from "../lib/useSlack.ts";
 import { useUnread } from "../lib/useUnread.ts";
+import { useSidebarWidth } from "../lib/useSidebarWidth.ts";
 import { useUpdates } from "../lib/useUpdates.ts";
 import { useWorkspacePage } from "../lib/useWorkspacePage.ts";
 import { SlackInviteContext } from "./slack-profile.tsx";
@@ -26,6 +27,7 @@ import { Rail } from "./rail.tsx";
 import { SettingsPage } from "./settings-page.tsx";
 import { SettingsSidebar } from "./settings-sidebar.tsx";
 import { Sidebar, sidebarColumnClass } from "./sidebar.tsx";
+import { SidebarResizer } from "./sidebar-resizer.tsx";
 import { UpdateReady } from "./update-ready.tsx";
 import { UpdatedNotice } from "./updated-notice.tsx";
 
@@ -72,6 +74,7 @@ export function AppShell() {
   const slack = useSlack(settingsSection === "slack");
   const settingsOpen = settingsSection !== undefined;
   const [pastingInvite, setPastingInvite] = useState(false);
+  const sidebarWidth = useSidebarWidth();
   const pasteInvite = () => setPastingInvite(true);
   return (
     <div className="flex h-screen overflow-hidden">
@@ -98,7 +101,7 @@ export function AppShell() {
             unread={unread}
             onJoinWithCode={pasteInvite}
           />
-          <div className={sidebarColumnClass}>
+          <div className={sidebarColumnClass} style={{ width: sidebarWidth.width }}>
             <Sidebar
               ref={workspaceSidebar}
               hidden={settingsOpen}
@@ -123,6 +126,7 @@ export function AppShell() {
               updates={updates}
               onSeeWhatsNew={() => settings.open("updates", "release-notes")}
             />
+            <SidebarResizer sidebar={sidebarWidth} />
           </div>
         </div>
       </div>

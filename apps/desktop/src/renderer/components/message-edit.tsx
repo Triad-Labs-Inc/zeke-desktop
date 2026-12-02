@@ -281,7 +281,7 @@ export function EditedMark({ editedAt }: { editedAt: string }) {
       }}
     >
       <TooltipTrigger
-        render={<Button variant="inline" size="inline" className="text-xs text-muted-foreground" />}
+        render={<Button variant="inline" size="inline" className="text-xs text-message-meta" />}
       >
         (edited)
       </TooltipTrigger>

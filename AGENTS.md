@@ -181,10 +181,19 @@ A pnpm workspace run by Turborepo.
   `windowClosing.ts`, what closing the window does; `macOptionsIpc.ts`,
   the window's calls; `electronServices.ts`, the login item and the
   window). `src/main/composer` is the message box's choices on this
-  computer, its formatting row shown or hidden, the emoji used last and
+  computer, its formatting row shown or hidden (hidden until the person
+  shows it; `formattingChosen` in the file says a `true` is their own
+  choice), the emoji used last and
   the bar's quick reactions (`ComposerChoices.ts` with its file;
   `composerChoicesIpc.ts`, the window's calls; `electronServices.ts`,
-  the window). `src/main/attachments`
+  the window). `src/main/windowLayout` is the window's layout on this
+  computer, in `window.json`: where the window opens (`windowBounds.ts`,
+  the rules: filling the screen the first time, then where it was last,
+  held inside a display that is still there), the sidebar's width
+  (`src/sidebarWidth.ts`, its limits and the page argument that carries
+  it before the first paint, as `src/titleBar.ts` does), the file
+  (`WindowLayout.ts`), the window's call (`windowLayoutIpc.ts`) and
+  `electronServices.ts` (`screen` and the window's moves). `src/main/attachments`
   is the files attached in the message boxes, uploaded as they are
   attached and sent with the message (`attachmentLists.ts`, the rules;
   `Attachments.ts`, the state, the uploads and the send;
@@ -285,7 +294,10 @@ A pnpm workspace run by Turborepo.
   the sidebar's `update-ready.tsx` and the account menu use it). The
   workspace's sidebar and main column stay mounted, `hidden`,
   underneath, so code in them that measures layout must cope with a
-  size of 0 (`isLaidOut` in `useListScroll.ts`).
+  size of 0 (`isLaidOut` in `useListScroll.ts`). The sidebar column's
+  width is `lib/useSidebarWidth.ts`, changed by its edge,
+  `sidebar-resizer.tsx` (a separator that takes a drag and the arrow
+  keys).
 - `release-notes/`: one notes file per released version; the app bundles
   them and each release publishes them. Their format is the header of
   `packages/shared/src/releaseNotes.ts`.
@@ -683,7 +695,19 @@ ui-sdk.dev) as the behaviour layer underneath.
   (`--connected`; `components/ui/status-dot.tsx` draws the three status
   dots, `connected`, `working` in clay and `attention` in
   `--destructive`), and the small grey Slack mark after a linked
-  channel's name (`--slack-mark`).
+  channel's name (`--slack-mark`), and the blue of links in a message
+  (`--link`, also the focus ring of the message box alone, at 65%;
+  every other focus ring stays `--ring`), the grey of a
+  message's times and "(edited)" (`--message-meta`, a step quieter than
+  `--muted-foreground` in dark, but not on a band's rows; never the
+  placeholder's), the background behind the message under the pointer
+  (`--message-hover`) and the pressed "Aa" (`--pressed`). The size of a
+  message's text (`--text-message`, 15 on 22: the lists and the message
+  box, through `messageListClass`; the rest of the window keeps the
+  body's 14) is a theme value there too, and `lib/utils.ts` tells
+  tailwind-merge about it, or `text-message` would read as a colour. The
+  gap above an author's group is `messageGroupGap` (12) in
+  `message-rows.tsx`, `pt-3` on the rows.
 - **Dark mode is a `.dark` class on `<html>`** that follows the operating
   system. It is a class because theme exports put dark values under `.dark`.
   `public/appearance.js`, a classic script in `<head>`, sets it before the
@@ -752,7 +776,7 @@ UI SDK traps:
 On macOS the window hides its title bar (`titleBarStyle: "hidden"`): the
 columns reach the top and the traffic lights sit over a strip at the top
 of the rail and the sidebar (`app-shell.tsx`). Every other platform keeps
-the native frame and gets no option and no argument at all
+the native frame and gets no title bar option and no title bar argument
 (`windowFrameFor` in `src/main/windowFrame.ts`). The traps:
 
 - The page learns its title bar from a command-line argument
@@ -1552,8 +1576,9 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   with no server sends no token anywhere. `appearance.json`, the theme,
   `updates.json`, whether updates download automatically,
   `mac-options.json`, whether Zeke keeps running with its window closed,
-  and `composer.json`, the message box's formatting row, recent emoji and
-  reaction counts, hold nothing of an account's, so they sit at the root of the user-data
+  `composer.json`, the message box's formatting row, recent emoji and
+  reaction counts, and `window.json`, the window's size, place and
+  sidebar width, hold nothing of an account's, so they sit at the root of the user-data
   folder for every server.
 - Never put `productName` in `apps/desktop/package.json`: it names the
   data folder and Keychain item, so a development run would share the
@@ -1572,7 +1597,8 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   registration, waiting and single-instance handling.
 - Only these import `electron`: `index.ts`, `appWindows.ts` and
   `appLinks.ts` in `src/main`, and the `electronServices.ts` of `accounts`,
-  `members`, `appearance`, `macOptions`, `updates`, `attachments` (the
+  `members`, `appearance`, `macOptions`, `updates`, `windowLayout`
+  (`screen` and the window's moves), `attachments` (the
   file chooser), `messageFiles` (the scheme, the Downloads folder and
   Finder) and `notifications`
   (which brings the window forward through `appWindows.ts`); those of

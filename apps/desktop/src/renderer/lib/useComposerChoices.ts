@@ -10,7 +10,7 @@ import { useMainProcessView } from "./useMainProcessView.ts";
  * channel's box and a thread's box show the same row and change together.
  */
 export interface ComposerChoices {
-  /** Whether the formatting row shows; shown until the main process says otherwise. */
+  /** Whether the formatting row shows; hidden until the main process says otherwise. */
   readonly formattingShown: boolean;
   /** The emoji picked last, newest first. */
   readonly recentEmoji: ReadonlyArray<string>;
@@ -26,9 +26,9 @@ export interface ComposerChoices {
   readonly rememberEmoji: (emoji: string) => void;
 }
 
-/** Before the app shell provides them (and in tests of a lone box): the row shown, nothing used. */
+/** Before the app shell provides them (and in tests of a lone box): the row hidden, nothing used. */
 const notConnected: ComposerChoices = {
-  formattingShown: true,
+  formattingShown: false,
   recentEmoji: [],
   quickReactions: defaultQuickReactions,
   setFormattingShown: () => {},
@@ -55,7 +55,7 @@ export function useComposerChoices(): ComposerChoices {
   );
   return useMemo(
     () => ({
-      formattingShown: view?.formattingShown ?? true,
+      formattingShown: view?.formattingShown ?? false,
       recentEmoji: view?.recentEmoji ?? [],
       quickReactions: view?.quickReactions ?? defaultQuickReactions,
       setFormattingShown: (shown) => void act(() => window.zeke.setFormattingShown(shown)),

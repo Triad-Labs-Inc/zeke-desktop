@@ -67,7 +67,9 @@ import type { TitleBar } from "../src/titleBar.ts";
  * `attachments`, `answerAttachments`, `attachmentsSend`, `attachmentImage`
  * and `pushAttachments`, recorded in `attachmentCalls`; the
  * window's frame with `titleBar` (native by default), `isFullScreen` (not
- * full screen by default) and `pushFullScreen`; the menu's Settings… with
+ * full screen by default) and `pushFullScreen`; the sidebar's width with
+ * `sidebarWidth` (300 by default), its changes recorded in
+ * `sidebarWidthCalls`; the menu's Settings… with
  * `pushOpenSettings`. Each
  * call's arguments are recorded in order (`workspaceCalls`, `memberCalls`,
  * `channelCalls`, `messageCalls`, `joinCalls`, `liveCalls`, `updateCalls`,
@@ -471,6 +473,8 @@ export function stubZeke(
     /** The files of saved messages, as the main process knows them; nothing known by default. */
     messageFiles?: MessageFilesViewEncoded;
     titleBar?: TitleBar;
+    /** The sidebar's width when the window opened; 300 by default. */
+    sidebarWidth?: number;
     /** Answers the ask whether the window is full screen; defaults to not. */
     isFullScreen?: ZekeApi["isFullScreen"];
   } = {},
@@ -612,6 +616,7 @@ export function stubZeke(
     quickReactions: ["👍", "✅", "🎉"],
   };
   const composerChoiceListeners = new Set<(view: ComposerChoicesViewEncoded) => void>();
+  const sidebarWidthCalls: Array<number> = [];
   const composerChoiceCalls: Array<
     { name: "setFormattingShown"; shown: boolean } | { name: "rememberEmoji"; emoji: string }
   > = [];
@@ -1092,6 +1097,11 @@ export function stubZeke(
       return () => messageFileListeners.delete(listener);
     },
     titleBar: options.titleBar ?? "native",
+    sidebarWidth: options.sidebarWidth ?? 300,
+    setSidebarWidth: (width) => {
+      sidebarWidthCalls.push(width);
+      return Promise.resolve();
+    },
     isFullScreen: options.isFullScreen ?? (() => Promise.resolve(false)),
     onFullScreenChanged: (listener) => {
       fullScreenListeners.add(listener);
@@ -1179,6 +1189,7 @@ export function stubZeke(
       for (const listener of macOptionListeners) listener(view);
     },
     composerChoiceCalls,
+    sidebarWidthCalls,
     pushComposerChoices(view: ComposerChoicesViewEncoded) {
       currentComposerChoices = view;
       for (const listener of composerChoiceListeners) listener(view);

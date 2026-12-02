@@ -18,7 +18,12 @@ import type { SelectionFile } from "../workspaces/SelectionFile.ts";
  * the root of the user-data folder, beside `appearance.json` and
  * `mac-options.json`, and hold nothing of an account's.
  *
- * The row is shown until the person hides it. A file that is there but
+ * The row is hidden until the person shows it ("Aa"). It shows only when
+ * the file says both `formattingChosen: true` and `formattingShown: true`.
+ * Before 0.1.10 the row was shown until hidden, and every file written
+ * then holds `formattingShown: true` whether or not the person ever
+ * pressed "Aa", so `formattingChosen` (written with every press) is what
+ * says the person chose it. A file that is there but
  * cannot be read or decoded (a disk error, a newer app's layout) means
  * the defaults for the run and is never overwritten on Zeke's own
  * initiative, like `mac-options.json`: only the person's next change
@@ -44,12 +49,15 @@ export class ComposerChoicesListener extends Context.Service<
  * are read one by one (`isRecentEmoji`, `isReactionUse`): a bad entry is
  * dropped alone, and never costs the row's choice. `reactionUses` came
  * later; a file without it has none, and an app from before it ignores it
- * (a struct's other keys are not read), so the version stays 1.
+ * (a struct's other keys are not read), so the version stays 1. So did
+ * `formattingChosen`: an app from before it reads `formattingShown` as
+ * ever, and writes a file without it, which reads as no choice.
  */
 const ComposerChoicesFileContents = Schema.fromJsonString(
   Schema.Struct({
     version: Schema.Literal(1),
     formattingShown: Schema.Boolean,
+    formattingChosen: Schema.optionalKey(Schema.Boolean),
     recentEmoji: Schema.Array(Schema.Unknown),
     reactionUses: Schema.optionalKey(Schema.Array(Schema.Unknown)),
   }),
@@ -125,11 +133,18 @@ const isRecentEmoji = Schema.is(RecentEmoji);
 
 interface Choices {
   readonly formattingShown: boolean;
+  /** Whether `formattingShown` is the person's own choice, made with "Aa". */
+  readonly formattingChosen: boolean;
   readonly recentEmoji: ReadonlyArray<string>;
   readonly reactionUses: ReadonlyArray<ReactionUse>;
 }
 
-const defaultChoices: Choices = { formattingShown: true, recentEmoji: [], reactionUses: [] };
+const defaultChoices: Choices = {
+  formattingShown: false,
+  formattingChosen: false,
+  recentEmoji: [],
+  reactionUses: [],
+};
 
 /**
  * `recent` with `emoji` first, each emoji once, at most
@@ -157,8 +172,11 @@ const readChoices = (file: ComposerChoicesFile["Service"]) =>
       yield* Effect.logWarning("The message box's choices file was unreadable; it is ignored.");
       return defaultChoices;
     }
+    // Only a press of "Aa" makes the row's state a choice (see the top).
+    const chosen = contents.value.formattingChosen === true;
     return {
-      formattingShown: contents.value.formattingShown,
+      formattingShown: chosen && contents.value.formattingShown,
+      formattingChosen: chosen,
       recentEmoji: contents.value.recentEmoji.filter(isRecentEmoji).slice(0, recentEmojiLimit),
       reactionUses: (contents.value.reactionUses ?? [])
         .filter(isReactionUse)
@@ -206,7 +224,8 @@ const makeComposerChoices = Effect.gen(function* () {
 
   return ComposerChoices.of({
     view,
-    setFormattingShown: (shown) => change((current) => ({ ...current, formattingShown: shown })),
+    setFormattingShown: (shown) =>
+      change((current) => ({ ...current, formattingShown: shown, formattingChosen: true })),
     rememberEmoji: (emoji) =>
       change((current) => ({
         ...current,

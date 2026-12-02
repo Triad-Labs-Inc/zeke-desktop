@@ -343,6 +343,32 @@ describe('"Aa"', () => {
     expect(await screen.findByRole("toolbar", { name: "Formatting" })).toBeTruthy();
   });
 
+  it("is folded away by default, and every shortcut still works with it folded", async () => {
+    // The main process's default for someone who never pressed "Aa".
+    show(choices({ formattingShown: false }));
+    const box = await textBox();
+    expect(screen.queryByRole("toolbar", { name: "Formatting" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Show formatting" }).getAttribute("aria-pressed"),
+    ).toBe("false");
+    await write(box, "a b c", 0, 1);
+    shortcut(box, "b");
+    expect(box.value).toBe("*a* b c");
+    box.setSelectionRange(4, 5);
+    shortcut(box, "i");
+    expect(box.value).toBe("*a* _b_ c");
+    box.setSelectionRange(8, 9);
+    shortcut(box, "x", { shiftKey: true });
+    expect(box.value).toBe("*a* _b_ ~c~");
+    box.setSelectionRange(0, 0);
+    shortcut(box, "c", { shiftKey: true });
+    expect(box.value).toBe("``*a* _b_ ~c~");
+    await userEvent.clear(box);
+    await write(box, "read the docs", 9, 13);
+    shortcut(box, "k");
+    expect(await screen.findByRole("dialog", { name: "Add a link" })).toBeTruthy();
+  });
+
   it("starts hidden when the main process remembers it so", async () => {
     show(choices({ formattingShown: false }));
     await textBox();

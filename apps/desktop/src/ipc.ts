@@ -209,6 +209,8 @@ export const IpcChannel = {
   getFullScreen: "window:get-full-screen",
   /** Main to window: the window entered or left full screen. */
   fullScreenChanged: "window:full-screen-changed",
+  /** The sidebar's new width, dragged by the person; remembered on this computer. */
+  setSidebarWidth: "window:set-sidebar-width",
   /** Main to window: open Settings at the section named, from the menu's Settings…. */
   openSettings: "settings:open",
 } as const;
@@ -423,6 +425,11 @@ export const composerChoicesChannels = [
 ] as const;
 
 export type ComposerChoicesChannel = (typeof composerChoicesChannels)[number];
+
+/** The channels the window invokes about its layout, like `accountsChannels`. */
+export const windowLayoutChannels = [IpcChannel.setSidebarWidth] as const;
+
+export type WindowLayoutChannel = (typeof windowLayoutChannels)[number];
 
 /**
  * The channels the window invokes for the files attached in the message
@@ -1354,6 +1361,13 @@ export interface ZekeApi {
    * `titleBar.ts`.
    */
   readonly titleBar: TitleBar;
+  /**
+   * The sidebar's width when the window opened, from 240 to 360: a
+   * constant, not a call, so the first paint has it; see `sidebarWidth.ts`.
+   */
+  readonly sidebarWidth: number;
+  /** Remembers the sidebar's width on this computer, once a drag or a key changed it. */
+  setSidebarWidth(width: number): Promise<void>;
   /** Whether the window is full screen, where macOS hides the traffic lights. */
   isFullScreen(): Promise<boolean>;
   /** Calls `listener` whenever the window enters or leaves full screen; returns a function that stops it. */

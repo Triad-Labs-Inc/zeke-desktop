@@ -247,9 +247,11 @@ function FormatToggle({
 
 /**
  * "Aa", first in the box's bottom row: shows or hides the formatting
- * row. One name, "Show formatting"; its pressed state says whether the
- * row shows, drawn as underlined text rather than the pressed background.
- * A press keeps the focus in the text.
+ * row, hidden until the person shows it. One name, "Show formatting"; its
+ * pressed state (`aria-pressed`) says whether the row shows, drawn as a
+ * filled background (`--pressed`) with the text at full strength. The
+ * formatting shortcuts work with the row hidden too. A press keeps the
+ * focus in the text.
  */
 export function FormattingToggle({
   shown,
@@ -268,7 +270,7 @@ export function FormattingToggle({
             pressed={shown}
             onPressedChange={onShownChange}
             onMouseDown={(event) => event.preventDefault()}
-            className="text-[13px] font-semibold text-muted-foreground data-pressed:bg-transparent data-pressed:text-foreground data-pressed:underline data-pressed:underline-offset-4 hover:data-pressed:bg-accent"
+            className="text-[13px] font-semibold text-muted-foreground data-pressed:bg-pressed data-pressed:text-foreground hover:data-pressed:bg-pressed"
           />
         }
       >

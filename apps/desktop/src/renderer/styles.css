@@ -128,6 +128,30 @@
    */
   --slack-mark: #9b9a97;
   /*
+   * Links in a message's text (message-text.tsx), and the message box's
+   * focus ring at 65% (message-composer.tsx). #1d5fbf on white is about
+   * 6.1:1, and still above 5:1 on the hover and thread bands.
+   */
+  --link: #1d5fbf;
+  /*
+   * The grey of a message's details: its times, "(edited)" and the
+   * thread line's last reply (message-rows.tsx). 5.4:1 on white, 4.8:1 on
+   * the hover tint (--message-hover), where a grouped message's time
+   * shows, and 4.9:1 on the band (--thread-tint). The box's placeholder
+   * and every other muted text keep --muted-foreground.
+   */
+  --message-meta: #6b6a67;
+  /*
+   * The background behind the message under the pointer or the keyboard
+   * (message-rows.tsx): warm, and a step stronger than --sidebar.
+   */
+  --message-hover: #f4f2ee;
+  /*
+   * A pressed toggle that must read as on at a glance: "Aa" while the
+   * formatting row shows (composer-formatting.tsx).
+   */
+  --pressed: #e9e9e7;
+  /*
    * Both clays are the design's own values. White 11px text on them is
    * below WCAG AA (about 4.2:1 here, 3.1:1 in dark): a known choice, and
    * every mark also says itself in words to screen readers.
@@ -166,7 +190,28 @@
   --connected: #4cc47e;
   /* A step closer to the background than --muted-foreground, as in light. */
   --slack-mark: #85827d;
+  /* #83b5f0 on #191816 is about 8.3:1. */
+  --link: #83b5f0;
+  /*
+   * A step quieter than --muted-foreground: 5.7:1 on #191816, 4.7:1 on
+   * the hover tint (#2b2724). On the band it is too faint (3.9:1), so the
+   * rule below gives the band's rows --muted-foreground (4.7:1 there).
+   */
+  --message-meta: #94918d;
+  --message-hover: #2b2724;
+  --pressed: #34312f;
   color-scheme: dark;
+}
+
+/*
+ * In dark, a message row on the band (its thread open, or being edited:
+ * `data-thread-open`, `data-editing` in message-rows.tsx) shows its
+ * details in --muted-foreground, which reads on the band's tint where
+ * the quieter --message-meta does not. In light --message-meta already
+ * passes there.
+ */
+.dark :is([data-thread-open], [data-editing]) {
+  --message-meta: var(--muted-foreground);
 }
 
 @theme inline {
@@ -174,6 +219,17 @@
   --color-online: var(--online);
   --color-connected: var(--connected);
   --color-slack-mark: var(--slack-mark);
+  --color-link: var(--link);
+  --color-message-meta: var(--message-meta);
+  --color-message-hover: var(--message-hover);
+  --color-pressed: var(--pressed);
+  /*
+   * The size of a message's text, in the message list, the thread panel
+   * and the message box: 15 on 22. The rest of the window keeps the
+   * body's 14 on 22.
+   */
+  --text-message: 15px;
+  --text-message--line-height: 22px;
   --color-away: var(--away);
   --color-avatar-1: var(--avatar-1);
   --color-avatar-2: var(--avatar-2);

@@ -19,6 +19,7 @@ import type {
 } from "@zeke/shared";
 import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from "electron";
 import { handedFilesMaxCount, IpcChannel, type ZekeApi } from "../ipc.ts";
+import { sidebarWidthFromArguments } from "../sidebarWidth.ts";
 import { titleBarFromArguments } from "../titleBar.ts";
 import { handedFilesOf } from "./handedFiles.ts";
 
@@ -505,6 +506,9 @@ const api: ZekeApi = {
   // Read once, here: the main process adds it to a sandboxed preload's
   // `process.argv` through `webPreferences.additionalArguments`.
   titleBar: titleBarFromArguments(process.argv),
+  // Read once, here, like the title bar.
+  sidebarWidth: sidebarWidthFromArguments(process.argv),
+  setSidebarWidth: (width) => ipcRenderer.invoke(IpcChannel.setSidebarWidth, { width }),
   isFullScreen: () => ipcRenderer.invoke(IpcChannel.getFullScreen),
   onFullScreenChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, fullScreen: boolean) => listener(fullScreen);

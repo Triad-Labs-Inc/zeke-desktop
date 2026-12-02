@@ -20,6 +20,7 @@ import { SlackHistoryContext } from "./slack-history.tsx";
 import { SlackProfiles } from "./slack-profile.tsx";
 import {
   CouldNotLoadMessages,
+  messageListClass,
   MessageRows,
   noThread,
   OlderMessages,
@@ -331,7 +332,7 @@ function MessageList({
                 <DownloadAnnouncements>
                   <SlackProfiles>
                     <SlackHistoryContext value={slackHistory}>
-                      <ol>
+                      <ol className={messageListClass}>
                         <MessageRows
                           messages={view.messages}
                           newAfterSequence={newAfterSequence}
