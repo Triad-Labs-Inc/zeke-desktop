@@ -605,6 +605,43 @@ const fromOlderWorker = (fields: Record<string, unknown>): RoomCommand =>
   fields as unknown as RoomCommand;
 
 describe("a command from a Worker older or newer than the room", () => {
+  it("passes on a ChannelMessage's largest position, and leaves it out for a Worker from before positions or none known", () => {
+    const state = fullRoom();
+    const plain = { _tag: "ChannelMessage" as const, channelId: secret, sequence: 7 };
+    const withPosition = applyCommand(
+      state,
+      {
+        kind: "ChannelMessage",
+        channelId: secret,
+        sequence: 7,
+        position: 41,
+        isPublic: false,
+        sent: null,
+      },
+      now,
+    );
+    assert.deepStrictEqual(recipients(withPosition, "ChannelMessage"), ["ada-1", "grace-1"]);
+    for (const delivery of withPosition.deliveries) {
+      assert.deepStrictEqual(delivery.notice, { ...plain, position: 41 });
+    }
+    for (const command of [
+      fromOlderWorker({
+        kind: "ChannelMessage",
+        channelId: secret,
+        sequence: 7,
+        isPublic: false,
+        sent: null,
+      }),
+      { ...message(secret, false), position: null },
+    ]) {
+      const outcome = applyCommand(state, command, now);
+      assert.deepStrictEqual(recipients(outcome, "ChannelMessage"), ["ada-1", "grace-1"]);
+      for (const delivery of outcome.deliveries) {
+        assert.deepStrictEqual(delivery.notice, plain);
+      }
+    }
+  });
+
   it("routes a MessagesChanged without the fields added after it, as one with none of them", () => {
     const state = fullRoom();
     const plain = { _tag: "MessagesChanged" as const, channelId: secret, change: 4 };

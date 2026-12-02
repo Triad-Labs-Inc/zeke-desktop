@@ -33,7 +33,17 @@ import {
 } from "@zeke/db/testing";
 import {
   ChannelList,
+  ChannelSequences,
+  channelSequencesPath,
+  MessageChanges,
+  MessagePage,
+  messagesAfterPath,
+  messagesBeforePath,
+  messagesByPositionPath,
+  messagesChangedAfterPath,
   SlackChannelLinked,
+  ThreadPage,
+  threadRepliesPath,
   SlackChannelsPage,
   slackEventsPath,
   workspaceChannelsPath,
@@ -42,7 +52,7 @@ import {
   workspaceSlackLinkPath,
   workspaceSlackLinksPath,
 } from "@zeke/shared";
-import { Deferred, Effect, Fiber } from "effect";
+import { Deferred, Effect, Fiber, Predicate } from "effect";
 import { CopyBroken, copyQueryFailure, type HistorySettings } from "../src/slack/slackHistory.ts";
 import { type FakeSlackMessage, signedEventRequest, slackEvents } from "./fakeSlack.ts";
 import {
@@ -53,7 +63,15 @@ import {
   withSlackTeam,
 } from "./slackTestTeam.ts";
 import type { TestSession } from "./testBetterAuth.ts";
-import { bearer, expectJson, jsonHeaders, jsonRequest, onDatabase, timeout } from "./testRoutes.ts";
+import {
+  assertNothingByPosition,
+  bearer,
+  expectJson,
+  jsonHeaders,
+  jsonRequest,
+  onDatabase,
+  timeout,
+} from "./testRoutes.ts";
 
 /**
  * The Slack bridge's fifth layer against the local Postgres and the local
@@ -2618,5 +2636,368 @@ describe("positions of a linked channel's messages", () => {
         { history: smallSteps },
       ),
     timeout,
+  );
+});
+
+/** A Slack `ts` of a time in microseconds. */
+const tsOfMicros = (micros: bigint) =>
+  `${micros / 1_000_000n}.${(micros % 1_000_000n).toString().padStart(6, "0")}`;
+
+/** A Slack `ts` of now, for a live message after the link's boundary. */
+const nowTs = () => tsOfMicros(BigInt(Date.now()) * 1000n + 500n);
+
+/** The time a Zeke row's (odd) position was taken at, in microseconds. */
+const microsOfPosition = (position: number) => {
+  assert.strictEqual(position % 2, 1, "a Zeke row's position is odd");
+  return (BigInt(position) - 1n) / 2n;
+};
+
+/** `GET` `path` as `session`, answering the body as text. */
+const rawGet = (team: SlackTeam, path: string, session: TestSession = team.linus) =>
+  team
+    .fetchSlack(path, { headers: bearer(session.token) })
+    .pipe(Effect.flatMap((response) => Effect.promise(() => response.text())));
+
+/** The page by position `path` names, as Linus reads it through the route. */
+const pageByPosition = (team: SlackTeam, path: string) =>
+  Effect.gen(function* () {
+    return yield* expectJson(
+      yield* team.fetchSlack(path, { headers: bearer(team.linus.token) }),
+      200,
+      MessagePage,
+    );
+  });
+
+/** A page's messages as words: a link's line as `linked #<name>`. */
+const wordsOf = (page: MessagePage) =>
+  page.messages.map((message) =>
+    Predicate.isTagged(message.event, "SlackLinked")
+      ? `linked #${message.event.slackChannelName}`
+      : message.text,
+  );
+
+/** Linus's row of `channel-sequences` for `channelId`, by sequence or by position. */
+const sequenceOf = (team: SlackTeam, channelId: string, positions: boolean) =>
+  Effect.gen(function* () {
+    const list = yield* expectJson(
+      yield* team.fetchSlack(channelSequencesPath(team.workspaceId, { positions }), {
+        headers: bearer(team.linus.token),
+      }),
+      200,
+      ChannelSequences,
+    );
+    return list.channels.find((channel) => channel.channelId === channelId);
+  });
+
+/** Linus's counts in `channelId`, by sequence and by position. */
+const countsOf = (team: SlackTeam, channelId: string) =>
+  Effect.gen(function* () {
+    return {
+      bySequence: yield* sequenceOf(team, channelId, false),
+      byPosition: yield* sequenceOf(team, channelId, true),
+    };
+  });
+
+describe("pages by position of a linked channel", () => {
+  it.live(
+    "linked to an existing channel: copied history sits among what Zeke said before by time, the line at the link's place, live messages above; pages by sequence, changes and counts as they were",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team, [text(1, "month old")]);
+            const generalId = yield* generalOf(team);
+            yield* sendAs(team, team.ada, generalId, `zeke one <@${team.linus.user.id}>`);
+            yield* Effect.sleep("5 millis");
+            yield* sendAs(team, team.ada, generalId, "zeke two");
+            yield* Effect.sleep("5 millis");
+            const zeke = (yield* onDatabase(team.database, channelRowsForTests(generalId))).map(
+              (row) => microsOfPosition(row.position),
+            );
+            // Slack said something a millisecond after each of Zeke's two.
+            team.slack.addMessage(general, {
+              ...text(0, "slack between"),
+              ts: tsOfMicros((zeke[0] ?? 0n) + 1000n),
+            });
+            team.slack.addMessage(general, {
+              ...text(0, "slack after two"),
+              ts: tsOfMicros((zeke[1] ?? 0n) + 1000n),
+            });
+            const before = yield* countsOf(team, generalId);
+            team.recordedRooms.told.splice(0);
+
+            const linked = yield* link(team);
+            const [copy] = yield* copiesOf(team, linked);
+            // The link tells its line's place: no facts, so nobody counts it.
+            assert.deepInclude(
+              team.recordedRooms.told.map((entry) => entry.command),
+              {
+                kind: "ChannelMessage",
+                channelId: generalId,
+                sequence: copy?.top ?? 0,
+                position: copy?.topPosition ?? 0,
+                isPublic: true,
+                sent: null,
+              },
+            );
+            yield* team.takeHistory();
+            yield* team.takeQueued();
+
+            // Unread and mention counts are what they were: history counts for nobody.
+            const copied = yield* countsOf(team, generalId);
+            assert.strictEqual(before.bySequence?.unreadCount, 2);
+            assert.strictEqual(before.bySequence?.mentionCount, 1);
+            for (const counts of [copied.bySequence, copied.byPosition]) {
+              assert.strictEqual(counts?.unreadCount, before.bySequence?.unreadCount);
+              assert.strictEqual(counts?.mentionCount, before.bySequence?.mentionCount);
+            }
+            assert.isUndefined(copied.bySequence?.latestPosition);
+
+            yield* deliver(team, event(team, { ...text(0, "live one"), ts: nowTs() }));
+            yield* team.takeQueued();
+            yield* sendAs(team, team.linus, generalId, "zeke after");
+
+            const newest = yield* pageByPosition(
+              team,
+              messagesByPositionPath(team.workspaceId, generalId),
+            );
+            assert.deepStrictEqual(wordsOf(newest), [
+              "month old",
+              `zeke one <@${team.linus.user.id}>`,
+              "slack between",
+              "zeke two",
+              "slack after two",
+              "linked #general",
+              "live one",
+              "zeke after",
+            ]);
+            const line = newest.messages.find((message) =>
+              Predicate.isTagged(message.event, "SlackLinked"),
+            );
+            assert.strictEqual(line?.position, copy?.topPosition);
+            assert.strictEqual(line?.sequence, copy?.top);
+            assert.isNull(line?.deletedAt);
+            assert.isNull(line?.author);
+            const rows = yield* rowsOf(team, linked);
+            assert.strictEqual(
+              newest.latestPosition,
+              Math.max(...rows.map((row) => row.position ?? 0)),
+            );
+            const positions = newest.messages.map((message) => message.position ?? 0);
+            assert.deepStrictEqual(
+              positions,
+              positions.toSorted((left, right) => left - right),
+            );
+            // Paging back by position meets the same rows; after a position, every row.
+            const top = yield* pageByPosition(
+              team,
+              messagesByPositionPath(team.workspaceId, generalId, { limit: 3 }),
+            );
+            assert.isTrue(top.hasMore);
+            const older = yield* pageByPosition(
+              team,
+              messagesByPositionPath(team.workspaceId, generalId, {
+                beforePosition: top.messages[0]?.position ?? 0,
+              }),
+            );
+            assert.deepStrictEqual([...wordsOf(older), ...wordsOf(top)], wordsOf(newest));
+            assert.isFalse(older.hasMore);
+            const all = yield* pageByPosition(
+              team,
+              messagesByPositionPath(team.workspaceId, generalId, { afterPosition: 0 }),
+            );
+            assert.deepStrictEqual(wordsOf(all), wordsOf(newest));
+            assert.deepStrictEqual(
+              (yield* countsOf(team, generalId)).byPosition?.latestPosition,
+              newest.latestPosition,
+            );
+
+            // By sequence: the order it always had, and no line anywhere.
+            const bySequence = yield* expectJson(
+              yield* team.fetchSlack(messagesBeforePath(team.workspaceId, generalId), {
+                headers: bearer(team.linus.token),
+              }),
+              200,
+              MessagePage,
+            );
+            assert.deepStrictEqual(
+              bySequence.messages.map((message) => message.text),
+              [
+                `zeke one <@${team.linus.user.id}>`,
+                "zeke two",
+                "month old",
+                "slack between",
+                "slack after two",
+                "live one",
+                "zeke after",
+              ],
+            );
+            for (const path of [
+              messagesBeforePath(team.workspaceId, generalId),
+              messagesAfterPath(team.workspaceId, generalId, { after: 0 }),
+              messagesChangedAfterPath(team.workspaceId, generalId, { changedAfter: 0 }),
+              channelSequencesPath(team.workspaceId),
+            ]) {
+              assertNothingByPosition(yield* rawGet(team, path));
+            }
+            // Nor do the changes by position: the line never changes.
+            const changes = yield* expectJson(
+              yield* team.fetchSlack(
+                messagesChangedAfterPath(team.workspaceId, generalId, {
+                  changedAfter: 0,
+                  positions: true,
+                }),
+                { headers: bearer(team.linus.token) },
+              ),
+              200,
+              MessageChanges,
+            );
+            assert.isTrue(changes.messages.every((message) => message.event === null));
+            assert.isTrue(changes.messages.every((message) => message.position !== undefined));
+          }),
+        undefined,
+        { history: smallSteps },
+      ),
+    timeout * 3,
+  );
+
+  it.live(
+    "a broadcast the copy writes late, when it reads its thread, lands in its place by time",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team, [
+              text(1, "first"),
+              text(2, "parent", { thread_ts: at(2), reply_count: 2 }),
+              text(3, "reply", { thread_ts: at(2) }),
+              text(4, "broadcast", { subtype: "thread_broadcast", thread_ts: at(2) }),
+              text(5, "after"),
+            ]);
+            const linked = yield* link(team);
+            yield* team.takeHistory();
+            const rows = yield* rowsOf(team, linked);
+            const row = (words: string) => rows.find((each) => each.text === words);
+            // Written after "after", a step later.
+            assert.isAbove(row("broadcast")?.change ?? 0, row("after")?.change ?? 0);
+            const page = yield* pageByPosition(
+              team,
+              messagesByPositionPath(team.workspaceId, linked.channelId),
+            );
+            assert.deepStrictEqual(wordsOf(page), [
+              "first",
+              "parent",
+              "broadcast",
+              "after",
+              "linked #general",
+            ]);
+            const broadcast = page.messages.find((message) => message.text === "broadcast");
+            assert.strictEqual(broadcast?.position, Number(2n * slackTsMicrosForTests(at(4))));
+            assert.strictEqual(
+              broadcast?.reply?.parentPosition,
+              page.messages.find((message) => message.text === "parent")?.position,
+            );
+            // A thread by position: its replies by sequence, with their positions.
+            const parentId = row("parent")?.id ?? "";
+            const thread = yield* expectJson(
+              yield* team.fetchSlack(
+                threadRepliesPath(team.workspaceId, linked.channelId, parentId, {
+                  positions: true,
+                }),
+                { headers: bearer(team.linus.token) },
+              ),
+              200,
+              ThreadPage,
+            );
+            assert.deepStrictEqual(
+              thread.replies.map((message) => message.text),
+              ["reply", "broadcast"],
+            );
+            assert.strictEqual(thread.latestPosition, page.latestPosition);
+            assert.isTrue(thread.replies.every((message) => message.position !== undefined));
+            assertNothingByPosition(
+              yield* rawGet(team, threadRepliesPath(team.workspaceId, linked.channelId, parentId)),
+            );
+          }),
+        undefined,
+        { history: smallSteps },
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "linked again: the resumed copy and the new one sit by time below the links, each link with its own line, what Zeke said between them between the lines",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(
+              team,
+              [1, 2, 3, 4].map((n) => text(n, `message ${n}`)),
+            );
+            const first = yield* link(team);
+            assert.deepStrictEqual(yield* team.takeHistory(1), [{ kind: "next" }]);
+            const unlinked = yield* team.fetchSlack(
+              workspaceSlackLinkPath(team.workspaceId, first.linkId),
+              { method: "DELETE", headers: jsonHeaders(team.ada.token) },
+            );
+            assert.strictEqual(unlinked.status, 200);
+            team.historyQueued.splice(0);
+            yield* sendAs(team, team.linus, first.channelId, "between the links");
+            team.slack.addMessage(general, text(5, "missed five"));
+            const again = yield* link(team);
+            assert.strictEqual(team.historyQueued.length, 2);
+            yield* team.takeHistory();
+            const copies = yield* copiesOf(team, again);
+            assert.deepStrictEqual(
+              copies.map((copy) => copy.state),
+              ["done", "done"],
+            );
+            const page = yield* pageByPosition(
+              team,
+              messagesByPositionPath(team.workspaceId, again.channelId),
+            );
+            assert.deepStrictEqual(wordsOf(page), [
+              "message 1",
+              "message 2",
+              "message 3",
+              "message 4",
+              "missed five",
+              "linked #general",
+              "between the links",
+              "linked #general",
+            ]);
+            const lines = page.messages.filter((message) =>
+              Predicate.isTagged(message.event, "SlackLinked"),
+            );
+            assert.deepStrictEqual(
+              lines.map((line) => [line.sequence, line.position]),
+              copies.map((copy) => [copy.top, copy.topPosition ?? undefined]),
+            );
+          }),
+        undefined,
+        { history: smallSteps },
+      ),
+    timeout * 2,
+  );
+
+  it.live("linked as a new channel: no line, its band's row stays hidden", () =>
+    withSlackTeam(
+      (team) =>
+        Effect.gen(function* () {
+          yield* setUp(team, [text(1, "first"), text(2, "second")]);
+          const linked = yield* link(team, general, "new");
+          yield* team.takeHistory();
+          const page = yield* pageByPosition(
+            team,
+            messagesByPositionPath(team.workspaceId, linked.channelId, { afterPosition: 0 }),
+          );
+          assert.deepStrictEqual(wordsOf(page), ["first", "second"]);
+          const rows = yield* rowsOf(team, linked);
+          assert.strictEqual(rows.filter((row) => row.deletedAt !== null).length, 1);
+        }),
+      undefined,
+      { history: smallSteps },
+    ),
   );
 });
