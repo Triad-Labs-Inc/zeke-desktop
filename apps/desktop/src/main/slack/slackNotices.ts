@@ -106,5 +106,5 @@ export const addBotNoticeFor = (failure: SlackCallFailure) => {
   if (failure instanceof ServerUnreachable && failure.reason === "unexpected-answer") {
     return slackNotices.botNotAdded;
   }
-  return noticeFor(failure, slackNotices.notAllowedBot);
+  return noticeFor(failure);
 };
