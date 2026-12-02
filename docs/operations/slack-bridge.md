@@ -151,29 +151,31 @@ next read. A private one it cannot join: the person who links it,
 approves, or presses **Add Zeke Sync** invites it (`conversations.invite`)
 with their own Slack account, only if that account is in the channel and
 granted `groups:write.invites` or `groups:write`; never anyone else's.
-Each linked row of the Channels tab says where it stands: `in`, `adding`
-(being added: a public channel's join waits for Slack's rate limit or the
-sweep; a private channel's rate-limited invite turns `add-by-hand` at the
-next sweep), `add-by-hand` (nobody could invite it, or Slack refused:
-someone runs `/invite @Zeke Sync` in the channel in Slack) or `removed`.
-Someone who takes it out in Slack keeps it out: only an owner's or admin's
-**Add Zeke Sync** brings it back, not the sweep, a link again or Approve
-again. Zeke learns where it is from its own membership events (the same
-doubt rule as people's: a join in the same second as its newest membership
-event, or undated, never puts it in), from each join's or invite's answer,
-and from a read of the bot's own channels (`users.conversations` with its
-token) at the end of each whole read of the channels, which also notes a
-removal Zeke never heard. Untried with a real Slack: whether the bot hears
-its own join and removal, `users.conversations` with the bot's token, and
-whether revoking only the bot's token takes the bot out of the channels
-while the app stays installed: if so, people's `member_left_channel`
-events for the bot could be handled before `tokens_revoked` and count as a
-person's removal, which lasts across approvals. What Zeke held under an
-earlier approval (a bot revoked, uninstalled or disconnected, then
-approved again) is asked for again, and is never taken for a removal.
-Unlinking leaves the bot in the Slack channel. With `SLACK_BOT=off`
-nothing joins, invites or reads as the bot, and the tab says nothing of
-it.
+Pressing **Add Zeke Sync** for a private channel the tab does not list for
+that person answers 404 and writes nothing, and Approve's pass skips such
+channels for the approver. Each linked row of the Channels tab says where
+it stands: `in`, `adding` (being added: a public channel's join waits for
+Slack's rate limit or the sweep; a private channel's rate-limited invite
+turns `add-by-hand` at the next sweep), `add-by-hand` (nobody could invite
+it, or Slack refused: someone runs `/invite @Zeke Sync` in the channel in
+Slack) or `removed`. Someone who takes it out in Slack keeps it out: only
+an owner's or admin's **Add Zeke Sync** brings it back, not the sweep, a
+link again or Approve again. Zeke learns where it is from its own
+membership events (the same doubt rule as people's: a join in the same
+second as its newest membership event, or undated, never puts it in), from
+each join's or invite's answer, and from a read of the bot's own channels
+(`users.conversations` with its token) at the end of each whole read of
+the channels, which also notes a removal Zeke never heard. Untried with a
+real Slack: whether the bot hears its own join and removal,
+`users.conversations` with the bot's token, and whether revoking only the
+bot's token takes the bot out of the channels while the app stays
+installed: if so, people's `member_left_channel` events for the bot could
+be handled before `tokens_revoked` and count as a person's removal, which
+lasts across approvals. What Zeke held under an earlier approval (a bot
+revoked, uninstalled or disconnected, then approved again) is asked for
+again, and is never taken for a removal. Unlinking leaves the bot in the
+Slack channel. With `SLACK_BOT=off` nothing joins, invites or reads as the
+bot, and the tab says nothing of it.
 
 ### Messages from Slack (live)
 
@@ -391,10 +393,14 @@ mark itself: Slack documents a message's `ts` for it, not a reply's).
   three days ago and pauses that ended, retries revocations and boundary
   reads, and goes on with the people and channel reads. With
   `SLACK_BOT=on` it also puts the bot in linked public channels it is
-  not in (never tried, rate-limited, `no-inviter` from when the channel
-  was private, or refused a day ago), 20 a run, and notes a private one
-  never tried or rate-limited as needing a person (nothing it does uses
-  anyone's token to invite). A lost queue message costs at most an hour.
+  not in (never tried, tried with no answer, rate-limited, `no-inviter`
+  from when the channel was private, or refused a day ago), 20 a run,
+  the least recently tried first, so links Slack keeps failing take
+  turns with newer ones; it notes a private one never tried, tried with
+  no answer, or rate-limited as needing a person (nothing it does uses
+  anyone's token to invite). A try with no answer (Slack unreachable, no
+  token) is neither a failure nor a removal. A lost queue message costs
+  at most an hour.
 - **The rewrite of authors.** When a Slack person's match changes, their
   messages and reactions are rewritten on the live queue, 2,000 a pass,
   each pass sending the next.
