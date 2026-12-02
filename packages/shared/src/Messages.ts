@@ -151,10 +151,19 @@ export const messageChangesMaxLimit = 100;
  * The server path of one message: `PATCH` edits its text
  * ({@link EditMessageRequest}), answered with {@link MessageEdited};
  * `DELETE` deletes it (no body, but still `content-type:
- * application/json`), answered with {@link MessageDeleted}.
+ * application/json`), answered with {@link MessageDeleted}. With
+ * `positions`, the answer's messages carry their `position` (and a reply
+ * `parentPosition`), as a page by position's do.
  */
-export const messagePath = (workspaceId: string, channelId: string, messageId: string) =>
-  `${channelMessagesPath(workspaceId, channelId)}/${encodeURIComponent(messageId)}`;
+export const messagePath = (
+  workspaceId: string,
+  channelId: string,
+  messageId: string,
+  options: { readonly positions?: boolean } = {},
+) =>
+  withQuery(`${channelMessagesPath(workspaceId, channelId)}/${encodeURIComponent(messageId)}`, {
+    positions: options.positions === true ? 1 : undefined,
+  });
 
 /**
  * The server path of the reader's reaction `emoji` on one message: `PUT`
@@ -163,14 +172,21 @@ export const messagePath = (workspaceId: string, channelId: string, messageId: s
  * {@link MessageReactionChanged}. Each is idempotent: adding a reaction the
  * person already has, or taking back one they do not have, changes nothing
  * and is answered the same. `emoji` must be one RGI emoji
- * (`reactionEmojiOf` in `reactionEmoji.ts`), percent-encoded here.
+ * (`reactionEmojiOf` in `reactionEmoji.ts`), percent-encoded here. With
+ * `positions`, the answer's message carries its `position` (and a reply
+ * `parentPosition`).
  */
 export const messageReactionPath = (
   workspaceId: string,
   channelId: string,
   messageId: string,
   emoji: string,
-) => `${messagePath(workspaceId, channelId, messageId)}/reactions/${encodeURIComponent(emoji)}`;
+  options: { readonly positions?: boolean } = {},
+) =>
+  withQuery(
+    `${messagePath(workspaceId, channelId, messageId)}/reactions/${encodeURIComponent(emoji)}`,
+    { positions: options.positions === true ? 1 : undefined },
+  );
 
 /**
  * `POST` it, with no body but `content-type: application/json`: Try again

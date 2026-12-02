@@ -578,9 +578,10 @@ A message's `position` is its place in the channel by time, fixed once
 written (`packages/db/src/messagePositions.ts`): odd for Zeke's own rows,
 even for Slack history copied at or before a link's boundary. Every
 message has one. Pages by position (`positions=1`, `beforePosition`,
-`afterPosition`) are what the desktop app from 0.1.7 reads; everything
-else (unread, mentions, threads, read marks, the desktop 0.1.6) stays by
-sequence, and its answers are what they were.
+`afterPosition`), and the answers to a send, an edit, a delete and a
+reaction with `positions=1`, are what the desktop app from 0.1.7 reads;
+everything else (unread, mentions, threads, read marks, the desktop
+0.1.6) stays by sequence, and its answers are what they were.
 
 - **Deploy:** positions and the reads by position ship in one production
   deploy; release the desktop 0.1.7 after it is live.

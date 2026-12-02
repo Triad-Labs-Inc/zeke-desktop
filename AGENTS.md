@@ -1125,8 +1125,9 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   with no message, through `checkedLatestPosition`.
 - Reads by position are the desktop app's from 0.1.7: `positions=1` on the
   newest page, `beforePosition` and `afterPosition` (a 400 beside `before`
-  or `after`), `positions=1` on a thread (still by sequence), a send,
-  `?changedAfter=` and `channel-sequences`. They answer `position`,
+  or `after`), `positions=1` on a thread (still by sequence), a send; an
+  edit, a delete and a reaction (`positions=1` alone or no query, anything
+  else a 400); `?changedAfter=` and `channel-sequences`. They answer `position`,
   `parentPosition` and `latestPosition`, the largest read before the rows
   with the latest sequence (`readLatestPositionsByPosition`). The main
   list by position goes through `messages_main_list_position_idx`, whose

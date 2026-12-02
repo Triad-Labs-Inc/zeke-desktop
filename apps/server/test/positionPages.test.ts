@@ -6,7 +6,11 @@ import {
   channelSequencesPath,
   InvalidWorkspaceRequest,
   MessageChanges,
+  MessageDeleted,
+  MessageEdited,
   MessagePage,
+  MessageReactionChanged,
+  messageReactionPath,
   messagesAfterPath,
   messagesBeforePath,
   messagesByPositionPath,
@@ -18,13 +22,14 @@ import {
   threadRepliesPath,
   workspaceChannelsPath,
 } from "@zeke/shared";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import type { TestSession } from "./testBetterAuth.ts";
 import {
   assertNothingByPosition,
   bearer,
   bodyText,
   expectJson,
+  jsonHeaders,
   jsonRequest,
   type Team,
   timeout,
@@ -274,6 +279,172 @@ describe("the message routes by position", () => {
           );
           assert.strictEqual(retry.message.position, sent.message.position);
           assert.isAbove(retry.latestPosition ?? 0, sent.message.position ?? 0);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "an edit, a delete and a reaction answer by sequence exactly as before; with positions=1 their messages carry position and a reply's parentPosition; any other query is refused",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const sendPath = sendMessagePath(team.workspaceId, generalId, { positions: true });
+          const parent = yield* expectJson(
+            yield* post(team, team.ada, sendPath, { text: "the parent" }),
+            200,
+            MessageSent,
+          );
+          const reply = yield* expectJson(
+            yield* post(team, team.linus, sendPath, {
+              text: "a reply",
+              parentMessageId: parent.message.id,
+            }),
+            200,
+            MessageSent,
+          );
+          const parentPosition = parent.message.position;
+          const replyPosition = reply.message.position;
+          assert.isDefined(parentPosition);
+          assert.isDefined(replyPosition);
+          const replyPath = (positions: boolean) =>
+            messagePath(team.workspaceId, generalId, reply.message.id, { positions });
+          const reactionPath = (positions: boolean) =>
+            messageReactionPath(team.workspaceId, generalId, reply.message.id, "👍", {
+              positions,
+            });
+          const edit = (path: string, text = "edited") =>
+            team.fetch(path, jsonRequest("PATCH", team.linus.token, { text }));
+          const withoutBody = (method: string, path: string) =>
+            team.fetch(path, { method, headers: jsonHeaders(team.linus.token) });
+
+          // Refused as a page refuses it, before anything changes.
+          for (const query of [
+            "positions=2",
+            "positions=true",
+            "positions=1&positions=1",
+            "positions=1&limit=1",
+            "beforePosition=1",
+            "before=1",
+          ]) {
+            yield* expectJson(
+              yield* edit(`${replyPath(false)}?${query}`, "refused"),
+              400,
+              InvalidWorkspaceRequest,
+            );
+            yield* expectJson(
+              yield* withoutBody("DELETE", `${replyPath(false)}?${query}`),
+              400,
+              InvalidWorkspaceRequest,
+            );
+            for (const method of ["PUT", "DELETE"]) {
+              yield* expectJson(
+                yield* withoutBody(method, `${reactionPath(false)}?${query}`),
+                400,
+                InvalidWorkspaceRequest,
+              );
+            }
+          }
+          const thread = yield* expectJson(
+            yield* get(team, threadRepliesPath(team.workspaceId, generalId, parent.message.id)),
+            200,
+            ThreadPage,
+          );
+          const unchanged = thread.replies.find((message) => message.id === reply.message.id);
+          assert.strictEqual(unchanged?.text, "a reply");
+          assert.isNull(unchanged?.editedAt);
+          assert.deepStrictEqual(unchanged?.reactions, []);
+
+          // An edit: by sequence as before; the same edit again by position
+          // changes nothing and answers the same message with its positions.
+          const editedBySequence = yield* bodyText(yield* edit(replyPath(false)));
+          assertNothingByPosition(editedBySequence);
+          const editedByPosition = yield* bodyText(yield* edit(replyPath(true)));
+          assert.deepStrictEqual(
+            withoutPositions(JSON.parse(editedByPosition)),
+            JSON.parse(editedBySequence),
+          );
+          const edited = yield* Schema.decodeUnknownEffect(MessageEdited)(
+            JSON.parse(editedByPosition),
+          );
+          assert.strictEqual(edited.message.text, "edited");
+          assert.strictEqual(edited.message.position, replyPosition);
+          assert.strictEqual(edited.message.reply?.parentPosition, parentPosition);
+
+          // A reaction: added by sequence as before, added again by position
+          // (it changes nothing) the same with positions; taken back by
+          // position with them.
+          const addedBySequence = yield* bodyText(yield* withoutBody("PUT", reactionPath(false)));
+          assertNothingByPosition(addedBySequence);
+          const addedByPosition = yield* bodyText(yield* withoutBody("PUT", reactionPath(true)));
+          assert.deepStrictEqual(
+            withoutPositions(JSON.parse(addedByPosition)),
+            JSON.parse(addedBySequence),
+          );
+          const taken = yield* expectJson(
+            yield* withoutBody("DELETE", reactionPath(true)),
+            200,
+            MessageReactionChanged,
+          );
+          assert.deepStrictEqual(taken.message.reactions, []);
+          assert.strictEqual(taken.message.position, replyPosition);
+          assert.strictEqual(taken.message.reply?.parentPosition, parentPosition);
+          const takenAgain = yield* bodyText(yield* withoutBody("DELETE", reactionPath(false)));
+          assertNothingByPosition(takenAgain);
+          const onParent = yield* expectJson(
+            yield* withoutBody(
+              "PUT",
+              messageReactionPath(team.workspaceId, generalId, parent.message.id, "👍", {
+                positions: true,
+              }),
+            ),
+            200,
+            MessageReactionChanged,
+          );
+          assert.strictEqual(onParent.message.position, parentPosition);
+          assert.isNull(onParent.message.reply);
+
+          // A delete by position: the reply with its position, then its
+          // parent with its own. A deleted reply reads with `reply: null`,
+          // so it has no parentPosition.
+          const deleted = yield* expectJson(
+            yield* withoutBody("DELETE", replyPath(true)),
+            200,
+            MessageDeleted,
+          );
+          assert.deepStrictEqual(
+            deleted.messages.map((message) => [message.id, message.position]),
+            [
+              [reply.message.id, replyPosition],
+              [parent.message.id, parentPosition],
+            ],
+          );
+          assert.isNull(deleted.messages[0]?.reply);
+
+          // A delete by sequence, of a second reply, as before.
+          const second = yield* expectJson(
+            yield* post(team, team.linus, sendPath, {
+              text: "a second reply",
+              parentMessageId: parent.message.id,
+            }),
+            200,
+            MessageSent,
+          );
+          const deletedBySequence = yield* withoutBody(
+            "DELETE",
+            messagePath(team.workspaceId, generalId, second.message.id),
+          );
+          assert.strictEqual(deletedBySequence.status, 200);
+          const deletedBody = yield* bodyText(deletedBySequence);
+          assertNothingByPosition(deletedBody);
+          const decoded = yield* Schema.decodeUnknownEffect(MessageDeleted)(
+            JSON.parse(deletedBody),
+          );
+          assert.deepStrictEqual(
+            decoded.messages.map((message) => message.id),
+            [second.message.id, parent.message.id],
+          );
         }),
       ),
     timeout,

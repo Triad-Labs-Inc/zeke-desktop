@@ -16,6 +16,8 @@ import {
   MessageEdited,
   MessagePage,
   messagePath,
+  messageReactionPath,
+  messageSlackRetryPath,
   messagesChangedAfterPath,
   messagePageMaxLimit,
   messagePageSize,
@@ -690,6 +692,24 @@ describe("messages by position", () => {
     assert.strictEqual(
       sendMessagePath(workspaceId, channelId, { positions: true }),
       `${base}?positions=1`,
+    );
+    // An edit, a delete and a reaction answer their messages by position too;
+    // Try again's path, built on the message's, never carries the query.
+    assert.strictEqual(
+      messagePath(workspaceId, channelId, messageId, { positions: true }),
+      `${base}/${messageId}?positions=1`,
+    );
+    assert.strictEqual(
+      messageReactionPath(workspaceId, channelId, messageId, "👍"),
+      `${base}/${messageId}/reactions/%F0%9F%91%8D`,
+    );
+    assert.strictEqual(
+      messageReactionPath(workspaceId, channelId, messageId, "👍", { positions: true }),
+      `${base}/${messageId}/reactions/%F0%9F%91%8D?positions=1`,
+    );
+    assert.strictEqual(
+      messageSlackRetryPath(workspaceId, channelId, messageId),
+      `${base}/${messageId}/slack-retry`,
     );
     assert.strictEqual(
       channelSequencesPath(workspaceId),

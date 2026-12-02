@@ -424,6 +424,26 @@ const readThreadQuery = (query: URLSearchParams) => {
  */
 const asksByPosition = (query: URLSearchParams) => query.get("positions") === "1";
 
+const invalidAnswerQuery = new InvalidWorkspaceRequest({
+  message: "Ask with no query, or with positions=1 alone for the message by position.",
+});
+
+/**
+ * Whether an edit, a delete or a reaction asks its answer by position:
+ * `positions=1` alone in its query, so an app that replaces its row with
+ * the answer keeps the row's place. With no query the answer is by
+ * sequence, exactly as before positions; anything else is refused, as a
+ * page refuses it.
+ */
+const readAnswerByPosition = Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const names = readQueryNames(new URL(request.originalUrl).searchParams, ["positions"]);
+  if (names === undefined) {
+    return yield* invalidAnswerQuery;
+  }
+  return names.positions;
+});
+
 const toThreadSummary = (summary: ThreadSummaryDetails): ThreadSummary => ({
   replyCount: summary.replyCount,
   lastReplyAt: DateTime.fromDateUnsafe(summary.lastReplyAt),
@@ -570,10 +590,14 @@ const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
     );
   });
 
-/** `PATCH /api/workspaces/<id>/channels/<channelId>/messages/<messageId>`. */
+/**
+ * `PATCH /api/workspaces/<id>/channels/<channelId>/messages/<messageId>`,
+ * optionally `?positions=1`.
+ */
 const editMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageId: string) =>
   Effect.gen(function* () {
     const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const byPosition = yield* readAnswerByPosition;
     const body = yield* decodeJsonBody(EditMessageRequest, invalidEditRequest, {
       maxBodySize: maxMessageBodySize,
     });
@@ -589,15 +613,19 @@ const editMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageId:
     yield* tellMessageEdited(access, edited);
     yield* sendToSlack(edited.slackJobId);
     return yield* encodeMessageEdited(
-      { _tag: "MessageEdited", message: toMessage(edited.message, false) },
+      { _tag: "MessageEdited", message: toMessage(edited.message, byPosition) },
       privateResponse,
     );
   });
 
-/** `DELETE /api/workspaces/<id>/channels/<channelId>/messages/<messageId>`. */
+/**
+ * `DELETE /api/workspaces/<id>/channels/<channelId>/messages/<messageId>`,
+ * optionally `?positions=1`.
+ */
 const deleteMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageId: string) =>
   Effect.gen(function* () {
     const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const byPosition = yield* readAnswerByPosition;
     yield* requireJsonContentType;
     const deleted = yield* (yield* Messages).remove(access, { messageId: rawMessageId });
     yield* tellMessageDeleted(access, deleted);
@@ -607,7 +635,7 @@ const deleteMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageI
     return yield* encodeMessageDeleted(
       {
         _tag: "MessageDeleted",
-        messages: deleted.messages.map((message) => toMessage(message, false)),
+        messages: deleted.messages.map((message) => toMessage(message, byPosition)),
         change: deleted.change,
       },
       privateResponse,
@@ -616,7 +644,8 @@ const deleteMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageI
 
 /**
  * `PUT` (`on`) or `DELETE` (not `on`)
- * `/api/workspaces/<id>/channels/<channelId>/messages/<messageId>/reactions/<emoji>`.
+ * `/api/workspaces/<id>/channels/<channelId>/messages/<messageId>/reactions/<emoji>`,
+ * optionally `?positions=1`.
  * `rawEmoji` is the segment as the path holds it, not yet decoded.
  */
 const setReaction = (
@@ -628,6 +657,7 @@ const setReaction = (
 ) =>
   Effect.gen(function* () {
     const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const byPosition = yield* readAnswerByPosition;
     yield* requireJsonContentType.pipe(Effect.mapError(() => invalidReactionRequest));
     const emoji =
       rawEmoji.length > maxRawEmojiSegmentLength ? null : reactionEmojiOf(decodeSegment(rawEmoji));
@@ -643,7 +673,7 @@ const setReaction = (
     }
     yield* sendToSlack(set.slackJobId);
     return yield* encodeMessageReactionChanged(
-      { _tag: "MessageReactionChanged", message: toMessage(set.message, false) },
+      { _tag: "MessageReactionChanged", message: toMessage(set.message, byPosition) },
       privateResponse,
     );
   });
