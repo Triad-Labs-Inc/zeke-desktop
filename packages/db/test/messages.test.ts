@@ -757,7 +757,7 @@ describe("the messages table", () => {
           const graces = yield* createWorkspace({ name: "Grace's", userId: grace });
           const drizzle = drizzleOf(yield* Database);
           const insert = (workspaceId: string, sequence: number) =>
-            sql`insert into messages (workspace_id, channel_id, sequence, author_user_id, client_message_id, text) values (${workspaceId}, ${team.generalId}, ${sequence}, ${team.member}, ${crypto.randomUUID()}, 'x')`;
+            sql`insert into messages (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, position) values (${workspaceId}, ${team.generalId}, ${sequence}, ${team.member}, ${crypto.randomUUID()}, 'x', ${sequence + 1})`;
           const attempts = [
             [insert(team.workspaceId, 0), "messages_sequence_check"],
             [insert(team.workspaceId, 1), "messages_channel_id_sequence_key"],

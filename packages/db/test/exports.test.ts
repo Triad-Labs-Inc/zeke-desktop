@@ -325,6 +325,8 @@ describe("@zeke/db exports", () => {
       "messageFileStatusesForTests",
       "messageFilesOfWorkspaceForTests",
       "removeConversationReachForTests",
+      "sequencesByPositionForTests",
+      "setMessagePositionForTests",
       "setSlackAccountTeamForTests",
       "setSlackFileStateForTests",
       "setSlackLinkBoundaryForTests",
@@ -339,6 +341,7 @@ describe("@zeke/db exports", () => {
       "slackJobsForTests",
       "slackMessageMapForTests",
       "slackReadMarksForTests",
+      "slackTsMicrosForTests",
       "slackTsOfMessageForTests",
       "tombstoneAsBeforeFilesForTests",
     ]);

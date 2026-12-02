@@ -142,6 +142,10 @@ stays in Slack. "Copying history · N%" (Settings › Slack › Channels, and
 the channel's "History from Slack" line) is the share of time copied, not
 of messages.
 
+Every message also has a position, its place in the channel by time
+(`packages/db/src/messagePositions.ts`); copied history takes even ones
+by its Slack time, below the link's place. Nothing reads them yet.
+
 ### Writing to Slack
 
 What a member writes in a synced channel (a message, a reply, an edit, a
@@ -513,7 +517,16 @@ by kind` stays under 1,000 a workspace; past that new events wait.
 
 ## 5. Rolling back
 
-Every migration works with the Worker before it. Rolling the Worker back
+Every migration works with the Worker before it, but one, accepted while
+production holds only a test workspace: the migrations that give messages
+a position (`message_positions`, its fill and `message_positions_required`)
+make the column NOT NULL. In a deploy's few seconds an older Worker's
+insert of a message fails (the desktop app sends again), and rolling the
+server back below them needs `messages.position` dropped first. If
+`message_positions_required` ever fails on a null, run the fill
+migration's SQL (`message_positions_fill`) by hand in one transaction,
+then deploy again.
+Otherwise, rolling the Worker back
 ([production-deploy.md](production-deploy.md), section 9) past a layer
 stops that layer; what it stored waits, and a Worker with the layer
 again picks it up. What each costs:

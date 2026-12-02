@@ -23,6 +23,7 @@ import { hasEntry, isListedFor } from "./conversationLists.ts";
 import { WorkspaceMemberNotFound } from "./members.ts";
 import { copyHistory } from "./historyCopy.ts";
 import { readLatestSequence } from "./messageRows.ts";
+import { checkedPosition, livePositionNow } from "./messagePositions.ts";
 import {
   channelMembers,
   channels,
@@ -764,10 +765,13 @@ const historyLine = (input: {
   readonly sequence: number;
   readonly authorUserId: string;
   readonly event: PeopleAddedEvent;
+  /** The next position of Zeke's rows in its channel (`livePositionSql`). */
+  readonly position: SQL;
 }) => ({
   workspaceId: input.workspaceId,
   channelId: input.channelId,
   sequence: input.sequence,
+  position: input.position,
   authorUserId: input.authorUserId,
   // Made here, not by a client: no request can write a history line.
   clientMessageId: crypto.randomUUID(),
@@ -907,7 +911,13 @@ export const addConversationPeople = (
           original: originalLatest + 1,
           conversation: (history === "shared" ? originalLatest : 0) + 1,
         };
-        yield* tx
+        // Each line reads its own channel's largest position in the insert.
+        const originalPosition = yield* livePositionNow(access);
+        const conversationPosition = yield* livePositionNow({
+          workspaceId: access.workspaceId,
+          channelId,
+        });
+        const written = yield* tx
           .insert(messages)
           .values([
             historyLine({
@@ -916,6 +926,7 @@ export const addConversationPeople = (
               sequence: lines.original,
               authorUserId: actor.userId,
               event,
+              position: originalPosition,
             }),
             historyLine({
               workspaceId: access.workspaceId,
@@ -923,9 +934,14 @@ export const addConversationPeople = (
               sequence: lines.conversation,
               authorUserId: actor.userId,
               event,
+              position: conversationPosition,
             }),
           ])
+          .returning({ position: messages.position })
           .pipe(Effect.mapError(toDatabaseError));
+        for (const line of written) {
+          yield* checkedPosition(line.position);
+        }
         yield* openFor(tx, access.workspaceId, channelId, actor.userId);
         return {
           conversation: yield* readConversation(tx, access.workspaceId, actor.userId, channelId),

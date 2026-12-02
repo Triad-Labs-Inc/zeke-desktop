@@ -846,6 +846,13 @@ const unreadCandidateCondition = (
  * thread's reply after the boundary, posted before the link): history is
  * never unread (`unreadCountOf`) and never carries the "NEW" line. A
  * Worker from before them writes the defaults.
+ *
+ * `position` is the row's place in its channel by time, fixed once written
+ * and never changed (`messagePositions.ts` says the rules): odd for Zeke's
+ * own rows, even for messages copied from Slack's history at or before a
+ * link's boundary. `sequence` stays the send counter everything else reads;
+ * nothing reads `position` yet. Every insert sets it: the migration that
+ * added it filled every row then (`message_positions_fill`).
  */
 export const messages = pgTable(
   "messages",
@@ -881,6 +888,7 @@ export const messages = pgTable(
     }),
     slackHistory: boolean("slack_history").default(false).notNull(),
     copiedFromSlack: boolean("copied_from_slack").default(false).notNull(),
+    position: bigint("position", { mode: "number" }).notNull(),
   },
   (table) => [
     // Like `channel_members`: the channel and the row always belong to the
@@ -962,10 +970,16 @@ export const messages = pgTable(
     index("messages_slack_author_idx")
       .on(table.slackAuthorId, table.authorUserId, table.id)
       .where(sql`${table.slackAuthorId} is not null`),
+    // One message per position in a channel; its end is where the next
+    // position is read from (`nextLivePositions`). Built by the fill's
+    // migration under a write lock: a large table would need a staged approach.
+    unique("messages_channel_id_position_key").on(table.channelId, table.position),
     check("messages_sequence_check", sql`${table.sequence} >= 1`),
     check("messages_change_check", sql`${table.change} >= 1`),
-    // The same list as `messageKinds` above.
-    check("messages_kind_check", sql`${table.kind} in ('text', 'people-added')`),
+    // The list of `messageKinds` above, and `slack-linked`, the line a link
+    // to an existing channel will write: allowed before any Worker writes
+    // it, so a rollback from that Worker keeps working over this schema.
+    check("messages_kind_check", sql`${table.kind} in ('text', 'people-added', 'slack-linked')`),
     check("messages_event_check", sql`(${table.kind} = 'text') = (${table.event} is null)`),
     check(
       "messages_also_in_channel_check",
@@ -2339,6 +2353,10 @@ export const slackReactions = pgTable(
  * - `moved_at` is when a step last saved; the hourly sweep sends a copy
  *   that has not moved for a while to the queue again. `told_at` is when
  *   the rooms were last told, at most once a minute.
+ * - `top_position` is the `position` of the band's top row, the link's
+ *   place by time: every message the copy writes at or before its
+ *   boundary takes an even position below it (`copiedPositions`). Null
+ *   for a copy that found no room, which writes nothing.
  */
 export const slackHistoryCopies = pgTable(
   "slack_history_copies",
@@ -2376,6 +2394,7 @@ export const slackHistoryCopies = pgTable(
     repliesUntil: text("replies_until").notNull(),
     waiting: text("waiting", { enum: slackHistoryWaitings }),
     doneAt: timestamp("done_at", { withTimezone: true }),
+    topPosition: bigint("top_position", { mode: "number" }),
   },
   (table) => [
     foreignKey({

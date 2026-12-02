@@ -897,6 +897,7 @@ describe("notes by their people key", () => {
             clientMessageId: crypto.randomUUID(),
             text: "",
             kind: "people-added",
+            position: 1,
             // The column's type says otherwise; a row from elsewhere might not.
             event: sql`'{"addedUserIds":"nobody","sharedHistory":true}'::jsonb`,
           });
@@ -1527,8 +1528,8 @@ describe("the conversation tables", () => {
             assert.include(String(exit), "channels_kind_shape_check");
           }
           const lineAttempts = [
-            sql`insert into messages (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, kind) values (${team.workspaceId}, ${pair}, 1, ${team.member}, gen_random_uuid(), '', 'people-added')`,
-            sql`insert into messages (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, event) values (${team.workspaceId}, ${pair}, 1, ${team.member}, gen_random_uuid(), 'x', '{}'::jsonb)`,
+            sql`insert into messages (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, kind, position) values (${team.workspaceId}, ${pair}, 1, ${team.member}, gen_random_uuid(), '', 'people-added', 1)`,
+            sql`insert into messages (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, event, position) values (${team.workspaceId}, ${pair}, 1, ${team.member}, gen_random_uuid(), 'x', '{}'::jsonb, 1)`,
           ];
           for (const statement of lineAttempts) {
             const exit = yield* Effect.exit(drizzle.execute(statement));

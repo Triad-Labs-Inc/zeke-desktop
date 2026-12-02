@@ -1,0 +1,74 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "acbadd7f-a409-4f4d-afb0-7b34dee40203",
+  "prevIds": [
+    "ca9d3660-12ad-4294-8f6e-15f733e4b59e"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "messages",
+        "position"
+      ],
+      "writes": [
+        "s|colprop|public.messages.position.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public",
+        "n|col|public.messages.position"
+      ],
+      "sqlHash": "136837adb448181a"
+    },
+    {
+      "statementType": "add_unique",
+      "statementTarget": [
+        "table",
+        "public",
+        "messages"
+      ],
+      "writes": [
+        "s|uq|public.messages.messages_channel_id_position_key",
+        "n|uq|public.messages.messages_channel_id_position_key",
+        "e|uq|public.messages.messages_channel_id_position_key",
+        "n|con|public.messages.messages_channel_id_position_key",
+        "n|rel|public.messages_channel_id_position_key"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public",
+        "n|col|public.messages.channel_id",
+        "n|col|public.messages.position"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "messages_channel_id_position_key",
+        "nameExplicit": true,
+        "columns": [
+          "channel_id",
+          "position"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"messages\",\"position\"]",
+      "set": {
+        "notNull": true
+      }
+    }
+  ]
+}

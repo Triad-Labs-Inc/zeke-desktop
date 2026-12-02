@@ -12,7 +12,7 @@
 
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import { isAlwaysInGeneral } from "@zeke/shared/workspacePermissions";
-import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, or, type SQL, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import {
   Database,
@@ -21,6 +21,7 @@ import {
   inTransaction,
   toDatabaseError,
 } from "./Database.ts";
+import { tsMicros } from "./historyBand.ts";
 import {
   channelMembers,
   channels,
@@ -56,6 +57,41 @@ import { addToGeneralChannel, peopleKey, restoreConversations } from "./workspac
 
 export { makeScopedAuthDatabaseForTests } from "./authDatabase.ts";
 export { makeScopedDatabaseForTests } from "./scopedTestDatabase.ts";
+
+/**
+ * For the bulk inserts below: the position of the `n`th row (from 1) of
+ * one insert into a channel. It mirrors `livePositionSql` in
+ * `messagePositions.ts` (the next odd position after the channel's
+ * largest, clamped to the clock), for many rows at once and by Postgres'
+ * clock.
+ */
+const testPositionOf = (channelId: string, n: SQL) =>
+  sql`(select greatest(
+        2 * (extract(epoch from clock_timestamp()) * 1000000)::bigint + 1,
+        latest.m + 2 - mod(latest.m + 1, 2)) + 2 * (${n} - 1)
+      from (select coalesce(max(position), 0) as m from ${messages}
+          where channel_id = ${channelId}::uuid) as latest)`;
+
+/**
+ * A Slack `ts` in microseconds (`tsMicros`), for tests that check copied
+ * positions; throws on one not of Slack's shape. For tests only.
+ */
+export const slackTsMicrosForTests = (ts: string) => {
+  const micros = tsMicros(ts);
+  if (micros === undefined) {
+    throw new Error(`Not a Slack ts: ${ts}`);
+  }
+  return micros;
+};
+
+/**
+ * The rows' sequences ordered by their positions: equal to their sequences
+ * in sequence order wherever position order is sequence order. For tests
+ * only.
+ */
+export const sequencesByPositionForTests = (
+  rows: ReadonlyArray<{ readonly sequence: number; readonly position: number }>,
+) => rows.toSorted((left, right) => left.position - right.position).map((row) => row.sequence);
 
 /**
  * Deletes every workspace `userId` created or is a member of, with all of
@@ -245,10 +281,10 @@ export const insertMessagesForTests = (input: {
     const copiedFromSlack = input.copiedFromSlack ?? false;
     yield* drizzle
       .execute(
-        sql`insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, parent_message_id, copied_from_slack)
+        sql`insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, parent_message_id, copied_from_slack, position)
           select ${input.workspaceId}::uuid, ${input.channelId}::uuid, latest.sequence + n,
             ${input.authorUserId}, gen_random_uuid(), 'Message ' || n, ${parentMessageId}::uuid,
-            ${copiedFromSlack}::boolean
+            ${copiedFromSlack}::boolean, ${testPositionOf(input.channelId, sql`n`)}
           from generate_series(1, ${input.count}::int) as n,
             (select coalesce(max(sequence), 0) as sequence from ${messages}
               where channel_id = ${input.channelId}::uuid) as latest`,
@@ -790,6 +826,7 @@ export const channelRowsForTests = (channelId: string) =>
       .select({
         id: messages.id,
         sequence: messages.sequence,
+        position: messages.position,
         text: messages.text,
         parentMessageId: messages.parentMessageId,
         alsoInChannel: messages.alsoInChannel,
@@ -823,6 +860,7 @@ export const slackHistoryCopiesForTests = (channelId: string) =>
         failure: slackHistoryCopies.failure,
         waiting: slackHistoryCopies.waiting,
         top: slackHistoryCopies.top,
+        topPosition: slackHistoryCopies.topPosition,
         boundaryTs: slackHistoryCopies.boundaryTs,
         fromTs: slackHistoryCopies.fromTs,
         walkTs: slackHistoryCopies.walkTs,
@@ -1282,9 +1320,10 @@ export const insertSlackMessagesForTests = (input: {
             )}]::text[]`}) with ordinality as given(ts, n)
           ),
           written as (
-            insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text)
+            insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, position)
             select ${input.workspaceId}::uuid, ${input.channelId}::uuid, latest.sequence + given.n,
-              ${input.authorUserId}, gen_random_uuid(), 'Note ' || given.ts
+              ${input.authorUserId}, gen_random_uuid(), 'Note ' || given.ts,
+              ${testPositionOf(input.channelId, sql`given.n`)}
             from given,
               (select coalesce(max(sequence), 0) as sequence from ${messages}
                 where channel_id = ${input.channelId}::uuid) as latest
@@ -1337,3 +1376,18 @@ const analyzeMessages: Effect.Effect<void, DatabaseError, Database> = Effect.gen
   const drizzle = drizzleOf(yield* Database);
   yield* drizzle.execute(sql`analyze ${messages}`).pipe(Effect.mapError(toDatabaseError));
 });
+
+/**
+ * Gives one message a position, past whatever the channel's rules would
+ * give, for the tests of the integers JavaScript holds exactly. For tests
+ * only.
+ */
+export const setMessagePositionForTests = (messageId: string, position: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(messages)
+      .set({ position: sql`${position}::bigint` })
+      .where(eq(messages.id, messageId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
