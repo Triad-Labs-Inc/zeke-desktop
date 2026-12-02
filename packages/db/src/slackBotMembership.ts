@@ -17,7 +17,7 @@ import {
   slackLinks,
   slackWorkspaces,
 } from "./schema.ts";
-import { botFailureNow, botInNow, botTriedNow, isSlackIdShape } from "./slackChannels.ts";
+import { botFailureNow, botInNow, isSlackIdShape } from "./slackChannels.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import { uuidShape, type WorkspaceMember } from "./workspaces.ts";
 
@@ -39,11 +39,14 @@ import { uuidShape, type WorkspaceMember } from "./workspaces.ts";
  *   never a bystander's token. With nobody to invite it the try is noted
  *   `no-inviter` and the Channels tab asks for it by hand.
  * - Each try is noted on the link for its activation
- *   ({@link markSlackBotJoined}, {@link markSlackBotJoinFailed}): the
- *   sweep ({@link listSlackBotTargetsDue}) joins a public one again when
- *   it was `rate-limited`, `no-inviter` (it was private then) or
- *   `refused` a day ago; a private one it never invites, and notes one
- *   never tried or `rate-limited` as `no-inviter`, for a person.
+ *   ({@link markSlackBotJoined}, {@link markSlackBotJoinFailed}, and
+ *   {@link markSlackBotTried} for a try with no answer: when, and neither
+ *   a failure nor a removal). The sweep ({@link listSlackBotTargetsDue})
+ *   takes the least recently tried first, and joins a public one again
+ *   when it was tried with no answer, `rate-limited`, `no-inviter` (it
+ *   was private then) or `refused` a day ago; a private one it never
+ *   invites, and notes one never tried, tried with no answer or
+ *   `rate-limited` as `no-inviter`, for a person.
  * - What Zeke holds of where the bot is, and of each try, counts only
  *   for the bot's current approval: a membership written, or a try made,
  *   before `bot_approved_at` is as if never written (`botInNow`,
@@ -199,12 +202,15 @@ export const listSlackBotTargets = (input: {
 /**
  * For the hourly sweep: the targets the bot is not in and was not taken
  * out of, whose last try (since the current approval) may be made again
- * by nobody: a public channel never tried, rate-limited, `no-inviter`
- * (private when tried), or refused more than a day ago (a join acts for
- * nobody); a private one never tried or rate-limited, which the sweep,
- * acting for nobody, notes `no-inviter` for a person. Oldest link first,
- * at most `limit`. `onlyWorkspaceIds` keeps the answer to those
- * workspaces: tests share one Postgres. The plan reads the ready bots
+ * by nobody: a public channel never tried, tried with no answer
+ * ({@link markSlackBotTried}), rate-limited, `no-inviter` (private when
+ * tried), or refused more than a day ago (a join acts for nobody); a
+ * private one never tried, tried with no answer, or rate-limited, which
+ * the sweep, acting for nobody, notes `no-inviter` for a person. The least
+ * recently tried first (never tried before all), then the oldest link, at
+ * most `limit`, so links that keep failing take turns with the others.
+ * `onlyWorkspaceIds` keeps the answer to those workspaces: tests share
+ * one Postgres. The plan reads the ready bots
  * (`slack_workspaces_ready_bot_idx`), then each one's active links
  * (`slack_links_active_slack_channel_idx`).
  */
@@ -232,7 +238,9 @@ const dueQuery = (input: {
       sql`not ${botInNow}`,
       sql`${slackChannels.botRemovedAt} is null`,
       or(
-        sql`not ${botTriedNow}`,
+        // Never tried under this approval, or tried with no answer (Slack
+        // out of reach, no token): neither a failure nor a removal.
+        sql`${botFailureNow} is null`,
         and(
           eq(slackChannels.isPrivate, false),
           or(
@@ -254,7 +262,15 @@ const dueQuery = (input: {
     ),
   ).pipe(
     Effect.map((query) =>
-      query.orderBy(asc(slackLinks.linkedAt), asc(slackLinks.id)).limit(input.limit),
+      // The least recently tried first, so links that keep failing never
+      // starve the others.
+      query
+        .orderBy(
+          sql`${slackLinks.botJoinTriedAt} asc nulls first`,
+          asc(slackLinks.linkedAt),
+          asc(slackLinks.id),
+        )
+        .limit(input.limit),
     ),
   );
 
@@ -379,6 +395,45 @@ export const markSlackBotJoined = (input: {
       }),
     );
   }).pipe(Effect.withSpan("markSlackBotJoined"));
+
+/**
+ * A try of the link's activation got no answer (Slack out of reach, or no
+ * token to call with): only when is noted, keeping the last failure, so
+ * the sweep takes the least recently tried first and a link that keeps
+ * failing never starves the others. Neither a failure the tab shows nor a
+ * removal: a later join is tried as before. One statement on the link row.
+ */
+export const markSlackBotTried = (input: {
+  readonly workspaceId: string;
+  readonly linkId: string;
+  readonly activation: string;
+}): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (
+      !uuidShape.test(input.workspaceId) ||
+      !uuidShape.test(input.linkId) ||
+      !uuidShape.test(input.activation)
+    ) {
+      return;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(slackLinks)
+      .set({
+        botJoinTriedAt: sql`now()`,
+        // A failure from before the bot's current approval is no failure of it.
+        botJoinFailure: sql`case when ${slackLinks.botJoinTriedAt} >= (select ${slackWorkspaces.botApprovedAt} from ${slackWorkspaces} where ${slackWorkspaces.workspaceId} = ${slackLinks.workspaceId}) then ${slackLinks.botJoinFailure} end`,
+      })
+      .where(
+        and(
+          eq(slackLinks.id, input.linkId),
+          eq(slackLinks.workspaceId, input.workspaceId),
+          eq(slackLinks.activation, input.activation),
+          eq(slackLinks.status, "active"),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  }).pipe(Effect.withSpan("markSlackBotTried"));
 
 /**
  * The try of the link's activation did not put the bot in: `failure`

@@ -1613,12 +1613,23 @@ export class Slack extends Context.Service<
      * {@link approvalTargetsAtMost} (the sweep takes the public ones left),
      * whether or not Zeke saw it there before (a bot approved again may
      * not be), as the approver, whose token alone invites it to a private
-     * channel they are in.
+     * channel they are in. Only the rows the approver's tab lists, as for
+     * "Add Zeke Sync".
      */
     const addApprovedBot = (member: WorkspaceMember) =>
       run(
         listSlackBotTargets({ workspaceId: member.workspaceId, limit: approvalTargetsAtMost }),
       ).pipe(
+        // Only the rows the approver's tab lists, as "Add Zeke Sync" asks:
+        // a private channel they are in neither in Slack nor in Zeke is
+        // left for the sweep or a person who can see it.
+        Effect.flatMap((targets) =>
+          Effect.filter(targets, (target) =>
+            run(findSlackChannelRow(member, target.slackChannelRowId)).pipe(
+              Effect.map((row) => row !== undefined),
+            ),
+          ),
+        ),
         Effect.flatMap((targets) => ensureBotIn(targets, member, { recheck: true })),
         Effect.map((changed): ReadonlyArray<SlackChange> =>
           changed ? [{ workspaceId: member.workspaceId, linksChanged: false }] : [],
@@ -2324,6 +2335,15 @@ export class Slack extends Context.Service<
             findSlackBotTarget({ workspaceId: member.workspaceId, linkId }),
           ).pipe(Effect.catchTags(databaseFailures));
           if (target === undefined) {
+            return yield* linkNotFound;
+          }
+          // A row the tab does not list for them (a private channel they
+          // are not in, in Slack or in its Zeke channel): the same answer
+          // as a link that is not there, and nothing written.
+          const seen = yield* run(findSlackChannelRow(member, target.slackChannelRowId)).pipe(
+            Effect.catchTags(databaseFailures),
+          );
+          if (seen === undefined) {
             return yield* linkNotFound;
           }
           yield* botMembership.ensure(target, member, { force: true });

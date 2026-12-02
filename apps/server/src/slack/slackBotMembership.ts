@@ -5,6 +5,7 @@ import {
   findSlackBotToken,
   markSlackBotJoined,
   markSlackBotJoinFailed,
+  markSlackBotTried,
   pauseSlackMethod,
   saveSlackBotChannels,
   slackBotCheckStart,
@@ -99,6 +100,16 @@ export const makeBotMembership = (deps: {
 }): BotMembership => {
   const { run, slackApi } = deps;
 
+  /** A try with no answer: only when, so the sweep takes others first next time. */
+  const tried = (target: SlackBotTarget) =>
+    run(
+      markSlackBotTried({
+        workspaceId: target.workspaceId,
+        linkId: target.linkId,
+        activation: target.activation,
+      }),
+    ).pipe(Effect.as(nothing));
+
   const fail = (target: SlackBotTarget, failure: SlackBotJoinFailure) =>
     run(
       markSlackBotJoinFailed({
@@ -135,7 +146,7 @@ export const makeBotMembership = (deps: {
           // No token to call with (the bot or the account went meanwhile).
           return method === "conversations.invite"
             ? { changed: yield* fail(target, "no-inviter"), paused: false }
-            : nothing;
+            : yield* tried(target);
         }
         return {
           changed: yield* run(
@@ -159,11 +170,12 @@ export const makeBotMembership = (deps: {
         return { changed: yield* fail(target, "rate-limited"), paused: true };
       }
       if (failure instanceof SlackUnavailable) {
-        // Tried again by the sweep (public) or the next press.
+        // Tried again by the sweep (public) or the next press; noted as
+        // tried, so the sweep's next run takes others first.
         yield* Effect.logWarning(
           "Adding Zeke Sync to a linked Slack channel failed: Slack was unavailable.",
         );
-        return nothing;
+        return yield* tried(target);
       }
       if (failure instanceof SlackTokenRevoked) {
         // Marked by `withStoredToken`: the bot is revoked, or the person's account.

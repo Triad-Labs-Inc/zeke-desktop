@@ -287,6 +287,7 @@ export {
   listSlackBotTargetsDue,
   markSlackBotJoined,
   markSlackBotJoinFailed,
+  markSlackBotTried,
   saveSlackBotChannels,
   slackBotCheckStart,
   type SlackBotJoinFailure,

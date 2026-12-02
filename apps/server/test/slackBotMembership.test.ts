@@ -10,6 +10,7 @@ import {
   SlackConnectStarted,
   slackEventsPath,
   SlackLinkBotAdded,
+  SlackLinkNotFound,
   WorkspaceActionNotAllowed,
   workspaceSlackChannelsPath,
   workspaceSlackConnectPath,
@@ -735,5 +736,113 @@ describe("where the bot is", () => {
         }),
       botOn,
     ),
+  );
+});
+
+describe("an unseen row, and links that keep failing", () => {
+  it.live(
+    "an admin who cannot see a private linked channel gets the link's not-found, and nothing is written",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            addChannels(team);
+            yield* connect(team, team.ada, team.slack.people.ada, { bot: {} });
+            // Ada's invite waits for Slack: the row says adding.
+            team.slack.rateLimitNext("conversations.invite", 30);
+            const hiring = yield* link(team, team.ada, "hiring");
+            assert.strictEqual(hiring.channel?.link?.bot, "adding");
+            // Grace, an admin with no Slack account and not in the private channel.
+            assert.isUndefined((yield* tab(team, team.grace)).find((row) => row.name === "hiring"));
+            yield* expectJson(
+              yield* pressAdd(team, team.grace, hiring.linkId),
+              404,
+              SlackLinkNotFound,
+            );
+            assert.strictEqual(named(yield* tab(team, team.ada), "hiring").link?.bot, "adding");
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "Approve skips a private linked channel the approver's tab does not list",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            addChannels(team);
+            yield* connect(team, team.ada, team.slack.people.ada, { bot: {} });
+            yield* link(team, team.ada, "design");
+            // Ada's invite waits for Slack, then the pause ends: hiring is adding.
+            team.slack.rateLimitNext("conversations.invite", 30);
+            const hiring = yield* link(team, team.ada, "hiring");
+            assert.strictEqual(hiring.channel?.link?.bot, "adding");
+            yield* onDatabase(team.database, endSlackPausesForTests(team.workspaceId));
+            // Grace approves with a Slack account in neither hiring nor its Zeke channel.
+            const grace = { id: "U0000GRC01", teamId: team.slack.teams.test.id };
+            team.slack.changeChannel(ids.design, { members: [team.slack.people.linus.id] });
+            yield* connect(team, team.grace, grace, { bot: {} });
+            assert.isUndefined((yield* tab(team, team.grace)).find((row) => row.name === "hiring"));
+            // design (which she sees) is joined again; hiring is left as it was.
+            assert.isTrue(isIn(team, ids.design));
+            assert.strictEqual(named(yield* tab(team, team.ada), "hiring").link?.bot, "adding");
+            assert.deepStrictEqual(
+              team.slack.written
+                .filter((entry) => entry.method === "conversations.invite")
+                .map((entry) => entry.userId),
+              [],
+            );
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "25 public links Slack never answers do not starve a newer one: the sweep takes the least recently tried",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const teamId = team.slack.teams.test.id;
+            const names = Array.from(
+              { length: 25 },
+              (_, index) => `old-${String(index).padStart(2, "0")}`,
+            );
+            names.forEach((name, index) =>
+              team.slack.addChannel({
+                id: `C0000O${String(index).padStart(4, "0")}`,
+                teamId,
+                name,
+                members: [team.slack.people.ada.id],
+              }),
+            );
+            team.slack.addChannel({
+              id: "C0000NEWER1",
+              teamId,
+              name: "newer",
+              members: [team.slack.people.ada.id],
+            });
+            yield* connect(team, team.ada, team.slack.people.ada, { bot: {} });
+            // Slack is out of reach for every join (`internal_error`).
+            team.slack.refuseCalls("conversations.join", "internal_error");
+            for (const name of names) {
+              yield* link(team, team.ada, name);
+            }
+            const newer = yield* link(team, team.ada, "newer");
+            // No answer is no failure and no removal.
+            assert.strictEqual(newer.channel?.link?.bot, "adding");
+            yield* team.slackService.sweep;
+            // Slack answers again: the second sweep reaches the newer link.
+            team.slack.refuseCalls("conversations.join", null);
+            yield* team.slackService.sweep;
+            assert.isTrue(isIn(team, "C0000NEWER1"));
+            assert.strictEqual(named(yield* tab(team, team.ada), "newer").link?.bot, "in");
+          }),
+        botOn,
+      ),
+    timeout * 6,
   );
 });

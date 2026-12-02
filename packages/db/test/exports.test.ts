@@ -191,6 +191,7 @@ describe("@zeke/db exports", () => {
       "markSlackBotDead",
       "markSlackBotJoinFailed",
       "markSlackBotJoined",
+      "markSlackBotTried",
       "markSlackCopiesOfDeletedRemoving",
       "markSlackFilesShared",
       "markSlackHistoryWaiting",

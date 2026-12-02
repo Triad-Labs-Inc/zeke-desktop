@@ -19,6 +19,7 @@ import {
   listSlackChannels,
   markSlackBotDead,
   markSlackBotJoined,
+  markSlackBotTried,
   markSlackBotJoinFailed,
   saveSlackBotChannels,
   saveSlackChannelsListPage,
@@ -1007,5 +1008,79 @@ describe("a bot approved again, and a channel's id that changes", () => {
         assert.isTrue((yield* botColumnsOf(team, "C0000NEW01")).botRemoved);
       }),
     ),
+  );
+});
+
+describe("a try with no answer", () => {
+  it.live(
+    "is neither a failure nor a removal, stays due, and the sweep takes the least recently tried first",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam();
+          yield* readUsual(team);
+          const design = yield* linkNamed(team, "design");
+          const general = yield* linkNamed(team, "general");
+          const designTarget = yield* targetOf(team, design);
+          // design: tried with no answer; general never tried.
+          yield* markSlackBotTried({
+            workspaceId: team.workspaceId,
+            linkId: design,
+            activation: designTarget.activation,
+          });
+          const tried = yield* targetOf(team, design);
+          assert.isNull(tried.failure);
+          assert.isFalse(tried.botRemoved);
+          assert.strictEqual(
+            rowNamed(yield* tabOf(team, team.owner), "design").link?.bot,
+            "adding",
+          );
+          const due = () =>
+            listSlackBotTargetsDue({ limit: 10, onlyWorkspaceIds: [team.workspaceId] }).pipe(
+              Effect.map((targets) => targets.map((target) => target.slackChannelId)),
+            );
+          // Never tried first, though linked later.
+          assert.deepStrictEqual(yield* due(), ["C0000GEN01", "C0000DES01"]);
+          const generalTarget = yield* targetOf(team, general);
+          yield* markSlackBotTried({
+            workspaceId: team.workspaceId,
+            linkId: general,
+            activation: generalTarget.activation,
+          });
+          assert.deepStrictEqual(yield* due(), ["C0000DES01", "C0000GEN01"]);
+          // A failure of this approval is kept; one from before it is not.
+          yield* markSlackBotJoinFailed({
+            workspaceId: team.workspaceId,
+            linkId: design,
+            activation: designTarget.activation,
+            failure: "refused",
+          });
+          yield* markSlackBotTried({
+            workspaceId: team.workspaceId,
+            linkId: design,
+            activation: designTarget.activation,
+          });
+          assert.strictEqual((yield* targetOf(team, design)).failure, "refused");
+          yield* drizzleOf(yield* Database).execute(
+            sql`update slack_workspaces set bot_approved_at = now() where workspace_id = ${team.workspaceId}::uuid`,
+          );
+          yield* markSlackBotTried({
+            workspaceId: team.workspaceId,
+            linkId: design,
+            activation: designTarget.activation,
+          });
+          assert.isNull((yield* targetOf(team, design)).failure);
+          // A later join still counts.
+          yield* markSlackBotJoined({
+            workspaceId: team.workspaceId,
+            linkId: design,
+            activation: designTarget.activation,
+            slackChannelId: "C0000DES01",
+            startedAt: yield* slackBotCheckStart,
+          });
+          assert.strictEqual(rowNamed(yield* tabOf(team, team.owner), "design").link?.bot, "in");
+        }),
+      ),
+    timeout,
   );
 });
