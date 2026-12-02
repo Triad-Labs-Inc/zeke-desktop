@@ -609,8 +609,10 @@ export const findSlackAccountToken = (
  * spent, refused at the callback, or finished) are deleted: nothing more
  * can come of them. Fails with {@link SlackAttemptsWaiting} while
  * {@link maxWaitingSlackAttempts} of theirs hold a token and can still
- * finish. Answers the attempt's id and, for `own`, the connected Slack
- * workspace's id, for the authorize address's `team` hint.
+ * finish. Answers the attempt's id and the connected Slack workspace's
+ * id (`null` while not connected), for the authorize address's `team`
+ * hint: an `own` attempt's, and approving Zeke Sync in the connected Slack
+ * workspace (`SLACK_BOT=on`).
  */
 export const startSlackConnectAttempt = (
   member: WorkspaceMember,
@@ -637,23 +639,20 @@ export const startSlackConnectAttempt = (
           return yield* new WorkspaceRoleNotAllowed();
         }
         yield* lockSlackOf(tx, member.workspaceId);
-        let connectedTeamId: string | null = null;
-        if (input.purpose === "own") {
-          const [connected] = yield* tx
-            .select({ slackTeamId: slackWorkspaces.slackTeamId })
-            .from(slackWorkspaces)
-            .where(
-              and(
-                eq(slackWorkspaces.workspaceId, member.workspaceId),
-                eq(slackWorkspaces.status, "connected"),
-              ),
-            )
-            .pipe(Effect.mapError(toDatabaseError));
-          if (connected === undefined) {
-            return yield* new SlackNotConnectedHere();
-          }
-          connectedTeamId = connected.slackTeamId;
+        const [connected] = yield* tx
+          .select({ slackTeamId: slackWorkspaces.slackTeamId })
+          .from(slackWorkspaces)
+          .where(
+            and(
+              eq(slackWorkspaces.workspaceId, member.workspaceId),
+              eq(slackWorkspaces.status, "connected"),
+            ),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        if (input.purpose === "own" && connected === undefined) {
+          return yield* new SlackNotConnectedHere();
         }
+        const connectedTeamId = connected?.slackTeamId ?? null;
         const ofMember = and(
           eq(slackOAuthAttempts.workspaceId, member.workspaceId),
           eq(slackOAuthAttempts.userId, member.userId),

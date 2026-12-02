@@ -113,6 +113,7 @@ export const fakeSlackSetUp: SlackSetUp = {
   signingSecret: Redacted.make(fakeSlackApp.signingSecret),
   tokenKeyBytes: new Uint8Array(32).fill(0x2a),
   askReadMarks: true,
+  botOn: false,
 };
 
 /** The scopes the stand-in grants unless told otherwise: everything Zeke asks for. */

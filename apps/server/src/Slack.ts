@@ -126,6 +126,7 @@ import { generateOneTimeValue, hashOneTimeValue } from "./oneTimeValues.ts";
 import {
   grantsReadMarks,
   slackAuthorizeUrl,
+  slackBotScopes,
   slackRedirectUri,
   slackUserScopesToAsk,
 } from "./slack/slackOAuth.ts";
@@ -180,6 +181,8 @@ export interface SlackSetUp {
   readonly signingSecret: Redacted.Redacted;
   readonly tokenKeyBytes: Uint8Array;
   readonly askReadMarks: boolean;
+  /** `SLACK_BOT=on`: the bot's scopes are asked for and Zeke Sync can be approved. */
+  readonly botOn: boolean;
 }
 
 /**
@@ -1671,14 +1674,20 @@ export class Slack extends Context.Service<
               SlackNotConnectedHere: () => Effect.fail(notConnected),
             }),
           );
+          // The bot is asked for only by a workspace connection on a
+          // server with `SLACK_BOT=on`, which names the Slack workspace
+          // already connected (approving Zeke Sync re-runs the connection
+          // there); with it off, the address is as it was before the bot.
+          const askBot = setUp.botOn && request.purpose === "workspace";
           return {
             _tag: "SlackConnectStarted" as const,
             authorizeUrl: slackAuthorizeUrl({
               clientId: Redacted.value(setUp.clientId),
               state,
               redirectUri,
-              scopes: slackUserScopesToAsk(setUp.askReadMarks),
-              team: started.connectedTeamId,
+              scopes: slackUserScopesToAsk(setUp.askReadMarks, setUp.botOn),
+              ...(askBot ? { botScopes: slackBotScopes } : {}),
+              team: request.purpose === "own" || askBot ? started.connectedTeamId : null,
             }),
             attemptId: started.attemptId,
           };

@@ -17,6 +17,13 @@ import { readTokenKeyBytes, tokenKeyConfigName } from "./slackTokens.ts";
  * A fifth setting, `SLACK_READ_MARKS`, is no secret and optional on its
  * own: `off` stops asking for the scopes of read marks
  * (`slackReadMarkScopes` in `slackOAuth.ts`); unset or `on` asks for them.
+ *
+ * A sixth, `SLACK_BOT`, is no secret either, and `off` unless set to `on`:
+ * `on` asks for the bot's scopes when the workspace connects (and for
+ * `groups:write.invites` from everyone) and lets an owner or admin approve
+ * Zeke Sync. It stays `off` until the Slack app's settings have the bot
+ * (`docs/operations/slack-app.md`, the owner's steps), so a server can be
+ * deployed before them; with `off` Slack works exactly as before the bot.
  */
 
 export const slackSecretNames = [
@@ -47,10 +54,29 @@ export const askReadMarksOf = (value: Option.Option<string>): Effect.Effect<bool
   return startRefused(`${readMarksConfigName} must be on or off.`);
 };
 
+/** The setting that turns the Zeke Sync bot on. */
+export const botConfigName = "SLACK_BOT";
+
+/** Whether the bot is on, from {@link botConfigName}'s value: `off` unless `on`. */
+export const botOnOf = (value: Option.Option<string>): Effect.Effect<boolean> => {
+  if (Option.isNone(value)) {
+    return Effect.succeed(false);
+  }
+  const word = value.value.trim().toLowerCase();
+  if (word === "off" || word === "") {
+    return Effect.succeed(false);
+  }
+  if (word === "on") {
+    return Effect.succeed(true);
+  }
+  return startRefused(`${botConfigName} must be on or off.`);
+};
+
 /** `SlackSetUp` from the four secrets' values, or `undefined` when none is set. */
 export const slackSetUpOf = (
   values: ReadonlyArray<Option.Option<Redacted.Redacted>>,
   askReadMarks = true,
+  botOn = false,
 ): Effect.Effect<SlackSetUp | undefined> =>
   Effect.gen(function* () {
     const set = values.flatMap((value) => (Option.isSome(value) ? [value.value] : []));
@@ -72,7 +98,7 @@ export const slackSetUpOf = (
     const tokenKeyBytes = yield* readTokenKeyBytes(Redacted.value(tokenKey)).pipe(
       Effect.catch((invalid) => startRefused(invalid.message)),
     );
-    return { clientId, clientSecret, signingSecret, tokenKeyBytes, askReadMarks };
+    return { clientId, clientSecret, signingSecret, tokenKeyBytes, askReadMarks, botOn };
   });
 
 /** Reads the four secrets, if set (see the top of this file). */
@@ -84,5 +110,6 @@ export const readSlackSetUp = Effect.gen(function* () {
   const askReadMarks = yield* askReadMarksOf(
     yield* Config.option(Config.String(readMarksConfigName)),
   );
-  return yield* slackSetUpOf(values, askReadMarks);
+  const botOn = yield* botOnOf(yield* Config.option(Config.String(botConfigName)));
+  return yield* slackSetUpOf(values, askReadMarks, botOn);
 });

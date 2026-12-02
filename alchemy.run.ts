@@ -34,11 +34,13 @@ export default Alchemy.Stack(
     // deploy workflow, through GitHub's OIDC token. Only a Worker with a
     // database binds secrets: the three sign-in secrets, read in
     // `apps/server/src/Server.ts`, the four optional Slack secrets and
-    // `SLACK_READ_MARKS`, the optional switch of read marks' scopes, no
-    // secret (all in `apps/server/src/slack/slackSetUp.ts`). The switch is
-    // read through `Config`, like `ZEKE_PUBLIC_URL`, so a value in the shell
-    // that runs `alchemy dev` or a deploy counts as much as Infisical's and
-    // flips it, and a value other than `on` or `off` stops the start.
+    // `SLACK_READ_MARKS`, the optional switch of read marks' scopes, and
+    // `SLACK_BOT`, the switch of the Zeke Sync bot (`off` unless `on`),
+    // neither a secret (all in `apps/server/src/slack/slackSetUp.ts`). The
+    // switches are read through `Config`, like `ZEKE_PUBLIC_URL`, so a value
+    // in the shell that runs `alchemy dev` or a deploy counts as much as
+    // Infisical's and flips it, and a value other than `on` or `off` stops
+    // the start.
     secrets: ({ stage, alchemyContext }) => [
       Infisical.Secrets({
         project: "zeke-desktop",
