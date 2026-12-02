@@ -227,6 +227,8 @@ const holdGets = (world: TestWorld, path: string) => {
   return {
     release: (how: "answer" | "fail" = "answer") => release.resolve(how),
     held: () => held,
+    /** How the server answered before this held anything, to put back. */
+    answering,
   };
 };
 
@@ -3044,6 +3046,208 @@ describe("Pausing sending when the server keeps failing to take messages", () =>
           }),
         );
         assert.isUndefined(view.channel?.sendingPaused);
+      }),
+  );
+});
+
+/**
+ * Fails every `GET` of `path` while `failing.value`: with a 503, or like
+ * a dropped connection (`"drop"`). Sends go through.
+ */
+const failGets = (
+  world: TestWorld,
+  path: string,
+  how: "503" | "drop",
+  failing: { value: boolean },
+) => {
+  const answering = world.server.answer;
+  world.server.answer = async (input, init) => {
+    if (
+      !failing.value ||
+      (init?.method ?? "GET") !== "GET" ||
+      requestUrl(input).pathname !== path
+    ) {
+      return answering(input, init);
+    }
+    world.server.requests.push({
+      method: "GET",
+      path,
+      headers: Object.fromEntries(new Headers(init?.headers).entries()),
+      body: undefined,
+    });
+    if (how === "drop") {
+      throw new TypeError("fetch failed");
+    }
+    return new Response("Service Unavailable", { status: 503 });
+  };
+};
+
+describe("A saved send the list cannot take yet", () => {
+  for (const how of ["503", "drop"] as const) {
+    it.effect(
+      `stays shown as being sent in a channel with no messages loaded when the load after it fails (${how === "503" ? "a 503" : "a dropped connection"}), until a load shows it`,
+      () =>
+        Effect.gen(function* () {
+          const { world, engine, design } = adaWorld();
+          const messagesWorld = makeMessagesWorld();
+          const path = messagesPath(engine, design.id);
+          const failing = { value: true };
+          failGets(world, path, how, failing);
+          const gets = () => requestsTo(world, "GET", path).length;
+          const [failed, shown] = yield* run(
+            world,
+            (messages, channels) =>
+              Effect.gen(function* () {
+                // The channel's first load fails: no run of messages.
+                yield* channels.select(ada.id, engine, design.id);
+                yield* waitForMessages(
+                  (current) =>
+                    current.channel?.channelId === design.id &&
+                    current.channel.status === "unreachable",
+                );
+                const loadsBefore = gets();
+                yield* messages.send(ada.id, engine, design.id, "Saved", null);
+                // Saved; the newest page that would show it fails too.
+                yield* waitUntil(
+                  "the send saved and the load after it failed",
+                  () => requestsTo(world, "POST", path).length === 1 && gets() > loadsBefore,
+                );
+                yield* settle;
+                const afterFailure = yield* messages.view;
+                failing.value = false;
+                yield* messages.refresh;
+                return [
+                  afterFailure,
+                  yield* waitForMessages(
+                    (current) =>
+                      current.channel?.unsent.length === 0 &&
+                      (textsOf(current) ?? []).includes("Saved"),
+                  ),
+                ] as const;
+              }),
+            messagesWorld,
+          );
+          assert.strictEqual(failed.channel?.status, "unreachable");
+          // No run of messages: the send's answer could join none.
+          assert.deepStrictEqual(textsOf(failed), []);
+          assert.deepStrictEqual(unsentOf(failed), [["Saved", "sending"]]);
+          assert.deepStrictEqual(failed.unsentCounts, []);
+          assert.deepStrictEqual(textsOf(shown), ["Saved"]);
+          // Saved once, never sent again, and never off the screen.
+          assert.strictEqual(requestsTo(world, "POST", path).length, 1);
+          assert.isTrue(
+            shownWithoutGap(
+              messagesWorld.messagesViews.filter((view) => view.channel?.channelId === design.id),
+              "Saved",
+            ),
+          );
+        }),
+    );
+  }
+
+  for (const outcome of ["answer", "fail"] as const) {
+    it.effect(
+      `stays shown when its answer comes while the channel's first load is out, and that load ${outcome === "answer" ? "lands" : "fails"}`,
+      () =>
+        Effect.gen(function* () {
+          const { world, engine, design } = adaWorld();
+          const messagesWorld = makeMessagesWorld();
+          const path = messagesPath(engine, design.id);
+          const [whileOut, shown] = yield* run(
+            world,
+            (messages, channels) =>
+              Effect.gen(function* () {
+                const gets = holdGets(world, path);
+                yield* channels.select(ada.id, engine, design.id);
+                yield* waitUntil("the first load out", () => gets.held() === 1);
+                yield* messages.send(ada.id, engine, design.id, "Saved", null);
+                yield* waitUntil(
+                  "the send saved",
+                  () => requestsTo(world, "POST", path).length === 1,
+                );
+                yield* settle;
+                const held = yield* messages.view;
+                gets.release(outcome);
+                if (outcome === "fail") {
+                  const failedView = yield* waitForMessages(
+                    (current) =>
+                      current.channel?.channelId === design.id &&
+                      current.channel.status === "unreachable",
+                  );
+                  assert.deepStrictEqual(unsentOf(failedView), [["Saved", "sending"]]);
+                  // Every load from now on answers.
+                  world.server.answer = gets.answering;
+                  yield* messages.refresh;
+                }
+                return [
+                  held,
+                  yield* waitForMessages(
+                    (current) =>
+                      current.channel?.unsent.length === 0 &&
+                      (textsOf(current) ?? []).includes("Saved"),
+                  ),
+                ] as const;
+              }),
+            messagesWorld,
+          );
+          // Answered while the load was out: still shown, as being sent.
+          assert.deepStrictEqual(unsentOf(whileOut), [["Saved", "sending"]]);
+          assert.deepStrictEqual(whileOut.unsentCounts, []);
+          assert.deepStrictEqual(textsOf(shown), ["Saved"]);
+          assert.strictEqual(requestsTo(world, "POST", path).length, 1);
+          assert.isTrue(
+            shownWithoutGap(
+              messagesWorld.messagesViews.filter((view) => view.channel?.channelId === design.id),
+              "Saved",
+            ),
+          );
+        }),
+    );
+  }
+
+  it.effect(
+    "stays shown when its answer comes while a load is out after someone else's post, and that load fails",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = adaWorld();
+        const messagesWorld = makeMessagesWorld();
+        const path = messagesPath(engine, general.id);
+        const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
+        const [failed, shown] = yield* run(
+          world,
+          (messages) =>
+            Effect.gen(function* () {
+              messageRoutes.post(general, grace, "Between");
+              const answer = holdSendAnswer(world, path);
+              yield* messages.send(ada.id, engine, general.id, "Mine", null);
+              yield* waitUntil("the send saved", () => answer.held() === 1);
+              const mine = messageRoutes.messagesOf(general.id).at(-1);
+              // Its own notice comes first: the catch-up is out (held).
+              const gets = holdGets(world, path);
+              const notice = yield* Effect.forkChild(
+                messages.channelAdvanced(key, asPosition(mine?.position ?? 0)),
+              );
+              yield* waitUntil("the catch-up out", () => gets.held() === 1);
+              answer.release();
+              yield* settle;
+              gets.release("fail");
+              yield* Fiber.join(notice);
+              yield* settle;
+              const afterFailure = yield* messages.view;
+              world.server.answer = gets.answering;
+              yield* messages.refresh;
+              return [
+                afterFailure,
+                yield* waitForMessages((current) => current.channel?.unsent.length === 0),
+              ] as const;
+            }),
+          messagesWorld,
+        );
+        assert.deepStrictEqual(unsentOf(failed), [["Mine", "sending"]]);
+        assert.deepStrictEqual(failed.unsentCounts, []);
+        assert.deepStrictEqual(textsOf(shown)?.slice(-2), ["Between", "Mine"]);
+        assert.strictEqual(requestsTo(world, "POST", path).length, 1);
+        assert.isTrue(shownWithoutGap(messagesWorld.messagesViews, "Mine"));
       }),
   );
 });
