@@ -5,13 +5,20 @@ import { fileURLToPath } from "node:url";
 import { Client } from "pg";
 import { Context, Effect, Redacted } from "effect";
 import { drizzleOf } from "../src/Database.ts";
-import { Database, localDatabaseUrl, makeDatabase } from "../src/index.ts";
+import { Database, makeDatabase } from "../src/index.ts";
 import { users } from "../src/schema.ts";
-import { deleteWorkspacesOfUserForTests } from "../src/testing.ts";
+import {
+  deleteWorkspacesOfUserForTests,
+  refuseDevelopmentDatabase,
+  testDatabaseUrl,
+  testDatabaseUrlFor,
+} from "../src/testing.ts";
 
 /**
- * Helpers for this package's tests against the real local Postgres. Start
- * it and apply the migrations first: `pnpm db:up && pnpm db:migrate`.
+ * Helpers for this package's tests against the real local Postgres, on the
+ * test database (`testDatabaseUrl`), never the development one. Start it
+ * first with `pnpm db:up`; the global setup creates and migrates the test
+ * database.
  */
 
 export const timeout = 10_000;
@@ -38,8 +45,9 @@ export const atDatabase = <A, E>(
   effect: Effect.Effect<A, E, Database | InsertedUsers>,
 ) => provideDatabase(url, effect, { deleteUsers: true });
 
+/** {@link atDatabase} on the test database of the local Postgres. */
 export const atLocalDatabase = <A, E>(effect: Effect.Effect<A, E, Database | InsertedUsers>) =>
-  atDatabase(localDatabaseUrl, effect);
+  atDatabase(testDatabaseUrl, effect);
 
 /**
  * Runs `effect` on a database of its own: created on the local Postgres for
@@ -60,10 +68,9 @@ export const atLocalDatabase = <A, E>(effect: Effect.Effect<A, E, Database | Ins
 export const atPlanDatabase = <A, E>(effect: Effect.Effect<A, E, Database | InsertedUsers>) => {
   // Its creation time is in its name, for dropStalePlanDatabases.
   const name = `${planDatabasePrefix}${Date.now()}_${crypto.randomUUID().replaceAll("-", "")}`;
-  const url = new URL(localDatabaseUrl);
-  url.pathname = `/${name}`;
+  const url = testDatabaseUrlFor(name);
   const migrateIt = Effect.promise(async () => {
-    const client = new Client({ connectionString: url.toString() });
+    const client = new Client({ connectionString: url });
     await client.connect();
     try {
       await migrate(drizzleOnClient({ client }), { migrationsFolder });
@@ -78,10 +85,7 @@ export const atPlanDatabase = <A, E>(effect: Effect.Effect<A, E, Database | Inse
       await asAdmin(`create database "${name}"`);
     }),
     // The whole database goes afterwards: no user needs deleting first.
-    () =>
-      migrateIt.pipe(
-        Effect.andThen(provideDatabase(url.toString(), effect, { deleteUsers: false })),
-      ),
+    () => migrateIt.pipe(Effect.andThen(provideDatabase(url, effect, { deleteUsers: false }))),
     () => Effect.promise(() => asAdmin(`drop database if exists "${name}" with (force)`)),
   );
 };
@@ -111,7 +115,7 @@ let staleDropped: Promise<void> | undefined;
  * next run.
  */
 const dropStalePlanDatabases = async () => {
-  const client = new Client({ connectionString: localDatabaseUrl });
+  const client = new Client({ connectionString: testDatabaseUrl });
   await client.connect();
   try {
     const result = await client.query<{ datname: string }>(
@@ -131,9 +135,9 @@ const dropStalePlanDatabases = async () => {
 
 const migrationsFolder = fileURLToPath(new URL("../migrations", import.meta.url));
 
-/** Runs one statement as the local superuser, on the local database. */
+/** Runs one statement as the local superuser, on the test database. */
 const asAdmin = async (statement: string) => {
-  const client = new Client({ connectionString: localDatabaseUrl });
+  const client = new Client({ connectionString: testDatabaseUrl });
   await client.connect();
   try {
     await client.query(statement);
@@ -148,7 +152,9 @@ const provideDatabase = <A, E>(
   options: { readonly deleteUsers: boolean },
 ) =>
   Effect.gen(function* () {
-    const database = yield* makeDatabase(Effect.succeed(Redacted.make(url)));
+    const database = yield* makeDatabase(
+      Effect.succeed(Redacted.make(refuseDevelopmentDatabase(url))),
+    );
     const insertedUsers: Array<string> = [];
     const cleanUp = Effect.suspend(() =>
       !options.deleteUsers || insertedUsers.length === 0

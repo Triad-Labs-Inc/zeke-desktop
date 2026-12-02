@@ -2,35 +2,31 @@ import { assert, describe, it } from "@effect/vitest";
 import { eq, sql } from "drizzle-orm";
 import { Effect, Redacted } from "effect";
 import { drizzleOf } from "../src/Database.ts";
-import {
-  checkDatabase,
-  Database,
-  DatabaseError,
-  localDatabase,
-  localDatabaseUrl,
-  makeDatabase,
-} from "../src/index.ts";
+import { checkDatabase, Database, DatabaseError, makeDatabase } from "../src/index.ts";
 import { healthChecks } from "../src/schema.ts";
+import { refuseDevelopmentDatabase, testDatabase, testDatabaseUrl } from "../src/testing.ts";
 
 /**
- * These tests use the real local Postgres, so they fail when it is down. Start
- * it and apply the migrations first: `pnpm db:up && pnpm db:migrate`. CI runs
- * the same Postgres as a service. They run on the real clock (`it.live`).
+ * These tests use the test database of the real local Postgres, so they fail
+ * when it is down. Start it first: `pnpm db:up`. CI runs the same Postgres as
+ * a service. They run on the real clock (`it.live`).
  */
 
 /** Port 1 on this machine refuses connections. */
-const closedPortUrl = localDatabaseUrl.replace(`:${localDatabase.port}/`, ":1/");
+const closedPortUrl = testDatabaseUrl.replace(`:${testDatabase.port}/`, ":1/");
 
 /**
- * The local database, but looking for tables in a schema that does not
+ * The test database, but looking for tables in a schema that does not
  * exist, so `health_checks` is missing as if the migrations never ran.
  */
-const missingTablesUrl = `${localDatabaseUrl}&options=${encodeURIComponent("-c search_path=zeke_missing")}`;
+const missingTablesUrl = `${testDatabaseUrl}&options=${encodeURIComponent("-c search_path=zeke_missing")}`;
 
 /** Builds the database at `url` and provides it to `effect`. */
 const atDatabase = <A, E>(url: string, effect: Effect.Effect<A, E, Database>) =>
   Effect.gen(function* () {
-    const database = yield* makeDatabase(Effect.succeed(Redacted.make(url)));
+    const database = yield* makeDatabase(
+      Effect.succeed(Redacted.make(refuseDevelopmentDatabase(url))),
+    );
     return yield* effect.pipe(Effect.provideService(Database, database));
     // The connection pool belongs to this scope and closes with it.
   }).pipe(Effect.scoped);
@@ -38,7 +34,7 @@ const atDatabase = <A, E>(url: string, effect: Effect.Effect<A, E, Database>) =>
 describe("checkDatabase", () => {
   it.live(
     "succeeds when the database answers and the migrations are applied",
-    () => atDatabase(localDatabaseUrl, checkDatabase),
+    () => atDatabase(testDatabaseUrl, checkDatabase),
     10_000,
   );
 
@@ -70,7 +66,7 @@ describe("health_checks", () => {
     "stores a write and reads it back",
     () =>
       atDatabase(
-        localDatabaseUrl,
+        testDatabaseUrl,
         Effect.gen(function* () {
           const drizzle = drizzleOf(yield* Database);
           const service = "db-test";

@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { localDatabase, localDatabaseUrl } from "@zeke/db";
+import { testDatabase, testDatabaseUrl } from "@zeke/db/testing";
 import {
   Channel,
   ChannelList,
@@ -893,7 +893,7 @@ describe("the text of a message", () => {
           });
 
           // Port 1 on this machine refuses connections.
-          const closedPortUrl = localDatabaseUrl.replace(`:${localDatabase.port}/`, ":1/");
+          const closedPortUrl = testDatabaseUrl.replace(`:${testDatabase.port}/`, ":1/");
           const failingMessages = Messages.fromDatabase(yield* makeTestDatabase(closedPortUrl));
           // Rooms that record what they are told, and fail after recording
           // it, so the room's failure path is logged too.

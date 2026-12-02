@@ -42,27 +42,14 @@ export const makeAuthDatabase = (
     authAdapterConfig,
   );
 
+/** For `scopedAuthTestDatabase.ts`; not exported from the package. */
+export const authAdapterConfig = { provider: "pg", schema: authTables, usePlural: true } as const;
+
 /**
- * Better Auth's database for tests: the same Layer over one pool that stays
- * open for the caller's scope, in place of one pool per request. Every
- * request of a route test signs in through Better Auth, and a new
- * connection per request made Postgres fork a backend and run a SCRAM
- * handshake thousands of times per run. For tests only: exported through
- * `@zeke/db/testing`.
+ * A `pg` pool of at most `max` connections, ended when the scope closes.
+ * For `scopedAuthTestDatabase.ts` too; not exported from the package.
  */
-export const makeScopedAuthDatabaseForTests = (url: string) =>
-  // One connection, as a request has: a route that needed two at once
-  // would hang here as it would in the Worker.
-  openAuthPool(url, 1).pipe(
-    Effect.map((pool) =>
-      Drizzle(drizzle({ client: pool, relations: authRelations }), authAdapterConfig),
-    ),
-  );
-
-const authAdapterConfig = { provider: "pg", schema: authTables, usePlural: true } as const;
-
-/** A `pg` pool of at most `max` connections, ended when the scope closes. */
-const openAuthPool = (url: string, max: number) =>
+export const openAuthPool = (url: string, max: number) =>
   Effect.acquireRelease(
     Effect.sync(() => {
       const openedPool = new Pool({ connectionString: url, max });

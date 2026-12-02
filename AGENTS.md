@@ -416,7 +416,8 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
 
 - `pnpm db:up`: start the local Postgres in Docker and wait until it is
   ready. `pnpm db:down` stops it and keeps its data.
-- `pnpm db:migrate`: apply the committed migrations to the local Postgres.
+- `pnpm db:migrate`: apply the committed migrations to the development
+  database, `zeke_desktop` on the local Postgres.
 - `pnpm db:generate`: write a new migration after `packages/db/src/schema.ts`
   changes. Commit the result; do not edit a generated migration by hand. Data
   that existing rows need (a backfill) goes in a separate custom migration,
@@ -431,7 +432,17 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
   runs the desktop app against it. Opt-in, and it never prints the
   address. See `docs/operations/dev-tunnel.md`.
 - `pnpm check`: format check, lint, type-check, tests and build, as CI runs
-  them. The database tests need `pnpm db:up` and `pnpm db:migrate` first.
+  them. The db and server test runs need the local Postgres up
+  (`pnpm db:up`): their global setup connects before any test. They use
+  their own database, `zeke_desktop_test`, which the db and server
+  packages' Vitest global setups create and migrate
+  (`packages/db/src/prepareTestDatabase.ts`), or one they create. They
+  never use the development database, `zeke_desktop`: the test helpers
+  refuse it (`refuseDevelopmentDatabase` in `@zeke/db/testing`). The setup
+  drops and remakes `zeke_desktop_test` when it holds a migration that is
+  missing from the folder or whose file changed. Every worktree shares it,
+  so worktrees on different migrations remake it on alternate runs, not
+  only when runs overlap; running again fixes a run that was cut off.
   Turborepo starts every package's tests at once (no `^test` in
   `turbo.json`), the database tests beside the desktop tests, whose jsdom
   workers fill every core: a database test of many serial round trips

@@ -10,6 +10,13 @@ import { defineConfig } from "vitest/config";
 // At most four workers: `pnpm test` runs this package's tests beside the
 // other database package's, on one local Postgres, and nine workers each
 // overloaded it until race tests timed out.
+//
+// The global setup creates and migrates the test database
+// (`@zeke/db/testing`); no test uses the development database.
 export default defineConfig({
-  test: { isolate: false, maxWorkers: Math.min(4, Math.max(1, availableParallelism() - 1)) },
+  test: {
+    globalSetup: ["./test/globalSetup.ts"],
+    isolate: false,
+    maxWorkers: Math.min(4, Math.max(1, availableParallelism() - 1)),
+  },
 });

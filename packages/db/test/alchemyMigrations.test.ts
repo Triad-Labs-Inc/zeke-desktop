@@ -7,7 +7,8 @@ import { Effect } from "effect";
 import { readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { Client } from "pg";
-import { createWorkspace, listWorkspacesOf, localDatabaseUrl } from "../src/index.ts";
+import { createWorkspace, listWorkspacesOf } from "../src/index.ts";
+import { refuseDevelopmentDatabase, testDatabaseUrl } from "../src/testing.ts";
 import { atDatabase, insertUser } from "./testDatabase.ts";
 
 /**
@@ -20,14 +21,15 @@ import { atDatabase, insertUser } from "./testDatabase.ts";
  * which may read and write but not change the schema, can work in it.
  *
  * They need the local Postgres (`pnpm db:up`), and create and drop their
- * own databases and role on it, so they never touch the migrated one.
+ * own databases and role on it, so they never touch the test database's
+ * tables, nor the development database.
  */
 
 const migrationsFolder = fileURLToPath(new URL("../migrations", import.meta.url));
 
-/** The local database's URL with another database name, user or password. */
+/** The test database's URL with another database name, user or password. */
 const localUrlWith = (change: { database?: string; user?: string; password?: string }) => {
-  const url = new URL(localDatabaseUrl);
+  const url = new URL(testDatabaseUrl);
   if (change.database !== undefined) url.pathname = `/${change.database}`;
   if (change.user !== undefined) url.username = change.user;
   if (change.password !== undefined) url.password = change.password;
@@ -38,7 +40,7 @@ const localUrlWith = (change: { database?: string; user?: string; password?: str
 const withClient = <A>(url: string, use: (client: Client) => Promise<A>) =>
   Effect.acquireUseRelease(
     Effect.promise(async () => {
-      const client = new Client({ connectionString: url });
+      const client = new Client({ connectionString: refuseDevelopmentDatabase(url) });
       await client.connect();
       return client;
     }),
@@ -46,9 +48,9 @@ const withClient = <A>(url: string, use: (client: Client) => Promise<A>) =>
     (client) => Effect.promise(() => client.end()),
   );
 
-/** Runs SQL as the local superuser, on the local database. */
+/** Runs SQL as the local superuser, on the test database. */
 const asAdmin = (statement: string) =>
-  withClient(localDatabaseUrl, (client) => client.query(statement)).pipe(Effect.asVoid);
+  withClient(testDatabaseUrl, (client) => client.query(statement)).pipe(Effect.asVoid);
 
 /**
  * A fresh, empty database for the length of `use`, dropped afterwards

@@ -8,18 +8,17 @@ import {
   DatabaseError,
   findWorkspaceMember,
   listWorkspacesOf,
-  localDatabaseUrl,
   NotAWorkspaceMember,
   renameWorkspace,
   WorkspaceRoleNotAllowed,
 } from "../src/index.ts";
 import { users, workspaceMembers, workspaces } from "../src/schema.ts";
-import { addWorkspaceMemberForTests } from "../src/testing.ts";
+import { addWorkspaceMemberForTests, testDatabaseUrl } from "../src/testing.ts";
 import { atDatabase, atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 
 /**
- * These tests use the real local Postgres, so they fail when it is down. Start
- * it and apply the migrations first: `pnpm db:up && pnpm db:migrate`. They run
+ * These tests use the test database of the real local Postgres, so they fail
+ * when it is down. Start it first: `pnpm db:up`. They run
  * on the real clock (`it.live`) and delete the users and workspaces they
  * create.
  */
@@ -100,7 +99,7 @@ describe("createWorkspace", () => {
         );
 
         const searchPath = `-c search_path=${schema},public`;
-        const splitUrl = `${localDatabaseUrl}&options=${encodeURIComponent(searchPath)}`;
+        const splitUrl = `${testDatabaseUrl}&options=${encodeURIComponent(searchPath)}`;
         const name = `Rolled back ${crypto.randomUUID()}`;
 
         const result = yield* atDatabase(

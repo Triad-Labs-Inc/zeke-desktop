@@ -1,7 +1,8 @@
 /**
- * The local Postgres that `pnpm db:up` starts from `docker-compose.yml`. The
- * Worker's Hyperdrive `dev` origin, drizzle-kit and the tests all connect
- * with these values.
+ * The local Postgres that `pnpm db:up` starts from `docker-compose.yml`, and
+ * its development database. The Worker's Hyperdrive `dev` origin and
+ * drizzle-kit connect with these values. The tests never use this database:
+ * they use `testDatabase` (`localTestDatabase.ts`) on the same server.
  *
  * They are development-only credentials for a container that listens on this
  * machine only, so they are not secrets. Never use them for a deployed

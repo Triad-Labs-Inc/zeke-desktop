@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { localDatabase, localDatabaseUrl } from "@zeke/db";
+import { testDatabase, testDatabaseUrl } from "@zeke/db/testing";
 import {
   CurrentUser,
   NotSignedIn,
@@ -25,8 +25,8 @@ import {
 
 /**
  * Sign-in against the real local Postgres, without Google and without the
- * network. Start the database and apply the migrations first:
- * `pnpm db:up && pnpm db:migrate`. These tests run on the real clock
+ * network, on the test database. Start the local Postgres first:
+ * `pnpm db:up`. These tests run on the real clock
  * (`it.live`) and clean up the users they create.
  */
 
@@ -405,7 +405,7 @@ describe("A database failure while checking sign-in", () => {
         });
 
         // Port 1 on this machine refuses connections.
-        const closedPortUrl = localDatabaseUrl.replace(`:${localDatabase.port}/`, ":1/");
+        const closedPortUrl = testDatabaseUrl.replace(`:${testDatabase.port}/`, ":1/");
         const betterAuth = yield* makeTestBetterAuth(closedPortUrl);
         const auth = authFromBetterAuth(betterAuth);
         const fetch = makeTestFetch({
@@ -424,7 +424,7 @@ describe("A database failure while checking sign-in", () => {
         assert.notInclude(everything.toLowerCase(), "select");
         assert.notInclude(everything, "sessions");
         assert.notInclude(everything, token);
-        assert.notInclude(everything, localDatabase.password);
+        assert.notInclude(everything, testDatabase.password);
         assert.notInclude(everything, closedPortUrl);
       }),
     timeout,

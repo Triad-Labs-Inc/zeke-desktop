@@ -1,6 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { localDatabase, localDatabaseUrl } from "@zeke/db";
-import { addWorkspaceMemberForTests } from "@zeke/db/testing";
+import { addWorkspaceMemberForTests, testDatabase, testDatabaseUrl } from "@zeke/db/testing";
 import {
   InvalidWorkspaceRequest,
   NotSignedIn,
@@ -361,7 +360,7 @@ describe("workspace routes without a working database", () => {
           const withLogs = Effect.provide(Logger.layer([collectLogs]));
 
           // Port 1 on this machine refuses connections.
-          const closedPortUrl = localDatabaseUrl.replace(`:${localDatabase.port}/`, ":1/");
+          const closedPortUrl = testDatabaseUrl.replace(`:${testDatabase.port}/`, ":1/");
           const failing = Workspaces.fromDatabase(yield* makeTestDatabase(closedPortUrl));
           const workspaces = Workspaces.of({
             list: (user) => failing.list(user).pipe(withLogs),
@@ -381,7 +380,7 @@ describe("workspace routes without a working database", () => {
           assert.include(everything, "A workspace query failed: connection failed");
           assert.notInclude(everything.toLowerCase(), "select");
           assert.notInclude(everything, "workspace_members");
-          assert.notInclude(everything, localDatabase.password);
+          assert.notInclude(everything, testDatabase.password);
         }),
       ),
     timeout,
