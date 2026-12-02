@@ -177,6 +177,22 @@ again, and is never taken for a removal. Unlinking leaves the bot in the
 Slack channel. With `SLACK_BOT=off` nothing joins, invites or reads as the
 bot, and the tab says nothing of it.
 
+The bot's posts will carry their author's Zeke picture as `icon_url`:
+`https://<server>/api/slack/icons/<token>`, a random token per member of
+a workspace and picture, which names nobody (the posting comes in a
+later release; nothing gives Slack such an address yet). A member's
+picture has one source today: the one Google's sign-in gave when the
+account was made (`users.image`); Zeke stores no picture of its own. The
+server fetches it from Google's picture hosts alone, at most 256 KiB,
+PNG, JPEG or GIF by its bytes, and keeps it a day in Cloudflare's cache
+(untried in the deployed Worker); a picture Google refused is asked for
+again after five minutes.
+A changed picture gets a new token and the old one stops; so does the
+token of someone removed, who left, or a guest whose access ended.
+Someone with no picture gets none, and Slack shows the app's icon. Every
+token not served answers the same 404 as any unknown address, and with
+`SLACK_BOT=off` every token does.
+
 ### Messages from Slack (live)
 
 Slack posts events to `/api/slack/events`. The server checks the
@@ -593,6 +609,12 @@ by kind` stays under 1,000 a workspace; past that new events wait.
   picture hosts (`avatars.slack-edge.com`, `a.slack-edge.com`,
   `secure.gravatar.com`), at most 256 KiB, PNG, JPEG, GIF or WebP; anything
   else shows the initial.
+- **The bot posts' pictures** come only from Google's picture hosts
+  (`lh3` to `lh6.googleusercontent.com`); a member whose picture is
+  elsewhere, larger than 256 KiB or not PNG, JPEG or GIF has none.
+  Slack may keep a picture after its token stops (untried). Only GET is
+  answered: whether Slack's image proxy sends a HEAD first, which gets
+  the 404, is untried.
 - **A channel made private whose convert message was missed** keeps
   showing reactions on messages Zeke already has (who and which emoji,
   never text) in the public Zeke channel until the next channel read
@@ -635,7 +657,9 @@ public one is joined by the new Worker's sweep, a private one keeps an
 earlier `add-by-hand` until someone presses **Add Zeke Sync**. With
 `SLACK_BOT=off` the new Worker behaves the same way: it joins, invites
 and reads nothing as the bot, and treats the bot's membership events
-as a stranger's.
+as a stranger's. The posts' pictures (`slack_icons`) only add a table an
+older Worker never reads; its icon addresses answer 404 there, as they
+do with `SLACK_BOT=off`.
 
 Otherwise, rolling the Worker back
 ([production-deploy.md](production-deploy.md), section 9) past a layer
