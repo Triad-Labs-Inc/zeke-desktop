@@ -390,6 +390,7 @@ export {
   MessageSendAnswer,
   type MessageSendAnswerEncoded,
   MessageEventView,
+  SlackLinkedEventView,
   MessageFileView,
   MessageMentionsView,
   MessageReactionView,

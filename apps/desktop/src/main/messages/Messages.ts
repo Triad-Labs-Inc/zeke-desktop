@@ -40,9 +40,13 @@ import {
 import { Cache } from "../cache/Cache.ts";
 import { refusalSentence } from "../serverRefusals.ts";
 import {
+  asPosition,
   beforePageStretch,
   feedPageStretch,
+  isPlaced,
   newestPageStretch,
+  type PlacedMessage,
+  type Position,
   sentStretch,
 } from "../cache/messageRuns.ts";
 import type { UnsentMessage, UnsentReply } from "../cache/unsentMessages.ts";
@@ -316,6 +320,26 @@ const reactedWith = (
  */
 type ChangeStepResult = "failed" | "answered" | "more" | "more-below";
 
+/**
+ * What a step of looking for newer messages got: no answer, an answer, or
+ * a page after the run that said more follow, which counts toward
+ * `maxCatchUpPages`.
+ */
+type CatchUpStepResult = "failed" | "answered" | "more";
+
+/**
+ * Whether the run on screen reaches `saved`, a saved send waiting to be
+ * shown (`savedNotShown` in `Messages`): the load that brought it there
+ * showed it.
+ */
+const runReaches = (
+  current: MessagesState,
+  saved: { readonly key: ChannelKey; readonly message: PlacedMessage },
+) => {
+  const run = isOnScreen(current, saved.key) ? current.channel?.run : undefined;
+  return run !== undefined && saved.message.position <= run.last;
+};
+
 /** The state after a step of the reaction rules, and the request it sends, if any. */
 const applyReactionStep = (
   current: MessagesState,
@@ -436,6 +460,24 @@ const makeMessages = Effect.gen(function* () {
   // - the messages sent again with Try again whose answer has not come
   //   yet: that answer always counts (`unexpectedAnswerCounts`);
   const askedByPerson = new Set<string>();
+  // - the messages the server saved that the run on screen could not take
+  //   yet (`left-out` of `finishSavedSend`), by `clientMessageId`: shown as
+  //   being sent, still in the queue, but holding up no other message of
+  //   their channel (`nextToSend`) and counted nowhere as unsent, until a
+  //   load brings the run to them, that load fails, or their channel leaves
+  //   the screen (`settleSavedSends`). The view keeps each shown as long as
+  //   the run does not reach it, even once the page that brings it took it
+  //   out of the queue before the state took the page (`queueShownIn`), so
+  //   it never leaves the screen for a frame, nor shows twice;
+  const savedNotShown = new Map<
+    string,
+    {
+      readonly key: ChannelKey;
+      readonly message: PlacedMessage;
+      readonly entry: UnsentMessage;
+    }
+  >();
+
   // - the messages a try of which failed this run, which the person may
   //   then delete while they wait (`canDeleteUnsent`); both sets forget a
   //   message once out of the queue (`forgetLeftAnswers`);
@@ -470,6 +512,36 @@ const makeMessages = Effect.gen(function* () {
   // Who hears that the server answered an account's call, or its live
   // connection came back (`followReachable`): the attachments' uploads.
   const reachableListeners: Array<(accountId: string) => Effect.Effect<void>> = [];
+
+  /**
+   * The queue of the account on screen as the view shows it: a saved send
+   * of it waiting to be shown (`savedNotShown`) stays until the run
+   * reaches its position, from the queue or, once a page took it out, from
+   * its entry; then the message shows in the list instead, in the same
+   * view.
+   */
+  const queueShownIn = (
+    current: MessagesState,
+    accountId: string,
+    queue: ReadonlyArray<UnsentMessage>,
+  ) => {
+    const reached = (clientMessageId: string) => {
+      const saved = savedNotShown.get(clientMessageId);
+      return saved !== undefined && runReaches(current, saved);
+    };
+    const queued = new Set(queue.map((entry) => entry.clientMessageId));
+    return [
+      ...queue.filter((entry) => !reached(entry.clientMessageId)),
+      ...[...savedNotShown.values()]
+        .filter(
+          (saved) =>
+            saved.key.accountId === accountId &&
+            !queued.has(saved.entry.clientMessageId) &&
+            !reached(saved.entry.clientMessageId),
+        )
+        .map((saved) => saved.entry),
+    ];
+  };
 
   /** Tells `reachableListeners` that the server answered a call of `accountId`. */
   const tellReachable = (accountId: string) =>
@@ -573,7 +645,11 @@ const makeMessages = Effect.gen(function* () {
     const target = current.channel?.target;
     let channel: MessagesViewEncoded["channel"] = null;
     if (target !== undefined) {
-      const queue = unsent.filter((entry) => entry.accountId === target.accountId);
+      const queue = queueShownIn(
+        current,
+        target.accountId,
+        unsent.filter((entry) => entry.accountId === target.accountId),
+      );
       const authorName = listed.find((account) => account.id === target.accountId)?.name ?? "";
       // Waiting for the account's sign-in to be confirmed: being checked,
       // or refused with a 401 and not confirmed again yet.
@@ -616,7 +692,10 @@ const makeMessages = Effect.gen(function* () {
     return {
       _tag: "MessagesView",
       channel,
-      unsentCounts: unsentCountsOf(unsent),
+      // A saved send waiting to be shown is sent: no count, no warning.
+      unsentCounts: unsentCountsOf(
+        unsent.filter((entry) => !savedNotShown.has(entry.clientMessageId)),
+      ),
       goneUnsent: goneRowsOf(unsent, shown, yield* channels.listOnScreen),
       uncheckedAccounts,
       notice: current.notice,
@@ -731,14 +810,14 @@ const makeMessages = Effect.gen(function* () {
    * answered.
    *
    * Callers must run `catchUp` after it (as `runCheck` does): while this
-   * load is out, `channelAdvanced` only notes the sequence it heard of, so
+   * load is out, `channelAdvanced` only notes the position it heard of, so
    * a notice that arrived meanwhile is caught up only then.
    */
   const loadNewest = (load: StartedMessagesLoad): Effect.Effect<boolean> =>
     Effect.gen(function* () {
       const channelSavesBefore = yield* cache.channelSaves(load.accountId, load.workspaceId);
       const answer = yield* server
-        .listMessagesBefore(load.token, load.workspaceId, load.channelId, {
+        .listMessagesByPosition(load.token, load.workspaceId, load.channelId, {
           limit: messagePageSize,
         })
         .pipe(Effect.result);
@@ -764,16 +843,16 @@ const makeMessages = Effect.gen(function* () {
     });
 
   /**
-   * Loads the page after `load.after`, saves it in the cache, and records
-   * the answer while it is still the latest. Returns whether the server
-   * answered.
+   * Loads the page after position `load.after`, saves it in the cache, and
+   * records the answer while it is still the latest. Returns whether the
+   * server answered, and if so whether it said more follow.
    */
-  const loadAfter = (load: StartedCatchUp): Effect.Effect<boolean> =>
+  const loadAfter = (load: StartedCatchUp): Effect.Effect<CatchUpStepResult> =>
     Effect.gen(function* () {
       const channelSavesBefore = yield* cache.channelSaves(load.accountId, load.workspaceId);
       const answer = yield* server
-        .listMessagesAfter(load.token, load.workspaceId, load.channelId, {
-          after: load.after,
+        .listMessagesByPosition(load.token, load.workspaceId, load.channelId, {
+          afterPosition: load.after,
           limit: catchUpPageSize,
         })
         .pipe(Effect.result);
@@ -786,7 +865,7 @@ const makeMessages = Effect.gen(function* () {
         );
         yield* noteSuccess(load.accountId, load.token);
         yield* serverAnswered(load.accountId);
-        return true;
+        return answer.success.hasMore ? "more" : "answered";
       }
       yield* loadFailed(
         "Catching up messages",
@@ -795,12 +874,21 @@ const makeMessages = Effect.gen(function* () {
         answer.failure,
         (current) => finishCatchUp(current, load, { kind: "failed" }),
       );
-      return false;
+      return "failed";
     });
 
-  /** Runs one step of looking for newer messages. Returns whether the server answered. */
-  const runStep = (step: CatchUpStep) =>
-    step.kind === "newest" ? loadNewest(step) : loadAfter(step);
+  /**
+   * Runs one step of looking for newer messages: whether the server
+   * answered, and for a page after the run whether it said more follow
+   * (the pages in a row that do count toward `maxCatchUpPages`). After it,
+   * the saved sends it brought the run to, or all of the channel's once it
+   * failed, leave the queue (`settleSavedSends`).
+   */
+  const runStep = (step: CatchUpStep): Effect.Effect<CatchUpStepResult> =>
+    (step.kind === "newest"
+      ? loadNewest(step).pipe(Effect.map((answered) => (answered ? "answered" : "failed")))
+      : loadAfter(step)
+    ).pipe(Effect.tap((result) => settleSavedSends(result === "failed" ? step : undefined)));
 
   /**
    * Loads the changes of the channel on screen after `load.from` (see
@@ -815,6 +903,7 @@ const makeMessages = Effect.gen(function* () {
         .listMessagesChangedAfter(load.token, load.workspaceId, load.channelId, {
           changedAfter: load.from,
           limit: messageChangesMaxLimit,
+          positions: true,
         })
         .pipe(Effect.result);
       if (Result.isSuccess(answer)) {
@@ -856,6 +945,7 @@ const makeMessages = Effect.gen(function* () {
   const runChangeStep = (step: ChangeCatchUpStep): Effect.Effect<ChangeStepResult> =>
     step.kind === "newest"
       ? loadNewest(step).pipe(
+          Effect.tap((answered) => settleSavedSends(answered ? undefined : step)),
           Effect.flatMap((answered) => (answered ? catchUpMessages : Effect.succeed(false))),
           Effect.map((answered): ChangeStepResult => (answered ? "answered" : "failed")),
         )
@@ -899,58 +989,87 @@ const makeMessages = Effect.gen(function* () {
   });
 
   /**
-   * Catches the channel on screen up to the latest sequence it has heard
+   * Catches the channel on screen up to the largest position it has heard
    * of, one load at a time (see `startCatchUp`), and waits for it. It
    * stops when nothing is missing, when another load is out (whoever runs
    * that one looks again after it), after a failure, and after a load that
    * took the run no further (a notice ahead of what the server shows), so a
    * server that keeps failing or disagreeing is not asked again and again:
-   * the next notice, refresh or reconnect tries again. Returns whether it
-   * ended without a failure.
+   * the next notice, refresh or reconnect tries again. It counts the pages
+   * in a row that said more follow, from `pagesBefore` (the look that
+   * started it, `runCheck`), so the sixth such step is the newest page in
+   * place of paging on (`maxCatchUpPages`). Returns whether it ended
+   * without a failure.
    */
-  const catchUpMessages: Effect.Effect<boolean> = Effect.gen(function* () {
-    let progressed = true;
-    while (progressed) {
-      const knownBefore = knownThrough(yield* Ref.get(state));
-      const step = yield* modifyState(startCatchUp);
-      if (step === undefined) {
-        return true;
+  const catchUpMessagesFrom = (pagesBefore: number): Effect.Effect<boolean> =>
+    Effect.gen(function* () {
+      let progressed = true;
+      let pagesWithMore = pagesBefore;
+      while (progressed) {
+        const knownBefore = knownThrough(yield* Ref.get(state));
+        const step = yield* modifyState((current) => startCatchUp(current, pagesWithMore));
+        if (step === undefined) {
+          return true;
+        }
+        const result = yield* runStep(step);
+        if (result === "failed") {
+          return false;
+        }
+        pagesWithMore = result === "more" ? pagesWithMore + 1 : 0;
+        progressed = knownThrough(yield* Ref.get(state)) > knownBefore;
       }
-      if (!(yield* runStep(step))) {
-        return false;
-      }
-      progressed = knownThrough(yield* Ref.get(state)) > knownBefore;
-    }
-    return true;
-  });
+      return true;
+    });
+
+  /** {@link catchUpMessagesFrom} with no page before it. */
+  const catchUpMessages = catchUpMessagesFrom(0);
 
   /**
-   * Catches the channel on screen up: its messages (`catchUpMessages`),
-   * then the changes to them (`catchUpChanges`), since a catch-up page can
-   * replace the run and what it knows of its changes.
+   * Catches the channel on screen up: its messages (`catchUpMessagesFrom`,
+   * after `pagesBefore` pages in a row that said more follow), then the
+   * changes to them (`catchUpChanges`), since a catch-up page can replace
+   * the run and what it knows of its changes.
    */
-  const catchUp: Effect.Effect<void> = Effect.gen(function* () {
-    if (yield* catchUpMessages) {
-      yield* catchUpChanges;
-    }
-  });
+  const catchUpFrom = (pagesBefore: number): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      if (yield* catchUpMessagesFrom(pagesBefore)) {
+        yield* catchUpChanges;
+      }
+    });
+
+  const catchUp = catchUpFrom(0);
 
   /**
    * Runs a step that looks for newer messages, if any, then catches up
-   * with anything it found missing, or the live connection reported meanwhile.
+   * with anything it found missing, or the live connection reported
+   * meanwhile; a page after the run that said more follow counts as the
+   * first of the pages in a row.
    */
   const runCheck = (step: CatchUpStep | undefined): Effect.Effect<void> =>
     step === undefined
       ? Effect.void
-      : runStep(step).pipe(Effect.flatMap((answered) => (answered ? catchUp : Effect.void)));
+      : runStep(step).pipe(
+          Effect.flatMap((result) =>
+            result === "failed" ? Effect.void : catchUpFrom(result === "more" ? 1 : 0),
+          ),
+        );
 
   /** Looks for newer messages in the channel on screen, and waits for the answer. */
   const checkForNewer = Effect.flatMap(modifyState(startCheckForNewer), runCheck);
 
-  const channelAdvanced = (key: ChannelKey, sequence: number) =>
+  const channelAdvanced = (key: ChannelKey, position: Position | undefined) =>
     Effect.gen(function* () {
+      if (position === undefined) {
+        // An older Worker's notice says no position: nothing tells how far
+        // the channel got by time, so the channel on screen looks for
+        // itself. Another channel looks when it is opened.
+        if (isOnScreen(yield* Ref.get(state), key)) {
+          yield* checkForNewer;
+        }
+        return;
+      }
       // Not told to the window: the number is not in the view.
-      yield* Ref.update(state, (current) => raiseLatestKnown(current, key, sequence));
+      yield* Ref.update(state, (current) => raiseLatestKnown(current, key, position));
       yield* catchUp;
     });
 
@@ -1082,6 +1201,7 @@ const makeMessages = Effect.gen(function* () {
           .listMessagesChangedAfter(session.token, key.workspaceId, key.channelId, {
             changedAfter: from,
             limit: messageChangesMaxLimit,
+            positions: true,
           })
           .pipe(Effect.result);
         if (Result.isFailure(answer)) {
@@ -1149,7 +1269,7 @@ const makeMessages = Effect.gen(function* () {
   const refreshThreadSummaries = (session: SignedInSession, key: ChannelKey) =>
     Effect.gen(function* () {
       const answer = yield* server
-        .listMessagesBefore(session.token, key.workspaceId, key.channelId, {
+        .listMessagesByPosition(session.token, key.workspaceId, key.channelId, {
           limit: messagePageSize,
         })
         .pipe(Effect.result);
@@ -1172,7 +1292,7 @@ const makeMessages = Effect.gen(function* () {
       // Read before the request goes out: see `keepOnlyChannels` below.
       const channelSavesBefore = yield* cache.channelSaves(session.accountId, workspaceId);
       const answer = yield* server
-        .listChannelSequences(session.token, workspaceId)
+        .listChannelSequences(session.token, workspaceId, { positions: true })
         .pipe(Effect.result);
       const onScreen = (yield* Ref.get(state)).channel?.target;
       const onScreenHere =
@@ -1287,6 +1407,10 @@ const makeMessages = Effect.gen(function* () {
     const listChanged = listKey !== lastListKey;
     lastListKey = listKey;
     const rightsChanged = yield* refreshModeration;
+    if (changed) {
+      // A channel that left the screen: its saved sends leave the queue.
+      yield* settleSavedSends(undefined);
+    }
     if (changed || listChanged || rightsChanged) {
       yield* settleAndPublish;
     }
@@ -1342,7 +1466,7 @@ const makeMessages = Effect.gen(function* () {
       if (started === undefined) {
         return;
       }
-      // The cache first, when its run holds the sequence just before.
+      // The cache first, when its run holds the position just before.
       const cached = yield* cache.messagesBefore(started, started.before, messagePageSize);
       if (cached !== undefined) {
         yield* threads.start(
@@ -1361,8 +1485,8 @@ const makeMessages = Effect.gen(function* () {
       }
       const channelSavesBefore = yield* cache.channelSaves(started.accountId, workspaceId);
       const answer = yield* server
-        .listMessagesBefore(token, workspaceId, channelId, {
-          before: started.before,
+        .listMessagesByPosition(token, workspaceId, channelId, {
+          beforePosition: started.before,
           limit: messagePageSize,
         })
         .pipe(Effect.result);
@@ -1419,24 +1543,90 @@ const makeMessages = Effect.gen(function* () {
    * cannot take is left out, here and in the cache (`joinRun`), and shown
    * as being sent until the load that brings it answers (`SavedSendStep`).
    */
-  const recordSaved = (key: ChannelKey, entry: UnsentMessage, token: string, message: Message) =>
+  const recordSaved = (
+    key: ChannelKey,
+    entry: UnsentMessage,
+    token: string,
+    message: Message,
+    latestPosition: number | undefined,
+  ) =>
     Effect.gen(function* () {
-      const saved = { ...key, token, clientMessageId: entry.clientMessageId, message };
+      if (!isPlaced(message) || latestPosition === undefined) {
+        // Acceptable only because 0.1.7 is released after the server reads
+        // by position (the release order in `docs/operations/slack-bridge.md`).
+        // An older server's answer, with no position: the message is saved,
+        // but nowhere in the run by time. It leaves the queue, and the
+        // channel on screen looks for newer messages, whose load fails
+        // against such a server and keeps what the app has.
+        yield* cache.deleteUnsent(key.accountId, [entry.clientMessageId]);
+        yield* updateState((current) => markSending(current, entry.clientMessageId, false));
+        if (isOnScreen(yield* Ref.get(state), key)) {
+          yield* Effect.forkIn(checkForNewer, scope);
+        }
+        return;
+      }
+      const saved = {
+        ...key,
+        token,
+        clientMessageId: entry.clientMessageId,
+        message,
+        latestPosition: asPosition(latestPosition),
+      };
       // Not told to the window until the queue gave the message up too.
       const step = yield* Ref.modify(state, (current) => finishSavedSend(current, saved));
-      const leaveQueue = Effect.andThen(
-        cache.saveMessages(key, sentStretch(message)),
-        updateState((current) => markSending(current, entry.clientMessageId, false)),
-      );
       switch (step.kind) {
         case "done":
-          yield* leaveQueue;
+          yield* leaveQueue(key, entry.clientMessageId, message);
           yield* Effect.forkIn(runCheck(step.reload), scope);
           return;
         case "left-out":
+          // Shown as being sent until a load brings the run to it, and never
+          // dropped before: the load may be out already (a notice of this
+          // very message came first), and its caller catches up after it.
+          // The queue goes on meanwhile.
+          savedNotShown.set(entry.clientMessageId, { key, message, entry });
+          // A load that answered between the answer and here reached it already.
+          yield* settleSavedSends(undefined);
           yield* settleAndPublish;
-          yield* runCheck(step.load);
-          yield* leaveQueue;
+          if (step.load !== undefined) {
+            yield* Effect.forkIn(runCheck(step.load), scope);
+          }
+      }
+    });
+
+  /**
+   * The message `clientMessageId` of `key`, saved as `message`, leaves the
+   * queue and is no longer being sent: the cache takes the send's answer
+   * as the run there allows (`Cache.saveMessages`), which takes it out of
+   * the queue in the same write.
+   */
+  const leaveQueue = (key: ChannelKey, clientMessageId: string, message: PlacedMessage) =>
+    Effect.andThen(
+      cache.saveMessages(key, sentStretch(message)),
+      updateState((current) => markSending(current, clientMessageId, false)),
+    );
+
+  /**
+   * The saved sends waiting to be shown (`savedNotShown`) that the run on
+   * screen now reaches leave the queue: the load that brought the run to
+   * them showed them (a plain reply in its thread). So do those of a
+   * channel no longer on screen, which its next open loads, and, after a
+   * load of `failedIn` that failed, every one of that channel's, as before
+   * positions: it is saved, and the next load that works shows it. One the
+   * run does not reach yet waits for the next load.
+   */
+  const settleSavedSends = (failedIn: ChannelKey | undefined) =>
+    Effect.gen(function* () {
+      const current = yield* Ref.get(state);
+      for (const [clientMessageId, saved] of savedNotShown) {
+        if (
+          (failedIn !== undefined && isSameChannel(saved.key, failedIn)) ||
+          !isOnScreen(current, saved.key) ||
+          runReaches(current, saved)
+        ) {
+          savedNotShown.delete(clientMessageId);
+          yield* leaveQueue(saved.key, clientMessageId, saved.message);
+        }
       }
     });
 
@@ -1668,11 +1858,11 @@ const makeMessages = Effect.gen(function* () {
       if (Result.isSuccess(answer)) {
         unexpectedAnswers.delete(clientMessageId);
         failedOnce.delete(clientMessageId);
-        const { message } = answer.success;
+        const { message, latestPosition } = answer.success;
         if (message.deletedAt !== undefined && message.deletedAt !== null) {
           yield* recordSavedAndDeleted(key, entry, message);
         } else {
-          yield* recordSaved(key, entry, session.token, message);
+          yield* recordSaved(key, entry, session.token, message, latestPosition);
           // A conversation moves to the top of the list at once, as for
           // anyone's message (`Channels.bumpConversation`).
           yield* channels.bumpConversation(key, message.sequence);
@@ -1794,7 +1984,12 @@ const makeMessages = Effect.gen(function* () {
         // a message is never deleted as its send starts.
         const next = yield* Effect.gen(function* () {
           const queue = yield* cache.unsentMessages(key.accountId);
-          const chosen = nextToSend(queue, key, (yield* Ref.get(state)).sending);
+          const chosen = nextToSend(
+            queue,
+            key,
+            (yield* Ref.get(state)).sending,
+            new Set(savedNotShown.keys()),
+          );
           if (chosen !== undefined) {
             yield* updateState((current) => markSending(current, chosen.clientMessageId, true));
           }
@@ -1902,7 +2097,14 @@ const makeMessages = Effect.gen(function* () {
         end === "done"
           ? Effect.gen(function* () {
               const queue = yield* cache.unsentMessages(key.accountId);
-              if (nextToSend(queue, key, (yield* Ref.get(state)).sending) !== undefined) {
+              if (
+                nextToSend(
+                  queue,
+                  key,
+                  (yield* Ref.get(state)).sending,
+                  new Set(savedNotShown.keys()),
+                ) !== undefined
+              ) {
                 yield* flushAccount(key.accountId, byPerson);
               }
             })
@@ -3155,15 +3357,17 @@ export class Messages extends Context.Service<
      */
     readonly refresh: Effect.Effect<void>;
     /**
-     * The live connection says channel `key` has a new message: its latest
-     * sequence is at least `sequence`. The number is kept for any channel,
+     * The live connection says channel `key` has a new message: its largest
+     * position is at least `position`. The number is kept for any channel,
      * so one opened later knows how far behind it is. When `key` is the
      * channel on screen and that is past the end of its run, what is
      * missing is fetched, and this waits for it; when a load is out
      * already, it only notes the number, which that load's caller then
-     * catches up to. A number already reached does nothing.
+     * catches up to. A number already reached does nothing. A notice with
+     * no position (`undefined`: an older Worker's) checks the channel on
+     * screen for newer messages, and notes nothing.
      */
-    channelAdvanced(key: ChannelKey, sequence: number): Effect.Effect<void>;
+    channelAdvanced(key: ChannelKey, position: Position | undefined): Effect.Effect<void>;
     /**
      * The live connection says messages channel `key` already had changed
      * (an edit, a delete, a reaction): its latest change is at least
@@ -3200,11 +3404,12 @@ export class Messages extends Context.Service<
       workspaceId: string,
     ): Effect.Effect<ChannelSequences | undefined>;
     /**
-     * How far the app knows `key`, its run's `last` (0 when none is
-     * loaded), or `undefined` when `key` is not the channel on screen.
-     * For `Live`, which marks where someone's typing started.
+     * How far the app knows `key`, its run's `last` position (0 when none
+     * is loaded), or `undefined` when `key` is not the channel on screen.
+     * For `Live`, which marks where someone's typing started and compares
+     * it with `newestPostsIn`, by position too.
      */
-    newestLoadedIn(key: ChannelKey): Effect.Effect<number | undefined>;
+    newestLoadedIn(key: ChannelKey): Effect.Effect<Position | undefined>;
     /**
      * Each author's newest loaded message in `key`, by text box and user
      * id (`NewestPosts`), or `undefined` when `key` is not the channel on

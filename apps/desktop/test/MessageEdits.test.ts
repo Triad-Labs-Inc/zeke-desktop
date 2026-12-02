@@ -176,6 +176,10 @@ const rowOf = (view: MessagesViewEncoded, message: FakeMessage) =>
 
 const textOf = (view: MessagesViewEncoded, message: FakeMessage) => rowOf(view, message)?.text;
 
+/** The main list's texts, in order. */
+const textsOf = (view: MessagesViewEncoded) =>
+  view.channel?.messages.map((message) => message.text);
+
 /** Shows channel `channelId` of the Engine, and waits until its messages loaded. */
 const showChannel = (setup: AdaWorld, channelId: string) =>
   Effect.gen(function* () {
@@ -428,7 +432,9 @@ describe("Editing a message", () => {
           assert.isTrue(
             world.server.requests
               .slice(readsBefore)
-              .some((request) => request.method === "GET" && request.path.includes("after=")),
+              .some(
+                (request) => request.method === "GET" && request.path.includes("afterPosition="),
+              ),
           );
         }),
       );
@@ -454,7 +460,7 @@ describe("Changes from elsewhere", () => {
               (view) => textOf(view, question) === "From the phone",
             );
             assert.strictEqual(rowOf(caught, question)?.change, 1);
-            assert.deepStrictEqual(changeReads(world), ["?changedAfter=0&limit=100"]);
+            assert.deepStrictEqual(changeReads(world), ["?positions=1&changedAfter=0&limit=100"]);
             // The same notice again, late: nothing.
             tellChanged(setup, general.id, change);
             yield* settleALot;
@@ -488,7 +494,7 @@ describe("Changes from elsewhere", () => {
             (view) => textOf(view, question) === "Changed while asleep",
           );
           assert.isDefined(caught.channel);
-          assert.deepStrictEqual(changeReads(world), ["?changedAfter=0&limit=100"]);
+          assert.deepStrictEqual(changeReads(world), ["?positions=1&changedAfter=0&limit=100"]);
           // Nothing changed since: the next check asks nothing.
           yield* messages.catchUpWorkspace({ accountId: ada.id, token }, engine);
           yield* settleALot;
@@ -515,7 +521,7 @@ describe("Changes from elsewhere", () => {
           yield* waitForMessages((view) => textOf(view, question) === `Version ${changes}`);
           yield* settleALot;
           // Past 500 change numbers, yet one page: read, not replaced.
-          assert.deepStrictEqual(changeReads(world), ["?changedAfter=0&limit=100"]);
+          assert.deepStrictEqual(changeReads(world), ["?positions=1&changedAfter=0&limit=100"]);
         }),
       );
     }),
@@ -549,7 +555,8 @@ describe("Changes from elsewhere", () => {
               .slice(pagesBefore)
               .some(
                 (request) =>
-                  request.method === "GET" && request.path.endsWith("/messages?limit=50"),
+                  request.method === "GET" &&
+                  request.path.endsWith("/messages?positions=1&limit=50"),
               ),
           );
         }),
@@ -603,7 +610,7 @@ describe("Changes from elsewhere", () => {
             tellChanged(setup, general.id, change);
             const followed = yield* waitForMessages((view) => threadOf(view)?.following === true);
             assert.strictEqual(threadOf(followed)?.hasNew, true);
-            assert.deepStrictEqual(changeReads(world), ["?changedAfter=0&limit=100"]);
+            assert.deepStrictEqual(changeReads(world), ["?positions=1&changedAfter=0&limit=100"]);
             // The cached run holds it too: away and back, nothing read again.
             yield* showChannel(setup, plans.id);
             const back = yield* showChannel(setup, general.id);
@@ -633,7 +640,7 @@ describe("Changes from elsewhere", () => {
           yield* messages.loadOlder(ada.id, engine, general.id);
           const caught = yield* waitForMessages((view) => textOf(view, newest) === "Newest, fixed");
           assert.strictEqual(rowOf(caught, newest)?.change, 1);
-          assert.deepStrictEqual(changeReads(world), ["?changedAfter=0&limit=100"]);
+          assert.deepStrictEqual(changeReads(world), ["?positions=1&changedAfter=0&limit=100"]);
         }),
       );
     }),
@@ -680,10 +687,11 @@ const tellCopied = (setup: ReturnType<typeof bandWorld>, change: number) => {
   }
 };
 
-/** How many newest pages of a channel Ada's app read (no `after`, `before` or `changedAfter`). */
+/** How many newest pages of a channel Ada's app read (by position, no cursor and no `changedAfter`). */
 const newestReads = (world: TestWorld) =>
   world.server.requests.filter(
-    (request) => request.method === "GET" && /\/messages(\?limit=\d+)?$/.test(request.path),
+    (request) =>
+      request.method === "GET" && /\/messages\?positions=1(&limit=\d+)?$/.test(request.path),
   ).length;
 
 describe("Messages the Slack history copy wrote", () => {
@@ -756,8 +764,15 @@ describe("Messages the Slack history copy wrote", () => {
           Effect.gen(function* () {
             const first = (yield* (yield* Messages).view).channel?.messages[0]?.sequence ?? 0;
             copyFarBelow(setup, 300);
-            // A free sequence inside the run: a broadcast copied with its thread.
-            messageRoutes.copyIntoBand(general, first + 1, "Copied late, inside");
+            // A free sequence, at a position inside the run (by time, just
+            // before the first live message): a broadcast copied with its thread.
+            const live = messageRoutes.messagesOf(general.id).find((m) => m.text === "Live 0");
+            messageRoutes.copyIntoBand(
+              general,
+              first + 1,
+              "Copied late, inside",
+              (live?.position ?? 0) - 1,
+            );
             tellCopied(setup, messageRoutes.latestChangeOf(general.id));
             const caught = yield* waitForMessages(
               (view) =>
@@ -767,6 +782,72 @@ describe("Messages the Slack history copy wrote", () => {
             assert.strictEqual(caught.channel?.messages[0]?.sequence, first);
             assert.isTrue(caught.channel?.hasOlder);
           }),
+        );
+      }),
+  );
+});
+
+describe("Answers by position in a channel drawn by time", () => {
+  it.effect(
+    "an edit's, a delete's and a reaction's answer leave each row in its place, in the cache too",
+    () =>
+      Effect.gen(function* () {
+        // Ada's question has a reply, so its delete keeps it as deleted;
+        // Slack's history copied after a link sits between the messages by time.
+        const setup = adaWorld();
+        const { world, liveWorld, messageRoutes, general, question, engine } = setup;
+        messageRoutes.reply(question, grace, "An answer");
+        const own = messageRoutes.post(general, ada, "Mine");
+        const top = messageRoutes.reserveBand(general, 100, "general");
+        messageRoutes.copyIntoBand(general, top - 1, "From Slack, before the question", 15);
+        messageRoutes.copyIntoBand(general, top - 2, "From Slack, before mine", 35);
+        const [before, after] = yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const messages = yield* Messages;
+            const loaded = yield* messages.view;
+            yield* editMessage(setup, own, "Mine, edited");
+            yield* waitForMessages((view) => textOf(view, own) === "Mine, edited");
+            yield* Effect.flatten(
+              messages.setReaction(ada.id, engine, general.id, own.id, "👍", true),
+            );
+            yield* messages.deleteMessage(ada.id, engine, general.id, question.id);
+            yield* waitForMessages(
+              (view) =>
+                view.channel?.messages.some(
+                  (message) => message.id === question.id && message.deleted,
+                ) ?? false,
+            );
+            return [loaded, yield* messages.view] as const;
+          }),
+        );
+        // Each row keeps its place by time: the answers' positions are the
+        // ones held, and nothing moved.
+        assert.deepStrictEqual(
+          after.channel?.messages.map((message) => message.position),
+          before.channel?.messages.map((message) => message.position),
+        );
+        assert.deepStrictEqual(textsOf(before), [
+          "Hello",
+          "From Slack, before the question",
+          "A question",
+          "From Slack, before mine",
+          "Mine",
+          "",
+        ]);
+        assert.deepStrictEqual(textsOf(after), [
+          "Hello",
+          "From Slack, before the question",
+          "",
+          "From Slack, before mine",
+          "Mine, edited",
+          "",
+        ]);
+        assert.isTrue(after.channel?.messages[2]?.deleted);
+        assert.lengthOf(
+          after.channel?.messages.find((message) => message.id === own.id)?.reactions ?? [],
+          1,
         );
       }),
   );

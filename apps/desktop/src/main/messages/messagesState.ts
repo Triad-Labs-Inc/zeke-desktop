@@ -11,7 +11,7 @@ import { slackReplierPersonId } from "@zeke/shared/threadSummaries";
 import { DateTime } from "effect";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import type { ChannelOnScreen } from "../channels/channelLists.ts";
-import type { SequenceSpan } from "../cache/messageRuns.ts";
+import type { PositionSpan, Sequence } from "../cache/messageRuns.ts";
 import type { LatestKnown } from "./latestKnown.ts";
 import { type MessageDeletes, noDeletes } from "./messageDeletes.ts";
 import { type MessageEdits, noEdits } from "./messageEdits.ts";
@@ -29,7 +29,7 @@ import type { ThreadMark } from "./threadSeen.ts";
  * and the small rules every part of it uses: whether a channel is the one
  * on screen, the tokens refused, and the sends out. The rules of the main
  * list are in `messageLists.ts`, those of the open thread in
- * `threadLists.ts` and `openThread.ts`, those of the latest sequences in
+ * `threadLists.ts` and `openThread.ts`, those of the largest positions in
  * `latestKnown.ts`. Plain values and pure functions.
  */
 
@@ -39,15 +39,23 @@ export interface ChannelMessages {
   readonly target: ChannelOnScreen;
   readonly status: MessagesStatus;
   /**
-   * The loaded main-list messages of `run`, oldest first, each already as
-   * the window gets it (see `messageViews.ts`).
+   * The loaded main-list messages of `run`, in order of position (by
+   * time), each already as the window gets it (see `messageViews.ts`).
    */
   readonly messages: ReadonlyArray<MessageViewEncoded>;
   /**
    * The span of the run the messages are of (see `messageLists.ts`);
    * `undefined` until one is loaded.
    */
-  readonly run: SequenceSpan | undefined;
+  readonly run: PositionSpan | undefined;
+  /**
+   * The channel's latest sequence when `run.last` was its largest
+   * position, read together (a page's), or the person's send that took
+   * the next one; `undefined` once the run's end moved any other way
+   * (`lastSequenceAfter` in `messageRuns.ts`). A send's answer with the
+   * next sequence joins the run at once (`sentStretchAfter`).
+   */
+  readonly lastSequence: Sequence | undefined;
   /** Whether older messages exist before the first one loaded. */
   readonly hasOlder: boolean;
   readonly olderStatus: OlderMessagesStatus;
@@ -126,7 +134,7 @@ export interface MessagesState {
   /** The accounts whose last send could not reach the server, until one gets an answer. */
   readonly offline: ReadonlySet<string>;
   /**
-   * Each channel's latest sequence as far as the app has heard. Ahead of
+   * Each channel's largest position as far as the app has heard. Ahead of
    * the run's `last`, it is what `startCatchUp` loads up to. It forgets
    * the channels found gone.
    */

@@ -121,6 +121,7 @@ const fromSlack = (
 ): MessageEncoded => ({
   id: `m-${sequence}`,
   sequence,
+  position: sequence,
   author: null,
   isOwn: false,
   text,

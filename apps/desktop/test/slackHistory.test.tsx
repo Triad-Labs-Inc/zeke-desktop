@@ -9,7 +9,7 @@ import type {
 } from "@zeke/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
-import { historyLineDay } from "../src/renderer/components/slack-history.tsx";
+import { historyLineDay, slackLinkedWords } from "../src/renderer/components/slack-history.tsx";
 import { layoutMessages } from "../src/renderer/lib/messageGroups.ts";
 import {
   adaAccount,
@@ -96,6 +96,7 @@ const written = (
 ): MessageEncoded => ({
   id: `m-${sequence}`,
   sequence,
+  position: sequence,
   author: { userId: "u-grace", name: "Grace Hopper" },
   isOwn: false,
   text,
@@ -163,13 +164,15 @@ const show = async (
 };
 
 describe("where the copied Slack history starts", () => {
-  it("lays the line above the oldest copied message, once nothing older can load above it", () => {
+  it("lays the line above the oldest copied message, once nothing older can load", () => {
     const placed = (shown: ReadonlyArray<MessageEncoded>, olderToLoad: boolean) =>
       layoutMessages(shown, { now, olderToLoad, slackHistoryLine: true })
         .filter((entry) => entry.startsSlackHistory)
         .map((entry) => entry.message.sequence);
-    expect(placed(messages, true)).toEqual([5]);
-    // First in the list: only once no older page is left.
+    // Only once no older page is left: an older copy may still come above,
+    // even after a message of the channel's own.
+    expect(placed(messages, true)).toEqual([]);
+    expect(placed(messages, false)).toEqual([5]);
     expect(placed(messages.slice(1), true)).toEqual([]);
     expect(placed(messages.slice(1), false)).toEqual([5]);
     expect(
@@ -359,5 +362,71 @@ describe("where the copied Slack history starts", () => {
       true,
     );
     expect(within(list).queryByRole("button", { name: /History from Slack/ })).toBeNull();
+  });
+});
+
+describe("a Slack channel linked to a channel that had messages", () => {
+  /**
+   * The channel's own messages (sequences 1 to 3) and Slack's history
+   * copied after the link (sequences 4970 and up, copied newest first), in
+   * order of position, by time; then the link's line and what came after.
+   */
+  const copied = (sequence: number, sentAt: string, text: string): MessageEncoded => ({
+    ...written(sequence, sentAt, text, true),
+    copiedFromSlack: true,
+  });
+  const linkedLine: MessageEncoded = {
+    ...written(4000, "2026-11-20T08:00:00.000Z", "", false),
+    author: null,
+    event: { slackChannelName: "general" },
+  };
+  const interleaved = [
+    written(1, "2026-06-01T09:00:00.000Z", "Ours first", false),
+    copied(4972, "2026-06-03T09:00:00.000Z", "Slack first"),
+    written(2, "2026-06-04T09:00:00.000Z", "Ours second", false),
+    copied(4970, "2026-06-05T09:00:00.000Z", "Slack second"),
+    linkedLine,
+    written(4001, "2026-11-25T10:00:00.000Z", "After the link", false),
+  ];
+
+  it("draws History from Slack once, above the oldest copied message, among the channel's own", () => {
+    const layout = layoutMessages(interleaved, { now, slackHistoryLine: true });
+    expect(
+      layout.filter((entry) => entry.startsSlackHistory).map((entry) => entry.message.text),
+    ).toEqual(["Slack first"]);
+    // The line stands apart: it starts a group, and so does what follows it.
+    const line = layout.findIndex((entry) => entry.message === linkedLine);
+    expect(layout[line]?.startsGroup).toBe(true);
+    expect(layout[line + 1]?.startsGroup).toBe(true);
+  });
+
+  /** The messages the NEW line sits above, read up to `newAfterSequence`. */
+  const newAt = (newAfterSequence: number) =>
+    layoutMessages(interleaved, { now, newAfterSequence })
+      .filter((entry) => entry.startsNew)
+      .map((entry) => entry.message.text);
+
+  it("puts the NEW line on the first message past the read position the person did not write, never on copied history or the link's line", () => {
+    // Read up to the channel's own first message: the copied messages have
+    // larger sequences, but history is never unread.
+    expect(newAt(1)).toEqual(["Ours second"]);
+    expect(newAt(2)).toEqual(["After the link"]);
+    expect(newAt(4001)).toEqual([]);
+  });
+
+  it("shows the link's line with the Slack channel's name and the day in the person's words", async () => {
+    const list = await show({ state: "done", percent: 100, since: null }, interleaved);
+    const lines = within(list)
+      .getAllByRole("listitem")
+      .filter((item) => item.hasAttribute("data-slack-linked-line"));
+    expect(lines).toHaveLength(1);
+    // Under its day, as any row whose day changed.
+    expect(lines[0]?.querySelector("p")?.textContent).toBe(
+      "Linked to Slack #general on 20 November",
+    );
+    expect(within(list).getAllByRole("button", { name: /History from Slack/ })).toHaveLength(1);
+    expect(slackLinkedWords("random", "2025-12-05T09:00:00.000Z", now)).toBe(
+      "Linked to Slack #random on 5 December 2025",
+    );
   });
 });

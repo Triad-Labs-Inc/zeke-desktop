@@ -6,6 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import { messageTextProblem } from "@zeke/shared/messageText";
 import { loadEmojiNames } from "../src/renderer/lib/emojiNames.ts";
+import { slackLinkedWords } from "../src/renderer/components/slack-history.tsx";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
 import { quickReactionLabel, reactionPillLabel } from "../src/renderer/lib/messageReactions.ts";
 import { useFileState } from "../src/renderer/lib/useMessageFiles.ts";
@@ -35,6 +36,17 @@ vi.mock("../src/renderer/lib/messageReactions.ts", async (importOriginal) => {
     ...original,
     reactionPillLabel: vi.fn<typeof original.reactionPillLabel>(original.reactionPillLabel),
     quickReactionLabel: vi.fn<typeof original.quickReactionLabel>(original.quickReactionLabel),
+  };
+});
+
+// The line of a Slack link says its words once per render: how the
+// linked channel's test counts it.
+vi.mock("../src/renderer/components/slack-history.tsx", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("../src/renderer/components/slack-history.tsx")>();
+  return {
+    ...original,
+    slackLinkedWords: vi.fn<typeof original.slackLinkedWords>(original.slackLinkedWords),
   };
 });
 
@@ -86,6 +98,7 @@ const manyMessages = (count: number): MessageEncoded[] =>
     return {
       id: `m-${index + 1}`,
       sequence: index + 1,
+      position: index + 1,
       author: {
         userId: `u-${person}`,
         name: ["Ada Lovelace", "Grace Hopper", "Alan Turing"][person]!,
@@ -350,6 +363,29 @@ const withSlackFiles = (copied: boolean): MessageEncoded[] =>
       : message,
   );
 
+/**
+ * The loaded messages of a Slack channel linked to a channel that had
+ * messages: every third one copied from Slack, among the channel's own by
+ * position, and the link's line in their middle; `extra` more after it.
+ */
+const withLink = (extra = 0): MessageEncoded[] =>
+  manyMessages(loaded + extra).map((message, index) =>
+    index === Math.floor(loaded / 2)
+      ? {
+          ...message,
+          author: null,
+          text: "",
+          canEdit: false,
+          editedAt: null,
+          change: 0,
+          reactions: [],
+          event: { slackChannelName: "general" },
+        }
+      : index % 3 === 0 && index < loaded / 2
+        ? { ...message, sequence: 10_000 - index, slackHistory: true, copiedFromSlack: true }
+        : message,
+  );
+
 /** A Slack file's download on its way, alone. */
 const slackProgress = (received: number) => ({
   ...onlyProgress(0),
@@ -378,6 +414,27 @@ describe("Adding a message to the list", () => {
     expect(within(list).getAllByRole("listitem")).toHaveLength(loaded + 1);
     // Only the new row renders; the others compare equal and are skipped.
     expect(renders).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders no row for an equal view of a linked channel's history and line, and only the new row after them", async () => {
+    const zeke = renderList(withLink());
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .filter((item) => item.hasAttribute("data-slack-linked-line")),
+    ).toHaveLength(1);
+    const renders = vi.mocked(formatTime);
+    const lineRenders = vi.mocked(slackLinkedWords);
+    renders.mockClear();
+    lineRenders.mockClear();
+    // An equal view, as fresh objects: every row and the line compare equal.
+    act(() => zeke.pushMessages(messagesView(withLink())));
+    expect(renders).not.toHaveBeenCalled();
+    expect(lineRenders).not.toHaveBeenCalled();
+    act(() => zeke.pushMessages(messagesView(withLink(1))));
+    expect(renders).toHaveBeenCalledTimes(1);
+    expect(lineRenders).not.toHaveBeenCalled();
   });
 
   it("renders only the rows the bar moves between when the pointer moves", async () => {

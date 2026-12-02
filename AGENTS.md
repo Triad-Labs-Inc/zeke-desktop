@@ -1687,28 +1687,62 @@ explained in the file named:
   function that records a load's answer returns the open thread's load
   to start with the state (an answer can leave it `stale`), and
   `Messages` starts it where it starts the other loads (`threads.start`).
-- A run is a span within which the app holds every main-list message
-  (all but the plain replies), stored, not read off the messages: the
-  main list has gaps, and the run's `last` can be past its last message.
-  Only a stretch that holds replies (a feed page, a send's answer)
-  extends `last`; the newest page or a `before` page that reaches past it
-  replaces the run (`joinRun` in `messageRuns.ts`). "How far the app
-  knows" is the run's `last` (`knownThrough`), never the last message's
-  sequence; a reload after a send looks after `last` (a feed page) so it
+- A run is a span of positions within which the app holds every
+  main-list message (all but the plain replies), stored, not read off
+  the messages: the main list has gaps, and the run's `last` can be past
+  its last message. A position is a message's place by time
+  (`Position` in `messageRuns.ts`), so Slack's history copied into a
+  channel that had messages sits among them; it is never a sequence,
+  which stays the read state's (unread, the "NEW" line, mentions, a
+  thread's "New", notifications) and the cache row's key. Where they
+  meet (runs and spans, thread knowledge and cursors, the latest
+  positions heard, a notice's position, the run's `lastSequence`), each
+  has its own branded type: never mix them. A message's own fields stay
+  the wire's numbers, read through `positionOf`. Only a stretch that holds
+  replies (a feed page, a send's answer) extends `last`; the newest page
+  or a page before the run that reaches past it replaces the run
+  (`joinRun` in `messageRuns.ts`). A page that says nothing is older
+  claims from position 1, the channel's start. "How far the app knows"
+  is the run's `last` (`knownThrough`), never the last message's
+  position; a reload after a send looks after `last` (a feed page) so it
   never drops the history. A send's answer never replaces or starts a
-  run, in the state as in the cache (`joinRun`): one the run cannot take
-  (there is none yet, or it would leave a gap) is left out, stays shown
-  as being sent, and the load after it brings it (the newest page when
-  there is no run).
+  run, in the state as in the cache (`joinRun`). Beside the run is the
+  channel's latest sequence when its `last` was read
+  (`lastSequence`, the cache's `run_last_sequence`): a send that took
+  the next one joins the run at once, up to its position
+  (`sentStretchAfter`). One the run cannot take (there is none yet, or
+  someone posted between) is left out and stays shown as being sent,
+  in the queue but holding up nothing and counted nowhere as unsent
+  (`savedNotShown` in `Messages.ts`), until a load brings the run there,
+  that load fails, or its channel leaves the screen (the next open loads
+  it); the view keeps it from the moment a page takes it out of the
+  queue until the run reaches it, so it never vanishes for a frame nor
+  shows twice.
+- Every read the app makes of messages is by position
+  (`listMessagesByPosition`, `positions=1` on a thread, a send,
+  `?changedAfter=` and the catch-up's `channel-sequences`). A page with
+  no `latestPosition`, or a message with none (an older server), fails
+  as an unexpected answer (`positionedPageOf`): the load keeps the run
+  and the cache, so the two numberings never meet. A copy read with no
+  position (an edit's, a delete's or a reaction's answer) only ever
+  stands for a message held, and keeps its position (`newerMessage`, the
+  cache's `applyChange`).
 - A channel opens with its cached newest page, then asks for what came
   after it (`startCheckForNewer`); so does the window's focus. Between
   those, `channelAdvanced` is the one way in for what the live connection
-  says, and `catchUpWorkspace`, after each open or passed check, for every
-  channel's latest sequence in one request. Catching up pages forward with
-  the `after` route, one load at a time, and loads the newest page instead
-  when more than `maxCatchUpDistance` is missing (`messageLists.ts`).
-- A thread's knowledge is `[knownFrom, run.last]`, decided the same in
-  the state and the cache by `knowledgeAfterThreadPage`: a page that
+  says (a notice's `position`; one with none, an older Worker's, checks
+  the channel on screen for newer messages), and `catchUpWorkspace`,
+  after each open or passed check, for every channel's largest position
+  in one request. Catching up pages forward after the run's `last`, one
+  load at a time, and loads the newest page instead once
+  `maxCatchUpPages` pages in a row said more follow (`messageLists.ts`):
+  positions are times, so a distance says nothing of how many are
+  missing.
+- A thread's knowledge is `[knownFrom, run.last]`, by position, decided
+  the same in the state and the cache by `knowledgeAfterThreadPage`;
+  the server pages a thread by sequence, so an older page asks before
+  the first reply held (`ThreadCursor`), and claims up to just before its
+  position: within a thread both are in the same order. A page that
   ends before the run's end joins only what is known, else it is
   ignored and the thread asks again (`stale`). For the open thread,
   every feed page that joins the run is known from where it read, with
@@ -1774,7 +1808,12 @@ explained in the file named:
   `reply`, its draft kept apart (`draftKeyOf`).
 - A history line ("Ada added Linus") is a message with `event` set and
   empty text, with a sequence of its own: it enters through
-  `addMessages` like any other. Copied history keeps each
+  `addMessages` like any other. So does the line of a Slack link to a
+  channel that had messages (`SlackLinked`, only in reads by position),
+  which the window draws as `SlackLinkedLine` ("Linked to Slack #general
+  on 5 June", the day in the person's words) at the link's place;
+  "History from Slack" is drawn once, above the oldest copied message
+  loaded (`layoutMessages`). Copied history keeps each
   `clientMessageId`, so one can be in two channels: never key anything
   by it alone across channels.
 - Of two copies of a message, the one with the larger `change` (0 for
@@ -1870,13 +1909,14 @@ explained in the file named:
   `messageRuns.ts`; a wrong rule silently loses edits of rows a page did
   not carry.
 - Rows can be written into a span the app already read: the Slack
-  history copy fills a band of sequences below everything live, after
-  the app read past it (see "Slack's history on the server"). A changed
-  message the app does not hold is therefore added when it lies inside
-  the run (a main-list message, or a plain reply inside the span its
-  thread is known for), says older messages exist (`hasOlder`) when it
-  lies below the run, and is left out otherwise: one rule,
-  `lateMessagePlace` in `messageRuns.ts`, for the state
+  history copy writes its messages at their places by time, among a
+  channel's own and above the link's line, after the app read past them
+  (see "Slack's history on the server"). A changed message the app does
+  not hold is therefore added when its position lies inside the run (a
+  main-list message, or a plain reply inside the span its thread is
+  known for), says older messages exist (`hasOlder`) when it lies below
+  the run, and is left out otherwise (and always with no position): one
+  rule, `lateMessagePlace` in `messageRuns.ts`, for the state
   (`changeCatchUp.ts`) and the cache (`applyChange`). Leaving such a row
   out would make the run claim a message it does not hold, for ever. On
   screen, after `maxLateMessagesAdded` of them the newest page replaces
@@ -2466,7 +2506,17 @@ Each file's header has the details; the traps:
   in Slack" comes back from the cache when a channel opens; it moves
   with `change`, keeping every run and the queue, on the same
   assumption. Layout 16 was not folded into 15: 15 is layer 5's,
-  already pushed, and layers 7 and 8 build on both.
+  already pushed, and layers 7 and 8 build on both. Layout 17 adds
+  `slack_files`, keeping every run and the queue, on the same assumption.
+  Layout 18 (0.1.7) adds `position`, the unique
+  `messages_position_key` on `(run_id, position)` (an insert that would
+  clash with it is left out, never failing the write), the main list's
+  `messages_main_list_position_idx` in place of `messages_main_list_idx`,
+  and a channel's `run_last_sequence`, and drops every run again, as
+  layouts 6, 7 and 9 did: a row of layout 17 has no position, and a span
+  of sequences cannot be read as one of positions. From it, `run_first`, `run_last` and `thread_known_from`
+  hold positions; the primary key stays `(run_id, sequence)`, and the
+  send queue stays as it was.
 - A run's span is on its channel row (`run_first`, `run_last`, layout
   5); reads stay inside it, and a stretch writes only its rows inside the
   span it claims. A run's gaps are legitimate, so a row deleted behind the
@@ -2476,9 +2526,11 @@ Each file's header has the details; the traps:
   is older than the span keeps the parent and its replies in the run all
   the same, outside the span, so the thread opens offline and goes with
   the run; every main-list read is bounded by the span, so the main list
-  never shows them. Every main-list read
-  repeats `messages_main_list_idx`'s `WHERE` word for word
-  (`mainListRow` in `cacheMessages.ts`), or SQLite walks the replies;
+  never shows them. Every main-list read is by position and repeats
+  `messages_main_list_position_idx`'s `WHERE` word for word
+  (`mainListRow` in `cacheMessages.ts`), or SQLite walks the replies; a
+  thread's replies are read through `messages_thread_idx` by the
+  thread's sequence cursor, inside its span of positions;
   `test/cacheMessages.test.ts` checks each plan.
 - Every statement runs on the main process and must stay small and
   indexed: no aggregate over a run (`min()` with `max()` walks all of it;
@@ -2665,7 +2717,11 @@ The rules and their reasons are at the top of `unreadLists.ts`. The traps:
   it comes on screen or the window gets focus back, never by a message
   that arrives while the person watches, and gone once another channel
   comes on screen. The window draws it in the main list only
-  (`layoutMessages`), and counts its height in the row's estimate.
+  (`layoutMessages`), and counts its height in the row's estimate. It
+  stays by sequence while the list is in order of position: the
+  channel's own messages rise in both together, and copied history and
+  the line of a Slack link are never unread, so it goes on the first of
+  the person's unread messages wherever copies sit between them.
 
 ### Notifications in the desktop app
 
@@ -3765,10 +3821,11 @@ channel, newest first, through the history queue. Running it is
   over it once it loads, when the view says `hasPicture`.
 - "History from Slack, from 5 June" (`slack-history.tsx`) is a list item
   of its own above the oldest copied message (`Message.slackHistory`),
-  placed by `layoutMessages` only once no older page is left to load
-  above it (offline, a cached run counts as having more, so the line
-  waits for the server); its pill opens the copy's panel, which reads
-  `ChannelView.slack.history` through `SlackHistoryContext`, so no row
+  placed by `layoutMessages` once, above the first copied message, and
+  only once no older page is left to load (offline, a cached run counts
+  as having more unless a page said nothing is older); its pill opens
+  the copy's panel, which reads `ChannelView.slack.history` through
+  `SlackHistoryContext`, so no row
   reads the copy's progress. The Channels tab says how a copy stands
   (copying, paused and why, stopped and why), taking the channel list's
   answer, a `null` included, over its own.
@@ -4602,6 +4659,13 @@ Slack's real clock (copied rows near a link's time, the commit and
 boundary race) are for a maintainer to confirm. So are the link's line in
 a real link and relink, and the desktop 0.1.6 against a Worker that reads
 by position (`docs/operations/slack-bridge.md`, section 6).
+
+The desktop app by position (0.1.7) has run only in tests and against
+the fake server: a real channel linked to Slack drawn by time with its
+line, a long copy landing inside the run on screen, cache layout 18's
+step on a large file (its index builds and the chunked deletion of every
+old run), and an installed 0.1.6 updating to it are for a maintainer to
+confirm.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

@@ -1,7 +1,15 @@
-import { excerptOf, type MessageViewEncoded, type ThreadPage } from "@zeke/shared";
+import { excerptOf, type MessageViewEncoded } from "@zeke/shared";
 import { type ChannelKey } from "../channelKey.ts";
 import { statusWithoutToken } from "../channels/channelLists.ts";
-import { changesKnownAfter, threadPageClaim, type ThreadStretch } from "../cache/messageRuns.ts";
+import {
+  asPosition,
+  changesKnownAfter,
+  type PositionedThreadPage,
+  type ThreadCursor,
+  threadCursorOf,
+  threadPageClaim,
+  type ThreadStretch,
+} from "../cache/messageRuns.ts";
 import { raiseLatestChange, raiseLatestKnown } from "./latestKnown.ts";
 import { confirmToken, isOnScreen, type MessagesState } from "./messagesState.ts";
 import { withoutMessagesGone } from "./messageDeletes.ts";
@@ -27,7 +35,7 @@ import { newThread, threadAfterPage, threadHasOlder, withParentDeleted } from ".
  *   channel and the parent, and does nothing for another.
  * - A load reads the local cache first (its run may hold the thread), then
  *   the server; a page from the server is saved to the cache too. Its
- *   `latestSequence` raises the channel's `latestKnown`, and `threadLoads`
+ *   `latestPosition` raises the channel's `latestKnown`, and `threadLoads`
  *   then starts the channel's catch-up, so the replies past the run's end,
  *   which the page leaves out, come with it.
  * - A thread left `stale` (its run replaced, or a page that could not join
@@ -45,13 +53,19 @@ export interface StartedThreadLoad extends ChannelKey {
   readonly parentMessageId: string;
   /** The parent's sequence, when known: the cache finds the parent by it. */
   readonly parentSequence: number | undefined;
-  /** The page before this sequence, or the newest page when `undefined`. */
-  readonly before: number | undefined;
+  /** The page before this reply, or the newest page when `undefined`. */
+  readonly before: ThreadCursor | undefined;
+  /**
+   * Whether it loads older replies (the thread's `olderLoad`), rather than
+   * its newest page (`load`). An older load with no reply held to start
+   * before (`before` undefined) reads the newest page.
+   */
+  readonly older: boolean;
 }
 
 /** What the server answered a thread's load. */
 export type ThreadLoadOutcome =
-  | { readonly kind: "loaded"; readonly page: ThreadPage }
+  | { readonly kind: "loaded"; readonly page: PositionedThreadPage }
   | { readonly kind: "failed" }
   | { readonly kind: "not-found" };
 
@@ -108,7 +122,12 @@ export const isThreadOpen = (state: MessagesState, key: ChannelKey, parentMessag
   isOnScreen(state, key) && state.thread?.parentMessageId === parentMessageId;
 
 /** The load the open thread starts, numbered, with the token to use, if any. */
-const startedFor = (state: MessagesState, load: number, before: number | undefined) => {
+const startedFor = (
+  state: MessagesState,
+  load: number,
+  before: ThreadCursor | undefined,
+  older: boolean,
+) => {
   const { channel, thread } = state;
   if (channel === undefined || thread === undefined) {
     return undefined;
@@ -123,6 +142,7 @@ const startedFor = (state: MessagesState, load: number, before: number | undefin
     parentMessageId: thread.parentMessageId,
     parentSequence: thread.parentSequence,
     before,
+    older,
   };
 };
 
@@ -135,7 +155,8 @@ export const startThreadLoad = (
 ): readonly [StartedThreadLoad | undefined, MessagesState] => {
   const { thread } = state;
   const load = state.lastLoad + 1;
-  const started = thread?.load === undefined ? startedFor(state, load, undefined) : undefined;
+  const started =
+    thread?.load === undefined ? startedFor(state, load, undefined, false) : undefined;
   if (thread === undefined || started === undefined) {
     return [undefined, state];
   }
@@ -152,15 +173,27 @@ export const startStaleThreadLoad = (state: MessagesState): ThreadLoadStep =>
     ? startThreadLoad(state)
     : [undefined, state];
 
-/** Starts a load of the replies before the first known, when older ones exist and none is out. */
+/**
+ * Starts a load of the replies before the first known, when older ones
+ * exist and none is out: before the first reply held, whose sequence the
+ * server pages by. Every reply between `knownFrom` and it is known to be
+ * none, so the page's claim, which ends just before that reply, joins.
+ * With no reply held, the newest page, which reaches the run's end.
+ */
 export const startOlderRepliesLoad = (
   state: MessagesState,
 ): readonly [StartedThreadLoad | undefined, MessagesState] => {
   const { thread } = state;
   const load = state.lastLoad + 1;
+  const first = thread?.replies[0];
   const started =
     thread !== undefined && thread.olderLoad === undefined && threadHasOlder(thread)
-      ? startedFor(state, load, thread.knownFrom)
+      ? startedFor(
+          state,
+          load,
+          first === undefined || first.position === 0 ? undefined : threadCursorOf(first),
+          true,
+        )
       : undefined;
   if (thread === undefined || started === undefined) {
     return [undefined, state];
@@ -177,7 +210,7 @@ const isLatest = (state: MessagesState, started: StartedThreadLoad) => {
   return (
     thread !== undefined &&
     isThreadOpen(state, started, started.parentMessageId) &&
-    (started.before === undefined ? thread.load : thread.olderLoad) === started.load
+    (started.older ? thread.olderLoad : thread.load) === started.load
   );
 };
 
@@ -243,14 +276,17 @@ export const addCachedThreadPage = (
   const added = addThreadPage(state, page, started.accountId);
   const { thread } = added;
   return startStaleThreadLoad(
-    started.before === undefined || thread === undefined
+    !started.older || thread === undefined
       ? added
       : { ...added, thread: { ...thread, olderLoad: undefined, olderStatus: "idle" } },
   );
 };
 
 /** The page of `outcome`, as the stretch it claims. */
-export const threadStretchOf = (page: ThreadPage, before: number | undefined): ThreadStretch => ({
+export const threadStretchOf = (
+  page: PositionedThreadPage,
+  before: ThreadCursor | undefined,
+): ThreadStretch => ({
   parent: page.parent,
   replies: page.replies,
   claim: threadPageClaim(page, before),
@@ -259,7 +295,7 @@ export const threadStretchOf = (page: ThreadPage, before: number | undefined): T
 
 /**
  * Records the server's answer to `started`, while it is still the latest
- * load of its kind. A page's `latestSequence` is noted whatever the
+ * load of its kind. A page's `latestPosition` is noted whatever the
  * thread does now: the channel got that far. A load that could not ask
  * the server (no token) reads as the main list does without one.
  */
@@ -271,7 +307,7 @@ export const finishThreadLoad = (
   const noted =
     outcome.kind === "loaded"
       ? raiseLatestChange(
-          raiseLatestKnown(state, started, outcome.page.latestSequence),
+          raiseLatestKnown(state, started, asPosition(outcome.page.latestPosition)),
           started,
           outcome.page.latestChange,
         )
@@ -299,7 +335,7 @@ export const finishThreadLoad = (
     // catch-up of changes then reads.
     return [undefined, withThreadParentGone(loaded, started, thread.parent)];
   }
-  if (started.before !== undefined) {
+  if (started.older) {
     return startStaleThreadLoad({
       ...loaded,
       thread: {

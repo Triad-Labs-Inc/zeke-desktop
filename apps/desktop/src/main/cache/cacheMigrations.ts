@@ -417,6 +417,43 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ALTER TABLE messages ADD COLUMN slack_files TEXT;
     `);
   },
+  (database) => {
+    // Messages by time. `position`, on a message's row, is its place in
+    // its channel by time (`Message.position`), fixed once the server
+    // saved it; a run's span (`run_first`, `run_last`) and a thread's
+    // `thread_known_from` hold positions from this layout on, and the main
+    // list reads in order of position (`messageRuns.ts`). The primary key
+    // stays `(run_id, sequence)`: a row is still found by its sequence, and
+    // a thread's replies are still read by it (`messages_thread_idx`), in
+    // the same order. `messages_position_key` keeps a position to one row
+    // of a run, and `messages_main_list_position_idx` is the main list's
+    // index by position, in place of `messages_main_list_idx`, with the
+    // same `WHERE` (`mainListRow` in `cacheMessages.ts`). Building them
+    // reads every row of the file once, as step 5's indexes did (about 0.6
+    // seconds for a million messages, once, at the first open).
+    // `run_last_sequence`, on a channel's row, is the channel's latest
+    // sequence when the run's `last` was its largest position, or the
+    // person's send that took the next one (`lastSequenceAfter` in
+    // `messageRuns.ts`), NULL when not known: a send's answer with the
+    // next sequence joins the run (`sentStretchAfter`).
+    //
+    // A row of layout 17 has no position, and a span of sequences cannot
+    // be read as one of positions, so every run is dropped as steps 6, 7
+    // and 9 did: `Cache.ts` deletes the rows a chunk at a time after
+    // start-up, and the next load fills each channel again from the
+    // server, by position. The send queue is not touched.
+    database.exec(`
+      ALTER TABLE messages ADD COLUMN position INTEGER;
+      ALTER TABLE channels ADD COLUMN run_last_sequence INTEGER;
+      DROP INDEX messages_main_list_idx;
+      CREATE UNIQUE INDEX messages_position_key ON messages (run_id, position);
+      CREATE INDEX messages_main_list_position_idx ON messages (run_id, position)
+        WHERE parent_message_id IS NULL OR also_in_channel = 1;
+      INSERT OR IGNORE INTO dropped_runs (run_id) SELECT run_id FROM channels;
+      UPDATE channels SET run_id = lower(hex(randomblob(16))), run_first = NULL, run_last = NULL,
+        changes_known = 0;
+    `);
+  },
 ];
 
 /**

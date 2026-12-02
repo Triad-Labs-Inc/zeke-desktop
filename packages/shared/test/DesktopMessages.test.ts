@@ -11,6 +11,7 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
     {
       id: "30000000-0000-4000-8000-000000000001",
       sequence: 1,
+      position: 1,
       author: { userId: "ada", name: "Ada" },
       isOwn: true,
       text: "Hello **there**",
@@ -42,6 +43,7 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
     {
       id: "30000000-0000-4000-8000-000000000002",
       sequence: 2,
+      position: 2,
       author: null,
       isOwn: false,
       text: "From an account that no longer exists",
@@ -66,6 +68,7 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
     {
       id: "30000000-0000-4000-8000-000000000003",
       sequence: 3,
+      position: 3,
       author: { userId: "ada", name: "Ada" },
       isOwn: true,
       text: "",
@@ -84,6 +87,7 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
     {
       id: "30000000-0000-4000-8000-000000000004",
       sequence: 4,
+      position: 4,
       author: null,
       isOwn: false,
       text: "",
@@ -105,6 +109,26 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       change: 3,
       canEdit: false,
       deleted: true,
+      reactions: [],
+    },
+    {
+      // The line of a Slack link to this channel, at the link's place by time.
+      id: "30000000-0000-4000-8000-000000000005",
+      sequence: 5,
+      position: 45,
+      author: null,
+      isOwn: false,
+      text: "",
+      sentAt: "2026-11-27T12:04:00.000Z",
+      event: { slackChannelName: "general" },
+      thread: null,
+      reply: null,
+      mentions: null,
+      mentionsReader: false,
+      editedAt: null,
+      change: 0,
+      canEdit: false,
+      deleted: false,
       reactions: [],
     },
   ],

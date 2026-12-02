@@ -34,6 +34,7 @@ import { Notifications } from "../notifications/Notifications.ts";
 import { ServerApi } from "../ServerApi.ts";
 import { Unread } from "../unread/Unread.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
+import { asPosition } from "../cache/messageRuns.ts";
 import { makeCoalesced } from "../coalesced.ts";
 import { type ConnectionHooks, makeConnectionRunner } from "./liveConnection.ts";
 import {
@@ -470,7 +471,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         // Not the channel on screen: only time or `typing: false` ends it.
         const since =
           (yield* messages.newestLoadedIn(channelOf(running, notice.channelId))) ??
-          Number.POSITIVE_INFINITY;
+          asPosition(Number.POSITIVE_INFINITY);
         yield* updateConnection(running, (connection) => ({
           ...connection,
           typing: startTyping(connection.typing, place, notice.userId, now, since),
@@ -507,7 +508,10 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
             unread.channelMessage(key, notice),
             notifications.channelMessage(key, notice),
             messages
-              .channelAdvanced(key, notice.sequence)
+              .channelAdvanced(
+                key,
+                notice.position === undefined ? undefined : asPosition(notice.position),
+              )
               .pipe(Effect.andThen(endTypingOfPosters(running, notice.channelId))),
             reloadChannelsIfChangedBy(running, [notice.channelId]).pipe(
               Effect.flatMap((reloaded) =>

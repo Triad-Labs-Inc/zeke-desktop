@@ -101,6 +101,7 @@ const messages = (shown: ChannelMessages["messages"]): MessagesViewEncoded => ({
 const own = (text: string, slackNotSent: boolean): ChannelMessages["messages"][number] => ({
   id: "m-1",
   sequence: 1,
+  position: 1,
   author: { userId: adaAccount.id, name: "Ada Lovelace" },
   isOwn: true,
   text,

@@ -144,9 +144,9 @@ of messages.
 
 Every message has a position, its place by time (section 6). The desktop
 app from 0.1.7 draws a channel by it, so history copied into an existing
-channel sits among that channel's own messages by time, under a line
-"Linked to Slack's #name" at the link's place; each link (a relink too)
-writes its own line, and a channel made by its link has none. The desktop
+channel sits among that channel's own messages by time, above a line
+"Linked to Slack #name on <day>" at the link's place; each link (a relink
+too) writes its own line, and a channel made by its link has none. The desktop
 0.1.6 keeps drawing by sequence: history in one block above the live
 messages, with no line. Messages Zeke had before the link never go to
 Slack.

@@ -9,8 +9,9 @@ import {
 import {
   changesKnownAfterFeed,
   isMainListMessage,
+  isPlaced,
   lateMessagePlace,
-  type SequenceSpan,
+  type PositionSpan,
 } from "../cache/messageRuns.ts";
 import type { ChannelKey } from "../channelKey.ts";
 import { isSameChannel } from "../channelKey.ts";
@@ -22,7 +23,7 @@ import { type StartedMessagesLoad, startNewestLoad, withSummariesFrom } from "./
 import { heldMessage, type MessagesState, withSlackReads } from "./messagesState.ts";
 import {
   type DroppedMessages,
-  mergeBySequence,
+  mergeByPosition,
   newerMessage,
   toMessageView,
   withChangedMessages,
@@ -96,7 +97,7 @@ import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
  *   starts at most one more.
  * - When {@link maxChangeCatchUpPages} pages in a row each said more follow
  *   (`hasMore`: an old cache file, or a long sleep), one newest page
- *   replaces the run instead (`fresh`), as `maxCatchUpDistance` does for
+ *   replaces the run instead (`fresh`), as `maxCatchUpPages` does for
  *   messages: older messages then load on scrolling up, as fresh as that
  *   page says. Pages, never the distance in change numbers: a change
  *   number counts every reaction toggled, and a page carries each changed
@@ -314,16 +315,17 @@ export const startChangeCatchUp = (
 
 /**
  * Whether every row of a page of changes of `channelId` is one the Slack
- * history copy wrote (`copiedFromSlack`) below `run`: rows under what the
- * window holds, which only say older messages exist (`lateMessagePlace`).
- * Such a page does not count toward {@link maxChangeCatchUpPages}, so a
- * long copy below the run never makes the newest page replace it under a
- * reader who scrolled up. Any other row counts as before (edits of old
- * messages after a long sleep are still cut short by a newest page). An
- * empty page, or one with a row of another channel only, is not below.
+ * history copy wrote (`copiedFromSlack`) below `run`, by position: rows under
+ * what the window holds, which only say older messages exist
+ * (`lateMessagePlace`). Such a page does not count toward
+ * {@link maxChangeCatchUpPages}, so a long copy below the run never makes the
+ * newest page replace it under a reader who scrolled up. Any other row counts
+ * as before (edits of old messages after a long sleep are still cut short by
+ * a newest page). An empty page, or one with a row of another channel only,
+ * is not below.
  */
 export const pageBelowRun = (
-  run: SequenceSpan | undefined,
+  run: PositionSpan | undefined,
   channelId: string,
   messages: ReadonlyArray<Message>,
 ): boolean => {
@@ -331,7 +333,10 @@ export const pageBelowRun = (
   return (
     run !== undefined &&
     ofChannel.length > 0 &&
-    ofChannel.every((message) => message.copiedFromSlack === true && message.sequence < run.first)
+    ofChannel.every(
+      (message) =>
+        message.copiedFromSlack === true && isPlaced(message) && message.position < run.first,
+    )
   );
 };
 
@@ -395,7 +400,7 @@ const withChangedCopies = (
   );
   const late = lateCopies(heard, key.accountId, messages, droppedIds);
   const listed = withoutMessages(
-    mergeBySequence(
+    mergeByPosition(
       withChangedMessages(channel.messages, changed, key.accountId, dropped),
       late.listed,
       key.accountId,
@@ -414,7 +419,7 @@ const withChangedCopies = (
       ? copiedThread
       : {
           ...copiedThread,
-          replies: mergeBySequence(copiedThread.replies, late.replies, key.accountId, dropped),
+          replies: mergeByPosition(copiedThread.replies, late.replies, key.accountId, dropped),
         },
     droppedIds,
   );
@@ -483,7 +488,7 @@ const lateCopies = (
   const heldReplies = new Set(thread?.replies.map((message) => message.id) ?? []);
   for (const message of messages
     .filter((entry) => !droppedIds.has(entry.id))
-    .toSorted((left, right) => left.sequence - right.sequence)) {
+    .toSorted((left, right) => (left.position ?? 0) - (right.position ?? 0))) {
     const ofOpenThread =
       thread !== undefined && message.reply?.parentMessageId === thread.parentMessageId;
     const threadKnownFrom = ofOpenThread ? thread.knownFrom : undefined;
@@ -501,7 +506,8 @@ const lateCopies = (
     if (
       ofOpenThread &&
       threadKnownFrom !== undefined &&
-      message.sequence >= threadKnownFrom &&
+      isPlaced(message) &&
+      message.position >= threadKnownFrom &&
       !heldReplies.has(message.id)
     ) {
       replies.push(view);

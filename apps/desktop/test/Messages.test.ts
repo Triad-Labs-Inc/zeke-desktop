@@ -1,3 +1,4 @@
+import { asPosition } from "../src/main/cache/messageRuns.ts";
 import { assert, describe, it } from "@effect/vitest";
 import {
   type MessagesViewEncoded,
@@ -11,7 +12,7 @@ import { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
 import { Channels, notices as channelNotices } from "../src/main/channels/Channels.ts";
 import type { Members } from "../src/main/members/Members.ts";
-import { maxCatchUpDistance } from "../src/main/messages/messageLists.ts";
+import { catchUpPageSize, maxCatchUpPages } from "../src/main/messages/messageLists.ts";
 import { Messages, notices } from "../src/main/messages/Messages.ts";
 import {
   firstSendRetryPause,
@@ -45,6 +46,11 @@ import {
   waitForMessages,
 } from "./messagesFakes.ts";
 import { makeWorkspacesWorld, waitForWorkspaces } from "./workspacesFakes.ts";
+import { waitUntil } from "./liveFakes.ts";
+import { withoutPositions } from "./threadsFakes.ts";
+
+/** More messages than the catch-up pages in a row bring before the newest page instead. */
+const farBehind = catchUpPageSize * maxCatchUpPages;
 
 type Services = Messages | Channels | Members | Workspaces | Accounts;
 
@@ -330,11 +336,15 @@ describe("Loading the messages", () => {
       );
       assert.isFalse(third.channel?.hasOlder);
       const olderRequests = requestsTo(world, "GET", messagesPath(engine, design.id)).filter(
-        (request) => request.path.includes("before="),
+        (request) => request.path.includes("beforePosition="),
       );
       assert.deepStrictEqual(
         olderRequests.map((request) => request.path.split("?")[1]),
-        ["before=71&limit=50", "before=71&limit=50", "before=21&limit=50"],
+        [
+          "positions=1&beforePosition=710&limit=50",
+          "positions=1&beforePosition=710&limit=50",
+          "positions=1&beforePosition=210&limit=50",
+        ],
       );
     }),
   );
@@ -354,8 +364,8 @@ describe("Loading the messages", () => {
         Array.from({ length: 162 }, (_, index) => index + 1),
       );
       assert.deepStrictEqual(afterQueries(world, engine, general.id), [
-        "after=2&limit=100",
-        "after=102&limit=100",
+        "afterPosition=20&limit=100",
+        "afterPosition=1020&limit=100",
       ]);
     }),
   );
@@ -365,20 +375,27 @@ describe("Loading the messages", () => {
       const { world, engine, general, messageRoutes } = adaWorld();
       const view = yield* run(world, (messages) =>
         Effect.gen(function* () {
-          messageRoutes.postMany(general, grace, maxCatchUpDistance + 160);
+          messageRoutes.postMany(general, grace, farBehind + 160);
           yield* messages.refresh;
           return yield* messages.view;
         }),
       );
-      // The first page after 2 shows how far behind the channel is; the
-      // newest page then does not reach back to the loaded messages.
-      const latest = maxCatchUpDistance + 162;
+      // Five pages after the run each said more follow (positions are
+      // times, so how far behind says nothing of how many are missing);
+      // the newest page then does not reach back to the loaded messages.
+      const latest = farBehind + 162;
       assert.deepStrictEqual(
         sequencesOf(view),
         Array.from({ length: 50 }, (_, index) => latest - 49 + index),
       );
       assert.isTrue(view.channel?.hasOlder);
-      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=100"]);
+      assert.deepStrictEqual(
+        afterQueries(world, engine, general.id),
+        Array.from(
+          { length: maxCatchUpPages },
+          (_, page) => `afterPosition=${20 + page * 1000}&limit=100`,
+        ),
+      );
     }),
   );
 
@@ -494,7 +511,7 @@ const loadSucceeds = (
     const posted = messageRoutes.post(channel, grace, "Meanwhile");
     yield* messages.channelAdvanced(
       { accountId: ada.id, workspaceId: engine, channelId: channel.id },
-      posted.sequence,
+      asPosition(posted.position),
     );
   });
 
@@ -620,9 +637,9 @@ describe("Sending a message", () => {
           world.server.requests
             .filter((request) => request.method === "POST")
             .flatMap((request) =>
-              request.path === generalPath
+              request.path.split("?")[0] === generalPath
                 ? ["general"]
-                : request.path === designPath
+                : request.path.split("?")[0] === designPath
                   ? ["design"]
                   : [],
             );
@@ -1215,7 +1232,7 @@ describe("Sending a message", () => {
           // A notice from the live connection: the load finds it saved.
           yield* messages.channelAdvanced(
             { accountId: ada.id, workspaceId: engine, channelId: general.id },
-            3,
+            asPosition(30),
           );
           return yield* nothingQueued;
         }),
@@ -1691,10 +1708,11 @@ describe("Sending a message", () => {
 });
 
 /** The `after` requests to a channel's messages, as their query. */
+/** The catch-up's pages after a position, each without its `positions=1`. */
 const afterQueries = (world: TestWorld, engine: string, channelId: string) =>
   requestsTo(world, "GET", messagesPath(engine, channelId))
-    .map((request) => request.path.split("?")[1] ?? "")
-    .filter((query) => query.startsWith("after="));
+    .map((request) => withoutPositions(request.path.split("?")[1] ?? ""))
+    .filter((query) => query.startsWith("afterPosition="));
 
 describe("Catching up with the live connection", () => {
   it.effect("fetches what is new after the newest loaded message", () =>
@@ -1706,15 +1724,47 @@ describe("Catching up with the live connection", () => {
           messageRoutes.post(general, grace, "Fourth");
           yield* messages.channelAdvanced(
             { accountId: ada.id, workspaceId: engine, channelId: general.id },
-            4,
+            asPosition(40),
           );
           return yield* messages.view;
         }),
       );
       assert.deepStrictEqual(sequencesOf(view), [1, 2, 3, 4]);
       assert.deepStrictEqual(textsOf(view)?.slice(2), ["Third", "Fourth"]);
-      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=100"]);
+      assert.deepStrictEqual(afterQueries(world, engine, general.id), [
+        "afterPosition=20&limit=100",
+      ]);
     }),
+  );
+
+  it.effect(
+    "checks for newer messages on a notice with no position, from an older Worker, only for the channel on screen",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, design, messageRoutes } = adaWorld();
+        const view = yield* run(world, (messages) =>
+          Effect.gen(function* () {
+            messageRoutes.post(general, grace, "Third");
+            yield* messages.channelAdvanced(
+              { accountId: ada.id, workspaceId: engine, channelId: general.id },
+              undefined,
+            );
+            messageRoutes.post(design, grace, "Elsewhere");
+            const before = world.server.requests.length;
+            yield* messages.channelAdvanced(
+              { accountId: ada.id, workspaceId: engine, channelId: design.id },
+              undefined,
+            );
+            // Another channel looks for itself when it is opened.
+            assert.strictEqual(world.server.requests.length, before);
+            return yield* messages.view;
+          }),
+        );
+        assert.deepStrictEqual(textsOf(view)?.at(-1), "Third");
+        assert.deepStrictEqual(afterQueries(world, engine, general.id), [
+          "afterPosition=20&limit=100",
+        ]);
+      }),
   );
 
   it.effect("runs one fetch at a time, and a notice meanwhile sends nothing more", () =>
@@ -1725,11 +1775,11 @@ describe("Catching up with the live connection", () => {
         Effect.gen(function* () {
           messageRoutes.post(general, grace, "Third");
           const held = holdGets(world, messagesPath(engine, general.id));
-          const first = yield* Effect.forkChild(messages.channelAdvanced(key, 3));
+          const first = yield* Effect.forkChild(messages.channelAdvanced(key, asPosition(30)));
           yield* waitForMessages(() => held.held() === 1);
           messageRoutes.post(general, grace, "Fourth");
           // Out while the first is held: it only notes the number.
-          yield* messages.channelAdvanced(key, 4);
+          yield* messages.channelAdvanced(key, asPosition(40));
           assert.strictEqual(held.held(), 1);
           held.release();
           yield* Fiber.join(first);
@@ -1738,7 +1788,9 @@ describe("Catching up with the live connection", () => {
       );
       assert.deepStrictEqual(sequencesOf(view), [1, 2, 3, 4]);
       // The held answer was worked out after "Fourth", so one fetch brought both.
-      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=100"]);
+      assert.deepStrictEqual(afterQueries(world, engine, general.id), [
+        "afterPosition=20&limit=100",
+      ]);
     }),
   );
 
@@ -1750,7 +1802,7 @@ describe("Catching up with the live connection", () => {
           messageRoutes.postMany(general, grace, 180);
           yield* messages.channelAdvanced(
             { accountId: ada.id, workspaceId: engine, channelId: general.id },
-            12,
+            asPosition(120),
           );
           return yield* messages.view;
         }),
@@ -1760,33 +1812,36 @@ describe("Catching up with the live connection", () => {
         Array.from({ length: 182 }, (_, index) => index + 1),
       );
       assert.deepStrictEqual(afterQueries(world, engine, general.id), [
-        "after=2&limit=100",
-        "after=102&limit=100",
+        "afterPosition=20&limit=100",
+        "afterPosition=1020&limit=100",
       ]);
     }),
   );
 
-  it.effect(`loads the newest page instead when more than ${maxCatchUpDistance} are missing`, () =>
-    Effect.gen(function* () {
-      const { world, engine, general, messageRoutes } = adaWorld();
-      const latest = maxCatchUpDistance + 3;
-      const view = yield* run(world, (messages) =>
-        Effect.gen(function* () {
-          messageRoutes.postMany(general, grace, maxCatchUpDistance + 1);
-          yield* messages.channelAdvanced(
-            { accountId: ada.id, workspaceId: engine, channelId: general.id },
-            latest,
-          );
-          return yield* messages.view;
-        }),
-      );
-      assert.deepStrictEqual(
-        sequencesOf(view),
-        Array.from({ length: 50 }, (_, index) => latest - 49 + index),
-      );
-      assert.isTrue(view.channel?.hasOlder);
-      assert.deepStrictEqual(afterQueries(world, engine, general.id), []);
-    }),
+  it.effect(
+    `loads the newest page instead once ${maxCatchUpPages} pages in a row said more follow`,
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = adaWorld();
+        const latest = farBehind + 3;
+        const view = yield* run(world, (messages) =>
+          Effect.gen(function* () {
+            messageRoutes.postMany(general, grace, farBehind + 1);
+            yield* messages.channelAdvanced(
+              { accountId: ada.id, workspaceId: engine, channelId: general.id },
+              asPosition(10 * latest),
+            );
+            return yield* messages.view;
+          }),
+        );
+        assert.deepStrictEqual(
+          sequencesOf(view),
+          Array.from({ length: 50 }, (_, index) => latest - 49 + index),
+        );
+        assert.isTrue(view.channel?.hasOlder);
+        // Five full pages, then the newest page in place of the sixth.
+        assert.strictEqual(afterQueries(world, engine, general.id).length, maxCatchUpPages);
+      }),
   );
 
   it.effect("ignores a notice that is late, repeated, or for a channel not on screen", () =>
@@ -1797,21 +1852,21 @@ describe("Catching up with the live connection", () => {
           const before = world.server.requests.length;
           yield* messages.channelAdvanced(
             { accountId: ada.id, workspaceId: engine, channelId: general.id },
-            2,
+            asPosition(20),
           );
           yield* messages.channelAdvanced(
             { accountId: ada.id, workspaceId: engine, channelId: general.id },
-            1,
+            asPosition(10),
           );
           messageRoutes.post(design, grace, "Elsewhere");
           yield* messages.channelAdvanced(
             { accountId: ada.id, workspaceId: engine, channelId: design.id },
-            1,
+            asPosition(10),
           );
           // Another account's view of the same channel is another channel.
           yield* messages.channelAdvanced(
             { accountId: grace.id, workspaceId: engine, channelId: general.id },
-            9,
+            asPosition(90),
           );
           assert.strictEqual(world.server.requests.length, before);
           return yield* messages.view;
@@ -1829,10 +1884,10 @@ describe("Catching up with the live connection", () => {
         Effect.gen(function* () {
           messageRoutes.post(general, grace, "Third");
           world.server.mode = "down";
-          yield* messages.channelAdvanced(key, 3);
+          yield* messages.channelAdvanced(key, asPosition(30));
           const afterFailure = yield* messages.view;
           world.server.mode = "up";
-          yield* messages.channelAdvanced(key, 3);
+          yield* messages.channelAdvanced(key, asPosition(30));
           return [afterFailure, yield* messages.view] as const;
         }),
       );
@@ -1848,11 +1903,16 @@ describe("Catching up with the live connection", () => {
       const { world, engine, general } = adaWorld();
       const view = yield* run(world, (messages) =>
         messages
-          .channelAdvanced({ accountId: ada.id, workspaceId: engine, channelId: general.id }, 9)
+          .channelAdvanced(
+            { accountId: ada.id, workspaceId: engine, channelId: general.id },
+            asPosition(90),
+          )
           .pipe(Effect.andThen(messages.view)),
       );
       assert.deepStrictEqual(sequencesOf(view), [1, 2]);
-      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=100"]);
+      assert.deepStrictEqual(afterQueries(world, engine, general.id), [
+        "afterPosition=20&limit=100",
+      ]);
     }),
   );
 
@@ -1867,7 +1927,7 @@ describe("Catching up with the live connection", () => {
           const refreshing = yield* Effect.forkChild(messages.refresh);
           yield* waitForMessages(() => held.held() === 1);
           messageRoutes.post(general, grace, "Third");
-          yield* messages.channelAdvanced(key, 3);
+          yield* messages.channelAdvanced(key, asPosition(30));
           held.release();
           yield* Fiber.join(refreshing);
           return yield* messages.view;
@@ -1877,8 +1937,8 @@ describe("Catching up with the live connection", () => {
       // The refresh looked after 2 and found nothing yet; the notice it
       // heard meanwhile is caught up after its answer.
       assert.deepStrictEqual(afterQueries(world, engine, general.id), [
-        "after=2&limit=100",
-        "after=2&limit=100",
+        "afterPosition=20&limit=100",
+        "afterPosition=20&limit=100",
       ]);
     }),
   );
@@ -1942,10 +2002,10 @@ describe("Logging", () => {
           yield* messages.send(ada.id, engine, general.id, `Ada wrote ${secret}`, null);
           messageRoutes.post(general, grace, `Caught up ${secret}`);
           const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
-          yield* messages.channelAdvanced(key, 5);
+          yield* messages.channelAdvanced(key, asPosition(50));
           world.server.mode = "down";
           messageRoutes.post(general, grace, `Not caught up ${secret}`);
-          yield* messages.channelAdvanced(key, 6);
+          yield* messages.channelAdvanced(key, asPosition(60));
           yield* messages.send(ada.id, engine, general.id, `Unsent ${secret}`, null);
           yield* messages.refresh;
           world.server.mode = "unavailable";
@@ -1983,5 +2043,345 @@ describe("Logging", () => {
         assert.notInclude(line, secret);
       }
     }),
+  );
+});
+
+/** Saves the first send to `path` at once, and holds its answer until released. */
+const holdSendAnswer = (world: TestWorld, path: string) => {
+  const answering = world.server.answer;
+  const release = Promise.withResolvers<void>();
+  let held = 0;
+  world.server.answer = async (input, init) => {
+    if (init?.method !== "POST" || requestUrl(input).pathname !== path || held >= 1) {
+      return answering(input, init);
+    }
+    held += 1;
+    const response = await answering(input, init);
+    await release.promise;
+    return response;
+  };
+  return { release: () => release.resolve(), held: () => held };
+};
+
+/**
+ * Whether `text` showed once, without a gap: in every view published
+ * after the first that has it, as an unsent row or a message, and never
+ * as both, nor twice.
+ */
+const shownWithoutGap = (views: ReadonlyArray<MessagesViewEncoded>, text: string) => {
+  const times = (view: MessagesViewEncoded) =>
+    [
+      ...(view.channel?.unsent ?? []),
+      ...(view.channel?.messages ?? []),
+      ...(view.channel?.thread?.replies ?? []),
+      ...(view.channel?.thread?.unsent ?? []),
+    ].filter((entry) => entry.text === text).length;
+  const first = views.findIndex((view) => times(view) > 0);
+  return first !== -1 && views.slice(first).every((view) => times(view) === 1);
+};
+
+describe("Sending by position", () => {
+  it.effect(
+    "shows a send that took the next sequence saved from its answer, before its notice",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general } = adaWorld();
+        const messagesWorld = makeMessagesWorld();
+        const path = messagesPath(engine, general.id);
+        const answered = yield* run(
+          world,
+          (messages) =>
+            Effect.gen(function* () {
+              const readsBefore = afterQueries(world, engine, general.id).length;
+              yield* messages.send(ada.id, engine, general.id, "Right after", null);
+              const view = yield* waitForMessages(
+                (current) =>
+                  current.channel?.messages.some((message) => message.text === "Right after") ??
+                  false,
+              );
+              return { view, readsBefore };
+            }),
+          messagesWorld,
+        );
+        // Shown saved from the answer itself: no page brought it.
+        assert.deepStrictEqual(textsOf(answered.view)?.at(-1), "Right after");
+        assert.deepStrictEqual(unsentOf(answered.view), []);
+        assert.strictEqual(requestsTo(world, "POST", path).length, 1);
+        assert.isTrue(shownWithoutGap(messagesWorld.messagesViews, "Right after"));
+      }),
+  );
+
+  it.effect(
+    "keeps a send shown when its own notice's catch-up is out as its answer comes, after someone else's post",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = adaWorld();
+        const messagesWorld = makeMessagesWorld();
+        const path = messagesPath(engine, general.id);
+        const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
+        const view = yield* run(
+          world,
+          (messages) =>
+            Effect.gen(function* () {
+              // Grace posted while nobody heard: Ada's send takes no next sequence.
+              messageRoutes.post(general, grace, "Between");
+              const answer = holdSendAnswer(world, path);
+              yield* messages.send(ada.id, engine, general.id, "Mine", null);
+              yield* waitUntil("the send saved", () => answer.held() === 1);
+              const mine = messageRoutes.messagesOf(general.id).at(-1);
+              // Its own notice comes first: the catch-up is out (held).
+              const gets = holdGets(world, path);
+              const notice = yield* Effect.forkChild(
+                messages.channelAdvanced(key, asPosition(mine?.position ?? 0)),
+              );
+              yield* waitUntil("the catch-up out", () => gets.held() === 1);
+              answer.release();
+              yield* settle;
+              // Answered, and still shown as being sent while the catch-up is out.
+              assert.deepStrictEqual(unsentOf(yield* messages.view), [["Mine", "sending"]]);
+              gets.release();
+              yield* Fiber.join(notice);
+              return yield* waitForMessages((current) => current.channel?.unsent.length === 0);
+            }),
+          messagesWorld,
+        );
+        assert.deepStrictEqual(textsOf(view)?.slice(-2), ["Between", "Mine"]);
+        assert.isTrue(shownWithoutGap(messagesWorld.messagesViews, "Mine"));
+      }),
+  );
+
+  it.effect(
+    "sends five quick messages one after the other, each shown from its answer, never vanishing",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general } = adaWorld();
+        const messagesWorld = makeMessagesWorld();
+        const path = messagesPath(engine, general.id);
+        const texts = ["One", "Two", "Three", "Four", "Five"];
+        const view = yield* run(
+          world,
+          (messages) =>
+            Effect.gen(function* () {
+              for (const text of texts) {
+                yield* messages.send(ada.id, engine, general.id, text, null);
+              }
+              return yield* waitForMessages(
+                (current) =>
+                  current.channel?.unsent.length === 0 &&
+                  (current.channel?.messages.length ?? 0) === 2 + texts.length,
+              );
+            }),
+          messagesWorld,
+        );
+        assert.deepStrictEqual(textsOf(view)?.slice(2), texts);
+        // One send per message; each answer showed its message, so none
+        // waited for a page before the next went.
+        assert.strictEqual(requestsTo(world, "POST", path).length, texts.length);
+        for (const text of texts) {
+          assert.isTrue(shownWithoutGap(messagesWorld.messagesViews, text), text);
+        }
+      }),
+  );
+
+  it.effect(
+    "falls back to the page after the run when someone posted between, and shows both",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = adaWorld();
+        const messagesWorld = makeMessagesWorld();
+        const view = yield* run(
+          world,
+          (messages) =>
+            Effect.gen(function* () {
+              messageRoutes.post(general, grace, "Unheard");
+              yield* messages.send(ada.id, engine, general.id, "After Grace", null);
+              return yield* waitForMessages(
+                (current) =>
+                  current.channel?.unsent.length === 0 &&
+                  (current.channel?.messages.length ?? 0) === 4,
+              );
+            }),
+          messagesWorld,
+        );
+        assert.deepStrictEqual(textsOf(view)?.slice(2), ["Unheard", "After Grace"]);
+        // The page after the run's end brought both.
+        assert.include(afterQueries(world, engine, general.id), "afterPosition=20&limit=100");
+        assert.isTrue(shownWithoutGap(messagesWorld.messagesViews, "After Grace"));
+      }),
+  );
+
+  it.effect("shows a plain reply in its open thread from its answer", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, messageRoutes } = adaWorld();
+      const messagesWorld = makeMessagesWorld();
+      const parent = messageRoutes.messagesOf(general.id)[0];
+      if (parent === undefined) throw new Error("No parent");
+      const view = yield* run(
+        world,
+        (messages) =>
+          Effect.gen(function* () {
+            yield* messages.openThread(ada.id, engine, general.id, parent.id);
+            yield* waitForMessages((current) => current.channel?.thread?.status === "loaded");
+            yield* messages.send(ada.id, engine, general.id, "In the thread", {
+              parentMessageId: parent.id,
+              alsoInChannel: false,
+            });
+            return yield* waitForMessages(
+              (current) =>
+                current.channel?.thread?.replies.some((reply) => reply.text === "In the thread") ??
+                false,
+            );
+          }),
+        messagesWorld,
+      );
+      assert.deepStrictEqual(view.channel?.thread?.unsent, []);
+      assert.strictEqual(view.channel?.messages[0]?.thread?.replyCount, 1);
+      assert.isTrue(shownWithoutGap(messagesWorld.messagesViews, "In the thread"));
+    }),
+  );
+
+  it.effect(
+    "sends the next message while a left-out send's page is held, and counts the saved one nowhere as unsent",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = adaWorld();
+        const messagesWorld = makeMessagesWorld();
+        const path = messagesPath(engine, general.id);
+        const [meanwhile, view] = yield* run(
+          world,
+          (messages, channels) =>
+            Effect.gen(function* () {
+              messageRoutes.post(general, grace, "Unheard");
+              const gets = holdGets(world, path);
+              yield* messages.send(ada.id, engine, general.id, "First", null);
+              yield* waitUntil("the page after the run asked", () => gets.held() === 1);
+              // The page that brings "First" is out: the queue goes on.
+              yield* messages.send(ada.id, engine, general.id, "Second", null);
+              yield* waitUntil("both sent", () => requestsTo(world, "POST", path).length === 2);
+              yield* settle;
+              const held = yield* messages.view;
+              gets.release();
+              void channels;
+              return [
+                held,
+                yield* waitForMessages(
+                  (current) =>
+                    current.channel?.unsent.length === 0 &&
+                    (current.channel?.messages.length ?? 0) === 5,
+                ),
+              ] as const;
+            }),
+          messagesWorld,
+        );
+        // Saved and waiting for its page: shown as being sent, never unsent.
+        assert.deepStrictEqual(
+          meanwhile.channel?.unsent.map((row) => row.text),
+          ["First", "Second"],
+        );
+        assert.deepStrictEqual(meanwhile.unsentCounts, []);
+        assert.deepStrictEqual(textsOf(view)?.slice(2), ["Unheard", "First", "Second"]);
+        for (const text of ["First", "Second"]) {
+          assert.isTrue(shownWithoutGap(messagesWorld.messagesViews, text), text);
+        }
+      }),
+  );
+
+  it.effect("lets a left-out send leave the queue once the page that would bring it fails", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, messageRoutes } = adaWorld();
+      const path = messagesPath(engine, general.id);
+      const [failed, shown] = yield* run(world, (messages) =>
+        Effect.gen(function* () {
+          messageRoutes.post(general, grace, "Unheard");
+          const answering = world.server.answer;
+          const gets = holdGets(world, path);
+          yield* messages.send(ada.id, engine, general.id, "Saved", null);
+          yield* waitUntil("the page after the run asked", () => gets.held() === 1);
+          gets.release("fail");
+          const afterFailure = yield* waitForMessages(
+            (current) => current.channel?.unsent.length === 0,
+          );
+          world.server.answer = answering;
+          // Saved: the next load that works brings it.
+          yield* messages.refresh;
+          return [
+            afterFailure,
+            yield* waitForMessages((current) => (current.channel?.messages.length ?? 0) === 4),
+          ] as const;
+        }),
+      );
+      assert.deepStrictEqual(textsOf(failed), ["Hello from Grace", "Hello from Ada"]);
+      assert.deepStrictEqual(failed.unsentCounts, []);
+      assert.deepStrictEqual(textsOf(shown)?.slice(2), ["Unheard", "Saved"]);
+    }),
+  );
+
+  it.effect(
+    "brings a plain reply that fell back into its open thread with the page after the run",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = adaWorld();
+        const messagesWorld = makeMessagesWorld();
+        const parent = messageRoutes.messagesOf(general.id)[0];
+        if (parent === undefined) throw new Error("No parent");
+        const view = yield* run(
+          world,
+          (messages) =>
+            Effect.gen(function* () {
+              yield* messages.openThread(ada.id, engine, general.id, parent.id);
+              yield* waitForMessages((current) => current.channel?.thread?.status === "loaded");
+              messageRoutes.post(general, grace, "Unheard");
+              yield* messages.send(ada.id, engine, general.id, "Fell back", {
+                parentMessageId: parent.id,
+                alsoInChannel: false,
+              });
+              return yield* waitForMessages(
+                (current) =>
+                  (current.channel?.thread?.replies.some((reply) => reply.text === "Fell back") ??
+                    false) &&
+                  current.channel?.thread?.unsent.length === 0,
+              );
+            }),
+          messagesWorld,
+        );
+        assert.strictEqual(view.channel?.messages[0]?.thread?.replyCount, 1);
+        assert.include(afterQueries(world, engine, general.id), "afterPosition=20&limit=100");
+        assert.isTrue(shownWithoutGap(messagesWorld.messagesViews, "Fell back"));
+      }),
+  );
+
+  it.effect(
+    "lets a left-out send leave the queue when its channel leaves the screen, and shows it when opened again",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, design, messageRoutes } = adaWorld();
+        const path = messagesPath(engine, general.id);
+        const [away, back] = yield* run(world, (messages, channels) =>
+          Effect.gen(function* () {
+            messageRoutes.post(general, grace, "Unheard");
+            const gets = holdGets(world, path);
+            yield* messages.send(ada.id, engine, general.id, "Before leaving", null);
+            yield* waitUntil("the page after the run asked", () => gets.held() === 1);
+            yield* channels.select(ada.id, engine, design.id);
+            const elsewhere = yield* waitForMessages(
+              (current) =>
+                current.channel?.channelId === design.id && current.unsentCounts.length === 0,
+            );
+            gets.release();
+            yield* channels.select(ada.id, engine, general.id);
+            return [
+              elsewhere,
+              yield* waitForMessages(
+                (current) =>
+                  current.channel?.channelId === general.id &&
+                  (current.channel.messages.length ?? 0) === 4,
+              ),
+            ] as const;
+          }),
+        );
+        assert.deepStrictEqual(away.unsentCounts, []);
+        assert.deepStrictEqual(textsOf(back)?.slice(2), ["Unheard", "Before leaving"]);
+        assert.deepStrictEqual(unsentOf(back), []);
+      }),
   );
 });

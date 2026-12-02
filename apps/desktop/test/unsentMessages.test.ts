@@ -27,7 +27,7 @@ import {
   renameCacheFile,
 } from "../src/main/cache/cacheFiles.ts";
 import { maxKeptFileTries, reduceToQueue, writeQueueFile } from "../src/main/cache/queueFiles.ts";
-import { sentStretch } from "../src/main/cache/messageRuns.ts";
+import { asPosition, type PlacedMessage, sentStretch } from "../src/main/cache/messageRuns.ts";
 import { keptFileRetryPause } from "../src/main/cache/queueKeeper.ts";
 import {
   mergeQueues,
@@ -49,6 +49,8 @@ import {
   toLayout9,
   toLayout11,
   toLayout12,
+  spanOf,
+  migrateKeepingRuns,
 } from "./cacheFakes.ts";
 
 /**
@@ -102,11 +104,16 @@ const unsent = (
 });
 
 /** The server's copy of an unsent message: saved at `sequence`, by `author`. */
-const savedCopy = (entry: UnsentMessage, sequence: number, author = entry.accountId): Message => ({
+const savedCopy = (
+  entry: UnsentMessage,
+  sequence: number,
+  author = entry.accountId,
+): PlacedMessage => ({
   _tag: "Message",
   id: uuid(sequence + 1000),
   channelId: entry.channelId,
   sequence,
+  position: sequence,
   clientMessageId: entry.clientMessageId,
   author: { _tag: "Person", userId: author, name: "Someone", image: null },
   text: entry.text,
@@ -913,7 +920,7 @@ describe("the queue and the account's files", () => {
         const marker = "zq-parent-of-unsent-52210";
         const filePath = path.join(folder, cacheFileName(ada));
         const key = { accountId: ada, workspaceId: engine, channelId: generalId };
-        const parents = [1, 2].map((sequence): Message => ({
+        const parents = [1, 2].map((sequence): PlacedMessage => ({
           ...savedCopy(unsent(sequence), sequence, grace),
           text: `${marker} ${sequence}`,
         }));
@@ -1000,7 +1007,7 @@ describe("the queue and the account's files", () => {
         const folder = makeCacheFolder();
         const filePath = path.join(folder, cacheFileName(ada));
         const key = { accountId: ada, workspaceId: engine, channelId: generalId };
-        const [one, two, ten, twenty] = [1, 2, 10, 20].map((sequence): Message => ({
+        const [one, two, ten, twenty] = [1, 2, 10, 20].map((sequence): PlacedMessage => ({
           ...savedCopy(unsent(sequence), sequence, grace),
           text: `zq-parent ${sequence}`,
         }));
@@ -1030,7 +1037,7 @@ describe("the queue and the account's files", () => {
             yield* cache.saveMessages(key, {
               ...stretchOf([two, ten]),
               kind: "page",
-              span: { first: 2, last: 10 },
+              span: spanOf(2, 10),
             });
             const afterReaching = yield* queue();
             const diskAfterReaching = excerptsOnDisk();
@@ -1058,7 +1065,7 @@ describe("the queue and the account's files", () => {
         const folder = makeCacheFolder();
         const filePath = path.join(folder, cacheFileName(ada));
         const key = { accountId: ada, workspaceId: engine, channelId: generalId };
-        const [one, two, ten] = [1, 2, 10].map((sequence): Message => ({
+        const [one, two, ten] = [1, 2, 10].map((sequence): PlacedMessage => ({
           ...savedCopy(unsent(sequence), sequence, grace),
           text: `zq-parent ${sequence}`,
         }));
@@ -1094,7 +1101,7 @@ describe("the queue and the account's files", () => {
             yield* cache.saveMessages(key, {
               ...stretchOf([two]),
               kind: "page",
-              span: { first: 2, last: 9 },
+              span: spanOf(2, 9),
             });
             const afterBefore = yield* queue();
             const diskAfterBefore = excerptsOnDisk();
@@ -1355,6 +1362,7 @@ describe("the queue and the account's files", () => {
         );
         const filePath = path.join(folder, cacheFileName(ada));
         toLayout9(filePath);
+        migrateKeepingRuns(filePath);
         const [newest, queue] = yield* withCache(folder, (cache) =>
           Effect.gen(function* () {
             return [
@@ -1396,6 +1404,7 @@ describe("the queue and the account's files", () => {
         );
         const filePath = path.join(folder, cacheFileName(ada));
         toLayout12(filePath);
+        migrateKeepingRuns(filePath);
         const upload = (index: number) => ({
           workspaceId: engine,
           channelId: generalId,
@@ -1467,6 +1476,7 @@ describe("the queue and the account's files", () => {
         );
         const filePath = path.join(folder, cacheFileName(ada));
         toLayout11(filePath);
+        migrateKeepingRuns(filePath);
         assert.deepStrictEqual(
           readUnsentFrom(filePath, ada).map((entry) => [entry.text, entry.files]),
           [["Unsent 1", undefined]],
@@ -1605,7 +1615,7 @@ describe("the queue and the account's files", () => {
           Effect.gen(function* () {
             const read = [
               yield* cache.newestMessages(key, 10),
-              yield* cache.messagesBefore(key, 3, 10),
+              yield* cache.messagesBefore(key, asPosition(3), 10),
             ] as const;
             yield* cache.queueUnsent(reply);
             return [...read, yield* cache.unsentMessages(ada)] as const;
@@ -2044,7 +2054,7 @@ describe("the queue and recovery", () => {
             return [failed, yield* cache.unsentMessages(ada), keptNow] as const;
           }),
         [],
-        26,
+        28,
       );
       assert.strictEqual(afterFailure.length, 2);
       // Kept while its queue was nowhere else on the disk.

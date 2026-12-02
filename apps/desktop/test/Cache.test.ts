@@ -29,8 +29,10 @@ import {
   feedPageStretch,
   joinRun,
   newestPageStretch,
+  asPosition,
+  type PlacedMessage,
+  type PositionSpan,
   runAfter,
-  type SequenceSpan,
   sentStretch,
 } from "../src/main/cache/messageRuns.ts";
 import type { UnsentMessage } from "../src/main/cache/unsentMessages.ts";
@@ -41,6 +43,7 @@ import {
   makeCacheFolder,
   removeCacheFolders,
   stretchOf,
+  spanOf,
 } from "./cacheFakes.ts";
 
 /**
@@ -84,11 +87,12 @@ const message = (
     userId: grace,
     name: "Grace",
   },
-): Message => ({
+): PlacedMessage => ({
   _tag: "Message",
   id: uuid(3, sequence + Number(channelId.slice(-1)) * 1_000_000),
   channelId,
   sequence,
+  position: sequence,
   clientMessageId: uuid(4, sequence),
   author: author === null ? null : { _tag: "Person", ...author, image: null },
   text: `Message ${sequence} in ${channelId.slice(-1)}`,
@@ -502,7 +506,7 @@ describe("messages in the cache", () => {
           yield* cache.saveMessages(keyOf(generalId), stretchOf(range(generalId, 1, 120)));
           return [
             cachedMessages(yield* cache.newestMessages(keyOf(generalId), 50)),
-            cachedMessages(yield* cache.messagesBefore(keyOf(generalId), 71, 50)),
+            cachedMessages(yield* cache.messagesBefore(keyOf(generalId), asPosition(71), 50)),
             // Another workspace's key for the same channel finds nothing.
             cachedMessages(yield* cache.newestMessages(keyOf(generalId, ada, compilers), 50)),
           ] as const;
@@ -532,7 +536,7 @@ describe("messages in the cache", () => {
           yield* cache.saveMessages(viewedKey, stretchOf(range(viewedKey.channelId, 1, 3)));
           // A stretch claiming 1 to 2 with a row 3: only what it claims enters.
           yield* cache.saveMessages(keyOf(generalId), {
-            span: { first: 1, last: 2 },
+            span: spanOf(1, 2),
             kind: "feed",
             messages: range(generalId, 1, 3),
           });
@@ -566,10 +570,10 @@ describe("messages in the cache", () => {
           return {
             newest: yield* cache.newestMessages(keyOf(generalId), 50),
             // The run holds 5: the page before 6 is 4 and 5.
-            before: yield* cache.messagesBefore(keyOf(generalId), 6, 50),
+            before: yield* cache.messagesBefore(keyOf(generalId), asPosition(6), 50),
             // Neither 9 (past the run) nor 3 (before it) is held.
-            pastTheEnd: yield* cache.messagesBefore(keyOf(generalId), 10, 50),
-            beforeTheStart: yield* cache.messagesBefore(keyOf(generalId), 4, 50),
+            pastTheEnd: yield* cache.messagesBefore(keyOf(generalId), asPosition(10), 50),
+            beforeTheStart: yield* cache.messagesBefore(keyOf(generalId), asPosition(4), 50),
           };
         }),
       );
@@ -631,7 +635,7 @@ const randomSource = (seedValue: number) => {
 /** Whether sequence `s` of a scenario's channel is a plain reply: every third, past the first. */
 const isReply = (s: number) => s > 1 && s % 3 === 0;
 /** Message `s`, a plain reply to the message before it when `isReply` says so. */
-const scenarioMessage = (channelId: string, s: number): Message =>
+const scenarioMessage = (channelId: string, s: number): PlacedMessage =>
   isReply(s)
     ? {
         ...message(channelId, s),
@@ -672,7 +676,7 @@ describe("the run rule", () => {
         const of = (sequences: ReadonlyArray<number>) =>
           sequences.map((s) => scenarioMessage(channelId, s));
         // The run the cache must hold, kept by the rule alone.
-        let expected: SequenceSpan | undefined;
+        let expected: PositionSpan | undefined;
         let latest = 1 + random(40);
         for (let step = 0; step < 25; step += 1) {
           // The channel moves on now and then.
@@ -682,16 +686,16 @@ describe("the run rule", () => {
           const stretch =
             kind === 0
               ? // The newest page: main-list messages only, up to the latest.
-                newestPageStretch({
-                  _tag: "MessagePage",
-                  messages: of(
-                    sequencesFrom(1, latest)
-                      .filter((s) => !isReply(s))
-                      .slice(-limit),
-                  ),
-                  latestSequence: latest,
-                  hasMore: false,
-                })
+                (() => {
+                  const shown = sequencesFrom(1, latest).filter((s) => !isReply(s));
+                  return newestPageStretch({
+                    _tag: "MessagePage",
+                    messages: of(shown.slice(-limit)),
+                    latestSequence: latest,
+                    latestPosition: latest,
+                    hasMore: shown.length > limit,
+                  });
+                })()
               : kind === 1
                 ? // A feed page after some sequence: everything.
                   (() => {
@@ -701,26 +705,25 @@ describe("the run rule", () => {
                         _tag: "MessagePage",
                         messages: of(sequencesFrom(after + 1, Math.min(latest, after + limit))),
                         latestSequence: latest,
+                        latestPosition: latest,
                         hasMore: after + limit < latest,
                       },
-                      after,
+                      asPosition(after),
                     );
                   })()
                 : // A page before some sequence: main-list messages only.
                   (() => {
                     const before = 1 + random(latest + 1);
+                    const shown = sequencesFrom(1, before - 1).filter((s) => !isReply(s));
                     return beforePageStretch(
                       {
                         _tag: "MessagePage",
-                        messages: of(
-                          sequencesFrom(1, before - 1)
-                            .filter((s) => !isReply(s))
-                            .slice(-limit),
-                        ),
+                        messages: of(shown.slice(-limit)),
                         latestSequence: latest,
-                        hasMore: false,
+                        latestPosition: latest,
+                        hasMore: shown.length > limit,
                       },
-                      before,
+                      asPosition(before),
                     );
                   })();
           database.saveMessages(engine, channelId, stretch);
@@ -988,7 +991,7 @@ describe("what an edit leaves on the disk", () => {
             yield* seed(cache);
             const parent = { ...message(generalId, 2), text: `${earlier} parent` };
             const other = { ...message(generalId, 3), text: `${reread} other` };
-            const alsoSent: Message = {
+            const alsoSent: PlacedMessage = {
               ...message(generalId, 4),
               reply: {
                 parentMessageId: parent.id,
@@ -1214,12 +1217,12 @@ describe("what a delete leaves on the disk", () => {
             following: false,
             lastSeenSequence: 0,
           };
-          const parent: Message = {
+          const parent: PlacedMessage = {
             ...message(generalId, 2),
             text: `${parentText} parent`,
             thread: summary,
           };
-          const alsoSent: Message = {
+          const alsoSent: PlacedMessage = {
             ...message(generalId, 3),
             reply: {
               parentMessageId: parent.id,
@@ -1245,7 +1248,11 @@ describe("what a delete leaves on the disk", () => {
           // tombstone with its reply, the other leaves; the log is truncated
           // a moment later, as after an edit.
           const deletedAt = DateTime.makeUnsafe(Date.UTC(2026, 10, 30));
-          const tombstone = (of: Message, change: number, thread: Message["thread"]): Message => ({
+          const tombstone = (
+            of: PlacedMessage,
+            change: number,
+            thread: Message["thread"],
+          ): PlacedMessage => ({
             ...of,
             text: "",
             author: null,
@@ -2273,7 +2280,7 @@ describe("conversations in the cache", () => {
   };
 
   /** A history line: Ada added Linus, sharing the history. */
-  const historyLine = (channelId: string, sequence: number): Message => ({
+  const historyLine = (channelId: string, sequence: number): PlacedMessage => ({
     ...message(channelId, sequence, { userId: ada, name: "Ada" }),
     text: "",
     event: {
@@ -2400,7 +2407,7 @@ describe("conversations in the cache", () => {
       const parent = message(generalId, 1);
       // Ada's reply was saved at 2, but the answer to its send was lost:
       // it is still queued, waiting, or not sent after unexpected answers.
-      const saved = (sequence: number): Message => ({
+      const saved = (sequence: number): PlacedMessage => ({
         ...message(generalId, sequence, own),
         reply: {
           parentMessageId: parent.id,
@@ -2446,7 +2453,7 @@ describe("conversations in the cache", () => {
           yield* cache.saveThreadPage(keyOf(generalId), {
             parent: { ...parent, thread: saved(3).reply?.thread ?? null },
             replies: [saved(2), saved(3)],
-            claim: { first: 2, last: 3 },
+            claim: spanOf(2, 3),
           });
           return [queue, yield* cache.unsentMessages(ada)] as const;
         }),

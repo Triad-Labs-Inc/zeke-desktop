@@ -180,22 +180,27 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
   return encodeMessageView({
     id: message.id,
     sequence: message.sequence,
+    // A copy read with no position (an edit's, a delete's or a reaction's
+    // answer) only ever stands for a message held, whose position it
+    // takes ({@link newerMessage}).
+    position: message.position ?? 0,
     author:
       message.author === null ? null : { userId: message.author.userId, name: message.author.name },
     isOwn: message.author?.userId === accountId,
     text: message.text,
     sentAt: message.createdAt,
-    // Only pages by position carry a Slack link's line, which this app
-    // does not ask for yet.
-    event: !Predicate.isTagged(message.event, "PeopleAdded")
-      ? null
-      : {
-          people: message.event.people.map((person) => ({
-            userId: person.userId,
-            name: person.name,
-          })),
-          sharedHistory: message.event.sharedHistory,
-        },
+    event:
+      message.event === null
+        ? null
+        : Predicate.isTagged(message.event, "SlackLinked")
+          ? { slackChannelName: message.event.slackChannelName }
+          : {
+              people: message.event.people.map((person) => ({
+                userId: person.userId,
+                name: person.name,
+              })),
+              sharedHistory: message.event.sharedHistory,
+            },
     thread: message.thread === null ? null : summaryViewOf(message.thread, accountId),
     reply:
       message.reply === null
@@ -348,8 +353,10 @@ const summaryAfterCopy = (
 
 /**
  * Of two copies of one message, the newer: `incoming` when its `change` is
- * larger (an edit, a delete), with the newer summary of its thread (see
- * the top of this file: `dropped` names the messages known deleted); else
+ * larger (an edit, a delete), at `known`'s position (a position never
+ * changes, and an edit's answer carries none), with the newer summary of
+ * its thread (see the top of this file: `dropped` names the messages known
+ * deleted); else
  * `known` itself, so callers can tell "unchanged" by identity, but with
  * `incoming`'s summary when that one comes whole (the last reply `known`
  * names was deleted). Never the one that arrived later for that alone.
@@ -367,7 +374,9 @@ export const newerMessage = (
 ): MessageViewEncoded => {
   if (incoming.change > known.change) {
     const thread = summaryAfterCopy(known, incoming, accountId, dropped);
-    return thread === incoming.thread ? incoming : { ...incoming, thread };
+    return thread === incoming.thread && incoming.position === known.position
+      ? incoming
+      : { ...incoming, thread, position: known.position };
   }
   const excerpted =
     incoming.reply === null || known.reply === null ? known : withExcerptOf(known, incoming.reply);
@@ -407,14 +416,16 @@ const withParentText = (message: MessageViewEncoded, parentText: string): Messag
 };
 
 /**
- * `messages`, ordered by sequence, with the newer copies `changed` holds
+ * `messages`, ordered by position, with the newer copies `changed` holds
  * (messages read again after a change, by id: the answer to an edit or a
  * delete, the catch-up of changes), each taken by {@link newerMessage};
  * and each reply shown in the main list whose parent is among them showing
  * the parent's newer text in its excerpt, none for a deleted parent (a
  * plain reply holds none: {@link toMessageView}). Each changed message is
- * found by its sequence; the replies' excerpts take one walk of the list.
- * The very same list when nothing changes.
+ * found by its position, or by its id for a copy read with none (an
+ * edit's, a delete's or a reaction's answer: one message, one walk); the
+ * replies' excerpts take one walk of the list. The very same list when
+ * nothing changes.
  */
 export const withChangedMessages = (
   messages: ReadonlyArray<MessageViewEncoded>,
@@ -430,7 +441,10 @@ export const withChangedMessages = (
   // (empty for a deleted one).
   const texts = new Map<string, string>();
   for (const incoming of changed.values()) {
-    const index = indexOfSequence(messages, incoming.sequence);
+    const index =
+      incoming.position > 0
+        ? indexOfPosition(messages, incoming.position)
+        : messages.findIndex((message) => message.id === incoming.id);
     const known = messages[index];
     const held = known?.id === incoming.id ? known : undefined;
     const newer = held === undefined ? incoming : newerMessage(held, incoming, accountId, dropped);
@@ -477,9 +491,14 @@ export const withoutMessages = (
   return messages.filter((message) => !ids.has(message.id));
 };
 
-/** A thread's newest summary that some messages tell of, with where its parent is. */
+/**
+ * A thread's newest summary that some messages tell of, with where its
+ * parent is: its position, when the message that told it knew it (a
+ * parent's own, a reply read by position), else `undefined`, and the
+ * parent is found by its id.
+ */
 interface ToldSummary {
-  readonly parentSequence: number;
+  readonly parentPosition: number | undefined;
   readonly summary: SummaryViewEncoded;
 }
 
@@ -500,14 +519,14 @@ export const summariesIn = (
   dropped: DroppedMessages = new Map(),
 ): ThreadSummaries => {
   const summaries = new Map<string, ToldSummary>();
-  const note = (parentId: string, parentSequence: number, summary: ThreadSummary) => {
+  const note = (parentId: string, parentPosition: number | undefined, summary: ThreadSummary) => {
     if (dropped.has(summary.lastReplySequence)) {
       return;
     }
     const view = toSummaryView(summary, accountId);
     const merged = mergeSummaries(summaries.get(parentId)?.summary ?? null, view, accountId);
     if (merged !== null) {
-      summaries.set(parentId, { parentSequence, summary: merged });
+      summaries.set(parentId, { parentPosition, summary: merged });
     }
   };
   for (const message of messages) {
@@ -515,10 +534,10 @@ export const summariesIn = (
       continue;
     }
     if (message.thread !== null) {
-      note(message.id, message.sequence, message.thread);
+      note(message.id, message.position, message.thread);
     }
     if (message.reply !== null) {
-      note(message.reply.parentMessageId, message.reply.parentSequence, message.reply.thread);
+      note(message.reply.parentMessageId, message.reply.parentPosition, message.reply.thread);
     }
   }
   return summaries;
@@ -538,17 +557,17 @@ export const withNewerSummary = (
   return merged === message.thread ? message : { ...message, thread: merged };
 };
 
-/** The index of the message at `sequence` in `messages`, ordered by sequence; -1 when none is. */
-const indexOfSequence = (messages: ReadonlyArray<MessageViewEncoded>, sequence: number) => {
+/** The index of the message at `position` in `messages`, ordered by position; -1 when none is. */
+const indexOfPosition = (messages: ReadonlyArray<MessageViewEncoded>, position: number) => {
   let low = 0;
   let high = messages.length - 1;
   while (low <= high) {
     const middle = (low + high) >> 1;
-    const found = messages[middle]?.sequence ?? sequence;
-    if (found === sequence) {
+    const found = messages[middle]?.position ?? position;
+    if (found === position) {
       return middle;
     }
-    if (found < sequence) {
+    if (found < position) {
       low = middle + 1;
     } else {
       high = middle - 1;
@@ -558,9 +577,11 @@ const indexOfSequence = (messages: ReadonlyArray<MessageViewEncoded>, sequence: 
 };
 
 /**
- * `messages`, ordered by sequence, with the newer summaries of `summaries`:
- * each parent is found by its sequence, so the work grows with the
- * summaries, not with the list. The very same list when none is newer.
+ * `messages`, ordered by position, with the newer summaries of `summaries`:
+ * each parent is found by its position, so the work grows with the
+ * summaries, not with the list (by its id when the summary came without
+ * it: a reply of the cache, which keeps its parent's sequence alone). The
+ * very same list when none is newer.
  */
 export const withNewerSummaries = (
   messages: ReadonlyArray<MessageViewEncoded>,
@@ -568,8 +589,11 @@ export const withNewerSummaries = (
   accountId: string,
 ): ReadonlyArray<MessageViewEncoded> => {
   let next: Array<MessageViewEncoded> | undefined;
-  for (const [parentId, { parentSequence, summary }] of summaries) {
-    const index = indexOfSequence(messages, parentSequence);
+  for (const [parentId, { parentPosition, summary }] of summaries) {
+    const index =
+      parentPosition === undefined
+        ? messages.findIndex((message) => message.id === parentId)
+        : indexOfPosition(messages, parentPosition);
     const parent = messages[index];
     if (parent?.id !== parentId) {
       continue;
@@ -611,10 +635,10 @@ export const withThreadSeen = (
 };
 
 /**
- * `incoming`, ordered by sequence and about to replace `known`, with the
+ * `incoming`, ordered by position and about to replace `known`, with the
  * newer summary of each message `known` holds too, and the newer copy of
  * one `known` holds edited since (a larger `change`): `incoming` may have
- * been read before either. Each is looked up by its sequence, so the work
+ * been read before either. Each is looked up by its position, so the work
  * grows with `incoming`, a page, not with `known`.
  */
 export const withSummariesKeptFrom = (
@@ -625,7 +649,7 @@ export const withSummariesKeptFrom = (
 ): ReadonlyArray<MessageViewEncoded> => {
   let next: Array<MessageViewEncoded> | undefined;
   incoming.forEach((message, index) => {
-    const kept = known[indexOfSequence(known, message.sequence)];
+    const kept = known[indexOfPosition(known, message.position)];
     if (kept?.id !== message.id) {
       return;
     }
@@ -646,21 +670,23 @@ export const withSummariesKeptFrom = (
 };
 
 /**
- * Two lists ordered by sequence merged into one, each sequence once. For a
- * sequence in both, the newer copy is kept ({@link newerMessage}: the one
- * already loaded, unless the other was edited since); its summary is
- * brought up to date apart ({@link withNewerSummaries}).
+ * Two lists ordered by position merged into one, each position once. For
+ * a position in both, the newer copy is kept ({@link newerMessage}: the
+ * one already loaded, unless the other was edited since); its summary is
+ * brought up to date apart ({@link withNewerSummaries}). The main list
+ * and a thread's replies alike: within a thread, positions are in the
+ * order of sequences.
  */
-export const mergeBySequence = (
+export const mergeByPosition = (
   loaded: ReadonlyArray<MessageViewEncoded>,
   incoming: ReadonlyArray<MessageViewEncoded>,
   accountId: string,
   dropped: DroppedMessages,
 ): ReadonlyArray<MessageViewEncoded> => {
-  const loadedFirst = loaded[0]?.sequence ?? 0;
-  const loadedLast = loaded.at(-1)?.sequence ?? 0;
-  const incomingFirst = incoming[0]?.sequence ?? 0;
-  const incomingLast = incoming.at(-1)?.sequence ?? 0;
+  const loadedFirst = loaded[0]?.position ?? 0;
+  const loadedLast = loaded.at(-1)?.position ?? 0;
+  const incomingFirst = incoming[0]?.position ?? 0;
+  const incomingLast = incoming.at(-1)?.position ?? 0;
   // The common cases, without walking the whole list: a page that only
   // adds newer messages, or only older ones.
   if (incoming.length === 0) {
@@ -684,7 +710,7 @@ export const mergeBySequence = (
     if (fromIncoming === undefined) {
       return [...merged, ...loaded.slice(left)];
     }
-    if (fromLoaded.sequence === fromIncoming.sequence) {
+    if (fromLoaded.position === fromIncoming.position) {
       merged.push(
         fromLoaded.id === fromIncoming.id
           ? newerMessage(fromLoaded, fromIncoming, accountId, dropped)
@@ -692,7 +718,7 @@ export const mergeBySequence = (
       );
       left += 1;
       right += 1;
-    } else if (fromLoaded.sequence < fromIncoming.sequence) {
+    } else if (fromLoaded.position < fromIncoming.position) {
       merged.push(fromLoaded);
       left += 1;
     } else {

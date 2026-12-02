@@ -77,6 +77,8 @@ import {
   messagesChangedAfterPath,
   MessagePage,
   messagesAfterPath,
+  messagesByPositionPath,
+  sendMessagePath,
   ChannelReadPosition,
   channelReadPath,
   channelNotifyPath,
@@ -90,9 +92,7 @@ import {
   channelSequencesPath,
   MarkChannelReadRequest,
   MarkThreadReadRequest,
-  messagesBeforePath,
   MessageSent,
-  channelMessagesPath,
   NotSignedIn,
   OpenedConversation,
   PublicChannelList,
@@ -170,6 +170,12 @@ import { Context, type DateTime, type Duration, Effect, Layer, Schema } from "ef
 import { messageSlackFileDownloadPath } from "@zeke/shared/slackFiles";
 import { fileKinds, type FileKind } from "@zeke/shared/messageFileRules";
 import type { SignInCodeContents } from "./accounts/signInCode.ts";
+import {
+  type PositionedPage,
+  positionedPageOf,
+  type PositionedThreadPage,
+  positionedThreadPageOf,
+} from "./cache/messageRuns.ts";
 import {
   cannotReply,
   invalidRequest,
@@ -283,6 +289,18 @@ const encodeRenameChannel = Schema.encodeEffect(RenameChannelRequest);
 const encodeAddChannelMember = Schema.encodeEffect(AddChannelMemberRequest);
 const decodeMessagePage = Schema.decodeUnknownEffect(MessagePage);
 const decodeThreadPage = Schema.decodeUnknownEffect(ThreadPage);
+
+/** A page by position, or a failure for an older server's page (`positionedPageOf`). */
+const decodePositionedPage = (body: unknown) =>
+  decodeMessagePage(body).pipe(
+    Effect.flatMap((page) => Effect.fromNullishOr(positionedPageOf(page))),
+  );
+
+/** A thread's page by position, or a failure for an older server's (`positionedThreadPageOf`). */
+const decodePositionedThreadPage = (body: unknown) =>
+  decodeThreadPage(body).pipe(
+    Effect.flatMap((page) => Effect.fromNullishOr(positionedThreadPageOf(page))),
+  );
 const decodeChannelSequences = Schema.decodeUnknownEffect(ChannelSequences);
 const decodeChannelReadPosition = Schema.decodeUnknownEffect(ChannelReadPosition);
 const encodeMarkChannelRead = Schema.encodeEffect(MarkChannelReadRequest);
@@ -702,9 +720,12 @@ export class ServerApi extends Context.Service<
     ): Effect.Effect<ChannelMemberList, ChannelsCallFailure>;
 
     /**
-     * Sends a message, at `POST …/channels/<channelId>/messages`. Sending
-     * the same `clientMessageId` again answers the message already saved.
-     * A person who sees a public channel without being in it gets
+     * Sends a message, at `POST …/channels/<channelId>/messages?positions=1`.
+     * Sending the same `clientMessageId` again answers the message already
+     * saved. The answer's message carries its position, and the answer the
+     * channel's largest (`latestPosition`); an older server's carries
+     * neither, which `Messages` reads as a send it cannot place. A person
+     * who sees a public channel without being in it gets
      * `WorkspaceActionNotAllowed`.
      */
     sendMessage(
@@ -715,8 +736,9 @@ export class ServerApi extends Context.Service<
     ): Effect.Effect<MessageSent, SendMessageFailure>;
 
     /**
-     * Edits the text of message `messageId`, at `PATCH …/messages/<messageId>`,
-     * and answers the message as saved, with its `editedAt` and `change`.
+     * Edits the text of message `messageId`, at `PATCH
+     * …/messages/<messageId>?positions=1`, and answers the message as
+     * saved, with its `editedAt`, `change` and `position`.
      * The same text as saved answers the message as it is. `editId` is
      * the request's id, the same only when the same request is tried
      * again (see `messageEdits.ts`).
@@ -732,9 +754,9 @@ export class ServerApi extends Context.Service<
 
     /**
      * Deletes message `messageId` of the channel, with `DELETE
-     * …/messages/<id>` and no body, answered with the rows the delete
-     * changed (`MessageDeleted`). A message already deleted answers 404
-     * `MessageNotFound`, as one that never was.
+     * …/messages/<id>?positions=1` and no body, answered with the rows the
+     * delete changed (`MessageDeleted`), each with its position. A message
+     * already deleted answers 404 `MessageNotFound`, as one that never was.
      */
     deleteMessage(
       token: string,
@@ -745,8 +767,9 @@ export class ServerApi extends Context.Service<
 
     /**
      * Adds (`on`) or takes back the person's reaction `emoji` on message
-     * `messageId`, with `PUT` or `DELETE …/messages/<id>/reactions/<emoji>`
-     * and no body, answered with the message as the server has it now
+     * `messageId`, with `PUT` or `DELETE
+     * …/messages/<id>/reactions/<emoji>?positions=1` and no body, answered
+     * with the message as the server has it now, with its position
      * (`MessageReactionChanged`). Idempotent on the server: asking for what
      * is already so answers the message as it is.
      */
@@ -777,25 +800,38 @@ export class ServerApi extends Context.Service<
     /**
      * The messages of a channel changed after change `changedAfter`, from
      * `GET …/channels/<channelId>/messages?changedAfter=…`, in change
-     * order; `hasMore` says whether more changed after the last one.
+     * order; `hasMore` says whether more changed after the last one. With
+     * `positions`, each message carries its position (an older server's
+     * do not: `lateMessagePlace` then adds none).
      */
     listMessagesChangedAfter(
       token: string,
       workspaceId: string,
       channelId: string,
-      options: { readonly changedAfter: number; readonly limit?: number },
+      options: {
+        readonly changedAfter: number;
+        readonly limit?: number;
+        readonly positions?: boolean;
+      },
     ): Effect.Effect<MessageChanges, ChannelsCallFailure>;
 
     /**
-     * A page of a channel's messages, from `GET …/channels/<channelId>/messages`:
-     * the newest page, or with `before` the page just before that sequence.
+     * A page of a channel's messages by position, from `GET
+     * …/channels/<channelId>/messages?positions=1`: the newest page, the
+     * page just before `beforePosition`, or every message just after
+     * `afterPosition` (replies too), as the app draws a channel by time.
+     * An older server's page, with no `latestPosition` or a message with
+     * no position, fails as an unexpected answer (`positionedPageOf`), so
+     * the load keeps the run and the cache as they were.
      */
-    listMessagesBefore(
+    listMessagesByPosition(
       token: string,
       workspaceId: string,
       channelId: string,
-      options: { readonly before?: number; readonly limit?: number },
-    ): Effect.Effect<MessagePage, ChannelsCallFailure>;
+      options:
+        | { readonly beforePosition?: number; readonly limit?: number }
+        | { readonly afterPosition: number; readonly limit?: number },
+    ): Effect.Effect<PositionedPage, ChannelsCallFailure>;
 
     /**
      * The page of a channel's messages just after sequence `after`, from
@@ -811,8 +847,11 @@ export class ServerApi extends Context.Service<
 
     /**
      * A page of the thread of message `messageId`, from
-     * `GET …/messages/<messageId>/replies`: the newest replies, or with
-     * `before` those just before that sequence, and the parent.
+     * `GET …/messages/<messageId>/replies?positions=1`: the newest replies,
+     * or with `before` those just before that sequence (a thread's cursor
+     * stays a sequence), and the parent, every message with its position.
+     * An older server's page fails as an unexpected answer, as in
+     * {@link listMessagesByPosition}.
      */
     listThreadReplies(
       token: string,
@@ -820,16 +859,18 @@ export class ServerApi extends Context.Service<
       channelId: string,
       messageId: string,
       options: { readonly before?: number; readonly limit?: number },
-    ): Effect.Effect<ThreadPage, ThreadCallFailure>;
+    ): Effect.Effect<PositionedThreadPage, ThreadCallFailure>;
 
     /**
      * The latest sequence of each channel the token's person is in, in one
      * workspace, from `GET …/channel-sequences`: one request after a
-     * reconnect, in place of one per channel.
+     * reconnect, in place of one per channel. With `positions`, each
+     * channel's largest position too (`latestPosition`).
      */
     listChannelSequences(
       token: string,
       workspaceId: string,
+      options?: { readonly positions?: boolean },
     ): Effect.Effect<ChannelSequences, ChannelsCallFailure>;
 
     /**
@@ -1944,7 +1985,7 @@ const makeServerApi = ({
       Effect.gen(function* () {
         const body = yield* encodeBody(encodeSendMessage(message));
         return yield* sendReadingRefusals(
-          channelMessagesPath(workspaceId, channelId),
+          sendMessagePath(workspaceId, channelId, { positions: true }),
           jsonRequest("POST", body, bearer(token)),
           [
             noSuchWorkspace,
@@ -2051,7 +2092,7 @@ const makeServerApi = ({
       Effect.gen(function* () {
         const body = yield* encodeBody(encodeEditMessage({ text, editId }));
         return yield* sendReadingRefusals(
-          messagePath(workspaceId, channelId, messageId),
+          messagePath(workspaceId, channelId, messageId, { positions: true }),
           jsonRequest("PATCH", body, bearer(token)),
           [
             noSuchWorkspace,
@@ -2067,7 +2108,7 @@ const makeServerApi = ({
 
     deleteMessage: (token, workspaceId, channelId, messageId) =>
       sendReadingRefusals(
-        messagePath(workspaceId, channelId, messageId),
+        messagePath(workspaceId, channelId, messageId, { positions: true }),
         bodylessJsonRequest("DELETE", bearer(token)),
         [noSuchWorkspace, noSuchChannel, noSuchMessage, slackAccountNeeded],
         decodeMessageDeleted,
@@ -2086,7 +2127,8 @@ const makeServerApi = ({
         // `encodeURIComponent` throws on a lone surrogate; the IPC's rule
         // refuses one, and this keeps a throw a failure of the call, never
         // a defect that would leave the press waiting for ever.
-        try: () => messageReactionPath(workspaceId, channelId, messageId, emoji),
+        try: () =>
+          messageReactionPath(workspaceId, channelId, messageId, emoji, { positions: true }),
         catch: () => unexpectedAnswer,
       }).pipe(
         Effect.flatMap((path) =>
@@ -2115,14 +2157,6 @@ const makeServerApi = ({
         decodeMessageChanges,
       ),
 
-    listMessagesBefore: (token, workspaceId, channelId, options) =>
-      sendReadingRefusals(
-        messagesBeforePath(workspaceId, channelId, options),
-        { method: "GET", headers: bearer(token) },
-        [noSuchWorkspace, noSuchChannel],
-        decodeMessagePage,
-      ),
-
     listMessagesAfter: (token, workspaceId, channelId, options) =>
       sendReadingRefusals(
         messagesAfterPath(workspaceId, channelId, options),
@@ -2131,17 +2165,25 @@ const makeServerApi = ({
         decodeMessagePage,
       ),
 
-    listThreadReplies: (token, workspaceId, channelId, messageId, options) =>
+    listMessagesByPosition: (token, workspaceId, channelId, options) =>
       sendReadingRefusals(
-        threadRepliesPath(workspaceId, channelId, messageId, options),
+        messagesByPositionPath(workspaceId, channelId, options),
         { method: "GET", headers: bearer(token) },
-        [noSuchWorkspace, noSuchChannel, noSuchMessage],
-        decodeThreadPage,
+        [noSuchWorkspace, noSuchChannel],
+        decodePositionedPage,
       ),
 
-    listChannelSequences: (token, workspaceId) =>
+    listThreadReplies: (token, workspaceId, channelId, messageId, options) =>
       sendReadingRefusals(
-        channelSequencesPath(workspaceId),
+        threadRepliesPath(workspaceId, channelId, messageId, { ...options, positions: true }),
+        { method: "GET", headers: bearer(token) },
+        [noSuchWorkspace, noSuchChannel, noSuchMessage],
+        decodePositionedThreadPage,
+      ),
+
+    listChannelSequences: (token, workspaceId, options) =>
+      sendReadingRefusals(
+        channelSequencesPath(workspaceId, options),
         { method: "GET", headers: bearer(token) },
         [noSuchWorkspace],
         decodeChannelSequences,

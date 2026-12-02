@@ -4,6 +4,7 @@ import {
   Message,
   MessageEvent,
   MessageFile,
+  SlackLinkedEvent,
   MessageMentions,
   MessageReaction,
   SlackAuthor,
@@ -11,16 +12,23 @@ import {
   ThreadSummary,
 } from "@zeke/shared";
 import { slackNotSentCode, slackNotSentOfCode } from "@zeke/shared/slackNotSent";
-import { DateTime, Predicate, Schema } from "effect";
+import { DateTime, Schema } from "effect";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import { jsonColumn, numberOf, type Row, textOf, unusableOnFailure } from "./cacheSql.ts";
 import {
+  asPosition,
+  isPlaced,
   knowledgeAfterThreadPage,
   lateMessagePlace,
   type MessageStretch,
+  type PlacedMessage,
+  type Position,
+  type PositionSpan,
+  positionOf,
+  positionPlus,
   repliesInSpan,
-  type SequenceSpan,
   summaryGoesWhole,
+  type ThreadCursor,
   type ThreadStretch,
 } from "./messageRuns.ts";
 
@@ -32,13 +40,15 @@ import {
  * one run it names. Synchronous, throwing on any problem, and logging
  * nothing, like the rest of the cache's statements.
  *
- * Every statement is indexed and small: a run's main list reads through
- * `messages_main_list_idx`, whose `WHERE` every main-list read repeats
- * word for word ({@link mainListRow}), so a run whose newest rows are
- * mostly replies is read without walking them; a thread's replies read
- * through `messages_thread_idx`; anything about one row goes through the
- * primary key `(run_id, sequence)`. `test/cacheMessages.test.ts` checks
- * each statement's plan ({@link messageRowStatements}).
+ * Every statement is indexed and small: a run's main list reads by
+ * position (by time) through `messages_main_list_position_idx`, whose
+ * `WHERE` every main-list read repeats word for word ({@link mainListRow}),
+ * so a run whose newest rows are mostly replies is read without walking
+ * them; a thread's replies read through `messages_thread_idx`, by
+ * sequence, in the same order as by position within a thread, inside the
+ * span of positions the thread is known for; anything about one row goes
+ * through the primary key `(run_id, sequence)`. `test/cacheMessages.test.ts`
+ * checks each statement's plan ({@link messageRowStatements}).
  *
  * A thread's summary on its parent's row only moves forward (a larger
  * `last_reply_sequence`), so a late answer never puts an older count
@@ -101,7 +111,7 @@ const deletedAtOf = (message: Message) =>
   message.deletedAt === undefined || message.deletedAt === null
     ? null
     : DateTime.formatIso(message.deletedAt);
-const encodeEvent = Schema.encodeSync(MessageEvent);
+const encodeEvent = Schema.encodeSync(Schema.Union([MessageEvent, SlackLinkedEvent]));
 const encodeMentions = Schema.encodeSync(MessageMentions);
 const encodeReactions = Schema.encodeSync(Schema.Array(MessageReaction));
 const encodeSlackAuthor = Schema.encodeSync(SlackAuthor);
@@ -169,7 +179,7 @@ const filesColumnOf = (message: Message) =>
 const filesNotCopiedOf = (message: Message) =>
   deletedAtOf(message) === null ? (message.filesNotCopied ?? 0) : 0;
 
-/** The main list's rows: every row but the plain replies, as `messages_main_list_idx` says. */
+/** The main list's rows: every row but the plain replies, as `messages_main_list_position_idx` says. */
 const mainListRow = "(m.parent_message_id IS NULL OR m.also_in_channel = 1)";
 
 /**
@@ -185,7 +195,7 @@ const messageColumns = `m.sequence, m.message_id, m.client_message_id, m.author_
   m.recent_repliers, m.thread_following, m.thread_seen, m.mentions, m.mentions_reader,
   m.edited_at, m.change, m.deleted_at, m.files, m.reactions, m.files_not_copied,
   m.slack_author, m.open_in_slack, m.from_slack, m.slack_history, m.copied_from_slack,
-  m.slack_not_sent, m.slack_files`;
+  m.slack_not_sent, m.slack_files, m.position`;
 
 const fromMessages = "FROM messages m LEFT JOIN authors a ON a.user_id = m.author_id";
 
@@ -195,11 +205,11 @@ const threadParentRow = "parent_message_id IS NULL AND reply_count > 0";
 /** Every statement on message rows, as SQL, for the test that checks their plans. */
 export const messageRowStatements = {
   newestMainList: `SELECT ${messageColumns} ${fromMessages}
-    WHERE m.run_id = ? AND ${mainListRow} AND m.sequence BETWEEN ? AND ? AND ${shownRow}
-    ORDER BY m.sequence DESC LIMIT ?`,
+    WHERE m.run_id = ? AND ${mainListRow} AND m.position BETWEEN ? AND ? AND ${shownRow}
+    ORDER BY m.position DESC LIMIT ?`,
   mainListBefore: `SELECT ${messageColumns} ${fromMessages}
-    WHERE m.run_id = ? AND ${mainListRow} AND m.sequence >= ? AND m.sequence < ? AND ${shownRow}
-    ORDER BY m.sequence DESC LIMIT ?`,
+    WHERE m.run_id = ? AND ${mainListRow} AND m.position >= ? AND m.position < ? AND ${shownRow}
+    ORDER BY m.position DESC LIMIT ?`,
   // The person's deleted messages whose delete did not reach Slack, newest
   // first, for "Not deleted in Slack" when a channel opens: through
   // `messages_slack_not_sent_idx`, whose `WHERE` it repeats, so only the
@@ -207,10 +217,12 @@ export const messageRowStatements = {
   slackNotDeleted: `SELECT ${messageColumns} ${fromMessages}
     WHERE m.run_id = ? AND m.slack_not_sent <> 0 AND m.deleted_at IS NOT NULL
     ORDER BY m.sequence DESC LIMIT ?`,
-  // A deleted reply is never shown.
+  // A deleted reply is never shown. Before a sequence, the thread's cursor
+  // (as the server pages it), inside the positions the thread is known
+  // for: within a thread both are in the same order.
   threadReplies: `SELECT ${messageColumns} ${fromMessages}
-    WHERE m.run_id = ? AND m.parent_message_id = ? AND m.sequence >= ? AND m.sequence < ?
-      AND m.deleted_at IS NULL
+    WHERE m.run_id = ? AND m.parent_message_id = ? AND m.sequence < ?
+      AND m.position BETWEEN ? AND ? AND m.deleted_at IS NULL
     ORDER BY m.sequence DESC LIMIT ?`,
   parent: `SELECT ${messageColumns}, m.thread_known_from ${fromMessages}
     WHERE m.run_id = ? AND m.sequence = ? AND m.message_id = ? AND m.parent_message_id IS NULL
@@ -226,16 +238,18 @@ export const messageRowStatements = {
   // when `?26` says so (`summaryGoesWhole`, decided in `insert`). A reply's
   // excerpt follows the newest read whatever its `change`: it is its
   // parent's text, whose edits and delete the reply's `change` does not
-  // count.
+  // count. A copy at a position another row of the run holds (the server
+  // never answers one, but a clash must not fail the whole write) is left
+  // out (`messages_position_key`, the last `ON CONFLICT`).
   insert: `INSERT INTO messages
       (run_id, sequence, message_id, client_message_id, author_id, text, created_at, event,
        parent_message_id, parent_sequence, parent_excerpt, parent_excerpt_cut, also_in_channel,
        reply_count, last_reply_at, last_reply_sequence, recent_repliers, thread_following,
        thread_seen, mentions, mentions_reader, edited_at, change, deleted_at, files, reactions,
        files_not_copied, slack_author, open_in_slack, from_slack, slack_history,
-       copied_from_slack, slack_not_sent, slack_files)
+       copied_from_slack, slack_not_sent, slack_files, position)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?27, ?28,
-      ?29, ?30, ?31, ?32, ?33, ?34, ?35)
+      ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36)
     ON CONFLICT (run_id, sequence) DO UPDATE SET
       slack_history = max(slack_history, excluded.slack_history),
       copied_from_slack = max(copied_from_slack, excluded.copied_from_slack),
@@ -266,7 +280,8 @@ export const messageRowStatements = {
           AND (mentions IS NOT excluded.mentions OR mentions_reader IS NOT excluded.mentions_reader
             OR reactions IS NOT excluded.reactions OR slack_author IS NOT excluded.slack_author))
         OR parent_excerpt IS NOT excluded.parent_excerpt
-        OR parent_excerpt_cut IS NOT excluded.parent_excerpt_cut)`,
+        OR parent_excerpt_cut IS NOT excluded.parent_excerpt_cut)
+    ON CONFLICT DO NOTHING`,
   // What a row of the run holds now, for a copy about to be written over it.
   rowState: `SELECT parent_message_id, change, last_reply_sequence, text FROM messages
     WHERE run_id = ? AND sequence = ? AND message_id = ?`,
@@ -391,6 +406,10 @@ const messageOfRow = (channelId: string, row: Row) => ({
   id: row["message_id"],
   channelId,
   sequence: row["sequence"],
+  // Every row written since layout 18 has one (see `insert`).
+  ...(row["position"] === null || row["position"] === undefined
+    ? {}
+    : { position: row["position"] }),
   clientMessageId: row["client_message_id"],
   author:
     row["author_id"] === null || row["author_name"] === null
@@ -448,13 +467,17 @@ const messageOfRow = (channelId: string, row: Row) => ({
   ...(row["copied_from_slack"] === 1 ? { copiedFromSlack: true } : {}),
 });
 
-/** Where the run knows the thread of the parent's `row` from, `undefined` for nowhere. */
-const knownFromOf = (row: Row) =>
-  row["thread_known_from"] === null ? undefined : numberOf(row["thread_known_from"]);
+/** Where the run knows the thread of the parent's `row` from, a position; `undefined` for nowhere. */
+const knownFromOf = (row: Row): Position | undefined =>
+  row["thread_known_from"] === null ? undefined : asPosition(numberOf(row["thread_known_from"]));
 
-/** Rows read newest first, as messages oldest first. */
-const toMessages = (channelId: string, rows: ReadonlyArray<Row>) =>
-  decodeMessages(rows.toReversed().map((row) => messageOfRow(channelId, row)));
+/**
+ * Rows read newest first, as messages oldest first, each with its
+ * position: a row is written only with one (`insert`), so none is left
+ * out but a row of a file from before layout 18, which no run holds.
+ */
+const toMessages = (channelId: string, rows: ReadonlyArray<Row>): ReadonlyArray<PlacedMessage> =>
+  decodeMessages(rows.toReversed().map((row) => messageOfRow(channelId, row))).filter(isPlaced);
 
 /**
  * The span a page read newest first claims, from `start` up to `last`:
@@ -462,14 +485,17 @@ const toMessages = (channelId: string, rows: ReadonlyArray<Row>) =>
  * since it read every row of the run there.
  */
 const claimOf = (
-  messages: ReadonlyArray<Message>,
+  messages: ReadonlyArray<PlacedMessage>,
   limit: number,
-  start: number,
-  last: number,
-): SequenceSpan => ({
-  first: messages.length < limit ? start : (messages[0]?.sequence ?? start),
-  last,
-});
+  start: Position,
+  last: Position,
+): PositionSpan => {
+  const first = messages[0];
+  return {
+    first: messages.length < limit || first === undefined ? start : positionOf(first),
+    last,
+  };
+};
 
 /**
  * The statements on message rows of `database`. `noteTextOverwritten` is
@@ -530,9 +556,11 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
 
   /**
    * Inserts a message, or brings its row up to date when it is there
-   * already (see `insert`), and saves its author's name.
+   * already (see `insert`), and saves its author's name. Only a placed
+   * message has a row: its position is fixed, so a row there already keeps
+   * it.
    */
-  const insert = (runId: string, message: Message) => {
+  const insert = (runId: string, message: PlacedMessage) => {
     const { reply } = message;
     // A plain reply keeps no excerpt, nor does a deleted one: it is drawn
     // nowhere (see the top of this file).
@@ -575,11 +603,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       message.author?.userId ?? null,
       message.text,
       DateTime.formatIso(message.createdAt),
-      // Only pages by position carry a Slack link's line, which this app
-      // does not ask for yet: a history line is the one event stored.
-      !Predicate.isTagged(message.event, "PeopleAdded")
-        ? null
-        : JSON.stringify(encodeEvent(message.event)),
+      message.event === null ? null : JSON.stringify(encodeEvent(message.event)),
       reply?.parentMessageId ?? null,
       reply?.parentSequence ?? null,
       // A plain reply keeps no excerpt (see the top of this file).
@@ -604,6 +628,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       message.copiedFromSlack === true ? 1 : 0,
       slackNotSentOf(message),
       slackFilesColumnOf(message),
+      message.position,
     );
     if (message.author !== null) {
       statements.saveAuthor.run(message.author.userId, message.author.name);
@@ -717,21 +742,28 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
   const applyChange = (
     runId: string,
     message: Message,
-    span: SequenceSpan | undefined,
+    span: PositionSpan | undefined,
     droppedNow: ReadonlySet<number>,
   ): boolean => {
     const change = message.change ?? 0;
     const held = statements.rowState.get(runId, message.sequence, message.id);
+    // A copy read with no position (an edit's, a delete's or a reaction's
+    // answer) can only bring a row held up to date.
+    const placed = isPlaced(message) ? message : undefined;
     const inSpan =
-      span !== undefined && message.sequence >= span.first && message.sequence <= span.last;
-    if (held === undefined && isDroppedMessage(message) && inSpan) {
-      insert(runId, message);
+      span !== undefined &&
+      placed !== undefined &&
+      placed.position >= span.first &&
+      placed.position <= span.last;
+    if (held === undefined && placed !== undefined && isDroppedMessage(placed) && inSpan) {
+      insert(runId, placed);
     } else if (
       held === undefined &&
-      lateMessagePlace(span, message, lateThreadKnownFrom(runId, message)) === "add"
+      placed !== undefined &&
+      lateMessagePlace(span, placed, lateThreadKnownFrom(runId, placed)) === "add"
     ) {
       // A late insert inside the run's span (`lateMessagePlace`).
-      insert(runId, message);
+      insert(runId, placed);
     } else if (held !== undefined) {
       // Decided on the row as it was, before the copy is written over it.
       const summaryWhole =
@@ -836,7 +868,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
      */
     applyChanges: (
       runId: string,
-      span: SequenceSpan | undefined,
+      span: PositionSpan | undefined,
       messages: ReadonlyArray<Message>,
       deletedBefore: ReadonlySet<number>,
     ): ReadonlyArray<Message> => {
@@ -997,7 +1029,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
     newestPage: (
       channelId: string,
       runId: string,
-      run: SequenceSpan | undefined,
+      run: PositionSpan | undefined,
       limit: number,
     ): MessageStretch | undefined => {
       if (run === undefined) {
@@ -1019,16 +1051,16 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       toMessages(channelId, statements.slackNotDeleted.all(runId, limit)),
 
     /**
-     * The `limit` main-list messages of the run just before `before`, as a
-     * stretch ending at `before - 1`; `undefined` when the run does not
-     * hold `before - 1`, so its messages would not continue a list that
-     * starts at `before`.
+     * The `limit` main-list messages of the run just before position
+     * `before`, as a stretch ending at `before - 1`; `undefined` when the
+     * run does not hold `before - 1`, so its messages would not continue a
+     * list that starts at `before`.
      */
     pageBefore: (
       channelId: string,
       runId: string,
-      run: SequenceSpan | undefined,
-      before: number,
+      run: PositionSpan | undefined,
+      before: Position,
       limit: number,
     ): MessageStretch | undefined => {
       if (run === undefined || before - 1 < run.first || before - 1 > run.last) {
@@ -1039,7 +1071,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
         statements.mainListBefore.all(runId, run.first, before, limit),
       );
       return {
-        span: claimOf(messages, limit, run.first, before - 1),
+        span: claimOf(messages, limit, run.first, positionPlus(before, -1)),
         kind: "page",
         messages,
       };
@@ -1050,14 +1082,14 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
      * (whose span is now `run`), and what they tell of threads: every
      * summary moves forward on its parent, and, for a stretch that holds
      * replies, a thread the run knew nothing of is known from the
-     * stretch's first sequence (`knowledgeAfterThreadPage`). Inside a
+     * stretch's first position (`knowledgeAfterThreadPage`). Inside a
      * transaction.
      */
     write: (
       runId: string,
-      run: SequenceSpan,
+      run: PositionSpan,
       stretch: MessageStretch,
-      messages: ReadonlyArray<Message>,
+      messages: ReadonlyArray<PlacedMessage>,
     ) => {
       for (const message of messages) {
         insert(runId, message);
@@ -1088,16 +1120,16 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
     /**
      * The thread of `parent` as the run `runId` (span `run`) holds it: the
      * parent and up to `limit` of its newest replies known, or those just
-     * before `before`, with the span they claim. `undefined` when the run
-     * does not hold the parent; the parent alone (`claim` undefined) when
-     * the run knows nothing of its replies there.
+     * before the reply `before` names, with the span they claim.
+     * `undefined` when the run does not hold the parent; the parent alone
+     * (`claim` undefined) when the run knows nothing of its replies there.
      */
     threadPage: (
       channelId: string,
       runId: string,
-      run: SequenceSpan | undefined,
+      run: PositionSpan | undefined,
       parent: { readonly id: string; readonly sequence: number },
-      before: number | undefined,
+      before: ThreadCursor | undefined,
       limit: number,
     ): ThreadStretch | undefined => {
       const row = run === undefined ? undefined : parentRow(runId, parent);
@@ -1109,13 +1141,20 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
         return undefined;
       }
       const knownFrom = knownFromOf(row);
-      const last = before === undefined ? run.last : before - 1;
+      const last = before === undefined ? run.last : positionPlus(before.position, -1);
       if (knownFrom === undefined || knownFrom > last || last > run.last) {
         return { parent: parentMessage, replies: [], claim: undefined };
       }
       const replies = toMessages(
         channelId,
-        statements.threadReplies.all(runId, parent.id, knownFrom, last + 1, limit),
+        statements.threadReplies.all(
+          runId,
+          parent.id,
+          before?.sequence ?? Number.MAX_SAFE_INTEGER,
+          knownFrom,
+          last,
+          limit,
+        ),
       );
       return { parent: parentMessage, replies, claim: claimOf(replies, limit, knownFrom, last) };
     },
@@ -1135,7 +1174,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
      * it. A parent the run holds already takes the page's copy only when
      * that was edited since (`insert`).
      */
-    writeThreadPage: (runId: string, run: SequenceSpan, page: ThreadStretch) => {
+    writeThreadPage: (runId: string, run: PositionSpan, page: ThreadStretch) => {
       insert(runId, page.parent);
       const row = parentRow(runId, page.parent);
       if (row === undefined) {

@@ -184,6 +184,7 @@ const message = (
 ): MessageEncoded => ({
   id: `m-${sequence}`,
   sequence,
+  position: sequence,
   author: grace,
   isOwn: false,
   text,

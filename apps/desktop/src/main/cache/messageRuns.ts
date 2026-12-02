@@ -1,8 +1,9 @@
 import { isDroppedMessage, type Message, type MessagePage, type ThreadPage } from "@zeke/shared";
+import { Brand } from "effect";
 
 /**
  * The one rule for keeping a channel's messages as a run: a span of
- * sequences `{ first, last }` within which the app holds every main-list
+ * positions `{ first, last }` within which the app holds every main-list
  * message (every message but the plain replies, which show only in their
  * thread). The messages on screen (`addMessages` in `messageLists.ts`) and
  * the local cache (`cacheDatabase.ts`) each keep one run per channel, with
@@ -10,29 +11,108 @@ import { isDroppedMessage, type Message, type MessagePage, type ThreadPage } fro
  * new stretch of messages does to it, so neither can show messages from
  * two places in the history as one.
  *
- * Sequences start at 1 and grow by one with each message, replies
- * included, with no gaps (the server gives them out under a lock; see
- * `sendMessage` in `packages/db/src/messages.ts`). The main list leaves
- * the plain replies out, so its messages have gaps in their sequences,
- * and every page leaves out the deleted messages it hides
- * (`isDroppedMessage`), so even a feed page has gaps, at sequence 1 too:
- * that is why a run's span is stored, not read off its messages, and why
- * `last` can be past the last message it holds. Older main-list messages
- * can exist before a run only when its `first` is past 1, but need not: a
- * channel whose first messages are hidden that way opens from the cache
- * with `hasOlder` true, and the one older page it then asks for comes
- * back empty and sets it false.
+ * A message's position is its place in the channel by time, fixed once
+ * the server saves it (`messagePositions.ts` in `@zeke/db`): odd for the
+ * channel's own messages, rising in the order they were sent, and even
+ * for Slack's history copied into it, which lands among them by time,
+ * below the link's place. Positions have gaps, wide ones: they are times,
+ * not counts. So a run's span is stored, never read off its messages, and
+ * a span says nothing of how many messages it holds; `last` can be past
+ * the last message it holds (the plain replies after it, a message hidden
+ * as deleted, or a page's `latestPosition`). Older main-list messages can
+ * exist before a run whenever its `first` is past 1, unless a page said
+ * nothing is older (then it claims from 1: see {@link MessageStretch}).
  *
  * Every stretch says which span it covers, and what it covers it for
  * ({@link MessageStretch}): the rows of a stretch must lie inside the
- * span it claims, and that is all that is checked of them (the density
- * checks of a run with no gap went with the gaps the main list now has).
+ * span it claims, and that is all that is checked of them.
+ *
+ * Positions and sequences are never mixed. A sequence is still each
+ * message's number in the order the server saved it: the read state
+ * (unread, the "NEW" line, mentions, a thread's "New"), the row's key in
+ * the cache, and a thread page's cursor, as the server keeps them. Where
+ * the two meet, each has its own type ({@link Position}, {@link Sequence}),
+ * so the compiler refuses one where the other belongs: runs and spans,
+ * thread knowledge and cursors, the latest positions heard
+ * (`latestKnown.ts`), a notice's position, the run's `lastSequence`, the
+ * typing marks. A message's own `position` and `sequence` stay the
+ * wire's numbers, read through {@link positionOf} and {@link asSequence}.
  */
 
-/** The first and last sequence of a run, or of a stretch of messages. */
-export interface SequenceSpan {
-  readonly first: number;
-  readonly last: number;
+/** A message's place in its channel by time (`Message.position`): never a sequence. */
+export type Position = number & Brand.Brand<"Position">;
+
+/** A message's number in the order the server saved it (`Message.sequence`): never a position. */
+export type Sequence = number & Brand.Brand<"Sequence">;
+
+/** `value`, read from a position field (an answer's, a column's), as a position. */
+export const asPosition = Brand.nominal<Position>();
+
+/** `value`, read from a sequence field, as a sequence. */
+export const asSequence = Brand.nominal<Sequence>();
+
+/** `position` moved by `by`, still a position. */
+export const positionPlus = (position: Position, by: number) => asPosition(position + by);
+
+/**
+ * A message read by position: every message of an answer by position
+ * (`messagesByPositionPath` and the rest in `@zeke/shared`), and every
+ * row of the cache, carries its position. A copy read another way (an
+ * edit's, a delete's or a reaction's answer) has none, and only ever
+ * stands for a message held already, whose position never changes.
+ */
+export type PlacedMessage = Message & { readonly position: number };
+
+/** Whether `message` carries its position (see {@link PlacedMessage}). */
+export const isPlaced = (message: Message): message is PlacedMessage =>
+  message.position !== undefined;
+
+/** The position of `message`. */
+export const positionOf = (message: PlacedMessage): Position => asPosition(message.position);
+
+/**
+ * A page of the main list read by position: every message placed, and
+ * the channel's largest position, read before the messages. An older
+ * server answers no `latestPosition`; such a page never becomes one (the
+ * load fails, in `ServerApi.ts`), so the two numberings never meet.
+ */
+export type PositionedPage = Omit<MessagePage, "messages" | "latestPosition"> & {
+  readonly messages: ReadonlyArray<PlacedMessage>;
+  readonly latestPosition: number;
+};
+
+/** A page of a thread read by position, as {@link PositionedPage}. */
+export type PositionedThreadPage = Omit<ThreadPage, "parent" | "replies" | "latestPosition"> & {
+  readonly parent: PlacedMessage;
+  readonly replies: ReadonlyArray<PlacedMessage>;
+  readonly latestPosition: number;
+};
+
+/**
+ * `page` as a page by position, or `undefined` when it is not one: an
+ * older server's answer, with no `latestPosition` or a message with no
+ * position. Such a page fails its load (`ServerApi.ts`), which keeps the
+ * run and the cache as they were.
+ */
+export const positionedPageOf = (page: MessagePage): PositionedPage | undefined => {
+  const { latestPosition, messages } = page;
+  return latestPosition === undefined || !messages.every(isPlaced)
+    ? undefined
+    : { ...page, messages, latestPosition };
+};
+
+/** `page` as a page of a thread by position, or `undefined`, as {@link positionedPageOf}. */
+export const positionedThreadPageOf = (page: ThreadPage): PositionedThreadPage | undefined => {
+  const { latestPosition, parent, replies } = page;
+  return latestPosition === undefined || !isPlaced(parent) || !replies.every(isPlaced)
+    ? undefined
+    : { ...page, parent, replies, latestPosition };
+};
+
+/** The first and last position of a run, or of a stretch of messages. */
+export interface PositionSpan {
+  readonly first: Position;
+  readonly last: Position;
 }
 
 /**
@@ -40,13 +120,17 @@ export interface SequenceSpan {
  * and what kind of read they come from:
  *
  * - `page`: every main-list message in the span, and no plain reply. The
- *   newest page (`[its first message, latestSequence]`), a `before X` page
- *   (`[its first message, X - 1]`), and a page of the cache.
+ *   newest page (`[its first message, latestPosition]`), a page before
+ *   position `X` (`[its first message, X - 1]`), and a page of the cache.
+ *   A page of the server that says nothing is older (`hasMore` false)
+ *   claims from position 1, the channel's start: positions are times, so
+ *   its first message's position never says so itself, and a run that
+ *   starts at 1 knows no older message exists, offline too.
  * - `feed`: every message in the span, replies included, but the deleted
- *   ones hidden. A feed page `after A`: `[A + 1, its last message]` while
- *   more follow, and `[A + 1, latestSequence]` once none do
- *   ({@link feedPageStretch}).
- * - `sent`: the answer to a send (`[s, s]`), the one message saved, so
+ *   ones hidden. A feed page after position `A`: `[A + 1, its last
+ *   message]` while more follow, and `[A + 1, latestPosition]` once none
+ *   do ({@link feedPageStretch}).
+ * - `sent`: the answer to a send (`[p, p]`), the one message saved, so
  *   every message in its span too; but it says nothing of the messages
  *   around it, so it never stands for the channel's history alone (see
  *   {@link joinRun}).
@@ -55,9 +139,9 @@ export interface SequenceSpan {
  * no run.
  */
 export interface MessageStretch {
-  readonly span: SequenceSpan;
+  readonly span: PositionSpan;
   readonly kind: "page" | "feed" | "sent";
-  readonly messages: ReadonlyArray<Message>;
+  readonly messages: ReadonlyArray<PlacedMessage>;
   /**
    * How fresh its messages are: every one holds every change of the
    * channel up to this change number (a page's `latestChange`, read before
@@ -69,73 +153,153 @@ export interface MessageStretch {
   readonly latestChange?: number | undefined;
   /**
    * The newest page loaded in place of a run whose changes are too far
-   * behind to catch up (`maxChangeCatchUpDistance` in `messageLists.ts`):
+   * behind to catch up (`maxChangeCatchUpPages` in `changeCatchUp.ts`):
    * it replaces the run whatever it overlaps ({@link joinRun}).
    */
   readonly fresh?: boolean | undefined;
+  /**
+   * The channel's latest sequence when its largest position was the
+   * span's `last`, read together (a page's `latestSequence` with its
+   * `latestPosition`): set only when the span ends at that largest
+   * position, and for a send's answer its own sequence. See
+   * {@link lastSequenceAfter}.
+   */
+  readonly lastSequence?: Sequence | undefined;
 }
 
 /** Whether a message shows in the main list: every one but a plain reply. */
 export const isMainListMessage = (message: Message) =>
   message.reply === null || message.reply.alsoInChannel;
 
-const firstSequenceOf = (messages: ReadonlyArray<Message>, otherwise: number) =>
-  messages[0]?.sequence ?? otherwise;
+const firstPositionOf = (messages: ReadonlyArray<PlacedMessage>, otherwise: Position) => {
+  const first = messages[0];
+  return first === undefined ? otherwise : positionOf(first);
+};
 
 /**
- * The stretch of the newest page: from its first message to the channel's
- * latest sequence. With `fresh`, it replaces the run whatever it overlaps.
+ * The stretch of the newest page: from its first message (from 1 when
+ * nothing is older) to the channel's largest position. With `fresh`, it
+ * replaces the run whatever it overlaps.
  */
-export const newestPageStretch = (page: MessagePage, fresh = false): MessageStretch => ({
+export const newestPageStretch = (page: PositionedPage, fresh = false): MessageStretch => {
+  const latest = asPosition(page.latestPosition);
+  return {
+    span: {
+      first: page.hasMore ? firstPositionOf(page.messages, positionPlus(latest, 1)) : asPosition(1),
+      last: latest,
+    },
+    kind: "page",
+    messages: page.messages,
+    latestChange: page.latestChange ?? 0,
+    lastSequence: asSequence(page.latestSequence),
+    ...(fresh ? { fresh } : {}),
+  };
+};
+
+/**
+ * The stretch of a page read before position `before`: from its first
+ * message (from 1 when nothing is older) to `before - 1`.
+ */
+export const beforePageStretch = (page: PositionedPage, before: Position): MessageStretch => ({
   span: {
-    first: firstSequenceOf(page.messages, page.latestSequence + 1),
-    last: page.latestSequence,
+    first: page.hasMore ? firstPositionOf(page.messages, before) : asPosition(1),
+    last: positionPlus(before, -1),
   },
   kind: "page",
   messages: page.messages,
   latestChange: page.latestChange ?? 0,
-  ...(fresh ? { fresh } : {}),
-});
-
-/** The stretch of a page read before sequence `before`: from its first message to `before - 1`. */
-export const beforePageStretch = (page: MessagePage, before: number): MessageStretch => ({
-  span: { first: firstSequenceOf(page.messages, before), last: before - 1 },
-  kind: "page",
-  messages: page.messages,
-  latestChange: page.latestChange ?? 0,
 });
 
 /**
- * The stretch of a feed page read after sequence `after`: from `after + 1`
+ * The stretch of a feed page read after position `after`: from `after + 1`
  * to its last message while more follow (`hasMore`), else to the
- * channel's `latestSequence`, read before its rows, since it holds every
+ * channel's `latestPosition`, read before its rows, since it holds every
  * message shown up to there. So messages hidden at the channel's end
- * (deleted, with no reply left) still bring the run to the latest
- * sequence, and the next look, and the person's next send, start from
+ * (deleted, with no reply left) still bring the run to the largest
+ * position, and the next look, and the person's next send, start from
  * there.
  */
-export const feedPageStretch = (page: MessagePage, after: number): MessageStretch => {
-  const lastHeld = page.messages.at(-1)?.sequence ?? after;
+export const feedPageStretch = (page: PositionedPage, after: Position): MessageStretch => {
+  const lastMessage = page.messages.at(-1);
+  const lastHeld = lastMessage === undefined ? after : positionOf(lastMessage);
+  const last = page.hasMore ? lastHeld : asPosition(Math.max(lastHeld, page.latestPosition));
   return {
-    span: {
-      first: after + 1,
-      last: page.hasMore ? lastHeld : Math.max(lastHeld, page.latestSequence),
-    },
+    span: { first: positionPlus(after, 1), last },
     kind: "feed",
     messages: page.messages,
     latestChange: page.latestChange ?? 0,
+    ...(page.hasMore || last !== page.latestPosition
+      ? {}
+      : { lastSequence: asSequence(page.latestSequence) }),
   };
 };
 
 /** The stretch of the answer to a send: the one message saved. */
-export const sentStretch = (message: Message): MessageStretch => ({
-  span: { first: message.sequence, last: message.sequence },
+export const sentStretch = (message: PlacedMessage): MessageStretch => ({
+  span: { first: positionOf(message), last: positionOf(message) },
   kind: "sent",
   messages: [message],
+  lastSequence: asSequence(message.sequence),
 });
 
+/**
+ * The stretch of the answer to a send against `run`, whose `last` was the
+ * channel's largest position when its latest sequence was `lastSequence`:
+ * when the message took the very next sequence, it claims everything from
+ * just past the run's end to its own position, so it joins the run. That
+ * holds: every message saved after that read has a larger sequence, the
+ * send took the next one, so none came between, and the channel's own
+ * messages take positions in the order of their sequences. Slack's history
+ * copied later lands below the link's place, inside the run, as late
+ * inserts. Anything else between (someone's post, a history band
+ * reserved, a try of the same send) breaks the next-sequence test, and
+ * the answer is the one message ({@link sentStretch}), which waits for the
+ * page after the run.
+ */
+export const sentStretchAfter = (
+  run: PositionSpan | undefined,
+  lastSequence: Sequence | undefined,
+  message: PlacedMessage,
+): MessageStretch =>
+  run !== undefined &&
+  lastSequence !== undefined &&
+  message.sequence === lastSequence + 1 &&
+  message.position > run.last
+    ? {
+        ...sentStretch(message),
+        span: { first: positionPlus(run.last, 1), last: positionOf(message) },
+      }
+    : sentStretch(message);
+
+/**
+ * The latest sequence beside a run (`lastSequence` before, the run `run`
+ * before) once `stretch` did `change` and the run is `after`: the
+ * stretch's when the run now ends where the stretch ends and it knows one
+ * (the larger, when the run ended there already); the one before when the
+ * run's end did not move; else `undefined`, since the run's end moved some
+ * other way and nothing says which sequence the channel had at it.
+ */
+export const lastSequenceAfter = (
+  run: PositionSpan | undefined,
+  lastSequence: Sequence | undefined,
+  stretch: Pick<MessageStretch, "span" | "lastSequence">,
+  change: RunChange,
+  after: PositionSpan | undefined,
+): Sequence | undefined => {
+  if (after === undefined) {
+    return undefined;
+  }
+  const kept = change !== "replace" && run?.last === after.last ? lastSequence : undefined;
+  if (stretch.lastSequence !== undefined && after.last === stretch.span.last) {
+    return kept === undefined
+      ? stretch.lastSequence
+      : asSequence(Math.max(kept, stretch.lastSequence));
+  }
+  return kept;
+};
+
 /** Whether `span` lies past `run` with a gap between them: it cannot join the run. */
-export const liesPastRun = (run: SequenceSpan, span: SequenceSpan) => span.first > run.last + 1;
+export const liesPastRun = (run: PositionSpan, span: PositionSpan) => span.first > run.last + 1;
 
 /**
  * What a stretch of messages does to a run:
@@ -160,12 +324,14 @@ export const liesPastRun = (run: SequenceSpan, span: SequenceSpan) => span.first
  * channel's newest messages while the history before it is missing. So it
  * merges where it touches the run and is otherwise left out (`ignore`);
  * the load that follows it brings it with what came before it (see
- * `finishSavedSend` in `messageLists.ts`).
+ * `finishSavedSend` in `messageLists.ts`). Positions are times, so a send
+ * nearly always lies past the run's end with a gap: it waits for that
+ * load.
  */
 export type RunChange = "merge" | "replace" | "ignore";
 
 export const joinRun = (
-  run: SequenceSpan | undefined,
+  run: PositionSpan | undefined,
   incoming: Pick<MessageStretch, "span" | "kind" | "fresh">,
 ): RunChange => {
   const { span } = incoming;
@@ -192,10 +358,10 @@ export const joinRun = (
  * `incoming`: `run` itself when it does not grow.
  */
 export const runAfter = (
-  run: SequenceSpan | undefined,
-  incoming: SequenceSpan,
+  run: PositionSpan | undefined,
+  incoming: PositionSpan,
   change: RunChange,
-): SequenceSpan | undefined => {
+): PositionSpan | undefined => {
   if (change === "replace") {
     return incoming;
   }
@@ -206,7 +372,10 @@ export const runAfter = (
   ) {
     return run;
   }
-  return { first: Math.min(run.first, incoming.first), last: Math.max(run.last, incoming.last) };
+  return {
+    first: asPosition(Math.min(run.first, incoming.first)),
+    last: asPosition(Math.max(run.last, incoming.last)),
+  };
 };
 
 /**
@@ -309,33 +478,35 @@ export const summaryGoesWhole = (
   );
 };
 
-/** The messages of `stretch` in its channel and inside its span, by sequence, each once. */
+/** The messages of `stretch` in its channel and inside its span, by position, each once. */
 export const messagesInSpan = (
   stretch: MessageStretch,
   channelId: string,
-): ReadonlyArray<Message> => {
-  const bySequence = new Map<number, Message>();
+): ReadonlyArray<PlacedMessage> => {
+  const byPosition = new Map<number, PlacedMessage>();
   for (const message of stretch.messages) {
     if (
       message.channelId === channelId &&
-      message.sequence >= stretch.span.first &&
-      message.sequence <= stretch.span.last
+      message.position >= stretch.span.first &&
+      message.position <= stretch.span.last
     ) {
-      bySequence.set(message.sequence, message);
+      byPosition.set(message.position, message);
     }
   }
-  return [...bySequence.values()].toSorted((left, right) => left.sequence - right.sequence);
+  return [...byPosition.values()].toSorted((left, right) => left.position - right.position);
 };
 
 /**
  * Threads: what the app knows of a thread is `[knownFrom, run.last]`, the
- * span in which it holds every reply of that thread. Only `knownFrom` is
- * kept (for the open thread in the state, on the parent's row in the
- * cache), so the knowledge lives as long as the run: a run replaced takes
- * it along, and a stretch that extends the run's `last` (it holds every
- * reply in its span) extends it too. A page of a thread, from the server
- * or the cache, claims a span ({@link threadPageClaim}), and so does a
- * stretch holding replies that joins the run; {@link knowledgeAfterThreadPage}
+ * span in which it holds every reply of that thread, by position as the run
+ * is (within a thread, positions and sequences are in the same order: the
+ * server places a reply after its parent and its earlier replies). Only
+ * `knownFrom` is kept (for the open thread in the state, on the parent's row
+ * in the cache), so the knowledge lives as long as the run: a run replaced
+ * takes it along, and a stretch that extends the run's `last` (it holds every
+ * reply in its span) extends it too. A page of a thread, from the server or
+ * the cache, claims a span ({@link threadPageClaim}), and so does a stretch
+ * holding replies that joins the run; {@link knowledgeAfterThreadPage}
  * decides, the same in the state and in the cache, what either does.
  *
  * Which threads a stretch holding replies is applied to differs, and only
@@ -357,25 +528,49 @@ export const messagesInSpan = (
  * its replies (the cache holds the parent, but not the thread).
  */
 export interface ThreadStretch {
-  readonly parent: Message;
-  readonly replies: ReadonlyArray<Message>;
-  readonly claim: SequenceSpan | undefined;
+  readonly parent: PlacedMessage;
+  readonly replies: ReadonlyArray<PlacedMessage>;
+  readonly claim: PositionSpan | undefined;
   /** How fresh its messages are, as {@link MessageStretch.latestChange}. */
   readonly latestChange?: number | undefined;
 }
 
 /**
- * The span a page of a thread claims, `[f, l]`: `f` is its first reply's
- * sequence, or the parent's sequence + 1 when no older replies exist
- * (`hasMore` false); `l` is its `latestSequence` for the newest page, or
- * `before - 1` for a page read before `before`.
+ * Where an older page of a thread starts: the first reply held. The
+ * server pages a thread by sequence (`before`), as it keeps it; the span
+ * the page claims ends just before the reply's position.
  */
-export const threadPageClaim = (page: ThreadPage, before: number | undefined): SequenceSpan => ({
-  first: page.hasMore
-    ? firstSequenceOf(page.replies, page.parent.sequence + 1)
-    : page.parent.sequence + 1,
-  last: before === undefined ? page.latestSequence : before - 1,
+export interface ThreadCursor {
+  readonly sequence: Sequence;
+  readonly position: Position;
+}
+
+/** The cursor of an older page before `reply` (see {@link ThreadCursor}). */
+export const threadCursorOf = (reply: {
+  readonly sequence: number;
+  readonly position: number;
+}): ThreadCursor => ({
+  sequence: asSequence(reply.sequence),
+  position: asPosition(reply.position),
 });
+
+/**
+ * The span a page of a thread claims, `[f, l]`: `f` is its first reply's
+ * position, or the parent's position + 1 when no older replies exist
+ * (`hasMore` false); `l` is its `latestPosition` for the newest page, or
+ * just before the cursor's reply for a page read before it.
+ */
+export const threadPageClaim = (
+  page: PositionedThreadPage,
+  before: ThreadCursor | undefined,
+): PositionSpan => {
+  const afterParent = positionPlus(positionOf(page.parent), 1);
+  return {
+    first: page.hasMore ? firstPositionOf(page.replies, afterParent) : afterParent,
+    last:
+      before === undefined ? asPosition(page.latestPosition) : positionPlus(before.position, -1),
+  };
+};
 
 /**
  * What a page of a thread claiming `claim` does to `knownFrom`, with the
@@ -391,15 +586,15 @@ export const threadPageClaim = (page: ThreadPage, before: number | undefined): S
  *   is ignored, and the thread asked again.
  */
 export const knowledgeAfterThreadPage = (
-  knownFrom: number | undefined,
-  runLast: number,
-  claim: SequenceSpan,
-): number | undefined => {
+  knownFrom: Position | undefined,
+  runLast: Position,
+  claim: PositionSpan,
+): Position | undefined => {
   if (claim.last >= runLast) {
-    return Math.min(knownFrom ?? claim.first, claim.first);
+    return asPosition(Math.min(knownFrom ?? claim.first, claim.first));
   }
   if (knownFrom !== undefined && knownFrom <= claim.last + 1) {
-    return Math.min(knownFrom, claim.first);
+    return asPosition(Math.min(knownFrom, claim.first));
   }
   return undefined;
 };
@@ -407,40 +602,42 @@ export const knowledgeAfterThreadPage = (
 /**
  * The replies to `parentId` among `messages` that lie in the span the
  * thread is known for, `[from, to]` (`knownFrom` and the run's `last`),
- * by sequence: what a page or a stretch adds to a thread, the same in the
+ * by position: what a page or a stretch adds to a thread, the same in the
  * state and in the cache.
  */
 export const repliesInSpan = (
-  messages: ReadonlyArray<Message>,
+  messages: ReadonlyArray<PlacedMessage>,
   parentId: string,
-  span: SequenceSpan,
-): ReadonlyArray<Message> =>
+  span: PositionSpan,
+): ReadonlyArray<PlacedMessage> =>
   messages
     .filter(
       (message) =>
         message.reply?.parentMessageId === parentId &&
-        message.sequence >= span.first &&
-        message.sequence <= span.last,
+        message.position >= span.first &&
+        message.position <= span.last,
     )
-    .toSorted((left, right) => left.sequence - right.sequence);
+    .toSorted((left, right) => left.position - right.position);
 
 /**
- * Late inserts: a message can be written into a channel below its latest
- * sequence after the app read that part. The Slack history copy does it
- * (`historyBand.ts` in `@zeke/db`): a link reserves a band of sequences
- * below everything live, and copied messages fill it in later, newest
+ * Late inserts: a message can be written into a channel inside or below
+ * the span the app already read. The Slack history copy does it
+ * (`slackHistory.ts` in `@zeke/db`): a link to a channel that already has
+ * messages copies Slack's history among them by time, each copied message
+ * at an even position below the link's place, written later, newest
  * first, each stamped with a change of its own, so the catch-up of
- * changes (`?changedAfter=`) brings them. A run claims every main-list
- * message in its span, so a changed message the app does not hold whose
- * sequence lies inside the run can only be such a late insert: it is
- * added, in the state and in the cache alike, or the run would claim a
- * message it does not hold. So is a plain reply inside the span its
- * thread is known for (`[knownFrom, run.last]`). A main-list message below
- * the run tells only that older messages exist (the run's `hasOlder`):
- * the older pages bring it. Anything else (a plain reply of a thread the
- * app knows nothing of, a message past the run, a deleted one) is left
- * out, as before; a deleted copy inside the span is the cache's
- * tombstone, a rule of its own (`applyChange` in `cacheMessages.ts`).
+ * changes (`?changedAfter=` by position) brings them. A run claims every
+ * main-list message in its span, so a changed message the app does not
+ * hold whose position lies inside the run can only be such a late insert:
+ * it is added, in the state and in the cache alike, or the run would
+ * claim a message it does not hold. So is a plain reply inside the span
+ * its thread is known for (`[knownFrom, run.last]`). A main-list message
+ * below the run tells only that older messages exist (the run's
+ * `hasOlder`): the older pages bring it. Anything else (a plain reply of
+ * a thread the app knows nothing of, a message past the run, a deleted
+ * one, a copy read with no position) is left out; a deleted copy inside
+ * the span is the cache's tombstone, a rule of its own (`applyChange` in
+ * `cacheMessages.ts`).
  *
  * {@link lateMessagePlace} decides it, the same in the state
  * (`withChangedMessagesIn` in `changeCatchUp.ts`) and the cache
@@ -456,22 +653,23 @@ export type LateMessagePlace = "add" | "older" | "ignore";
  * nothing of it, or for a main-list message).
  */
 export const lateMessagePlace = (
-  run: SequenceSpan | undefined,
+  run: PositionSpan | undefined,
   message: Message,
-  threadKnownFrom: number | undefined,
+  threadKnownFrom: Position | undefined,
 ): LateMessagePlace => {
-  if (run === undefined || isDroppedMessage(message)) {
+  if (run === undefined || !isPlaced(message) || isDroppedMessage(message)) {
     return "ignore";
   }
+  const position = positionOf(message);
   const inMainList = isMainListMessage(message);
-  if (message.sequence < run.first) {
+  if (position < run.first) {
     return inMainList ? "older" : "ignore";
   }
-  if (message.sequence > run.last) {
+  if (position > run.last) {
     return "ignore";
   }
   if (inMainList) {
     return "add";
   }
-  return threadKnownFrom !== undefined && message.sequence >= threadKnownFrom ? "add" : "ignore";
+  return threadKnownFrom !== undefined && position >= threadKnownFrom ? "add" : "ignore";
 };

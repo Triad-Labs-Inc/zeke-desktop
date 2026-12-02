@@ -20,13 +20,20 @@ import {
   unusableOnFailure,
 } from "./cacheSql.ts";
 import {
+  asPosition,
   changesKnownAfter,
   changesKnownAfterFeed,
   joinRun,
+  lastSequenceAfter,
   type MessageStretch,
   messagesInSpan,
+  type Position,
+  type PositionSpan,
   runAfter,
-  type SequenceSpan,
+  sentStretchAfter,
+  type Sequence,
+  asSequence,
+  type ThreadCursor,
   type ThreadStretch,
 } from "./messageRuns.ts";
 import type { UnsentMessage } from "./unsentMessages.ts";
@@ -49,9 +56,9 @@ import { toUnsentMessages, unsentQueueQueryFor } from "./unsentRows.ts";
  * it. The tables, layout by layout, are in `cacheMigrations.ts`; the
  * statements on message rows in `cacheMessages.ts`.
  *
- * Runs: each channel row names its current run (`run_id`, a random id)
- * and its span (`run_first`, `run_last`), and how far the channel's changes
- * are known for its rows (`changes_known`, by `changesKnownAfter` and
+ * Runs: each channel row names its current run (`run_id`, a random id) and
+ * its span of positions (`run_first`, `run_last`), and how far the channel's
+ * changes are known for its rows (`changes_known`, by `changesKnownAfter` and
  * `changesKnownAfterFeed` in `messageRuns.ts`, as in the state), and every
  * message row belongs to one run. Reads go through the channel's current run only, so messages
  * of two runs can never be read as one, and only inside its span. A new
@@ -392,7 +399,8 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     ),
     changesKnownOfRuns: database.prepare(changesKnownOfRunsSql),
     runOf: database.prepare(
-      `SELECT run_id AS runId, run_first AS first, run_last AS last, changes_known AS changesKnown
+      `SELECT run_id AS runId, run_first AS first, run_last AS last, changes_known AS changesKnown,
+         run_last_sequence AS lastSequence
        FROM channels WHERE channel_id = ? AND workspace_id = ?`,
     ),
     deleteChannelsOf: database.prepare("DELETE FROM channels WHERE workspace_id = ?"),
@@ -414,7 +422,8 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
        WHERE channels.workspace_id = excluded.workspace_id`,
     ),
     setRun: database.prepare(
-      `UPDATE channels SET run_id = ?, run_first = ?, run_last = ?, changes_known = ?
+      `UPDATE channels SET run_id = ?, run_first = ?, run_last = ?, changes_known = ?,
+         run_last_sequence = ?
        WHERE channel_id = ?`,
     ),
     setChangesKnown: database.prepare("UPDATE channels SET changes_known = ? WHERE channel_id = ?"),
@@ -523,9 +532,10 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
   });
 
   /**
-   * The channel's current run, its span (`undefined` while it is empty)
-   * and how far its changes are known, when the channel is in the
-   * workspace's cached list.
+   * The channel's current run, its span (`undefined` while it is empty),
+   * how far its changes are known, and the latest sequence beside its end
+   * (`run_last_sequence`), when the channel is in the workspace's cached
+   * list.
    */
   const runOf = (
     workspaceId: string,
@@ -533,8 +543,9 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
   ):
     | {
         readonly runId: string;
-        readonly span: SequenceSpan | undefined;
+        readonly span: PositionSpan | undefined;
         readonly changesKnown: number;
+        readonly lastSequence: Sequence | undefined;
       }
     | undefined => {
     const row = statements.runOf.get(channelId, workspaceId);
@@ -544,11 +555,16 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     const runId = textOf(row["runId"]);
     const changesKnown = numberOf(row["changesKnown"]);
     return row["first"] === null || row["last"] === null
-      ? { runId, span: undefined, changesKnown }
+      ? { runId, span: undefined, changesKnown, lastSequence: undefined }
       : {
           runId,
-          span: { first: numberOf(row["first"]), last: numberOf(row["last"]) },
+          span: {
+            first: asPosition(numberOf(row["first"])),
+            last: asPosition(numberOf(row["last"])),
+          },
           changesKnown,
+          lastSequence:
+            row["lastSequence"] === null ? undefined : asSequence(numberOf(row["lastSequence"])),
         };
   };
 
@@ -722,9 +738,20 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
      */
     newestMessages: (workspaceId: string, channelId: string, limit: number) => {
       const run = runOf(workspaceId, channelId);
-      return run === undefined
-        ? undefined
-        : asFreshAs(rows.newestPage(channelId, run.runId, run.span, limit), run.changesKnown);
+      if (run === undefined) {
+        return undefined;
+      }
+      const page = asFreshAs(
+        rows.newestPage(channelId, run.runId, run.span, limit),
+        run.changesKnown,
+      );
+      // The latest sequence beside the run's end comes with a page that ends
+      // there.
+      return page === undefined ||
+        run.lastSequence === undefined ||
+        page.span.last !== run.span?.last
+        ? page
+        : { ...page, lastSequence: run.lastSequence };
     },
 
     /**
@@ -737,12 +764,12 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     },
 
     /**
-     * The `limit` cached main-list messages just before sequence `before`,
+     * The `limit` cached main-list messages just before position `before`,
      * as a stretch ending at `before - 1`; `undefined` when the cached run
      * does not hold `before - 1`, so they would not continue a list that
      * starts at `before`.
      */
-    messagesBefore: (workspaceId: string, channelId: string, before: number, limit: number) => {
+    messagesBefore: (workspaceId: string, channelId: string, before: Position, limit: number) => {
       const run = runOf(workspaceId, channelId);
       return run === undefined
         ? undefined
@@ -763,12 +790,17 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
      * A send's answer is never more than merged (`joinRun`): left out, the
      * next load brings it with the rest.
      */
-    saveMessages: (workspaceId: string, channelId: string, stretch: MessageStretch): SaveOutcome =>
+    saveMessages: (workspaceId: string, channelId: string, asked: MessageStretch): SaveOutcome =>
       inTransaction(database, () => {
         const current = runOf(workspaceId, channelId);
         if (current === undefined) {
           return "no-channel";
         }
+        // A send's answer that took the sequence after the run's end joins it
+        // (`sentStretchAfter`), as in the state.
+        const sent = asked.kind === "sent" ? asked.messages[0] : undefined;
+        const stretch =
+          sent === undefined ? asked : sentStretchAfter(current.span, current.lastSequence, sent);
         const messages = messagesInSpan(stretch, channelId);
         const change = joinRun(current.span, stretch);
         if (change === "ignore") {
@@ -785,7 +817,21 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
             change,
             stretch,
           ) ?? 0;
-        statements.setRun.run(runId, span.first, span.last, changesKnown, channelId);
+        const lastSequence = lastSequenceAfter(
+          current.span,
+          current.lastSequence,
+          stretch,
+          change,
+          span,
+        );
+        statements.setRun.run(
+          runId,
+          span.first,
+          span.last,
+          changesKnown,
+          lastSequence ?? null,
+          channelId,
+        );
         rows.write(runId, span, stretch, messages);
         if (runId !== current.runId) {
           rows.keepNewerSummaries(current.runId, runId, messages);
@@ -803,7 +849,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
       workspaceId: string,
       channelId: string,
       parent: { readonly id: string; readonly sequence: number },
-      before: number | undefined,
+      before: ThreadCursor | undefined,
       limit: number,
     ): ThreadStretch | undefined => {
       const run = runOf(workspaceId, channelId);
@@ -899,7 +945,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
       }),
 
     /** The span of channel `channelId`'s saved run, `undefined` with none (one primary-key read). */
-    runSpanOf: (workspaceId: string, channelId: string): SequenceSpan | undefined =>
+    runSpanOf: (workspaceId: string, channelId: string): PositionSpan | undefined =>
       runOf(workspaceId, channelId)?.span,
 
     /**
@@ -927,7 +973,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
         if (run?.span === undefined) {
           return false;
         }
-        statements.setRun.run(randomUUID(), null, null, 0, channelId);
+        statements.setRun.run(randomUUID(), null, null, 0, null, channelId);
         statements.dropRun.run(run.runId);
         return true;
       }),

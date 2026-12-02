@@ -261,7 +261,7 @@ describe("Unread marks", () => {
           yield* waitForUnread((current) => countIn(current, engine, plans.id) === 2);
           assert.deepStrictEqual(
             world.server.requests.filter((request) =>
-              request.path.endsWith(`/${engine}/channel-sequences`),
+              request.path.split("?")[0]?.endsWith(`/${engine}/channel-sequences`),
             ).length,
             2,
             "the catch-up's, and one for the history line",
@@ -293,7 +293,7 @@ describe("Unread marks", () => {
       };
       const sequencesAsked = () =>
         world.server.requests.filter((request) =>
-          request.path.endsWith(`/${engine}/channel-sequences`),
+          request.path.split("?")[0]?.endsWith(`/${engine}/channel-sequences`),
         ).length;
       yield* run(world, liveWorld, () =>
         Effect.gen(function* () {
@@ -387,7 +387,7 @@ describe("Unread marks", () => {
       const { world, liveWorld, engine, plans, messageRoutes, room } = setup;
       const sequencesAsked = () =>
         world.server.requests.filter((request) =>
-          request.path.endsWith(`/${engine}/channel-sequences`),
+          request.path.split("?")[0]?.endsWith(`/${engine}/channel-sequences`),
         ).length;
       yield* run(world, liveWorld, () =>
         Effect.gen(function* () {

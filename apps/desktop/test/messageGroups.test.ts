@@ -21,6 +21,7 @@ const message = (
   return {
     id: `m-${sequence}`,
     sequence,
+    position: sequence,
     author,
     isOwn: false,
     text: `Message ${sequence}`,

@@ -1,6 +1,7 @@
 import type { WorkspacesView } from "@zeke/shared";
 import { Effect, Random } from "effect";
 import { describe, expect, it } from "vitest";
+import { asPosition } from "../src/main/cache/messageRuns.ts";
 import {
   checkDelayMillis,
   connectionDown,
@@ -178,15 +179,15 @@ describe("Presence", () => {
 
 describe("Typing", () => {
   it("lasts six seconds after the last typing: true, keeping where it started", () => {
-    const first = startTyping([], inGeneral, "grace", 1000, 7);
-    const again = startTyping(first, inGeneral, "grace", 4000, 9);
+    const first = startTyping([], inGeneral, "grace", 1000, asPosition(7));
+    const again = startTyping(first, inGeneral, "grace", 4000, asPosition(9));
     expect(again).toEqual([
       {
         channelId: general,
         parentMessageId: null,
         userId: "grace",
         expiresAt: 10_000,
-        sinceSequence: 7,
+        sincePosition: asPosition(7),
       },
     ]);
     expect(withoutExpired(again, 9999)).toHaveLength(1);
@@ -195,22 +196,22 @@ describe("Typing", () => {
 
   it("ends on typing: false, for that person and channel only", () => {
     const entries = startTyping(
-      startTyping([], inGeneral, "grace", 0, 1),
+      startTyping([], inGeneral, "grace", 0, asPosition(1)),
       inGeneral,
       "linus",
       0,
-      1,
+      asPosition(1),
     );
     expect(typersIn(stopTyping(entries, inGeneral, "grace"), inGeneral, "ada")).toEqual(["linus"]);
   });
 
   it("ends when a message from that person lands after they started", () => {
     const entries = startTyping(
-      startTyping([], inGeneral, "grace", 0, 5),
+      startTyping([], inGeneral, "grace", 0, asPosition(5)),
       inGeneral,
       "linus",
       0,
-      5,
+      asPosition(5),
     );
     expect(
       typersIn(
@@ -222,8 +223,8 @@ describe("Typing", () => {
             [
               null,
               new Map([
-                ["linus", 5],
-                ["grace", 6],
+                ["linus", asPosition(5)],
+                ["grace", asPosition(6)],
               ]),
             ],
           ]),
@@ -233,20 +234,30 @@ describe("Typing", () => {
       ),
     ).toEqual(["linus"]);
     // Not known where they started: only time or typing: false ends it.
-    const unknown = startTyping([], inGeneral, "grace", 0, Number.POSITIVE_INFINITY);
+    const unknown = startTyping([], inGeneral, "grace", 0, asPosition(Number.POSITIVE_INFINITY));
     expect(
-      withoutTypersWhoPosted(unknown, general, new Map([[null, new Map([["grace", 99]])]])),
+      withoutTypersWhoPosted(
+        unknown,
+        general,
+        new Map([[null, new Map([["grace", asPosition(99)]])]]),
+      ),
     ).toEqual(unknown);
   });
 
   it("ends typing only in the text box the message was written in", () => {
-    const entries = startTyping(startTyping([], inGeneral, "grace", 0, 5), inThread, "grace", 0, 5);
+    const entries = startTyping(
+      startTyping([], inGeneral, "grace", 0, asPosition(5)),
+      inThread,
+      "grace",
+      0,
+      asPosition(5),
+    );
     // A reply in the thread (also one sent to the main list too) ends her
     // typing there, not in the channel's own box.
     const afterReply = withoutTypersWhoPosted(
       entries,
       general,
-      new Map([[inThread.parentMessageId, new Map([["grace", 6]])]]),
+      new Map([[inThread.parentMessageId, new Map([["grace", asPosition(6)]])]]),
     );
     expect(typersIn(afterReply, inGeneral, "ada")).toEqual(["grace"]);
     expect(typersIn(afterReply, inThread, "ada")).toEqual([]);
@@ -254,16 +265,16 @@ describe("Typing", () => {
     const afterMessage = withoutTypersWhoPosted(
       entries,
       general,
-      new Map([[null, new Map([["grace", 6]])]]),
+      new Map([[null, new Map([["grace", asPosition(6)]])]]),
     );
     expect(typersIn(afterMessage, inGeneral, "ada")).toEqual([]);
     expect(typersIn(afterMessage, inThread, "ada")).toEqual(["grace"]);
   });
 
   it("keeps typing in a thread apart from typing in the channel, either way", () => {
-    let entries = startTyping([], inGeneral, "grace", 0, 1);
-    entries = startTyping(entries, inThread, "linus", 0, 1);
-    entries = startTyping(entries, inThread, "ada", 0, 1);
+    let entries = startTyping([], inGeneral, "grace", 0, asPosition(1));
+    entries = startTyping(entries, inThread, "linus", 0, asPosition(1));
+    entries = startTyping(entries, inThread, "ada", 0, asPosition(1));
     expect(typersIn(entries, inGeneral, "ada")).toEqual(["grace"]);
     expect(typersIn(entries, inThread, "ada")).toEqual(["linus"]);
     // Grace stopping in the thread she is not typing in ends nothing.
@@ -285,10 +296,16 @@ describe("Typing", () => {
   });
 
   it("never lists the person themselves, and keeps the order they started in", () => {
-    let entries = startTyping([], inGeneral, "linus", 0, 1);
-    entries = startTyping(entries, inGeneral, "ada", 0, 1);
-    entries = startTyping(entries, inGeneral, "grace", 0, 1);
-    entries = startTyping(entries, { channelId: "elsewhere", parentMessageId: null }, "alan", 0, 1);
+    let entries = startTyping([], inGeneral, "linus", 0, asPosition(1));
+    entries = startTyping(entries, inGeneral, "ada", 0, asPosition(1));
+    entries = startTyping(entries, inGeneral, "grace", 0, asPosition(1));
+    entries = startTyping(
+      entries,
+      { channelId: "elsewhere", parentMessageId: null },
+      "alan",
+      0,
+      asPosition(1),
+    );
     expect(typersIn(entries, inGeneral, "ada")).toEqual(["linus", "grace"]);
   });
 });
@@ -304,7 +321,7 @@ describe("The window's view", () => {
     ...newConnection(wanted),
     status: "open",
     presence: new Map([["grace", "online"]]),
-    typing: startTyping([], inGeneral, "grace", 0, 1),
+    typing: startTyping([], inGeneral, "grace", 0, asPosition(1)),
   };
 
   it("shows presence and typing while open, and no token", () => {
