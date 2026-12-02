@@ -1841,8 +1841,8 @@ explained in the file named:
   (`finishThreadLoad`), but leaves the thread `stale`, so the channel's
   next answer loads it too: a saved reply waits, shown, until its open
   thread holds it. A thread the server did not find is never asked
-  for again that way, only when the person opens it again or a page
-  brings its parent (`threadAfterStretch`).
+  for again that way, only when the person opens it again, a page
+  brings its parent (`threadAfterStretch`), or its run is replaced.
 - The open thread is marked seen by the facts that mark a channel read
   (`Unread.watched`, followed through `Unread.followWatched`, so
   `Messages` depends on `Unread` and never the other way); the rules are

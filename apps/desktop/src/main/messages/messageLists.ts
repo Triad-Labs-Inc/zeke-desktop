@@ -49,7 +49,7 @@ import {
   withSummariesKeptFrom,
   withDropped,
 } from "./messageViews.ts";
-import { threadAfterStretch, threadForView, threadWithout } from "./openThread.ts";
+import { type OpenThread, threadAfterStretch, threadForView, threadWithout } from "./openThread.ts";
 import { showsInMainList, unsentRepliesCountsOf } from "./sendQueue.ts";
 import { type StartedThreadLoad, startStaleThreadLoad } from "./threadLists.ts";
 import { withThreadMarksShown } from "./threadSeen.ts";
@@ -794,6 +794,9 @@ const runReaches = (
   return run !== undefined && saved.message.position <= run.last;
 };
 
+/** Whether `thread` has a newest-page load out, or one still to start. */
+const threadLoadsAgain = (thread: OpenThread): boolean => thread.stale || thread.load !== undefined;
+
 /**
  * Whether the list shows `saved`, a saved send waiting to be shown
  * (`savedNotShown` in `Messages`), so its entry may leave: the run on
@@ -828,7 +831,7 @@ export const savedSendShown = (
     thread.parentMessageId !== reply.parentMessageId ||
     thread.status === "deleted" ||
     // Not found, and not asked again: it shows no reply, and never will.
-    (thread.status === "not-found" && !thread.stale && thread.load === undefined)
+    (thread.status === "not-found" && !threadLoadsAgain(thread))
   ) {
     return true;
   }

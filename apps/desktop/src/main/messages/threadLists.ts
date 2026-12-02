@@ -336,17 +336,19 @@ export const finishThreadLoad = (
     // catch-up of changes then reads.
     return [undefined, withThreadParentGone(loaded, started, thread.parent)];
   }
-  // Only a page starts the stale thread's load again: a failure, or a
-  // parent not found, starts nothing (a failed load's caller would not run
-  // it, and the thread would wait with a load out for ever). A newest page
-  // that failed leaves the thread `stale`, whatever it was when the load
-  // started (starting a load clears it), so it loads again at the next
-  // trigger of `retry` (the window's focus, a live open or passed check)
-  // or at the channel's next answer (`startStaleThreadLoad` there): a
-  // saved reply waiting to be shown (`savedSendShown`) waits for this
-  // thread, and a load that failed after the run was replaced would
-  // otherwise leave it waiting for the focus or the live check alone.
-  const settle = outcome.kind === "loaded" ? startStaleThreadLoad : noLoad;
+  // A failure starts nothing (a failed load's caller would not run it,
+  // and the thread would wait with a load out for ever). It leaves the
+  // thread `stale`, whatever it was when the load started (starting a
+  // load clears it), so it loads again at the next trigger of `retry`
+  // (the window's focus, a live open or passed check) or at the channel's
+  // next answer (`startStaleThreadLoad` there): a saved reply waiting to
+  // be shown (`savedSendShown`) waits for this thread, and a load that
+  // failed after the run was replaced would otherwise leave it waiting
+  // for the focus or the live check alone. A page, or a parent not found
+  // while the run was replaced (its load was read before), starts the
+  // stale load now; the load it starts clears `stale`, so a second not
+  // found starts nothing.
+  const settle = outcome.kind === "failed" ? noLoad : startStaleThreadLoad;
   if (started.older) {
     return settle({
       ...loaded,
@@ -362,7 +364,7 @@ export const finishThreadLoad = (
     thread: {
       ...thread,
       load: undefined,
-      stale: outcome.kind === "failed" ? true : thread.stale,
+      stale: thread.stale || outcome.kind === "failed",
       status:
         outcome.kind === "loaded"
           ? "loaded"
