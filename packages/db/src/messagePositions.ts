@@ -330,6 +330,13 @@ export const evenPositions = (
  * position of the channel goes back to null and the progress to the
  * start. Nothing reads a channel's positions before it is ready, so
  * that is safe, and the next run places them all.
+ * The restart's cost, as the mend's below: it clears every position of the channel in one transaction
+ * under the channel's lock, so a large channel's sends wait for that
+ * update. It is rare (a rollback, a deploy overlap, a copy deleted
+ * mid-backfill). The reset stays locked because making the channel not
+ * ready first and clearing in unlocked batches would leave the backfill a
+ * mix of old positions and nulls, the hazard a copied history had, unless
+ * a clearing phase were added.
  *
  * One runner per channel: a lease in `message_position_backfills`, which
  * every batch checks first and moves on, so a runner whose lease ran out
@@ -811,7 +818,8 @@ const runPositionBatch = (
  * than a batch was written since, it saves what it placed and lets the
  * unlocked batches go on; a row neither pass can place (a copy deleted
  * after the first pass went by its rows) starts the channel again
- * (`restarted`, see the top).
+ * (`restarted`, see the top), clearing every position of the channel
+ * under its lock.
  */
 const finishPositions = (
   claim: PositionClaim,
@@ -950,14 +958,46 @@ const lockCopies = (
 const mendProbes = 1000;
 
 /**
- * Mends the ready channels that have rows with no position (see the top):
- * found by a walk over the distinct channels of
- * `messages_position_missing_idx`, one probe per channel that has such
- * rows (at most {@link mendProbes} a run), and each made not ready in one
- * transaction: the channel row locked for update and checked again, its
- * copies' rows locked, every position of its messages and copies back to
- * null, `positions_ready` false and any progress row deleted. The backfill
- * then places it from the start. Answers how many it mended.
+ * The walk that finds the channels with rows that have no position: one
+ * probe of `messages_position_missing_idx` per such channel, in channel
+ * order, ready or not, at most {@link mendProbes}; then only the ready
+ * ones are kept. Exported for the plan test.
+ */
+export const mendWalkStatement = (onlyWorkspaceIds: ReadonlyArray<string> | undefined) =>
+  sql`with recursive missing(channel_id, step) as (
+      (select channel_id, 1 from ${messages} where position is null
+        order by channel_id limit 1)
+      union all
+      select (select next.channel_id from ${messages} as next
+          where next.position is null and next.channel_id > missing.channel_id
+          order by next.channel_id limit 1),
+        missing.step + 1
+      from missing
+      where missing.channel_id is not null and missing.step < ${mendProbes}
+    )
+    select channel.id, channel.workspace_id
+    from missing
+    join ${channels} as channel on channel.id = missing.channel_id
+    where channel.positions_ready and ${onlyIn(onlyWorkspaceIds)}`;
+
+/**
+ * Mends the ready channels that have rows with no position (see the top).
+ * The walk ({@link mendWalkStatement}) visits every channel with rows
+ * missing a position, ready or not, at most {@link mendProbes} a run, so
+ * while many channels wait for the backfill a ready one may only be found
+ * in a later run. Each one found is made not ready in one transaction:
+ * the channel row locked for update and checked again, its copies' rows
+ * locked, every position of its messages and copies back to null,
+ * `positions_ready` false and any progress row deleted. The backfill then
+ * places it from the start. Answers how many it mended.
+ *
+ * Its cost: it clears every position of the channel in one transaction
+ * under the channel's lock, so a large channel's sends wait for that
+ * update. It is rare (a rollback, a deploy overlap, a copy deleted
+ * mid-backfill). The reset stays locked because making the channel not
+ * ready first and clearing in unlocked batches would leave the backfill a
+ * mix of old positions and nulls, the hazard a copied history had, unless
+ * a clearing phase were added.
  */
 export const mendChannelsMissingPositions = (
   onlyWorkspaceIds: ReadonlyArray<string> | undefined,
@@ -966,21 +1006,7 @@ export const mendChannelsMissingPositions = (
     const drizzle = drizzleOf(yield* Database);
     const broken = yield* drizzle
       .execute<{ readonly id: string; readonly workspace_id: string }>(
-        sql`with recursive missing(channel_id, step) as (
-            (select channel_id, 1 from ${messages} where position is null
-              order by channel_id limit 1)
-            union all
-            select (select next.channel_id from ${messages} as next
-                where next.position is null and next.channel_id > missing.channel_id
-                order by next.channel_id limit 1),
-              missing.step + 1
-            from missing
-            where missing.channel_id is not null and missing.step < ${mendProbes}
-          )
-          select channel.id, channel.workspace_id
-          from missing
-          join ${channels} as channel on channel.id = missing.channel_id
-          where channel.positions_ready and ${onlyIn(onlyWorkspaceIds)}`,
+        mendWalkStatement(onlyWorkspaceIds),
         "objects",
       )
       .pipe(Effect.mapError(toDatabaseError));

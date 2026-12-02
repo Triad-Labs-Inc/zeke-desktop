@@ -21,6 +21,7 @@ import {
   inTransaction,
   toDatabaseError,
 } from "./Database.ts";
+import { tsMicros } from "./historyBand.ts";
 import {
   channelMembers,
   channels,
@@ -51,9 +52,7 @@ import {
   workspaces,
   messageReactions,
 } from "./schema.ts";
-import { tsMicros } from "./historyBand.ts";
 import { maxSlackHistoryHolds } from "./slackHistory.ts";
-
 import { lockSlackOf } from "./slackLock.ts";
 import { addToGeneralChannel, peopleKey, restoreConversations } from "./workspaces.ts";
 
@@ -76,8 +75,17 @@ const testPositionOf = (channelId: string, n: SQL) =>
           where channel_id = ${channelId}::uuid) as latest
       where channel.id = ${channelId}::uuid)`;
 
-/** A Slack `ts` in microseconds (`tsMicros`), for tests that check copied positions. */
-export const slackTsMicrosForTests = (ts: string) => tsMicros(ts) ?? 0n;
+/**
+ * A Slack `ts` in microseconds (`tsMicros`), for tests that check copied
+ * positions; throws on one not of Slack's shape. For tests only.
+ */
+export const slackTsMicrosForTests = (ts: string) => {
+  const micros = tsMicros(ts);
+  if (micros === undefined) {
+    throw new Error(`Not a Slack ts: ${ts}`);
+  }
+  return micros;
+};
 
 /**
  * How rows (in sequence order) stand against the positions' rule of a

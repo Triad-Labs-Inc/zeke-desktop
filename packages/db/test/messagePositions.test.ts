@@ -22,6 +22,7 @@ import {
   copiedPositions,
   largestPositionStatement,
   livePositionSql,
+  mendWalkStatement,
   outsideBandStatement,
 } from "../src/messagePositions.ts";
 import {
@@ -660,6 +661,11 @@ describe("the positions backfill", () => {
           assert.include(next, `"Index Name":"messages_channel_id_position_key"`);
           assert.include(next, `"Scan Direction":"Backward"`);
           assert.include(batch, `"Index Name":"messages_position_missing_idx"`);
+          // The mend's walk: one probe of the partial index per channel.
+          const walk = yield* plan(mendWalkStatement([team.workspaceId])).pipe(
+            Effect.mapError(toDatabaseError),
+          );
+          assert.include(walk, `"Index Name":"messages_position_missing_idx"`);
         }),
       ),
     planTestTimeout,
