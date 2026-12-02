@@ -4,6 +4,7 @@ import { userEvent } from "@testing-library/user-event";
 import type {
   ChannelsViewEncoded,
   MembersViewEncoded,
+  SlackViewEncoded,
   WorkspaceRole,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
@@ -419,10 +420,57 @@ describe("The channel actions menu", () => {
   });
 });
 
+/** The Analytical Engine connected to Slack, or not. */
+const slackView = (connected: boolean): SlackViewEncoded => ({
+  _tag: "SlackView",
+  workspace: {
+    accountId: adaAccount.id,
+    workspaceId: engineId,
+    status: "loaded",
+    connection: {
+      available: true,
+      workspace: connected
+        ? {
+            teamName: "Example Team",
+            status: "connected",
+            connectedByName: "Grace",
+            connectedAt: "2026-11-20T10:00:00.000Z",
+            disconnectedBy: null,
+          }
+        : null,
+      account: null,
+    },
+    connecting: "idle",
+    canRetryFinish: false,
+    connectingPurpose: "own",
+    disconnecting: false,
+    disconnectingAccount: false,
+    refreshing: false,
+    refreshFailure: null,
+    disconnectAccountFailure: null,
+    people: null,
+    channels: null,
+  },
+  notice: null,
+});
+
 /** Opens the Create channel dialog from the sidebar. */
 const openCreate = async (user: ReturnType<typeof userEvent.setup>) => {
   await user.click(await within(sidebar()).findByRole("button", { name: "Create channel" }));
   return screen.findByRole("dialog", { name: "Create channel" });
+};
+
+/** Opens Create channel as `role`, in a workspace connected to Slack or not. */
+const createDialogFor = async (role: WorkspaceRole, connected: boolean) => {
+  stubZeke({
+    view: oneAccount,
+    workspaces: workspacesAs(role),
+    channels: channelsView(),
+    slack: slackView(connected),
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  return openCreate(user);
 };
 
 describe("Create channel", () => {
@@ -496,6 +544,28 @@ describe("Create channel", () => {
     expect((await within(dialog).findByRole("alert")).textContent).toBe(taken);
     expect(screen.getByRole("dialog", { name: "Create channel" })).toBeTruthy();
     expect(field instanceof HTMLInputElement && field.value).toBe("plans");
+  });
+
+  describe("in a workspace connected to Slack", () => {
+    it("says the channel stays in Zeke, and where an admin links it", async () => {
+      const dialog = await createDialogFor("admin", true);
+      expect(dialog.textContent).toContain(
+        "This channel is only in Zeke. To sync it with a Slack channel, link it in Settings › Slack.",
+      );
+    });
+
+    it("tells a member that an owner or admin can sync it", async () => {
+      const dialog = await createDialogFor("member", true);
+      expect(dialog.textContent).toContain(
+        "This channel is only in Zeke. An owner or admin can sync it with a Slack channel.",
+      );
+      expect(dialog.textContent).not.toContain("Settings › Slack");
+    });
+
+    it("says nothing of Slack when the workspace is not connected", async () => {
+      const dialog = await createDialogFor("owner", false);
+      expect(dialog.textContent).not.toContain("Slack");
+    });
   });
 });
 

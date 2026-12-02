@@ -107,6 +107,7 @@ export function AppShell() {
               pages={pages}
               live={live}
               unread={unread}
+              slack={slack}
             />
             {settingsOpen ? (
               <SettingsSidebar
