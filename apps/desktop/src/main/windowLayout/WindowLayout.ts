@@ -110,7 +110,7 @@ export class WindowLayout extends Context.Service<
 
       return WindowLayout.of({
         layout: Ref.get(current),
-        rememberBounds: (bounds) => change((layout) => ({ ...layout, bounds: { ...bounds } })),
+        rememberBounds: (bounds) => change((layout) => ({ ...layout, bounds })),
         setSidebarWidth: (width) =>
           change((layout) => ({ ...layout, sidebarWidth: clampSidebarWidth(width) })),
       });

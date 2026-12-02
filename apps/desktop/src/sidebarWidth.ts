@@ -30,9 +30,13 @@ export const clampSidebarWidth = (width: number): number =>
 
 const sidebarWidthFlag = "--zeke-sidebar-width=";
 
-/** The argument the main process adds to the page's `process.argv`. */
-export const sidebarWidthArgument = (width: number) =>
-  `${sidebarWidthFlag}${clampSidebarWidth(width)}`;
+/**
+ * The argument the main process adds to the page's `process.argv`, for a
+ * width `WindowLayout` already holds within the limits. It is fixed when
+ * the window opens: a page that reloads starts at that width again, which
+ * only a development run can do.
+ */
+export const sidebarWidthArgument = (width: number) => `${sidebarWidthFlag}${width}`;
 
 /** The width named in `argv`, held within the limits; missing or unreadable is the default. */
 export const sidebarWidthFromArguments = (argv: ReadonlyArray<string>): number => {

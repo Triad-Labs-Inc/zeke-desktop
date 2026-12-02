@@ -36,10 +36,12 @@ import { draftPlaceOf } from "../lib/useAttachments.ts";
 import { type ComposerMentions, noComposerMentions } from "./mention-picker.tsx";
 import { ListReactionPicker, ListReactionTooltip, useListReacting } from "./message-reactions.tsx";
 import { SlackProfiles } from "./slack-profile.tsx";
+import { cn } from "../lib/utils.ts";
 import { DeleteMessageDialog, useListDeleting } from "./message-delete.tsx";
 import { EditBoxContext, useListEditing } from "./message-edit.tsx";
 import {
   CouldNotLoadMessages,
+  messageListClass,
   MessageRows,
   OlderMessages,
   offersNoThread,
@@ -469,7 +471,7 @@ function ThreadStatus({
         {children}
       </div>
       {unsent.rows.length === 0 ? null : (
-        <ol aria-label="Replies" className="pb-4 text-message">
+        <ol aria-label="Replies" className={cn("pb-4", messageListClass)}>
           <UnsentRows
             viewerId={unsent.entry.accountId}
             rows={unsent.rows}
@@ -604,7 +606,7 @@ function ThreadReplies({
                 <MessageBarContext value={bar}>
                   {/* Each list that can hold the edit box reads it from here. */}
                   <EditBoxContext value={place}>
-                    <ol className="text-message">
+                    <ol className={messageListClass}>
                       <MessageRows
                         messages={[parent]}
                         // The panel draws no day lines: each time says its day.
@@ -646,7 +648,7 @@ function ThreadReplies({
               itself, so the first reply sits 12 under the count, as the
               count does under the message. */}
                   <EditBoxContext value={place}>
-                    <ol aria-label="Replies" className="text-message">
+                    <ol aria-label="Replies" className={messageListClass}>
                       <MessageRows
                         messages={thread.replies}
                         days="in-times"

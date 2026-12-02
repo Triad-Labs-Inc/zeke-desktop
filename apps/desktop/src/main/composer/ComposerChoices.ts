@@ -18,12 +18,12 @@ import type { SelectionFile } from "../workspaces/SelectionFile.ts";
  * the root of the user-data folder, beside `appearance.json` and
  * `mac-options.json`, and hold nothing of an account's.
  *
- * The row is hidden until the person shows it ("Aa"). Before 0.1.10 it
- * was shown until hidden, and every file written then holds
- * `formattingShown: true` whether or not the person ever pressed "Aa", so
- * the file also says whether the row's state is the person's own choice
- * (`formattingChosen`): only then does `formattingShown` count. A file
- * from before it counts only a `false`, which was always a choice. A file that is there but
+ * The row is hidden until the person shows it ("Aa"). It shows only when
+ * the file says both `formattingChosen: true` and `formattingShown: true`.
+ * Before 0.1.10 the row was shown until hidden, and every file written
+ * then holds `formattingShown: true` whether or not the person ever
+ * pressed "Aa", so `formattingChosen` (written with every press) is what
+ * says the person chose it. A file that is there but
  * cannot be read or decoded (a disk error, a newer app's layout) means
  * the defaults for the run and is never overwritten on Zeke's own
  * initiative, like `mac-options.json`: only the person's next change
@@ -147,16 +147,6 @@ const defaultChoices: Choices = {
 };
 
 /**
- * Whether the row shows, from the file's two keys: the person's choice
- * when they made one with "Aa"; a `false` from before `formattingChosen`,
- * which was always a choice (the row was shown until hidden); else hidden.
- */
-export const formattingShownOf = (contents: {
-  readonly formattingShown: boolean;
-  readonly formattingChosen?: boolean;
-}): boolean => contents.formattingChosen === true && contents.formattingShown;
-
-/**
  * `recent` with `emoji` first, each emoji once, at most
  * `recentEmojiLimit`: the oldest falls off.
  */
@@ -182,9 +172,11 @@ const readChoices = (file: ComposerChoicesFile["Service"]) =>
       yield* Effect.logWarning("The message box's choices file was unreadable; it is ignored.");
       return defaultChoices;
     }
+    // Only a press of "Aa" makes the row's state a choice (see the top).
+    const chosen = contents.value.formattingChosen === true;
     return {
-      formattingShown: formattingShownOf(contents.value),
-      formattingChosen: contents.value.formattingChosen === true || !contents.value.formattingShown,
+      formattingShown: chosen && contents.value.formattingShown,
+      formattingChosen: chosen,
       recentEmoji: contents.value.recentEmoji.filter(isRecentEmoji).slice(0, recentEmojiLimit),
       reactionUses: (contents.value.reactionUses ?? [])
         .filter(isReactionUse)

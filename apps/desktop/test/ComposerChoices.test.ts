@@ -3,7 +3,6 @@ import { type ComposerChoicesView, recentEmojiLimit } from "@zeke/shared";
 import { Effect, Layer, Logger } from "effect";
 import { IpcChannel } from "../src/ipc.ts";
 import {
-  formattingShownOf,
   ComposerChoices,
   ComposerChoicesFile,
   ComposerChoicesListener,
@@ -156,10 +155,8 @@ describe("ComposerChoices", () => {
         yield* Effect.gen(function* () {
           yield* (yield* ComposerChoices).rememberEmoji("🎉");
         }).pipe(Effect.provide(older.layer));
-        assert.include(
-          older.file.contents ?? "",
-          '"formattingShown":false,"formattingChosen":false',
-        );
+        const written: unknown = JSON.parse(older.file.contents ?? "{}");
+        assert.deepInclude(written, { formattingShown: false, formattingChosen: false });
       }),
   );
 
@@ -184,14 +181,6 @@ describe("ComposerChoices", () => {
       assert.isFalse((yield* viewOf.pipe(Effect.provide(hidden.layer))).formattingShown);
     }),
   );
-
-  it("reads the row's state from the file's two keys", () => {
-    assert.isFalse(formattingShownOf({ formattingShown: true }));
-    assert.isFalse(formattingShownOf({ formattingShown: false }));
-    assert.isTrue(formattingShownOf({ formattingShown: true, formattingChosen: true }));
-    assert.isFalse(formattingShownOf({ formattingShown: false, formattingChosen: true }));
-    assert.isFalse(formattingShownOf({ formattingShown: true, formattingChosen: false }));
-  });
 
   it.effect("keeps a change for the run when it cannot be written", () =>
     Effect.gen(function* () {

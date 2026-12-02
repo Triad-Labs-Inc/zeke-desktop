@@ -121,7 +121,7 @@ import { Unread } from "./unread/Unread.ts";
 import { makeUnreadIpcHandlers, type UnreadIpcHandlers } from "./unread/unreadIpc.ts";
 import { startUpdates } from "./updates/electronServices.ts";
 import { windowFrameFor } from "./windowFrame.ts";
-import { startWindowLayout } from "./windowLayout/electronServices.ts";
+import { startWindowLayout, type WindowLayoutStarted } from "./windowLayout/electronServices.ts";
 import { electronWorkspacesListener } from "./workspaces/electronServices.ts";
 import { nodeSelectionFile } from "./workspaces/SelectionFile.ts";
 import { Workspaces } from "./workspaces/Workspaces.ts";
@@ -164,36 +164,22 @@ let quitting = false;
 let installingUpdate = false;
 
 /**
- * The narrowest and shortest window: the rail (60), the sidebar at its
- * default (300), a message list of 324 and an open thread's panel (400)
- * side by side. A sidebar dragged wider takes from the message list.
- */
-const windowMinimumSize = { width: 1084, height: 600 } as const;
-
-/** What a new window needs from the window's layout (`windowLayout/electronServices.ts`). */
-interface WindowLayoutOptions {
-  windowOptions(minimum: typeof windowMinimumSize): {
-    bounds: { x: number; y: number; width: number; height: number };
-    pageArgument: string;
-  };
-  follow(window: BrowserWindow): void;
-}
-
-/**
  * Builds the app's window. `isKeepRunningOn` is "Keep Zeke running when the
  * window is closed", asked at each close, so the switch applies at once.
  * It opens where it was last, or filling the screen the first time
  * (`windowLayout/windowBounds.ts`), and remembers where it goes.
  */
-const createWindow = (isKeepRunningOn: () => boolean, windowLayout: WindowLayoutOptions) =>
+const createWindow = (
+  isKeepRunningOn: () => boolean,
+  windowLayout: Pick<WindowLayoutStarted, "windowOptions" | "follow">,
+) =>
   Effect.sync(() => {
     // macOS hides its title bar and tells the page; elsewhere this adds nothing.
     const frame = windowFrameFor(process.platform);
-    const layout = windowLayout.windowOptions(windowMinimumSize);
+    // Where it was last, or filling the screen the first time, and its minimum size.
+    const layout = windowLayout.windowOptions();
     const mainWindow = new BrowserWindow({
       ...layout.bounds,
-      minWidth: windowMinimumSize.width,
-      minHeight: windowMinimumSize.height,
       title: "Zeke",
       // Hidden until the page has painted, so the empty white window never flashes.
       show: false,

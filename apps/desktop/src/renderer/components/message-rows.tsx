@@ -804,7 +804,13 @@ const MessageRow = memo(function MessageRow({
   // A message with files and no text draws no line of text.
   const showsText = text !== "" || pendingText !== null || edited !== null;
   const estimatedHeight =
-    (startsNew ? (dayLabel !== null ? 124 : 86) : dayLabel !== null ? 94 : startsGroup ? 56 : 22) -
+    (startsNew
+      ? (dayLabel !== null ? 112 : 74) + messageGroupGap
+      : dayLabel !== null
+        ? 82 + messageGroupGap
+        : startsGroup
+          ? 44 + messageGroupGap
+          : 22) -
     (showsText || isEditing ? 0 : 22) +
     filesHeight +
     slackFilesHeightOf(slackFileCount) +
@@ -840,12 +846,12 @@ const MessageRow = memo(function MessageRow({
       {/* The band of a message whose thread is open reaches over the row's
           padding, edge to edge, and leaves the day above out. It has 6
           pixels of its own above and below the message; a group's gap
-          stays outside it, the same 12 pixels in all (`message-gap` in
-          styles.css). */}
+          stays outside it, the same 12 pixels in all
+          ({@link messageGroupGap}). */}
       <div
         className={cn(
           "relative flex gap-3",
-          startsGroup && (onBand ? "mt-1.5" : "pt-message-gap"),
+          startsGroup && (onBand ? "mt-1.5" : "pt-3"),
           onBand && "-mx-6 bg-thread-tint px-6",
           isEditing ? "py-2" : threadIsOpen && "py-1.5",
           deleting && "opacity-60",
@@ -1224,6 +1230,22 @@ const slackNotSentHeight = 28;
 const noIds: ReadonlyArray<string> = [];
 
 /**
+ * The gap above the first message of an author's group, `pt-3` on the
+ * row. The hover background starts 6 pixels into it (`top-1.5`), and an
+ * open thread's band takes 6 of it as its own padding (`mt-1.5` with
+ * `py-1.5`): change those classes with it. The rows' estimates add it.
+ */
+const messageGroupGap = 12;
+
+/**
+ * The class of every list of message rows (the main list, the thread
+ * panel's parent, replies and unsent replies): a message's text is 15 on
+ * 22 (`--text-message` in `styles.css`), where the rest of the window
+ * keeps the body's 14.
+ */
+export const messageListClass = "text-message";
+
+/**
  * The height of {@link ReactionPills} in one line: 6 pixels above it and
  * its 26-pixel pills. Many reactions in a narrow column wrap, taller.
  */
@@ -1475,9 +1497,9 @@ const DeletedRow = memo(function DeletedRow({
 }) {
   const hasThreadLine =
     openThreadId !== null && (replyCount > 0 || unsentWaiting + unsentNotSent > 0);
-  // 20 above the group, the 32-pixel line, a day's 38, the line under it.
+  // The group's gap above, the 32-pixel line, a day's 38, the line under it.
   const estimatedHeight =
-    44 + (dayLabel !== null ? 38 : 0) + (hasThreadLine ? threadLineHeight : 0);
+    messageGroupGap + 32 + (dayLabel !== null ? 38 : 0) + (hasThreadLine ? threadLineHeight : 0);
   return (
     <li
       data-message-id={messageId}
@@ -1490,7 +1512,7 @@ const DeletedRow = memo(function DeletedRow({
       <div
         className={cn(
           "flex gap-3",
-          threadIsOpen ? "-mx-6 mt-1.5 bg-thread-tint px-6 py-1.5" : "pt-message-gap",
+          threadIsOpen ? "-mx-6 mt-1.5 bg-thread-tint px-6 py-1.5" : "pt-3",
         )}
       >
         <span
@@ -1612,7 +1634,7 @@ const UnsentRow = memo(function UnsentRow({
   const reasonId = useId();
   return (
     <li data-status={status} className="px-6">
-      <div className={cn("flex gap-3", startsGroup && "pt-message-gap")}>
+      <div className={cn("flex gap-3", startsGroup && "pt-3")}>
         {startsGroup ? (
           <InitialAvatar userId={authorId} name={authorName} />
         ) : (

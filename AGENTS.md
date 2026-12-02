@@ -773,7 +773,7 @@ UI SDK traps:
 On macOS the window hides its title bar (`titleBarStyle: "hidden"`): the
 columns reach the top and the traffic lights sit over a strip at the top
 of the rail and the sidebar (`app-shell.tsx`). Every other platform keeps
-the native frame and gets no option and no argument at all
+the native frame and gets no title bar option and no title bar argument
 (`windowFrameFor` in `src/main/windowFrame.ts`). The traps:
 
 - The page learns its title bar from a command-line argument

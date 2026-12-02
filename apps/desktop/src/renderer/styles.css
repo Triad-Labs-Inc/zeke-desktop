@@ -215,13 +215,6 @@
    */
   --text-message: 15px;
   --text-message--line-height: 22px;
-  /*
-   * The gap above the first message of an author's group (message-rows.tsx).
-   * The hover background starts 6 pixels above the message, and the band
-   * of an open thread has 6 pixels of its own: both are worked out from
-   * this 12 there, so change them together.
-   */
-  --spacing-message-gap: 12px;
   --color-away: var(--away);
   --color-avatar-1: var(--avatar-1);
   --color-avatar-2: var(--avatar-2);

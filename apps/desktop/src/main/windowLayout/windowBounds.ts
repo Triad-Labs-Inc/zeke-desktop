@@ -1,3 +1,5 @@
+import { sidebarDefaultWidth } from "../../sidebarWidth.ts";
+
 /**
  * Where the window opens, as pure rules over the displays Electron reports
  * (`screen` in `electronServices.ts`), so tests need no Electron.
@@ -39,6 +41,17 @@ export interface MinimumSize {
   readonly width: number;
   readonly height: number;
 }
+
+/**
+ * The narrowest and shortest window: the rail (60), the sidebar at its
+ * default (`sidebarDefaultWidth`, 300), a message list of 324 and an open
+ * thread's panel (400) side by side. A sidebar dragged wider takes from
+ * the message list.
+ */
+export const windowMinimumSize: MinimumSize = {
+  width: 60 + sidebarDefaultWidth + 324 + 400,
+  height: 600,
+};
 
 const within = (value: number, low: number, high: number) =>
   Math.min(Math.max(value, low), Math.max(low, high));

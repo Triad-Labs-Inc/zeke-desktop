@@ -49,21 +49,19 @@ export const sidebarWidthAfterKey = (
 
 export interface SidebarWidth {
   readonly width: number;
-  /** Shows `width`, held within the limits, without remembering it (during a drag). */
-  readonly show: (width: number) => void;
   /** Shows `width`, held within the limits, and remembers it on this computer. */
   readonly commit: (width: number) => void;
 }
 
 /** The sidebar's width for the app shell; see the top of this file. */
 export function useSidebarWidth(): SidebarWidth {
-  const [width, setWidth] = useState(() => clampSidebarWidth(window.zeke.sidebarWidth));
-  const show = useCallback((next: number) => setWidth(clampSidebarWidth(next)), []);
+  // The preload has already held it within the limits.
+  const [width, setWidth] = useState(() => window.zeke.sidebarWidth);
   const commit = useCallback((next: number) => {
     const held = clampSidebarWidth(next);
     setWidth(held);
     // A width the main process could not write still holds for the run.
     void window.zeke.setSidebarWidth(held).catch(() => {});
   }, []);
-  return { width, show, commit };
+  return { width, commit };
 }

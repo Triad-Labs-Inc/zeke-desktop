@@ -2,7 +2,7 @@ import { type BrowserWindow, type Display, screen } from "electron";
 import { Context, Effect, Layer } from "effect";
 import { sidebarWidthArgument } from "../../sidebarWidth.ts";
 import { nodeTextFile } from "../workspaces/SelectionFile.ts";
-import { type DisplayArea, initialWindowBounds, type MinimumSize } from "./windowBounds.ts";
+import { type DisplayArea, initialWindowBounds, windowMinimumSize } from "./windowBounds.ts";
 import { WindowLayout, WindowLayoutFile } from "./WindowLayout.ts";
 import { makeWindowLayoutIpcHandlers } from "./windowLayoutIpc.ts";
 
@@ -43,34 +43,53 @@ export const startWindowLayout = (filePath: string) =>
       Effect.provideService(WindowLayout, windowLayout),
     );
 
-    /** The bounds a new window opens with, and the sidebar's width for its page. */
-    const windowOptions = (minimum: MinimumSize) => {
+    /**
+     * What a new window opens with: its bounds and minimum size, spread
+     * into the `BrowserWindow` options, and the sidebar's width for its
+     * page's `additionalArguments`.
+     */
+    const windowOptions = () => {
       const layout = Effect.runSync(windowLayout.layout);
       return {
-        bounds: initialWindowBounds({
-          saved: layout.bounds,
-          displays: screen.getAllDisplays().map(displayArea),
-          primary: displayArea(screen.getPrimaryDisplay()),
-          minimum,
-        }),
+        bounds: {
+          ...initialWindowBounds({
+            saved: layout.bounds,
+            displays: screen.getAllDisplays().map(displayArea),
+            primary: displayArea(screen.getPrimaryDisplay()),
+            minimum: windowMinimumSize,
+          }),
+          minWidth: windowMinimumSize.width,
+          minHeight: windowMinimumSize.height,
+        },
         pageArgument: sidebarWidthArgument(layout.sidebarWidth),
       };
     };
 
     /**
-     * Remembers `window`'s normal bounds (its size out of full screen or
-     * maximised) and their display, once it has been still for a moment,
-     * and at once when it closes.
+     * Remembers `window`'s bounds and their display, once it has been
+     * still for a moment, and at once when it closes: only while it is an
+     * ordinary window, not minimised, maximised (zoomed) or full screen,
+     * so what is kept is always a size the person had on screen. A window
+     * that fills the screen may count as zoomed on macOS; it then keeps
+     * what was remembered before (or nothing, and fills it again).
      */
     const follow = (window: BrowserWindow) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const remember = () => {
         clearTimeout(timer);
         timer = undefined;
-        if (window.isDestroyed() || window.isMinimized()) {
+        if (
+          window.isDestroyed() ||
+          window.isMinimized() ||
+          window.isMaximized() ||
+          window.isFullScreen()
+        ) {
           return;
         }
-        const bounds = window.getNormalBounds();
+        const bounds = window.getBounds();
+        if (bounds.width < 1 || bounds.height < 1) {
+          return;
+        }
         const display = screen.getDisplayMatching(bounds);
         Effect.runFork(windowLayout.rememberBounds({ ...bounds, displayId: display.id }));
       };
@@ -85,3 +104,6 @@ export const startWindowLayout = (filePath: string) =>
 
     return { handlers, windowOptions, follow };
   });
+
+/** What `startWindowLayout` gives: the window's handlers, `windowOptions` and `follow`. */
+export type WindowLayoutStarted = Effect.Success<ReturnType<typeof startWindowLayout>>;

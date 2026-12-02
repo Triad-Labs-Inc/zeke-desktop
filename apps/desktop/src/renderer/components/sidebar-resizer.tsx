@@ -1,5 +1,10 @@
 import { type KeyboardEvent, type PointerEvent, useRef } from "react";
-import { sidebarDefaultWidth, sidebarMaxWidth, sidebarMinWidth } from "../../sidebarWidth.ts";
+import {
+  clampSidebarWidth,
+  sidebarDefaultWidth,
+  sidebarMaxWidth,
+  sidebarMinWidth,
+} from "../../sidebarWidth.ts";
 import { type SidebarWidth, sidebarWidthAfterKey } from "../lib/useSidebarWidth.ts";
 
 /**
@@ -8,8 +13,14 @@ import { type SidebarWidth, sidebarWidthAfterKey } from "../lib/useSidebarWidth.
  * press ends), or focuses with Tab and moves with the arrow keys (Shift
  * for bigger steps), Home and End (the narrowest and the widest) and
  * Enter (back to 300); a double click goes back to 300 too. Each key's
- * width is remembered at once. It sits over the sidebar's border, 8
- * pixels wide, and shows the focus ring and, on hover, a line.
+ * width is remembered at once. It is the sidebar's last 8 pixels, inside
+ * the column so no part of it lies under the main column's header (a
+ * drag region on macOS, which takes every press over it), and shows the
+ * focus ring and, on hover, a line over the border.
+ *
+ * During a drag the width is written straight onto the column (its parent)
+ * and the separator, so a move renders nothing; the app shell's state
+ * takes the width when the press ends.
  */
 export function SidebarResizer({ sidebar }: { sidebar: SidebarWidth }) {
   // The press under way: where it started, and the width it shows now
@@ -39,8 +50,12 @@ export function SidebarResizer({ sidebar }: { sidebar: SidebarWidth }) {
     if (current === null || current.pointerId !== event.pointerId) {
       return;
     }
-    current.width = current.startWidth + event.clientX - current.startX;
-    sidebar.show(current.width);
+    current.width = clampSidebarWidth(current.startWidth + event.clientX - current.startX);
+    const handle = event.currentTarget;
+    handle.setAttribute("aria-valuenow", String(current.width));
+    if (handle.parentElement !== null) {
+      handle.parentElement.style.width = `${current.width}px`;
+    }
   };
   const endDrag = (event: PointerEvent<HTMLDivElement>) => {
     const current = drag.current;
@@ -78,7 +93,7 @@ export function SidebarResizer({ sidebar }: { sidebar: SidebarWidth }) {
       onPointerCancel={endDrag}
       onDoubleClick={() => sidebar.commit(sidebarDefaultWidth)}
       onKeyDown={onKeyDown}
-      className="group/resizer absolute inset-y-0 -right-1 z-10 flex w-2 cursor-col-resize justify-center outline-none"
+      className="group/resizer absolute inset-y-0 right-0 z-10 flex w-2 cursor-col-resize justify-end outline-none"
     >
       <span
         aria-hidden="true"

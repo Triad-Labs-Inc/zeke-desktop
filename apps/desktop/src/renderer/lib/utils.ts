@@ -7,7 +7,7 @@ import { extendTailwindMerge } from "tailwind-merge";
  * size) would remove `text-foreground` and keep an earlier size.
  */
 const twMerge = extendTailwindMerge({
-  extend: { theme: { text: ["message"], spacing: ["message-gap"] } },
+  extend: { theme: { text: ["message"] } },
 });
 
 /** Joins class names, letting a later Tailwind class override an earlier conflicting one. */
