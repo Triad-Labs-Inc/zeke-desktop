@@ -1,9 +1,15 @@
 import { assert, describe, it } from "@effect/vitest";
-import { makeSlackEventsDueForTests } from "@zeke/db/testing";
+import {
+  makeSlackEventsDueForTests,
+  makeSlackJobsDueForTests,
+  slackJobsForTests,
+  slackTsOfMessageForTests,
+} from "@zeke/db/testing";
 import {
   ChannelList,
   channelMessagesPath,
   MessagePage,
+  MessageSent,
   SlackChannelLinked,
   SlackChannelsPage,
   SlackConnectFinished,
@@ -12,7 +18,9 @@ import {
   workspaceChannelsPath,
   workspaceSlackChannelsPath,
   workspaceSlackConnectPath,
+  workspaceSlackLinkPath,
   workspaceSlackLinksPath,
+  workspaceSlackRefreshPath,
 } from "@zeke/shared";
 import { messageSlackFileDownloadPath } from "@zeke/shared/slackFiles";
 import { Effect } from "effect";
@@ -44,6 +52,7 @@ import { bearer, bodyText, expectJson, jsonRequest, onDatabase, timeout } from "
 const botOn: SlackSetUp = { ...fakeSlackSetUp, botOn: true };
 
 const general = "C0000GEN01";
+const design = "C0000DES01";
 const boundary = "1700000000.000100";
 
 /** What Slack says when the file is shared: past Zeke's copy limit, so it stays in Slack. */
@@ -51,6 +60,7 @@ const claimedTooLarge = 200 * 1024 * 1024;
 
 interface Linked {
   readonly channelId: string;
+  readonly linkId: string;
 }
 
 /** Connects as `session` with `person`'s Slack account, approving the bot when `bot` is given. */
@@ -145,7 +155,7 @@ const setUp = (team: SlackTeam, options: { readonly bot?: boolean } = {}) =>
       SlackChannelLinked,
     );
     team.recordedRooms.told.splice(0);
-    return { channelId: linked.channelId } satisfies Linked;
+    return { channelId: linked.channelId, linkId: linked.linkId } satisfies Linked;
   });
 
 const botUserOf = (team: SlackTeam) => fakeBotUserId(team.slack.teams.test.id);
@@ -343,6 +353,516 @@ describe("downloading a file left in Slack", () => {
               team.slack.people.linus.id,
               team.slack.people.linus.id,
             ]);
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+});
+
+/** Links the Slack channel named `name` to a new Zeke channel as Ada. */
+const linkNew = (team: SlackTeam, name: string, fetchSlack = team.fetchSlack) =>
+  Effect.gen(function* () {
+    const row = (yield* tabOf(team, team.ada, fetchSlack)).find((entry) => entry.name === name);
+    const made = yield* expectJson(
+      yield* fetchSlack(
+        workspaceSlackLinksPath(team.workspaceId),
+        jsonRequest("POST", team.ada.token, {
+          slackChannelId: row?.id ?? "",
+          target: { kind: "new" },
+        }),
+      ),
+      200,
+      SlackChannelLinked,
+    );
+    return { channelId: made.channelId, linkId: made.linkId } satisfies Linked;
+  });
+
+/**
+ * The people connected and in general. Which of them a boundary read
+ * starts with turns by the hour (`boundaryReadersOf`), so a test never
+ * names one.
+ */
+const peopleInGeneral = (team: SlackTeam) => [team.slack.people.ada.id, team.slack.people.linus.id];
+
+/** Unlinks general and links it to Zeke's general again: its boundary is read afresh. */
+const relink = (team: SlackTeam, linked: Linked, fetchSlack = team.fetchSlack) =>
+  Effect.gen(function* () {
+    const response = yield* fetchSlack(
+      workspaceSlackLinkPath(team.workspaceId, linked.linkId),
+      jsonRequest("DELETE", team.ada.token, {}),
+    );
+    assert.strictEqual(response.status, 200);
+    team.slack.callers.splice(0);
+    const row = (yield* tabOf(team, team.ada, fetchSlack)).find(
+      (entry) => entry.name === "general",
+    );
+    return yield* expectJson(
+      yield* fetchSlack(
+        workspaceSlackLinksPath(team.workspaceId),
+        jsonRequest("POST", team.ada.token, {
+          slackChannelId: row?.id ?? "",
+          target: { kind: "existing", channelId: linked.channelId },
+        }),
+      ),
+      200,
+      SlackChannelLinked,
+    );
+  });
+
+/** The general row's attention and bot state, as Ada's tab shows them. */
+const generalRow = (team: SlackTeam) =>
+  Effect.gen(function* () {
+    const row = (yield* tabOf(team, team.ada)).find((entry) => entry.name === "general");
+    return { attention: row?.link?.attention ?? null, bot: row?.link?.bot };
+  });
+
+/** Puts the Slack user out of the Slack channel, as Slack holds it, telling Zeke nothing. */
+const leaveQuietly = (team: SlackTeam, slackChannelId: string, slackUserId: string) =>
+  team.slack.changeChannel(slackChannelId, {
+    members: team.slack.membersOf(slackChannelId).filter((member) => member !== slackUserId),
+  });
+
+/** A reaction in Slack on a message of general Zeke never saw, at a live `ts`. */
+const reactOnUnseen = (team: SlackTeam, text: string) =>
+  Effect.gen(function* () {
+    const ts = liveTs();
+    team.slack.addMessage(general, {
+      type: "message",
+      user: team.slack.people.ada.id,
+      text,
+      ts,
+    });
+    team.slack.callers.splice(0);
+    yield* deliverAndTake(
+      team,
+      slackEvents.reaction(team.slack.teams.test.id, {
+        type: "reaction_added",
+        user: team.slack.people.linus.id,
+        reaction: "eyes",
+        channel: general,
+        ts,
+      }),
+    );
+  });
+
+const textsOf = (team: SlackTeam, linked: Linked, fetchSlack = team.fetchSlack) =>
+  Effect.gen(function* () {
+    return (yield* pageOf(team, linked, team.ada, fetchSlack))
+      .map((message) => message.text)
+      .filter((text) => text !== "");
+  });
+
+describe("a link's boundary", () => {
+  it.live(
+    "with SLACK_BOT=off, after a rollback with the bot in the channel: read with a person's token, as before",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team);
+            assert.include(team.slack.membersOf(general), botUserOf(team));
+            const off = team.withSetUp(fakeSlackSetUp);
+            yield* relink(team, linked, off.fetchSlack);
+            const [reader, ...more] = callersOf(team, "conversations.history");
+            assert.include(peopleInGeneral(team), reader);
+            assert.deepStrictEqual(more, []);
+            assert.deepStrictEqual(botCalls(team), []);
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "the bot in the channel reads it first",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team);
+            yield* relink(team, linked);
+            assert.deepStrictEqual(callersOf(team, "conversations.history"), [botUserOf(team)]);
+            assert.isNull((yield* generalRow(team)).attention);
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "a bot no longer in the channel in Slack is noted out (no removal) and a person reads it in the same run",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team);
+            leaveQuietly(team, general, botUserOf(team));
+            yield* relink(team, linked);
+            const [first, second] = callersOf(team, "conversations.history");
+            assert.strictEqual(first, botUserOf(team));
+            assert.include(peopleInGeneral(team), second);
+            assert.isNull((yield* generalRow(team)).attention);
+            // Not a person's removal: Zeke puts it back in the public channel.
+            assert.notStrictEqual((yield* generalRow(team)).bot, "removed");
+            assert.include(team.slack.membersOf(general), botUserOf(team));
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "Slack's rate limit on the bot's read pauses the boundary reads, and no person's token is tried",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team);
+            team.slack.rateLimitNext("conversations.history", 30);
+            yield* relink(team, linked);
+            assert.deepStrictEqual(callersOf(team, "conversations.history"), [botUserOf(team)]);
+            assert.strictEqual((yield* generalRow(team)).attention, "not-read");
+            // The sweep skips the paused workspace: still no call.
+            yield* team.slackService.sweep;
+            assert.deepStrictEqual(callersOf(team, "conversations.history"), [botUserOf(team)]);
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+});
+
+describe("live reads", () => {
+  it.live(
+    "with SLACK_BOT=off, after a rollback with the bot in the channel: a reaction's message is read with a person's token",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team);
+            const off = team.withSetUp(fakeSlackSetUp);
+            team.slack.callers.splice(0);
+            const ts = liveTs();
+            team.slack.addMessage(general, {
+              type: "message",
+              user: team.slack.people.ada.id,
+              text: "Seen through a reaction",
+              ts,
+            });
+            const response = yield* off.fetchSlack(
+              slackEventsPath,
+              yield* signedEventRequest(
+                slackEvents.reaction(team.slack.teams.test.id, {
+                  type: "reaction_added",
+                  user: team.slack.people.linus.id,
+                  reaction: "eyes",
+                  channel: general,
+                  ts,
+                }),
+              ),
+            );
+            assert.strictEqual(response.status, 200);
+            yield* onDatabase(team.database, makeSlackEventsDueForTests(team.workspaceId));
+            yield* off.service.takeEvents(team.queued.splice(0));
+            assert.deepStrictEqual(callersOf(team, "conversations.history"), [
+              team.slack.people.ada.id,
+            ]);
+            assert.deepStrictEqual(botCalls(team), []);
+            assert.include(yield* textsOf(team, linked, off.fetchSlack), "Seen through a reaction");
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "a reaction's message Zeke never saw is read as the bot first (liveMessageAt)",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team);
+            yield* reactOnUnseen(team, "Read as the bot");
+            assert.deepStrictEqual(callersOf(team, "conversations.history"), [botUserOf(team)]);
+            assert.include(yield* textsOf(team, linked), "Read as the bot");
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "a bot whose token Slack ended is marked revoked and a person reads it in the same run",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team);
+            team.slack.revokeToken(team.slack.botTokenOf(team.slack.teams.test.id) ?? "");
+            yield* reactOnUnseen(team, "Read after the bot");
+            assert.deepStrictEqual(callersOf(team, "conversations.history"), [
+              botUserOf(team),
+              team.slack.people.ada.id,
+            ]);
+            assert.include(yield* textsOf(team, linked), "Read after the bot");
+            // Revoked: the next read never asks the bot.
+            yield* reactOnUnseen(team, "Read by a person only");
+            assert.deepStrictEqual(callersOf(team, "conversations.history"), [
+              team.slack.people.ada.id,
+            ]);
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "a bot out of the channel in Slack is noted out, a person reads it, and the next read is a person's",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team);
+            leaveQuietly(team, general, botUserOf(team));
+            yield* reactOnUnseen(team, "Bot not there");
+            assert.deepStrictEqual(callersOf(team, "conversations.history"), [
+              botUserOf(team),
+              team.slack.people.ada.id,
+            ]);
+            assert.include(yield* textsOf(team, linked), "Bot not there");
+            assert.strictEqual((yield* generalRow(team)).bot, "adding");
+            yield* reactOnUnseen(team, "A person reads it");
+            assert.deepStrictEqual(callersOf(team, "conversations.history"), [
+              team.slack.people.ada.id,
+            ]);
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "Slack's rate limit on the bot's read waits for the pause, with no person's token tried",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team);
+            team.slack.rateLimitNext("conversations.history", 30);
+            yield* reactOnUnseen(team, "Waits");
+            assert.deepStrictEqual(callersOf(team, "conversations.history"), [botUserOf(team)]);
+            // Tried again while the pause runs: no call at all.
+            yield* onDatabase(team.database, makeSlackEventsDueForTests(team.workspaceId));
+            yield* team.takeQueued();
+            assert.deepStrictEqual(callersOf(team, "conversations.history"), [botUserOf(team)]);
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+});
+
+describe("the history copy", () => {
+  it.live(
+    "a newly linked channel's history is read as the bot once it is in, people's tokens untouched",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* setUp(team);
+            const teamId = team.slack.teams.test.id;
+            const { ada, linus } = team.slack.people;
+            const hour = Math.floor(Date.now() / 1000) - 3600;
+            team.slack.addChannel({
+              id: design,
+              teamId,
+              name: "design",
+              members: [ada.id, linus.id],
+            });
+            for (const [index, text] of ["First idea", "Second idea", "Third idea"].entries()) {
+              team.slack.addMessage(design, {
+                type: "message",
+                user: ada.id,
+                text,
+                ts: `${hour + index}.000100`,
+              });
+            }
+            yield* team.fetchSlack(
+              workspaceSlackRefreshPath(team.workspaceId),
+              jsonRequest("POST", team.ada.token, {}),
+            );
+            const linked = yield* linkNew(team, "design");
+            assert.include(team.slack.membersOf(design), botUserOf(team));
+            team.slack.callers.splice(0);
+            yield* team.takeHistory();
+            const reads = [
+              ...callersOf(team, "conversations.history"),
+              ...callersOf(team, "conversations.replies"),
+            ];
+            assert.isAbove(reads.length, 0);
+            assert.deepStrictEqual(new Set(reads), new Set([botUserOf(team)]));
+            assert.deepStrictEqual(yield* textsOf(team, linked), [
+              "First idea",
+              "Second idea",
+              "Third idea",
+            ]);
+          }),
+        botOn,
+      ),
+    timeout * 3,
+  );
+});
+
+describe("the lost-post read", () => {
+  it.live(
+    "a bot post whose answer was lost is looked for with the bot's token once a page, never twice",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team);
+            team.slack.loseAnswerNext("chat.postMessage");
+            const saved = yield* expectJson(
+              yield* team.fetchSlack(
+                channelMessagesPath(team.workspaceId, linked.channelId),
+                jsonRequest("POST", team.grace.token, {
+                  clientMessageId: crypto.randomUUID(),
+                  text: "Lost through the bot",
+                }),
+              ),
+              200,
+              MessageSent,
+            );
+            yield* team.takeOutbound();
+            const jobs = () => onDatabase(team.database, slackJobsForTests(team.workspaceId));
+            assert.strictEqual((yield* jobs())[0]?.poster, "bot");
+            team.slack.callers.splice(0);
+            yield* onDatabase(team.database, makeSlackJobsDueForTests(team.workspaceId));
+            team.outbound.push(...(yield* jobs()).map((job) => job.id));
+            yield* team.takeOutbound();
+            assert.deepStrictEqual(callersOf(team, "conversations.history"), [botUserOf(team)]);
+            assert.isDefined(
+              yield* onDatabase(team.database, slackTsOfMessageForTests(saved.message.id)),
+            );
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "a person's post whose answer was lost is looked for as the bot first, and found",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team);
+            team.slack.loseAnswerNext("chat.postMessage");
+            const saved = yield* expectJson(
+              yield* team.fetchSlack(
+                channelMessagesPath(team.workspaceId, linked.channelId),
+                jsonRequest("POST", team.linus.token, {
+                  clientMessageId: crypto.randomUUID(),
+                  text: "Lost on the way",
+                }),
+              ),
+              200,
+              MessageSent,
+            );
+            yield* team.takeOutbound();
+            const jobs = () => onDatabase(team.database, slackJobsForTests(team.workspaceId));
+            assert.strictEqual((yield* jobs())[0]?.state, "unknown");
+            team.slack.callers.splice(0);
+            yield* onDatabase(team.database, makeSlackJobsDueForTests(team.workspaceId));
+            team.outbound.push(...(yield* jobs()).map((job) => job.id));
+            yield* team.takeOutbound();
+            assert.deepStrictEqual(callersOf(team, "conversations.history"), [botUserOf(team)]);
+            assert.isDefined(
+              yield* onDatabase(team.database, slackTsOfMessageForTests(saved.message.id)),
+            );
+            assert.lengthOf(
+              team.slack.written.filter((entry) => entry.method === "chat.postMessage"),
+              1,
+            );
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "with the bot out of the channel in Slack: noted out, and the author's token finds it in the same run",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team);
+            team.slack.loseAnswerNext("chat.postMessage");
+            const saved = yield* expectJson(
+              yield* team.fetchSlack(
+                channelMessagesPath(team.workspaceId, linked.channelId),
+                jsonRequest("POST", team.linus.token, {
+                  clientMessageId: crypto.randomUUID(),
+                  text: "Lost again",
+                }),
+              ),
+              200,
+              MessageSent,
+            );
+            yield* team.takeOutbound();
+            leaveQuietly(team, general, botUserOf(team));
+            team.slack.callers.splice(0);
+            const jobs = () => onDatabase(team.database, slackJobsForTests(team.workspaceId));
+            yield* onDatabase(team.database, makeSlackJobsDueForTests(team.workspaceId));
+            team.outbound.push(...(yield* jobs()).map((job) => job.id));
+            yield* team.takeOutbound();
+            assert.deepStrictEqual(callersOf(team, "conversations.history"), [
+              botUserOf(team),
+              team.slack.people.linus.id,
+            ]);
+            assert.isDefined(
+              yield* onDatabase(team.database, slackTsOfMessageForTests(saved.message.id)),
+            );
+            assert.strictEqual((yield* generalRow(team)).bot, "adding");
+          }),
+        botOn,
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "with SLACK_BOT=off, after a rollback with the bot in the channel: looked for with the author's token alone",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const linked = yield* setUp(team);
+            const off = team.withSetUp(fakeSlackSetUp);
+            team.slack.loseAnswerNext("chat.postMessage");
+            const saved = yield* expectJson(
+              yield* off.fetchSlack(
+                channelMessagesPath(team.workspaceId, linked.channelId),
+                jsonRequest("POST", team.linus.token, {
+                  clientMessageId: crypto.randomUUID(),
+                  text: "Lost while off",
+                }),
+              ),
+              200,
+              MessageSent,
+            );
+            const jobs = () => onDatabase(team.database, slackJobsForTests(team.workspaceId));
+            yield* off.service.takeOutbound(team.outbound.splice(0));
+            team.slack.callers.splice(0);
+            yield* onDatabase(team.database, makeSlackJobsDueForTests(team.workspaceId));
+            yield* off.service.takeOutbound((yield* jobs()).map((job) => job.id));
+            assert.deepStrictEqual(callersOf(team, "conversations.history"), [
+              team.slack.people.linus.id,
+            ]);
+            assert.deepStrictEqual(botCalls(team), []);
+            assert.isDefined(
+              yield* onDatabase(team.database, slackTsOfMessageForTests(saved.message.id)),
+            );
           }),
         botOn,
       ),

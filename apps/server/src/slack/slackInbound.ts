@@ -56,7 +56,13 @@ import {
   tellSlackChanged,
   tellSlackSyncChanged,
 } from "../tellRooms.ts";
-import { type SlackApi, type SlackCallFailure } from "./slackApi.ts";
+import {
+  type SlackApi,
+  type SlackCallFailure,
+  type SlackRateLimited,
+  type SlackUnavailable,
+} from "./slackApi.ts";
+import type { ReadAsBot } from "./slackBotReads.ts";
 import { grantsEmails } from "./slackOAuth.ts";
 import { toPersonInput } from "./slackUsers.ts";
 import { isZekeSyncPost, senderOf, showsSentName } from "./zekeSyncPosts.ts";
@@ -153,9 +159,11 @@ import { isZekeSyncPost, senderOf, showsSentName } from "./zekeSyncPosts.ts";
  *
  * Every Slack read uses a connected account's token that may read the
  * channel (`listSlackChannelReaders`): a token Slack says is revoked marks
- * that account revoked and the next one is tried. Slack's `Retry-After`
- * is saved per workspace and method (`slack_pauses`), so every consumer
- * waits it out, and the row is tried again after it.
+ * that account revoked and the next one is tried. A channel's or a
+ * thread's messages are read as the Zeke Sync bot first where it is in
+ * the linked channel (`SLACK_BOT=on`, `slackBotReads.ts`). Slack's
+ * `Retry-After` is saved per workspace and method (`slack_pauses`), so
+ * every consumer waits it out, and the row is tried again after it.
  *
  * Logs are fixed sentences: never a text, a name or an id.
  */
@@ -186,8 +194,20 @@ export class RetryLater extends Schema.TaggedError<RetryLater>()("RetryLater", {
  * https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps):
  * a live read waiting on one is noted (`noteSlackLiveReadWaiting`), and
  * the copy steps aside for it.
+ *
+ * They are also the methods the Zeke Sync bot reads first in a linked
+ * channel it is in (`slackBotReads.ts`): a channel's and a thread's
+ * messages, which its `channels:history` and `groups:history` cover. The
+ * others keep people's tokens (`users.info`, `team.info` and `bots.info`
+ * need `users:read`, which the bot lacks; `conversations.info`,
+ * `chat.getPermalink` and the file copy's reads).
  */
 const sharedReadMethods = new Set(["conversations.history", "conversations.replies"]);
+
+/** Slack's rate limit or Slack out of reach: a read waits, whatever the token. */
+export const isWait = (failure: unknown): failure is SlackRateLimited | SlackUnavailable =>
+  Predicate.isTagged(failure, "SlackRateLimited") ||
+  Predicate.isTagged(failure, "SlackUnavailable");
 
 /**
  * The link's boundary is not read yet (it is read after the link commits):
@@ -618,6 +638,8 @@ export interface SlackInboundDeps {
     reader: SlackChannelReader,
     call: (token: Redacted.Redacted) => Effect.Effect<A, SlackCallFailure>,
   ) => Effect.Effect<A, SlackCallFailure>;
+  /** A read as the Zeke Sync bot, first, in a linked channel it is in (`slackBotReads.ts`). */
+  readonly readAsBot: ReadAsBot;
   readonly rooms: Rooms["Service"];
   /**
    * Slack's channel event `madePrivate` for the channel (`Slack`'s
@@ -696,7 +718,11 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
 
   /**
    * A Slack read with the first token of the linked channel that answers:
-   * `None` when nobody could read it (no reader, or each refused).
+   * `None` when nobody could read it (no reader, or each refused). For
+   * the methods the bot reads ({@link sharedReadMethods}), the Zeke Sync bot
+   * goes first where it is in the channel (`readAsBot`, `SLACK_BOT=on`
+   * only), after the same pause and live-read checks, and people's tokens
+   * read only when it does not; `reader` is `null` for the bot.
    */
   const readSlack = <A>(
     linked: LinkedChannel,
@@ -704,7 +730,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
     attempts: number,
     call: (
       token: Redacted.Redacted,
-      reader: SlackChannelReader,
+      reader: SlackChannelReader | null,
     ) => Effect.Effect<A, SlackCallFailure>,
     byCopy = false,
   ): Effect.Effect<Option.Option<A>, RetryLater | GiveUp> =>
@@ -727,19 +753,20 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         }
         return yield* new RetryLater({ seconds: paused, rateLimited: true });
       }
-      const readers = yield* query(listSlackChannelReaders(linked), attempts);
-      for (const reader of readers) {
-        const answer = yield* deps
-          .withReaderToken(linked.workspaceId, reader, (token) => call(token, reader))
-          .pipe(Effect.result);
-        if (Result.isSuccess(answer)) {
+      const answered = (value: A) =>
+        Effect.gen(function* () {
           if (liveWaits) {
             yield* query(clearSlackLiveReadWaiting(linked.workspaceId, method), attempts);
           }
-          return Option.some(answer.success);
-        }
-        const failure = answer.failure;
-        if (Predicate.isTagged(failure, "SlackRateLimited")) {
+          return Option.some(value);
+        });
+      // Slack's limit is per app, workspace and method, whatever the token:
+      // a rate limit or Slack out of reach waits, never tries another token.
+      const waitFor = (failure: SlackRateLimited | SlackUnavailable) =>
+        Effect.gen(function* () {
+          if (Predicate.isTagged(failure, "SlackUnavailable")) {
+            return yield* new RetryLater({ seconds: backoffSeconds(attempts) });
+          }
           yield* query(
             pauseSlackMethod(linked.workspaceId, method, failure.retryAfterSeconds),
             attempts,
@@ -749,9 +776,31 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
           }
           yield* Effect.logWarning("A Slack read was rate limited; the event waits.");
           return yield* new RetryLater({ seconds: failure.retryAfterSeconds, rateLimited: true });
+        });
+      if (shared) {
+        const asBot = yield* deps
+          .readAsBot(linked, (token) => call(token, null))
+          .pipe(Effect.result);
+        if (Result.isSuccess(asBot) && Option.isSome(asBot.success)) {
+          return yield* answered(asBot.success.value);
         }
-        if (Predicate.isTagged(failure, "SlackUnavailable")) {
-          return yield* new RetryLater({ seconds: backoffSeconds(attempts) });
+        if (Result.isFailure(asBot) && isWait(asBot.failure)) {
+          return yield* waitFor(asBot.failure);
+        }
+        // The bot does not read it, or Slack refused it: people's tokens
+        // read, as before the bot.
+      }
+      const readers = yield* query(listSlackChannelReaders(linked), attempts);
+      for (const reader of readers) {
+        const answer = yield* deps
+          .withReaderToken(linked.workspaceId, reader, (token) => call(token, reader))
+          .pipe(Effect.result);
+        if (Result.isSuccess(answer)) {
+          return yield* answered(answer.success);
+        }
+        const failure = answer.failure;
+        if (isWait(failure)) {
+          return yield* waitFor(failure);
         }
         // A dead or unreadable token was marked by `withReaderToken`; any
         // other refusal tries the next reader.
@@ -799,9 +848,13 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
       }
       // Its email counts only when the token that read it may see emails.
       const user = yield* readSlack(linked, "users.info", attempts, (token, reader) =>
-        slackApi
-          .userInfo(token, slackUserId)
-          .pipe(Effect.map((value) => ({ value, emailsReadable: grantsEmails(reader.scopes) }))),
+        slackApi.userInfo(token, slackUserId).pipe(
+          Effect.map((value) => ({
+            value,
+            // Never the bot's (`users.info` is not one of its reads).
+            emailsReadable: reader !== null && grantsEmails(reader.scopes),
+          })),
+        ),
       );
       const person = Option.flatMap(user, ({ value, emailsReadable }) =>
         toPersonInput(value, linked.teamId, emailsReadable),

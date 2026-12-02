@@ -1503,6 +1503,7 @@ export class Slack extends Context.Service<
       run,
       slackApi,
       withReaderToken: withReadToken,
+      readAsBot,
       rooms,
       enqueueFiles: options.work.enqueueSlackFiles,
       removeFiles,
@@ -1594,6 +1595,7 @@ export class Slack extends Context.Service<
       rooms,
       withJobToken,
       identity: botPostIdentity,
+      readAsBot,
       botCheckStart: run(slackBotCheckStart),
       botNotInChannel: (job, linked, input) =>
         Effect.gen(function* () {
@@ -1811,13 +1813,15 @@ export class Slack extends Context.Service<
 
     /**
      * The `ts` of the Slack channel's newest message (`null` for an empty
-     * channel), read with the first connected account that can: those Zeke
-     * knows are in it first, then, for a public channel, the others, at
-     * most {@link boundaryReadersAtMost} of them, starting further along
-     * that order each hour ({@link boundaryReadersOf}). `paused` when Slack
-     * asked to wait: saved for the whole workspace
-     * (`pauseSlackLinkBoundaryReads`), since its limit is per workspace and
-     * method, so no other boundary read of it calls Slack before then.
+     * channel), read as the Zeke Sync bot where it is in the channel
+     * (`readAsBot`, `SLACK_BOT=on`), else with the first connected account
+     * that can: those Zeke knows are in it first, then, for a public
+     * channel, the others, at most {@link boundaryReadersAtMost} of them,
+     * starting further along that order each hour
+     * ({@link boundaryReadersOf}). `paused` when Slack asked to wait: saved
+     * for the whole workspace (`pauseSlackLinkBoundaryReads`), since its
+     * limit is per workspace and method, so no other boundary read of it
+     * calls Slack before then.
      * `failed` when Slack could not be reached or no account tried could
      * read it (the sweep tries again).
      */
@@ -1830,6 +1834,38 @@ export class Slack extends Context.Service<
       WorkspacesUnavailable
     > =>
       Effect.gen(function* () {
+        // Slack's rate limit pauses every boundary read of the workspace,
+        // whoever read; Slack out of reach fails this one. `undefined` for
+        // any other answer: the next reader tries.
+        const stopsOn = (failure: unknown) =>
+          Effect.gen(function* () {
+            if (failure instanceof SlackRateLimited) {
+              yield* run(
+                pauseSlackLinkBoundaryReads({
+                  workspaceId: link.workspaceId,
+                  seconds: failure.retryAfterSeconds,
+                }),
+              ).pipe(Effect.catchTags(databaseFailures));
+              return { kind: "paused" } as const;
+            }
+            if (failure instanceof SlackUnavailable) {
+              return { kind: "failed" } as const;
+            }
+            return undefined;
+          });
+        // The bot first, where it is in the channel (`SLACK_BOT=on`).
+        const asBot = yield* readAsBot(link, (token) =>
+          slackApi.newestMessageTs(token, link.slackChannelId),
+        ).pipe(Effect.result);
+        if (Result.isSuccess(asBot) && Option.isSome(asBot.success)) {
+          return { kind: "read", ts: asBot.success.value } as const;
+        }
+        if (Result.isFailure(asBot)) {
+          const stopped = yield* stopsOn(asBot.failure);
+          if (stopped !== undefined) {
+            return stopped;
+          }
+        }
         const tokens = yield* run(listSlackReadTokens(link.workspaceId)).pipe(
           Effect.catchTags(databaseFailures),
         );
@@ -1850,18 +1886,9 @@ export class Slack extends Context.Service<
           if (Result.isSuccess(answer)) {
             return { kind: "read", ts: answer.success } as const;
           }
-          const failure = answer.failure;
-          if (failure instanceof SlackRateLimited) {
-            yield* run(
-              pauseSlackLinkBoundaryReads({
-                workspaceId: link.workspaceId,
-                seconds: failure.retryAfterSeconds,
-              }),
-            ).pipe(Effect.catchTags(databaseFailures));
-            return { kind: "paused" } as const;
-          }
-          if (failure instanceof SlackUnavailable) {
-            return { kind: "failed" } as const;
+          const stopped = yield* stopsOn(answer.failure);
+          if (stopped !== undefined) {
+            return stopped;
           }
           // A dead or unreadable token was marked by `withStoredToken`;
           // the next account tries.

@@ -41,8 +41,14 @@ import type { TimeoutError } from "effect/Cause";
 import { Rooms } from "../Rooms.ts";
 import { tellSlackSyncChanged } from "../tellRooms.ts";
 import type { FileStepResult } from "./slackFiles.ts";
-import type { SlackApi, SlackCallFailure, SlackPostIdentity } from "./slackApi.ts";
-import { backoffSeconds, comparableSlackText } from "./slackInbound.ts";
+import type {
+  SlackApi,
+  SlackCallFailure,
+  SlackMessagesPage,
+  SlackPostIdentity,
+} from "./slackApi.ts";
+import type { ReadAsBot } from "./slackBotReads.ts";
+import { backoffSeconds, comparableSlackText, isWait } from "./slackInbound.ts";
 import { isZekeSyncPost, senderOf, showsSentName } from "./zekeSyncPosts.ts";
 
 /**
@@ -171,6 +177,11 @@ export interface SlackOutboundDeps {
   readonly identity: (
     job: SlackJob,
   ) => Effect.Effect<SlackPostIdentity, DatabaseError | TimeoutError>;
+  /**
+   * A read as the Zeke Sync bot, first, in a linked channel it is in
+   * (`slackBotReads.ts`): the lost-post read's pages.
+   */
+  readonly readAsBot: ReadAsBot;
   /** Our clock just before a bot call (`slackBotCheckStart`), for a `not_in_channel` it may answer. */
   readonly botCheckStart: Effect.Effect<string, DatabaseError | TimeoutError>;
   /**
@@ -558,6 +569,12 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
    * (which `conversations.replies` always answers, and which may hold the
    * same text), and never one the map holds for another message.
    *
+   * Each page of a person's post is read as the Zeke Sync bot where it is
+   * in the channel (`readAsBot`, `SLACK_BOT=on`), else (or after a
+   * refusal) with the author's own token; the bot's answer only finds this
+   * post, as the author's would. A bot post's pages are read once, with
+   * the job's own token, which is the bot's.
+   *
    * It is a live read, as `readSlack`'s are for events: waiting on Slack's
    * pause or a 429 notes the method (`noteSlackLiveReadWaiting`), so the
    * history copy leaves the slow tier's next call to it, and a page that
@@ -597,26 +614,36 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
       for (let page = 0; page < lostCallReadPages; page += 1) {
         const threadTs = job.threadTs;
         const from = progress;
-        const answer = yield* deps
-          .withJobToken(job, (token) =>
-            threadTs === null
-              ? slackApi.historyPage(token, {
-                  slackChannelId: linked.slackChannelId,
-                  latest: from ?? windowEnd,
-                  inclusive: from === null,
-                  oldest: windowStart,
-                  limit: lostCallReadLimit,
-                })
-              : slackApi.repliesPage(token, {
-                  slackChannelId: linked.slackChannelId,
-                  threadTs,
-                  oldest: from ?? windowStart,
-                  latest: windowEnd,
-                  limit: lostCallReadLimit,
-                  cursor: null,
-                }),
-          )
-          .pipe(Effect.result);
+        const readPage = (token: Redacted.Redacted) =>
+          threadTs === null
+            ? slackApi.historyPage(token, {
+                slackChannelId: linked.slackChannelId,
+                latest: from ?? windowEnd,
+                inclusive: from === null,
+                oldest: windowStart,
+                limit: lostCallReadLimit,
+              })
+            : slackApi.repliesPage(token, {
+                slackChannelId: linked.slackChannelId,
+                threadTs,
+                oldest: from ?? windowStart,
+                latest: windowEnd,
+                limit: lostCallReadLimit,
+                cursor: null,
+              });
+        // The bot first, where it is in the channel (`SLACK_BOT=on`); else,
+        // or on a refusal, the job's own token, as before the bot. A bot
+        // post's own token is the bot's already: asked once.
+        const asBot =
+          job.poster === "bot"
+            ? Result.succeed(Option.none<SlackMessagesPage>())
+            : yield* deps.readAsBot(linked, readPage).pipe(Effect.result);
+        const botAnswered = Result.isSuccess(asBot)
+          ? Option.isSome(asBot.success)
+          : isWait(asBot.failure);
+        const answer = botAnswered
+          ? asBot
+          : yield* deps.withJobToken(job, readPage).pipe(Effect.result);
         if (Result.isFailure(answer)) {
           const failure = answer.failure;
           if (
