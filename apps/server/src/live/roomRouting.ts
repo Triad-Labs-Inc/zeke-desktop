@@ -838,29 +838,36 @@ const messagesChanged = (
   };
 };
 
-/** A message was saved in a channel. */
+/**
+ * A message was saved in a channel. `position` is read as none when
+ * missing (`?? null`): a Worker from before positions sends none.
+ */
 const channelMessage = (
   state: RoomState,
   command: Extract<RoomCommand, { readonly kind: "ChannelMessage" }>,
   now: number,
-): RoomOutcome => ({
-  state,
-  deliveries: deliverTo(
+): RoomOutcome => {
+  const position = command.position ?? null;
+  return {
     state,
-    now,
-    {
-      _tag: "ChannelMessage",
-      channelId: command.channelId,
-      sequence: command.sequence,
-      ...(command.sent === null
-        ? {}
-        : { authorUserId: command.sent.authorUserId, inMainList: command.sent.inMainList }),
-      ...(command.sent?.mentions == null ? {} : { mentions: command.sent.mentions }),
-    },
-    hearsChannel(command.channelId, command.isPublic),
-  ),
-  closings: [],
-});
+    deliveries: deliverTo(
+      state,
+      now,
+      {
+        _tag: "ChannelMessage",
+        channelId: command.channelId,
+        sequence: command.sequence,
+        ...(position === null ? {} : { position }),
+        ...(command.sent === null
+          ? {}
+          : { authorUserId: command.sent.authorUserId, inMainList: command.sent.inMainList }),
+        ...(command.sent?.mentions == null ? {} : { mentions: command.sent.mentions }),
+      },
+      hearsChannel(command.channelId, command.isPublic),
+    ),
+    closings: [],
+  };
+};
 
 /**
  * `ChannelsChanged` for `userIds`, and for everyone in `inChannel` when it

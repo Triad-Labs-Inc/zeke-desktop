@@ -19,7 +19,8 @@ import { alias } from "drizzle-orm/pg-core";
 import { Effect, Schema } from "effect";
 import { type Transaction, toDatabaseError } from "./Database.ts";
 import { type ChannelAccess, type ChannelScope, NoChannelAccess } from "./channels.ts";
-import { latestChangeOf, latestSequenceOf } from "./latestSequence.ts";
+import { latestChangeOf, latestPositionOf, latestSequenceOf } from "./latestSequence.ts";
+import { checkedLatestPosition, checkedPosition } from "./messagePositions.ts";
 import type { MessageFileDetails } from "./messageFiles.ts";
 import {
   type MessageKind,
@@ -28,6 +29,7 @@ import {
   messageReactions,
   messages,
   type PeopleAddedEvent,
+  type SlackLinkedEvent,
   slackFiles,
   slackMessages,
   slackOutbound,
@@ -71,13 +73,24 @@ export interface SlackAuthorDetails {
   readonly hasPicture: boolean;
 }
 
-/** What a history line says, with the added people's current names. */
-export interface ChannelMessageEvent {
-  readonly kind: "people-added";
-  /** The added people whose accounts still exist, in the order they were added. */
-  readonly people: ReadonlyArray<{ readonly userId: string; readonly name: string }>;
-  readonly sharedHistory: boolean;
-}
+/**
+ * What a row that is not a written message says: a conversation's
+ * history line, with the added people's current names, or the line of a
+ * Slack link to an existing channel (`slack-linked`, shown only by the
+ * pages by position: {@link isShownInPositionsRow} in `schema.ts`).
+ */
+export type ChannelMessageEvent =
+  | {
+      readonly kind: "people-added";
+      /** The added people whose accounts still exist, in the order they were added. */
+      readonly people: ReadonlyArray<{ readonly userId: string; readonly name: string }>;
+      readonly sharedHistory: boolean;
+    }
+  | {
+      readonly kind: "slack-linked";
+      /** The Slack channel's name when it was linked. */
+      readonly slackChannelName: string;
+    };
 
 /** One of a thread's recent repliers, with their name now: `null` for an account deleted since. */
 export interface ThreadReplierDetails {
@@ -108,6 +121,8 @@ export interface ThreadSummaryDetails {
 export interface MessageReplyDetails {
   readonly parentMessageId: string;
   readonly parentSequence: number;
+  /** The parent's position (`messagePositions.ts`). */
+  readonly parentPosition: number;
   /** The first `threadExcerptLength` characters (code points) of the parent's text. */
   readonly parentExcerpt: string;
   /** Whether the parent's text is longer than its excerpt. */
@@ -147,6 +162,11 @@ export interface ChannelMessage {
   readonly channelId: string;
   /** Its place in the channel: 1, 2, 3 and on, with no gaps. */
   readonly sequence: number;
+  /**
+   * Its place in the channel by time (`messagePositions.ts`), checked to be
+   * one JavaScript holds exactly.
+   */
+  readonly position: number;
   readonly clientMessageId: string;
   /** `null` when the account that wrote it no longer exists, or for someone only in Slack. */
   readonly author: MessageAuthorDetails | null;
@@ -247,6 +267,8 @@ export interface ChannelMessagePage {
   readonly latestSequence: number;
   /** The channel's latest change, read before the rows (see {@link readLatestPositions}). */
   readonly latestChange: number;
+  /** For a page by position only: the channel's largest position, read before the rows. */
+  readonly latestPosition?: number;
   readonly hasMore: boolean;
 }
 
@@ -384,6 +406,7 @@ const ownColumns = {
   id: messages.id,
   channelId: messages.channelId,
   sequence: messages.sequence,
+  position: messages.position,
   clientMessageId: messages.clientMessageId,
   text: messages.text,
   createdAt: messages.createdAt,
@@ -419,6 +442,7 @@ export interface MessageRow {
   readonly id: string;
   readonly channelId: string;
   readonly sequence: number;
+  readonly position: number;
   readonly clientMessageId: string;
   readonly text: string;
   readonly createdAt: Date;
@@ -438,6 +462,7 @@ export interface MessageRow {
   readonly parentMessageId: string | null;
   readonly alsoInChannel: boolean;
   readonly parentSequence: number | null;
+  readonly parentPosition: number | null;
   readonly parentExcerpt: string | null;
   readonly parentExcerptCut: boolean | null;
   readonly parentReplyCount: number | null;
@@ -486,6 +511,11 @@ const PeopleAddedEventRow = Schema.Struct({
 });
 
 const decodePeopleAddedEvent = Schema.decodeUnknownSync(PeopleAddedEventRow);
+
+/** What a `slack-linked` row holds in `event`, checked as a history line's is. */
+const SlackLinkedEventRow = Schema.Struct({ slackChannelName: Schema.String });
+
+const decodeSlackLinkedEvent = Schema.decodeUnknownSync(SlackLinkedEventRow);
 
 /**
  * What a row mentions, from `mentions` and the people read with it, checked
@@ -572,7 +602,10 @@ export const storedMentionsOf = (row: MessageRow): StoredMentions | null =>
   row.mentions === null ? null : decodeStoredMentions(row.mentions);
 
 /** What a row says besides its text: `null` for a written message, by its `kind`. */
-type DecodedEvent = PeopleAddedEvent | null;
+type DecodedEvent =
+  | { readonly kind: "people-added"; readonly event: PeopleAddedEvent }
+  | { readonly kind: "slack-linked"; readonly event: SlackLinkedEvent }
+  | null;
 
 /**
  * The event of `row`, decoded by its kind. Every kind has its case, so a
@@ -586,7 +619,9 @@ const decodeEvent = (row: MessageRow): DecodedEvent => {
     case "text":
       return null;
     case "people-added":
-      return decodePeopleAddedEvent(row.event);
+      return { kind, event: decodePeopleAddedEvent(row.event) };
+    case "slack-linked":
+      return { kind, event: decodeSlackLinkedEvent(row.event) };
     default:
       return unknownKind(kind);
   }
@@ -656,6 +691,7 @@ const toReply = (row: MessageRow, readerId: string): MessageReplyDetails | null 
   );
   if (
     row.parentSequence === null ||
+    row.parentPosition === null ||
     row.parentExcerpt === null ||
     row.parentExcerptCut === null ||
     thread === null
@@ -665,6 +701,7 @@ const toReply = (row: MessageRow, readerId: string): MessageReplyDetails | null 
   return {
     parentMessageId: row.parentMessageId,
     parentSequence: row.parentSequence,
+    parentPosition: row.parentPosition,
     parentExcerpt: row.parentExcerpt,
     parentExcerptCut: row.parentExcerptCut,
     alsoInChannel: row.alsoInChannel,
@@ -683,8 +720,22 @@ export const toChannelMessages = (
   rows: ReadonlyArray<MessageRow>,
 ) =>
   Effect.gen(function* () {
+    // Every position a read answers is one JavaScript holds exactly: past
+    // 2^53 the read dies rather than answer a rounded number.
+    for (const row of rows) {
+      yield* checkedPosition(row.position);
+      if (row.parentPosition !== null) {
+        yield* checkedPosition(row.parentPosition);
+      }
+    }
     const events = rows.map(decodeEvent);
-    const namedUserIds = [...new Set(events.flatMap((event) => event?.addedUserIds ?? []))];
+    const namedUserIds = [
+      ...new Set(
+        events.flatMap((decoded) =>
+          decoded?.kind === "people-added" ? decoded.event.addedUserIds : [],
+        ),
+      ),
+    ];
     const names = new Map<string, string>();
     if (namedUserIds.length > 0) {
       const found = yield* db
@@ -697,7 +748,7 @@ export const toChannelMessages = (
       }
     }
     return rows.map((row, index): ChannelMessage => {
-      const event = events[index] ?? null;
+      const decoded = events[index] ?? null;
       // A tombstone answers no text, mentions or edit, whatever its row
       // holds: a Worker from before deleting, running during a rollback,
       // may let its author edit it, and that text must never be served.
@@ -706,6 +757,7 @@ export const toChannelMessages = (
         id: row.id,
         channelId: row.channelId,
         sequence: row.sequence,
+        position: row.position,
         clientMessageId: row.clientMessageId,
         // The foreign key sets the author to null when their user is deleted, so
         // an author id always has its `users` row; the second check is for
@@ -719,16 +771,18 @@ export const toChannelMessages = (
         text: deleted ? "" : row.text,
         createdAt: row.createdAt,
         event:
-          event === null
+          decoded === null
             ? null
-            : {
-                kind: "people-added",
-                people: event.addedUserIds.flatMap((userId) => {
-                  const name = names.get(userId);
-                  return name === undefined ? [] : [{ userId, name }];
-                }),
-                sharedHistory: event.sharedHistory,
-              },
+            : decoded.kind === "slack-linked"
+              ? { kind: "slack-linked", slackChannelName: decoded.event.slackChannelName }
+              : {
+                  kind: "people-added",
+                  people: decoded.event.addedUserIds.flatMap((userId) => {
+                    const name = names.get(userId);
+                    return name === undefined ? [] : [{ userId, name }];
+                  }),
+                  sharedHistory: decoded.event.sharedHistory,
+                },
         thread: toSummary(
           {
             replyCount: row.replyCount,
@@ -791,16 +845,43 @@ export const toChannelMessage = (
 /**
  * How a page bounds its rows: which way it reads, by which column
  * (`sequence` when left out; `change` for the rows changed after a
- * number), and how many rows at most.
+ * number; `position` for a page by position), and how many rows at most.
  */
 interface PageBound {
   readonly order: PageOrder;
   readonly limit: number;
-  readonly by?: "sequence" | "change";
+  readonly by?: PageColumn;
 }
+
+/**
+ * How a page of the channel is read: by `sequence` (every app; the
+ * answer the desktop 0.1.6 reads, kept exactly as it was), or by
+ * `position` (the desktop app from 0.1.7: `messagePositions.ts`), whose
+ * pages also show the line of a Slack link to an existing channel
+ * ({@link isShownInPositionsRow}) and answer the channel's largest
+ * position.
+ */
+export type PageBy = "sequence" | "position";
+
+/**
+ * The column a page is ordered by: a {@link PageBy}, or `change` for the
+ * rows changed after a number.
+ */
+export type PageColumn = PageBy | "change";
 
 const inOrder = (order: PageOrder, column: SQLWrapper) =>
   order === "ascending" ? asc(column) : desc(column);
+
+/** The column of `table` (`messages`, or the page's subquery) that `by` orders by. */
+const columnBy = (
+  table: {
+    readonly sequence: SQLWrapper;
+    readonly change: SQLWrapper;
+    readonly position: SQLWrapper;
+  },
+  by: PageColumn | undefined,
+): SQLWrapper =>
+  by === "change" ? table.change : by === "position" ? table.position : table.sequence;
 
 /**
  * The messages of the channel `access` names that match `filter`, each with
@@ -863,11 +944,7 @@ export const selectMessages = (
   const chosen =
     bound === undefined
       ? rows
-      : rows
-          .orderBy(
-            inOrder(bound.order, bound.by === "change" ? messages.change : messages.sequence),
-          )
-          .limit(bound.limit);
+      : rows.orderBy(inOrder(bound.order, columnBy(messages, bound.by))).limit(bound.limit);
   const page = chosen.as("page");
   const query = db
     .select({
@@ -919,6 +996,7 @@ export const selectMessages = (
         where shown.message_id = ${page.id} and shown.state <> 'copied'
       ) end`,
       parentSequence: parents.sequence,
+      parentPosition: parents.position,
       parentExcerpt: sql<string | null>`left(${parents.text}, ${excerptLength})`,
       parentExcerptCut: sql<boolean | null>`char_length(${parents.text}) > ${excerptLength}`,
       parentReplyCount: parents.replyCount,
@@ -991,7 +1069,7 @@ export const selectMessages = (
   // The order inside the bound does not survive the joins.
   return bound === undefined
     ? query
-    : query.orderBy(inOrder(bound.order, bound.by === "change" ? page.change : page.sequence));
+    : query.orderBy(inOrder(bound.order, columnBy(page, bound.by)));
 };
 
 /**
@@ -1022,6 +1100,11 @@ export interface LatestPositions {
   readonly latestChange: number;
 }
 
+/** {@link LatestPositions} with the channel's largest position, for a page by position. */
+export interface LatestPositionsByPosition extends LatestPositions {
+  readonly latestPosition: number;
+}
+
 /**
  * The channel's latest sequence ({@link readLatestSequence}) and latest
  * change (`latestChangeOf`), in one statement, each one row from the end of
@@ -1046,6 +1129,66 @@ export const readLatestPositions = (db: EffectPgDatabase | Transaction, access: 
       latestSequence: Number(row?.latest_sequence ?? 0),
       latestChange: Number(row?.latest_change ?? 0),
     } satisfies LatestPositions;
+  });
+
+/**
+ * The statement of {@link readLatestPositionsByPosition}: the latest
+ * sequence, the latest change and the largest position (`latestPositionOf`),
+ * each one row from the end of its index. Its own function so a test can
+ * `EXPLAIN` it.
+ */
+export const latestPositionsStatement = (access: ChannelScope) =>
+  sql`select ${latestSequenceOf(access.workspaceId, access.channelId)} as latest_sequence,
+    ${latestChangeOf(access.workspaceId, access.channelId)} as latest_change,
+    ${latestPositionOf(access.workspaceId, access.channelId)} as latest_position`;
+
+/**
+ * {@link readLatestPositions} and the channel's largest position, in the
+ * same one statement, for a page by position: read before its rows, as
+ * the latest sequence is, so the newest page by position holds every
+ * Zeke row up to it (Zeke's rows take positions under the channel's lock,
+ * rising). The position is checked to be one JavaScript holds exactly.
+ */
+export const readLatestPositionsByPosition = (
+  db: EffectPgDatabase | Transaction,
+  access: ChannelScope,
+) =>
+  Effect.gen(function* () {
+    const [row] = yield* db
+      .execute<{
+        readonly latest_sequence: string | number;
+        readonly latest_change: string | number;
+        readonly latest_position: string;
+      }>(latestPositionsStatement(access), "objects")
+      .pipe(Effect.mapError(toDatabaseError));
+    return {
+      latestSequence: Number(row?.latest_sequence ?? 0),
+      latestChange: Number(row?.latest_change ?? 0),
+      latestPosition: yield* checkedLatestPosition(row?.latest_position ?? "0"),
+    } satisfies LatestPositionsByPosition;
+  });
+
+/**
+ * The channel's latest sequence and largest position, in one statement:
+ * for a thread page by position, which reads its latest change before
+ * its parent and these after it.
+ */
+export const readLatestSequenceAndPosition = (
+  db: EffectPgDatabase | Transaction,
+  access: ChannelScope,
+) =>
+  Effect.gen(function* () {
+    const [row] = yield* db
+      .execute<{ readonly latest_sequence: string | number; readonly latest_position: string }>(
+        sql`select ${latestSequenceOf(access.workspaceId, access.channelId)} as latest_sequence,
+          ${latestPositionOf(access.workspaceId, access.channelId)} as latest_position`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return {
+      latestSequence: Number(row?.latest_sequence ?? 0),
+      latestPosition: yield* checkedLatestPosition(row?.latest_position ?? "0"),
+    };
   });
 
 /** The channel's latest change alone; see {@link readLatestPositions}. */
@@ -1103,6 +1246,8 @@ export const pageQuery = (
     readonly filter: SQL | undefined;
     readonly order: PageOrder;
     readonly limit: number;
+    /** The column the page is ordered by: `sequence` when left out. */
+    readonly by?: PageBy;
     /** For a thread's page: its parent (see {@link selectMessages}). */
     readonly threadParentId?: string;
   },
@@ -1111,15 +1256,16 @@ export const pageQuery = (
     db,
     access,
     input.filter,
-    { order: input.order, limit: input.limit + 1 },
+    { order: input.order, limit: input.limit + 1, by: input.by ?? "sequence" },
     input.threadParentId,
   );
 
 /**
  * The page {@link pageQuery} reads: at most `limit` messages in ascending
- * order of sequence, and whether the extra row was there. `latestSequence`
- * is the caller's, read before the rows, and `filter` keeps every row at or
- * below it (see {@link readLatestSequence}).
+ * order of sequence (of position, for a page by position), and whether the
+ * extra row was there. `latestSequence` is the caller's, read before the
+ * rows, and `filter` keeps every row at or below it (see
+ * {@link readLatestSequence}).
  */
 export const readPage = (
   db: EffectPgDatabase,
@@ -1130,6 +1276,9 @@ export const readPage = (
     readonly limit: number;
     readonly latestSequence: number;
     readonly latestChange: number;
+    /** For a page by position: the channel's largest position, read before the rows. */
+    readonly latestPosition?: number;
+    readonly by?: PageBy;
     readonly threadParentId?: string;
   },
 ) =>
@@ -1141,6 +1290,7 @@ export const readPage = (
       messages: yield* toChannelMessages(db, access, ascending),
       latestSequence: input.latestSequence,
       latestChange: input.latestChange,
+      ...(input.latestPosition === undefined ? {} : { latestPosition: input.latestPosition }),
       hasMore: rows.length > input.limit,
     } satisfies ChannelMessagePage;
   });

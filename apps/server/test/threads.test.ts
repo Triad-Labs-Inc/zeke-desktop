@@ -32,6 +32,7 @@ import {
   timeout,
   withTeam,
 } from "./testRoutes.ts";
+import { withoutPosition } from "./testRooms.ts";
 import type { TestSession } from "./testBetterAuth.ts";
 
 /**
@@ -126,7 +127,7 @@ describe("sending a reply", () => {
           assert.isNull(reply.message.thread);
           // The room hears the channel's new sequence, as for any message,
           // with who wrote it and whether it is in the main list.
-          const told = team.recordedRooms.told.map((entry) => entry.command);
+          const told = team.recordedRooms.told.map((entry) => withoutPosition(entry.command));
           assert.deepInclude(told, {
             kind: "ChannelMessage",
             channelId: generalId,

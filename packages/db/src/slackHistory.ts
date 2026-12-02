@@ -1246,6 +1246,8 @@ export type SlackHistoryStepOutcome =
        * `null`.
        */
       readonly aboveBandSequence: number | null;
+      /** The position of that highest reply, for the same notice; `null` with none. */
+      readonly aboveBandPosition: number | null;
       /** How many messages it wrote. */
       readonly copied: number;
       /**
@@ -1439,6 +1441,7 @@ export const saveSlackHistoryStep = (
           kind: "saved",
           place: placeOf(linked, channel.visibility),
           aboveBandSequence: written.aboveBandSequence,
+          aboveBandPosition: written.aboveBandPosition,
           copied: written.copied,
           change,
           lowestMainSequence: tell ? untold : null,
@@ -1547,6 +1550,7 @@ const writeCopied = (
       change: null,
       lowestMainSequence: null,
       aboveBandSequence: null,
+      aboveBandPosition: null,
       writtenTses: [] as ReadonlyArray<string>,
       filesQueued: [] as ReadonlyArray<string>,
     };
@@ -1801,6 +1805,13 @@ const writeCopied = (
           message.aboveBand && (highest === null || sequence > highest) ? sequence : highest,
         null,
       ),
+      // Its position, the channel's largest (Zeke's next), when it has one.
+      aboveBandPosition: writtenMessages.reduce<number | null>((highest, { message }) => {
+        const position = message.aboveBand ? positions.get(message.ts) : undefined;
+        return position !== undefined && (highest === null || position > highest)
+          ? position
+          : highest;
+      }, null),
       writtenTses: writtenMessages.map(({ message }) => message.ts),
       filesQueued,
     };
@@ -2101,6 +2112,8 @@ export type SlackPickupOutcome =
       readonly lowestMainSequence: number | null;
       /** The highest sequence it wrote above every band (at the channel's end), or `null`. */
       readonly aboveBandSequence: number | null;
+      /** The position of that highest one, or `null`. */
+      readonly aboveBandPosition: number | null;
       /** The messages it wrote that have Slack files to copy. */
       readonly filesQueued: ReadonlyArray<string>;
     }
@@ -2228,6 +2241,7 @@ export const saveSlackPickedUp = (
           change: written.change,
           lowestMainSequence: written.lowestMainSequence,
           aboveBandSequence: written.aboveBandSequence,
+          aboveBandPosition: written.aboveBandPosition,
           filesQueued: written.filesQueued,
         };
         return outcome;

@@ -2,7 +2,7 @@ import { mentionClaimsOf, mentionsNothing } from "@zeke/shared/mentionClaims";
 import type { ChannelNotify } from "@zeke/shared/notifySettings";
 import { messageChangesMaxLimit } from "@zeke/shared";
 import { canPostInChannel, canPostInConversation } from "@zeke/shared/workspacePermissions";
-import { and, asc, eq, gt, inArray, lt, lte, or } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, lt, lte, or, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect, Schema } from "effect";
 import {
@@ -20,8 +20,8 @@ import {
   type NoChannelAccess,
 } from "./channels.ts";
 import { isListedFor } from "./conversationLists.ts";
-import { latestChangeOf, latestSequenceOf } from "./latestSequence.ts";
-import { checkedPosition, livePositionNow } from "./messagePositions.ts";
+import { latestChangeOf, latestPositionOf, latestSequenceOf } from "./latestSequence.ts";
+import { checkedLatestPosition, checkedPosition, livePositionNow } from "./messagePositions.ts";
 import { attachFiles, type MessageFileNotFound, type MessageFileNotReady } from "./messageFiles.ts";
 import {
   checkMentionClaims,
@@ -35,10 +35,13 @@ import {
   type ChannelMessage,
   type ChannelMessagePage,
   checkCanRead,
+  type PageBy,
   checkPageRequest,
   readLatestChange,
   readLatestPositions,
+  readLatestPositionsByPosition,
   readLatestSequence,
+  readLatestSequenceAndPosition,
   readPage,
   selectMessages,
   toChannelMessage,
@@ -50,6 +53,7 @@ import {
   conversationPeople,
   isChangedRow,
   isMainListRow,
+  isShownInPositionsRow,
   isShownRow,
   messages,
   type StoredMentions,
@@ -124,6 +128,11 @@ export interface SentMessage {
   readonly message: ChannelMessage;
   /** The channel's latest sequence, read in the same transaction. */
   readonly latestSequence: number;
+  /**
+   * The channel's largest position, read in the same transaction: the new
+   * message's own for a message just saved.
+   */
+  readonly latestPosition: number;
   /**
    * For a conversation, everyone its people key names, the sender among
    * them: what the sender already sees in it, for the server to tell them
@@ -335,15 +344,17 @@ export const sendMessage = (
             eq(messages.clientMessageId, input.clientMessageId),
           ),
         ).pipe(Effect.mapError(toDatabaseError));
-        const latestSequence = yield* readLatestSequence(tx, access);
         if (saved !== undefined) {
+          const latest = yield* readLatestSequenceAndPosition(tx, access);
           return {
             message: yield* toChannelMessage(tx, access, saved),
-            latestSequence,
+            latestSequence: latest.latestSequence,
+            latestPosition: latest.latestPosition,
             conversationPeopleIds,
             mentionRows: null,
           };
         }
+        const latestSequence = yield* readLatestSequence(tx, access);
         if (conversationPeopleIds !== null) {
           yield* checkConversationPerson(tx, access, conversationPeopleIds);
         }
@@ -384,6 +395,8 @@ export const sendMessage = (
         const sent: SentMessage = {
           message: yield* readMessage(tx, access, inserted.messageId),
           latestSequence: sequence,
+          // Taken under the channel's lock past the largest: the latest.
+          latestPosition: inserted.position,
           conversationPeopleIds,
           mentionRows: inserted.mentionRows,
           ...(slackJobId === undefined ? {} : { slackJobId }),
@@ -429,7 +442,7 @@ export interface MessageToInsert {
  */
 export const insertMessage = (tx: Transaction, scope: ChannelScope, input: MessageToInsert) =>
   Effect.gen(function* () {
-    const position = yield* livePositionNow(scope);
+    const positionSql = yield* livePositionNow(scope);
     const [inserted] = yield* tx
       .insert(messages)
       .values({
@@ -445,7 +458,7 @@ export const insertMessage = (tx: Transaction, scope: ChannelScope, input: Messa
         mentions: input.mentions,
         fileCount: input.fileCount,
         slackAuthorId: input.slackAuthorId,
-        position,
+        position: positionSql,
       })
       .returning({ id: messages.id, position: messages.position })
       .pipe(Effect.mapError(toDatabaseError));
@@ -453,7 +466,7 @@ export const insertMessage = (tx: Transaction, scope: ChannelScope, input: Messa
       // `insert ... returning` gives back the row it wrote.
       return yield* Effect.die(new Error("Saving a message returned no row."));
     }
-    yield* checkedPosition(inserted.position);
+    const position = yield* checkedPosition(inserted.position);
     if (input.parentMessageId !== null) {
       // The people it names by name follow the thread from now on.
       yield* countReply(
@@ -477,6 +490,7 @@ export const insertMessage = (tx: Transaction, scope: ChannelScope, input: Messa
           });
     return {
       messageId: inserted.id,
+      position,
       mentionRows: mentionRows === null || mentionsNothing(mentionRows) ? null : mentionRows,
     };
   });
@@ -496,22 +510,40 @@ export const readMessage = (tx: Transaction, scope: ChannelScope, messageId: str
     return yield* toChannelMessage(tx, scope, row);
   });
 
+export type { PageBy } from "./messageRows.ts";
+
 /**
  * The rows of a main-list page: every row but the plain replies
- * ({@link isMainListRow}, which lets `messages_main_list_idx` serve it) and
- * the hidden tombstones ({@link isShownRow}), at or below the channel's
- * `latestSequence` and, for an older page, before `before`.
+ * ({@link isMainListRow}, which lets `messages_main_list_idx`, or
+ * `messages_main_list_position_idx` by position, serve it) and the hidden
+ * tombstones ({@link isShownRow}; by position {@link isShownInPositionsRow},
+ * which shows the link's line too), at or below the channel's latest
+ * sequence (largest position) and, for an older page, before `before`.
  */
-export const mainListPageFilter = (input: {
-  readonly before: number | undefined;
-  readonly latestSequence: number;
-}) =>
-  and(
+export const mainListPageFilter = (
+  input:
+    | {
+        readonly by?: "sequence";
+        readonly before: number | undefined;
+        readonly latestSequence: number;
+      }
+    | {
+        readonly by: "position";
+        readonly before: number | undefined;
+        readonly latestPosition: number;
+      },
+) => {
+  const byPosition = input.by === "position";
+  const column = byPosition ? messages.position : messages.sequence;
+  const shown = byPosition ? isShownInPositionsRow : isShownRow;
+  const bound = input.by === "position" ? input.latestPosition : input.latestSequence;
+  return and(
     isMainListRow,
-    isShownRow,
-    lte(messages.sequence, input.latestSequence),
-    input.before === undefined ? undefined : lt(messages.sequence, input.before),
+    shown,
+    lte(column, bound),
+    input.before === undefined ? undefined : lt(column, input.before),
   );
+};
 
 /**
  * The page of at most `limit` main-list messages just before sequence
@@ -525,18 +557,38 @@ export const mainListPageFilter = (input: {
  * up to its `latestSequence`: the desktop app takes it as known up to
  * there.
  *
+ * By position (`by: "position"`), `before` is a position and the order is
+ * by position: the largest position is read first with the latest sequence
+ * and change (one statement, `readLatestPositionsByPosition`), then the
+ * rows up to it through `messages_main_list_position_idx`, and the page
+ * answers it as `latestPosition`. The link's line shows there.
+ *
  * Who may: `canReadChannel`, else {@link NoChannelAccess}. This is a read,
  * so it trusts `access` from this request, as `listChannelMembers` does.
  * `limit` must be 1 to `messagePageMaxLimit` (see `checkPageRequest`).
  */
 export const listMessagesBefore = (
   access: ChannelAccess,
-  input: { readonly before: number | undefined; readonly limit: number },
+  input: { readonly before: number | undefined; readonly limit: number; readonly by?: PageBy },
 ): Effect.Effect<ChannelMessagePage, NoChannelAccess | DatabaseError, Database> =>
   Effect.gen(function* () {
     yield* checkPageRequest(input.limit, input.before);
     yield* checkCanRead(access);
     const drizzle = drizzleOf(yield* Database);
+    if (input.by === "position") {
+      const latest = yield* readLatestPositionsByPosition(drizzle, access);
+      return yield* readPage(drizzle, access, {
+        filter: mainListPageFilter({
+          by: "position",
+          before: input.before,
+          latestPosition: latest.latestPosition,
+        }),
+        order: "descending",
+        limit: input.limit,
+        by: "position",
+        ...latest,
+      });
+    }
     const { latestSequence, latestChange } = yield* readLatestPositions(drizzle, access);
     return yield* readPage(drizzle, access, {
       filter: mainListPageFilter({ before: input.before, latestSequence }),
@@ -548,6 +600,25 @@ export const listMessagesBefore = (
   }).pipe(Effect.withSpan("listMessagesBefore"));
 
 /**
+ * The rows of an `after` page: every row after `after`, replies included,
+ * at or below the channel's latest sequence, but the hidden tombstones
+ * ({@link isShownRow}). By position, the same by position, through
+ * `messages_channel_id_position_key`, with the link's line
+ * ({@link isShownInPositionsRow}).
+ */
+export const afterPageFilter = (
+  input:
+    | { readonly by?: "sequence"; readonly after: number; readonly latestSequence: number }
+    | { readonly by: "position"; readonly after: number; readonly latestPosition: number },
+) => {
+  const byPosition = input.by === "position";
+  const column = byPosition ? messages.position : messages.sequence;
+  const shown = byPosition ? isShownInPositionsRow : isShownRow;
+  const bound = input.by === "position" ? input.latestPosition : input.latestSequence;
+  return and(gt(column, input.after), lte(column, bound), shown);
+};
+
+/**
  * The page of at most `limit` messages just after sequence `after`, in
  * ascending order: every message, replies included, each reply with its
  * parent's summary now. Only the hidden tombstones are left out
@@ -555,23 +626,36 @@ export const listMessagesBefore = (
  * whether more messages exist after the page's last, so a caller catching
  * up asks again from there until it is false.
  *
+ * By position (`by: "position"`), `after` is a position: the same page by
+ * position, read as {@link listMessagesBefore} reads one.
+ *
  * Who may, the limit and the latest sequence: as {@link listMessagesBefore}.
  */
 export const listMessagesAfter = (
   access: ChannelAccess,
-  input: { readonly after: number; readonly limit: number },
+  input: { readonly after: number; readonly limit: number; readonly by?: PageBy },
 ): Effect.Effect<ChannelMessagePage, NoChannelAccess | DatabaseError, Database> =>
   Effect.gen(function* () {
     yield* checkPageRequest(input.limit, input.after);
     yield* checkCanRead(access);
     const drizzle = drizzleOf(yield* Database);
+    if (input.by === "position") {
+      const latest = yield* readLatestPositionsByPosition(drizzle, access);
+      return yield* readPage(drizzle, access, {
+        filter: afterPageFilter({
+          by: "position",
+          after: input.after,
+          latestPosition: latest.latestPosition,
+        }),
+        order: "ascending",
+        limit: input.limit,
+        by: "position",
+        ...latest,
+      });
+    }
     const { latestSequence, latestChange } = yield* readLatestPositions(drizzle, access);
     return yield* readPage(drizzle, access, {
-      filter: and(
-        gt(messages.sequence, input.after),
-        lte(messages.sequence, latestSequence),
-        isShownRow,
-      ),
+      filter: afterPageFilter({ after: input.after, latestSequence }),
       order: "ascending",
       limit: input.limit,
       latestSequence,
@@ -688,6 +772,8 @@ export interface ChannelSequenceOfMember {
   readonly notifySetting: ChannelNotify;
   /** The channel's latest change to an existing message; 0 when none (`latestChangeOf`). */
   readonly latestChange: number;
+  /** Asked by position only: the channel's largest position, 0 when none (`latestPositionOf`). */
+  readonly latestPosition?: number;
 }
 
 /**
@@ -710,22 +796,42 @@ export interface ChannelSequenceOfMember {
  * (`unreadCountOf`, served by `messages_unread_idx`, and
  * `mentionCountOf`, served by `message_mentions_count_idx`, both capped),
  * so no send ever writes read state.
+ *
+ * By position (`by: "position"`, the desktop app from 0.1.7), each channel
+ * also carries its largest position (`latestPositionOf`, one row from the
+ * end of `messages_channel_id_position_key`), checked to be one
+ * JavaScript holds exactly; by sequence the query is exactly what it was.
  */
 export const listChannelSequences = (
   member: WorkspaceMember,
+  options: { readonly by?: PageBy } = {},
 ): Effect.Effect<ReadonlyArray<ChannelSequenceOfMember>, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
-    return yield* channelSequencesQuery(drizzle, member).pipe(Effect.mapError(toDatabaseError));
+    const byPosition = options.by === "position";
+    const rows = yield* channelSequencesQuery(drizzle, member, { byPosition }).pipe(
+      Effect.mapError(toDatabaseError),
+    );
+    const listed: Array<ChannelSequenceOfMember> = [];
+    for (const { latestPosition, ...row } of rows) {
+      listed.push(
+        latestPosition === null
+          ? row
+          : { ...row, latestPosition: yield* checkedLatestPosition(latestPosition) },
+      );
+    }
+    return listed;
   }).pipe(Effect.withSpan("listChannelSequences"));
 
 /**
  * The query of {@link listChannelSequences}. Its own function so a test can
- * `EXPLAIN` exactly what it runs.
+ * `EXPLAIN` exactly what it runs. `latestPosition` is read only by
+ * position (as text, `latestPositionOf`), else a constant `null`.
  */
 export const channelSequencesQuery = (
   db: EffectPgDatabase | Transaction,
   member: WorkspaceMember,
+  options: { readonly byPosition?: boolean } = {},
 ) =>
   db
     .select({
@@ -736,6 +842,10 @@ export const channelSequencesQuery = (
       mentionCount: mentionCountOf(channelMembers),
       notifySetting: channelMembers.notify,
       latestChange: latestChangeOf(channelMembers.workspaceId, channelMembers.channelId),
+      latestPosition:
+        options.byPosition === true
+          ? latestPositionOf(channelMembers.workspaceId, channelMembers.channelId)
+          : sql<string | null>`null::text`,
     })
     .from(channelMembers)
     .innerJoin(

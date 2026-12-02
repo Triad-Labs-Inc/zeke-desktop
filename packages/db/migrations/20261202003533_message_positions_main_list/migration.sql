@@ -1,0 +1,1 @@
+CREATE INDEX "messages_main_list_position_idx" ON "messages" ("channel_id","position") WHERE ("parent_message_id" is null or "also_in_channel");

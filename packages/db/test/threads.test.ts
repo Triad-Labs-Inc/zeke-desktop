@@ -198,6 +198,7 @@ describe("sending a reply", () => {
           assert.deepStrictEqual(first.message.reply, {
             parentMessageId: parent.message.id,
             parentSequence: 1,
+            parentPosition: parent.message.position,
             parentExcerpt: "the parent",
             parentExcerptCut: false,
             alsoInChannel: false,

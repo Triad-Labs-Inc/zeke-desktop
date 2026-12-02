@@ -85,16 +85,60 @@ export const messagesAfterPath = (
  * `GET` the messages of a channel changed after change number
  * `changedAfter` (0 reads every change), to catch up with the changes to
  * messages the app already holds (an edit, today). See
- * {@link MessageChanges}.
+ * {@link MessageChanges}. With `positions`, each message carries its
+ * `position` (see {@link messagesByPositionPath}).
  */
 export const messagesChangedAfterPath = (
   workspaceId: string,
   channelId: string,
-  options: { readonly changedAfter: number; readonly limit?: number },
+  options: { readonly changedAfter: number; readonly limit?: number; readonly positions?: boolean },
 ) =>
   withQuery(channelMessagesPath(workspaceId, channelId), {
+    positions: options.positions === true ? 1 : undefined,
     changedAfter: options.changedAfter,
     limit: options.limit,
+  });
+
+/**
+ * `GET` a page of a channel's messages by position (`positions=1`), the
+ * pages of an app that draws a channel by time, with Slack's copied
+ * history among the channel's own messages: the newest main-list page
+ * with neither option, the main-list page just before `beforePosition`,
+ * or every message just after `afterPosition` (`afterPosition: 0` reads
+ * from the start), as {@link messagesBeforePath} and
+ * {@link messagesAfterPath} are by sequence. Their messages carry
+ * `position` (and a reply `parentPosition`), are in ascending order of
+ * position, and the page carries `latestPosition`. Only these pages hold
+ * the line of a Slack link to an existing channel ({@link SlackLinkedEvent}).
+ * A position never names a sequence: the server refuses a query that
+ * mixes `beforePosition` or `afterPosition` with `before` or `after`.
+ */
+export const messagesByPositionPath = (
+  workspaceId: string,
+  channelId: string,
+  options:
+    | { readonly beforePosition?: number; readonly limit?: number }
+    | { readonly afterPosition: number; readonly limit?: number } = {},
+) =>
+  withQuery(channelMessagesPath(workspaceId, channelId), {
+    positions: 1,
+    beforePosition: "beforePosition" in options ? options.beforePosition : undefined,
+    afterPosition: "afterPosition" in options ? options.afterPosition : undefined,
+    limit: options.limit,
+  });
+
+/**
+ * `POST` a message ({@link SendMessageRequest}) to the channel, answered
+ * with {@link MessageSent}: with `positions`, the answer's message carries
+ * its `position` and the answer `latestPosition`.
+ */
+export const sendMessagePath = (
+  workspaceId: string,
+  channelId: string,
+  options: { readonly positions?: boolean } = {},
+) =>
+  withQuery(channelMessagesPath(workspaceId, channelId), {
+    positions: options.positions === true ? 1 : undefined,
   });
 
 /**
@@ -150,6 +194,19 @@ export type MessageId = typeof MessageId.Type;
 export const ClientMessageId = Schema.String.check(Schema.isUUID());
 
 export type ClientMessageId = typeof ClientMessageId.Type;
+
+/**
+ * A message's place in its channel by time, fixed once the server saves
+ * it: a whole number, odd for the channel's own messages and even for
+ * Slack's history copied into it, so the two never share one. Pages by
+ * position ({@link messagesByPositionPath}) are ordered by it; it is never
+ * a sequence, and the read state (unread, mentions, threads) stays by
+ * sequence.
+ */
+const MessagePosition = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
+
+/** A channel's largest position: 0 when it has no message yet. */
+const LatestPosition = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 /**
  * A message's place in its channel: 1 for the first message, then each
@@ -341,6 +398,23 @@ export const MessageEvent = Schema.TaggedStruct("PeopleAdded", {
 
 export type MessageEvent = typeof MessageEvent.Type;
 
+/**
+ * The line of a Slack link to an existing channel, "Linked to Slack's
+ * #name", at the link's place by time: the history copied from Slack sits
+ * below it, among the channel's own messages, and what was said after the
+ * link above it. `slackChannelName` is the Slack channel's name when it
+ * was linked. Each link writes one, a channel linked again too; a channel
+ * made with its link has none. Only the pages by position
+ * ({@link messagesByPositionPath}) carry it, since an app from before it
+ * refuses an event it does not know; it has no author and an empty text,
+ * and nobody edits, deletes, reacts to or replies to it.
+ */
+export const SlackLinkedEvent = Schema.TaggedStruct("SlackLinked", {
+  slackChannelName: Schema.String,
+});
+
+export type SlackLinkedEvent = typeof SlackLinkedEvent.Type;
+
 // How many characters of a parent's text a reply carries: in
 // `messageText.ts`, so the window reads it without bundling Effect.
 export { excerptOf, threadExcerptLength };
@@ -407,6 +481,8 @@ export type ThreadSummary = typeof ThreadSummary.Type;
 export const MessageReply = Schema.Struct({
   parentMessageId: MessageId,
   parentSequence: MessageSequence,
+  /** The parent's position: only in an answer by position. */
+  parentPosition: Schema.optionalKey(MessagePosition),
   parentExcerpt: Schema.String,
   parentExcerptCut: Schema.Boolean,
   alsoInChannel: Schema.Boolean,
@@ -548,6 +624,12 @@ export const Message = Schema.TaggedStruct("Message", {
   id: MessageId,
   channelId: ChannelId,
   sequence: MessageSequence,
+  /**
+   * Its place in the channel by time ({@link MessagePosition}): only in an
+   * answer by position ({@link messagesByPositionPath}), where every
+   * message has one. Missing from every other answer.
+   */
+  position: Schema.optionalKey(MessagePosition),
   clientMessageId: ClientMessageId,
   /** `null` when the account that wrote it no longer exists. */
   author: Schema.NullOr(MessageAuthor),
@@ -560,9 +642,10 @@ export const Message = Schema.TaggedStruct("Message", {
   createdAt: Schema.DateTimeUtcFromString,
   /**
    * `null` for a written message. For a history line ({@link MessageEvent})
-   * what it says, and `text` is empty.
+   * what it says, and `text` is empty. In an answer by position, also the
+   * line of a Slack link ({@link SlackLinkedEvent}).
    */
-  event: Schema.NullOr(MessageEvent),
+  event: Schema.NullOr(Schema.Union([MessageEvent, SlackLinkedEvent])),
   /**
    * `null` unless the message is a parent with replies: then its thread's
    * summary. A reply never has one: a thread is one level deep.
@@ -753,11 +836,19 @@ export const isDroppedMessage = (message: {
  *   when the page was read, read before the messages: every message on
  *   the page is at least as fresh as it. Missing from a server from before
  *   edits.
+ * - A page by position ({@link messagesByPositionPath}) is the same by
+ *   position: `messages` in ascending order of position, `hasMore` about
+ *   positions, and `latestPosition`, the channel's largest position, read
+ *   before the messages (with `latestSequence`), so the newest page holds
+ *   every message of the channel's own up to it. Slack's history copied
+ *   later can still land below it, with its own notice. Missing from every
+ *   page by sequence.
  */
 export const MessagePage = Schema.TaggedStruct("MessagePage", {
   messages: Schema.Array(Message),
   latestSequence: LatestSequence,
   latestChange: Schema.optionalKey(LatestChange),
+  latestPosition: Schema.optionalKey(LatestPosition),
   hasMore: Schema.Boolean,
 });
 
@@ -773,11 +864,15 @@ export const threadRepliesPath = (
   workspaceId: string,
   channelId: string,
   messageId: string,
-  options: { readonly before?: number; readonly limit?: number } = {},
+  options: { readonly before?: number; readonly limit?: number; readonly positions?: boolean } = {},
 ) =>
   withQuery(
     `${channelMessagesPath(workspaceId, channelId)}/${encodeURIComponent(messageId)}/replies`,
-    { before: options.before, limit: options.limit },
+    {
+      positions: options.positions === true ? 1 : undefined,
+      before: options.before,
+      limit: options.limit,
+    },
   );
 
 /**
@@ -795,12 +890,16 @@ export const threadRepliesPath = (
  *   page.
  * - `latestChange`: as in {@link MessagePage}, read before the parent and
  *   the replies.
+ * - With `positions` ({@link threadRepliesPath}), the messages carry their
+ *   positions and the page `latestPosition`, read with `latestSequence`;
+ *   the replies stay in order of sequence, and `before` stays a sequence.
  */
 export const ThreadPage = Schema.TaggedStruct("ThreadPage", {
   parent: Message,
   replies: Schema.Array(Message),
   latestSequence: MessageSequence,
   latestChange: Schema.optionalKey(LatestChange),
+  latestPosition: Schema.optionalKey(LatestPosition),
   hasMore: Schema.Boolean,
 });
 
@@ -1004,10 +1103,13 @@ export class ReplyNotAllowed extends Schema.TaggedError<
  * The answer to sending a message: the saved message (the one saved before,
  * for a retry with the same `clientMessageId`) and the channel's latest
  * sequence, which can be past the message's own when others posted since.
+ * With `positions` ({@link sendMessagePath}), the message carries its
+ * position and the answer the channel's largest position.
  */
 export const MessageSent = Schema.TaggedStruct("MessageSent", {
   message: Message,
   latestSequence: LatestSequence,
+  latestPosition: Schema.optionalKey(LatestPosition),
 });
 
 export type MessageSent = typeof MessageSent.Type;
@@ -1017,8 +1119,13 @@ export type MessageSent = typeof MessageSent.Type;
  * one workspace: what the desktop app asks after every reconnect, to learn
  * which channels moved on while it was away. See {@link ChannelSequences}.
  */
-export const channelSequencesPath = (workspaceId: string) =>
-  `${workspacePath(workspaceId)}/channel-sequences`;
+export const channelSequencesPath = (
+  workspaceId: string,
+  options: { readonly positions?: boolean } = {},
+) =>
+  withQuery(`${workspacePath(workspaceId)}/channel-sequences`, {
+    positions: options.positions === true ? 1 : undefined,
+  });
 
 /**
  * One channel's latest sequence (0 when it has no message yet), with the
@@ -1058,6 +1165,11 @@ export const ChannelSequence = Schema.Struct({
    * Optional like the read state: a server from before edits sends none.
    */
   latestChange: Schema.optionalKey(LatestChange),
+  /**
+   * The channel's largest position (0 when none): only when asked by
+   * position ({@link channelSequencesPath} with `positions`).
+   */
+  latestPosition: Schema.optionalKey(LatestPosition),
 });
 
 export type ChannelSequence = typeof ChannelSequence.Type;

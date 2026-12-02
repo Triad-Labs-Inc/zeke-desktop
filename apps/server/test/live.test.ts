@@ -28,6 +28,7 @@ import {
   WorkspacesUnavailable,
 } from "@zeke/shared";
 import { RpcCallError } from "alchemy/Rpc";
+import { channelRowsForTests } from "@zeke/db/testing";
 import { Effect, Logger, Option } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
 import { Auth } from "../src/Auth.ts";
@@ -61,6 +62,7 @@ import {
   expectJson,
   jsonHeaders,
   jsonRequest,
+  onDatabase,
   type Team,
   timeout,
   withTeam,
@@ -399,14 +401,44 @@ describe("every write tells the workspace's room", () => {
                 text: "zq-text-that-never-reaches-a-room",
               }),
             );
-          yield* expectJson(yield* send(generalId), 200, MessageSent);
-          yield* expectJson(yield* send(generalId), 200, MessageSent);
-          yield* expectJson(yield* send(secret.id), 200, MessageSent);
+          const answers = [
+            yield* expectJson(yield* send(generalId), 200, MessageSent),
+            yield* expectJson(yield* send(generalId), 200, MessageSent),
+            yield* expectJson(yield* send(secret.id), 200, MessageSent),
+          ];
+          // Each notice carries the channel's largest position: the new
+          // message's own (the answer by sequence carries none).
+          const positions = [
+            ...(yield* onDatabase(team.database, channelRowsForTests(generalId))),
+            ...(yield* onDatabase(team.database, channelRowsForTests(secret.id))),
+          ].map((row) => row.position);
+          assert.isTrue(answers.every((answer) => answer.message.position === undefined));
           const sent = { authorUserId: team.ada.user.id, inMainList: true, mentions: null };
           assert.deepStrictEqual(takeTold(team), [
-            { kind: "ChannelMessage", channelId: generalId, sequence: 1, isPublic: true, sent },
-            { kind: "ChannelMessage", channelId: generalId, sequence: 2, isPublic: true, sent },
-            { kind: "ChannelMessage", channelId: secret.id, sequence: 1, isPublic: false, sent },
+            {
+              kind: "ChannelMessage",
+              channelId: generalId,
+              sequence: 1,
+              position: positions[0] ?? null,
+              isPublic: true,
+              sent,
+            },
+            {
+              kind: "ChannelMessage",
+              channelId: generalId,
+              sequence: 2,
+              position: positions[1] ?? null,
+              isPublic: true,
+              sent,
+            },
+            {
+              kind: "ChannelMessage",
+              channelId: secret.id,
+              sequence: 1,
+              position: positions[2] ?? null,
+              isPublic: false,
+              sent,
+            },
           ]);
           // A refused send tells nothing: Mary, a guest, is not in general.
           const refused = yield* team.fetch(

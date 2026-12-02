@@ -119,6 +119,9 @@ export interface PeopleAddedToConversation extends StartedConversation {
   readonly historyLines: {
     readonly original: number;
     readonly conversation: number;
+    /** The lines' positions. */
+    readonly originalPosition: number;
+    readonly conversationPosition: number;
   } | null;
 }
 
@@ -937,16 +940,28 @@ export const addConversationPeople = (
               position: conversationPosition,
             }),
           ])
-          .returning({ position: messages.position })
+          .returning({ channelId: messages.channelId, position: messages.position })
           .pipe(Effect.mapError(toDatabaseError));
+        const linePositions = new Map<string, number>();
         for (const line of written) {
-          yield* checkedPosition(line.position);
+          linePositions.set(line.channelId, yield* checkedPosition(line.position));
         }
+        const positionOf = (lineChannelId: string) => {
+          const position = linePositions.get(lineChannelId);
+          // `insert ... returning` gives back both rows it wrote.
+          return position === undefined
+            ? Effect.die(new Error("A history line was lost while saving it."))
+            : Effect.succeed(position);
+        };
         yield* openFor(tx, access.workspaceId, channelId, actor.userId);
         return {
           conversation: yield* readConversation(tx, access.workspaceId, actor.userId, channelId),
           created: true,
-          historyLines: lines,
+          historyLines: {
+            ...lines,
+            originalPosition: yield* positionOf(access.channelId),
+            conversationPosition: yield* positionOf(channelId),
+          },
         };
       }),
     );

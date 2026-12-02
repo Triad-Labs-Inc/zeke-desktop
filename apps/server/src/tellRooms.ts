@@ -75,7 +75,7 @@ const inBackground = (work: Effect.Effect<void, never, Rooms | RoutingNotes | Wo
  */
 const tellFirstEntry = (
   access: ChannelAccess,
-  sequence: number,
+  latest: { readonly sequence: number; readonly position: number | null },
   sent: RoomSentMessage | null,
   peopleIds: ReadonlyArray<string>,
 ) =>
@@ -91,7 +91,13 @@ const tellFirstEntry = (
         inChannel: null,
         isPublic: false,
         membersChanged: false,
-        thenMessage: { channelId: access.channelId, sequence, isPublic: false, sent },
+        thenMessage: {
+          channelId: access.channelId,
+          sequence: latest.sequence,
+          position: latest.position,
+          isPublic: false,
+          sent,
+        },
       });
     }),
   );
@@ -118,7 +124,12 @@ export const tellMessageSent = (access: ChannelAccess, sent: SentMessage) =>
   Effect.gen(function* () {
     const sentMessage = yield* tellChannelMessage(access, sent);
     if (sent.conversationPeopleIds !== null && sent.message.sequence === 1) {
-      yield* tellFirstEntry(access, sent.latestSequence, sentMessage, sent.conversationPeopleIds);
+      yield* tellFirstEntry(
+        access,
+        { sequence: sent.latestSequence, position: sent.latestPosition },
+        sentMessage,
+        sent.conversationPeopleIds,
+      );
     }
   });
 
@@ -139,7 +150,8 @@ export interface MessagePlace {
  * never a conversation's. Answers what it said of the message (`null` for
  * a retry answered behind the latest sequence, or a message deleted since).
  * A Slack-only author has no `authorUserId`, so every app counts it as
- * someone else's.
+ * someone else's. Beside the latest sequence it carries the channel's
+ * largest position, read with the write.
  */
 export const tellChannelMessage = (place: MessagePlace, sent: SentMessage) =>
   Effect.gen(function* () {
@@ -156,6 +168,7 @@ export const tellChannelMessage = (place: MessagePlace, sent: SentMessage) =>
       kind: "ChannelMessage",
       channelId: place.channelId,
       sequence: sent.latestSequence,
+      position: sent.latestPosition,
       isPublic: place.visibility === "public",
       sent: sentMessage,
     });
@@ -354,17 +367,22 @@ export const tellAuthorsChanged = (place: MessagePlace, change: number) =>
 
 /**
  * The history copy wrote replies after the boundary, posted before the
- * link, at the channel's next sequences (up to `sequence`): a
- * `ChannelMessage` of the latest, with no facts of who wrote it or whom it
- * names (`sent: null`), so apps read the new messages and ask for their
+ * link, at the channel's next sequences (up to `sequence`, at `position`):
+ * a `ChannelMessage` of the latest, with no facts of who wrote it or whom
+ * it names (`sent: null`), so apps read the new messages and ask for their
  * counts, and nobody is notified.
  */
-export const tellHistoryRepliesWritten = (place: MessagePlace, sequence: number) =>
+export const tellHistoryRepliesWritten = (
+  place: MessagePlace,
+  sequence: number,
+  position: number | null,
+) =>
   Effect.gen(function* () {
     yield* (yield* Rooms).tell(place.workspaceId, {
       kind: "ChannelMessage",
       channelId: place.channelId,
       sequence,
+      position,
       isPublic: place.visibility === "public",
       sent: null,
     });
@@ -636,6 +654,7 @@ export const tellConversationPeopleAdded = (
         kind: "ChannelMessage",
         channelId: access.channelId,
         sequence: historyLines.original,
+        position: historyLines.originalPosition,
         isPublic: false,
         sent: null,
       });
@@ -643,6 +662,7 @@ export const tellConversationPeopleAdded = (
         kind: "ChannelMessage",
         channelId: added.conversation.id,
         sequence: historyLines.conversation,
+        position: historyLines.conversationPosition,
         isPublic: false,
         sent: null,
       });

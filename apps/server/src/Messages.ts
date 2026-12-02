@@ -7,6 +7,7 @@ import {
   type DeletedMessage,
   deleteMessage,
   type EditedMessage,
+  type PageBy,
   editMessage,
   listChannelSequences,
   listMessagesAfter,
@@ -296,16 +297,19 @@ export class Messages extends Context.Service<
       input: { readonly changedAfter: number; readonly limit: number },
     ) => Effect.Effect<ChangedMessagesPage, ChannelNotFound | WorkspacesUnavailable>;
 
-    /** The page just before sequence `before`, or the newest page. */
+    /**
+     * The page just before sequence `before`, or the newest page; by
+     * position (`by: "position"`), `before` is a position.
+     */
     readonly listBefore: (
       access: ChannelAccess,
-      input: { readonly before: number | undefined; readonly limit: number },
+      input: { readonly before: number | undefined; readonly limit: number; readonly by?: PageBy },
     ) => Effect.Effect<ChannelMessagePage, ChannelNotFound | WorkspacesUnavailable>;
 
-    /** The page just after sequence `after`. */
+    /** The page just after sequence `after`; by position, after a position. */
     readonly listAfter: (
       access: ChannelAccess,
-      input: { readonly after: number; readonly limit: number },
+      input: { readonly after: number; readonly limit: number; readonly by?: PageBy },
     ) => Effect.Effect<ChannelMessagePage, ChannelNotFound | WorkspacesUnavailable>;
 
     /**
@@ -319,6 +323,8 @@ export class Messages extends Context.Service<
         readonly parentMessageId: string;
         readonly before: number | undefined;
         readonly limit: number;
+        /** By position, the page also answers the channel's largest position. */
+        readonly by?: PageBy;
       },
     ) => Effect.Effect<
       ThreadPageOfChannel,
@@ -327,10 +333,12 @@ export class Messages extends Context.Service<
 
     /**
      * The latest sequence of each channel the member is in and each
-     * conversation in their list.
+     * conversation in their list; by position, with each one's largest
+     * position.
      */
     readonly listSequences: (
       member: WorkspaceMember,
+      options?: { readonly by?: PageBy },
     ) => Effect.Effect<ReadonlyArray<ChannelSequenceOfMember>, WorkspacesUnavailable>;
 
     /**
@@ -489,8 +497,8 @@ export class Messages extends Context.Service<
           }),
         ),
 
-      listSequences: (member) =>
-        run(listChannelSequences(member)).pipe(Effect.catchTags(databaseFailures)),
+      listSequences: (member, options) =>
+        run(listChannelSequences(member, options)).pipe(Effect.catchTags(databaseFailures)),
 
       markRead: (access, sequence) =>
         run(markChannelRead(access, sequence)).pipe(

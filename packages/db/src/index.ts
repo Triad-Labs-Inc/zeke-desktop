@@ -142,6 +142,7 @@ export {
   listMessagesAfter,
   listMessagesBefore,
   listMessagesChangedAfter,
+  type PageBy,
   type ReplyTo,
   sendMessage,
   type SentMessage,

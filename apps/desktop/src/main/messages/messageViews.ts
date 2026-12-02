@@ -14,7 +14,7 @@ import {
 } from "@zeke/shared";
 import { slackFileLinkOf } from "@zeke/shared/slackFiles";
 import { threadHasNewReplies } from "@zeke/shared/threadSummaries";
-import { Schema } from "effect";
+import { Predicate, Schema } from "effect";
 import { summaryGoesWhole } from "../cache/messageRuns.ts";
 
 /**
@@ -185,16 +185,17 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
     isOwn: message.author?.userId === accountId,
     text: message.text,
     sentAt: message.createdAt,
-    event:
-      message.event === null
-        ? null
-        : {
-            people: message.event.people.map((person) => ({
-              userId: person.userId,
-              name: person.name,
-            })),
-            sharedHistory: message.event.sharedHistory,
-          },
+    // Only pages by position carry a Slack link's line, which this app
+    // does not ask for yet.
+    event: !Predicate.isTagged(message.event, "PeopleAdded")
+      ? null
+      : {
+          people: message.event.people.map((person) => ({
+            userId: person.userId,
+            name: person.name,
+          })),
+          sharedHistory: message.event.sharedHistory,
+        },
     thread: message.thread === null ? null : summaryViewOf(message.thread, accountId),
     reply:
       message.reply === null

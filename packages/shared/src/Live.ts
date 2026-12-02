@@ -226,10 +226,17 @@ export type LiveMentionNotice = typeof LiveMentionNotice.Type;
  * did (`here`, for `<!here>`): an app cannot know whether its person was
  * online then, so it asks for `channel-sequences` again. Missing when the
  * message mentions nobody. Never any text.
+ *
+ * `position` is the channel's largest position (`messagesByPositionPath`)
+ * as the write left it, beside its latest `sequence`: an app that pages
+ * by position reads after what it holds up to there. Missing from a
+ * Worker from before positions; an app that pages by position then checks
+ * for newer messages.
  */
 export const LiveChannelMessage = Schema.TaggedStruct("ChannelMessage", {
   channelId: ChannelId,
   sequence: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  position: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   authorUserId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   inMainList: Schema.optionalKey(Schema.Boolean),
   mentions: Schema.optionalKey(LiveMentionNotice),

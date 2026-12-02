@@ -1,0 +1,65 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "2c50daed-d003-4be2-a03d-4485f8b61d8f",
+  "prevIds": [
+    "acbadd7f-a409-4f4d-afb0-7b34dee40203"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "messages",
+        "messages_main_list_position_idx"
+      ],
+      "writes": [
+        "s|idx|public.messages_main_list_position_idx",
+        "n|idx|public.messages_main_list_position_idx",
+        "e|idx|public.messages_main_list_position_idx",
+        "n|rel|public.messages_main_list_position_idx"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public",
+        "n|col|public.messages.channel_id",
+        "n|col|public.messages.position"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "messages_main_list_position_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "channel_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "position",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "(\"parent_message_id\" is null or \"also_in_channel\")",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

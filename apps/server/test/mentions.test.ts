@@ -17,6 +17,7 @@ import { Effect } from "effect";
 import type { RoomCommand } from "../src/live/roomProtocol.ts";
 import type { TestSession } from "./testBetterAuth.ts";
 import { bearer, expectJson, jsonRequest, type Team, timeout, withTeam } from "./testRoutes.ts";
+import { withoutPosition } from "./testRooms.ts";
 
 /**
  * Mentions through the message routes, against the real local Postgres
@@ -56,7 +57,7 @@ const mentionCountOf = (team: Team, session: TestSession, channelId: string) =>
 
 /** What the routes told the rooms since the last call, emptied. */
 const takeTold = (team: Team): Array<RoomCommand> =>
-  team.recordedRooms.told.splice(0).map((entry) => entry.command);
+  team.recordedRooms.told.splice(0).map((entry) => withoutPosition(entry.command));
 
 describe("sending mentions", () => {
   it.live(

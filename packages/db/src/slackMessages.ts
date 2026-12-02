@@ -731,6 +731,7 @@ export const sendSlackMessage = (
           sent: {
             message: yield* readMessage(tx, scope, inserted.messageId),
             latestSequence: sequence,
+            latestPosition: inserted.position,
             conversationPeopleIds: null,
             mentionRows: inserted.mentionRows,
           },
