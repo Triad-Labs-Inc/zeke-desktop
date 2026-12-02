@@ -40,7 +40,12 @@ import {
 import { Rooms } from "../Rooms.ts";
 import { signedInMember } from "../signedInRequests.ts";
 import { Slack } from "../Slack.ts";
-import { tellNotesChanged, tellSlackChanged, tellSlackChangedAfter } from "../tellRooms.ts";
+import {
+  tellNotesChanged,
+  tellSlackChanged,
+  tellSlackChangedAfter,
+  tellSlackLinked,
+} from "../tellRooms.ts";
 import {
   slackCallbackPage,
   slackCallbackScriptPath,
@@ -330,6 +335,13 @@ const linkChannel = (rawWorkspaceId: string) =>
       yield* tellNotesChanged(member, made.addedUserIds, { membersChanged: false });
     }
     yield* tellSlackChanged(member.workspaceId, true);
+    if (made.line !== null) {
+      // The link's line, which apps paging by position read.
+      yield* tellSlackLinked(
+        { workspaceId: member.workspaceId, channelId: made.channelId, visibility: made.visibility },
+        made.line,
+      );
+    }
     return yield* encodeChannelLinked(
       {
         _tag: "SlackChannelLinked",

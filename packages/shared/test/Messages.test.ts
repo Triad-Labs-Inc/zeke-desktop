@@ -5,6 +5,7 @@ import {
   channelReadPath,
   ChannelReadPosition,
   ChannelSequences,
+  channelSequencesPath,
   EditMessageRequest,
   isDroppedMessage,
   MarkChannelReadRequest,
@@ -15,12 +16,16 @@ import {
   MessageEdited,
   MessagePage,
   messagePath,
+  messageReactionPath,
+  messageSlackRetryPath,
   messagesChangedAfterPath,
   messagePageMaxLimit,
   messagePageSize,
   messagesAfterPath,
   messagesBeforePath,
+  messagesByPositionPath,
   MessageSent,
+  sendMessagePath,
   MessageText,
   SendMessageRequest,
   excerptOf,
@@ -658,6 +663,112 @@ describe("read state", () => {
         const answer = { _tag: "ChannelReadPosition", channelId, lastReadSequence: 7 } as const;
         const decoded = yield* Schema.decodeEffect(ChannelReadPosition)(answer);
         assert.deepStrictEqual(yield* Schema.encodeEffect(ChannelReadPosition)(decoded), answer);
+      }),
+  );
+});
+
+describe("messages by position", () => {
+  const base = `/api/workspaces/${workspaceId}/channels/${channelId}/messages`;
+
+  it("have paths of their own, which never name a sequence", () => {
+    assert.strictEqual(messagesByPositionPath(workspaceId, channelId), `${base}?positions=1`);
+    assert.strictEqual(
+      messagesByPositionPath(workspaceId, channelId, { beforePosition: 41, limit: 20 }),
+      `${base}?positions=1&beforePosition=41&limit=20`,
+    );
+    assert.strictEqual(
+      messagesByPositionPath(workspaceId, channelId, { afterPosition: 0 }),
+      `${base}?positions=1&afterPosition=0`,
+    );
+    assert.strictEqual(
+      messagesChangedAfterPath(workspaceId, channelId, { changedAfter: 3, positions: true }),
+      `${base}?positions=1&changedAfter=3`,
+    );
+    assert.strictEqual(
+      threadRepliesPath(workspaceId, channelId, messageId, { before: 9, positions: true }),
+      `${base}/${messageId}/replies?positions=1&before=9`,
+    );
+    assert.strictEqual(sendMessagePath(workspaceId, channelId), base);
+    assert.strictEqual(
+      sendMessagePath(workspaceId, channelId, { positions: true }),
+      `${base}?positions=1`,
+    );
+    // An edit, a delete and a reaction answer their messages by position too;
+    // Try again's path, built on the message's, never carries the query.
+    assert.strictEqual(
+      messagePath(workspaceId, channelId, messageId, { positions: true }),
+      `${base}/${messageId}?positions=1`,
+    );
+    assert.strictEqual(
+      messageReactionPath(workspaceId, channelId, messageId, "👍"),
+      `${base}/${messageId}/reactions/%F0%9F%91%8D`,
+    );
+    assert.strictEqual(
+      messageReactionPath(workspaceId, channelId, messageId, "👍", { positions: true }),
+      `${base}/${messageId}/reactions/%F0%9F%91%8D?positions=1`,
+    );
+    assert.strictEqual(
+      messageSlackRetryPath(workspaceId, channelId, messageId),
+      `${base}/${messageId}/slack-retry`,
+    );
+    assert.strictEqual(
+      channelSequencesPath(workspaceId),
+      `/api/workspaces/${workspaceId}/channel-sequences`,
+    );
+    assert.strictEqual(
+      channelSequencesPath(workspaceId, { positions: true }),
+      `/api/workspaces/${workspaceId}/channel-sequences?positions=1`,
+    );
+  });
+
+  it.effect(
+    "read a message's position, a reply's parent's, a link's line and the largest position; refuse what is not one",
+    () =>
+      Effect.gen(function* () {
+        const decodeMessage = Schema.decodeUnknownEffect(Message);
+        const line = {
+          ...encodedMessage,
+          text: "",
+          author: null,
+          position: 41,
+          event: { _tag: "SlackLinked", slackChannelName: "general" },
+        };
+        const decoded = yield* decodeMessage(line);
+        assert.strictEqual(decoded.position, 41);
+        assert.deepStrictEqual(decoded.event, { _tag: "SlackLinked", slackChannelName: "general" });
+        const reply = yield* decodeMessage({
+          ...encodedReply,
+          reply: { ...encodedReply.reply, parentPosition: 39 },
+        });
+        assert.strictEqual(reply.reply?.parentPosition, 39);
+        for (const position of [0, -1, 1.5, "41"]) {
+          yield* fails(decodeMessage({ ...encodedMessage, position }));
+        }
+        yield* fails(decodeMessage({ ...line, event: { _tag: "SlackLinked" } }));
+        const page = yield* Schema.decodeUnknownEffect(MessagePage)({
+          _tag: "MessagePage",
+          messages: [line],
+          latestSequence: 1,
+          latestPosition: 41,
+          hasMore: false,
+        });
+        assert.strictEqual(page.latestPosition, 41);
+        yield* fails(
+          Schema.decodeUnknownEffect(MessagePage)({
+            _tag: "MessagePage",
+            messages: [],
+            latestSequence: 0,
+            latestPosition: -1,
+            hasMore: false,
+          }),
+        );
+        const sent = yield* Schema.decodeUnknownEffect(MessageSent)({
+          _tag: "MessageSent",
+          message: line,
+          latestSequence: 1,
+          latestPosition: 41,
+        });
+        assert.strictEqual(sent.latestPosition, 41);
       }),
   );
 });

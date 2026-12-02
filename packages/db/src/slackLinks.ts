@@ -234,6 +234,13 @@ export interface SlackLinkMade {
    * its earlier copies that the unlink stopped, which go on.
    */
   readonly historyCopyIds: ReadonlyArray<string>;
+  /**
+   * For a link to an existing channel, the line it wrote at its place by
+   * time (`reserveSlackHistory`): its sequence and position, for the
+   * rooms' notice. `null` for a channel made with the link, or a band that
+   * did not fit.
+   */
+  readonly line: { readonly sequence: number; readonly position: number } | null;
 }
 
 /** The names a new channel tries, in order: the name, then `name-2` to `name-20`. */
@@ -371,6 +378,8 @@ const activateLink = (
     readonly channelId: string;
     readonly slackChannelId: string;
     readonly linkedBy: string;
+    /** For a link to an existing channel: the Slack channel's name, for the link's line. */
+    readonly line: { readonly slackChannelName: string } | null;
   },
 ) =>
   Effect.gen(function* () {
@@ -384,19 +393,16 @@ const activateLink = (
           ? null
           : laterTs(earlier.boundaryTs, earlier.lastSeenTs);
     // A pair linked before with an empty Slack channel copies everything now.
-    const historyCopyId = yield* reserveSlackHistory(
+    const reserved = yield* reserveSlackHistory(
       tx,
       { workspaceId: input.workspaceId, channelId: input.channelId, userId: "" },
-      { linkId, fromTs },
+      { linkId, fromTs, line: input.line },
     );
-    const historyCopyIds = [
-      ...resumed.resumedIds,
-      ...(historyCopyId === null ? [] : [historyCopyId]),
-    ];
+    const historyCopyIds = [...resumed.resumedIds, ...(reserved === null ? [] : [reserved.copyId])];
     // The link's last statement (every caller commits right after): where
     // the copies' replies stop is read as close to the commit as can be.
     yield* stampRepliesUntil(tx, historyCopyIds);
-    return { linkId, historyCopyIds };
+    return { linkId, historyCopyIds, line: reserved?.line ?? null };
   });
 
 /** The later of two Slack `ts`es, either of which may be missing. */
@@ -626,11 +632,14 @@ const linkExisting = (member: WorkspaceMember, access: ChannelAccess, slackChann
         if (slackChannel.isPrivate && channel.visibility !== "private") {
           return yield* new SlackLinkNotPrivate();
         }
-        const { linkId, historyCopyIds } = yield* activateLink(tx, {
+        // The channel has messages of its own: the link's line shows
+        // where, by time, the copied history ends and the link begins.
+        const { linkId, historyCopyIds, line } = yield* activateLink(tx, {
           workspaceId: member.workspaceId,
           channelId: access.channelId,
           slackChannelId: slackChannel.slackChannelId,
           linkedBy: actor.userId,
+          line: { slackChannelName: slackChannel.name },
         });
         return {
           linkId,
@@ -639,6 +648,7 @@ const linkExisting = (member: WorkspaceMember, access: ChannelAccess, slackChann
           created: false,
           addedUserIds: [],
           historyCopyIds,
+          line,
         } satisfies SlackLinkMade;
       }),
     );
@@ -723,6 +733,8 @@ const linkNew = (member: WorkspaceMember, slackChannelRowId: string) =>
           channelId: created.id,
           slackChannelId: slackChannel.slackChannelId,
           linkedBy: actor.userId,
+          // A channel made with the link: its history needs no line.
+          line: null,
         });
         return {
           linkId,
@@ -731,6 +743,7 @@ const linkNew = (member: WorkspaceMember, slackChannelRowId: string) =>
           created: true,
           addedUserIds,
           historyCopyIds,
+          line: null,
         } satisfies SlackLinkMade;
       }),
     );

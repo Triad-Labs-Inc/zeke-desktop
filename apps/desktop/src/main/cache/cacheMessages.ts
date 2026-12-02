@@ -11,7 +11,7 @@ import {
   ThreadSummary,
 } from "@zeke/shared";
 import { slackNotSentCode, slackNotSentOfCode } from "@zeke/shared/slackNotSent";
-import { DateTime, Schema } from "effect";
+import { DateTime, Predicate, Schema } from "effect";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import { jsonColumn, numberOf, type Row, textOf, unusableOnFailure } from "./cacheSql.ts";
 import {
@@ -575,7 +575,11 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       message.author?.userId ?? null,
       message.text,
       DateTime.formatIso(message.createdAt),
-      message.event === null ? null : JSON.stringify(encodeEvent(message.event)),
+      // Only pages by position carry a Slack link's line, which this app
+      // does not ask for yet: a history line is the one event stored.
+      !Predicate.isTagged(message.event, "PeopleAdded")
+        ? null
+        : JSON.stringify(encodeEvent(message.event)),
       reply?.parentMessageId ?? null,
       reply?.parentSequence ?? null,
       // A plain reply keeps no excerpt (see the top of this file).

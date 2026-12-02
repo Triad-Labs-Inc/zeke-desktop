@@ -89,3 +89,28 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
   });
   return { rooms, told, checks, connects, onlineAsks, online, reactionAsks, slackDownloads };
 };
+
+/** `message` without its position, after checking it is a whole number of 1 or more. */
+const checkedWithoutPosition = <T extends { readonly position?: number | null }>(message: T) => {
+  const { position, ...rest } = message;
+  if (typeof position !== "number" || !Number.isSafeInteger(position) || position < 1) {
+    throw new Error(`A notice's position is not a position: ${String(position)}.`);
+  }
+  return rest;
+};
+
+/**
+ * `command` without the channel's largest position its `ChannelMessage`
+ * (and a `NotesRefreshed`'s message) carries, after checking it is one: a
+ * whole number of 1 or more. For tests about what else a notice says,
+ * whose positions come from the clock.
+ */
+export const withoutPosition = (command: RoomCommand): RoomCommand => {
+  if (command.kind === "ChannelMessage") {
+    return checkedWithoutPosition(command);
+  }
+  if (command.kind === "NotesRefreshed" && command.thenMessage !== null) {
+    return { ...command, thenMessage: checkedWithoutPosition(command.thenMessage) };
+  }
+  return command;
+};

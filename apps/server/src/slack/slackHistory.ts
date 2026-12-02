@@ -863,9 +863,11 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
       if (saved.aboveBandSequence !== null) {
         // Replies above the band: apps read them as new messages, which
         // count for nobody and notify nobody (no facts in the notice).
-        yield* tellHistoryRepliesWritten(saved.place, saved.aboveBandSequence).pipe(
-          Effect.provideService(Rooms, deps.rooms),
-        );
+        yield* tellHistoryRepliesWritten(
+          saved.place,
+          saved.aboveBandSequence,
+          saved.aboveBandPosition,
+        ).pipe(Effect.provideService(Rooms, deps.rooms));
       }
       if (saved.tell) {
         yield* tellHistoryCopied(saved.place, {
@@ -1012,9 +1014,11 @@ export const makeSlackHistory = (deps: SlackHistoryDeps) => {
         written += saved.copied;
         yield* deps.enqueueFiles(saved.filesQueued);
         if (saved.aboveBandSequence !== null) {
-          yield* tellHistoryRepliesWritten(saved.place, saved.aboveBandSequence).pipe(
-            Effect.provideService(Rooms, deps.rooms),
-          );
+          yield* tellHistoryRepliesWritten(
+            saved.place,
+            saved.aboveBandSequence,
+            saved.aboveBandPosition,
+          ).pipe(Effect.provideService(Rooms, deps.rooms));
         }
         if (saved.change !== null) {
           yield* tellHistoryCopied(saved.place, {

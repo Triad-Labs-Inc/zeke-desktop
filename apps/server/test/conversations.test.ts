@@ -47,7 +47,7 @@ import {
   makeTestFetch,
   type TestSession,
 } from "./testBetterAuth.ts";
-import { makeRecordingRooms } from "./testRooms.ts";
+import { makeRecordingRooms, withoutPosition } from "./testRooms.ts";
 import {
   bearer,
   bodyText,
@@ -113,7 +113,7 @@ const conversationIdsOf = (team: Team, session: TestSession) =>
 
 /** What the routes told the rooms since the last call, emptied. */
 const takeTold = (team: Team): Array<RoomCommand> =>
-  team.recordedRooms.told.splice(0).map((entry) => entry.command);
+  team.recordedRooms.told.splice(0).map((entry) => withoutPosition(entry.command));
 
 /** Puts Mary, the guest, in a new private channel of Linus's, so the two may converse. */
 const shareAChannelWithMary = (team: Team) =>
@@ -718,7 +718,7 @@ describe("the first entry of a conversation, when the notes cannot be read", () 
             200,
             MessageSent,
           );
-          const told = recorded.told.map((entry) => entry.command);
+          const told = recorded.told.map((entry) => withoutPosition(entry.command));
           assert.deepStrictEqual(told[0], {
             kind: "ChannelMessage",
             channelId: trio,

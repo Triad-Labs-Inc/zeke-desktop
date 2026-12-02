@@ -1227,7 +1227,13 @@ describe("addConversationPeople", () => {
           const pairAccess = yield* team.accessOf(team.member, pair);
           const first = yield* addConversationPeople(pairAccess, [team.admin], "shared");
           assert.isTrue(first.created);
-          assert.deepStrictEqual(first.historyLines, { original: 3, conversation: 3 });
+          assert.deepStrictEqual(
+            {
+              original: first.historyLines?.original,
+              conversation: first.historyLines?.conversation,
+            },
+            { original: 3, conversation: 3 },
+          );
           const trio = first.conversation.id;
 
           // Adding to the trio copies its entries too, its history line included.
@@ -1328,7 +1334,13 @@ describe("addConversationPeople", () => {
             entries.map((entry) => [entry.sequence, entry.kind, entry.text]),
             [[1, "people-added", ""]],
           );
-          assert.deepStrictEqual(added.historyLines, { original: 2, conversation: 1 });
+          assert.deepStrictEqual(
+            {
+              original: added.historyLines?.original,
+              conversation: added.historyLines?.conversation,
+            },
+            { original: 2, conversation: 1 },
+          );
           const drizzle = drizzleOf(yield* Database);
           yield* drizzle.delete(users).where(eq(users.id, leaver));
           const page = yield* team.readAll(team.admin, added.conversation.id);
@@ -1492,10 +1504,16 @@ describe("addConversationPeople", () => {
             [team.owner],
             "shared",
           );
-          assert.deepStrictEqual(copied.historyLines, {
-            original: conversationHistoryCopyLimit + 1,
-            conversation: conversationHistoryCopyLimit + 1,
-          });
+          assert.deepStrictEqual(
+            {
+              original: copied.historyLines?.original,
+              conversation: copied.historyLines?.conversation,
+            },
+            {
+              original: conversationHistoryCopyLimit + 1,
+              conversation: conversationHistoryCopyLimit + 1,
+            },
+          );
           assert.strictEqual(
             (yield* storedEntries(copied.conversation.id)).length,
             conversationHistoryCopyLimit + 1,

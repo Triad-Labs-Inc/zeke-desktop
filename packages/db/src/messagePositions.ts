@@ -10,7 +10,9 @@ import { messages } from "./schema.ts";
  * that the history band, read positions, unread counts, mentions, thread
  * summaries and notifications go by; positions are for an app that draws a
  * channel's messages in time order, with Slack's copied history among
- * Zeke's own messages. Nothing reads them yet.
+ * Zeke's own messages. The desktop app from 0.1.7 pages a channel by them
+ * (`listMessagesBefore` and `listMessagesAfter` in `messages.ts`, with
+ * `by: "position"`); everything else stays by sequence.
  *
  * Two kinds of rows, which never share a number:
  *
@@ -70,6 +72,13 @@ export const checkedPosition = (value: string | number | bigint): Effect.Effect<
   return isSafePosition(big) ? Effect.succeed(Number(big)) : unsafePosition(value);
 };
 
+/**
+ * A channel's largest position as JavaScript reads it, checked as
+ * {@link checkedPosition} checks a position: 0 for a channel with none.
+ */
+export const checkedLatestPosition = (value: string | number | bigint): Effect.Effect<number> =>
+  value === 0 || value === "0" || value === 0n ? Effect.succeed(0) : checkedPosition(value);
+
 /** Now, in microseconds, by Effect's `Clock`. */
 const nowMicros = Clock.currentTimeNanos.pipe(Effect.map((nanos) => nanos / 1000n));
 
@@ -83,7 +92,8 @@ const firstLive = (largest: bigint, now: bigint) => {
 /**
  * The channel's largest position as text, `null` for none: one row from
  * the end of the `(channel_id, position)` unique index. Exported for the
- * plan test.
+ * plan test. The reads' own (`latestPositionOf` in `latestSequence.ts`) is
+ * the same probe as a correlated subquery, 0 for none.
  */
 export const largestPositionStatement = (scope: {
   readonly workspaceId: string;

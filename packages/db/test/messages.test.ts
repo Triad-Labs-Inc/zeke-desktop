@@ -146,12 +146,16 @@ describe("sendMessage", () => {
           const clientMessageId = crypto.randomUUID();
           const first = yield* team.send(team.member, team.generalId, "hello", clientMessageId);
           assert.strictEqual(first.latestSequence, 1);
+          // Its position is the channel's latest.
+          assert.strictEqual(first.message.position, first.latestPosition);
+          assert.strictEqual(first.message.position % 2, 1);
           assert.deepStrictEqual(
-            { ...first.message, id: "", createdAt: null },
+            { ...first.message, id: "", createdAt: null, position: null },
             {
               id: "",
               channelId: team.generalId,
               sequence: 1,
+              position: null,
               clientMessageId,
               author: { userId: team.member, name: "Member", image: null },
               text: "hello",

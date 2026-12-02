@@ -212,8 +212,9 @@ export interface RoomReaction {
  * Worker's RPC call to the room as they are.
  *
  * - `ChannelMessage`: a message was saved; `sequence` is the channel's
- *   latest, `isPublic` from the sender's `ChannelAccess`, `sent` who wrote
- *   it (see {@link RoomSentMessage}).
+ *   latest, `position` its largest position (missing from a Worker from
+ *   before positions), `isPublic` from the
+ *   sender's `ChannelAccess`, `sent` who wrote it (see {@link RoomSentMessage}).
  * - `MessagesChanged`: messages the channel had changed (an edit or a
  *   delete); `change` is the channel's latest change, `isPublic` from the
  *   writer's `ChannelAccess`, `mentioned` the message an edit newly made
@@ -274,6 +275,8 @@ export type RoomCommand =
       readonly kind: "ChannelMessage";
       readonly channelId: string;
       readonly sequence: number;
+      /** Missing from a Worker from before positions: read as none. */
+      readonly position?: number | null;
       readonly isPublic: boolean;
       readonly sent: RoomSentMessage | null;
     }
@@ -344,6 +347,7 @@ export type RoomCommand =
       readonly thenMessage: {
         readonly channelId: string;
         readonly sequence: number;
+        readonly position?: number | null;
         readonly isPublic: boolean;
         readonly sent: RoomSentMessage | null;
       } | null;

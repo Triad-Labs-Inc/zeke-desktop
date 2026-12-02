@@ -1,4 +1,4 @@
-import type { ChannelMessage, ChannelMessagePage, ThreadSummaryDetails } from "@zeke/db";
+import type { ChannelMessage, ChannelMessagePage, PageBy, ThreadSummaryDetails } from "@zeke/db";
 import {
   ChannelReadPosition,
   ChannelSequences,
@@ -245,21 +245,38 @@ const invalidReactionRequest = new InvalidWorkspaceRequest({
 const maxRawEmojiSegmentLength = maxReactionEmojiLength * 12;
 
 const invalidPageRequest = new InvalidWorkspaceRequest({
-  message: `Ask for the newest messages with no query, or add before=<a sequence of 1 or more> or after=<a sequence of 0 or more>, not both, and optionally limit=<1 to ${messagePageMaxLimit}>; or ask for the changed messages with changedAfter=<a change of 0 or more> alone, and optionally limit=<1 to ${messageChangesMaxLimit}>. Each is a whole number given at most once, and nothing else may be in the query.`,
+  message: `Ask for the newest messages with no query, or add before=<a sequence of 1 or more> or after=<a sequence of 0 or more>, not both, and optionally limit=<1 to ${messagePageMaxLimit}>; or ask by position with positions=1 alone, or with beforePosition=<a position of 1 or more> or afterPosition=<a position of 0 or more>, not both, and optionally limit=<1 to ${messagePageMaxLimit}>, never with before or after; or ask for the changed messages with changedAfter=<a change of 0 or more>, optionally positions=1, and optionally limit=<1 to ${messageChangesMaxLimit}>. Each is a whole number given at most once (positions only as 1), and nothing else may be in the query.`,
 });
 
 const invalidThreadRequest = new InvalidWorkspaceRequest({
-  message: `Ask for the newest replies with no query, or add before=<a sequence of 1 or more>, and optionally limit=<1 to ${messagePageMaxLimit}>. Each is a whole number given at most once, and nothing else may be in the query.`,
+  message: `Ask for the newest replies with no query, or add before=<a sequence of 1 or more>, and optionally limit=<1 to ${messagePageMaxLimit}> and positions=1. Each is a whole number given at most once (positions only as 1), and nothing else may be in the query.`,
 });
 
 /**
- * The page a `GET` asks for: before a sequence (the newest page when none),
- * after one, or the messages changed after a change number.
+ * The page a `GET` asks for: before a sequence or position (the newest
+ * page when none), after one, or the messages changed after a change
+ * number; `by` says whether it is asked by position
+ * (`messagesByPositionPath` in `@zeke/shared`).
  */
 type PageQuery =
-  | { readonly direction: "before"; readonly before: number | undefined; readonly limit: number }
-  | { readonly direction: "after"; readonly after: number; readonly limit: number }
-  | { readonly direction: "changed"; readonly changedAfter: number; readonly limit: number };
+  | {
+      readonly direction: "before";
+      readonly before: number | undefined;
+      readonly limit: number;
+      readonly by: PageBy;
+    }
+  | {
+      readonly direction: "after";
+      readonly after: number;
+      readonly limit: number;
+      readonly by: PageBy;
+    }
+  | {
+      readonly direction: "changed";
+      readonly changedAfter: number;
+      readonly limit: number;
+      readonly by: PageBy;
+    };
 
 /**
  * A whole number written plainly, as `String(number)` writes it: decimal
@@ -275,69 +292,157 @@ const readWholeNumber = (value: string) => {
 };
 
 /**
+ * The names `query` holds, each once and each one of `allowed`, and its
+ * `positions`, which may only say `1`: `undefined` when it breaks a rule.
+ */
+const readQueryNames = (query: URLSearchParams, allowed: ReadonlyArray<string>) => {
+  const names = [...query.keys()];
+  if (names.some((name) => !allowed.includes(name)) || new Set(names).size !== names.length) {
+    return undefined;
+  }
+  const positions = query.get("positions");
+  if (positions !== null && positions !== "1") {
+    return undefined;
+  }
+  return { positions: positions !== null };
+};
+
+/** A `limit` of 1 to `maximum`, `fallback` when missing; `undefined` when it breaks a rule. */
+const readLimit = (raw: string | null, fallback: number, maximum: number) => {
+  const limit = raw === null ? fallback : readWholeNumber(raw);
+  return limit === undefined || limit < 1 || limit > maximum ? undefined : limit;
+};
+
+/**
  * The page the query asks for, or `undefined` when the query breaks a
  * rule (see `invalidPageRequest`). Nothing is cut down to fit: a `limit`
- * of 0 or over the maximum is refused, so the bound shows.
+ * of 0 or over the maximum is refused, so the bound shows. A position and
+ * a sequence never mix: `beforePosition`, `afterPosition` and
+ * `positions=1` are refused beside `before` or `after`.
  */
 const readPageQuery = (query: URLSearchParams): PageQuery | undefined => {
-  const names = [...query.keys()];
-  if (
-    names.some(
-      (name) =>
-        name !== "before" && name !== "after" && name !== "changedAfter" && name !== "limit",
-    )
-  ) {
+  const names = readQueryNames(query, [
+    "before",
+    "after",
+    "changedAfter",
+    "limit",
+    "positions",
+    "beforePosition",
+    "afterPosition",
+  ]);
+  if (names === undefined) {
     return undefined;
   }
-  if (new Set(names).size !== names.length) {
-    // A parameter given twice.
-    return undefined;
-  }
+  const rawBeforePosition = query.get("beforePosition");
+  const rawAfterPosition = query.get("afterPosition");
+  const byPosition = rawBeforePosition !== null || rawAfterPosition !== null;
   const rawChangedAfter = query.get("changedAfter");
   if (rawChangedAfter !== null) {
+    if (query.has("before") || query.has("after") || byPosition) {
+      return undefined;
+    }
+    const changesLimit = readLimit(
+      query.get("limit"),
+      messageChangesMaxLimit,
+      messageChangesMaxLimit,
+    );
+    const changedAfter = readWholeNumber(rawChangedAfter);
+    return changedAfter === undefined || changesLimit === undefined
+      ? undefined
+      : {
+          direction: "changed",
+          changedAfter,
+          limit: changesLimit,
+          by: names.positions ? "position" : "sequence",
+        };
+  }
+  const limit = readLimit(query.get("limit"), messagePageSize, messagePageMaxLimit);
+  if (limit === undefined) {
+    return undefined;
+  }
+  if (byPosition || names.positions) {
     if (query.has("before") || query.has("after")) {
       return undefined;
     }
-    const rawChangesLimit = query.get("limit");
-    const changesLimit =
-      rawChangesLimit === null ? messageChangesMaxLimit : readWholeNumber(rawChangesLimit);
-    const changedAfter = readWholeNumber(rawChangedAfter);
-    return changedAfter === undefined ||
-      changesLimit === undefined ||
-      changesLimit < 1 ||
-      changesLimit > messageChangesMaxLimit
+    if (rawBeforePosition !== null && rawAfterPosition !== null) {
+      return undefined;
+    }
+    if (rawAfterPosition !== null) {
+      const after = readWholeNumber(rawAfterPosition);
+      return after === undefined ? undefined : { direction: "after", after, limit, by: "position" };
+    }
+    if (rawBeforePosition === null) {
+      return { direction: "before", before: undefined, limit, by: "position" };
+    }
+    const before = readWholeNumber(rawBeforePosition);
+    return before === undefined || before < 1
       ? undefined
-      : { direction: "changed", changedAfter, limit: changesLimit };
+      : { direction: "before", before, limit, by: "position" };
   }
   const rawBefore = query.get("before");
   const rawAfter = query.get("after");
-  const rawLimit = query.get("limit");
   if (rawBefore !== null && rawAfter !== null) {
-    return undefined;
-  }
-  const limit = rawLimit === null ? messagePageSize : readWholeNumber(rawLimit);
-  if (limit === undefined || limit < 1 || limit > messagePageMaxLimit) {
     return undefined;
   }
   if (rawAfter !== null) {
     const after = readWholeNumber(rawAfter);
-    return after === undefined ? undefined : { direction: "after", after, limit };
+    return after === undefined ? undefined : { direction: "after", after, limit, by: "sequence" };
   }
   if (rawBefore === null) {
-    return { direction: "before", before: undefined, limit };
+    return { direction: "before", before: undefined, limit, by: "sequence" };
   }
   const before = readWholeNumber(rawBefore);
-  return before === undefined || before < 1 ? undefined : { direction: "before", before, limit };
+  return before === undefined || before < 1
+    ? undefined
+    : { direction: "before", before, limit, by: "sequence" };
 };
 
 /**
- * The thread page a `GET` of replies asks for: the page query's rules,
- * without `after`. `undefined` when the query breaks one.
+ * The thread page a `GET` of replies asks for: an optional `before` (a
+ * sequence: a thread keeps its sequence cursor), `limit` and
+ * `positions=1`. `undefined` when the query breaks a rule.
  */
 const readThreadQuery = (query: URLSearchParams) => {
-  const page = readPageQuery(query);
-  return page?.direction === "before" ? page : undefined;
+  const names = readQueryNames(query, ["before", "limit", "positions"]);
+  const limit = readLimit(query.get("limit"), messagePageSize, messagePageMaxLimit);
+  if (names === undefined || limit === undefined) {
+    return undefined;
+  }
+  const by: PageBy = names.positions ? "position" : "sequence";
+  const rawBefore = query.get("before");
+  if (rawBefore === null) {
+    return { before: undefined, limit, by };
+  }
+  const before = readWholeNumber(rawBefore);
+  return before === undefined || before < 1 ? undefined : { before, limit, by };
 };
+
+/**
+ * Whether a request asks its answer by position: `positions=1` in its
+ * query (a send's `POST`, `channel-sequences`). By sequence otherwise,
+ * exactly as before positions.
+ */
+const asksByPosition = (query: URLSearchParams) => query.get("positions") === "1";
+
+const invalidAnswerQuery = new InvalidWorkspaceRequest({
+  message: "Ask with no query, or with positions=1 alone for the message by position.",
+});
+
+/**
+ * Whether an edit, a delete or a reaction asks its answer by position:
+ * `positions=1` alone in its query, so an app that replaces its row with
+ * the answer keeps the row's place. With no query the answer is by
+ * sequence, exactly as before positions; anything else is refused, as a
+ * page refuses it.
+ */
+const readAnswerByPosition = Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const names = readQueryNames(new URL(request.originalUrl).searchParams, ["positions"]);
+  if (names === undefined) {
+    return yield* invalidAnswerQuery;
+  }
+  return names.positions;
+});
 
 const toThreadSummary = (summary: ThreadSummaryDetails): ThreadSummary => ({
   replyCount: summary.replyCount,
@@ -348,66 +453,90 @@ const toThreadSummary = (summary: ThreadSummaryDetails): ThreadSummary => ({
   lastSeenSequence: summary.lastSeenSequence,
 });
 
-const toMessage = (message: ChannelMessage): Message => ({
-  _tag: "Message",
-  id: message.id,
-  channelId: message.channelId,
-  sequence: message.sequence,
-  clientMessageId: message.clientMessageId,
-  author: message.author === null ? null : { _tag: "Person", ...message.author },
-  text: message.text,
-  createdAt: DateTime.fromDateUnsafe(message.createdAt),
-  event:
-    message.event === null
-      ? null
-      : {
-          _tag: "PeopleAdded",
-          people: message.event.people,
-          sharedHistory: message.event.sharedHistory,
-        },
-  thread: message.thread === null ? null : toThreadSummary(message.thread),
-  reply:
-    message.reply === null
-      ? null
-      : {
-          parentMessageId: message.reply.parentMessageId,
-          parentSequence: message.reply.parentSequence,
-          parentExcerpt: message.reply.parentExcerpt,
-          parentExcerptCut: message.reply.parentExcerptCut,
-          alsoInChannel: message.reply.alsoInChannel,
-          thread: toThreadSummary(message.reply.thread),
-        },
-  mentions: message.mentions,
-  mentionsReader: message.mentionsReader,
-  mentionChange: message.mentionChange,
-  editedAt: message.editedAt === null ? null : DateTime.fromDateUnsafe(message.editedAt),
-  change: message.change,
-  deletedAt: message.deletedAt === null ? null : DateTime.fromDateUnsafe(message.deletedAt),
-  reactions: message.reactions,
-  files: message.files.map(toMessageFile),
-  ...(message.filesNotCopied > 0 ? { filesNotCopied: message.filesNotCopied } : {}),
-  ...(message.slackAuthor === null ? {} : { slackAuthor: message.slackAuthor }),
-  ...(message.openInSlackUrl === null ? {} : { openInSlack: message.openInSlackUrl }),
-  ...(message.fromSlack ? { fromSlack: true } : {}),
-  ...(message.slackFiles.length === 0 ? {} : { slackFiles: message.slackFiles }),
-  ...(message.slackHistory ? { slackHistory: true } : {}),
-  ...(message.copiedFromSlack ? { copiedFromSlack: true } : {}),
-  // What the reader wrote about it that did not reach Slack, a tombstone's
-  // failed delete included.
-  ...(message.slackNotSent ? { slackNotSent: true } : {}),
-  ...(message.slackNotSentReason === null
-    ? {}
-    : { slackNotSentReason: message.slackNotSentReason }),
-  ...(message.slackPending ? { slackPending: true } : {}),
-});
+/**
+ * A message as the wire carries it. By sequence (`byPosition` false, the
+ * answers every app reads, the desktop 0.1.6's among them) it is exactly
+ * what it was before positions: no `position`, no `parentPosition`, and
+ * the line of a Slack link (which no page by sequence holds, nor any
+ * change) reads as the hidden row it is there, a deleted message with no
+ * event. By position it carries both positions, and the link's line is
+ * the `SlackLinked` event, not deleted.
+ */
+const toMessage = (message: ChannelMessage, byPosition: boolean): Message => {
+  const isLinkLine = message.event?.kind === "slack-linked";
+  const deletedAt = byPosition && isLinkLine ? null : message.deletedAt;
+  return {
+    _tag: "Message",
+    id: message.id,
+    channelId: message.channelId,
+    sequence: message.sequence,
+    ...(byPosition ? { position: message.position } : {}),
+    clientMessageId: message.clientMessageId,
+    author: message.author === null ? null : { _tag: "Person", ...message.author },
+    text: message.text,
+    createdAt: DateTime.fromDateUnsafe(message.createdAt),
+    event: toEvent(message, byPosition),
+    thread: message.thread === null ? null : toThreadSummary(message.thread),
+    reply:
+      message.reply === null
+        ? null
+        : {
+            parentMessageId: message.reply.parentMessageId,
+            parentSequence: message.reply.parentSequence,
+            ...(byPosition ? { parentPosition: message.reply.parentPosition } : {}),
+            parentExcerpt: message.reply.parentExcerpt,
+            parentExcerptCut: message.reply.parentExcerptCut,
+            alsoInChannel: message.reply.alsoInChannel,
+            thread: toThreadSummary(message.reply.thread),
+          },
+    mentions: message.mentions,
+    mentionsReader: message.mentionsReader,
+    mentionChange: message.mentionChange,
+    editedAt: message.editedAt === null ? null : DateTime.fromDateUnsafe(message.editedAt),
+    change: message.change,
+    deletedAt: deletedAt === null ? null : DateTime.fromDateUnsafe(deletedAt),
+    reactions: message.reactions,
+    files: message.files.map(toMessageFile),
+    ...(message.filesNotCopied > 0 ? { filesNotCopied: message.filesNotCopied } : {}),
+    ...(message.slackAuthor === null ? {} : { slackAuthor: message.slackAuthor }),
+    ...(message.openInSlackUrl === null ? {} : { openInSlack: message.openInSlackUrl }),
+    ...(message.fromSlack ? { fromSlack: true } : {}),
+    ...(message.slackFiles.length === 0 ? {} : { slackFiles: message.slackFiles }),
+    ...(message.slackHistory ? { slackHistory: true } : {}),
+    ...(message.copiedFromSlack ? { copiedFromSlack: true } : {}),
+    // What the reader wrote about it that did not reach Slack, a tombstone's
+    // failed delete included.
+    ...(message.slackNotSent ? { slackNotSent: true } : {}),
+    ...(message.slackNotSentReason === null
+      ? {}
+      : { slackNotSentReason: message.slackNotSentReason }),
+    ...(message.slackPending ? { slackPending: true } : {}),
+  };
+};
 
-const messagePageResponse = (page: ChannelMessagePage) =>
+/** A message's event on the wire; see {@link toMessage} for the link's line. */
+const toEvent = (message: ChannelMessage, byPosition: boolean): Message["event"] => {
+  const event = message.event;
+  if (event === null) {
+    return null;
+  }
+  if (event.kind === "slack-linked") {
+    // An app from before it refuses an event it does not know.
+    return byPosition ? { _tag: "SlackLinked", slackChannelName: event.slackChannelName } : null;
+  }
+  return { _tag: "PeopleAdded", people: event.people, sharedHistory: event.sharedHistory };
+};
+
+const messagePageResponse = (page: ChannelMessagePage, byPosition: boolean) =>
   encodeMessagePage(
     {
       _tag: "MessagePage",
-      messages: page.messages.map(toMessage),
+      messages: page.messages.map((message) => toMessage(message, byPosition)),
       latestSequence: page.latestSequence,
       latestChange: page.latestChange,
+      ...(byPosition && page.latestPosition !== undefined
+        ? { latestPosition: page.latestPosition }
+        : {}),
       hasMore: page.hasMore,
     },
     privateResponse,
@@ -429,6 +558,8 @@ const sendToSlack = (jobId: string | undefined) =>
 const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
   Effect.gen(function* () {
     const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const byPosition = asksByPosition(new URL(request.originalUrl).searchParams);
     const body = yield* decodeJsonBody(SendMessageRequest, invalidSendRequest, {
       maxBodySize: maxMessageBodySize,
     });
@@ -451,17 +582,22 @@ const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
     return yield* encodeMessageSent(
       {
         _tag: "MessageSent",
-        message: toMessage(sent.message),
+        message: toMessage(sent.message, byPosition),
         latestSequence: sent.latestSequence,
+        ...(byPosition ? { latestPosition: sent.latestPosition } : {}),
       },
       privateResponse,
     );
   });
 
-/** `PATCH /api/workspaces/<id>/channels/<channelId>/messages/<messageId>`. */
+/**
+ * `PATCH /api/workspaces/<id>/channels/<channelId>/messages/<messageId>`,
+ * optionally `?positions=1`.
+ */
 const editMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageId: string) =>
   Effect.gen(function* () {
     const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const byPosition = yield* readAnswerByPosition;
     const body = yield* decodeJsonBody(EditMessageRequest, invalidEditRequest, {
       maxBodySize: maxMessageBodySize,
     });
@@ -477,15 +613,19 @@ const editMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageId:
     yield* tellMessageEdited(access, edited);
     yield* sendToSlack(edited.slackJobId);
     return yield* encodeMessageEdited(
-      { _tag: "MessageEdited", message: toMessage(edited.message) },
+      { _tag: "MessageEdited", message: toMessage(edited.message, byPosition) },
       privateResponse,
     );
   });
 
-/** `DELETE /api/workspaces/<id>/channels/<channelId>/messages/<messageId>`. */
+/**
+ * `DELETE /api/workspaces/<id>/channels/<channelId>/messages/<messageId>`,
+ * optionally `?positions=1`.
+ */
 const deleteMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageId: string) =>
   Effect.gen(function* () {
     const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const byPosition = yield* readAnswerByPosition;
     yield* requireJsonContentType;
     const deleted = yield* (yield* Messages).remove(access, { messageId: rawMessageId });
     yield* tellMessageDeleted(access, deleted);
@@ -495,7 +635,7 @@ const deleteMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageI
     return yield* encodeMessageDeleted(
       {
         _tag: "MessageDeleted",
-        messages: deleted.messages.map(toMessage),
+        messages: deleted.messages.map((message) => toMessage(message, byPosition)),
         change: deleted.change,
       },
       privateResponse,
@@ -504,7 +644,8 @@ const deleteMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageI
 
 /**
  * `PUT` (`on`) or `DELETE` (not `on`)
- * `/api/workspaces/<id>/channels/<channelId>/messages/<messageId>/reactions/<emoji>`.
+ * `/api/workspaces/<id>/channels/<channelId>/messages/<messageId>/reactions/<emoji>`,
+ * optionally `?positions=1`.
  * `rawEmoji` is the segment as the path holds it, not yet decoded.
  */
 const setReaction = (
@@ -516,6 +657,7 @@ const setReaction = (
 ) =>
   Effect.gen(function* () {
     const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const byPosition = yield* readAnswerByPosition;
     yield* requireJsonContentType.pipe(Effect.mapError(() => invalidReactionRequest));
     const emoji =
       rawEmoji.length > maxRawEmojiSegmentLength ? null : reactionEmojiOf(decodeSegment(rawEmoji));
@@ -531,7 +673,7 @@ const setReaction = (
     }
     yield* sendToSlack(set.slackJobId);
     return yield* encodeMessageReactionChanged(
-      { _tag: "MessageReactionChanged", message: toMessage(set.message) },
+      { _tag: "MessageReactionChanged", message: toMessage(set.message, byPosition) },
       privateResponse,
     );
   });
@@ -568,6 +710,7 @@ const listMessages = (rawWorkspaceId: string, rawChannelId: string) =>
       return yield* invalidPageRequest;
     }
     const messages = yield* Messages;
+    const byPosition = query.by === "position";
     if (query.direction === "changed") {
       const changes = yield* messages.listChangedAfter(access, {
         changedAfter: query.changedAfter,
@@ -576,7 +719,8 @@ const listMessages = (rawWorkspaceId: string, rawChannelId: string) =>
       return yield* encodeMessageChanges(
         {
           _tag: "MessageChanges",
-          messages: changes.messages.map(toMessage),
+          // The link's line never changes, so it is never here.
+          messages: changes.messages.map((message) => toMessage(message, byPosition)),
           latestChange: changes.latestChange,
           hasMore: changes.hasMore,
         },
@@ -585,9 +729,17 @@ const listMessages = (rawWorkspaceId: string, rawChannelId: string) =>
     }
     const page =
       query.direction === "after"
-        ? yield* messages.listAfter(access, { after: query.after, limit: query.limit })
-        : yield* messages.listBefore(access, { before: query.before, limit: query.limit });
-    return yield* messagePageResponse(page);
+        ? yield* messages.listAfter(access, {
+            after: query.after,
+            limit: query.limit,
+            by: query.by,
+          })
+        : yield* messages.listBefore(access, {
+            before: query.before,
+            limit: query.limit,
+            by: query.by,
+          });
+    return yield* messagePageResponse(page, byPosition);
   });
 
 /** `GET /api/workspaces/<id>/channels/<channelId>/messages/<messageId>/replies`. */
@@ -603,14 +755,19 @@ const listThreadReplies = (rawWorkspaceId: string, rawChannelId: string, rawMess
       parentMessageId: rawMessageId,
       before: query.before,
       limit: query.limit,
+      by: query.by,
     });
+    const byPosition = query.by === "position";
     return yield* encodeThreadPage(
       {
         _tag: "ThreadPage",
-        parent: toMessage(page.parent),
-        replies: page.replies.map(toMessage),
+        parent: toMessage(page.parent, byPosition),
+        replies: page.replies.map((message) => toMessage(message, byPosition)),
         latestSequence: page.latestSequence,
         latestChange: page.latestChange,
+        ...(byPosition && page.latestPosition !== undefined
+          ? { latestPosition: page.latestPosition }
+          : {}),
         hasMore: page.hasMore,
       },
       privateResponse,
@@ -685,7 +842,7 @@ export const routeChannelRead = (method: string, rawWorkspaceId: string, rawChan
   method === "POST" ? answerFailures(markChannelRead(rawWorkspaceId, rawChannelId)) : undefined;
 
 const invalidSequencesRequest = new InvalidWorkspaceRequest({
-  message: "Ask for the channels' latest sequences with no query.",
+  message: "Ask for the channels' latest sequences with no query, or with positions=1 alone.",
 });
 
 /** `GET /api/workspaces/<id>/channel-sequences`. */
@@ -693,10 +850,15 @@ const listChannelSequences = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
     const member = yield* signedInMember(rawWorkspaceId);
     const request = yield* HttpServerRequest.HttpServerRequest;
-    if (new URL(request.originalUrl).search !== "") {
+    const query = new URL(request.originalUrl).searchParams;
+    const byPosition = asksByPosition(query);
+    // Nothing else may be in the query: `positions=1` alone, or nothing.
+    if ([...query.keys()].length !== (byPosition ? 1 : 0)) {
       return yield* invalidSequencesRequest;
     }
-    const channels = yield* (yield* Messages).listSequences(member);
+    const channels = yield* (yield* Messages).listSequences(member, {
+      by: byPosition ? "position" : "sequence",
+    });
     const unlisted = yield* (yield* Conversations).unlisted(
       member,
       channels.map((channel) => channel.channelId),

@@ -33,3 +33,23 @@ export const latestChangeOf = (workspaceId: AnyColumn | string, channelId: AnyCo
       and ${messages.channelId} = ${channelId}
       and ${isChangedRow}
   ), 0)`.mapWith(Number);
+
+/**
+ * The largest position of one channel's messages (`messagePositions.ts`):
+ * 0 when it has none. Called like {@link latestSequenceOf}, and read from
+ * the end of `messages_channel_id_position_key`, one row. Zeke's rows
+ * take positions under the channel's lock, rising, so every Zeke row at or
+ * below it was committed when it is read; a copied row can still land
+ * below it later (its notice says so, `copied`).
+ *
+ * Answered as text, so the caller checks it is one JavaScript holds
+ * exactly (`checkedPosition`) before it becomes a number. The writers'
+ * probe is the same one (`largestPositionStatement` in
+ * `messagePositions.ts`), as a statement of its own.
+ */
+export const latestPositionOf = (workspaceId: AnyColumn | string, channelId: AnyColumn | string) =>
+  sql<string>`coalesce((
+    select max(${messages.position}) from ${messages}
+    where ${messages.workspaceId} = ${workspaceId}
+      and ${messages.channelId} = ${channelId}
+  ), 0)::text`;

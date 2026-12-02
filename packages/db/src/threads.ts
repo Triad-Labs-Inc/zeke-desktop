@@ -16,6 +16,8 @@ import {
   checkPageRequest,
   readLatestChange,
   readLatestSequence,
+  readLatestSequenceAndPosition,
+  type PageBy,
   readPage,
   selectMessages,
   toChannelMessage,
@@ -59,6 +61,8 @@ export interface ThreadPageOfChannel {
   readonly latestSequence: number;
   /** The channel's latest change, read before the parent and the replies. */
   readonly latestChange: number;
+  /** Asked by position only: the channel's largest position, read with the latest sequence. */
+  readonly latestPosition?: number;
   /** Whether older replies exist before the first of this page. */
   readonly hasMore: boolean;
 }
@@ -297,6 +301,11 @@ export const threadPageFilter = (input: {
  * latest sequence. The parent's summary may then be older than a reply on
  * the page, which carries the newer one: clients keep the summary with the
  * larger `lastReplySequence`.
+ *
+ * By position (`by: "position"`, the desktop app from 0.1.7) the page is
+ * the same, still by sequence (a thread keeps its sequence cursor), and
+ * also answers the channel's largest position, read in the latest
+ * sequence's statement.
  */
 export const listThreadReplies = (
   access: ChannelAccess,
@@ -304,6 +313,7 @@ export const listThreadReplies = (
     readonly parentMessageId: string;
     readonly before: number | undefined;
     readonly limit: number;
+    readonly by?: PageBy;
   },
 ): Effect.Effect<
   ThreadPageOfChannel,
@@ -321,7 +331,11 @@ export const listThreadReplies = (
     if (parentRow === undefined || !canHaveThread(parentRow)) {
       return yield* new ParentMessageNotFound();
     }
-    const latestSequence = yield* readLatestSequence(drizzle, access);
+    const latest =
+      input.by === "position"
+        ? yield* readLatestSequenceAndPosition(drizzle, access)
+        : { latestSequence: yield* readLatestSequence(drizzle, access) };
+    const { latestSequence } = latest;
     const page = yield* readPage(drizzle, access, {
       filter: threadPageFilter({
         parentMessageId: parentRow.id,
@@ -339,6 +353,7 @@ export const listThreadReplies = (
       replies: page.messages,
       latestSequence,
       latestChange,
+      ...("latestPosition" in latest ? { latestPosition: latest.latestPosition } : {}),
       hasMore: page.hasMore,
     };
   }).pipe(Effect.withSpan("listThreadReplies"));

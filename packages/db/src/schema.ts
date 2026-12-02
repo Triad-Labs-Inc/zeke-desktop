@@ -679,13 +679,23 @@ export const conversationPeople = pgTable(
 );
 
 /**
- * What an entry of a channel is: a written message (`text`), or a history
+ * What an entry of a channel is: a written message (`text`), a history
  * line the server writes when people are added to a conversation
- * (`people-added`). The `messages` CHECK constraint allows exactly these.
+ * (`people-added`), or the line of a Slack link to an existing channel
+ * (`slack-linked`, the band's top row: `reserveSlackHistory` in
+ * `historyBand.ts`). The `messages` CHECK constraint allows exactly these.
  */
-export const messageKinds = ["text", "people-added"] as const;
+export const messageKinds = ["text", "people-added", "slack-linked"] as const;
 
 export type MessageKind = (typeof messageKinds)[number];
+
+/**
+ * What the line of a Slack link to an existing channel holds in
+ * `messages.event`: the Slack channel's name when it was linked.
+ */
+export interface SlackLinkedEvent {
+  readonly slackChannelName: string;
+}
 
 /**
  * What a history line holds in `messages.event`: the ids of the people
@@ -772,7 +782,13 @@ const unreadCandidateCondition = (
  * empty, its `client_message_id` is a random one the server made, and
  * `event` holds what it says. It takes a sequence like any message, so
  * pages, catch-up and live notices carry it with no second path. The CHECK
- * keeps `event` set exactly on rows that are not `text`.
+ * keeps `event` set exactly on rows that are not `text`. A `slack-linked`
+ * row is the top row of a link's history band when the link was to an
+ * existing channel ({@link SlackLinkedEvent}): it keeps `deleted_at` set,
+ * so every page by sequence (the desktop 0.1.6, a rolled-back Worker)
+ * reads it as the hidden row it was before; only the pages by position
+ * show it ({@link isShownInPositionsRow}). It has no author, no text and
+ * never changes, so no edit, delete, reaction or reply reaches it.
  *
  * A reply in a thread is a row with `parent_message_id` set: a written
  * message of the same channel that is not itself a reply (one level only,
@@ -850,9 +866,10 @@ const unreadCandidateCondition = (
  * `position` is the row's place in its channel by time, fixed once written
  * and never changed (`messagePositions.ts` says the rules): odd for Zeke's
  * own rows, even for messages copied from Slack's history at or before a
- * link's boundary. `sequence` stays the send counter everything else reads;
- * nothing reads `position` yet. Every insert sets it: the migration that
- * added it filled every row then (`message_positions_fill`).
+ * link's boundary. `sequence` stays the send counter everything else reads.
+ * Every insert sets it: the migration that added it filled every row then
+ * (`message_positions_fill`). The desktop app from 0.1.7 pages a channel's
+ * main list by it (`messages_main_list_position_idx`).
  */
 export const messages = pgTable(
   "messages",
@@ -866,7 +883,7 @@ export const messages = pgTable(
     text: text("text").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     kind: text("kind", { enum: messageKinds }).default("text").notNull(),
-    event: jsonb("event").$type<PeopleAddedEvent>(),
+    event: jsonb("event").$type<PeopleAddedEvent | SlackLinkedEvent>(),
     parentMessageId: uuid("parent_message_id"),
     alsoInChannel: boolean("also_in_channel").default(false).notNull(),
     replyCount: integer("reply_count").default(0).notNull(),
@@ -974,10 +991,17 @@ export const messages = pgTable(
     // position is read from (`nextLivePositions`). Built by the fill's
     // migration under a write lock: a large table would need a staged approach.
     unique("messages_channel_id_position_key").on(table.channelId, table.position),
+    // The main list by position, the pages of the desktop app from 0.1.7:
+    // the condition of `messages_main_list_idx`, which every such query
+    // repeats through `isMainListRow`. Built without `concurrently` by its
+    // migration, as `messages_channel_id_position_key` was.
+    index("messages_main_list_position_idx")
+      .on(table.channelId, table.position)
+      .where(mainListCondition(table.parentMessageId, table.alsoInChannel)),
     check("messages_sequence_check", sql`${table.sequence} >= 1`),
     check("messages_change_check", sql`${table.change} >= 1`),
-    // The list of `messageKinds` above, and `slack-linked`, the line a link
-    // to an existing channel will write: allowed before any Worker writes
+    // The list of `messageKinds` above. `slack-linked`, the line of a link
+    // to an existing channel, was allowed (deploy A) before any Worker wrote
     // it, so a rollback from that Worker keeps working over this schema.
     check("messages_kind_check", sql`${table.kind} in ('text', 'people-added', 'slack-linked')`),
     check("messages_event_check", sql`(${table.kind} = 'text') = (${table.event} is null)`),
@@ -1041,6 +1065,14 @@ export const isNotDeleted = sql`${messages.deletedAt} is null`;
  * column must keep using it.
  */
 export const isShownRow = sql`(${messages.deletedAt} is null or (${messages.parentMessageId} is null and ${messages.replyCount} > 0))`;
+
+/**
+ * A row the pages by position show: a row pages show ({@link isShownRow}),
+ * or the line of a Slack link to an existing channel, which keeps
+ * `deleted_at` set so that the pages by sequence never show it. A filter
+ * beside {@link isMainListRow}, as {@link isShownRow} is.
+ */
+export const isShownInPositionsRow = sql`(${isShownRow} or ${messages.kind} = 'slack-linked')`;
 
 /**
  * The condition of `messages_channel_id_change_idx`, word for word, for

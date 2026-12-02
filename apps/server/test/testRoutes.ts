@@ -140,3 +140,25 @@ export type Team = Effect.Success<ReturnType<typeof makeTeam>>;
 /** Runs `use` with a new team on a new server; see `withSignInServer` for the clean-up. */
 export const withTeam = <A, E, R>(use: (team: Team) => Effect.Effect<A, E, R>) =>
   withSignInServer((server) => makeTeam(server).pipe(Effect.flatMap(use)));
+
+/** A JSON value with every key of positions taken out, at any depth. */
+export const withoutPositions = (value: unknown): unknown => {
+  if (Array.isArray(value)) {
+    return value.map(withoutPositions);
+  }
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([key]) => !["position", "parentPosition", "latestPosition"].includes(key))
+        .map(([key, inner]) => [key, withoutPositions(inner)]),
+    );
+  }
+  return value;
+};
+
+/** What no answer by sequence holds: anything of positions or of a link's line. */
+export const assertNothingByPosition = (body: string) => {
+  for (const word of ['"position"', "latestPosition", "parentPosition", "SlackLinked"]) {
+    assert.notInclude(body, word);
+  }
+};
