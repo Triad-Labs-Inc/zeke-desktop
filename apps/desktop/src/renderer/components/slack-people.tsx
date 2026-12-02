@@ -1,5 +1,5 @@
-import type { MatchSlackPersonRequest, SlackMembersFilter } from "@zeke/shared";
-import { useRef, useState } from "react";
+import type { MatchSlackPersonRequest, SlackMembersFilter, SlackPeopleShow } from "@zeke/shared";
+import { useMemo, useRef, useState } from "react";
 import { useAnnouncedLine } from "../lib/useAnnouncedLine.ts";
 import type { MembersController } from "../lib/useMembers.ts";
 import type { SlackController, SlackWorkspace } from "../lib/useSlack.ts";
@@ -33,6 +33,10 @@ export const membersFilterWords: Record<SlackMembersFilter, string> = {
   invited: "Invited",
   notInZeke: "Not in Zeke",
 };
+
+/** A people search's Members filter, if it has one. */
+const membersFilterOf = (show: SlackPeopleShow) =>
+  show.tab === "members" ? show.filter : undefined;
 
 /** What a Members tab with nobody to show says, by its filter, before any search. */
 const noMembersWords: Record<SlackMembersFilter, string> = {
@@ -92,7 +96,8 @@ export function SlackMembers({
   filter: SlackMembersFilter;
 }) {
   // Just after a switch the view can still hold the Apps tab's pages.
-  const people = view.people?.tab === "members" ? view.people : null;
+  const people = view.people?.show.tab === "members" ? view.people : null;
+  const show = useMemo(() => ({ tab: "members" as const, filter }), [filter]);
   const { accountId, workspaceId } = view;
   const [matching, setMatching] = useState<SlackPersonRow | undefined>(undefined);
   const [inviting, setInviting] = useState<Inviting | undefined>(undefined);
@@ -104,12 +109,13 @@ export function SlackMembers({
     slack,
     held: people !== null,
     heldQuery: people?.query,
-    heldFilter: people?.filter,
+    heldFilter: people?.show,
     query,
-    filter,
+    filter: show,
+    sameFilter: (one, other) =>
+      one.tab === other.tab && membersFilterOf(one) === membersFilterOf(other),
     report: (shown) => window.zeke.reportSlackPeopleShown(accountId, workspaceId, shown),
-    search: (asked) =>
-      window.zeke.searchSlackPeople(accountId, workspaceId, asked, "members", filter),
+    search: (asked) => window.zeke.searchSlackPeople(accountId, workspaceId, asked, show),
   });
   const matchAgain = (personId: string, choice: MatchSlackPersonRequest) =>
     void act(() => window.zeke.matchSlackPerson(accountId, workspaceId, personId, choice));
@@ -164,7 +170,8 @@ export function SlackMembers({
 
 /**
  * The link "Invite to Zeke" made for a member in Slack, to copy once (the
- * members page's own `CreatedInvite`), or that it could not be made: only
+ * members page's own `CreatedInvite`, which says it works once from the
+ * link's own `forSlackPerson`), or why it could not be made: only
  * a link the members view holds that it did not hold before the press is
  * this one, since a refused create leaves the view as it was.
  */
@@ -206,8 +213,8 @@ function InviteDialog({
             <DialogHeader>
               <DialogTitle>Invite {inviting.person.name} to Zeke</DialogTitle>
               <DialogDescription>
-                Send them this link. It works once. Their row says Invited while it works, and In
-                Zeke once they join with the email they use in Slack.
+                Send them this link. Their row says Invited while it works, and In Zeke once they
+                join with the email they use in Slack.
               </DialogDescription>
             </DialogHeader>
             {inviting.state === "making" ? (
@@ -225,7 +232,8 @@ function InviteDialog({
             ) : (
               <>
                 <p role="alert" className="text-[13px]/[18px]">
-                  Zeke could not make an invite link.
+                  {/* Why, when the main process said: such as the person gone from the roster. */}
+                  {members.view?.notice ?? "Zeke could not make an invite link."}
                 </p>
                 <DialogFooter>
                   <DialogClose render={<Button variant="outline" type="button" />}>

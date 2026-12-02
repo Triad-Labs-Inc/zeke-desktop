@@ -611,6 +611,7 @@ export {
   SlackOtherTeam,
   SlackPeoplePage,
   SlackPeopleTab,
+  SlackPeopleShow,
   SlackMembersFilter,
   SlackMembersCounts,
   slackPeopleCursorMaxLength,

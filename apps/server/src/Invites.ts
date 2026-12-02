@@ -14,6 +14,7 @@ import {
   InviteNotFound,
   invitePageLink,
   type InvalidWorkspaceRequest,
+  SlackPersonNotFound,
   type WorkspaceActionNotAllowed,
   type WorkspaceNotFound,
   WorkspacesUnavailable,
@@ -29,6 +30,13 @@ import {
   workspaceActionNotAllowed,
   writeFailures,
 } from "./Workspaces.ts";
+
+/**
+ * The one answer for a link asked for a Slack person who is not one of the
+ * workspace's Members tab: unknown, another workspace's, off the roster or
+ * not an id. The same as the match route's, and never told apart.
+ */
+const slackPersonNotFound = new SlackPersonNotFound({ message: "No such person from Slack." });
 
 /**
  * The one answer for a code that is unknown, expired, revoked or used up,
@@ -77,6 +85,7 @@ export class Invites extends Context.Service<
       | WorkspaceNotFound
       | WorkspaceActionNotAllowed
       | InvalidWorkspaceRequest
+      | SlackPersonNotFound
       | WorkspacesUnavailable
     >;
 
@@ -154,6 +163,8 @@ export class Invites extends Context.Service<
           Effect.catchTags({
             ...writeFailures,
             InvalidGuestAccessEnd: () => Effect.fail(invalidGuestAccessEnd),
+            // One answer for any person not of this workspace's roster.
+            SlackPersonMissing: () => Effect.fail(slackPersonNotFound),
           }),
         ),
 

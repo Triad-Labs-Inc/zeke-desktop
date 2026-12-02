@@ -1,9 +1,8 @@
 import type {
   MatchSlackPersonRequest,
   SlackMembersCounts,
-  SlackMembersFilter,
   SlackPeoplePage,
-  SlackPeopleTab,
+  SlackPeopleShow,
   SlackPeopleView,
   SlackPerson,
 } from "@zeke/shared";
@@ -28,11 +27,8 @@ import { listForView, type PagedList, type TabKind, withTabList } from "./slackP
  * Members, as 0.1.10 did, with no filter and no Apps tab).
  */
 
-/** Which people the tab lists: the Members tab with a filter, or the Apps tab (`all`). */
-export interface PeopleShow {
-  readonly tab: SlackPeopleTab;
-  readonly filter: SlackMembersFilter;
-}
+/** Which people the tab lists: the Members tab with its filter, or the Apps tab. */
+export type PeopleShow = SlackPeopleShow;
 
 export interface MatchFailure {
   readonly personId: string;
@@ -59,7 +55,10 @@ export const peopleTab: TabKind<
 > = {
   get: (state) => state.people,
   set: (state, people) => ({ ...state, people }),
-  sameFilter: (one, other) => one.tab === other.tab && one.filter === other.filter,
+  sameFilter: (one, other) =>
+    one.tab === "members"
+      ? other.tab === "members" && one.filter === other.filter
+      : other.tab === "apps",
   pageSize: slackPeoplePageSize,
   reloadMaxSize: slackPeopleReloadMaxSize,
   emptyExtra: { matchedUserIds: [], counts: null },
@@ -107,7 +106,7 @@ export const peopleForView = (people: PeopleList | undefined): SlackPeopleView |
     ? null
     : {
         ...listForView(people),
-        ...people.filter,
+        show: people.filter,
         counts: people.extra.counts,
         people: people.rows,
         matchedUserIds: people.extra.matchedUserIds,

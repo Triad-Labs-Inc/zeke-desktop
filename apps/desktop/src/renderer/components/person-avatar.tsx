@@ -44,7 +44,7 @@ export function InitialAvatar({
   userId: string | null;
   name: string | null;
   size?: AvatarSize;
-  /** `square` for an app, such as a Slack app in Settings › Slack › People. */
+  /** `square` for an app, such as a Slack app in Settings › Slack › Apps. */
   shape?: AvatarShape;
   picture?: string | null;
 }) {

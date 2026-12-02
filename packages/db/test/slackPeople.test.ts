@@ -50,6 +50,7 @@ import {
 import {
   slackPeopleReads,
   slackTokensToRevoke,
+  workspaceInvites,
   users,
   workspaceMembers,
   type WorkspaceRole,
@@ -178,8 +179,7 @@ const listAll = (team: Team, userId: string, query = "") =>
   Effect.gen(function* () {
     yield* allowSlackRematchForTests(team.workspaceId);
     const page = yield* listSlackPeople(yield* team.memberOf(userId), {
-      listing: "everyone",
-      filter: "all",
+      listing: { kind: "everyone" },
       query,
       after: null,
       limit: 100,
@@ -731,8 +731,7 @@ describe("the People tab's pages", () => {
         ]);
         const viewer = yield* team.memberOf(member);
         const first = yield* listSlackPeople(viewer, {
-          listing: "everyone",
-          filter: "all",
+          listing: { kind: "everyone" },
           query: "",
           after: null,
           limit: 4,
@@ -743,8 +742,7 @@ describe("the People tab's pages", () => {
         );
         assert.isNotNull(first.next);
         const second = yield* listSlackPeople(viewer, {
-          listing: "everyone",
-          filter: "all",
+          listing: { kind: "everyone" },
           query: "",
           after: first.next,
           limit: 4,
@@ -756,8 +754,7 @@ describe("the People tab's pages", () => {
         assert.isNull(second.next);
 
         const search = yield* listSlackPeople(viewer, {
-          listing: "everyone",
-          filter: "all",
+          listing: { kind: "everyone" },
           query: "ECHO",
           after: null,
           limit: 10,
@@ -768,8 +765,7 @@ describe("the People tab's pages", () => {
         );
         // The pattern's own characters are searched as text.
         const percent = yield* listSlackPeople(viewer, {
-          listing: "everyone",
-          filter: "all",
+          listing: { kind: "everyone" },
           query: "0%",
           after: null,
           limit: 10,
@@ -779,8 +775,7 @@ describe("the People tab's pages", () => {
           ["Echo 100%"],
         );
         const underscore = yield* listSlackPeople(viewer, {
-          listing: "everyone",
-          filter: "all",
+          listing: { kind: "everyone" },
           query: "o_",
           after: null,
           limit: 10,
@@ -790,8 +785,7 @@ describe("the People tab's pages", () => {
           ["echo_x"],
         );
         const byFullName = yield* listSlackPeople(viewer, {
-          listing: "everyone",
-          filter: "all",
+          listing: { kind: "everyone" },
           query: "alpha full",
           after: null,
           limit: 10,
@@ -802,8 +796,7 @@ describe("the People tab's pages", () => {
         );
 
         const refused = yield* listSlackPeople(yield* team.memberOf(guest), {
-          listing: "everyone",
-          filter: "all",
+          listing: { kind: "everyone" },
           query: "",
           after: null,
           limit: 10,
@@ -870,20 +863,22 @@ describe("the Members and Apps tabs", () => {
           yield* allowSlackRematchForTests(team.workspaceId);
           const owner = yield* team.memberOf(team.owner);
           const page = (input: {
-            readonly listing: SlackPeopleListing;
+            readonly listing: SlackPeopleListing["kind"];
             readonly filter?: "all" | "inZeke" | "invited" | "notInZeke";
             readonly query?: string;
           }) =>
             listSlackPeople(owner, {
-              listing: input.listing,
-              filter: input.filter ?? "all",
+              listing:
+                input.listing === "members"
+                  ? { kind: "members", filter: input.filter ?? "all" }
+                  : { kind: input.listing },
               query: input.query ?? "",
               after: null,
               limit: 50,
             });
 
           // A link made for Cal from their row, which works once; one for
-          // someone off the roster names no one; one for Bea, revoked, no
+          // someone off the roster is refused; one for Bea, revoked, no
           // longer counts.
           const idOf = new Map(
             (yield* page({ listing: "everyone" })).people.map((row) => [row.name, row.id]),
@@ -901,8 +896,8 @@ describe("the Members and Apps tabs", () => {
             codeHash: `code-${crypto.randomUUID()}`,
             guestAccessEndsAt: null,
             slackPersonId: idOf.get("Ext Example") ?? null,
-          });
-          assert.isNull(forExt.slackPersonId, "only a person of the roster is kept");
+          }).pipe(Effect.flip);
+          assert.instanceOf(forExt, SlackPersonMissing, "only a person of the roster");
           const forBea = yield* createWorkspaceInvite(owner, {
             role: "member",
             codeHash: `code-${crypto.randomUUID()}`,
@@ -959,8 +954,7 @@ describe("the Members and Apps tabs", () => {
           assert.strictEqual(searched.counts?.all, 4);
           // A next page carries no counts.
           const next = yield* listSlackPeople(owner, {
-            listing: "members",
-            filter: "all",
+            listing: { kind: "members", filter: "all" },
             query: "",
             after: { sortKey: "a", id: crypto.randomUUID() },
             limit: 50,
@@ -1006,7 +1000,7 @@ describe("the Members and Apps tabs", () => {
       ),
   );
 
-  it.live("never keeps another workspace's Slack person on a link", () =>
+  it.live("refuses a link for a Slack person not of the roster, and makes none", () =>
     atLocalDatabase(
       Effect.gen(function* () {
         const team = yield* makeTeam;
@@ -1018,22 +1012,28 @@ describe("the Members and Apps tabs", () => {
         });
         yield* readPages(other.workspaceId, [[person("U0000ZOE01", { name: "Zoe Example" })]]);
         const [zoe] = (yield* listSlackPeople(yield* other.memberOf(other.owner), {
-          listing: "members",
-          filter: "all",
+          listing: { kind: "members", filter: "all" },
           query: "",
           after: null,
           limit: 10,
         })).people;
         assert.isDefined(zoe);
+        const owner = yield* team.memberOf(team.owner);
+        // Another workspace's person, an unknown id and no id at all: one answer.
         for (const slackPersonId of [zoe?.id ?? "", crypto.randomUUID(), "not an id"]) {
-          const created = yield* createWorkspaceInvite(yield* team.memberOf(team.owner), {
+          const refused = yield* createWorkspaceInvite(owner, {
             role: "member",
             codeHash: `code-${crypto.randomUUID()}`,
             guestAccessEndsAt: null,
             slackPersonId,
-          });
-          assert.isNull(created.slackPersonId);
+          }).pipe(Effect.flip);
+          assert.instanceOf(refused, SlackPersonMissing);
         }
+        const rows = yield* drizzleOf(yield* Database)
+          .select({ id: workspaceInvites.id })
+          .from(workspaceInvites)
+          .where(eq(workspaceInvites.workspaceId, team.workspaceId));
+        assert.deepStrictEqual(rows, [], "no link was made");
       }),
     ),
   );
@@ -1054,8 +1054,7 @@ describe("the Members and Apps tabs", () => {
         const owner = yield* team.memberOf(team.owner);
         const roster = () =>
           listSlackPeople(owner, {
-            listing: "members",
-            filter: "all",
+            listing: { kind: "members", filter: "all" },
             query: "",
             after: null,
             limit: 50,
@@ -1116,8 +1115,7 @@ describe("the Members and Apps tabs", () => {
             );
           const page = (listing: "members" | "apps", filter: "all" | "notInZeke") =>
             peoplePageQuery(drizzle, team.workspaceId, {
-              listing,
-              filter,
+              listing: listing === "members" ? { kind: "members", filter } : { kind: "apps" },
               query: "",
               after: null,
               limit: 50,
@@ -1469,8 +1467,7 @@ describe("the People tab's rematch", () => {
         const viewer = yield* team.memberOf(team.owner);
         const firstPage = (query: string) =>
           listSlackPeople(viewer, {
-            listing: "everyone",
-            filter: "all",
+            listing: { kind: "everyone" },
             query,
             after: null,
             limit: 10,

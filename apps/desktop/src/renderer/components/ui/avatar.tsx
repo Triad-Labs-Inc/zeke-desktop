@@ -26,7 +26,7 @@ const avatarVariants = cva(
         default: "size-8 text-[13px]",
         // An account in the rail.
         sm: "size-7 text-xs",
-        // A person in Settings › Slack › People.
+        // A person in Settings › Slack › Members or Apps.
         row: "size-[26px] text-xs",
         // A message's author, quoted in a dialog (the delete confirmation).
         quote: "size-6 text-[11px]",
@@ -35,7 +35,7 @@ const avatarVariants = cva(
         // A direct message in the sidebar.
         "2xs": "size-[18px] text-[10px]",
       },
-      // A person is a circle; an app (a Slack app in the People tab) a
+      // A person is a circle; an app (a Slack app in the Apps tab) a
       // rounded square.
       shape: {
         circle: "rounded-full",

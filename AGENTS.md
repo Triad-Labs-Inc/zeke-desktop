@@ -3485,7 +3485,10 @@ the steps are the header of
   empty after the deploy, the migration `slack_people_read_again` makes
   every read not under way due from its first page: the next hourly
   sweep (or Refresh) tells every row; a read already under way goes on,
-  and the pages it read before wait for the next daily read.
+  and the pages it read before wait for the next daily read. A Worker
+  from before the column, still running in the deploy's window, can
+  finish that read without writing `full_member`: those rows then wait
+  for the next daily read or a Refresh.
   The queries are `slackPeopleTabs.ts` (rows read through
   `slackPeopleRows.ts`). `GET …/slack/people` lists a tab only with
   `?tab=` (`members`, with `?filter=`, or `apps`), and with none every
@@ -3501,7 +3504,13 @@ the steps are the header of
   (`isLiveInvite`), and the person is matched to no active member. Such a
   link works once (`isSingleUseInvite`), and its create, revoke and
   accept tell the room `SlackChanged` (`tellSlackPersonInvite` in
-  `inviteRoutes.ts`).
+  `inviteRoutes.ts`). A create naming a person not of the workspace's
+  roster (unknown, another workspace's, off the roster, not an id) is the
+  one 404 `SlackPersonNotFound` and makes nothing, so a link meant for one
+  person never becomes a link for anyone; the desktop app offers Invite
+  to Zeke only to a server with tabs, since one before them ignores the
+  person. A rollback below this change makes those links multi-use: a
+  Worker from before it never marks a member link used.
 - Slack's channels (`slack_channels`, `slack_channel_members`;
   `slackChannels.ts` says the rules) are read in two phases:
   `conversations.list` with one token (Tier 2, every public channel),
@@ -4114,13 +4123,14 @@ channel, newest first, through the history queue. Running it is
   state and runner (`slackPagedLists.ts`, `slackPagedActions.ts`, told
   which tab by a `TabKind`; the window's effects are `useSlackTabLoads`).
   A search is its text and its `filter`, typed by the kind and compared
-  with its `sameFilter` (`null` for Channels). The window's Members
+  with its `sameFilter` (`null` for Channels), in the main process and in
+  `useSlackTabLoads` alike. The window's Members
   (`slack-people.tsx`) and Apps (`slack-apps.tsx`) share one people tab
   in the main process (`slackPeopleLists.ts` and
   `slackPeopleActions.ts`), whose filter is which and, for Members, its
-  filter (`PeopleShow`): only one shows at a time, so switching is a new
-  search, and each draws the held pages only when they are its own
-  (`view.people.tab`). A server before tabs (its summary has no
+  filter (`SlackPeopleShow`, a union: Apps has none): only one shows at
+  a time, so switching is a new search, and each draws the held pages
+  only when they are its own (`view.people.show`). A server before tabs (its summary has no
   `members` count) gets no Apps tab and no filter: Members shows its
   pages as they come, as 0.1.10 did. The people tab is held only while
   the window shows it: the window reports it (`reportSlackPeopleShown`,

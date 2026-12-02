@@ -108,14 +108,8 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.disconnectOwnSlack, { accountId, workspaceId }),
   refreshSlackPeople: (accountId, workspaceId) =>
     ipcRenderer.invoke(IpcChannel.refreshSlackPeople, { accountId, workspaceId }),
-  searchSlackPeople: (accountId, workspaceId, query, tab, filter) =>
-    ipcRenderer.invoke(IpcChannel.searchSlackPeople, {
-      accountId,
-      workspaceId,
-      query,
-      tab,
-      filter,
-    }),
+  searchSlackPeople: (accountId, workspaceId, query, show) =>
+    ipcRenderer.invoke(IpcChannel.searchSlackPeople, { accountId, workspaceId, query, show }),
   moreSlackPeople: (accountId, workspaceId) =>
     ipcRenderer.invoke(IpcChannel.moreSlackPeople, { accountId, workspaceId }),
   reportSlackPeopleShown: (accountId, workspaceId, shown) =>

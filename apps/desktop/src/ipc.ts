@@ -28,8 +28,7 @@ import type {
   MatchSlackPersonRequest,
   SlackConnectPurpose,
   SlackLinkChoicesView,
-  SlackMembersFilter,
-  SlackPeopleTab,
+  SlackPeopleShow,
   SlackViewEncoded,
   ThemeChoice,
   UnreadViewEncoded,
@@ -608,15 +607,14 @@ export interface ZekeApi {
   /** Reads the people from Slack again. Owners and admins. */
   refreshSlackPeople(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;
   /**
-   * Loads the first page of the Members tab with `filter`, or of the Apps
-   * tab (`tab`), for a search (empty for everyone).
+   * Loads the first page of the Members tab with its filter, or of the
+   * Apps tab (`show`), for a search (empty for everyone).
    */
   searchSlackPeople(
     accountId: string,
     workspaceId: string,
     query: string,
-    tab: SlackPeopleTab,
-    filter: SlackMembersFilter,
+    show: SlackPeopleShow,
   ): Promise<SlackViewEncoded>;
   /** Loads the Members or Apps tab's next page. */
   moreSlackPeople(accountId: string, workspaceId: string): Promise<SlackViewEncoded>;

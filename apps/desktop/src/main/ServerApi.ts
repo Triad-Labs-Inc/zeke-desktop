@@ -148,8 +148,7 @@ import {
   type SlackNotSetUp,
   type SlackOtherTeam,
   SlackPeoplePage,
-  type SlackPeopleTab,
-  type SlackMembersFilter,
+  type SlackPeopleShow,
   type SlackPersonNotFound,
   SlackPersonMatched,
   type SlackTeamTaken,
@@ -374,7 +373,7 @@ export class RequestNotEncoded extends Schema.TaggedError<
  * request the app could not encode.
  */
 export type MembersCallFailure =
-  WorkspaceCallFailure | MemberNotFound | InviteNotFound | RequestNotEncoded;
+  WorkspaceCallFailure | MemberNotFound | InviteNotFound | SlackPersonNotFound | RequestNotEncoded;
 
 /**
  * Every way a Slack call can fail: a workspace call's failures, Slack not
@@ -1174,8 +1173,7 @@ export class ServerApi extends Context.Service<
         /** How many people the page holds, when more than a page (a reload of the rows shown). */
         readonly limit?: number;
         /** The tab (`?tab=`), and for `members` its filter. */
-        readonly tab: SlackPeopleTab;
-        readonly filter: SlackMembersFilter;
+        readonly show: SlackPeopleShow;
       },
     ): Effect.Effect<SlackPeoplePage, SlackCallFailure>;
 
@@ -1790,9 +1788,9 @@ const makeServerApi = ({
       if (page.limit !== undefined) {
         search.set("limit", String(page.limit));
       }
-      search.set("tab", page.tab);
-      if (page.tab === "members") {
-        search.set("filter", page.filter);
+      search.set("tab", page.show.tab);
+      if (page.show.tab === "members") {
+        search.set("filter", page.show.filter);
       }
       return sendReadingRefusals(
         `${workspaceSlackPeoplePath(workspaceId)}?${search.toString()}`,
@@ -1923,7 +1921,8 @@ const makeServerApi = ({
         return yield* sendReadingRefusals(
           workspaceInvitesPath(workspaceId),
           jsonRequest("POST", body, bearer(token)),
-          [noSuchWorkspace],
+          // A link for a Slack person no longer of the Members tab.
+          [noSuchWorkspace, slackPersonNotFound],
           decodeCreatedInvite,
         );
       }),

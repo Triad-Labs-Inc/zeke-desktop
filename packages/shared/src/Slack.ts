@@ -428,6 +428,17 @@ export const SlackMembersFilter = Schema.Literals(slackMembersFilters);
 
 export type SlackMembersFilter = typeof SlackMembersFilter.Type;
 
+/**
+ * Which people tab a search is of: Members with its filter, or Apps, which
+ * has none. The desktop app's IPC and view carry it whole.
+ */
+export const SlackPeopleShow = Schema.Union([
+  Schema.Struct({ tab: Schema.Literal("members"), filter: SlackMembersFilter }),
+  Schema.Struct({ tab: Schema.Literal("apps") }),
+]);
+
+export type SlackPeopleShow = typeof SlackPeopleShow.Type;
+
 /** How many the Members tab's filter holds for each choice, over the whole roster. */
 export const SlackMembersCounts = Schema.Struct({
   all: Schema.Int,

@@ -10,6 +10,7 @@ import {
   MemberNotFound,
   type MembersView,
   NotSignedIn,
+  SlackPersonNotFound,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
@@ -77,6 +78,8 @@ export const notices = {
   notAllowed: "Your role in this workspace does not allow that.",
   memberGone: "That person is no longer in this workspace.",
   inviteGone: "That invite link is no longer valid.",
+  slackPersonGone:
+    "That person is no longer among the members of the Slack workspace, so Zeke made no link.",
   dateHasPassed: "Pick an end date that has not passed yet.",
   dateOutOfRange: `Pick an end date between the years ${pickableEndYears.first} and ${pickableEndYears.last}.`,
   notDone: "Zeke could not do that. Try again.",
@@ -104,6 +107,9 @@ const noticeFor = (failure: MembersCallFailure, badRequest: string) => {
   }
   if (failure instanceof InviteNotFound) {
     return notices.inviteGone;
+  }
+  if (failure instanceof SlackPersonNotFound) {
+    return notices.slackPersonGone;
   }
   if (failure instanceof WorkspaceActionNotAllowed) {
     return notices.notAllowed;

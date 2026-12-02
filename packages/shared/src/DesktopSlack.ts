@@ -8,8 +8,7 @@ import {
   SlackLinkChoice,
   SlackLinkTarget,
   SlackMembersCounts,
-  SlackMembersFilter,
-  SlackPeopleTab,
+  SlackPeopleShow,
   SlackPerson,
 } from "./Slack.ts";
 import { WorkspaceId } from "./Workspaces.ts";
@@ -51,15 +50,13 @@ export type SlackConnecting = typeof SlackConnecting.Type;
 export const SlackPeopleView = Schema.Struct({
   /** The search these people answer; empty for everyone. */
   query: Schema.String,
-  /** The tab they are of. */
-  tab: SlackPeopleTab,
-  /** The Members tab's filter they answer (`all` on the Apps tab). */
-  filter: SlackMembersFilter,
+  /** The tab they are of, and for Members the filter they answer. */
+  show: SlackPeopleShow,
   /**
    * How many the Members tab's filter holds for each choice, or `null`
-   * when no page said (the Apps tab, or a server before tabs, whose rows
-   * this process narrows to the tab itself: the window then offers no
-   * filter).
+   * when no page said: the Apps tab, or a server before tabs, whose pages
+   * hold every person as they come (the window then shows them as
+   * Members, with no filter and no Apps tab).
    */
   counts: Schema.NullOr(SlackMembersCounts),
   /** `loading` until the search's first answer, `unreachable` when the last load failed. */

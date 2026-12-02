@@ -72,6 +72,10 @@ export function SlackChannels({
     held: tab !== null,
     heldQuery: tab?.query,
     query,
+    // A channel search is its text alone.
+    filter: null,
+    heldFilter: null,
+    sameFilter: () => true,
     report: (shown) => window.zeke.reportSlackChannelsShown(accountId, workspaceId, shown),
     search: (asked) => window.zeke.searchSlackChannels(accountId, workspaceId, asked),
   });

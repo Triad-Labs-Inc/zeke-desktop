@@ -27,7 +27,7 @@ const notAllowedToSeeChannels = "Only owners, admins and members can see the cha
 /**
  * The Channels tab's list (`slack-channels.tsx`): loading, failed with Try
  * again, empty, or the table, with Show more after it, which moves the
- * focus to the first new row once its page is in, as the People tab does.
+ * focus to the first new row once its page is in, as the Members and Apps tabs do.
  */
 /**
  * A row's history copy, the freshest known: the channel list's, which the

@@ -903,8 +903,7 @@ describe("The People tab", () => {
           assert.deepStrictEqual(routes.peopleTabs.at(-1), { tab: "members", filter: "all" });
           const page = (yield* slack.view).workspace?.people;
           assert.strictEqual(page?.status, "loaded");
-          assert.strictEqual(page?.tab, "members");
-          assert.strictEqual(page?.filter, "all");
+          assert.deepStrictEqual(page?.show, { tab: "members", filter: "all" });
           // No app, no one of another company, no guest.
           assert.deepStrictEqual(
             page?.people.map((person) => person.name),
@@ -961,7 +960,7 @@ describe("The People tab", () => {
           yield* slack.searchPeople(grace.id, engine, "", { tab: "members", filter: "invited" });
           assert.deepStrictEqual(routes.peopleTabs.at(-1), { tab: "members", filter: "invited" });
           const invited = (yield* slack.view).workspace?.people;
-          assert.strictEqual(invited?.filter, "invited");
+          assert.deepStrictEqual(invited?.show, { tab: "members", filter: "invited" });
           assert.deepStrictEqual(
             invited?.people.map((person) => [person.name, person.invited]),
             [["Grace Example", true]],
@@ -975,10 +974,10 @@ describe("The People tab", () => {
           );
 
           // The Apps tab: its own search, its search within it, and no counts.
-          yield* slack.searchPeople(grace.id, engine, "ex", { tab: "apps", filter: "all" });
+          yield* slack.searchPeople(grace.id, engine, "ex", { tab: "apps" });
           assert.deepStrictEqual(routes.peopleTabs.at(-1), { tab: "apps", filter: null });
           const apps = (yield* slack.view).workspace?.people;
-          assert.strictEqual(apps?.tab, "apps");
+          assert.deepStrictEqual(apps?.show, { tab: "apps" });
           assert.isNull(apps?.counts);
           assert.deepStrictEqual(
             apps?.people.map((person) => person.name),
@@ -1212,15 +1211,20 @@ describe("The People tab", () => {
             accountId: ada.id,
             workspaceId: engine,
             query: "",
-            tab: "people",
-            filter: "all",
+            show: { tab: "people" },
           });
           yield* handlers["slack:search-people"]({
             accountId: ada.id,
             workspaceId: engine,
             query: "",
-            tab: "members",
-            filter: "everyone",
+            show: { tab: "members", filter: "everyone" },
+          });
+          // Apps has no filter: the search is its text alone.
+          yield* handlers["slack:search-people"]({
+            accountId: ada.id,
+            workspaceId: engine,
+            query: "",
+            show: { tab: "members" },
           });
           assert.deepStrictEqual(
             world.server.requests.filter((request) => request.path.includes("/slack/people")),
@@ -1230,8 +1234,7 @@ describe("The People tab", () => {
             accountId: ada.id,
             workspaceId: engine,
             query: "",
-            tab: "members",
-            filter: "all",
+            show: { tab: "members", filter: "all" },
           });
           assert.strictEqual(view.workspace?.people?.people[0]?.name, "Grace Example");
         }),

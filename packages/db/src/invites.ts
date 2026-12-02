@@ -27,7 +27,7 @@ import {
   workspaceMembers,
   workspaces,
 } from "./schema.ts";
-import { endSlackMatchesOf } from "./slackPeople.ts";
+import { endSlackMatchesOf, SlackPersonMissing } from "./slackPeople.ts";
 import {
   addToGeneralChannel,
   InvalidGuestAccessEnd,
@@ -121,10 +121,13 @@ const selectInviteDetails = (db: EffectPgDatabase | Transaction) =>
  * is for guest links only and must be in the future (else
  * {@link InvalidGuestAccessEnd}). `slackPersonId` names the Slack person an
  * owner or admin made it for from the Members tab, so their row says
- * "Invited" while it is live: it is kept only when it is one of this
- * workspace's roster (`isSlackRosterMember`), else the link is made for no
- * one, which only hides "Invited". Reading that row takes no lock: nothing
- * here writes `slack_people`.
+ * "Invited" while it is live, and the link works once
+ * (`isSingleUseInvite`). It must be one of this workspace's roster
+ * (`isSlackRosterMember`): anything else (an id of another shape, unknown,
+ * another workspace's, off the roster) is the one {@link SlackPersonMissing}
+ * and nothing is made, so a link meant for one person never becomes a
+ * link for anyone. Reading that row takes no lock: nothing here writes
+ * `slack_people`, and the id is a plain one (see `workspace_invites`).
  */
 export const createWorkspaceInvite = (
   member: WorkspaceMember,
@@ -136,7 +139,11 @@ export const createWorkspaceInvite = (
   },
 ): Effect.Effect<
   WorkspaceInviteDetails,
-  NotAWorkspaceMember | WorkspaceRoleNotAllowed | InvalidGuestAccessEnd | DatabaseError,
+  | NotAWorkspaceMember
+  | WorkspaceRoleNotAllowed
+  | InvalidGuestAccessEnd
+  | SlackPersonMissing
+  | DatabaseError,
   Database
 > =>
   Effect.gen(function* () {
@@ -152,6 +159,25 @@ export const createWorkspaceInvite = (
             return yield* new InvalidGuestAccessEnd();
           }
         }
+        const slackPersonId = input.slackPersonId ?? null;
+        if (slackPersonId !== null) {
+          const [person] = uuidShape.test(slackPersonId)
+            ? yield* tx
+                .select({ id: slackPeople.id })
+                .from(slackPeople)
+                .where(
+                  and(
+                    eq(slackPeople.id, slackPersonId),
+                    eq(slackPeople.workspaceId, member.workspaceId),
+                    isSlackRosterMember,
+                  ),
+                )
+                .pipe(Effect.mapError(toDatabaseError))
+            : [];
+          if (person === undefined) {
+            return yield* new SlackPersonMissing();
+          }
+        }
         const [created] = yield* tx
           .insert(workspaceInvites)
           .values({
@@ -160,10 +186,7 @@ export const createWorkspaceInvite = (
             codeHash: input.codeHash,
             createdBy: actor.userId,
             guestAccessEndsAt: input.guestAccessEndsAt,
-            slackPersonId:
-              input.slackPersonId == null || !uuidShape.test(input.slackPersonId)
-                ? null
-                : sql`(select ${slackPeople.id} from ${slackPeople} where ${slackPeople.id} = ${input.slackPersonId}::uuid and ${slackPeople.workspaceId} = ${member.workspaceId} and ${isSlackRosterMember})`,
+            slackPersonId,
           })
           .returning({ id: workspaceInvites.id })
           .pipe(Effect.mapError(toDatabaseError));

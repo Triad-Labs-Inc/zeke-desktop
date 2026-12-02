@@ -44,9 +44,13 @@ import { uuidShape, type WorkspaceMember, WorkspaceRoleNotAllowed } from "./work
 /**
  * Which people a page lists: `everyone` not deleted (the People tab of an
  * app before 0.1.11, which sends no `tab`), the Members tab's roster
- * (`members`, {@link isSlackRosterMember}), or the Apps tab's (`apps`).
+ * narrowed by its filter (`members`, {@link isSlackRosterMember}), or the
+ * Apps tab's (`apps`). Only Members has a filter.
  */
-export type SlackPeopleListing = "everyone" | "members" | "apps";
+export type SlackPeopleListing =
+  | { readonly kind: "everyone" }
+  | { readonly kind: "members"; readonly filter: SlackMembersFilter }
+  | { readonly kind: "apps" };
 
 /** Where a tab's next page starts: after this person in its order. */
 export interface SlackPeopleCursor {
@@ -65,8 +69,8 @@ const filterConditions: Record<SlackMembersFilter, SQL> = {
   notInZeke: sql`(not ${inZekeNow} and not ${invitedNow})`,
 };
 
-/** Which rows a listing holds, each condition that of its own partial index. */
-const listingConditions: Record<SlackPeopleListing, SQL> = {
+/** Which rows a listing of each kind holds, each condition that of its own partial index. */
+const listingConditions: Record<SlackPeopleListing["kind"], SQL> = {
   everyone: sql`not ${slackPeople.deleted}`,
   members: isSlackRosterMember,
   apps: isSlackListedApp,
@@ -81,7 +85,6 @@ export const peoplePageQuery = (
   workspaceId: string,
   input: {
     readonly listing: SlackPeopleListing;
-    readonly filter: SlackMembersFilter;
     readonly query: string;
     readonly after: SlackPeopleCursor | null;
     readonly limit: number;
@@ -92,8 +95,8 @@ export const peoplePageQuery = (
     .where(
       and(
         eq(slackPeople.workspaceId, workspaceId),
-        listingConditions[input.listing],
-        input.listing === "members" ? filterConditions[input.filter] : undefined,
+        listingConditions[input.listing.kind],
+        input.listing.kind === "members" ? filterConditions[input.listing.filter] : undefined,
         query === ""
           ? undefined
           : or(
@@ -202,7 +205,7 @@ export const findSlackPeopleSummary = (
 
 /**
  * One page of a listing, for everyone but guests (`canSeeSlackPeople`):
- * the people `listing` holds (narrowed by `filter` on the Members tab), by
+ * the people `listing` holds (narrowed by its filter on Members), by
  * shown name, after `after`, at most `limit`, those whose name or display
  * name holds `query` when it is not empty. The page walks the listing's
  * own partial index in order and filters there, so a search reads at most
@@ -218,8 +221,6 @@ export const listSlackPeople = (
   member: WorkspaceMember,
   input: {
     readonly listing: SlackPeopleListing;
-    /** The Members tab's filter; the other listings ignore it. */
-    readonly filter: SlackMembersFilter;
     readonly query: string;
     readonly after: SlackPeopleCursor | null;
     readonly limit: number;
@@ -273,7 +274,6 @@ export const listSlackPeople = (
     }
     const rows = yield* peoplePageQuery(drizzle, member.workspaceId, {
       listing: input.listing,
-      filter: input.filter,
       query,
       after: input.after,
       limit: input.limit,
@@ -284,7 +284,7 @@ export const listSlackPeople = (
       Effect.mapError(toDatabaseError),
     );
     const counts =
-      input.listing === "members" && input.after === null
+      input.listing.kind === "members" && input.after === null
         ? ((yield* membersCountsQuery(drizzle, member.workspaceId).pipe(
             Effect.mapError(toDatabaseError),
           ))[0] ?? { all: 0, inZeke: 0, invited: 0, notInZeke: 0 })

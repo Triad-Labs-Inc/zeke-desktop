@@ -166,9 +166,7 @@ const decodePeopleTab = Schema.decodeUnknownOption(
  * `apps`. `undefined` for anything else, a filter off the Members tab
  * included.
  */
-const peopleListingOf = (
-  search: URLSearchParams,
-): { readonly listing: SlackPeopleListing; readonly filter: SlackMembersFilter } | undefined => {
+const peopleListingOf = (search: URLSearchParams): SlackPeopleListing | undefined => {
   const named: Record<string, string> = {};
   for (const key of ["tab", "filter"]) {
     const value = search.get(key);
@@ -178,7 +176,10 @@ const peopleListingOf = (
   if (decoded === undefined || (decoded.filter !== undefined && decoded.tab !== "members")) {
     return undefined;
   }
-  return { listing: decoded.tab ?? "everyone", filter: decoded.filter ?? "all" };
+  if (decoded.tab === undefined) return { kind: "everyone" };
+  return decoded.tab === "members"
+    ? { kind: "members", filter: decoded.filter ?? "all" }
+    : { kind: "apps" };
 };
 
 const invalidChannelsLimit = new InvalidWorkspaceRequest({
@@ -294,15 +295,15 @@ const listPeople = (rawWorkspaceId: string) =>
     if (limit === undefined) {
       return yield* invalidPeopleLimit;
     }
-    const shown = peopleListingOf(search);
-    if (shown === undefined) {
+    const listing = peopleListingOf(search);
+    if (listing === undefined) {
       return yield* invalidPeopleTab;
     }
     const page = yield* (yield* Slack).people(member, {
       query,
       cursor: search.get("cursor"),
       limit,
-      ...shown,
+      listing,
     });
     return yield* encodePeoplePage(page, privateResponse);
   });

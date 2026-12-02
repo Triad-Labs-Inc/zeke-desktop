@@ -78,11 +78,13 @@ export function ConnectionTabs({
   const [tab, setTab] = useState<ConnectionTab>("channels");
   const [channelsQuery, setChannelsQuery] = useState(view.channels?.query ?? "");
   const [membersQuery, setMembersQuery] = useState(
-    view.people?.tab === "members" ? view.people.query : "",
+    view.people?.show.tab === "members" ? view.people.query : "",
   );
-  const [appsQuery, setAppsQuery] = useState(view.people?.tab === "apps" ? view.people.query : "");
+  const [appsQuery, setAppsQuery] = useState(
+    view.people?.show.tab === "apps" ? view.people.query : "",
+  );
   const [membersFilter, setMembersFilter] = useState<SlackMembersFilter>(
-    view.people?.tab === "members" ? view.people.filter : "all",
+    view.people?.show.tab === "members" ? view.people.show.filter : "all",
   );
   const peopleSummary = view.connection?.people;
   // A server that lists by tab says how many each holds (`null` for a
@@ -91,7 +93,7 @@ export function ConnectionTabs({
   const byTabs = peopleSummary?.members !== undefined;
   // The counts of the Members tab's first page, while it is the one held:
   // the tab's own count follows them, so the two never disagree.
-  const counts = view.people?.tab === "members" ? view.people.counts : null;
+  const counts = view.people?.show.tab === "members" ? view.people.counts : null;
   const shownTab = tab === "apps" && !byTabs ? "members" : tab;
   return (
     <Tabs<ConnectionTab>
@@ -108,7 +110,10 @@ export function ConnectionTabs({
           </TabsTrigger>
           <TabsTrigger value="members">
             Members
-            <TabCount count={counts?.all ?? peopleSummary?.members ?? null} />
+            {/* A server before tabs counts everyone, whom Members then shows. */}
+            <TabCount
+              count={counts?.all ?? peopleSummary?.members ?? peopleSummary?.count ?? null}
+            />
           </TabsTrigger>
           {byTabs ? (
             <TabsTrigger value="apps">
@@ -188,7 +193,9 @@ export function ConnectionTabs({
             slack={slack}
             members={members}
             canMatch={canMatch}
-            canInvite={canInvite}
+            // A server before tabs would make such a link for anyone: it
+            // knows no person on it, so the link would not work once.
+            canInvite={canInvite && byTabs}
             query={membersQuery}
             filter={byTabs ? membersFilter : "all"}
           />

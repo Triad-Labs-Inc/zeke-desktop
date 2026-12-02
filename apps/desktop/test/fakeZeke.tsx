@@ -728,8 +728,16 @@ export function stubZeke(
       respondSlack("disconnectOwnSlack", accountId, workspaceId),
     refreshSlackPeople: (accountId, workspaceId) =>
       respondSlack("refreshSlackPeople", accountId, workspaceId),
-    searchSlackPeople: (accountId, workspaceId, query, tab, filter) =>
-      respondSlack("searchSlackPeople", accountId, workspaceId, query, tab, filter),
+    // Recorded as the tab and the Members filter (`null` on Apps).
+    searchSlackPeople: (accountId, workspaceId, query, show) =>
+      respondSlack(
+        "searchSlackPeople",
+        accountId,
+        workspaceId,
+        query,
+        show.tab,
+        show.tab === "members" ? show.filter : null,
+      ),
     moreSlackPeople: (accountId, workspaceId) =>
       respondSlack("moreSlackPeople", accountId, workspaceId),
     reportSlackPeopleShown: (accountId, workspaceId, shown) =>

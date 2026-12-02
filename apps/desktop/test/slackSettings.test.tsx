@@ -618,8 +618,7 @@ const withPeople = (
         options.people === undefined
           ? {
               query: "",
-              tab: "members" as const,
-              filter: "all" as const,
+              show: { tab: "members" as const, filter: "all" as const },
               counts: exampleCounts,
               status: "loaded" as const,
               people: examplePeople,
@@ -917,8 +916,7 @@ describe("Settings › Slack › Members", () => {
       slack: withPeople({
         people: {
           query: "",
-          tab: "members",
-          filter: "all",
+          show: { tab: "members", filter: "all" },
           counts: null,
           status: "unreachable",
           people: [],
@@ -968,19 +966,27 @@ describe("Settings › Slack › Members' filter and invites, and the Apps tab",
         arguments: [adaAccount.id, engineId, "", "members", "invited"],
       }),
     );
-    act(() => zeke.pushSlack(withPeople({ people: { ...loadedPeople([]), filter: "invited" } })));
+    act(() =>
+      zeke.pushSlack(
+        withPeople({
+          people: { ...loadedPeople([]), show: { tab: "members", filter: "invited" } },
+        }),
+      ),
+    );
     expect(page.textContent).toContain("No one in this Slack workspace has a Zeke invite waiting.");
     // A search with no answer says so, whatever the filter.
     act(() =>
       zeke.pushSlack(
-        withPeople({ people: { ...loadedPeople([]), filter: "invited", query: "zz" } }),
+        withPeople({
+          people: { ...loadedPeople([]), show: { tab: "members", filter: "invited" }, query: "zz" },
+        }),
       ),
     );
     await user.type(within(page).getByRole("searchbox", { name: "Search members" }), "zz");
     await waitFor(() => expect(page.textContent).toContain("No member in Slack matches that."));
   });
 
-  it("offers no filter against a server that does not filter", async () => {
+  it("offers no filter, no Apps tab and no invite against a server that does not filter", async () => {
     const base = withPeople();
     const workspace = base.workspace;
     if (workspace === null || workspace.connection === null) return;
@@ -996,17 +1002,25 @@ describe("Settings › Slack › Members' filter and invites, and the Apps tab",
         people: { ...loadedPeople(examplePeople), counts: null },
       },
     } satisfies SlackViewEncoded;
-    stubZeke({ view: oneAccount, workspaces: workspacesAs("member"), slack: older });
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("admin"),
+      slack: older,
+      members: membersOf(),
+    });
     const user = userEvent.setup();
     render(<App />);
     const page = await openSlack(user);
     const tab = within(page).getByRole("tab", { name: /^Members/ });
-    // No count it could not say, and no Apps tab: Members shows everyone.
-    expect(tab.textContent).toBe("Members");
+    // Its count of everyone, whom Members then shows, and no Apps tab.
+    expect(tab.textContent).toContain("8");
     expect(within(page).queryByRole("tab", { name: /^Apps/ })).toBeNull();
     await user.click(tab);
-    await within(page).findByRole("table");
+    const table = await within(page).findByRole("table");
     expect(within(page).queryByRole("combobox", { name: "Show members" })).toBeNull();
+    // That server would make a link for anyone: no Invite to Zeke, Match stays.
+    expect(within(table).queryByRole("button", { name: /^Invite .* to Zeke$/ })).toBeNull();
+    expect(within(table).getByRole("button", { name: "Match Dana Example" })).toBeTruthy();
   });
 
   it("lets an admin invite a member not in Zeke from their row, and shows the link once", async () => {
@@ -1094,13 +1108,18 @@ describe("Settings › Slack › Members' filter and invites, and the Apps tab",
         },
       },
     };
-    // The server refuses: the view comes back as it was.
+    // The server refuses: the view comes back as it was, with why.
+    const refused: MembersViewEncoded = {
+      ...older,
+      notice:
+        "That person is no longer among the members of the Slack workspace, so Zeke made no link.",
+    };
     stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("admin"),
       slack: withPeople(),
       members: older,
-      answerMembers: { createInvite: older },
+      answerMembers: { createInvite: refused },
     });
     const user = userEvent.setup();
     render(<App />);
@@ -1109,7 +1128,11 @@ describe("Settings › Slack › Members' filter and invites, and the Apps tab",
     const table = await within(page).findByRole("table");
     await user.click(within(table).getByRole("button", { name: "Invite Dana Example to Zeke" }));
     const dialog = await screen.findByRole("dialog", { name: "Invite Dana Example to Zeke" });
-    expect(await within(dialog).findByText("Zeke could not make an invite link.")).toBeTruthy();
+    expect(
+      await within(dialog).findByText(
+        "That person is no longer among the members of the Slack workspace, so Zeke made no link.",
+      ),
+    ).toBeTruthy();
     expect(within(dialog).queryByDisplayValue("http://localhost:1337/invite#older")).toBeNull();
   });
 
@@ -1130,13 +1153,15 @@ describe("Settings › Slack › Members' filter and invites, and the Apps tab",
     await waitFor(() =>
       expect(zeke.slackCalls).toContainEqual({
         name: "searchSlackPeople",
-        arguments: [adaAccount.id, engineId, "", "apps", "all"],
+        arguments: [adaAccount.id, engineId, "", "apps", null],
       }),
     );
     expect(within(page).queryByRole("combobox", { name: "Show members" })).toBeNull();
     act(() =>
       zeke.pushSlack(
-        withPeople({ people: { ...loadedPeople(exampleApps), tab: "apps", counts: null } }),
+        withPeople({
+          people: { ...loadedPeople(exampleApps), show: { tab: "apps" }, counts: null },
+        }),
       ),
     );
     const table = await within(page).findByRole("table");
@@ -1150,11 +1175,13 @@ describe("Settings › Slack › Members' filter and invites, and the Apps tab",
     await waitFor(() =>
       expect(zeke.slackCalls).toContainEqual({
         name: "searchSlackPeople",
-        arguments: [adaAccount.id, engineId, "al", "apps", "all"],
+        arguments: [adaAccount.id, engineId, "al", "apps", null],
       }),
     );
     act(() =>
-      zeke.pushSlack(withPeople({ people: { ...loadedPeople([]), tab: "apps", counts: null } })),
+      zeke.pushSlack(
+        withPeople({ people: { ...loadedPeople([]), show: { tab: "apps" }, counts: null } }),
+      ),
     );
     await user.clear(within(page).getByRole("searchbox", { name: "Search apps" }));
     expect(page.textContent).toContain("No Slack apps in this workspace.");
@@ -1172,8 +1199,7 @@ const loadedPeople = (
   matching: ReadonlyArray<string> = [],
 ): SlackPeople => ({
   query: "",
-  tab: "members",
-  filter: "all",
+  show: { tab: "members", filter: "all" },
   counts: exampleCounts,
   status: "loaded",
   people: rows,

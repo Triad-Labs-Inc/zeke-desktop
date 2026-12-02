@@ -1751,32 +1751,6 @@ export const slackTokensToRevoke = pgTable(
 );
 
 /**
- * The people of a connected Slack workspace, as Zeke last read them
- * (`users.list`, and the `user_change` and `team_join` events), and which
- * member each one is in Zeke (`slackPeople.ts` says the rules). Only what
- * Zeke shows or needs is kept:
- *
- * - `name` (the full name, else Slack's handle) and `display_name` (null
- *   when empty); `sort_key` is the shown name (the display name, else the
- *   name) in lower case, for the People tab's order and paging.
- * - `image_url`: an `https` address of a small picture, for a later layer.
- * - `email`: lower case, kept only for matching, and only for a person of
- *   the connected Slack workspace; never answered to anyone.
- * - `kind` `app` for a bot or Slack app (and Slackbot), with its
- *   `bot_id` and `app_id` when Slack said them. A later layer may store an
- *   app it knows only by `bot_id`, so `slack_user_id` may be null then.
- * - `is_external`: of another company (another Slack team, or a
- *   "stranger"), with its `company_name` when Slack said it.
- * - `matched_user_id` and `match`: the member this person is (`email`, the
- *   same email as an active member; `account`, the member connected this
- *   person's Slack account; `admin`, matched by hand), or `none`.
- *   `admin_unmatched`: an admin said "Not in Zeke", which neither an email
- *   nor an account match overrides. Apps and people of another company are never matched. A
- *   member is matched to one person at most (the partial unique index).
- *   The foreign key to `users` clears `matched_user_id` when the user is
- *   deleted; a row with no member reads as `none` whatever `match` says.
- */
-/**
  * Whether a `slack_people` row is one of the Members tab's roster: a
  * person (no app or bot) of the connected Slack workspace (no one of
  * another company), not deactivated, and a full member there by a read's
@@ -1800,6 +1774,32 @@ const rosterMemberCondition = (table: {
 const listedAppCondition = (table: { readonly kind: AnyPgColumn; readonly deleted: AnyPgColumn }) =>
   sql`(${table.kind} = 'app' and not ${table.deleted})`;
 
+/**
+ * The people of a connected Slack workspace, as Zeke last read them
+ * (`users.list`, and the `user_change` and `team_join` events), and which
+ * member each one is in Zeke (`slackPeople.ts` says the rules). Only what
+ * Zeke shows or needs is kept:
+ *
+ * - `name` (the full name, else Slack's handle) and `display_name` (null
+ *   when empty); `sort_key` is the shown name (the display name, else the
+ *   name) in lower case, for the Members and Apps tabs' order and paging.
+ * - `image_url`: an `https` address of a small picture, for a later layer.
+ * - `email`: lower case, kept only for matching, and only for a person of
+ *   the connected Slack workspace; never answered to anyone.
+ * - `kind` `app` for a bot or Slack app (and Slackbot), with its
+ *   `bot_id` and `app_id` when Slack said them. A later layer may store an
+ *   app it knows only by `bot_id`, so `slack_user_id` may be null then.
+ * - `is_external`: of another company (another Slack team, or a
+ *   "stranger"), with its `company_name` when Slack said it.
+ * - `matched_user_id` and `match`: the member this person is (`email`, the
+ *   same email as an active member; `account`, the member connected this
+ *   person's Slack account; `admin`, matched by hand), or `none`.
+ *   `admin_unmatched`: an admin said "Not in Zeke", which neither an email
+ *   nor an account match overrides. Apps and people of another company are never matched. A
+ *   member is matched to one person at most (the partial unique index).
+ *   The foreign key to `users` clears `matched_user_id` when the user is
+ *   deleted; a row with no member reads as `none` whatever `match` says.
+ */
 export const slackPeople = pgTable(
   "slack_people",
   {

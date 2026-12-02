@@ -98,7 +98,6 @@ import {
   SlackOtherTeam,
   type MatchSlackPersonRequest,
   type SlackPeoplePage,
-  type SlackMembersFilter,
   type SlackPerson,
   SlackPersonNotFound,
   SlackTeamTaken,
@@ -615,8 +614,6 @@ export class Slack extends Context.Service<
         readonly limit: number;
         /** `everyone` for a request with no `tab` (desktop 0.1.10 and earlier). */
         readonly listing: SlackPeopleListing;
-        /** The Members tab's filter; the other listings ignore it. */
-        readonly filter: SlackMembersFilter;
       },
     ) => Effect.Effect<
       SlackPeoplePage,
@@ -2369,7 +2366,6 @@ export class Slack extends Context.Service<
           const page = yield* run(
             listSlackPeople(member, {
               listing: input.listing,
-              filter: input.filter,
               query: input.query,
               after,
               limit: input.limit,
@@ -2390,7 +2386,7 @@ export class Slack extends Context.Service<
             matchedUserIds: page.matchedUserIds,
             // Only for a request that named a tab: an answer to an app before
             // tabs stays as it was.
-            ...(input.listing === "everyone" ? {} : { tab: input.listing }),
+            ...(input.listing.kind === "everyone" ? {} : { tab: input.listing.kind }),
             ...(page.counts === null ? {} : { counts: page.counts }),
           };
         }),

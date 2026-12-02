@@ -8,6 +8,9 @@ import { notAllowedToSeePeople, ShowMore, useFocusAfterMore } from "./slack-peop
 import { Badge } from "./ui/badge.tsx";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table.tsx";
 
+/** The Apps tab's search: no filter. */
+const appsShow = { tab: "apps" } as const;
+
 /**
  * Settings › Slack › Apps: the connected Slack workspace's apps and bots,
  * for everyone but guests, each with its picture's initial and what it is.
@@ -26,15 +29,18 @@ export function SlackApps({
   query: string;
 }) {
   // Just after a switch the view can still hold the Members tab's pages.
-  const apps = view.people?.tab === "apps" ? view.people : null;
+  const apps = view.people?.show.tab === "apps" ? view.people : null;
   const { accountId, workspaceId } = view;
   const { searchAgain } = useSlackTabLoads({
     slack,
     held: apps !== null,
     heldQuery: apps?.query,
     query,
+    filter: appsShow,
+    heldFilter: apps === null ? undefined : appsShow,
+    sameFilter: () => true,
     report: (shown) => window.zeke.reportSlackPeopleShown(accountId, workspaceId, shown),
-    search: (asked) => window.zeke.searchSlackPeople(accountId, workspaceId, asked, "apps", "all"),
+    search: (asked) => window.zeke.searchSlackPeople(accountId, workspaceId, asked, appsShow),
   });
   const tableRef = useRef<HTMLTableElement>(null);
   const focusFrom = useFocusAfterMore(

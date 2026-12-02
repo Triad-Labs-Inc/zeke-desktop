@@ -887,6 +887,20 @@ describe("the Members and Apps tabs' routes", () => {
             ),
             ["Eve Example"],
           );
+          // A link for someone off the roster (another company's) or unknown
+          // is refused with one answer, and nothing is made or told.
+          const partner = everyone.people.find((person) => person.name === "Partner Example");
+          for (const slackPersonId of [partner?.id ?? "", crypto.randomUUID()]) {
+            yield* expectJson(
+              yield* team.fetchSlack(
+                workspaceInvitesPath(team.workspaceId),
+                jsonRequest("POST", team.grace.token, { role: "member", slackPersonId }),
+              ),
+              404,
+              SlackPersonNotFound,
+            );
+          }
+          assert.strictEqual(slackChangedFor(team).length, told + 1);
           // Revoking the link tells the apps too: Nomail is no longer Invited.
           const live = yield* expectJson(
             yield* team.fetchSlack(workspaceInvitesPath(team.workspaceId), {
