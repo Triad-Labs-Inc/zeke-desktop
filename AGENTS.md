@@ -75,7 +75,8 @@ The build order is the `desktop` issues on the
   themselves; its bot (also "Zeke Sync", `SLACK_BOT=on` only) is decided
   to post for people with no connected account, under their Zeke name,
   never as itself, joining only linked channels (being built: so far the
-  server keeps its token). Never call it "Zeke". See
+  server keeps its token and puts it in the linked channels). Never call
+  it "Zeke". See
   "Slack bridge on the server" below.
 
 ## How it works
@@ -325,6 +326,8 @@ A pnpm workspace run by Turborepo.
   left in Slack, and whose token reads it (its route is
   `src/slackFileRoutes.ts`);
   `slackReadMarks.ts`, its consumer of read marks;
+  `slackBotMembership.ts`, putting the Zeke Sync bot in linked channels
+  and reading where it is;
   `slackInbox.ts`, storing events, the inbox's sweep and the authors'
   rewrite's passes, spread into the service;
   `slackLiveQueue.ts`, the queue; `slackHistory.ts`, the history copy's
@@ -370,6 +373,8 @@ A pnpm workspace run by Turborepo.
   and the release scripts all read. `PublishedReleaseNotes.ts` is the
   strict Schema of the published `release-notes.json`. `Slack.ts` holds
   the Slack routes' Schemas, `DesktopSlack.ts` the window's view of them,
+  `slackBot.ts` the scope that invites the bot and where it stands in a
+  linked channel,
   and `desktopSlackLinks.ts` the app link that finishes a connection
   (`<scheme>://slack#code=…`), `slackPeopleLimits.ts` the People
   tab's limits and `slackChannelLimits.ts` the Channels tab's (with the
@@ -394,7 +399,8 @@ A pnpm workspace run by Turborepo.
   it writes into in `historyBand.ts`), what Zeke writes to Slack as a
   member (`slackOutbound.ts`) and the read marks it sets there
   (`slackReadMarks.ts`), and the Slack files of messages from Slack
-  (`slackFiles.ts`), and messages' positions by time
+  (`slackFiles.ts`), and the Zeke Sync bot's membership of linked
+  channels (`slackBotMembership.ts`), and messages' positions by time
   (`messagePositions.ts`). It
   exports operations and keeps its tables private, so the checks of design
   decision 1 live in one place. Better
@@ -3054,7 +3060,36 @@ the steps are the header of
   the bot.
 - Decided (owner): Zeke Sync posts, under the author's Zeke name, for
   people with no connected account; never as itself; joins only linked
-  channels. So far only its token is kept; later layers add the rest.
+  channels. So far its token is kept and it is put in the linked
+  channels; later layers add the rest.
+- The bot in linked channels (`slackBotMembership.ts` in `@zeke/db` says
+  the rules, `slack/slackBotMembership.ts` makes the calls; only with
+  `SLACK_BOT=on` and a `ready` bot, else nothing is tried, listed or
+  shown): a public channel by `conversations.join` with the bot's token;
+  a private one by `conversations.invite` with the token of the person
+  who acts (who links, approves, or presses "Add Zeke Sync", which is
+  `POST slack/links/<id>/bot`, owners and admins; with `SLACK_BOT=off`
+  404 for any signed-in member of the workspace),
+  only when their own account is in it with `grantsBotInvites`
+  (`@zeke/shared/slackBot`). Never a bystander's token: with nobody, the
+  try is `no-inviter` and the tab asks for it by hand. A removal in
+  Slack (`bot_removed_at`) is never undone by itself, only by that press
+  (`force`); each try reads its target again after its check starts, so
+  a leave committed meanwhile is never undone. Its membership events go
+  through `applySlackChannelEvent` (`withBot`, from `SLACK_BOT`; off, the
+  bot is a stranger, as before) under the Slack lock with the doubt rule
+  (`bot_member_event_time`); a join's answer and the read of the bot's
+  own channels (at the end of a whole read) note when they started
+  (`slackBotCheckStart`) and never override a newer write
+  (`bot_member_marked_at`). A membership or a try written before the
+  bot's current approval (`bot_approved_at`) counts as never written
+  (`botInNow`, `botTriedNow` in `slackChannels.ts`), so a bot revoked,
+  uninstalled or disconnected and approved again is asked for again,
+  and no read takes that for a removal: no write is needed where the bot
+  stops being ready. Join and invite honour `slack_pauses`. No new
+  lock step: the Slack lock, `slack_channels` (10), `slack_links` (12).
+  The tab row's `bot` and `canAddBot` are optional keys, left out with
+  `SLACK_BOT=off`.
 - `SLACK_BOT` (`slackSetUp.ts`) is `off` unless `on`; anything else stops
   the start. It ships `off`, and stays off until the Slack apps have the
   new settings file (the owner's steps in
@@ -4697,6 +4732,17 @@ maintainer to confirm, following `docs/operations/slack-app.md` and
   `message.groups` and `message.channels` deliver the convert subtypes,
   `bot_message` and a reply's `message_changed`, `auth.revoke` and every
   `Retry-After`, and real picture hosts.
+- The bot in linked channels: `conversations.join` and its
+  `already_in_channel` warning, `conversations.invite` by a person with
+  `groups:write.invites` alone (and its `already_in_channel`), whether the
+  bot hears its own join and removal (`member_joined_channel`,
+  `member_left_channel`, `channel_left` with its authorization), joins in
+  shared channels and Slack Connect approvals, `users.conversations` with
+  the bot's token, and whether revoking only the bot's token takes the bot
+  out of the channels while the app stays installed: if so, people's
+  `member_left_channel` events for the bot could be handled before
+  `tokens_revoked` and count as a person's removal, which lasts across
+  approvals.
 - The history copy on Slack's slow tier, and the lost-post lookup's
   pages of 15.
 - Writing to Slack: whether a user-token post shows an app label, whether
